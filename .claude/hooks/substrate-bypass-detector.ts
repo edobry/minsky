@@ -49,6 +49,7 @@ import {
 import type { TranscriptLine } from "./transcript";
 import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 // ---------------------------------------------------------------------------
 // Public API: exported constants and detection result type
@@ -392,7 +393,7 @@ export function detectSkillBypass(turnLines: TranscriptLine[]): DetectionResult 
   let firstMatch = "";
   for (const marker of RETRO_SECTION_MARKERS) {
     // Match as markdown heading: # ... marker ... (case-insensitive)
-    const re = new RegExp(`^#{1,6}\\s+.*${escapeRegex(marker)}`, "im");
+    const re = new RegExp(`^#{1,6}\\s+.*${escapeRegExp(marker)}`, "im");
     if (re.test(text)) {
       const key = marker.toLowerCase();
       matchedNormalized.add(key);
@@ -560,7 +561,7 @@ export function detectOperatorInstructionAfterMerge(turnLines: TranscriptLine[])
     return { matched: false };
   }
   const hasRetroShape = RETRO_SECTION_MARKERS.some((m) =>
-    new RegExp(`^#{1,6}\\s+.*${escapeRegex(m)}`, "im").test(text)
+    new RegExp(`^#{1,6}\\s+.*${escapeRegExp(m)}`, "im").test(text)
   );
   if (hasRetroShape) return { matched: false };
 
@@ -760,14 +761,6 @@ export function buildReminder(surfaces: MatchedSurface[]): string {
     "If the phrase was a quote, an example, or a report of a call you already made",
     "this turn, no action is needed.",
   ].join("\n");
-}
-
-// ---------------------------------------------------------------------------
-// Escape helper
-// ---------------------------------------------------------------------------
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // ---------------------------------------------------------------------------

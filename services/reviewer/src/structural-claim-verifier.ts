@@ -129,6 +129,7 @@
  */
 
 import type { ReviewToolCall, SubmitFindingArgs } from "./output-tools";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 // ---------------------------------------------------------------------------
 // Declaration-form definitions (shared between claim-extraction and counting)
@@ -156,10 +157,6 @@ function declarationFormSources(idPattern: string): string[] {
     `\\btype\\s+(${idPattern})\\b[^=;\\n]*=`,
     `\\binterface\\s+(${idPattern})\\b`,
   ];
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
