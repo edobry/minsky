@@ -200,12 +200,9 @@ Set `REVIEWER_ROUTE_BY_AUTHOR=true` to pick the reviewer from the model family t
 
 Unset, every review uses `REVIEWER_PROVIDER`.
 
-**How authorship is read.** From two places only:
+**How authorship is read.** From the `Co-Authored-By:` trailers of the pull request's commits, and nothing else. A trailer is a line in the last paragraph of a commit message, when every line of that paragraph is a trailer. A trailer naming Claude or an `@anthropic.com` address is Claude. One naming Codex, ChatGPT, OpenAI or a GPT model, or an `@openai.com` address, is OpenAI.
 
-- `Co-Authored-By:` trailers, meaning lines in the last paragraph of a commit message. A trailer naming Claude or an `@anthropic.com` address is Claude. One naming Codex, ChatGPT, OpenAI or a GPT model, or an `@openai.com` address, is OpenAI.
-- A line of its own in the pull request body that starts `Generated with [Claude Code]` or `Generated with Codex` / `ChatGPT`, outside code fences and block quotes.
-
-A marker quoted in prose, in a code block, or earlier in a commit message is not attribution. Attribution naming both families, or none, is unknown. The OpenAI markers have not been checked against a real Codex pull request; one that carries none of them is treated as unknown. If the commit list cannot be fetched, the body alone is used.
+The pull request body is not read: telling an attribution line from a quoted example of one is unreliable, and a wrong read picks the wrong reviewer without any error. Trailers naming both families, or none, are unknown, and so is a pull request whose commit list cannot be fetched. The OpenAI markers have not been checked against a real Codex pull request; one whose commits carry none of them is treated as unknown.
 
 **Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-sonnet-4-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
 

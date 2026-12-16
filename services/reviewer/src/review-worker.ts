@@ -686,8 +686,8 @@ export async function runReview(
 /**
  * The providers to try for this pull request, or null when per-PR routing is off.
  *
- * The implementer's family is read from the pull request body already fetched and from
- * its commit messages. If the commit read fails, routing uses the body alone. The
+ * The implementer's family is read from the trailers of the pull request's commits. If
+ * the commit read fails the family is unknown and the default provider goes first. The
  * default provider's entry is `armConfig`, so the model experiment still applies to it
  * and to no other provider.
  */
@@ -721,7 +721,7 @@ async function resolveReviewRoute(
     });
   }
 
-  const family = detectImplementerFamily({ prBody: pr.body, commitMessages });
+  const family = detectImplementerFamily(commitMessages);
   const route = planRoute(baseConfig, family).map((entry) =>
     entry.route?.isDefaultProvider ? { ...armConfig, route: entry.route } : entry
   );

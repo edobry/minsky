@@ -23,7 +23,6 @@ const EXPERIMENT_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.EXPERIMENT_MODEL;
 const CANDIDATE_CALL = "openai:gpt-candidate";
 const CLAUDE_TRAILER = "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>";
 const CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>";
-const CODEX_LINE = "Generated with Codex";
 const OPENAI_MODEL = "gpt-test";
 const CLAUDE_MODEL = "claude-test";
 
@@ -57,196 +56,81 @@ function limitError(provider: string): SubscriptionUsageLimitError {
 }
 
 describe("detectImplementerFamily", () => {
-  test("a Claude co-author trailer on a commit is anthropic", () => {
-    expect(
-      detectImplementerFamily({ prBody: "", commitMessages: [`fix: x\n\n${CLAUDE_TRAILER}`] })
-    ).toBe("anthropic");
-  });
-
-  test("a Claude Code line in the pull request body is anthropic", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: "Summary\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
-        commitMessages: ["fix: x"],
-      })
-    ).toBe("anthropic");
+  test("a Claude co-author trailer is anthropic", () => {
+    expect(detectImplementerFamily([`fix: x\n\n${CLAUDE_TRAILER}`])).toBe("anthropic");
   });
 
   test("an OpenAI co-author trailer is openai", () => {
-    expect(
-      detectImplementerFamily({ prBody: "", commitMessages: [`fix: x\n\n${CODEX_TRAILER}`] })
-    ).toBe("openai");
+    expect(detectImplementerFamily([`fix: x\n\n${CODEX_TRAILER}`])).toBe("openai");
   });
 
-  test("no marker is unknown", () => {
-    expect(detectImplementerFamily({ prBody: "Fixes a bug.", commitMessages: ["fix: x"] })).toBe(
+  test("no trailer is unknown", () => {
+    expect(detectImplementerFamily(["fix: x", "feat: y\n\nLonger description."])).toBe("unknown");
+    expect(detectImplementerFamily([])).toBe("unknown");
+  });
+
+  test("trailers from both families are unknown", () => {
+    expect(detectImplementerFamily([`a\n\n${CLAUDE_TRAILER}`, `b\n\n${CODEX_TRAILER}`])).toBe(
       "unknown"
     );
   });
 
-  test("markers from both families are unknown", () => {
+  test("a human co-author does not change the family", () => {
     expect(
-      detectImplementerFamily({
-        prBody: "",
-        commitMessages: [`a\n\n${CLAUDE_TRAILER}`, `b\n\n${CODEX_TRAILER}`],
-      })
-    ).toBe("unknown");
-  });
-
-  test("a trailer quoted in a commit body or a pull request body is not attribution", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: [
-          "Detects `Co-Authored-By: Codex <noreply@openai.com>` trailers.",
-          "",
-          "```",
-          CODEX_LINE,
-          "```",
-          "> Generated with [Claude Code](https://claude.com/claude-code)",
-          "This was not generated with Codex.",
-        ].join("\n"),
-        commitMessages: [
-          `feat: detect authorship\n\nExample trailer:\nCo-Authored-By: Codex <noreply@openai.com>\n\nSigned-off-by: A Human <a@example.com>`,
-        ],
-      })
-    ).toBe("unknown");
-  });
-
-  test("an example trailer in a last paragraph that also holds prose is not a trailer", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: "",
-        commitMessages: [`feat: detect authorship\n\nExample trailer:\n${CODEX_TRAILER}`],
-      })
-    ).toBe("unknown");
-  });
-
-  test("an indented line continues the trailer above it and is not a co-author", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: "",
-        commitMessages: [`fix: x\n\nSigned-off-by: A Human <a@example.com>\n  ${CODEX_TRAILER}`],
-      })
-    ).toBe("unknown");
-    expect(
-      detectImplementerFamily({
-        prBody: "",
-        commitMessages: [`fix: x\n\n${CLAUDE_TRAILER}\n\t${CODEX_TRAILER}`],
-      })
-    ).toBe("anthropic");
-  });
-
-  test("an indented code block in the body is not attribution", () => {
-    expect(
-      detectImplementerFamily({ prBody: `Example:\n\n    ${CODEX_LINE}\n`, commitMessages: [] })
-    ).toBe("unknown");
-  });
-
-  test("a fence marker indented four spaces does not close a fence", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: ["```", "    ```", CODEX_LINE, "```"].join("\n"),
-        commitMessages: [],
-      })
-    ).toBe("unknown");
-  });
-
-  test("a fence closes on a marker indented up to three spaces", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: ["```", CODEX_LINE, "   ```", "Generated with [Claude Code](x)"].join("\n"),
-        commitMessages: [],
-      })
-    ).toBe("anthropic");
-  });
-
-  test("a closing marker followed by text, or of the other character, does not close", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: ["```", "``` not a close", "~~~", CODEX_LINE].join("\n"),
-        commitMessages: [],
-      })
-    ).toBe("unknown");
-  });
-
-  test("a line that only resembles attribution is not attribution", () => {
-    for (const line of [
-      `<!-- ${CODEX_LINE} -->`,
-      `"${CODEX_LINE}"`,
-      `\`${CODEX_LINE}\``,
-      `| ${CODEX_LINE} |`,
-      `# ${CODEX_LINE}`,
-      `Note: ${CODEX_LINE}`,
-    ]) {
-      expect(detectImplementerFamily({ prBody: line, commitMessages: [] })).toBe("unknown");
-    }
-  });
-
-  test("a bullet or an emoji before the attribution line is allowed", () => {
-    expect(detectImplementerFamily({ prBody: `- ${CODEX_LINE}`, commitMessages: [] })).toBe(
-      "openai"
-    );
-    expect(
-      detectImplementerFamily({
-        prBody: "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
-        commitMessages: [],
-      })
+      detectImplementerFamily([
+        `fix: x\n\nCo-Authored-By: A Human <a@example.com>\n${CLAUDE_TRAILER}`,
+      ])
     ).toBe("anthropic");
   });
 
   test("a trailer block of several trailers is read", () => {
     expect(
-      detectImplementerFamily({
-        prBody: "",
-        commitMessages: [`fix: x\n\nSigned-off-by: A Human <a@example.com>\n${CLAUDE_TRAILER}`],
-      })
-    ).toBe("anthropic");
-  });
-
-  test("a three-backtick example inside a four-backtick fence stays fenced", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: ["````markdown", "```", CODEX_LINE, "```", CODEX_LINE, "````"].join("\n"),
-        commitMessages: [],
-      })
-    ).toBe("unknown");
-  });
-
-  test("attribution after a closed fence is read", () => {
-    expect(
-      detectImplementerFamily({
-        prBody: ["````", "```", CODEX_LINE, "````", "", "Generated with [Claude Code](x)"].join(
-          "\n"
-        ),
-        commitMessages: [],
-      })
-    ).toBe("anthropic");
-  });
-
-  test("genuine attribution wins over a quoted example of the other family", () => {
-    expect(
-      detectImplementerFamily({
-        prBody:
-          "Recognises `Co-Authored-By: Codex <noreply@openai.com>`.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
-        commitMessages: [
-          `feat: x\n\nHandles Co-Authored-By: Codex <noreply@openai.com> lines.\n\n${CLAUDE_TRAILER}`,
-        ],
-      })
+      detectImplementerFamily([
+        `fix: x\n\nSigned-off-by: A Human <a@example.com>\n${CLAUDE_TRAILER}`,
+      ])
     ).toBe("anthropic");
   });
 
   test("a subject-only commit has no trailers", () => {
-    expect(detectImplementerFamily({ prBody: "", commitMessages: [CLAUDE_TRAILER] })).toBe(
-      "unknown"
+    expect(detectImplementerFamily([CLAUDE_TRAILER])).toBe("unknown");
+  });
+
+  test("a trailer quoted earlier in the message is not a trailer", () => {
+    expect(
+      detectImplementerFamily([
+        `feat: detect authorship\n\nHandles ${CODEX_TRAILER} lines.\n\nExample:\n${CODEX_TRAILER}\n\nSigned-off-by: A Human <a@example.com>`,
+      ])
+    ).toBe("unknown");
+  });
+
+  test("an example trailer in a last paragraph that also holds prose is not a trailer", () => {
+    expect(
+      detectImplementerFamily([`feat: detect authorship\n\nExample trailer:\n${CODEX_TRAILER}`])
+    ).toBe("unknown");
+  });
+
+  test("an indented line continues the trailer above it and is not a co-author", () => {
+    expect(
+      detectImplementerFamily([
+        `fix: x\n\nSigned-off-by: A Human <a@example.com>\n  ${CODEX_TRAILER}`,
+      ])
+    ).toBe("unknown");
+    expect(detectImplementerFamily([`fix: x\n\n${CLAUDE_TRAILER}\n\t${CODEX_TRAILER}`])).toBe(
+      "anthropic"
     );
+  });
+
+  test("genuine attribution wins over a quoted example of the other family", () => {
+    expect(
+      detectImplementerFamily([`feat: x\n\nHandles ${CODEX_TRAILER} lines.\n\n${CLAUDE_TRAILER}`])
+    ).toBe("anthropic");
   });
 
   test("prose that only mentions a model is not a marker", () => {
     expect(
-      detectImplementerFamily({
-        prBody: "Adds a Claude reviewer and compares it with Codex and GPT-5.",
-        commitMessages: ["feat: support claude and openai providers"],
-      })
+      detectImplementerFamily([
+        "feat: support claude and openai providers\n\nCompares Codex and GPT-5.",
+      ])
     ).toBe("unknown");
   });
 });
@@ -429,14 +313,13 @@ interface Harness {
 function harness(
   commitMessages: string[],
   outOfUsage: ReadonlySet<string> = new Set(),
-  signalsFail = false,
-  prBody = PR_CONTEXT.body
+  signalsFail = false
 ): Harness {
   const calls: string[] = [];
   const bodies: string[] = [];
   const deps: RunReviewDeps = {
     octokitFactory: async () => ({}) as unknown as Octokit,
-    prContextFetcher: async () => ({ ...PR_CONTEXT, body: prBody }),
+    prContextFetcher: async () => PR_CONTEXT,
     appIdentityFetcher: async () => ({ login: "minsky-reviewer[bot]" }),
     priorReviewFetcher: async () => [],
     commitMessageFetcher: async () => {
@@ -550,14 +433,7 @@ describe("runReview with per-PR routing", () => {
     expect(h.calls).toEqual([CANDIDATE_CALL]);
   });
 
-  test("a failed commit read still routes on the pull request body", async () => {
-    const h = harness([], new Set(), true, `${PR_CONTEXT.body}\n\nGenerated with Codex`);
-    const result = await review(h, true);
-    expect(result.status).toBe("reviewed");
-    expect(h.calls).toEqual([`anthropic:${CLAUDE_MODEL}`]);
-  });
-
-  test("a failed commit read with no attribution in the body uses the default provider", async () => {
+  test("a failed commit read still reviews, on the default provider", async () => {
     const h = harness([], new Set(), true);
     const result = await review(h, true);
     expect(result.status).toBe("reviewed");

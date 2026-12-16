@@ -66,67 +66,17 @@ function commitFamilies(message: string): ImplementerFamily[] {
   );
 }
 
-/** An opening or closing code-fence line, by CommonMark's rules: at most 3 spaces of indent. */
-const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-
 /**
- * An attribution line: optionally a list bullet, optionally one emoji, then
- * `Generated with <tool>`. Anything else before the words (a quote mark, an HTML comment
- * opener, a backtick, prose) means the line is not attribution.
- */
-const ATTRIBUTION_LINE =
-  /^(?:[-*+] )?(?:\p{Extended_Pictographic}\uFE0F? ?)?generated with \[?([^\](]+)/iu;
-
-/**
- * The families named by a pull request body's attribution line: a line of its own that
- * starts `Generated with …`. A marker that is quoted, in a code block, or mentioned
- * mid-sentence is documentation, not attribution.
+ * Read the implementer's model family from the `Co-Authored-By` trailers of the pull
+ * request's commits. Trailers naming both families, or none, are `unknown`: neither
+ * reviewer is cross-family for all of the change.
  *
- * Code blocks follow CommonMark. A fence opens on a line indented at most 3 spaces with
- * 3 or more backticks or tildes (a backtick fence's info string holds no backtick). It
- * closes only on a line indented at most 3 spaces, of the same character, at least as
- * long, with nothing after it; an unclosed fence runs to the end. Outside a fence, a
- * line indented 4 or more spaces, or by a tab, is treated as code.
+ * The pull request body is deliberately not read. Telling an attribution line from a
+ * quoted, fenced or nested example of one needs a Markdown parser, and a wrong read
+ * silently picks the wrong reviewer. A trailer block has one unambiguous definition.
  */
-function bodyFamilies(prBody: string): ImplementerFamily[] {
-  const families: ImplementerFamily[] = [];
-  let fence: { char: string; length: number } | null = null;
-  for (const raw of prBody.replace(/\r\n/g, "\n").split("\n")) {
-    const marker: RegExpExecArray | null = FENCE_LINE.exec(raw);
-    const run: string = marker?.[1] ?? "";
-    const rest: string = marker?.[2] ?? "";
-    if (fence !== null) {
-      const closes: boolean =
-        run.charAt(0) === fence.char && run.length >= fence.length && rest.trim() === "";
-      if (closes) fence = null;
-      continue;
-    }
-    if (run !== "" && !(run.startsWith("`") && rest.includes("`"))) {
-      fence = { char: run.charAt(0), length: run.length };
-      continue;
-    }
-    if (/^( {4}|\t| {0,3}>)/.test(raw)) continue;
-    const attribution = ATTRIBUTION_LINE.exec(raw.trim())?.[1];
-    if (attribution === undefined) continue;
-    if (/^claude code\b/i.test(attribution)) families.push("anthropic");
-    else if (/^(openai )?(codex|chatgpt)\b/i.test(attribution)) families.push("openai");
-  }
-  return families;
-}
-
-/**
- * Read the implementer's model family from the pull request's attribution: commit
- * trailers and the body's `Generated with …` line. Attribution naming both families is
- * `unknown`: neither reviewer is cross-family for all of it.
- */
-export function detectImplementerFamily(signals: {
-  prBody: string;
-  commitMessages: readonly string[];
-}): ImplementerFamily {
-  const families = new Set<ImplementerFamily>([
-    ...signals.commitMessages.flatMap(commitFamilies),
-    ...bodyFamilies(signals.prBody),
-  ]);
+export function detectImplementerFamily(commitMessages: readonly string[]): ImplementerFamily {
+  const families = new Set<ImplementerFamily>(commitMessages.flatMap(commitFamilies));
   families.delete("unknown");
   if (families.size !== 1) return "unknown";
   return families.has("anthropic") ? "anthropic" : "openai";
