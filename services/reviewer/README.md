@@ -188,6 +188,34 @@ What differs from API-key mode:
   bound; a stopped run posts nothing.
 - Failed runs are not retried.
 
+### Choosing the reviewer per pull request
+
+Set `REVIEWER_ROUTE_BY_AUTHOR=true` to pick the reviewer from the model family that wrote the change:
+
+| Pull request written with | Reviewed by         | If that plan has no usage left |
+| ------------------------- | ------------------- | ------------------------------ |
+| Claude                    | OpenAI              | Claude                         |
+| An OpenAI model           | Claude              | OpenAI                         |
+| Unknown                   | `REVIEWER_PROVIDER` | The other provider             |
+
+Unset, every review uses `REVIEWER_PROVIDER`.
+
+**How authorship is read.** From the pull request body and its commit messages. Claude is recognised by a `Co-Authored-By: Claude …` trailer, a `noreply@anthropic.com` address, or a `Generated with [Claude Code]` line. An OpenAI model is recognised by a `Co-Authored-By:` trailer naming Codex, ChatGPT, OpenAI or a GPT model, a `noreply@openai.com` address, or a `Generated with Codex` line. Text with markers from both, or from neither, is unknown. The OpenAI markers have not been checked against a real Codex pull request; one that carries none of them is treated as unknown.
+
+**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-sonnet-4-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
+
+**Fallback.** When a subscription plan reports that it has no usage left, the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
+
+```
+Reviewer: `minsky-reviewer[bot]` via `anthropic:claude-sonnet-4-6`
+Tier: 2
+Fallback reviewer: the openai plan had no usage left. Same model family as the author (anthropic).
+```
+
+When every usable provider is out of usage, no review is posted. The failure is reported like any other failed review, and the sweeper tries again on its next pass (`SWEEPER_ENABLED`, every 10 minutes by default). Only a usage limit triggers the fallback; any other error fails the review as before.
+
+Each decision is logged as `reviewer_route_selected`, and each fallback as `reviewer_route_fallback`.
+
 ## Tests
 
 The reviewer's unit suite lives in `services/reviewer/src/*.test.ts` (~1235

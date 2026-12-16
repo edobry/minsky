@@ -43,6 +43,14 @@
 import type { ReviewerConfig } from "./config";
 import { applyArmToConfig, assignArm } from "./config-arm";
 import {
+  detectImplementerFamily,
+  fetchAuthorSignals,
+  isRoutingEnabled,
+  planRoute,
+  runWithFallback,
+  type ImplementerFamily,
+} from "./reviewer-routing";
+import {
   createOctokit,
   fetchIncrementalDiffSince,
   fetchPullRequestContext,
@@ -403,6 +411,8 @@ export interface RunReviewDeps {
    * itself to the prose path.
    */
   reviewerCaller?: typeof callReviewer;
+  /** Test seam for the text per-PR routing reads (pull request body, commit messages). */
+  authorSignalFetcher?: typeof fetchAuthorSignals;
   bodySanitizer?: typeof sanitizeReviewBody;
   reviewSubmitter?: typeof submitReview;
   guardedSubmitter?: typeof submitReviewWithGuards;
@@ -418,14 +428,80 @@ export async function runReview(
   headSha?: string,
   deps: RunReviewDeps = {}
 ): Promise<ReviewResult> {
+  const once = (config: ReviewerConfig) =>
+    runReviewOnce(config, owner, repo, prNumber, prAuthorLogin, deliveryId, headSha, deps);
+
+  if (!isRoutingEnabled()) return once(baseConfig);
+
+  // Routing reads the pull request's own text. If that read fails the review still runs,
+  // on the default provider with the other as fallback.
+  let family: ImplementerFamily = "unknown";
+  try {
+    const octokit = await (deps.octokitFactory ?? createOctokit)(baseConfig);
+    family = detectImplementerFamily(
+      await (deps.authorSignalFetcher ?? fetchAuthorSignals)(
+        octokit,
+        owner,
+        repo,
+        prNumber,
+        baseConfig.githubTimeoutMs
+      )
+    );
+  } catch (err: unknown) {
+    log.warn("reviewer_route_signals_failed", {
+      event: "reviewer_route_signals_failed",
+      owner,
+      repo,
+      pr: prNumber,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  const route = planRoute(baseConfig, family);
+  log.info("reviewer_route_selected", {
+    event: "reviewer_route_selected",
+    owner,
+    repo,
+    pr: prNumber,
+    implementerFamily: family,
+    providers: route.map((config) => `${config.provider}:${config.providerModel}`),
+  });
+
+  return runWithFallback(route, once, ({ from, to, error }) => {
+    log.warn("reviewer_route_fallback", {
+      event: "reviewer_route_fallback",
+      owner,
+      repo,
+      pr: prNumber,
+      exhaustedProvider: from.provider,
+      nextProvider: to?.provider ?? null,
+      error: error.message,
+    });
+  });
+}
+
+async function runReviewOnce(
+  baseConfig: ReviewerConfig,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  prAuthorLogin: string,
+  deliveryId: string,
+  headSha: string | undefined,
+  deps: RunReviewDeps
+): Promise<ReviewResult> {
   // mt#4569: resolve this PR's configuration arm BEFORE anything reads the
   // config. Every downstream consumer — the model call, `review_timing.model`,
   // and `fingerprintForReview` — reads it through `config`, so substituting
   // here is what makes the arm recoverable from the row rather than from the
   // row's timestamp. Returns `baseConfig` unchanged when no experiment is
   // configured, which is the default.
-  const armAssignment = assignArm(prNumber, baseConfig);
-  const config = applyArmToConfig(baseConfig, prNumber);
+  //
+  // The experiment's candidate model belongs to the default provider, so it does not
+  // apply to a review that routing sent to another provider.
+  const armEnv = baseConfig.route?.isDefaultProvider === false ? {} : process.env;
+  const armAssignment = assignArm(prNumber, baseConfig, armEnv);
+  const config = applyArmToConfig(baseConfig, prNumber, armEnv);
 
   if (armAssignment.rejectedCandidate !== undefined) {
     // The operator configured an experiment that cannot run: the candidate
@@ -1017,6 +1093,8 @@ async function runReviewBody(
         repo,
         prNumber,
         totalDiffLines,
+        // Same seam as the single-pass branch below; undefined means the real provider.
+        callReviewerFn: deps.reviewerCaller,
       }));
     } else {
       // Single-pass mode (existing behavior for small PRs)
@@ -1427,14 +1505,15 @@ async function runReviewBody(
       output,
       tier,
       isSelfReview,
-      recoveryResult.toolCalls
+      recoveryResult.toolCalls,
+      config.route?.note
     );
 
     // mt#2350: submit with anchor pre-validation + circuit-breaker recording.
     // A single unresolvable inline-comment anchor 422s the entire createReview
     // payload ("Line could not be resolved"); the guard demotes unanchorable
     // comments to the body and records non-retryable failures for the sweeper.
-    const review = await submitReviewWithGuards({
+    const review = await (deps.guardedSubmitter ?? submitReviewWithGuards)({
       octokit,
       owner,
       repo,
@@ -1530,7 +1609,14 @@ async function runReviewBody(
         repo,
         prNumber,
         outcome.event,
-        annotateReviewBody(sanitized.body, output, tier, isSelfReview),
+        annotateReviewBody(
+          sanitized.body,
+          output,
+          tier,
+          isSelfReview,
+          undefined,
+          config.route?.note
+        ),
         config.githubTimeoutMs
       );
     } catch (submitErr) {
@@ -1567,7 +1653,14 @@ async function runReviewBody(
     repo,
     prNumber,
     event: outcome.event,
-    body: annotateReviewBody(sanitized.body, output, tier, isSelfReview),
+    body: annotateReviewBody(
+      sanitized.body,
+      output,
+      tier,
+      isSelfReview,
+      undefined,
+      config.route?.note
+    ),
     composedInlineComments: [],
     diff: pr.diff,
     headSha: pr.headSha,
