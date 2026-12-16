@@ -162,13 +162,38 @@ function buildCall(result: RunResult): string {
   return call;
 }
 
+const BASE_REFS_SCRIPT = join(import.meta.dir, "bun-base-refs.sh");
+const STAGING_TAG = "mirror-staging-cb3bbbb08e13";
+
+/** The `--tag` values of every `imagetools create` call, in order. */
+function createdTags(result: RunResult): string[] {
+  return result.calls
+    .filter((c) => c.startsWith("buildx imagetools create"))
+    .map((c) => c.split(" ")[4] ?? "");
+}
+
 describe("mirror-image.sh", () => {
-  it("copies and reports the verified digest", () => {
+  it("copies the resolved digest to a staging tag, then promotes it to the destination tag", () => {
     const result = run(MIRROR_SCRIPT, [SOURCE_TAG_REF, DEST_TAG_REF], {});
 
     expect(result.exitCode).toBe(0);
-    expect(result.createCount).toBe(1);
+    expect(result.calls.filter((c) => c.startsWith("buildx imagetools create"))).toEqual([
+      `buildx imagetools create --tag ghcr.io/edobry/minsky-ci-mirror/pgvector:${STAGING_TAG} pgvector/pgvector@${DIGEST}`,
+      `buildx imagetools create --tag ${DEST_TAG_REF} ghcr.io/edobry/minsky-ci-mirror/pgvector@${DIGEST}`,
+    ]);
     expect(result.output).toContain(`mirrored ${SOURCE_TAG_REF} to ${DEST_TAG_REF} (${DIGEST})`);
+  });
+
+  it("leaves the destination tag untouched when the staged copy has a different digest", () => {
+    const result = run(MIRROR_SCRIPT, [SOURCE_TAG_REF, DEST_TAG_REF], {
+      FAKE_DEST_DIGEST: OTHER_DIGEST,
+    });
+
+    expect(result.exitCode).toBe(3);
+    expect(createdTags(result)).toEqual([
+      `ghcr.io/edobry/minsky-ci-mirror/pgvector:${STAGING_TAG}`,
+    ]);
+    expect(result.output).toContain("not the same image");
   });
 
   it("retries a rate-limited copy and then succeeds", () => {
@@ -177,7 +202,7 @@ describe("mirror-image.sh", () => {
     });
 
     expect(result.exitCode).toBe(0);
-    expect(result.createCount).toBe(2);
+    expect(result.createCount).toBe(3);
     expect(result.output).toContain("retrying in");
   });
 
@@ -189,18 +214,7 @@ describe("mirror-image.sh", () => {
     });
 
     expect(result.exitCode).toBe(0);
-    expect(result.createCount).toBe(2);
-  });
-
-  it("does not retry a 401 from the mirror registry", () => {
-    const result = run(MIRROR_SCRIPT, [SOURCE_TAG_REF, DEST_TAG_REF], {
-      FAKE_CREATE_MODE: "fail-always",
-      FAKE_CREATE_ERROR:
-        "ERROR: unexpected status from HEAD request to https://ghcr.io/v2/edobry/minsky-ci-mirror/pgvector/manifests/pg16: 401 Unauthorized",
-    });
-
-    expect(result.exitCode).not.toBe(0);
-    expect(result.createCount).toBe(1);
+    expect(result.createCount).toBe(3);
   });
 
   it("gives up after the attempt budget when the rate limit never clears", () => {
@@ -214,24 +228,25 @@ describe("mirror-image.sh", () => {
     expect(result.output).toContain("failed on all 3 attempts");
   });
 
-  it("fails at once, without retrying, when the mirror refuses the push", () => {
+  it.each([
+    ["a refused push", DENIED_ERROR],
+    [
+      "a 401 from the mirror registry",
+      "ERROR: unexpected status from HEAD request to https://ghcr.io/v2/edobry/minsky-ci-mirror/pgvector/manifests/pg16: 401 Unauthorized",
+    ],
+    [
+      "the mirror registry saying authentication required",
+      "ERROR: failed to push ghcr.io/edobry/minsky-ci-mirror/pgvector: authentication required",
+    ],
+  ])("fails at once, without retrying, on %s", (_name, error) => {
     const result = run(MIRROR_SCRIPT, [SOURCE_TAG_REF, DEST_TAG_REF], {
       FAKE_CREATE_MODE: "fail-always",
-      FAKE_CREATE_ERROR: DENIED_ERROR,
+      FAKE_CREATE_ERROR: error,
     });
 
     expect(result.exitCode).not.toBe(0);
     expect(result.createCount).toBe(1);
     expect(result.output).toContain("NON-transient");
-  });
-
-  it("exits 3 when the mirrored digest differs from the source digest", () => {
-    const result = run(MIRROR_SCRIPT, [SOURCE_TAG_REF, DEST_TAG_REF], {
-      FAKE_DEST_DIGEST: OTHER_DIGEST,
-    });
-
-    expect(result.exitCode).toBe(3);
-    expect(result.output).toContain("not the same image");
   });
 
   it("takes the expected digest from a digest-pinned source without asking the source registry", () => {
@@ -242,6 +257,7 @@ describe("mirror-image.sh", () => {
       (c) => c.startsWith("buildx imagetools inspect") && !c.includes("minsky-ci-mirror")
     );
     expect(sourceInspects).toEqual([]);
+    expect(createdTags(result)).toEqual([`${BUN_MIRROR}:${STAGING_TAG}`, `${BUN_MIRROR}:1.4-slim`]);
   });
 
   it("rejects a wrong argument count with exit 2", () => {
@@ -252,17 +268,47 @@ describe("mirror-image.sh", () => {
   });
 });
 
+describe("bun-base-refs.sh", () => {
+  it("prints each distinct bun base once, skipping FROM flags and other images", () => {
+    const dockerfile = writeDockerfile([
+      `FROM ${PINNED_BUN} AS builder`,
+      `FROM --platform=linux/amd64 ${PINNED_BUN} AS runtime`,
+      `FROM node:22@${DIGEST} AS tools`,
+      "FROM builder AS final",
+    ]);
+
+    const result = run(BASE_REFS_SCRIPT, [dockerfile], {});
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.trim()).toBe(PINNED_BUN);
+  });
+
+  it("prints nothing, and succeeds, when no bun base is used", () => {
+    const dockerfile = writeDockerfile([`FROM node:22@${DIGEST} AS base`]);
+
+    const result = run(BASE_REFS_SCRIPT, [dockerfile], {});
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.trim()).toBe("");
+  });
+
+  it("exits 2 for a Dockerfile that does not exist", () => {
+    const result = run(BASE_REFS_SCRIPT, [join(workDir, "missing.Dockerfile")], {});
+
+    expect(result.exitCode).toBe(2);
+  });
+});
+
 describe("docker-build-with-mirrored-base.sh", () => {
   const override = `--build-context ${PINNED_BUN}=docker-image://${BUN_MIRROR}@${DIGEST}`;
 
-  it("redirects a pinned bun base to the mirror when the digest is already there", () => {
+  it("redirects a pinned bun base to the mirror when the digest is there", () => {
     markMirrored();
     const dockerfile = writeDockerfile([`FROM ${PINNED_BUN} AS base`]);
 
     const result = run(BUILD_SCRIPT, [dockerfile, "--tag", "smoke:1", "."], {});
 
     expect(result.exitCode).toBe(0);
-    expect(result.createCount).toBe(0);
     expect(buildCall(result)).toBe(`buildx build ${override} --file ${dockerfile} --tag smoke:1 .`);
   });
 
@@ -278,27 +324,16 @@ describe("docker-build-with-mirrored-base.sh", () => {
     expect(buildCall(result).split("--build-context").length - 1).toBe(1);
   });
 
-  it("copies a digest that is not mirrored yet, then redirects to it", () => {
+  it("builds from the Dockerfile's own registry, says so, and writes nothing when the digest is not mirrored", () => {
     const dockerfile = writeDockerfile([`FROM ${PINNED_BUN} AS base`]);
 
     const result = run(BUILD_SCRIPT, [dockerfile, "."], {});
 
     expect(result.exitCode).toBe(0);
-    expect(result.createCount).toBe(1);
-    expect(buildCall(result)).toContain(override);
-  });
-
-  it("builds from the Dockerfile's own registry, and says so, when the copy is refused", () => {
-    const dockerfile = writeDockerfile([`FROM ${PINNED_BUN} AS base`]);
-
-    const result = run(BUILD_SCRIPT, [dockerfile, "."], {
-      FAKE_CREATE_MODE: "fail-always",
-      FAKE_CREATE_ERROR: DENIED_ERROR,
-    });
-
-    expect(result.exitCode).toBe(0);
     expect(buildCall(result)).toBe(`buildx build --file ${dockerfile} .`);
-    expect(result.output).toContain("building it from its own registry");
+    expect(result.createCount).toBe(0);
+    expect(result.output).toContain("building");
+    expect(result.output).toContain("from its own registry");
   });
 
   it("never redirects a base that is not pinned by digest", () => {
@@ -308,7 +343,6 @@ describe("docker-build-with-mirrored-base.sh", () => {
     const result = run(BUILD_SCRIPT, [dockerfile, "."], {});
 
     expect(buildCall(result)).toBe(`buildx build --file ${dockerfile} .`);
-    expect(result.createCount).toBe(0);
   });
 
   it("leaves non-bun base images alone", () => {

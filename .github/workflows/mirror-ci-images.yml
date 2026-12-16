@@ -1,40 +1,49 @@
 name: Mirror CI Images
 
-# mt#5281 — keeps GHCR copies of the Docker Hub images that CI starts as
-# service containers, so PR CI does not depend on Docker Hub being willing to
-# serve an anonymous shared runner.
+# mt#5281 — keeps GHCR copies of the Docker Hub images CI depends on, so PR CI
+# does not depend on Docker Hub being willing to serve an anonymous shared
+# runner.
 #
-# Background: on 2026-12-16 every Docker Hub pull from PR CI failed with
-# `authentication required`, then `429 Too Many Requests` from
-# auth.docker.io/token. cold-start-migrate, npm-pack-install-smoke and
-# docker-build-smoke are required checks, so nothing could merge.
+# Background: on 2026-12-16 Docker Hub's token endpoint refused pulls from PR
+# CI (`401 Unauthorized`, then `429 Too Many Requests`, from auth.docker.io).
+# cold-start-migrate, npm-pack-install-smoke and docker-build-smoke are
+# required checks, so nothing could merge.
 #
-# A service container is started before a job's first step, so a job cannot
-# repair a missing mirror for itself. That is why these images are mirrored
-# here, ahead of time. (The bun base image is different: the build step can
-# copy a missing digest on demand — see
-# scripts/ci/docker-build-with-mirrored-base.sh.)
+# This workflow is the ONLY writer of the mirror. It never runs on
+# `pull_request`, so code from an unmerged branch is never executed with
+# permission to write packages; PR jobs get `packages: read` and only pull.
+#
+# What is mirrored:
+#   - pgvector/pgvector:pg16 and postgres:16 — service containers. A service
+#     container starts before a job's first step, so a job cannot fetch a
+#     missing image for itself; it has to be here ahead of time.
+#   - every digest-pinned `oven/bun` base the three service Dockerfiles build
+#     FROM, read out of the Dockerfiles (scripts/ci/bun-base-refs.sh), so a
+#     base-image bump is mirrored when it reaches main.
 #
 # Triggers:
-#   - pull_request / push to main touching this file or the copy script, so a
-#     change to the image list takes effect in the same PR that makes it.
+#   - push to main touching this file, the scripts, or a Dockerfile.
 #   - weekly schedule, because `pg16` and `16` are mutable tags that receive
 #     patch releases.
-#   - workflow_dispatch, for a manual refresh.
+#   - workflow_dispatch, for a manual refresh or first-time seeding.
 #
-# A failed refresh leaves the previous mirrored copy in place.
+# A failed run leaves every previously mirrored tag in place (see the staging
+# step in scripts/ci/mirror-image.sh).
+#
+# Consequence for a PR that bumps the bun base: its own docker-build-smoke run
+# finds the new digest missing and builds from Docker Hub, as CI did before
+# the mirror existed. The mirror catches up when the bump merges.
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - ".github/workflows/mirror-ci-images.yml"
-      - "scripts/ci/mirror-image.sh"
   push:
     branches: [main]
     paths:
       - ".github/workflows/mirror-ci-images.yml"
       - "scripts/ci/mirror-image.sh"
+      - "scripts/ci/bun-base-refs.sh"
+      - "Dockerfile"
+      - "services/reviewer/Dockerfile"
+      - "services/cockpit/Dockerfile"
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -48,7 +57,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  mirror:
+  mirror-service-images:
     name: mirror (${{ matrix.image.source }})
     runs-on: ubuntu-latest
     strategy:
@@ -71,3 +80,40 @@ jobs:
 
       - name: Copy ${{ matrix.image.source }} to ${{ matrix.image.dest }}
         run: scripts/ci/mirror-image.sh "${{ matrix.image.source }}" "${{ matrix.image.dest }}"
+
+  mirror-bun-bases:
+    name: mirror (bun base images)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copy each digest-pinned bun base to the mirror
+        run: |
+          set -euo pipefail
+          refs="$(scripts/ci/bun-base-refs.sh Dockerfile services/reviewer/Dockerfile services/cockpit/Dockerfile)"
+          if [ -z "$refs" ]; then
+            echo "::error::no oven/bun base found in the service Dockerfiles — the list in this step is out of date."
+            exit 1
+          fi
+          for ref in $refs; do
+            case "$ref" in
+              *@sha256:*) ;;
+              *)
+                echo "::warning::${ref} is not pinned by digest; the build wrapper does not redirect unpinned bases, so it is not mirrored."
+                continue
+                ;;
+            esac
+            name_and_tag="${ref%@*}"
+            tag="${name_and_tag##*:}"
+            if [ "$tag" = "$name_and_tag" ]; then
+              tag="pinned"
+            fi
+            scripts/ci/mirror-image.sh "$ref" "ghcr.io/edobry/minsky-ci-mirror/bun:${tag}"
+          done

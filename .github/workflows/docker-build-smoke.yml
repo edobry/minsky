@@ -36,13 +36,12 @@ jobs:
   docker-build-smoke:
     name: docker-build-smoke (${{ matrix.dockerfile }})
     runs-on: ubuntu-latest
-    # packages: write lets the build copy a newly pinned base-image digest into
-    # the GHCR mirror on first use (mt#5281). Fork and Dependabot runs get a
-    # read-only token regardless; the build script then falls back to the
-    # Dockerfile's own registry.
+    # packages: read lets the build pull the bun base from the GHCR mirror
+    # (mt#5281). Read-only on purpose: this job runs code from the PR branch,
+    # and only mirror-ci-images.yml, which runs from main, writes the mirror.
     permissions:
       contents: read
-      packages: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
