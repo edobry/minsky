@@ -31,7 +31,10 @@ import { shortIdColumn, shortIdUniqueIndex } from "./short-id-column";
  * - snake_case column names, camelCase TypeScript identifiers
  */
 
-/** Allowed AskKind values — must mirror src/domain/ask/types.ts AskKind. Exported so consumers share this table. */
+/**
+ * Allowed AskKind values — must mirror src/domain/ask/types.ts AskKind.
+ * Exported so consumers share this table.
+ */
 export const ASK_KIND_VALUES = [
   "capability.escalate",
   "information.retrieve",
