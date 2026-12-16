@@ -16,6 +16,7 @@
 
 import { describe, test, expect } from "bun:test";
 import {
+  type RecoverySkip,
   recoverySkipReason,
   isReviewTriggerEvent,
   type PullRequestLookup,
@@ -470,20 +471,33 @@ function recordingRunReview() {
   return { fn, reviewed };
 }
 
-async function recover(rows: WebhookEventRecord[], lookup?: PullRequestLookup) {
+async function recover(
+  rows: WebhookEventRecord[],
+  lookup?: PullRequestLookup,
+  config: ReviewerConfig = BASE_CONFIG
+) {
   const { db, setCalls } = buildStubDb(rows);
   const run = recordingRunReview();
+  const skips: RecoverySkip[] = [];
   const result = await recoverPendingReviews(
     db as never,
-    BASE_CONFIG,
+    config,
     ENABLED_CFG,
     run.fn,
     {},
     undefined,
-    lookup
+    {
+      ...(lookup ? { lookupPullRequest: lookup } : {}),
+      onSkip: (skip) => skips.push(skip),
+    }
   );
   await flush();
-  return { result, reviewed: run.reviewed, outcomes: setCalls.map((c) => c.payload["outcome"]) };
+  return {
+    result,
+    skips,
+    reviewed: run.reviewed,
+    outcomes: setCalls.map((c) => c.payload["outcome"]),
+  };
 }
 
 describe("isReviewTriggerEvent", () => {
@@ -550,11 +564,20 @@ describe("recoverPendingReviews: reviews that no longer need running", () => {
   test("a merged pull request is skipped; an open one is reviewed", async () => {
     const lookup: PullRequestLookup = async (target) =>
       target.prNumber === 10 ? { ...OPEN_UNREVIEWED, state: "closed" } : OPEN_UNREVIEWED;
-    const { reviewed, outcomes } = await recover(
+    const { reviewed, outcomes, skips } = await recover(
       [prRow(10, "synchronize"), prRow(11, "synchronize")],
       lookup
     );
     expect(reviewed).toEqual([11]);
+    expect(skips).toEqual([
+      {
+        deliveryId: "delivery-10-synchronize",
+        reason: "pr_closed",
+        action: "synchronize",
+        prNumber: 10,
+        headSha: HEAD,
+      },
+    ]);
     expect(outcomes).toContain(SKIPPED);
     expect(outcomes).toContain("review_submitted");
   });
@@ -572,7 +595,7 @@ describe("recoverPendingReviews: reviews that no longer need running", () => {
     expect(outcomes).toEqual([SKIPPED, SKIPPED]);
   });
 
-  test("several interrupted events for one pull request run one review, for the newest", async () => {
+  test("several interrupted events for one pull request run one review and one lookup", async () => {
     const older = prRow(30, "opened", { deliveryId: "older", receivedAt: BEFORE });
     const newer = prRow(30, "synchronize", { deliveryId: "newer", receivedAt: AFTER });
     const lookups: number[] = [];
@@ -580,10 +603,90 @@ describe("recoverPendingReviews: reviews that no longer need running", () => {
       lookups.push(target.prNumber);
       return OPEN_UNREVIEWED;
     };
-    const { reviewed, outcomes } = await recover([older, newer], lookup);
+    const { reviewed, skips } = await recover([older, newer], lookup);
     expect(reviewed).toEqual([30]);
     expect(lookups).toEqual([30]);
-    expect(outcomes.filter((o) => o === SKIPPED)).toHaveLength(1);
+    expect(skips.map((skip) => [skip.deliveryId, skip.reason])).toEqual([
+      ["older", "head_superseded"],
+    ]);
+  });
+
+  test("events delivered out of order: the current head is reviewed, not the last to arrive", async () => {
+    const CURRENT = "head-b";
+    const currentHead = buildRow({
+      deliveryId: "for-current-head",
+      receivedAt: BEFORE,
+      body: {
+        action: "synchronize",
+        pull_request: { number: 31, user: { login: "author" }, head: { sha: CURRENT } },
+        repository: { owner: { login: "edobry" }, name: "minsky" },
+      } as unknown as Record<string, unknown>,
+    });
+    const delayedOldHead = prRow(31, "synchronize", {
+      deliveryId: "delayed-old-head",
+      receivedAt: AFTER,
+    });
+    const seenHeads: string[] = [];
+    const { db } = buildStubDb([currentHead, delayedOldHead]);
+    const skips: RecoverySkip[] = [];
+    const runReviewFn = (async (...args: unknown[]) => {
+      seenHeads.push(String(args[6]));
+      return { status: "reviewed", reason: "ok", tier: 3 } satisfies ReviewResult;
+    }) as unknown as RunReviewFn;
+    await recoverPendingReviews(db as never, BASE_CONFIG, ENABLED_CFG, runReviewFn, {}, undefined, {
+      lookupPullRequest: async () => ({ ...OPEN_UNREVIEWED, headSha: CURRENT }),
+      onSkip: (skip) => skips.push(skip),
+    });
+    await flush();
+    expect(seenHeads).toEqual([CURRENT]);
+    expect(skips.map((skip) => [skip.deliveryId, skip.reason])).toEqual([
+      ["delayed-old-head", "head_superseded"],
+    ]);
+  });
+
+  test("a lookup that never answers times out and the review is dispatched", async () => {
+    const lookup: PullRequestLookup = (_target, signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    const { reviewed } = await recover([prRow(41, "synchronize")], lookup, {
+      ...BASE_CONFIG,
+      githubTimeoutMs: 20,
+    });
+    expect(reviewed).toEqual([41]);
+  });
+
+  test("one slow lookup does not hold back another pull request", async () => {
+    const order: string[] = [];
+    let releaseSlow: () => void = () => undefined;
+    const lookup: PullRequestLookup = (target) =>
+      target.prNumber === 42
+        ? new Promise((resolve) => {
+            releaseSlow = () => resolve(OPEN_UNREVIEWED);
+          })
+        : Promise.resolve(OPEN_UNREVIEWED);
+    const { db } = buildStubDb([prRow(42, "synchronize"), prRow(43, "synchronize")]);
+    const runReviewFn = (async (...args: unknown[]) => {
+      order.push(`review-${String(args[3])}`);
+      return { status: "reviewed", reason: "ok", tier: 3 } satisfies ReviewResult;
+    }) as unknown as RunReviewFn;
+    const done = recoverPendingReviews(
+      db as never,
+      BASE_CONFIG,
+      ENABLED_CFG,
+      runReviewFn,
+      {},
+      undefined,
+      {
+        lookupPullRequest: lookup,
+      }
+    );
+    await flush();
+    expect(order).toEqual(["review-43"]);
+    releaseSlow();
+    await done;
+    await flush();
+    expect(order).toEqual(["review-43", "review-42"]);
   });
 
   test("a failed lookup does not lose the review", async () => {

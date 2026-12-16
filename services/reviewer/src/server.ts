@@ -1789,7 +1789,7 @@ if (import.meta.main) {
     domainServices
       ? new DomainAskEmitter(makeContainerAskRepoProvider(domainServices.container))
       : undefined,
-    createGithubPullRequestLookup(config)
+    { lookupPullRequest: createGithubPullRequestLookup(config) }
   ).catch((err: unknown) => {
     log.error("boot_recovery.unhandled_error", {
       event: "boot_recovery.unhandled_error",
