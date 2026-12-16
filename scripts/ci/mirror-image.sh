@@ -16,9 +16,12 @@
 # What it retries: ONLY the conditions in TRANSIENT_PATTERN, which are the
 # source registry being rate-limited or briefly unreachable. Docker Hub
 # reports its rate limit to anonymous clients as `authentication required`,
-# which is why that phrase is in the set. Anything else — notably the mirror
-# refusing the push (`denied`, `unauthorized`) — fails at once, because
-# waiting cannot fix a missing permission.
+# or as `401 Unauthorized` from its own token endpoint (auth.docker.io) — an
+# anonymous pull has no credentials to get wrong, so on that one host a 401 is
+# the registry declining to serve, not a bad login. Both are in the set; the
+# 401 is matched ONLY on auth.docker.io. Anything else — notably the mirror
+# refusing the push (`denied`, `unauthorized`, a 401 from ghcr.io) — fails at
+# once, because waiting cannot fix a missing permission.
 #
 # What it asserts: after the copy, the destination digest must equal the
 # source digest. A copy that "succeeded" with a different digest would make
@@ -35,7 +38,7 @@ MIRROR_ATTEMPTS="${MIRROR_ATTEMPTS:-6}"
 MIRROR_RETRY_BASE_DELAY="${MIRROR_RETRY_BASE_DELAY:-15}"
 MIRROR_RETRY_MAX_DELAY="${MIRROR_RETRY_MAX_DELAY:-120}"
 
-TRANSIENT_PATTERN='429|Too Many Requests|toomanyrequests|authentication required|received unexpected HTTP status: 5[0-9][0-9]|unexpected status from [A-Z]+ request to [^ ]+: 5[0-9][0-9]|i/o timeout|TLS handshake timeout|connection reset by peer|(^|[^[:alnum:]_])EOF([^[:alnum:]_]|$)'
+TRANSIENT_PATTERN='429|Too Many Requests|toomanyrequests|authentication required|request to https://auth\.docker\.io/[^ ]*: 401|received unexpected HTTP status: 5[0-9][0-9]|unexpected status from [A-Z]+ request to [^ ]+: 5[0-9][0-9]|i/o timeout|TLS handshake timeout|connection reset by peer|(^|[^[:alnum:]_])EOF([^[:alnum:]_]|$)'
 
 if [ "$#" -ne 2 ]; then
   echo "usage: $(basename "$0") <source-ref> <dest-ref>" >&2

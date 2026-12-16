@@ -181,6 +181,28 @@ describe("mirror-image.sh", () => {
     expect(result.output).toContain("retrying in");
   });
 
+  it("retries Docker Hub's token endpoint answering an anonymous pull with 401", () => {
+    const result = run(MIRROR_SCRIPT, [SOURCE_TAG_REF, DEST_TAG_REF], {
+      FAKE_CREATE_MODE: "rate-limited-once",
+      FAKE_CREATE_ERROR:
+        "ERROR: failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://auth.docker.io/token?scope=repository%3Aoven%2Fbun%3Apull&service=registry.docker.io: 401 Unauthorized",
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.createCount).toBe(2);
+  });
+
+  it("does not retry a 401 from the mirror registry", () => {
+    const result = run(MIRROR_SCRIPT, [SOURCE_TAG_REF, DEST_TAG_REF], {
+      FAKE_CREATE_MODE: "fail-always",
+      FAKE_CREATE_ERROR:
+        "ERROR: unexpected status from HEAD request to https://ghcr.io/v2/edobry/minsky-ci-mirror/pgvector/manifests/pg16: 401 Unauthorized",
+    });
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.createCount).toBe(1);
+  });
+
   it("gives up after the attempt budget when the rate limit never clears", () => {
     const result = run(MIRROR_SCRIPT, [SOURCE_TAG_REF, DEST_TAG_REF], {
       FAKE_CREATE_MODE: "fail-always",
