@@ -19,8 +19,10 @@
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync as nodeSpawnSync } from "child_process";
-
-const SECRET_KEY = "secrets:minsky-reviewer-telegram-bot-token";
+import {
+  TELEGRAM_PULUMI_SECRET_KEY,
+  pulumiEnv,
+} from "../../packages/domain/src/credentials/providers/telegram";
 
 function fail(message: string): never {
   console.error(`FAIL: ${message}`);
@@ -46,19 +48,6 @@ const infraDir =
     ? resolve(String(process.argv[argIdx + 1]))
     : resolve(repoRoot, "infra");
 
-/**
- * Pulumi env for the subprocess (PR #1672 R2): default the passphrase to ""
- * (this stack's documented value — see docs/deploy-minsky-railway.md) so the
- * script never hangs on an interactive passphrase prompt in non-TTY contexts.
- * An explicit value in the caller's environment wins.
- */
-function pulumiEnv(): Record<string, string | undefined> {
-  return {
-    ...process.env,
-    PULUMI_CONFIG_PASSPHRASE: process.env["PULUMI_CONFIG_PASSPHRASE"] ?? "",
-  };
-}
-
 // Uses node:child_process.spawnSync (not Bun.spawnSync) — see mt#3088
 // spec: bun-types@1.2.12's Bun.spawnSync stdin type is hardcoded to
 // "ignore" on both overloads, with no cast-free way to pass "inherit"
@@ -68,20 +57,24 @@ function pulumiEnv(): Record<string, string | undefined> {
 //
 // stdin inherited so a Pulumi passphrase prompt works; stdout captured so the
 // decrypted token never reaches the terminal/transcript.
-const read = nodeSpawnSync("pulumi", ["-C", infraDir, "config", "get", SECRET_KEY], {
-  stdio: ["inherit", "pipe", "pipe"],
-  env: pulumiEnv(),
-});
+const read = nodeSpawnSync(
+  "pulumi",
+  ["-C", infraDir, "config", "get", TELEGRAM_PULUMI_SECRET_KEY],
+  {
+    stdio: ["inherit", "pipe", "pipe"],
+    env: pulumiEnv(),
+  }
+);
 if (read.status !== 0) {
   fail(
-    `could not read ${SECRET_KEY} from Pulumi config ` +
+    `could not read ${TELEGRAM_PULUMI_SECRET_KEY} from Pulumi config ` +
       `(${read.stderr.toString().trim() || `exit ${read.status}`}). ` +
-      `Run: pulumi -C infra config set --secret ${SECRET_KEY}  (masked prompt), then retry.`
+      `Run: pulumi -C infra config set --secret ${TELEGRAM_PULUMI_SECRET_KEY}  (masked prompt), then retry.`
   );
 }
 const token = read.stdout.toString().trim();
 if (!token) {
-  fail(`Pulumi config ${SECRET_KEY} is empty.`);
+  fail(`Pulumi config ${TELEGRAM_PULUMI_SECRET_KEY} is empty.`);
 }
 
 // The token rides the subprocess ENVIRONMENT (never argv, never printed); the
