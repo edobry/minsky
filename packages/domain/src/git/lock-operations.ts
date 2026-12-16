@@ -1,3 +1,4 @@
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { stat, rm } from "fs/promises";
 import { join } from "path";
 import { validateProcess } from "../schemas/runtime";
@@ -446,11 +447,6 @@ export interface LockAwareExecOptions {
  * race, not about judging staleness.
  */
 export const LOCK_RETRY_BACKOFF_MS: readonly number[] = [300, 700, 1000];
-
-/** Default sleep — a real timer. Overridden via `LockAwareExecOptions.sleep` in tests. */
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 /**
  * Extract `stderr` from an exec-style rejection, tolerating non-Error
