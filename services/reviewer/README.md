@@ -63,8 +63,7 @@ bun scripts/local-start.ts --funnel     # same, and expose PORT via Tailscale Fu
 and migration ledger there, as it did on the shared hosted database), resolves the App id,
 installation id, private key and webhook secret without printing them, keeps the sweeper and
 PR-watch loops off (`MERGE_STATE_SWEEPER_ENABLED=false`, `PR_WATCH_ENABLED=false`) unless you set
-them. The machine's sleep behavior is left alone: a sleeping host misses webhook deliveries, so
-on macOS pass `--keep-awake` to wrap the server in `caffeinate -is` if you want it kept awake.
+them.
 
 **Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
 gives you:
