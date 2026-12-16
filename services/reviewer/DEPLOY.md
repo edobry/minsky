@@ -6,17 +6,16 @@ Stateless Node service. Railway is the documented default because webhooks are f
 
 **Current state, supersedes the "Production deploy (auto-deploy from main)" section below.** Production deploys of the reviewer no longer go through Railway's native repo-source build trigger. `.github/workflows/deploy-reviewer.yml` is now the **sole** path from a push on `main` to a deployed reviewer image:
 
-1. **Build** — `docker build` the image from `services/reviewer/Dockerfile` (same Dockerfile, unchanged build context).
-2. **Smoke** — boot the freshly-built image against a throwaway, job-scoped Postgres and probe `/health`. Discarded at job end; never touches prod.
-3. **Migrate** — run `services/reviewer/scripts/migrate.ts` (a standalone CI entrypoint around `applyMigrations()`) against production, connected as the DDL-capable `postgres` role sourced from the `MINSKY_PERSISTENCE_POSTGRES_URL` GitHub Actions secret. **This step is fatal**: a failing migration aborts the job before the image is pushed, so the previously-deployed reviewer keeps serving against the unchanged schema.
-4. **Push** — tag and push `ghcr.io/edobry/minsky-reviewer:latest` (+ a `:sha-<short>` tag) to GHCR.
-5. **Trigger Railway redeploy** — an explicit `railway redeploy --from-source` call via the
-   official Railway CLI. **This step is FATAL** (mt#3180, revised from an earlier non-fatal
-   draft): Railway's image-source auto-redeploy-on-new-image-push does NOT fire for this
-   service (verified across four consecutive pushes that never advanced the live deployment),
-   so this explicit call is the ACTUAL deploy trigger, not a backstop — a false-green report
-   here is worse than an honest failure. See "Operator follow-up: RAILWAY_REVIEWER_TOKEN"
-   below for the credential this step currently needs to actually succeed.
+1. **Build** — build the image from `services/reviewer/Dockerfile` (same Dockerfile, unchanged build context) through `scripts/ci/docker-build-with-mirrored-base.sh` (mt#5281). The wrapper runs `docker buildx build` and redirects the Dockerfile's digest-pinned `oven/bun` base to `ghcr.io/edobry/minsky-ci-mirror/bun` at the **same digest**, so the base content is identical and only the registry differs. If that digest is not in the mirror, the wrapper logs a warning and builds from Docker Hub, as before.
+2. **Smoke** — boot the freshly-built image against a throwaway, job-scoped Postgres and probe `/health`. Discarded at job end; never touches prod. The Postgres service container is `ghcr.io/edobry/minsky-ci-mirror/postgres:16`, a mirror of Docker Hub's `postgres:16` (mt#5281). A service container starts before the job's first step, so **this image must already be in the mirror or the job fails before it builds anything**.
+
+**Mirror dependency (mt#5281).** Both images above are public GHCR packages (pulled without credentials) published only by `.github/workflows/mirror-ci-images.yml`, which runs from `main` only: on a weekly schedule, on a push that touches a service Dockerfile or the mirror scripts, and on manual dispatch. First-time provisioning, or recovery after the mirror packages are deleted, is a manual dispatch of that workflow from `main` (Actions → "Mirror CI Images" → Run workflow; a dispatch from any other branch is skipped), after which a newly created package must be set to public visibility if it did not inherit it; wait for the run to succeed before re-running a deploy. The mirror exists because Docker Hub refused anonymous pulls from shared runners on 2026-12-16. 3. **Migrate** — run `services/reviewer/scripts/migrate.ts` (a standalone CI entrypoint around `applyMigrations()`) against production, connected as the DDL-capable `postgres` role sourced from the `MINSKY_PERSISTENCE_POSTGRES_URL` GitHub Actions secret. **This step is fatal**: a failing migration aborts the job before the image is pushed, so the previously-deployed reviewer keeps serving against the unchanged schema. 4. **Push** — tag and push `ghcr.io/edobry/minsky-reviewer:latest` (+ a `:sha-<short>` tag) to GHCR. 5. **Trigger Railway redeploy** — an explicit `railway redeploy --from-source` call via the
+official Railway CLI. **This step is FATAL** (mt#3180, revised from an earlier non-fatal
+draft): Railway's image-source auto-redeploy-on-new-image-push does NOT fire for this
+service (verified across four consecutive pushes that never advanced the live deployment),
+so this explicit call is the ACTUAL deploy trigger, not a backstop — a false-green report
+here is worse than an honest failure. See "Operator follow-up: RAILWAY_REVIEWER_TOKEN"
+below for the credential this step currently needs to actually succeed.
 
 **Migrations run in CI as `postgres`, not (only) at boot, going forward.** The reviewer's boot path still calls `applyMigrations()` unconditionally before the HTTP server starts (`server.ts`, `if (import.meta.main)`) — that is deliberately UNCHANGED by mt#3117; dual application is safe because `drizzle.__drizzle_migrations_reviewer` is an idempotent, high-water-mark ledger. Removing the boot-time call, and flipping the reviewer's runtime Postgres credential to the DML-only `minsky_app` role, is mt#3030's job — sequenced strictly after this workflow has survived a real migration-bearing deploy. Until mt#3030 lands, the reviewer's runtime credential is still the same one used before this task; the DDL-capable `postgres` credential used by the CI migrate step lives ONLY in the `MINSKY_PERSISTENCE_POSTGRES_URL` repo secret, never in the reviewer's Railway environment.
 
@@ -150,6 +149,9 @@ railway variable set MINSKY_REVIEWER_WEBHOOK_SECRET=<secret-from-openssl>
 
 railway variable set REVIEWER_PROVIDER=openai
 railway variable set OPENAI_API_KEY=<your-key>
+# OPTIONAL — the model for REVIEWER_PROVIDER. Defaults to that provider's default
+# model (see DEFAULT_PROVIDER_MODELS in src/config.ts).
+# railway variable set REVIEWER_MODEL=<model>
 
 # REQUIRED: Postgres connection for the convergence-metrics schema. The
 # service reads MINSKY_PERSISTENCE_POSTGRES_URL — the canonical name, also
@@ -168,6 +170,24 @@ railway variable set OPENAI_API_KEY=<your-key>
 railway variable set MINSKY_SESSIONDB_POSTGRES_URL=<your-supabase-postgres-url>
 
 railway variable set MINSKY_REVIEWER_TIER2_ENABLED=false
+```
+
+### Per-pull-request reviewer routing (optional)
+
+Off by default. When on, the reviewer reads the `Co-Authored-By` trailers of a pull
+request's commits and prefers the provider of the other model family; when a subscription
+plan has no usage left it falls back to the next usable provider. Behaviour and limits are
+in the README, "Choosing the reviewer per pull request".
+
+```bash
+# OPTIONAL — off by default. Set to "true" to choose the provider per pull request.
+# railway variable set REVIEWER_ROUTE_BY_AUTHOR=true
+
+# OPTIONAL — the model used when routing sends a review to a provider other than
+# REVIEWER_PROVIDER. Each defaults to that provider's default model. A provider is
+# only used when it has credentials (its API key, or subscription auth).
+# railway variable set REVIEWER_MODEL_OPENAI=<openai-model>
+# railway variable set REVIEWER_MODEL_ANTHROPIC=<anthropic-model>
 ```
 
 ### Recovery layer activation (mt#1614 + mt#1811)
@@ -579,7 +599,10 @@ other.
 
 **Reviewer identity matches PR author:** you've configured the reviewer App ID to be the same as the implementer App. They must be distinct Apps.
 
-**Review posts but uses Claude:** you've left `REVIEWER_PROVIDER=anthropic` which is the fallback path; switch to `openai` or `google` for real model diversity.
+**Review posts but uses Claude:** two possible reasons.
+
+- Routing off (`REVIEWER_ROUTE_BY_AUTHOR` unset): you've left `REVIEWER_PROVIDER=anthropic`, which is the fallback path; switch to `openai` or `google` for real model diversity.
+- Routing on: a Claude review can be intended whatever `REVIEWER_PROVIDER` is, when Claude is usable (`ANTHROPIC_API_KEY` is set, or `REVIEWER_ANTHROPIC_AUTH=subscription`). A pull request whose commits carry an OpenAI `Co-Authored-By` trailer is sent to Claude first. Claude can also be a fallback: the order tried is the preferred provider, then `REVIEWER_PROVIDER`, then OpenAI, then Anthropic, skipping any that is not usable, and a review moves to the next one only when a subscription plan has no usage left. So `REVIEWER_PROVIDER` affects the fallback order but not the first choice for a pull request with known authorship. The `reviewer_route_selected` log line for the pull request shows the family detected and the exact order (`implementerFamily`, `providers`), and the review header says when a review is a fallback.
 
 **Merged PRs not auto-syncing to DONE (mt#1614 recovery layer silent):** if PRs merge cleanly on GitHub but their Minsky tasks stay at IN-REVIEW, the recovery layer is not active. Tail `railway logs` and check for one of two distinct causes:
 
