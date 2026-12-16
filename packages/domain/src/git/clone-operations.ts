@@ -2,25 +2,10 @@ import { join, dirname } from "node:path";
 import { getErrorMessage } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 
-/**
- * Options for clone operations
- */
-export interface CloneOptions {
-  repoUrl: string;
-  workdir: string; // Explicit path where to clone, provided by caller
-  session?: string;
-  branch?: string;
-  /** Local repo path to use as git --reference source for faster cloning */
-  referenceRepo?: string;
-}
+import type { CloneOptions, CloneResult } from "./types";
 
-/**
- * Result of clone operations
- */
-export interface CloneResult {
-  workdir: string;
-  session: string;
-}
+// Declared in ./types; re-exported for importers of this module
+export type { CloneOptions, CloneResult };
 
 /**
  * Dependencies for clone operations
