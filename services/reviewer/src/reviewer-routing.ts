@@ -15,13 +15,10 @@ import {
   DEFAULT_PROVIDER_MODELS,
   REVIEWER_CALLTIME_ENV_VAR_NAMES,
   type ImplementerFamily,
-  type ReviewRoute,
   type ReviewerConfig,
   type ReviewerProvider,
 } from "./config";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
-
-export type { ImplementerFamily, ReviewRoute };
 
 type Env = Record<string, string | undefined>;
 
@@ -37,19 +34,29 @@ function trailerFamily(value: string): ImplementerFamily {
   return "unknown";
 }
 
+const TRAILER_LINE = /^[A-Za-z0-9][A-Za-z0-9-]*:\s+\S/;
+
 /**
- * The families named by a commit message's trailers. Git trailers are the lines of the
- * message's last paragraph, so a `Co-Authored-By:` line quoted earlier in the message,
- * in prose or in an example, is not one.
+ * The families named by a commit message's trailers.
+ *
+ * Follows git's own rule for what a trailer is: the message's last paragraph, and only
+ * when every line of it is a `Token: value` line or an indented continuation. A
+ * `Co-Authored-By:` line quoted earlier in the message, or in a last paragraph that also
+ * holds prose ("Example trailer:"), is not a trailer.
  */
 function commitFamilies(message: string): ImplementerFamily[] {
   const paragraphs = message
     .replace(/\r\n/g, "\n")
     .trimEnd()
     .split(/\n\s*\n/);
-  const last = paragraphs.length > 1 ? (paragraphs.at(-1) ?? "") : "";
-  return last
-    .split("\n")
+  if (paragraphs.length < 2) return [];
+  const lines = (paragraphs.at(-1) ?? "").split("\n");
+  const first = lines[0] ?? "";
+  const isTrailerBlock =
+    TRAILER_LINE.test(first) &&
+    lines.every((line) => TRAILER_LINE.test(line) || /^\s+\S/.test(line));
+  if (!isTrailerBlock) return [];
+  return lines
     .map((line) => /^co-authored-by:\s*(.+)$/i.exec(line.trim())?.[1])
     .filter((value): value is string => value !== undefined)
     .map(trailerFamily);
@@ -59,17 +66,29 @@ function commitFamilies(message: string): ImplementerFamily[] {
  * The families named by a pull request body's attribution line: a line of its own that
  * starts `Generated with …`, outside code fences and block quotes. A marker that is
  * quoted, fenced, or mentioned mid-sentence is documentation, not attribution.
+ *
+ * A fence closes only on a line of the same character, at least as long as the one that
+ * opened it, with nothing after it. So a three-backtick example inside a four-backtick
+ * fence stays inside.
  */
 function bodyFamilies(prBody: string): ImplementerFamily[] {
   const families: ImplementerFamily[] = [];
-  let fenced = false;
+  let fence: { char: string; length: number } | null = null;
   for (const raw of prBody.replace(/\r\n/g, "\n").split("\n")) {
     const line = raw.trim();
-    if (/^(```|~~~)/.test(line)) {
-      fenced = !fenced;
+    const marker = /^(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker !== null) {
+      const run = marker[1] ?? "";
+      const rest = (marker[2] ?? "").trim();
+      const char = run.charAt(0);
+      if (fence === null) {
+        fence = { char, length: run.length };
+      } else if (char === fence.char && run.length >= fence.length && rest === "") {
+        fence = null;
+      }
       continue;
     }
-    if (fenced || line.startsWith(">")) continue;
+    if (fence !== null || line.startsWith(">")) continue;
     // Allow a leading emoji or bullet, but nothing that reads as a sentence.
     const attribution = /^[^\p{L}\p{N}`]{0,6}generated with \[?([^\](]+)/iu.exec(line)?.[1];
     if (attribution === undefined) continue;
@@ -215,7 +234,7 @@ export async function runWithFallback<T>(
   throw new SubscriptionUsageLimitError(
     exhausted.join(", "),
     "all_reviewers_out_of_usage",
-    "no configured reviewer has plan usage left; the review will be retried by the sweeper"
+    "no configured reviewer has plan usage left; with SWEEPER_ENABLED=true the review is retried on a later sweep, otherwise it needs a manual retrigger"
   );
 }
 

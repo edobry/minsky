@@ -23,6 +23,7 @@ const EXPERIMENT_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.EXPERIMENT_MODEL;
 const CANDIDATE_CALL = "openai:gpt-candidate";
 const CLAUDE_TRAILER = "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>";
 const CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>";
+const CODEX_LINE = "Generated with Codex";
 const OPENAI_MODEL = "gpt-test";
 const CLAUDE_MODEL = "claude-test";
 
@@ -99,7 +100,7 @@ describe("detectImplementerFamily", () => {
           "Detects `Co-Authored-By: Codex <noreply@openai.com>` trailers.",
           "",
           "```",
-          "Generated with Codex",
+          CODEX_LINE,
           "```",
           "> Generated with [Claude Code](https://claude.com/claude-code)",
           "This was not generated with Codex.",
@@ -109,6 +110,44 @@ describe("detectImplementerFamily", () => {
         ],
       })
     ).toBe("unknown");
+  });
+
+  test("an example trailer in a last paragraph that also holds prose is not a trailer", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: "",
+        commitMessages: [`feat: detect authorship\n\nExample trailer:\n${CODEX_TRAILER}`],
+      })
+    ).toBe("unknown");
+  });
+
+  test("a trailer block of several trailers is read", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: "",
+        commitMessages: [`fix: x\n\nSigned-off-by: A Human <a@example.com>\n${CLAUDE_TRAILER}`],
+      })
+    ).toBe("anthropic");
+  });
+
+  test("a three-backtick example inside a four-backtick fence stays fenced", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: ["````markdown", "```", CODEX_LINE, "```", CODEX_LINE, "````"].join("\n"),
+        commitMessages: [],
+      })
+    ).toBe("unknown");
+  });
+
+  test("attribution after a closed fence is read", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: ["````", "```", CODEX_LINE, "````", "", "Generated with [Claude Code](x)"].join(
+          "\n"
+        ),
+        commitMessages: [],
+      })
+    ).toBe("anthropic");
   });
 
   test("genuine attribution wins over a quoted example of the other family", () => {
