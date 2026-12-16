@@ -605,8 +605,8 @@ async function runDigestLagPhase(services: DiscoveredService[]): Promise<void> {
 // format/parse functions and the isDigestLagSustainedByElapsedTime decision
 // function imported from scripts/lib/digest-lag-markers.ts, the same module
 // the production monitor uses (so this tests the real code, not a copy).
-// Exercises the two false-positive-preventing properties this task (mt#3284) added: a rapid re-observation
-// must NOT be treated as sustained, and a genuinely-elapsed observation
+// Exercises the two false-positive-preventing properties this task (mt#3284) added: a rapid
+// re-observation must NOT be treated as sustained, and a genuinely-elapsed observation
 // MUST be treated as sustained.
 
 function runDigestLagSustainedPhase(): void {
