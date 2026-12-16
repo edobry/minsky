@@ -52,7 +52,7 @@ export function resolveInfraDir(
  * (documented in docs/deploy-minsky-railway.md; revisit in mt#2442) — an
  * explicit override in the caller's environment wins.
  */
-export function pulumiEnv(): Record<string, string | undefined> {
+function pulumiEnv(): Record<string, string | undefined> {
   return {
     ...process.env,
     PULUMI_CONFIG_PASSPHRASE: process.env["PULUMI_CONFIG_PASSPHRASE"] ?? "",
