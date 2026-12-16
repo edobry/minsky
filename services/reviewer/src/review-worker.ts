@@ -941,7 +941,7 @@ async function runReviewBody(
 
   // Whether the review comes back as structured tool calls (submit_finding,
   // conclude_review, etc.) instead of prose. OpenAI: when its tool loop is active.
-  // Anthropic in subscription mode: always, with no file tools. See structuredOutputActive.
+  // Anthropic in subscription mode: always, with or without file tools. See structuredOutputActive.
   const outputToolsActive = structuredOutputActive(config, toolsActive);
 
   // mt#1656 / mt#1640 Fix 1: when prior reviews exist on this PR (R≥2), swap
@@ -950,10 +950,12 @@ async function runReviewBody(
   // defects remain. Cancels the asymmetric incentive that produces no-stopping-
   // rule iteration on subsequent rounds.
   const priorReviewsPresent = priorReviewsMarkdown.trim().length > 0;
+  // The "emit your review as submit_* tool calls" output section is OpenAI's. Claude returns
+  // one structured object and gets its own output instructions from the CLI provider.
   const systemPrompt = buildCriticConstitution(
     toolsActive,
     scopeBucket,
-    outputToolsActive,
+    outputToolsActive && config.provider === "openai",
     priorReviewsPresent
   );
 
