@@ -1,0 +1,450 @@
+/**
+ * Claude reviews on the operator's own Claude subscription, through the unmodified
+ * `claude` CLI in print mode.
+ *
+ * The CLI has no way to pin a tool call, so the review comes back as one
+ * schema-constrained object (`--json-schema`). Each part of that object is validated by
+ * the same parser the OpenAI path uses and becomes the same `ReviewToolCall`s, so
+ * everything downstream of the provider is shared.
+ *
+ * Isolation: the child runs in an empty temp directory with built-in tools off, no
+ * settings sources and no MCP servers, and receives an allowlisted environment. No file
+ * tools: the reviewer sees the prompt and nothing else.
+ */
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { safeTruncate } from "@minsky/shared/safe-truncate";
+import {
+  CONCLUDE_REVIEW_GUARD_CORRECTIVE_MESSAGE,
+  evaluateConcludeReviewCall,
+} from "./conclude-review-guard";
+import { OUTPUT_TOOL_DEFINITIONS, parseToolCall, type ReviewToolCall } from "./output-tools";
+import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+
+const PROVIDER_LABEL = "anthropic";
+const CLAUDE_BIN = "claude";
+const ERROR_TEXT_LIMIT = 2000;
+const HTTP_TOO_MANY_REQUESTS = 429;
+const FINDING_TOOL = "submit_finding";
+const SPEC_VERIFICATION_TOOL = "submit_spec_verification";
+const DOC_IMPACT_TOOL = "submit_documentation_impact";
+const CONCLUDE_TOOL = "conclude_review";
+
+/**
+ * Environment variables the child may inherit. Everything else is withheld: the reviewer's
+ * own environment carries the GitHub App key, the webhook secret and the database URL,
+ * none of which the CLI needs. `ANTHROPIC_API_KEY` is deliberately absent, so the CLI
+ * cannot fall back to metered API billing.
+ */
+export const CLAUDE_CHILD_ENV_ALLOWLIST = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LC_ALL",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+] as const;
+
+export function buildClaudeChildEnv(
+  env: Record<string, string | undefined>
+): Record<string, string> {
+  const child: Record<string, string> = {};
+  for (const name of CLAUDE_CHILD_ENV_ALLOWLIST) {
+    const value = env[name];
+    if (value !== undefined && value !== "") child[name] = value;
+  }
+  return child;
+}
+
+/** Arguments for one isolated, schema-constrained print-mode run. Prompts are not in argv. */
+export function buildClaudeArgv(
+  model: string,
+  systemPromptFile: string,
+  schemaJson: string
+): string[] {
+  return [
+    "-p",
+    "--tools",
+    "",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+    "--model",
+    model,
+    "--system-prompt-file",
+    systemPromptFile,
+    "--output-format",
+    "json",
+    "--json-schema",
+    schemaJson,
+  ];
+}
+
+function toolParameters(name: string): Record<string, unknown> {
+  const definition = OUTPUT_TOOL_DEFINITIONS.find((tool) => tool.function.name === name);
+  if (!definition) throw new Error(`Output tool "${name}" is not defined`);
+  return definition.function.parameters;
+}
+
+/** The single object a review run must return, built from the output tools' own schemas. */
+export function buildReviewOutputSchema(): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: {
+      findings: { type: "array", items: toolParameters(FINDING_TOOL) },
+      spec_verifications: { type: "array", items: toolParameters(SPEC_VERIFICATION_TOOL) },
+      documentation_impact: toolParameters(DOC_IMPACT_TOOL),
+      conclude: toolParameters(CONCLUDE_TOOL),
+    },
+    required: ["findings", "spec_verifications", "documentation_impact", "conclude"],
+    additionalProperties: false,
+  };
+}
+
+/**
+ * Appended to the system prompt. The shared prompt describes a prose review for a reviewer
+ * without tools; this replaces only where the review is written.
+ */
+export const STRUCTURED_OUTPUT_INSTRUCTIONS = `## Output channel
+
+Return the review through the structured output object. Prose outside it is discarded and is not posted to the pull request.
+
+- \`findings\`: one entry per distinct issue. Use severity BLOCKING for issues that must be fixed before merge, NON-BLOCKING for nits and observations, PRE-EXISTING for issues this PR did not introduce. An empty array means you found nothing.
+- \`spec_verifications\`: one entry per criterion of the task spec, when a spec is provided. An empty array when there is no spec.
+- \`documentation_impact\`: your documentation-impact assessment. Always required.
+- \`conclude\`: the event (APPROVE, REQUEST_CHANGES or COMMENT) and a summary. REQUEST_CHANGES requires at least one BLOCKING entry in \`findings\`.
+
+You cannot read files beyond what the prompt contains. Mark a claim that depends on code you cannot see as needing verification instead of asserting it.`;
+
+export interface ClaudeRunRequest {
+  argv: string[];
+  stdin: string;
+  env: Record<string, string>;
+  cwd: string;
+  signal?: AbortSignal;
+}
+
+export interface ClaudeRunResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export type ClaudeRunner = (request: ClaudeRunRequest) => Promise<ClaudeRunResult>;
+
+export const spawnClaude: ClaudeRunner = async (request) => {
+  const child = Bun.spawn([CLAUDE_BIN, ...request.argv], {
+    cwd: request.cwd,
+    env: request.env,
+    signal: request.signal,
+    stdin: new Blob([request.stdin]),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { exitCode, stdout, stderr };
+};
+
+/** The scratch directory a run works in. Injectable so tests need no real filesystem. */
+export interface ClaudeScratch {
+  makeDir(): Promise<string>;
+  writeFile(path: string, content: string): Promise<void>;
+  remove(dir: string): Promise<void>;
+}
+
+export const realScratch: ClaudeScratch = {
+  makeDir: () => mkdtemp(join(tmpdir(), "minsky-reviewer-claude-")),
+  writeFile: (path, content) => writeFile(path, content, { mode: 0o600 }),
+  remove: async (dir) => {
+    await rm(dir, { recursive: true, force: true });
+  },
+};
+
+interface ClaudeUsage {
+  input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+  output_tokens?: number;
+}
+
+interface ClaudeJsonResult {
+  is_error?: boolean;
+  subtype?: string;
+  result?: unknown;
+  structured_output?: unknown;
+  api_error_status?: number | null;
+  usage?: ClaudeUsage;
+}
+
+export interface ClaudeReviewUsage {
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+}
+
+export interface ClaudeReviewResult {
+  text: string;
+  toolCalls: ReviewToolCall[];
+  usage: ClaudeReviewUsage;
+  concludeReviewGuard: { rejectionCount: number; boundExhausted: boolean };
+  /** One entry per CLI run: one normally, two when the first result was sent back. */
+  runLatenciesMs: number[];
+}
+
+const USAGE_LIMIT_TEXT = /usage limit|limit reached|out of (extra )?usage|rate limit/i;
+
+function parseResult(run: ClaudeRunResult): ClaudeJsonResult {
+  let parsed: ClaudeJsonResult | undefined;
+  try {
+    parsed = JSON.parse(run.stdout) as ClaudeJsonResult;
+  } catch {
+    // intentional-swallow: a non-JSON stdout is reported below with the exit code and stderr.
+    parsed = undefined;
+  }
+  const resultText = typeof parsed?.result === "string" ? parsed.result : "";
+  const failed = run.exitCode !== 0 || parsed === undefined || parsed.is_error === true;
+  if (!failed && parsed) return parsed;
+
+  const detail = safeTruncate(resultText || run.stderr || run.stdout, ERROR_TEXT_LIMIT, "head");
+  if (parsed?.api_error_status === HTTP_TOO_MANY_REQUESTS || USAGE_LIMIT_TEXT.test(detail)) {
+    throw new SubscriptionUsageLimitError(
+      PROVIDER_LABEL,
+      parsed?.api_error_status === HTTP_TOO_MANY_REQUESTS ? "http_429" : "usage_limit_text",
+      detail
+    );
+  }
+  throw new Error(
+    `claude CLI review run failed (exit ${run.exitCode}, subtype ${parsed?.subtype ?? "none"}): ${detail}`
+  );
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/**
+ * Turn the structured object into validated tool calls, in the order the OpenAI path
+ * accumulates them. Throws with every validation problem listed, so one corrective run
+ * can address them all.
+ */
+export function mapStructuredOutput(structured: unknown): ReviewToolCall[] {
+  if (structured === null || typeof structured !== "object") {
+    throw new Error("structured output is missing or is not an object");
+  }
+  const source = structured as Record<string, unknown>;
+  const calls: ReviewToolCall[] = [];
+  const problems: string[] = [];
+  const add = (name: string, args: unknown): void => {
+    try {
+      calls.push(parseToolCall(name, JSON.stringify(args)));
+    } catch (err) {
+      problems.push(err instanceof Error ? err.message : String(err));
+    }
+  };
+  for (const finding of asArray(source["findings"])) add(FINDING_TOOL, finding);
+  for (const row of asArray(source["spec_verifications"])) add(SPEC_VERIFICATION_TOOL, row);
+  add(DOC_IMPACT_TOOL, source["documentation_impact"]);
+  add(CONCLUDE_TOOL, source["conclude"]);
+  if (problems.length > 0) {
+    throw new Error(`structured output failed validation:\n${problems.join("\n")}`);
+  }
+  return calls;
+}
+
+function usageOf(result: ClaudeJsonResult): ClaudeReviewUsage {
+  const usage = result.usage ?? {};
+  const cachedTokens = usage.cache_read_input_tokens ?? 0;
+  const promptTokens =
+    (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + cachedTokens;
+  const completionTokens = usage.output_tokens ?? 0;
+  return {
+    promptTokens,
+    completionTokens,
+    cachedTokens,
+    totalTokens: promptTokens + completionTokens,
+  };
+}
+
+function addUsage(a: ClaudeReviewUsage, b: ClaudeReviewUsage): ClaudeReviewUsage {
+  return {
+    promptTokens: a.promptTokens + b.promptTokens,
+    completionTokens: a.completionTokens + b.completionTokens,
+    cachedTokens: a.cachedTokens + b.cachedTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+  };
+}
+
+/** The plan's allowance is one shared pool and unattended use should stay ordinary: one run at a time. */
+let queueTail: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(work: () => Promise<T>): Promise<T> {
+  const run = queueTail.then(work, work);
+  queueTail = run.catch(() => undefined);
+  return run;
+}
+
+export interface ClaudeReviewRequest {
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  timeoutMs: number;
+  env?: Record<string, string | undefined>;
+  runner?: ClaudeRunner;
+  scratch?: ClaudeScratch;
+}
+
+type Attempt =
+  | { ok: true; toolCalls: ReviewToolCall[] }
+  | { ok: false; correction: string; toolCalls: ReviewToolCall[] };
+
+function evaluateAttempt(structured: unknown, rejectionCountSoFar: number): Attempt {
+  let toolCalls: ReviewToolCall[];
+  try {
+    toolCalls = mapStructuredOutput(structured);
+  } catch (err) {
+    return {
+      ok: false,
+      correction: err instanceof Error ? err.message : String(err),
+      toolCalls: [],
+    };
+  }
+  const conclude = toolCalls.find((call) => call.name === CONCLUDE_TOOL);
+  if (conclude?.name !== CONCLUDE_TOOL) return { ok: true, toolCalls };
+  const evaluation = evaluateConcludeReviewCall({
+    args: conclude.args,
+    accumulatedToolCalls: toolCalls.filter((call) => call.name !== CONCLUDE_TOOL),
+    rejectionCountSoFar,
+    maxRejections: 1,
+  });
+  if (evaluation.decision === "reject") {
+    return {
+      ok: false,
+      correction:
+        `${evaluation.correctiveMessage || CONCLUDE_REVIEW_GUARD_CORRECTIVE_MESSAGE}\n` +
+        "In the structured output this means: add a BLOCKING entry to `findings` for each " +
+        "blocking issue, or change `conclude.event`.",
+      toolCalls,
+    };
+  }
+  return { ok: true, toolCalls };
+}
+
+async function runOnce(
+  request: ClaudeReviewRequest,
+  userPrompt: string,
+  cwd: string,
+  systemPromptFile: string
+): Promise<{ result: ClaudeJsonResult; latencyMs: number }> {
+  const runner = request.runner ?? spawnClaude;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), request.timeoutMs);
+  const startedAt = Date.now();
+  try {
+    const run = await runner({
+      argv: buildClaudeArgv(
+        request.model,
+        systemPromptFile,
+        JSON.stringify(buildReviewOutputSchema())
+      ),
+      stdin: userPrompt,
+      env: buildClaudeChildEnv(request.env ?? process.env),
+      cwd,
+      signal: controller.signal,
+    });
+    return { result: parseResult(run), latencyMs: Date.now() - startedAt };
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(`claude CLI review run timed out after ${request.timeoutMs}ms`);
+    }
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error(
+        `claude CLI not found on PATH. Install Claude Code and sign in ("claude" then /login), ` +
+          `or set REVIEWER_ANTHROPIC_AUTH=api-key.`
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Run one review. A result that fails validation or the conclude guard is sent back once
+ * with the reason; a second incoherent conclusion is accepted and flagged, as the OpenAI
+ * path does when its rejection bound is exhausted. A second validation failure throws.
+ */
+export function runClaudeCliReview(request: ClaudeReviewRequest): Promise<ClaudeReviewResult> {
+  return enqueue(async () => {
+    const scratch = request.scratch ?? realScratch;
+    const cwd = await scratch.makeDir();
+    try {
+      const systemPromptFile = join(cwd, "system-prompt.md");
+      await scratch.writeFile(
+        systemPromptFile,
+        `${request.systemPrompt}\n\n${STRUCTURED_OUTPUT_INSTRUCTIONS}\n`
+      );
+
+      const first = await runOnce(request, request.userPrompt, cwd, systemPromptFile);
+      let usage = usageOf(first.result);
+      const runLatenciesMs = [first.latencyMs];
+      const firstAttempt = evaluateAttempt(first.result.structured_output, 0);
+      if (firstAttempt.ok) {
+        return finish(firstAttempt.toolCalls, usage, runLatenciesMs, 0, false);
+      }
+
+      const second = await runOnce(
+        request,
+        `${request.userPrompt}\n\n## Correction required\n\nYour previous structured output was rejected:\n\n${firstAttempt.correction}\n\nReturn the complete review again with this fixed.`,
+        cwd,
+        systemPromptFile
+      );
+      usage = addUsage(usage, usageOf(second.result));
+      runLatenciesMs.push(second.latencyMs);
+      const secondAttempt = evaluateAttempt(second.result.structured_output, 1);
+      if (secondAttempt.ok) {
+        const incoherent = isIncoherentConclusion(secondAttempt.toolCalls);
+        return finish(secondAttempt.toolCalls, usage, runLatenciesMs, 1, incoherent);
+      }
+      throw new Error(
+        `claude CLI review output was rejected twice: ${safeTruncate(secondAttempt.correction, ERROR_TEXT_LIMIT, "head")}`
+      );
+    } finally {
+      await scratch.remove(cwd);
+    }
+  });
+}
+
+function isIncoherentConclusion(toolCalls: ReviewToolCall[]): boolean {
+  const conclude = toolCalls.find((call) => call.name === CONCLUDE_TOOL);
+  if (conclude?.name !== CONCLUDE_TOOL || conclude.args.event !== "REQUEST_CHANGES") return false;
+  return !toolCalls.some((call) => call.name === FINDING_TOOL && call.args.severity === "BLOCKING");
+}
+
+function finish(
+  toolCalls: ReviewToolCall[],
+  usage: ClaudeReviewUsage,
+  runLatenciesMs: number[],
+  rejectionCount: number,
+  boundExhausted: boolean
+): ClaudeReviewResult {
+  const conclude = toolCalls.find((call) => call.name === CONCLUDE_TOOL);
+  return {
+    text: conclude?.name === CONCLUDE_TOOL ? conclude.args.summary : "",
+    toolCalls,
+    usage,
+    concludeReviewGuard: { rejectionCount, boundExhausted },
+    runLatenciesMs,
+  };
+}

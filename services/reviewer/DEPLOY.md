@@ -114,6 +114,9 @@ than an automated one.
        "OpenAI on a ChatGPT plan".
    - Google (`GOOGLE_AI_API_KEY`) — Gemini 2.5 Pro
    - Anthropic (`ANTHROPIC_API_KEY`) — fallback, captures only context-isolation benefit
+     - `REVIEWER_ANTHROPIC_AUTH` — `api-key` (default) or `subscription`. Leave it unset on Railway:
+       `subscription` runs each review through a signed-in `claude` CLI on the host, which a
+       Railway container does not have. See the README's "Claude on a Claude plan".
 
 ## First deploy
 

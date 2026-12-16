@@ -132,6 +132,7 @@ import {
   decidePostSanitizeOutcome,
   decideToolsActive,
   defaultForkAccessProbe,
+  structuredOutputActive,
 } from "./review-decisions";
 import {
   annotateReviewBody,
@@ -941,7 +942,7 @@ async function runReviewBody(
   // Output tools (submit_finding, conclude_review, etc.) follow the same gate
   // as reviewer tools: OpenAI-only (mt#1399 wires them only for OpenAI). When
   // both toolsActive and provider=openai, the model sees and uses output tools.
-  const outputToolsActive = toolsActive && config.provider === "openai";
+  const outputToolsActive = structuredOutputActive(config, toolsActive);
 
   // mt#1656 / mt#1640 Fix 1: when prior reviews exist on this PR (R≥2), swap
   // the standard preamble for a verification-mode preamble that defaults to

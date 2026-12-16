@@ -31,6 +31,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
 import { isSdkRetryableStatus } from "./openai-retry-policy";
+import { runClaudeCliReview } from "./claude-cli-provider";
 import {
   sharedSubscriptionTokenSource,
   subscriptionTokenFilePath,
@@ -2498,6 +2499,12 @@ async function callGoogle(
   };
 }
 
+/**
+ * Ceiling for one `claude` CLI review run. PROVISIONAL: set before any full review had
+ * been timed on this route; replace with a value grounded in measured run times.
+ */
+const CLAUDE_CLI_REVIEW_TIMEOUT_MS = 10 * 60 * 1000;
+
 async function callAnthropic(
   config: ReviewerConfig,
   systemPrompt: string,
@@ -2508,6 +2515,30 @@ async function callAnthropic(
     log.warn(
       "provider anthropic does not yet support reviewer tools (mt#1126 MVP is OpenAI-only); falling back to no-tools path"
     );
+  }
+
+  if (config.anthropicAuth === "subscription") {
+    const review = await runClaudeCliReview({
+      model: config.providerModel,
+      systemPrompt,
+      userPrompt,
+      timeoutMs: CLAUDE_CLI_REVIEW_TIMEOUT_MS,
+    });
+    return {
+      text: review.text,
+      tokensUsed: review.usage.totalTokens,
+      usage: review.usage,
+      provider: "anthropic",
+      model: config.providerModel,
+      subscriptionBilled: true,
+      toolCalls: review.toolCalls,
+      concludeReviewGuard: review.concludeReviewGuard,
+      timing: {
+        roundLatenciesMs: review.runLatenciesMs,
+        timeoutCount: 0,
+        retryOutcomes: [],
+      },
+    };
   }
 
   const client = new Anthropic({ apiKey: config.providerApiKey });

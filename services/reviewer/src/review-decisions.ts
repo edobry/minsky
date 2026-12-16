@@ -102,6 +102,24 @@ export async function decideToolsActive(
 }
 
 /**
+ * Whether the provider returns its review as structured tool calls (findings, spec
+ * verification, documentation impact, conclusion) instead of prose.
+ *
+ * OpenAI does when its tool loop is active. The Anthropic provider does in subscription
+ * mode, where the `claude` CLI returns one schema-constrained object; that path has no
+ * file tools, so it is structured even though `toolsActive` is false.
+ *
+ * Exported for tests.
+ */
+export function structuredOutputActive(
+  config: Pick<ReviewerConfig, "provider" | "anthropicAuth">,
+  toolsActive: boolean
+): boolean {
+  if (config.provider === "openai") return toolsActive;
+  return config.provider === "anthropic" && config.anthropicAuth === "subscription";
+}
+
+/**
  * Default fork-access probe used by `runReview`: attempt to read a known
  * file (README.md, then package.json as fallback) from the PR head repo at
  * HEAD. Returns true iff at least one probe succeeds.

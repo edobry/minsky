@@ -29,6 +29,15 @@ export const OPENAI_AUTH_MODES = ["api-key", "subscription"] as const;
 
 export type OpenAIAuthMode = (typeof OPENAI_AUTH_MODES)[number];
 
+/**
+ * How the Anthropic provider authenticates. `api-key` is metered API usage. `subscription`
+ * runs each review through the operator's own `claude` CLI login (or a
+ * `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`) and needs no API key.
+ */
+export const ANTHROPIC_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type AnthropicAuthMode = (typeof ANTHROPIC_AUTH_MODES)[number];
+
 export interface ReviewerConfig {
   appId: number;
   privateKey: string;
@@ -43,6 +52,8 @@ export interface ReviewerConfig {
   providerModel: string;
   /** Absent means `api-key`. Only read by the OpenAI provider. */
   openaiAuth?: OpenAIAuthMode;
+  /** Absent means `api-key`. Only read by the Anthropic provider. */
+  anthropicAuth?: AnthropicAuthMode;
 
   tier2Enabled: boolean;
 
@@ -176,6 +187,13 @@ export function loadConfig(): ReviewerConfig {
     );
   }
 
+  const anthropicAuth = optionalEnv("REVIEWER_ANTHROPIC_AUTH", "api-key") as AnthropicAuthMode;
+  if (!ANTHROPIC_AUTH_MODES.includes(anthropicAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_ANTHROPIC_AUTH must be one of ${ANTHROPIC_AUTH_MODES.join("|")}, got "${anthropicAuth}"`
+    );
+  }
+
   const providerApiKey = (() => {
     switch (provider) {
       case "openai":
@@ -183,7 +201,7 @@ export function loadConfig(): ReviewerConfig {
       case "google":
         return requireEnv("GOOGLE_AI_API_KEY");
       case "anthropic":
-        return requireEnv("ANTHROPIC_API_KEY");
+        return anthropicAuth === "subscription" ? "" : requireEnv("ANTHROPIC_API_KEY");
     }
   })();
 
@@ -219,6 +237,7 @@ export function loadConfig(): ReviewerConfig {
     providerApiKey,
     providerModel,
     openaiAuth,
+    anthropicAuth,
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 
