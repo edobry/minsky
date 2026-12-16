@@ -116,8 +116,14 @@ What differs from API-key mode:
 - Reasoning from one tool round is not carried into the next.
 - `review_timing.cost_usd` is null: a plan run has no per-token price. Token counts are recorded.
 - The plan has a usage limit shared with other ChatGPT use. When it is exhausted the review fails
-  with `SubscriptionUsageLimitError`; it is not retried automatically.
-- There is no retry on a 5xx response. A 401 triggers one token refresh and one retry.
+  with `SubscriptionUsageLimitError`; it is not retried, because waiting does not restore the
+  allowance.
+- Transient failures are retried up to twice, by the same rules the OpenAI SDK applies in API-key
+  mode: no response (including a connection dropped mid-stream), 408, 409, 429 and 5xx. The wait is
+  what the server asks for when that is under a minute, otherwise 0.5s doubling to 8s. Each retry
+  logs `openai.subscription_retry`.
+- A 401 triggers one token refresh and one resend, separate from the retries above.
+- A stream that arrives with HTTP 200 and then reports a failure is not retried.
 
 ## Tests
 
