@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
-import { readFileSync, writeFileSync, readdirSync, statSync } from "fs";
-import { join, extname } from "path";
+import { readFileSync, writeFileSync } from "fs";
+import { getAllTsFiles } from "./check-variable-naming";
 
 interface Fix {
   file: string;
@@ -10,28 +10,6 @@ interface Fix {
   description: string;
   oldCode: string;
   newCode: string;
-}
-
-function getAllTsFiles(dir: string): string[] {
-  const files: string[] = [];
-
-  function traverse(currentDir: string) {
-    const items = readdirSync(currentDir);
-
-    for (const item of items) {
-      const fullPath = join(currentDir, item);
-      const stat = statSync(fullPath);
-
-      if (stat.isDirectory() && !item.startsWith(".") && item !== "node_modules") {
-        traverse(fullPath);
-      } else if (stat.isFile() && extname(item) === ".ts") {
-        files.push(fullPath);
-      }
-    }
-  }
-
-  traverse(dir);
-  return files;
 }
 
 function fixFile(filePath: string): Fix[] {
