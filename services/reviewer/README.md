@@ -152,7 +152,7 @@ How a review runs:
 - A result that fails validation, or concludes REQUEST_CHANGES with no blocking finding, is sent
   back once with the reason. A second incoherent conclusion is accepted and flagged; a second
   invalid result fails the review.
-- Runs use `--effort low`. At the CLI's default effort a 32K-character diff took 262 seconds and
+- Runs use `--effort low` unless `REVIEWER_CLAUDE_EFFORT` names another level. At the CLI's default effort a 32K-character diff took 262 seconds and
   about 16,000 output tokens; at low effort the same diff took 55 seconds and about 2,800.
 - Reviews run one at a time, however many webhooks arrive.
 - The reviewer has no file tools in this mode: it sees the diff and the context in the prompt, and
@@ -165,7 +165,8 @@ Isolation from the machine it runs on:
   (`--strict-mcp-config`) and no saved session. `CLAUDE.md` files and project rules do not reach it.
 - The CLI adds the signed-in account's email address to the model's context.
 - The child process receives an allowlisted environment: `PATH`, `HOME`, locale and temp-dir
-  variables, the Claude config-dir variables and `CLAUDE_CODE_OAUTH_TOKEN`. The GitHub App key, the
+  variables, `USER`, `LOGNAME`, `SHELL`, the Claude config-dir variables and
+  `CLAUDE_CODE_OAUTH_TOKEN`. The GitHub App key, the
   webhook secret, the database URL and `ANTHROPIC_API_KEY` are withheld.
 - The system prompt is passed by a mode-0600 file and the review prompt on stdin, so neither appears
   in the process list.

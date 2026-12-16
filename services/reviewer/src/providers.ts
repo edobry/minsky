@@ -2523,6 +2523,7 @@ async function callAnthropic(
       systemPrompt,
       userPrompt,
       timeoutMs: CLAUDE_CLI_REVIEW_TIMEOUT_MS,
+      effort: config.claudeEffort,
     });
     return {
       text: review.text,

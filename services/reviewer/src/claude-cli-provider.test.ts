@@ -246,6 +246,18 @@ describe("failures", () => {
     expect(run.requests).toHaveLength(1);
   });
 
+  test("a 429 on a run the CLI reports as successful is still the limit error", async () => {
+    const run = scripted([
+      {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({ is_error: false, subtype: "success", api_error_status: 429 }),
+      },
+    ]);
+    await expect(review(run)).rejects.toBeInstanceOf(SubscriptionUsageLimitError);
+    expect(run.requests).toHaveLength(1);
+  });
+
   test("a result naming a usage limit is the distinct limit error", async () => {
     const run = scripted([failure({ result: "Claude usage limit reached. Resets at 5pm." })]);
     await expect(review(run)).rejects.toBeInstanceOf(SubscriptionUsageLimitError);

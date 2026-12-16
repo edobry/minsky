@@ -71,6 +71,7 @@ describe("loadConfig Anthropic auth mode", () => {
   const AUTH = "REVIEWER_ANTHROPIC_AUTH";
   const API_KEY = "ANTHROPIC_API_KEY";
   const SUBSCRIPTION = "subscription";
+  const EFFORT = "REVIEWER_CLAUDE_EFFORT";
   const base: Record<string, string> = {
     REVIEWER_PROVIDER: "anthropic",
     MINSKY_REVIEWER_APP_ID: "1",
@@ -78,7 +79,7 @@ describe("loadConfig Anthropic auth mode", () => {
     MINSKY_REVIEWER_INSTALLATION_ID: "2",
     MINSKY_REVIEWER_WEBHOOK_SECRET: "test-secret",
   };
-  const touched = [...Object.keys(base), AUTH, API_KEY, "REVIEWER_OPENAI_AUTH"];
+  const touched = [...Object.keys(base), AUTH, API_KEY, EFFORT, "REVIEWER_OPENAI_AUTH"];
   const saved = new Map<string, string | undefined>();
 
   beforeEach(() => {
@@ -107,6 +108,15 @@ describe("loadConfig Anthropic auth mode", () => {
     expect(() => loadConfig()).toThrow(/ANTHROPIC_API_KEY/);
     process.env[API_KEY] = "test-api-key";
     expect(loadConfig().anthropicAuth).toBe("api-key");
+  });
+
+  test("the CLI effort is optional and validated", () => {
+    process.env[AUTH] = SUBSCRIPTION;
+    expect(loadConfig().claudeEffort).toBeUndefined();
+    process.env[EFFORT] = "medium";
+    expect(loadConfig().claudeEffort).toBe("medium");
+    process.env[EFFORT] = "extreme";
+    expect(() => loadConfig()).toThrow(/REVIEWER_CLAUDE_EFFORT must be one of/);
   });
 
   test("an unknown mode is rejected by name", () => {

@@ -7,6 +7,7 @@
  */
 
 import { log } from "./logger";
+import { CLAUDE_EFFORTS, type ClaudeEffort } from "./claude-effort";
 
 /**
  * The model providers the reviewer can be configured to use.
@@ -54,6 +55,8 @@ export interface ReviewerConfig {
   openaiAuth?: OpenAIAuthMode;
   /** Absent means `api-key`. Only read by the Anthropic provider. */
   anthropicAuth?: AnthropicAuthMode;
+  /** Reasoning effort for `claude` CLI review runs. Absent means the provider's default. */
+  claudeEffort?: ClaudeEffort;
 
   tier2Enabled: boolean;
 
@@ -194,6 +197,14 @@ export function loadConfig(): ReviewerConfig {
     );
   }
 
+  const claudeEffortRaw = process.env["REVIEWER_CLAUDE_EFFORT"];
+  if (claudeEffortRaw && !CLAUDE_EFFORTS.includes(claudeEffortRaw as ClaudeEffort)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_CLAUDE_EFFORT must be one of ${CLAUDE_EFFORTS.join("|")}, got "${claudeEffortRaw}"`
+    );
+  }
+  const claudeEffort = claudeEffortRaw ? (claudeEffortRaw as ClaudeEffort) : undefined;
+
   const providerApiKey = (() => {
     switch (provider) {
       case "openai":
@@ -238,6 +249,7 @@ export function loadConfig(): ReviewerConfig {
     providerModel,
     openaiAuth,
     anthropicAuth,
+    claudeEffort,
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 

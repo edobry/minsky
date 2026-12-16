@@ -19,6 +19,7 @@ import {
   CONCLUDE_REVIEW_GUARD_CORRECTIVE_MESSAGE,
   evaluateConcludeReviewCall,
 } from "./conclude-review-guard";
+import type { ClaudeEffort } from "./claude-effort";
 import { OUTPUT_TOOL_DEFINITIONS, parseToolCall, type ReviewToolCall } from "./output-tools";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 
@@ -62,8 +63,7 @@ export function buildClaudeChildEnv(
   return child;
 }
 
-export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
+export { CLAUDE_EFFORTS, type ClaudeEffort } from "./claude-effort";
 
 /**
  * Reasoning effort for a review run. Left to the CLI's own default, one 32K-character diff
@@ -227,14 +227,17 @@ function parseResult(run: ClaudeRunResult): ClaudeJsonResult {
     parsed = undefined;
   }
   const resultText = typeof parsed?.result === "string" ? parsed.result : "";
-  const failed = run.exitCode !== 0 || parsed === undefined || parsed.is_error === true;
+  // A 429 is a limit however the CLI reports the run's outcome otherwise.
+  const rateLimited = parsed?.api_error_status === HTTP_TOO_MANY_REQUESTS;
+  const failed =
+    run.exitCode !== 0 || parsed === undefined || parsed.is_error === true || rateLimited;
   if (!failed && parsed) return parsed;
 
   const detail = safeTruncate(resultText || run.stderr || run.stdout, ERROR_TEXT_LIMIT, "head");
-  if (parsed?.api_error_status === HTTP_TOO_MANY_REQUESTS || USAGE_LIMIT_TEXT.test(detail)) {
+  if (rateLimited || USAGE_LIMIT_TEXT.test(detail)) {
     throw new SubscriptionUsageLimitError(
       PROVIDER_LABEL,
-      parsed?.api_error_status === HTTP_TOO_MANY_REQUESTS ? "http_429" : "usage_limit_text",
+      rateLimited ? "http_429" : "usage_limit_text",
       detail
     );
   }

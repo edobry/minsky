@@ -939,9 +939,9 @@ async function runReviewBody(
     defaultForkAccessProbe(octokit, pr)
   );
 
-  // Output tools (submit_finding, conclude_review, etc.) follow the same gate
-  // as reviewer tools: OpenAI-only (mt#1399 wires them only for OpenAI). When
-  // both toolsActive and provider=openai, the model sees and uses output tools.
+  // Whether the review comes back as structured tool calls (submit_finding,
+  // conclude_review, etc.) instead of prose. OpenAI: when its tool loop is active.
+  // Anthropic in subscription mode: always, with no file tools. See structuredOutputActive.
   const outputToolsActive = structuredOutputActive(config, toolsActive);
 
   // mt#1656 / mt#1640 Fix 1: when prior reviews exist on this PR (R≥2), swap
