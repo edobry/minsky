@@ -2100,16 +2100,26 @@ describe("fetchTaskSpecForAtCoverage", () => {
 
 describe("runAtCoverageCalibration — never emits deny, only warns/logs", () => {
   const ORIGINAL_SKIP = process.env[AT_COVERAGE_SKIP_ENV_VAR];
+  // mt#5235: the writer passes the repo root as `fallbackCwd`, which `CLAUDE_PROJECT_DIR`
+  // OUTRANKS (mt#4885). Any ambient value — a developer shell, or another test file in the same
+  // `bun test` process that set it without restoring — re-keys the record away from `tmpDir` and
+  // the read-back below hits ENOENT. Pin the tier this test exercises by unsetting it per test.
+  const PROJECT_DIR_ENV_VAR = "CLAUDE_PROJECT_DIR";
+  let originalProjectDir: string | undefined;
   let tmpDir: string;
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), "at-coverage-calibration-"));
     delete process.env[AT_COVERAGE_SKIP_ENV_VAR];
+    originalProjectDir = process.env[PROJECT_DIR_ENV_VAR];
+    delete process.env[PROJECT_DIR_ENV_VAR];
   });
 
   afterEach(() => {
     if (ORIGINAL_SKIP === undefined) delete process.env[AT_COVERAGE_SKIP_ENV_VAR];
     else process.env[AT_COVERAGE_SKIP_ENV_VAR] = ORIGINAL_SKIP;
+    if (originalProjectDir === undefined) delete process.env[PROJECT_DIR_ENV_VAR];
+    else process.env[PROJECT_DIR_ENV_VAR] = originalProjectDir;
     // eslint-disable-next-line custom/no-real-fs-in-tests -- cleans up the real mkdtemp scratch directory created in beforeEach above.
     rmSync(tmpDir, { recursive: true, force: true });
   });
