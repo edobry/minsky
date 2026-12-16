@@ -76,6 +76,8 @@ function askIdWhere(id: string) {
   if (parsed && parsed.prefix === "ask") {
     return eq(asksTable.shortId, formatShortId("ask", parsed.n));
   }
+  // `asks.id` is a Postgres `uuid` column, so comparing it against a non-uuid string is a
+  // CAST ERROR, not an empty result; hence the UUID shape check before the id comparison.
   if (UUID_RE.test(trimmed)) return eq(asksTable.id, trimmed);
   return null;
 }

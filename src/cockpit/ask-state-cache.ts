@@ -234,6 +234,7 @@ export function collectAttributedAskIds(parsed: unknown): string[] {
   const ids = new Set<string>();
   for (const askId of Object.keys(entries as Record<string, unknown>)) {
     const trimmed = askId.trim();
+    // Reject anything that would fail the `::uuid[]` cast.
     if (UUID_RE.test(trimmed)) ids.add(trimmed);
   }
   return [...ids];
@@ -297,6 +298,7 @@ export function collectWatermarkAskIds(parsed: unknown): string[] {
     const askId = (value as { openAskId?: unknown }).openAskId;
     if (typeof askId !== "string") continue;
     const trimmed = askId.trim();
+    // Reject anything that would fail the `::uuid[]` cast.
     if (UUID_RE.test(trimmed)) ids.add(trimmed);
   }
   return [...ids];

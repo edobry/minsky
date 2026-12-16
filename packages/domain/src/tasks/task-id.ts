@@ -114,6 +114,7 @@ export function generateSessionId(idGenerator?: () => string): string {
  * Check if a session ID is a UUID-format session ID (new format).
  */
 export function isUuidSessionId(name: string): boolean {
+  // Identifies UUID-format session IDs (any RFC-4122 version).
   return UUID_RE.test(name);
 }
 

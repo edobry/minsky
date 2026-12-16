@@ -49,6 +49,11 @@ export const CLAUDE_CODE_SESSION_ID_ENV = "CLAUDE_CODE_SESSION_ID";
  * agentId was silently dropped downstream.
  */
 export function toConversationAgentId(sessionId: string): string | null {
+  // Conservative on purpose: only stamp when the value is unambiguously a conversation
+  // UUID; anything else falls through rather than fabricating an id. UUID_RE accepts ANY
+  // RFC-4122 variant rather than gating on v4: Claude Code does not document a version
+  // guarantee for its conversation ids, and a future switch (e.g. to time-ordered v7)
+  // should keep working without a change here. Non-UUID shapes are still rejected.
   if (!UUID_RE.test(sessionId)) return null;
   const agentId = `${KNOWN_KINDS.CLAUDE_CODE}:conv:${sessionId.toLowerCase()}`;
   // Defensive round-trip through the canonical validator so a drift in the

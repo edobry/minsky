@@ -410,6 +410,7 @@ export function writeConversationMapping(
   io: MappingIo = realMappingIo,
   startedAt: string | null = readProcessStartTime(harnessPid)
 ): boolean {
+  // UUID_RE is the RFC-4122 textual form, case-insensitive — the shape of a conversation id.
   if (!UUID_RE.test(conversationId)) return false;
 
   const successor = conversationId.toLowerCase();
