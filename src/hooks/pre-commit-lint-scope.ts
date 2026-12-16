@@ -18,6 +18,7 @@
  * @see packages/domain/src/project/config-reader.ts — `getLintJsonCommand`
  */
 
+import { safeShellQuote } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 // Type-only import: erased at build time, so this does not create a runtime
 // import cycle with `pre-commit.ts` (which imports the functions here).
@@ -132,7 +133,7 @@ export function buildScopedLintCommand(baseCommand: string, files: readonly stri
     (flag) => !withoutTarget.includes(flag)
   );
 
-  const quoted = files.map((file) => `'${file.replace(/'/g, "'\\''")}'`);
+  const quoted = files.map(safeShellQuote);
 
   // `--` terminates option parsing, so a staged path beginning with `-` is
   // treated as a file rather than an unknown flag (PR #2450 R1). Flags MUST
