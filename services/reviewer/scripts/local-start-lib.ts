@@ -15,12 +15,6 @@ export const SECRET_ENV_VARS = [
   "MINSKY_MCP_AUTH_TOKEN",
 ] as const;
 
-/** Background loops that stay off until a model provider actually works. */
-export const EARLY_RUN_DEFAULTS: Readonly<Record<string, string>> = {
-  MERGE_STATE_SWEEPER_ENABLED: "false",
-  PR_WATCH_ENABLED: "false",
-};
-
 /**
  * A credential-free label for a Postgres URL (`host:port/db`), for logging
  * which database the launcher picked. The URL itself is a secret: it usually
@@ -38,21 +32,6 @@ export function describeDbTarget(url: string): string {
   }
   const database = decodeURIComponent(parsed.pathname.replace(/^\//, ""));
   return `${parsed.hostname || "localhost"}:${parsed.port || "5432"}/${database}`;
-}
-
-/**
- * Apply early-run defaults without overriding anything the operator set.
- * Returns the names that were defaulted, so the launcher can say so.
- */
-export function applyEarlyRunDefaults(env: Record<string, string | undefined>): string[] {
-  const applied: string[] = [];
-  for (const [name, value] of Object.entries(EARLY_RUN_DEFAULTS)) {
-    if (env[name] === undefined || env[name] === "") {
-      env[name] = value;
-      applied.push(name);
-    }
-  }
-  return applied;
 }
 
 /** The Minsky config dir: `$XDG_CONFIG_HOME/minsky`, else `<home>/.config/minsky`. */

@@ -61,9 +61,7 @@ bun scripts/local-start.ts --funnel     # same, and expose PORT via Tailscale Fu
 
 `local-start.ts` takes the database URL from the Minsky config (the reviewer keeps its own tables
 and migration ledger there, as it did on the shared hosted database), resolves the App id,
-installation id, private key and webhook secret without printing them, keeps the sweeper and
-PR-watch loops off (`MERGE_STATE_SWEEPER_ENABLED=false`, `PR_WATCH_ENABLED=false`) unless you set
-them.
+installation id, private key and webhook secret without printing them.
 
 **Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
 gives you:
@@ -145,7 +143,7 @@ Both tools return a JSON envelope — see **Tool result envelope** below for the
 
 Both tools use the `contents: read` permission the App already holds.
 
-**Provider support (MVP):** OpenAI only. The reviewer runs a multi-turn completion loop — when the model returns tool calls, they are executed and results appended as messages, then the model is called again. Gemini and Anthropic fall back to the single-turn no-tools path and the service logs a warning (`[mt#1126/mt#1216] Running review without tools: …`) so operators can see why tool verification is absent.
+**Provider support (MVP):** OpenAI only. The reviewer runs a multi-turn completion loop — when the model returns tool calls, they are executed and results appended as messages, then the model is called again. Gemini and Anthropic fall back to the single-turn no-tools path and the service logs a warning (`Running review without tools: …`) so operators can see why tool verification is absent.
 
 **Tool gating (two axes):**
 
@@ -158,7 +156,7 @@ Both tools use the `contents: read` permission the App already holds.
 
 **Behavioral contract:** The `buildCriticConstitution(toolsAvailable)` helper emits one of two system-prompt sections. When tools are available, the prompt instructs the model to call `read_file` / `list_directory` before making cross-file claims and to mark unverified claims `[NON-BLOCKING] NEEDS VERIFICATION`. When tools are NOT available (non-OpenAI provider or forked PR where the access probe failed), the prompt explicitly tells the model no tools are wired up and that all cross-file claims MUST be marked non-blocking with `NEEDS VERIFICATION` — never blocking.
 
-**Verification-mode preamble:** `buildCriticConstitution` accepts a fourth parameter `priorReviewsPresent: boolean = false`. When the reviewer-worker detects that prior bot reviews already exist on this PR (R≥2 review), it passes `priorReviewsPresent=true`, which swaps the standard adversarial preamble for a verification-mode preamble. The verification preamble reframes the task from unbounded adversarial discovery to bounded verification of the prior round's fixes: new BLOCKING findings are legitimate only when (a) introduced by the fix commit itself, or (b) a critical correctness/security/data-loss issue R1 missed. Otherwise the event verdict defaults to APPROVE. The reframe targets the no-stopping-rule structural problem: the standard preamble's "find SOMETHING every round" framing is correct for R1 but produces bikeshedding at R8+ when the diff has shrunk and substantive issues are addressed. R1 reviews always use the standard preamble (the default is `false`). Empirical validation runs post-merge via the existing `replay-severity.ts` and `measure-calibration.ts` corpus-replay tooling against historical multi-round PRs (mt#1465, mt#1309).
+**Verification-mode preamble:** `buildCriticConstitution` accepts a fourth parameter `priorReviewsPresent: boolean = false`. When the reviewer-worker detects that prior bot reviews already exist on this PR (R≥2 review), it passes `priorReviewsPresent=true`, which swaps the standard adversarial preamble for a verification-mode preamble. The verification preamble reframes the task from unbounded adversarial discovery to bounded verification of the prior round's fixes: new BLOCKING findings are legitimate only when (a) introduced by the fix commit itself, or (b) a critical correctness/security/data-loss issue R1 missed. Otherwise the event verdict defaults to APPROVE. The reframe targets the no-stopping-rule structural problem: the standard preamble's "find SOMETHING every round" framing is correct for R1 but produces bikeshedding at R8+ when the diff has shrunk and substantive issues are addressed. R1 reviews always use the standard preamble (the default is `false`). Empirical validation runs post-merge via the existing `replay-severity.ts` and `measure-calibration.ts` corpus-replay tooling against historical multi-round PRs.
 
 **Path normalization (`normalizeContentPath`):** User-supplied paths are normalized before calling the Contents API: `.`, `./`, `/`, and empty all map to `""` (repo root); leading `./` is stripped; leading slashes (e.g. `/src/foo.ts` → `src/foo.ts`) are stripped; trailing slashes are stripped. This absorbs common LLM path conventions that would otherwise produce spurious 404s.
 
@@ -650,15 +648,14 @@ request emits zero bytes and could be abandoned in seconds. It is not reachable 
 the tool loop calls `chat.completions.create` **non-streaming**, so no byte arrives before the whole
 completion does. There is no first token to time. Adopting it means converting the loop to
 streaming, alongside tool-call accumulation, the emission guards and usage
-accounting. Migrating to the Responses API is tracked separately as a **cost** lever under mt#2718,
-where its justification (cache utilization) is stronger than the timeout question supplies.
+accounting. Migrating to the Responses API is a separate question: it is a **cost** lever, and its
+justification (cache utilization) is stronger than the timeout question supplies.
 
 **Reopen the question — do not re-derive the measurement — if any of these hold over a rolling 30
 days:** ≥2 `timeout-unrecovered` rows (baseline: 1 in 103 days); event-level recovery below 95%
 (baseline 99.25%); or completing-round p99.9 crossing 115s (baseline 105.0s), which is the one
 condition that would make the cap genuinely tight against real work. The unrecovered case also pages
-on its own via `reviewer-pre-submit-failure/v1`. Full reasoning and the queries:
-mt#4996 `## DECISION 2026-09-05`.
+on its own via `reviewer-pre-submit-failure/v1`.
 
 ### What watches those triggers
 
@@ -669,8 +666,8 @@ notifies through the alert sink at `warn` only when one crosses, at most once pe
 crossing.
 
 **It is not an incident channel and deliberately does not page.** A crossed trigger means a
-documented baseline moved, not that the reviewer is down, and the remedy is to reopen mt#4996's
-analysis. The alert body says so in as many words.
+documented baseline moved, not that the reviewer is down, and the remedy is to revisit the
+timeout decision above. The alert body says so in as many words.
 
 | Variable                           | Default          | What it does                                                                                                       |
 | ---------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------ |

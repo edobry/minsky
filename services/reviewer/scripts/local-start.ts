@@ -32,12 +32,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAppAuth } from "@octokit/auth-app";
 import { loadConfiguration } from "@minsky/domain/configuration/loader";
-import {
-  applyEarlyRunDefaults,
-  describeDbTarget,
-  minskyConfigDir,
-  validateWebhookUrl,
-} from "./local-start-lib";
+import { describeDbTarget, minskyConfigDir, validateWebhookUrl } from "./local-start-lib";
 
 const SERVICE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = join(SERVICE_DIR, "..", "..");
@@ -207,9 +202,6 @@ async function startCommand(args: string[]): Promise<void> {
   resolveAppIds();
   resolvePrivateKey();
   resolveWebhookSecret();
-  for (const name of applyEarlyRunDefaults(env)) {
-    console.log(`  ${name}=${env[name]} (early-run default)`);
-  }
   if (!isSet("REVIEWER_PROVIDER")) {
     fail("REVIEWER_PROVIDER is unset — copy .env.local.example to .env.local first");
   }

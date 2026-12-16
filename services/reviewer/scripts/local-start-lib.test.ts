@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  applyEarlyRunDefaults,
-  describeDbTarget,
-  minskyConfigDir,
-  validateWebhookUrl,
-} from "./local-start-lib";
+import { describeDbTarget, minskyConfigDir, validateWebhookUrl } from "./local-start-lib";
 
 describe("describeDbTarget", () => {
   test("renders host:port/db and never the credentials", () => {
@@ -21,24 +16,6 @@ describe("describeDbTarget", () => {
   test("non-postgres and garbage input are labelled, not echoed", () => {
     expect(describeDbTarget("mysql://u:pw@localhost/x")).toBe("non-postgres URL");
     expect(describeDbTarget("not a url")).toBe("unparseable URL");
-  });
-});
-
-describe("applyEarlyRunDefaults", () => {
-  const SWEEPER = "MERGE_STATE_SWEEPER_ENABLED";
-  const PR_WATCH = "PR_WATCH_ENABLED";
-
-  test("fills unset and empty values, reports which", () => {
-    const env: Record<string, string | undefined> = { [PR_WATCH]: "" };
-    expect(applyEarlyRunDefaults(env).sort()).toEqual([SWEEPER, PR_WATCH]);
-    expect(env[SWEEPER]).toBe("false");
-    expect(env[PR_WATCH]).toBe("false");
-  });
-
-  test("never overrides an operator-set value", () => {
-    const env: Record<string, string | undefined> = { [SWEEPER]: "true" };
-    expect(applyEarlyRunDefaults(env)).toEqual([PR_WATCH]);
-    expect(env[SWEEPER]).toBe("true");
   });
 });
 
