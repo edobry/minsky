@@ -20,6 +20,8 @@ import {
   evaluateConcludeReviewCall,
 } from "./conclude-review-guard";
 import type { ClaudeEffort } from "./claude-effort";
+import { type FileToolExecutor, startToolRelay, type ToolRelay } from "./claude-tool-relay";
+import { LIST_DIRECTORY_TOOL, READ_FILE_TOOL } from "./file-tool-definitions";
 import { OUTPUT_TOOL_DEFINITIONS, parseToolCall, type ReviewToolCall } from "./output-tools";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 
@@ -31,6 +33,13 @@ const FINDING_TOOL = "submit_finding";
 const SPEC_VERIFICATION_TOOL = "submit_spec_verification";
 const DOC_IMPACT_TOOL = "submit_documentation_impact";
 const CONCLUDE_TOOL = "conclude_review";
+
+/** Name the MCP server is registered under; the CLI exposes its tools as `mcp__<name>__<tool>`. */
+export const MCP_SERVER_NAME = "reviewer";
+export const MCP_FILE_TOOL_NAMES = [READ_FILE_TOOL, LIST_DIRECTORY_TOOL].map(
+  (tool) => `mcp__${MCP_SERVER_NAME}__${tool}`
+);
+const MCP_SERVER_SCRIPT = join(import.meta.dir, "claude-file-tools-mcp.ts");
 
 /**
  * Environment variables the child may inherit. Everything else is withheld: the reviewer's
@@ -82,8 +91,14 @@ export function buildClaudeArgv(
   model: string,
   systemPromptFile: string,
   schemaJson: string,
-  effort: ClaudeEffort = DEFAULT_CLAUDE_EFFORT
+  effort: ClaudeEffort = DEFAULT_CLAUDE_EFFORT,
+  mcpConfigFile?: string
 ): string[] {
+  // File tools, when on: the one MCP server in the config file, and permission for exactly
+  // its two tools. Built-in tools stay off either way.
+  const fileTools = mcpConfigFile
+    ? ["--mcp-config", mcpConfigFile, "--allowedTools", MCP_FILE_TOOL_NAMES.join(",")]
+    : [];
   return [
     "-p",
     "--tools",
@@ -91,6 +106,7 @@ export function buildClaudeArgv(
     "--setting-sources",
     "",
     "--strict-mcp-config",
+    ...fileTools,
     "--no-session-persistence",
     "--model",
     model,
@@ -139,7 +155,16 @@ Return the review through the structured output object. Prose outside it is disc
 - \`documentation_impact\`: your documentation-impact assessment. Always required.
 - \`conclude\`: the event (APPROVE, REQUEST_CHANGES or COMMENT) and a summary. REQUEST_CHANGES requires at least one BLOCKING entry in \`findings\`.
 
-You cannot read files beyond what the prompt contains. Mark a claim that depends on code you cannot see as needing verification instead of asserting it.`;
+`;
+
+const NO_FILE_TOOLS_INSTRUCTIONS =
+  "You cannot read files beyond what the prompt contains. Mark a claim that depends on code you cannot see as needing verification instead of asserting it.";
+
+const FILE_TOOLS_INSTRUCTIONS = `The \`read_file\` and \`list_directory\` tools described above are available to you as \`${MCP_FILE_TOOL_NAMES[0]}\` and \`${MCP_FILE_TOOL_NAMES[1]}\`. They read the repository at this pull request's head commit. Use them to check a claim about code outside the diff before you assert it. Each returns a JSON envelope; \`{"ok":false,...}\` means the call failed and says why.`;
+
+export function structuredOutputInstructions(fileTools: boolean): string {
+  return `${STRUCTURED_OUTPUT_INSTRUCTIONS}${fileTools ? FILE_TOOLS_INSTRUCTIONS : NO_FILE_TOOLS_INSTRUCTIONS}`;
+}
 
 export interface ClaudeRunRequest {
   argv: string[];
@@ -219,6 +244,8 @@ export interface ClaudeReviewResult {
   concludeReviewGuard: { rejectionCount: number; boundExhausted: boolean };
   /** One entry per CLI run: one normally, two when the first result was sent back. */
   runLatenciesMs: number[];
+  /** File-tool calls the model made, or undefined when the review ran without file tools. */
+  fileToolCalls?: number;
 }
 
 const USAGE_LIMIT_TEXT = /usage limit|limit reached|out of (extra )?usage|rate limit/i;
@@ -325,6 +352,9 @@ export interface ClaudeReviewRequest {
   env?: Record<string, string | undefined>;
   runner?: ClaudeRunner;
   scratch?: ClaudeScratch;
+  /** Runs one file-tool call. When present, the review gets read_file and list_directory. */
+  fileTools?: FileToolExecutor;
+  startRelay?: typeof startToolRelay;
 }
 
 type Attempt =
@@ -367,7 +397,8 @@ async function runOnce(
   request: ClaudeReviewRequest,
   userPrompt: string,
   cwd: string,
-  systemPromptFile: string
+  systemPromptFile: string,
+  mcpConfigFile?: string
 ): Promise<{ result: ClaudeJsonResult; latencyMs: number }> {
   const runner = request.runner ?? spawnClaude;
   const controller = new AbortController();
@@ -379,7 +410,8 @@ async function runOnce(
         request.model,
         systemPromptFile,
         JSON.stringify(buildReviewOutputSchema()),
-        request.effort
+        request.effort,
+        mcpConfigFile
       ),
       stdin: userPrompt,
       env: buildClaudeChildEnv(request.env ?? process.env),
@@ -412,41 +444,82 @@ export function runClaudeCliReview(request: ClaudeReviewRequest): Promise<Claude
   return enqueue(async () => {
     const scratch = request.scratch ?? realScratch;
     const cwd = await scratch.makeDir();
+    let relay: ToolRelay | undefined;
     try {
       const systemPromptFile = join(cwd, "system-prompt.md");
       await scratch.writeFile(
         systemPromptFile,
-        `${request.systemPrompt}\n\n${STRUCTURED_OUTPUT_INSTRUCTIONS}\n`
+        `${request.systemPrompt}\n\n${structuredOutputInstructions(request.fileTools !== undefined)}\n`
       );
 
-      const first = await runOnce(request, request.userPrompt, cwd, systemPromptFile);
+      let mcpConfigFile: string | undefined;
+      if (request.fileTools) {
+        relay = (request.startRelay ?? startToolRelay)(request.fileTools);
+        const relayFile = join(cwd, "relay.json");
+        await scratch.writeFile(
+          relayFile,
+          JSON.stringify({ url: relay.url, secret: relay.secret })
+        );
+        mcpConfigFile = join(cwd, "mcp.json");
+        await scratch.writeFile(mcpConfigFile, JSON.stringify(buildMcpConfig(relayFile)));
+      }
+      const liveRelay = relay;
+      const done = (
+        toolCalls: ReviewToolCall[],
+        usage: ClaudeReviewUsage,
+        latencies: number[],
+        rejectionCount: number,
+        boundExhausted: boolean
+      ): ClaudeReviewResult => ({
+        ...finish(toolCalls, usage, latencies, rejectionCount, boundExhausted),
+        ...(liveRelay ? { fileToolCalls: liveRelay.callCount() } : {}),
+      });
+
+      const first = await runOnce(
+        request,
+        request.userPrompt,
+        cwd,
+        systemPromptFile,
+        mcpConfigFile
+      );
       let usage = usageOf(first.result);
       const runLatenciesMs = [first.latencyMs];
       const firstAttempt = evaluateAttempt(first.result.structured_output, 0);
       if (firstAttempt.ok) {
-        return finish(firstAttempt.toolCalls, usage, runLatenciesMs, 0, false);
+        return done(firstAttempt.toolCalls, usage, runLatenciesMs, 0, false);
       }
 
       const second = await runOnce(
         request,
         `${request.userPrompt}\n\n## Correction required\n\nYour previous structured output was rejected:\n\n${firstAttempt.correction}\n\nReturn the complete review again with this fixed.`,
         cwd,
-        systemPromptFile
+        systemPromptFile,
+        mcpConfigFile
       );
       usage = addUsage(usage, usageOf(second.result));
       runLatenciesMs.push(second.latencyMs);
       const secondAttempt = evaluateAttempt(second.result.structured_output, 1);
       if (secondAttempt.ok) {
         const incoherent = isIncoherentConclusion(secondAttempt.toolCalls);
-        return finish(secondAttempt.toolCalls, usage, runLatenciesMs, 1, incoherent);
+        return done(secondAttempt.toolCalls, usage, runLatenciesMs, 1, incoherent);
       }
       throw new Error(
         `claude CLI review output was rejected twice: ${safeTruncate(secondAttempt.correction, ERROR_TEXT_LIMIT, "head")}`
       );
     } finally {
+      relay?.stop();
       await scratch.remove(cwd);
     }
   });
+}
+
+/** MCP config naming the one server, started with the Bun binary this process runs on. */
+export function buildMcpConfig(relayFile: string): Record<string, unknown> {
+  return {
+    mcpServers: {
+      [MCP_SERVER_NAME]: { command: process.execPath, args: [MCP_SERVER_SCRIPT, relayFile] },
+    },
+  };
 }
 
 function isIncoherentConclusion(toolCalls: ReviewToolCall[]): boolean {

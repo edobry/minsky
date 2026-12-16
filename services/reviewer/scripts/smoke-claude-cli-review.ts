@@ -8,7 +8,11 @@
  *
  * Without `--execute` it prints what it would do and exits 0: a real run spends plan usage.
  *
- *   bun scripts/smoke-claude-cli-review.ts --execute [--model <id>]
+ *   bun scripts/smoke-claude-cli-review.ts --execute [--model <id>] [--file-tools]
+ *
+ * With `--file-tools` the diff calls a helper defined outside the diff, and the review is
+ * given read_file/list_directory backed by a canned two-file repository. The call is only
+ * wrong if you read the helper, so a finding on it shows the model used the tool.
  *
  * Output: a JSON summary on stdout. Exit 0 on pass, 1 on fail.
  */
@@ -19,6 +23,32 @@ const args = process.argv.slice(2);
 const execute = args.includes("--execute");
 const modelFlag = args.indexOf("--model");
 const model = modelFlag >= 0 ? (args[modelFlag + 1] ?? "") : "claude-sonnet-4-6";
+const withFileTools = args.includes("--file-tools");
+
+const CANNED_REPO: Record<string, string> = {
+  "src/math.ts": `/** Clamp a value into a range. Note the argument order: bounds first. */
+export function clamp(min: number, max: number, value: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+`,
+  "src/pagination.ts": "// (see the diff)\n",
+};
+
+const FILE_TOOLS_DIFF = `diff --git a/src/pagination.ts b/src/pagination.ts
+--- a/src/pagination.ts
++++ b/src/pagination.ts
+@@ -1,5 +1,10 @@
++import { clamp } from "./math";
++
+ export function pageCount(total: number, pageSize: number): number {
+   return Math.ceil(total / pageSize);
+ }
++
++export function safePage(page: number, total: number, pageSize: number): number {
++  return clamp(page, 1, pageCount(total, pageSize));
++}
+`;
+const toolLog: string[] = [];
 
 const DIFF = `diff --git a/src/pagination.ts b/src/pagination.ts
 --- a/src/pagination.ts
@@ -46,7 +76,7 @@ Tidies pageCount and adds lastPageSize.
 
 ## Diff
 
-${DIFF}`;
+${withFileTools ? FILE_TOOLS_DIFF : DIFF}`;
 
 if (!execute) {
   console.log(
@@ -59,13 +89,35 @@ if (!execute) {
 try {
   const result = await runClaudeCliReview({
     model,
-    systemPrompt: buildCriticConstitution(false, "normal", true),
+    systemPrompt: buildCriticConstitution(withFileTools, "normal", false),
     userPrompt: USER_PROMPT,
     timeoutMs: 10 * 60 * 1000,
+    ...(withFileTools
+      ? {
+          fileTools: async (name: string, toolArgs: Record<string, unknown>) => {
+            const path = String(toolArgs["path"] ?? "");
+            toolLog.push(`${name}(${path})`);
+            if (name === "list_directory") {
+              const entries = Object.keys(CANNED_REPO)
+                .filter((file) => file.startsWith(path === "" ? "" : `${path}/`))
+                .map((file) => ({ name: file.split("/").pop(), type: "file" }));
+              return JSON.stringify({ ok: true, entries });
+            }
+            const content = CANNED_REPO[path];
+            return JSON.stringify(
+              content === undefined
+                ? { ok: false, error: "not_found" }
+                : { ok: true, content, truncated: false }
+            );
+          },
+        }
+      : {}),
   });
   const conclude = result.toolCalls.find((call) => call.name === "conclude_review");
   const findings = result.toolCalls.filter((call) => call.name === "submit_finding");
-  const pass = conclude !== undefined && result.toolCalls.length >= 2;
+  const readHelper = toolLog.includes("read_file(src/math.ts)");
+  const pass =
+    conclude !== undefined && result.toolCalls.length >= 2 && (!withFileTools || readHelper);
   console.log(
     JSON.stringify(
       {
@@ -78,6 +130,7 @@ try {
             ? { severity: call.args.severity, file: call.args.file, line: call.args.line }
             : null
         ),
+        fileToolCalls: toolLog,
         guard: result.concludeReviewGuard,
         usage: result.usage,
         runLatenciesMs: result.runLatenciesMs,
