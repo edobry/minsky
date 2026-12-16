@@ -156,8 +156,11 @@ How a review runs:
   `high`, `xhigh`, `max`). On one 32K-character diff: low took 55 seconds and about 2,800 output
   tokens, medium 147 seconds and about 8,200, the CLI's default 262 seconds and about 16,000.
 - Reviews run one at a time, however many webhooks arrive.
-- The reviewer has no file tools in this mode: it sees the diff and the context in the prompt, and
-  nothing else in the repository.
+- The reviewer has the same two read-only file tools as the OpenAI path, `read_file` and
+  `list_directory` at the pull request's head commit (see [Tool access](#tool-access)). The CLI
+  reaches them through a small MCP server that the reviewer starts for the run, and is granted
+  those two tools only. A review may make at most 30 file-tool calls; further calls are answered
+  with an instruction to conclude.
 
 Isolation from the machine it runs on:
 
@@ -171,6 +174,9 @@ Isolation from the machine it runs on:
   webhook secret, the database URL and `ANTHROPIC_API_KEY` are withheld.
 - The system prompt is passed by a mode-0600 file and the review prompt on stdin, so neither appears
   in the process list.
+- The listener that serves file-tool calls accepts only callers presenting a random secret minted
+  for that review. The secret is written to a mode-0600 file in the run's temporary directory, read
+  by the MCP server, and is not passed in any argument or environment variable.
 
 What differs from API-key mode:
 
@@ -234,11 +240,11 @@ Both tools return a JSON envelope — see **Tool result envelope** below for the
 
 Both tools use the `contents: read` permission the App already holds.
 
-**Provider support (MVP):** OpenAI only. The reviewer runs a multi-turn completion loop — when the model returns tool calls, they are executed and results appended as messages, then the model is called again. Gemini and Anthropic fall back to the single-turn no-tools path and the service logs a warning (`Running review without tools: …`) so operators can see why tool verification is absent.
+**Provider support:** OpenAI, and Anthropic in subscription mode. The reviewer runs a multi-turn completion loop — when the model returns tool calls, they are executed and results appended as messages, then the model is called again. Gemini and Anthropic fall back to the single-turn no-tools path and the service logs a warning (`Running review without tools: …`) so operators can see why tool verification is absent. In Anthropic subscription mode there is no loop in the reviewer: the `claude` CLI runs the turns itself and calls the tools over MCP; each call is forwarded to a listener in the reviewer process on 127.0.0.1, which executes it with the same code, per-call timeout and size limits as the OpenAI loop. The MCP server and the CLI never hold the GitHub token.
 
 **Tool gating (two axes):**
 
-- **Provider capability.** Tools are only wired into the call when `REVIEWER_PROVIDER=openai`. Other providers receive the no-tools system prompt, which explicitly tells the model to mark cross-file claims as `NEEDS VERIFICATION` instead of `BLOCKING`.
+- **Provider capability.** Tools are wired into the call when `REVIEWER_PROVIDER=openai`, or `REVIEWER_PROVIDER=anthropic` with `REVIEWER_ANTHROPIC_AUTH=subscription`. Other providers receive the no-tools system prompt, which explicitly tells the model to mark cross-file claims as `NEEDS VERIFICATION` instead of `BLOCKING`.
 - **Fork accessibility.** The App is installed on the base repo; it may not have read access to forks. For forked PRs the service runs a lightweight fork-access probe at review start — one `read_file` for `README.md`, falling back to `package.json`. If either resolves, tools are enabled on the fork; if both 403/404, tools are disabled and the no-tools prompt is used to avoid silent failures from tool calls the App can't complete.
 
 **Iteration cap:** The loop runs at most 10 rounds. If the cap is hit, the model is given one final turn to produce a text response; if no text is produced, the review body contains a `[TOOL CAP REACHED]` notice. Because that final turn is passed no tools, only 9 rounds can carry a tool call — and `conclude_review` is a tool call, so it must be emitted by round 9 or a post-loop forced pass has to extract the verdict.
