@@ -54,6 +54,7 @@ import { dirname, join } from "path";
 // module loads. The dynamic persistence import below needs it, and a dynamic
 // import cannot install it retroactively.
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
+import { isObject } from "@minsky/shared/is-object";
 
 const COVERED_TOOL_NAME = "mcp__minsky__session_start";
 /** Single source for this hook's name — used in the log prefix AND as the `hook` field of every failure record. */
@@ -70,10 +71,6 @@ const LOG_PREFIX = `[${HOOK_NAME}]`;
  * plus queries — so a hung query cannot hold PostToolUse open.
  */
 const DB_DEADLINE_MS = 8000;
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
-}
 
 /**
  * Where a skipped/failed stamp is RECORDED, as opposed to merely mentioned.
