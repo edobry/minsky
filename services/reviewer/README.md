@@ -34,6 +34,8 @@ Railway-hosted service (stateless, this package)
    - `MINSKY_REVIEWER_WEBHOOK_SECRET` — webhook shared secret (generate with `openssl rand -hex 32`)
 4. Pick a reviewer model provider:
    - `REVIEWER_PROVIDER=openai` + `OPENAI_API_KEY` (recommended, GPT-5)
+     - Or, in place of the API key, `REVIEWER_OPENAI_AUTH=subscription` to run on a ChatGPT plan
+       (see [OpenAI on a ChatGPT plan](#openai-on-a-chatgpt-plan)).
    - `REVIEWER_PROVIDER=google` + `GOOGLE_AI_API_KEY` (Gemini 2.5 Pro)
    - `REVIEWER_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (fallback only — same family as implementer, captures context-isolation benefit only; the service will log a degraded-config warning at startup when this is selected)
 5. Deploy to Railway (see `DEPLOY.md`)
@@ -88,6 +90,40 @@ This changes the App's webhook URL only (`PATCH /app/hook/config` with the App's
 secret is untouched. To return to Railway, run the same command with the Railway URL.
 
 Check it: `curl https://<public-host>/health` returns `"service":"minsky-reviewer"`.
+
+### OpenAI on a ChatGPT plan
+
+With `REVIEWER_OPENAI_AUTH=subscription` the OpenAI provider uses a ChatGPT plan's usage through
+OpenAI's "Sign in with ChatGPT" flow, and `OPENAI_API_KEY` is not read. The default,
+`REVIEWER_OPENAI_AUTH=api-key`, is metered API usage.
+
+```
+bun scripts/openai-subscription.ts login     # one-time browser sign-in
+bun scripts/openai-subscription.ts models    # models the plan offers
+```
+
+`login` opens a browser, listens on `http://127.0.0.1:1455/auth/callback`, and writes tokens to
+`reviewer-siwc.json` in the Minsky config dir with mode 0600. The service refreshes the access token
+as needed and saves the new refresh token each time, so the sign-in lasts as long as the reviewer
+runs at least once every 30 days. Revoke it from ChatGPT's settings.
+
+Set `REVIEWER_MODEL` to a model from `models`; the plan does not offer every API model.
+
+What differs from API-key mode:
+
+- Requests go to the Responses API, streamed, and are not stored by OpenAI.
+- `max_completion_tokens` and `prompt_cache_retention` are not sent; the route rejects both.
+- Reasoning from one tool round is not carried into the next.
+- `review_timing.cost_usd` is null: a plan run has no per-token price. Token counts are recorded.
+- The plan has a usage limit shared with other ChatGPT use. When it is exhausted the review fails
+  with `SubscriptionUsageLimitError`; it is not retried, because waiting does not restore the
+  allowance.
+- Transient failures are retried up to twice, by the same rules the OpenAI SDK applies in API-key
+  mode: no response (including a connection dropped mid-stream), 408, 409, 429 and 5xx. The wait is
+  what the server asks for when that is under a minute, otherwise 0.5s doubling to 8s. Each retry
+  logs `openai.subscription_retry`.
+- A 401 triggers one token refresh and one resend, separate from the retries above.
+- A stream that arrives with HTTP 200 and then reports a failure is not retried.
 
 ## Tests
 
@@ -565,7 +601,7 @@ Auth is the MCP auth token (`MINSKY_MCP_AUTH_TOKEN`), same as `/retrigger`. Resp
 
 ## Self-hosting
 
-The service is deliberately stateless. Any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
+The service keeps no state on local disk in API-key mode, so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
 
 ## Troubleshooting
 
