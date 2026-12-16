@@ -28,6 +28,10 @@ jobs:
   cold-start-migrate:
     name: cold-start-migrate
     runs-on: ubuntu-latest
+    # packages: read lets the job pull the service image from the GHCR mirror.
+    permissions:
+      contents: read
+      packages: read
 
     services:
       postgres:
@@ -35,7 +39,14 @@ jobs:
         # and the bootstrap snapshot runs CREATE EXTENSION IF NOT EXISTS vector,
         # which requires the extension to be installable — vanilla postgres:16
         # does not ship pgvector.
-        image: pgvector/pgvector:pg16
+        #
+        # Pulled from the GHCR mirror of pgvector/pgvector:pg16 rather than
+        # Docker Hub, which rate-limits shared runners (mt#5281; the mirror is
+        # filled by mirror-ci-images.yml).
+        image: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: minsky_test
           POSTGRES_PASSWORD: minsky_test

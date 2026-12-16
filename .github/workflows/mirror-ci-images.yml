@@ -1,0 +1,73 @@
+name: Mirror CI Images
+
+# mt#5281 — keeps GHCR copies of the Docker Hub images that CI starts as
+# service containers, so PR CI does not depend on Docker Hub being willing to
+# serve an anonymous shared runner.
+#
+# Background: on 2026-12-16 every Docker Hub pull from PR CI failed with
+# `authentication required`, then `429 Too Many Requests` from
+# auth.docker.io/token. cold-start-migrate, npm-pack-install-smoke and
+# docker-build-smoke are required checks, so nothing could merge.
+#
+# A service container is started before a job's first step, so a job cannot
+# repair a missing mirror for itself. That is why these images are mirrored
+# here, ahead of time. (The bun base image is different: the build step can
+# copy a missing digest on demand — see
+# scripts/ci/docker-build-with-mirrored-base.sh.)
+#
+# Triggers:
+#   - pull_request / push to main touching this file or the copy script, so a
+#     change to the image list takes effect in the same PR that makes it.
+#   - weekly schedule, because `pg16` and `16` are mutable tags that receive
+#     patch releases.
+#   - workflow_dispatch, for a manual refresh.
+#
+# A failed refresh leaves the previous mirrored copy in place.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/mirror-ci-images.yml"
+      - "scripts/ci/mirror-image.sh"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/mirror-ci-images.yml"
+      - "scripts/ci/mirror-image.sh"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: mirror-ci-images
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: mirror (${{ matrix.image.source }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - source: pgvector/pgvector:pg16
+            dest: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+          - source: postgres:16
+            dest: ghcr.io/edobry/minsky-ci-mirror/postgres:16
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copy ${{ matrix.image.source }} to ${{ matrix.image.dest }}
+        run: scripts/ci/mirror-image.sh "${{ matrix.image.source }}" "${{ matrix.image.dest }}"

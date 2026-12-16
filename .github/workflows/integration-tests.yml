@@ -247,12 +247,20 @@ jobs:
     # Opt OUT of the nightly schedule — see check-secrets above (mt#4347).
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    # packages: read lets the job pull the service image from the GHCR mirror.
+    permissions:
+      contents: read
+      packages: read
 
     services:
       postgres:
         # pgvector image, matching cold-start-migrate.yml: the schema uses the
         # `vector` type, so `persistence migrate` fails on vanilla postgres:16.
-        image: pgvector/pgvector:pg16
+        # Pulled from the GHCR mirror of pgvector/pgvector:pg16, not Docker Hub (mt#5281).
+        image: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: minsky_test
           POSTGRES_PASSWORD: minsky_test
