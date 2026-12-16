@@ -600,7 +600,10 @@ other.
 
 **Reviewer identity matches PR author:** you've configured the reviewer App ID to be the same as the implementer App. They must be distinct Apps.
 
-**Review posts but uses Claude:** you've left `REVIEWER_PROVIDER=anthropic` which is the fallback path; switch to `openai` or `google` for real model diversity.
+**Review posts but uses Claude:** two possible reasons.
+
+- Routing off (`REVIEWER_ROUTE_BY_AUTHOR` unset): you've left `REVIEWER_PROVIDER=anthropic`, which is the fallback path; switch to `openai` or `google` for real model diversity.
+- Routing on: a Claude review can be intended whatever `REVIEWER_PROVIDER` is. A pull request whose commits carry an OpenAI `Co-Authored-By` trailer is sent to Claude first, and any review falls back to Claude when the OpenAI plan has no usage left. Changing `REVIEWER_PROVIDER` does not change that. Check the `reviewer_route_selected` log line for the pull request (`implementerFamily`, `providers`) and the review header, which says when the review is a fallback.
 
 **Merged PRs not auto-syncing to DONE (mt#1614 recovery layer silent):** if PRs merge cleanly on GitHub but their Minsky tasks stay at IN-REVIEW, the recovery layer is not active. Tail `railway logs` and check for one of two distinct causes:
 
