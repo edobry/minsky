@@ -595,7 +595,7 @@ Auth is the MCP auth token (`MINSKY_MCP_AUTH_TOKEN`), same as `/retrigger`. Resp
 
 ## Self-hosting
 
-The service is deliberately stateless. Any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
+The service keeps no state on local disk in API-key mode, so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
 
 ## Troubleshooting
 

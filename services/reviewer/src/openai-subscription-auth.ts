@@ -7,8 +7,9 @@
  * handing the new access token out, and serializes refreshes so two reviews running at
  * once cannot both spend the same single-use refresh token.
  *
- * Serialization is per process. Two reviewer processes sharing one token file could still
- * race; the service runs as a single process.
+ * Serialization is per token source, so every caller in a process must share one source per
+ * token file: use `sharedSubscriptionTokenSource`. Two reviewer processes sharing one token file
+ * could still race; the service runs as a single process.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -153,4 +154,20 @@ export function createSubscriptionTokenSource(
       return serialized(store.read()?.accessToken);
     },
   };
+}
+
+const sharedSources = new Map<string, SubscriptionTokenSource>();
+
+/**
+ * The process-wide token source for a token file. Concurrent reviews must go through the same
+ * source, or each would refresh on its own and the second would present a refresh token the
+ * first had already spent.
+ */
+export function sharedSubscriptionTokenSource(path: string): SubscriptionTokenSource {
+  let source = sharedSources.get(path);
+  if (!source) {
+    source = createSubscriptionTokenSource(createFileTokenStore(path));
+    sharedSources.set(path, source);
+  }
+  return source;
 }

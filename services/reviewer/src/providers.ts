@@ -31,10 +31,10 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
 import {
-  createFileTokenStore,
-  createSubscriptionTokenSource,
+  sharedSubscriptionTokenSource,
   subscriptionTokenFilePath,
 } from "./openai-subscription-auth";
+import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 import {
   evaluateConcludeReviewCall,
   DEFAULT_MAX_CONCLUDE_REVIEW_REJECTIONS,
@@ -1980,6 +1980,9 @@ export async function callOpenAIWithClient(
         finally_emitted: forced.emitted,
       });
     } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
       log.info("reviewer.doc_impact_reminder", {
         event: "reviewer.doc_impact_reminder",
         provider: "openai",
@@ -2065,6 +2068,9 @@ export async function callOpenAIWithClient(
         gate_branch: gateBranch,
       });
     } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
       // API error (network, rate limit, etc.) on the forced call. Log and
       // fall through; composition-side recovery handles the missing event.
       log.info("reviewer.conclude_review_reminder", {
@@ -2130,6 +2136,9 @@ export async function callOpenAIWithClient(
         ...(fields.skipReason ? { skip_reason: fields.skipReason } : {}),
       });
     } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
       // API error (network, rate limit, timeout) on the forced call. Log and
       // fall through; the mt#2685 recovery pass supplies the placeholder
       // finding downstream exactly as it does today.
@@ -2417,9 +2426,7 @@ async function callOpenAI(
   const onSubscription = config.openaiAuth === "subscription";
   const client: ReviewerChatClient = onSubscription
     ? createResponsesChatClient(
-        createSubscriptionTokenSource(
-          createFileTokenStore(subscriptionTokenFilePath(process.env, homedir()))
-        )
+        sharedSubscriptionTokenSource(subscriptionTokenFilePath(process.env, homedir()))
       )
     : createReviewerOpenAIClient(config.providerApiKey);
   const output = await callOpenAIWithClient(

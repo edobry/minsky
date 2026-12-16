@@ -8,6 +8,7 @@ import {
 } from "./openai-responses-client";
 import {
   createSubscriptionTokenSource,
+  sharedSubscriptionTokenSource,
   OPENAI_SUBSCRIPTION_TOKEN_URL,
   type SubscriptionTokenState,
   type SubscriptionTokenStore,
@@ -19,6 +20,7 @@ import { timingTokenFields } from "./token-cost";
 const MODEL = "gpt-6.3-astra";
 const CONCLUDE = "conclude_review";
 const APPROVE_ARGS = '{"verdict":"approve"}';
+const CONCLUDE_ARGS = JSON.stringify({ event: "APPROVE", summary: "No blocking issues." });
 const ITEM_DONE = "response.output_item.done";
 const COMPLETED = "response.completed";
 
@@ -195,13 +197,11 @@ describe("createResponsesChatClient", () => {
     forceRefresh: async () => "token-b",
   };
 
-  test("a forced pass runs through the unchanged review loop", async () => {
+  test("a pinned tool_choice is sent in the form the route accepts", async () => {
     const requests: Array<Record<string, unknown>> = [];
     const client = createResponsesChatClient(tokens, async (_url, init) => {
       requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      return new Response(sse(functionCallStream(CONCLUDE, APPROVE_ARGS)), {
-        status: 200,
-      });
+      return new Response(sse(functionCallStream(CONCLUDE, CONCLUDE_ARGS)), { status: 200 });
     });
 
     const completion = await client.chat.completions.create({
@@ -213,6 +213,72 @@ describe("createResponsesChatClient", () => {
 
     expect(requests[0]?.["tool_choice"]).toEqual({ type: "function", name: CONCLUDE });
     expect(completion.choices[0]?.message.tool_calls?.[0]?.function.name).toBe(CONCLUDE);
+  });
+
+  // The model answers the tool round with prose and no conclusion, so the review loop
+  // must reach its forced conclude pass. Only a request pinning conclude_review gets one.
+  function loopFetch(requests: Array<Record<string, unknown>>, onPinnedConclude: () => Response) {
+    return async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      requests.push(body);
+      const choice = body["tool_choice"] as { name?: string } | string | undefined;
+      if (typeof choice === "object" && choice?.name === CONCLUDE) return onPinnedConclude();
+      return new Response(
+        sse([
+          {
+            type: ITEM_DONE,
+            item: { type: "message", content: [{ type: "output_text", text: "Prose only." }] },
+          },
+          { type: COMPLETED, response: { id: "r", usage: { input_tokens: 5, output_tokens: 2 } } },
+        ]),
+        { status: 200 }
+      );
+    };
+  }
+
+  const loopTools = { readFile: async () => null, listDirectory: async () => null };
+
+  test("the review loop's forced conclude pass works over the client", async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    const client = createResponsesChatClient(
+      tokens,
+      loopFetch(
+        requests,
+        () => new Response(sse(functionCallStream(CONCLUDE, CONCLUDE_ARGS)), { status: 200 })
+      )
+    );
+
+    const output = await callOpenAIWithClient(client, MODEL, "system", "user", loopTools);
+
+    const pinned = requests.filter(
+      (body) => (body["tool_choice"] as { name?: string } | undefined)?.name === CONCLUDE
+    );
+    expect(pinned).toHaveLength(1);
+    expect(output.toolCalls.find((call) => call.name === CONCLUDE)?.args).toEqual(
+      JSON.parse(CONCLUDE_ARGS)
+    );
+  });
+
+  test("plan exhaustion during a forced pass fails the review instead of posting a partial one", async () => {
+    const client = createResponsesChatClient(
+      tokens,
+      loopFetch(
+        [],
+        () =>
+          new Response(
+            sse([
+              {
+                type: "response.failed",
+                response: { error: { code: "subscription_sharing_usage_limit_exceeded" } },
+              },
+            ]),
+            { status: 200 }
+          )
+      )
+    );
+    await expect(
+      callOpenAIWithClient(client, MODEL, "system", "user", loopTools)
+    ).rejects.toBeInstanceOf(SubscriptionUsageLimitError);
   });
 
   test("the no-tools review path works end to end over the client", async () => {
@@ -352,6 +418,14 @@ describe("createSubscriptionTokenSource", () => {
   test("with no sign-in on file, it says how to sign in", async () => {
     const source = createSubscriptionTokenSource({ read: () => null, write: () => {} });
     await expect(source.getAccessToken()).rejects.toThrow(/openai-subscription\.ts login/);
+  });
+});
+
+describe("sharedSubscriptionTokenSource", () => {
+  test("returns one source per token file, so concurrent reviews share a refresh", () => {
+    const a = sharedSubscriptionTokenSource("/nonexistent/a.json");
+    expect(sharedSubscriptionTokenSource("/nonexistent/a.json")).toBe(a);
+    expect(sharedSubscriptionTokenSource("/nonexistent/b.json")).not.toBe(a);
   });
 });
 
