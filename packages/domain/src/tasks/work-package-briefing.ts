@@ -18,6 +18,8 @@
  */
 
 /** Origins legal at CREATE time — "release" is minted only by the release path. */
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
+
 export const WORK_PACKAGE_CREATE_ORIGINS = ["groomed", "succession"] as const;
 export type WorkPackageCreateOrigin = (typeof WORK_PACKAGE_CREATE_ORIGINS)[number];
 
@@ -284,8 +286,4 @@ function findSectionRange(
 
 function collapseLines(text: string): string {
   return text.replace(/\s*\n+\s*/g, " ").trim();
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

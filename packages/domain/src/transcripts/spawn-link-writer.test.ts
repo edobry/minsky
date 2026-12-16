@@ -90,7 +90,7 @@ describe("extractMinskySessionIdFromPrompt", () => {
 
   // mt#2756 R1 (reviewer finding): explicit `[`/`]` coverage — square brackets
   // are regex metacharacters (character-class delimiters) that a naive escape
-  // could miss. escapeRegExpLiteral's character class explicitly includes
+  // could miss. escapeRegExp's (@minsky/shared/escape-regexp) character class explicitly includes
   // both `[` and `\]`, matching the canonical MDN escapeRegExp form.
   test("escapes a literal '[' in a custom sessionsDir", () => {
     const weirdDir = "/state[env=staging]/sessions";

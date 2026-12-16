@@ -134,6 +134,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { calibrationLogPath, logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import { nominate } from "../../packages/domain/src/detectors/embedding-nomination";
 import type {
@@ -302,10 +303,6 @@ function collectStrings(value: unknown, out: string[]): void {
   }
 }
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 /**
  * Extract `Skill` tool invocation names ANYWHERE in `lines` — the whole-
  * session widening of `substrate-bypass-detector.ts`'s turn-scoped
@@ -459,7 +456,7 @@ export function extractSkillKeywords(skillName: string, description: string): st
 function findKeywordOverlap(texts: string[], keywords: string[]): string | undefined {
   const haystack = texts.join(" \n ").toLowerCase();
   for (const kw of keywords) {
-    const re = new RegExp(`\\b${escapeRegex(kw)}\\b`, "i");
+    const re = new RegExp(`\\b${escapeRegExp(kw)}\\b`, "i");
     if (re.test(haystack)) return kw;
   }
   return undefined;
@@ -516,7 +513,7 @@ export function findAllKeywordOverlaps(
   const haystack = texts.join(" \n ").toLowerCase();
   const hits: KeywordHit[] = [];
   for (const kw of keywords) {
-    const re = new RegExp(`\\b${escapeRegex(kw)}\\b`, "i");
+    const re = new RegExp(`\\b${escapeRegExp(kw)}\\b`, "i");
     if (re.test(haystack)) {
       hits.push({
         skill,

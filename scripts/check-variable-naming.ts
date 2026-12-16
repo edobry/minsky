@@ -2,6 +2,7 @@
 
 import { readFileSync, readdirSync, statSync } from "fs";
 import { join, extname } from "path";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 interface VariableNamingIssue {
   file: string;
@@ -31,15 +32,6 @@ function getAllTsFiles(dir: string): string[] {
 
   traverse(dir);
   return files;
-}
-
-/**
- * Escape regex metacharacters in an identifier before interpolating it into a
- * pattern. `$` is a legal JS/TS identifier character and would otherwise act as
- * an end-anchor, silently changing what the pattern matches (PR #3454 R1).
- */
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**

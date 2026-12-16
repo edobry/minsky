@@ -11,6 +11,7 @@
     ".": "./src/index.ts",
     "./safe-truncate": "./src/safe-truncate.ts",
     "./strip-ansi": "./src/strip-ansi.ts",
+    "./escape-regexp": "./src/escape-regexp.ts",
     "./harness-markup": "./src/harness-markup.ts",
     "./dispatch-stamp": "./src/dispatch-stamp.ts",
     "./minsky-notices": "./src/minsky-notices.ts",
