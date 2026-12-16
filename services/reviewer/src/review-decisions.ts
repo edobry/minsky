@@ -61,9 +61,9 @@ export function decidePostSanitizeOutcome(
  *
  * Gates on two axes (mt#1126 MVP + mt#1216 fork-access probe):
  *
- *   1) Provider capability — only OpenAI has a tool-use loop wired up.
- *      Gemini and Anthropic fall back to the no-tools path with a warning
- *      log at the caller site.
+ *   1) Provider capability — OpenAI has a tool-use loop; Anthropic in subscription
+ *      mode gets the same tools through the `claude` CLI. Other configurations do not.
+ *      Those fall back to the no-tools path with a warning log at the caller site.
  *
  *   2) Fork accessibility — the reviewer App is installed on the base repo;
  *      it may not have read access to forks. Public forks are typically
@@ -82,10 +82,13 @@ export async function decideToolsActive(
   pr: Pick<PullRequestContext, "number" | "isForkedPR">,
   probeForkAccess: () => Promise<boolean>
 ): Promise<{ toolsActive: boolean; reason?: string }> {
-  if (config.provider !== "openai") {
+  const supportsFileTools =
+    config.provider === "openai" ||
+    (config.provider === "anthropic" && config.anthropicAuth === "subscription");
+  if (!supportsFileTools) {
     return {
       toolsActive: false,
-      reason: `provider ${config.provider} does not yet support reviewer tools (mt#1126 MVP is OpenAI-only)`,
+      reason: `provider ${config.provider} does not support reviewer tools in this configuration`,
     };
   }
   if (!pr.isForkedPR) {
@@ -106,8 +109,8 @@ export async function decideToolsActive(
  * verification, documentation impact, conclusion) instead of prose.
  *
  * OpenAI does when its tool loop is active. The Anthropic provider does in subscription
- * mode, where the `claude` CLI returns one schema-constrained object; that path has no
- * file tools, so it is structured even though `toolsActive` is false.
+ * mode, where the `claude` CLI returns one schema-constrained object whether or not it has
+ * file tools for the pull request.
  *
  * Exported for tests.
  */
