@@ -35,21 +35,10 @@
 import { isValidAgentId } from "./format";
 import { KNOWN_KINDS } from "./kinds";
 import { readConversationMapping, resolveHarnessPid } from "@minsky/shared/conversation-pid-map";
+import { UUID_RE } from "@minsky/shared/constants";
 
 /** Env var Claude Code sets on every MCP server process it spawns. */
 export const CLAUDE_CODE_SESSION_ID_ENV = "CLAUDE_CODE_SESSION_ID";
-
-/**
- * UUID shape check (RFC-4122 textual form, case-insensitive). Conservative on
- * purpose: only stamp when the value is unambiguously a conversation UUID;
- * anything else falls through rather than fabricating an id.
- *
- * Deliberately accepts ANY RFC-4122 variant rather than gating on v4: Claude
- * Code does not document a version guarantee for its conversation ids, and a
- * future switch (e.g. to time-ordered v7) should keep working without a change
- * here. Non-UUID shapes are still rejected.
- */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Build the Layer-2/3 agentId for a raw conversation UUID, or null when the

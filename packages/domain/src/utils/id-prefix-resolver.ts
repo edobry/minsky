@@ -26,15 +26,13 @@
 
 import { sql, eq } from "drizzle-orm";
 import { parseShortId, formatShortId, normalizeShortIdPrefix } from "./short-id";
+import { UUID_RE } from "@minsky/shared/constants";
 
 /** Minimum prefix length accepted for a prefix-resolution lookup. */
 export const MIN_ID_PREFIX_LENGTH = 8;
 
 /** Maximum number of candidates listed in an ambiguity error. */
 const MAX_AMBIGUOUS_CANDIDATES = 10;
-
-/** Canonical (lowercase, dashed) UUID shape — matched to detect full-UUID passthrough. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A hex-or-dash fragment — the only shape eligible for a prefix LIKE query. */
 const HEX_FRAGMENT_RE = /^[0-9a-f-]+$/i;
