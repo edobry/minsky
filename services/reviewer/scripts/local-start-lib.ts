@@ -1,10 +1,8 @@
 /**
  * Pure helpers for `local-start.ts` (mt#5249). No I/O — every decision the
  * launcher makes about WHERE a value comes from is computed here so it can be
- * tested without a Postgres, a Pulumi login, or a GitHub App key.
+ * tested without a database, a Pulumi login, or a GitHub App key.
  */
-
-export const DEFAULT_LOCAL_DB_URL = "postgresql://localhost:5432/minsky_reviewer";
 
 /** Env vars whose values must never be printed, even partially. */
 export const SECRET_ENV_VARS = [
@@ -23,38 +21,23 @@ export const EARLY_RUN_DEFAULTS: Readonly<Record<string, string>> = {
   PR_WATCH_ENABLED: "false",
 };
 
-export interface LocalDbTarget {
-  host: string;
-  port: string;
-  database: string;
-  /** Only a loopback host is created automatically; a remote DB is never touched. */
-  isLocal: boolean;
-}
-
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-
 /**
- * Parse a Postgres URL into the parts `createdb` needs. Returns null for a
- * string that is not a postgres URL — the caller then skips DB creation and
- * lets the server's own connection error speak.
+ * A credential-free label for a Postgres URL (`host:port/db`), for logging
+ * which database the launcher picked. The URL itself is a secret: it usually
+ * carries a password.
  */
-export function parseDbTarget(url: string): LocalDbTarget | null {
+export function describeDbTarget(url: string): string {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return null;
+    return "unparseable URL";
   }
-  if (parsed.protocol !== "postgresql:" && parsed.protocol !== "postgres:") return null;
+  if (parsed.protocol !== "postgresql:" && parsed.protocol !== "postgres:") {
+    return "non-postgres URL";
+  }
   const database = decodeURIComponent(parsed.pathname.replace(/^\//, ""));
-  if (!database) return null;
-  const host = parsed.hostname || "localhost";
-  return {
-    host,
-    port: parsed.port || "5432",
-    database,
-    isLocal: LOOPBACK_HOSTS.has(host),
-  };
+  return `${parsed.hostname || "localhost"}:${parsed.port || "5432"}/${database}`;
 }
 
 /**
@@ -70,11 +53,6 @@ export function applyEarlyRunDefaults(env: Record<string, string | undefined>): 
     }
   }
   return applied;
-}
-
-/** `createdb` exits 1 with this text when the database is already there. */
-export function isAlreadyExistsError(stderr: string): boolean {
-  return /already exists/i.test(stderr);
 }
 
 /** The Minsky config dir: `$XDG_CONFIG_HOME/minsky`, else `<home>/.config/minsky`. */

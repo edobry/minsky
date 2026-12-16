@@ -46,28 +46,26 @@ Railway-hosted service (stateless, this package)
 
 ## Local development
 
-The reviewer can run on a workstation against a local Postgres, with GitHub's webhooks
+The reviewer can run on a workstation against the same Postgres Minsky uses, with GitHub's webhooks
 reaching it through a [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) URL (mt#5249).
 The Railway deploy path is unchanged; pointing the App's webhook back at Railway restores it.
 
-**Prerequisites:** a local Postgres (e.g. Homebrew `postgresql@17`), Tailscale logged in, and
+**Prerequisites:** a working Minsky config (`persistence.postgres.connectionString`), Tailscale logged in, and
 the reviewer App's credentials in the Minsky config dir (`~/.config/minsky/minsky-reviewer.json`
 and `.pem`). The webhook secret is read from the Pulumi prod stack, so `pulumi whoami` must succeed.
 
 ```
 cd services/reviewer
 cp .env.local.example .env.local        # gitignored; Bun loads it automatically
-bun scripts/local-start.ts --funnel     # create DB, resolve creds, funnel PORT, start server
+bun scripts/local-start.ts --funnel     # resolve DB + creds, funnel PORT, start server
 ```
 
-`local-start.ts` creates the `minsky_reviewer` database if missing, resolves the App id,
+`local-start.ts` takes the database URL from the Minsky config (the reviewer keeps its own tables
+and migration ledger there, as it did on the shared hosted database), resolves the App id,
 installation id, private key and webhook secret without printing them, keeps the sweeper and
 PR-watch loops off (`MERGE_STATE_SWEEPER_ENABLED=false`, `PR_WATCH_ENABLED=false`) unless you set
 them, and wraps the server in `caffeinate -is` on macOS so the host does not sleep while serving.
 The first `--funnel` run on a tailnet prints a consent link to enable Funnel; open it once and re-run.
-
-If pgvector is not available to your Postgres (Homebrew's bottle targets `postgresql@18`+), the
-domain container logs `domain_container_boot_failed` and reviews still run without it.
 
 **Pointing GitHub at the local instance** (dry run first; `--execute` applies):
 
