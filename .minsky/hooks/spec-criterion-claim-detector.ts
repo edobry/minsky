@@ -53,6 +53,7 @@ import { readAuthoredSpecText, readSpecFileFromDisk } from "./authored-spec-text
 import type { SpecTextRead } from "./authored-spec-text";
 import { logEvaluationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * The full elision pass SC7 specifies: markdown non-prose (code spans, fenced
@@ -344,10 +345,7 @@ export function renderWorstCase(): string {
 
 function isOverridden(): string | undefined {
   const value = process.env[OVERRIDE_ENV_VAR];
-  if (value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes") {
-    return value;
-  }
-  return undefined;
+  return isTruthyEnvValue(value) ? value : undefined;
 }
 
 // mt#4752: routed through the shared helper, which derives the filename from

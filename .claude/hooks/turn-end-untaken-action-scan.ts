@@ -52,6 +52,7 @@ import {
   findToolCallsWithResults,
   findToolUseInputs,
 } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_UNTAKEN_ACTION";
 
@@ -91,8 +92,7 @@ export function appendEvaluationRecord(cwd: string, record: Record<string, unkno
 }
 
 function isEvaluationSkipped(): boolean {
-  const value = process.env[EVALUATION_SKIP_ENV_VAR];
-  return value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes";
+  return isTruthyEnvValue(process.env[EVALUATION_SKIP_ENV_VAR]);
 }
 
 /**
