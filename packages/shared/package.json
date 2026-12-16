@@ -39,6 +39,8 @@
     "./tool-effect": "./src/tool-effect.ts",
     "./credential-request": "./src/credential-request.ts",
     "./app-grant-request": "./src/app-grant-request.ts",
-    "./memory-tag-namespaces": "./src/memory-tag-namespaces.ts"
+    "./memory-tag-namespaces": "./src/memory-tag-namespaces.ts",
+    "./is-object": "./src/is-object.ts",
+    "./truncate-with-marker": "./src/truncate-with-marker.ts"
   }
 }
