@@ -30,6 +30,7 @@ import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
+import { isSdkRetryableStatus } from "./openai-retry-policy";
 import {
   sharedSubscriptionTokenSource,
   subscriptionTokenFilePath,
@@ -2235,16 +2236,7 @@ export const OPENAI_SDK_TIMEOUT_MS = 10 * 60 * 1000;
  */
 type FetchLike = OpenAICore.Fetch;
 
-/**
- * Statuses the OpenAI SDK retries internally, verified against the installed
- * openai@4.104.0 `core.js#shouldRetry` rather than taken from the docs: 408
- * (request timeout), 409 (lock timeout), 429 (rate limit), and any >= 500.
- * Connection errors are retried too, on a separate branch that never yields a
- * response and so cannot be observed here.
- */
-export function isSdkRetryableStatus(status: number): boolean {
-  return status === 408 || status === 409 || status === 429 || status >= 500;
-}
+export { isSdkRetryableStatus };
 
 /**
  * Render the fetch target for a log line.
@@ -2426,7 +2418,20 @@ async function callOpenAI(
   const onSubscription = config.openaiAuth === "subscription";
   const client: ReviewerChatClient = onSubscription
     ? createResponsesChatClient(
-        sharedSubscriptionTokenSource(subscriptionTokenFilePath(process.env, homedir()))
+        sharedSubscriptionTokenSource(subscriptionTokenFilePath(process.env, homedir())),
+        undefined,
+        {
+          maxRetries: OPENAI_SDK_MAX_RETRIES,
+          onRetry: ({ retry, status, delayMs }) => {
+            log.warn("openai.subscription_retry", {
+              event: "openai.subscription_retry",
+              retry,
+              status,
+              delayMs: Math.round(delayMs),
+              maxRetries: OPENAI_SDK_MAX_RETRIES,
+            });
+          },
+        }
       )
     : createReviewerOpenAIClient(config.providerApiKey);
   const output = await callOpenAIWithClient(

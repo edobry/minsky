@@ -21,6 +21,7 @@ import {
   OPENAI_SUBSCRIPTION_API_BASE,
   type SubscriptionTokenSource,
 } from "./openai-subscription-auth";
+import { SDK_DEFAULT_MAX_RETRIES, retryDelayMs, shouldRetryResponse } from "./openai-retry-policy";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 
 type ChatCompletion = OpenAI.Chat.Completions.ChatCompletion;
@@ -296,45 +297,118 @@ function usageLimitCode(body: string): string | undefined {
   }
 }
 
+/** One retry the client is about to make. `status` is null when no response arrived. */
+export interface ResponsesRetryInfo {
+  /** 1-based: 1 is the first retry. */
+  retry: number;
+  status: number | null;
+  delayMs: number;
+}
+
+export interface ResponsesClientOptions {
+  /** Retries after the first attempt. Defaults to the SDK's 2; 0 disables them. */
+  maxRetries?: number;
+  onRetry?: (info: ResponsesRetryInfo) => void;
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
+}
+
+type SendOutcome =
+  | { kind: "response"; status: number; ok: boolean; headers: Headers; text: string }
+  | { kind: "connection"; error: unknown };
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
- * A chat client backed by plan usage. A 401 triggers exactly one forced token refresh and
- * one retry; any other non-2xx response is thrown with its body.
+ * A chat client backed by plan usage. A 401 triggers exactly one forced token refresh,
+ * which does not count against the retries below.
+ *
+ * Retries follow the OpenAI SDK's rules (see `openai-retry-policy.ts`): a request that
+ * yields no response, or a 408 / 409 / 429 / 5xx, is sent again after a backoff. Never
+ * retried: a caller abort, a plan usage limit (waiting does not restore it), and a stream
+ * that arrives with HTTP 200 and then reports a failure.
  */
 export function createResponsesChatClient(
   tokens: SubscriptionTokenSource,
-  fetchImpl: FetchLike = (input, init) => fetch(input, init)
+  fetchImpl: FetchLike = (input, init) => fetch(input, init),
+  options: ResponsesClientOptions = {}
 ): ReviewerChatClient {
-  async function post(
+  const maxRetries = options.maxRetries ?? SDK_DEFAULT_MAX_RETRIES;
+  const sleep = options.sleep ?? defaultSleep;
+
+  async function send(
     body: ResponsesRequestBody,
     token: string,
     signal: AbortSignal | undefined
-  ): Promise<Response> {
-    return fetchImpl(`${OPENAI_SUBSCRIPTION_API_BASE}/responses`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal,
-    });
+  ): Promise<SendOutcome> {
+    try {
+      const response = await fetchImpl(`${OPENAI_SUBSCRIPTION_API_BASE}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      });
+      // The body is read here so a connection dropped mid-stream counts as no response.
+      const text = await response.text();
+      return {
+        kind: "response",
+        status: response.status,
+        ok: response.ok,
+        headers: response.headers,
+        text,
+      };
+    } catch (error) {
+      return { kind: "connection", error };
+    }
   }
 
   return {
     chat: {
       completions: {
-        async create(params, options) {
+        async create(params, requestOptions) {
           const body = toResponsesRequest(params);
-          let response = await post(body, await tokens.getAccessToken(), options?.signal);
-          if (response.status === HTTP_UNAUTHORIZED) {
-            response = await post(body, await tokens.forceRefresh(), options?.signal);
-          }
-          const text = await response.text();
-          if (!response.ok) {
-            const limitCode = usageLimitCode(text);
-            if (limitCode) throw new SubscriptionUsageLimitError(PROVIDER_LABEL, limitCode);
-            throw new Error(
-              `OpenAI Responses request failed (HTTP ${response.status}): ${safeTruncate(text, ERROR_BODY_LIMIT, "head")}`
+          const signal = requestOptions?.signal;
+          let token = await tokens.getAccessToken();
+          let refreshed = false;
+
+          for (let attempt = 0; ; attempt += 1) {
+            let outcome = await send(body, token, signal);
+            if (outcome.kind === "response" && outcome.status === HTTP_UNAUTHORIZED && !refreshed) {
+              refreshed = true;
+              token = await tokens.forceRefresh();
+              outcome = await send(body, token, signal);
+            }
+
+            if (outcome.kind === "response" && outcome.ok) {
+              return foldResponsesStream(parseSseEvents(outcome.text), params.model);
+            }
+            if (outcome.kind === "response") {
+              const limitCode = usageLimitCode(outcome.text);
+              if (limitCode) throw new SubscriptionUsageLimitError(PROVIDER_LABEL, limitCode);
+            }
+
+            const retryable =
+              outcome.kind === "connection" || shouldRetryResponse(outcome.status, outcome.headers);
+            if (!retryable || attempt >= maxRetries || signal?.aborted) {
+              if (outcome.kind === "connection") throw outcome.error;
+              throw new Error(
+                `OpenAI Responses request failed (HTTP ${outcome.status}): ${safeTruncate(outcome.text, ERROR_BODY_LIMIT, "head")}`
+              );
+            }
+
+            const delayMs = retryDelayMs(
+              attempt,
+              outcome.kind === "response" ? outcome.headers : undefined,
+              options.random
             );
+            options.onRetry?.({
+              retry: attempt + 1,
+              status: outcome.kind === "response" ? outcome.status : null,
+              delayMs,
+            });
+            await sleep(delayMs);
           }
-          return foldResponsesStream(parseSseEvents(text), params.model);
         },
       },
     },

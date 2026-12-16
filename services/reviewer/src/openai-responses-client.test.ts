@@ -13,11 +13,13 @@ import {
   type SubscriptionTokenState,
   type SubscriptionTokenStore,
 } from "./openai-subscription-auth";
+import { retryDelayMs } from "./openai-retry-policy";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 import { callOpenAIWithClient } from "./providers";
 import { timingTokenFields } from "./token-cost";
 
 const MODEL = "gpt-6.3-astra";
+const LIMIT_EXCEEDED_CODE = "subscription_sharing_usage_limit_exceeded";
 const CONCLUDE = "conclude_review";
 const APPROVE_ARGS = '{"verdict":"approve"}';
 const CONCLUDE_ARGS = JSON.stringify({ event: "APPROVE", summary: "No blocking issues." });
@@ -172,7 +174,7 @@ describe("foldResponsesStream", () => {
       {
         type: "response.failed",
         response: {
-          error: { code: "subscription_sharing_usage_limit_exceeded", message: "limit" },
+          error: { code: LIMIT_EXCEEDED_CODE, message: "limit" },
         },
       },
     ];
@@ -269,7 +271,7 @@ describe("createResponsesChatClient", () => {
             sse([
               {
                 type: "response.failed",
-                response: { error: { code: "subscription_sharing_usage_limit_exceeded" } },
+                response: { error: { code: LIMIT_EXCEEDED_CODE } },
               },
             ]),
             { status: 200 }
@@ -335,6 +337,172 @@ describe("createResponsesChatClient", () => {
     await expect(
       client.chat.completions.create({ model: MODEL, messages: [{ role: "user", content: "x" }] })
     ).rejects.toBeInstanceOf(SubscriptionUsageLimitError);
+  });
+});
+
+describe("createResponsesChatClient retries", () => {
+  const tokens = {
+    getAccessToken: async () => "token-a",
+    forceRefresh: async () => "token-b",
+  };
+  const REQUEST = { model: MODEL, messages: [{ role: "user" as const, content: "x" }] };
+  const okResponse = () =>
+    new Response(sse(functionCallStream(CONCLUDE, CONCLUDE_ARGS)), { status: 200 });
+
+  /** A client whose transport plays `steps` in order, recording waits and retry notices. */
+  function scripted(steps: Array<() => Response | Promise<Response>>, maxRetries?: number) {
+    const waits: number[] = [];
+    const notices: Array<{ retry: number; status: number | null }> = [];
+    let calls = 0;
+    const client = createResponsesChatClient(
+      tokens,
+      async () => {
+        const step = steps[Math.min(calls, steps.length - 1)];
+        calls += 1;
+        if (!step) throw new Error("no scripted step");
+        return step();
+      },
+      {
+        maxRetries,
+        random: () => 0,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+        onRetry: ({ retry, status }) => notices.push({ retry, status }),
+      }
+    );
+    return { client, waits, notices, calls: () => calls };
+  }
+
+  test("a server error is retried and the review call succeeds", async () => {
+    const run = scripted([() => new Response("upstream", { status: 503 }), okResponse]);
+    const completion = await run.client.chat.completions.create(REQUEST);
+    expect(completion.choices[0]?.message.tool_calls?.[0]?.function.name).toBe(CONCLUDE);
+    expect(run.calls()).toBe(2);
+    expect(run.waits).toEqual([500]);
+    expect(run.notices).toEqual([{ retry: 1, status: 503 }]);
+  });
+
+  test("a rate limit is retried after the wait the server asks for", async () => {
+    const run = scripted([
+      () => new Response("slow down", { status: 429, headers: { "retry-after": "2" } }),
+      okResponse,
+    ]);
+    await run.client.chat.completions.create(REQUEST);
+    expect(run.calls()).toBe(2);
+    expect(run.waits).toEqual([2000]);
+  });
+
+  test("a request that yields no response is retried", async () => {
+    const run = scripted([
+      () => {
+        throw new TypeError("socket hang up");
+      },
+      okResponse,
+    ]);
+    await run.client.chat.completions.create(REQUEST);
+    expect(run.calls()).toBe(2);
+    expect(run.notices).toEqual([{ retry: 1, status: null }]);
+  });
+
+  test("a connection dropped while the body streams is retried", async () => {
+    const broken = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError("terminated"));
+          },
+        }),
+        { status: 200 }
+      );
+    const run = scripted([broken, okResponse]);
+    await run.client.chat.completions.create(REQUEST);
+    expect(run.calls()).toBe(2);
+  });
+
+  test("it gives up after the retry budget, with backoff doubling", async () => {
+    const run = scripted([() => new Response("still down", { status: 500 })]);
+    await expect(run.client.chat.completions.create(REQUEST)).rejects.toThrow("HTTP 500");
+    expect(run.calls()).toBe(3);
+    expect(run.waits).toEqual([500, 1000]);
+  });
+
+  test("a plan usage limit is not retried", async () => {
+    const run = scripted([
+      () => new Response(JSON.stringify({ error: { code: LIMIT_EXCEEDED_CODE } }), { status: 429 }),
+    ]);
+    await expect(run.client.chat.completions.create(REQUEST)).rejects.toBeInstanceOf(
+      SubscriptionUsageLimitError
+    );
+    expect(run.calls()).toBe(1);
+  });
+
+  test("a client error is not retried", async () => {
+    const run = scripted([() => new Response("bad request", { status: 400 })]);
+    await expect(run.client.chat.completions.create(REQUEST)).rejects.toThrow("HTTP 400");
+    expect(run.calls()).toBe(1);
+  });
+
+  test("the server's explicit do-not-retry answer is obeyed", async () => {
+    const run = scripted([
+      () => new Response("no", { status: 500, headers: { "x-should-retry": "false" } }),
+    ]);
+    await expect(run.client.chat.completions.create(REQUEST)).rejects.toThrow("HTTP 500");
+    expect(run.calls()).toBe(1);
+  });
+
+  test("an aborted call is not retried", async () => {
+    const controller = new AbortController();
+    const run = scripted([
+      () => {
+        controller.abort();
+        throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      },
+    ]);
+    await expect(
+      run.client.chat.completions.create(REQUEST, { signal: controller.signal })
+    ).rejects.toThrow("aborted");
+    expect(run.calls()).toBe(1);
+    expect(run.waits).toEqual([]);
+  });
+
+  test("a 401 refresh does not use up a retry", async () => {
+    let calls = 0;
+    const client = createResponsesChatClient(
+      tokens,
+      async () => {
+        calls += 1;
+        if (calls === 1) return new Response("{}", { status: 401 });
+        if (calls === 2) return new Response("down", { status: 502 });
+        return okResponse();
+      },
+      { maxRetries: 1, sleep: async () => {}, random: () => 0 }
+    );
+    await client.chat.completions.create(REQUEST);
+    expect(calls).toBe(3);
+  });
+});
+
+describe("retryDelayMs", () => {
+  test("backoff doubles from half a second and caps at eight", () => {
+    const none = () => 0;
+    expect([0, 1, 2, 3, 4, 5].map((i) => retryDelayMs(i, undefined, none))).toEqual([
+      500, 1000, 2000, 4000, 8000, 8000,
+    ]);
+  });
+
+  test("jitter shortens the wait by at most a quarter", () => {
+    expect(retryDelayMs(0, undefined, () => 1)).toBe(375);
+  });
+
+  test("a requested wait of a minute or more falls back to backoff", () => {
+    const headers = new Headers({ "retry-after": "120" });
+    expect(retryDelayMs(0, headers, () => 0)).toBe(500);
+  });
+
+  test("retry-after-ms wins over retry-after", () => {
+    const headers = new Headers({ "retry-after-ms": "250", "retry-after": "9" });
+    expect(retryDelayMs(0, headers, () => 0)).toBe(250);
   });
 });
 
