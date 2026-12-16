@@ -1,22 +1,30 @@
-import { describe, test, expect, afterEach } from "bun:test";
+import { describe, test, expect, afterEach, beforeEach } from "bun:test";
 import { homedir } from "os";
 import { join } from "path";
 
 import { getMinskyStateDirWithOverride } from "./paths";
 
-const ORIGINAL_MINSKY_STATE_DIR = process.env.MINSKY_STATE_DIR;
-const ORIGINAL_XDG_STATE_HOME = process.env.XDG_STATE_HOME;
-const ORIGINAL_HOME = process.env.HOME;
+// Captured per test, not at module load: another test file in the same process
+// may already have mutated these by the time this module is evaluated.
+let savedMinskyStateDir: string | undefined;
+let savedXdgStateHome: string | undefined;
+let savedHome: string | undefined;
 
 function restore(name: string, value: string | undefined): void {
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
 }
 
+beforeEach(() => {
+  savedMinskyStateDir = process.env.MINSKY_STATE_DIR;
+  savedXdgStateHome = process.env.XDG_STATE_HOME;
+  savedHome = process.env.HOME;
+});
+
 afterEach(() => {
-  restore("MINSKY_STATE_DIR", ORIGINAL_MINSKY_STATE_DIR);
-  restore("XDG_STATE_HOME", ORIGINAL_XDG_STATE_HOME);
-  restore("HOME", ORIGINAL_HOME);
+  restore("MINSKY_STATE_DIR", savedMinskyStateDir);
+  restore("XDG_STATE_HOME", savedXdgStateHome);
+  restore("HOME", savedHome);
 });
 
 describe("getMinskyStateDirWithOverride", () => {

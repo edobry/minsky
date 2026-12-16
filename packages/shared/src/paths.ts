@@ -63,6 +63,10 @@ export function getMinskyStateDir(): string {
  * why). Use this one only where the `MINSKY_STATE_DIR` override is the
  * established contract.
  *
+ * The fallback depends on {@link getXdgStateHome} reading `process.env.HOME`
+ * before `os.homedir()`: the hook copies this replaced did so inline, and
+ * `paths-state-dir-override.test.ts` pins it.
+ *
  * @returns Minsky state directory path, honoring `MINSKY_STATE_DIR`
  */
 export function getMinskyStateDirWithOverride(): string {
