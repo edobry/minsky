@@ -63,6 +63,19 @@ import type { CanaryResult } from "./canary-runner";
  * survey round while authoring this file.
  */
 const CANARY_STATE_DIR = mkdtempSync(join(tmpdir(), "mt3479-feedback-shape-"));
+/**
+ * The pre-mutation values, restored in `afterAll` (mt#5235). `bun test` runs every file of
+ * `test:hooks` in ONE process, so an env var set here and never restored leaks into every file
+ * that runs afterwards. That leak turned CI red: on Linux this file happened to run before
+ * `require-execution-evidence-before-merge.test.ts`, whose calibration writer resolves its
+ * project key with `CLAUDE_PROJECT_DIR` ranked above the `fallbackCwd` the test hands it — so
+ * the record landed under this file's (already-deleted) sandbox key, not the one the test read.
+ * Locally the file order is reversed, which is why it only failed in CI.
+ */
+const ISOLATED_ENV_VARS = ["MINSKY_STATE_DIR", "CLAUDE_PROJECT_DIR", "MINSKY_CANARY_MODE"] as const;
+const PRIOR_ENV: Record<string, string | undefined> = Object.fromEntries(
+  ISOLATED_ENV_VARS.map((name) => [name, process.env[name]])
+);
 process.env["MINSKY_STATE_DIR"] = CANARY_STATE_DIR;
 process.env["CLAUDE_PROJECT_DIR"] = CANARY_STATE_DIR;
 process.env["MINSKY_CANARY_MODE"] = "1";
@@ -228,6 +241,11 @@ beforeAll(async () => {
 
 afterAll(() => {
   rmSync(CANARY_STATE_DIR, { recursive: true, force: true });
+  for (const name of ISOLATED_ENV_VARS) {
+    const prior = PRIOR_ENV[name];
+    if (prior === undefined) delete process.env[name];
+    else process.env[name] = prior;
+  }
 });
 
 describe("guard feedback — coverage receipt (mt#3479)", () => {
