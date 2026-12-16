@@ -507,7 +507,7 @@ export function runClaudeCliReview(request: ClaudeReviewRequest): Promise<Claude
         `claude CLI review output was rejected twice: ${safeTruncate(secondAttempt.correction, ERROR_TEXT_LIMIT, "head")}`
       );
     } finally {
-      relay?.stop();
+      await relay?.stop();
       await scratch.remove(cwd);
     }
   });

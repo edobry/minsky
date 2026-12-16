@@ -31,9 +31,10 @@ export interface ToolRelay {
   url: string;
   /** Bearer secret the MCP server must present. */
   secret: string;
-  /** Tool calls accepted so far, including ones that failed. */
+  /** Tool calls run so far, including ones that failed. Calls refused over budget are not counted. */
   callCount(): number;
-  stop(): void;
+  /** Stop listening. Resolves once the listener is closed. */
+  stop(): Promise<void>;
 }
 
 function secretsMatch(presented: string, expected: string): boolean {
@@ -83,8 +84,7 @@ export function startToolRelay(
         });
       }
 
-      calls += 1;
-      if (calls > maxCalls) {
+      if (calls >= maxCalls) {
         return new Response(
           errorEnvelope(
             `tool_budget_exhausted: ${maxCalls} file-tool calls used. Conclude the review with what you have.`
@@ -93,6 +93,7 @@ export function startToolRelay(
         );
       }
 
+      calls += 1;
       const safeArgs =
         args !== null && typeof args === "object" ? (args as Record<string, unknown>) : {};
       let envelope: string;
@@ -110,8 +111,6 @@ export function startToolRelay(
     url: `http://127.0.0.1:${server.port}/tool`,
     secret,
     callCount: () => calls,
-    stop: () => {
-      void server.stop(true);
-    },
+    stop: () => server.stop(true),
   };
 }

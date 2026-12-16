@@ -98,9 +98,16 @@ try {
             const path = String(toolArgs["path"] ?? "");
             toolLog.push(`${name}(${path})`);
             if (name === "list_directory") {
-              const entries = Object.keys(CANNED_REPO)
-                .filter((file) => file.startsWith(path === "" ? "" : `${path}/`))
-                .map((file) => ({ name: file.split("/").pop(), type: "file" }));
+              // Immediate children only, as the real tool returns: a directory entry for a
+              // deeper path, a file entry for a direct child.
+              const prefix = path === "" ? "" : `${path}/`;
+              const children = new Map<string, string>();
+              for (const file of Object.keys(CANNED_REPO)) {
+                if (!file.startsWith(prefix)) continue;
+                const [first, ...rest] = file.slice(prefix.length).split("/");
+                if (first) children.set(first, rest.length > 0 ? "dir" : "file");
+              }
+              const entries = [...children].map(([name, type]) => ({ name, type }));
               return JSON.stringify({ ok: true, entries });
             }
             const content = CANNED_REPO[path];

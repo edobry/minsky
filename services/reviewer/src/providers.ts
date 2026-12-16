@@ -2497,6 +2497,8 @@ async function callAnthropic(
       effort: config.claudeEffort,
       ...(tools
         ? {
+            // Per-call bound, the same value the OpenAI loop passes for each tool call
+            // (REVIEWER_MODEL_TIMEOUT_MS). The whole CLI run has its own, longer backstop.
             fileTools: (name: string, args: Record<string, unknown>) =>
               executeFileTool(tools, name, args, config.modelTimeoutMs),
           }

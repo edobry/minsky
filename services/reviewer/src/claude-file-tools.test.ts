@@ -125,7 +125,7 @@ describe("tool relay", () => {
       expect(seen).toEqual([[READ, { path: FILE_PATH }]]);
       expect(relay.callCount()).toBe(1);
     } finally {
-      relay.stop();
+      await relay.stop();
     }
   });
 
@@ -141,7 +141,7 @@ describe("tool relay", () => {
       expect(ran).toBe(0);
       expect(relay.callCount()).toBe(0);
     } finally {
-      relay.stop();
+      await relay.stop();
     }
   });
 
@@ -156,7 +156,7 @@ describe("tool relay", () => {
       expect(await response.json()).toEqual({ ok: false, error: "unknown_tool: bash" });
       expect(ran).toBe(0);
     } finally {
-      relay.stop();
+      await relay.stop();
     }
   });
 
@@ -169,7 +169,7 @@ describe("tool relay", () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ ok: false, error: "GitHub 502" });
     } finally {
-      relay.stop();
+      await relay.stop();
     }
   });
 
@@ -188,14 +188,15 @@ describe("tool relay", () => {
       expect(third.ok).toBe(false);
       expect(third.error).toContain("tool_budget_exhausted");
       expect(ran).toBe(2);
+      expect(relay.callCount()).toBe(2);
     } finally {
-      relay.stop();
+      await relay.stop();
     }
   });
 
   test("stops listening when stopped", async () => {
     const relay = startToolRelay(async () => "{}");
-    relay.stop();
+    await relay.stop();
     await expect(post(relay.url, relay.secret, { name: READ, arguments: {} })).rejects.toThrow();
   });
 });
@@ -253,7 +254,7 @@ describe("stdio MCP server", () => {
       const denied = relayCaller({ url: relay.url, secret: "wrong" });
       expect(JSON.parse(await denied(LIST, {}))).toEqual({ ok: false, error: "relay_http_401" });
     } finally {
-      relay.stop();
+      await relay.stop();
     }
   });
 });
