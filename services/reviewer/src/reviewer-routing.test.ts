@@ -121,6 +121,27 @@ describe("detectImplementerFamily", () => {
     ).toBe("unknown");
   });
 
+  test("an indented line continues the trailer above it and is not a co-author", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: "",
+        commitMessages: [`fix: x\n\nSigned-off-by: A Human <a@example.com>\n  ${CODEX_TRAILER}`],
+      })
+    ).toBe("unknown");
+    expect(
+      detectImplementerFamily({
+        prBody: "",
+        commitMessages: [`fix: x\n\n${CLAUDE_TRAILER}\n\t${CODEX_TRAILER}`],
+      })
+    ).toBe("anthropic");
+  });
+
+  test("an indented code block in the body is not attribution", () => {
+    expect(
+      detectImplementerFamily({ prBody: `Example:\n\n    ${CODEX_LINE}\n`, commitMessages: [] })
+    ).toBe("unknown");
+  });
+
   test("a trailer block of several trailers is read", () => {
     expect(
       detectImplementerFamily({

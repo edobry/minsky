@@ -56,10 +56,14 @@ function commitFamilies(message: string): ImplementerFamily[] {
     TRAILER_LINE.test(first) &&
     lines.every((line) => TRAILER_LINE.test(line) || /^\s+\S/.test(line));
   if (!isTrailerBlock) return [];
-  return lines
-    .map((line) => /^co-authored-by:\s*(.+)$/i.exec(line.trim())?.[1])
-    .filter((value): value is string => value !== undefined)
-    .map(trailerFamily);
+  return (
+    lines
+      // Untrimmed on purpose: an indented line continues the trailer above it and is not
+      // a trailer of its own.
+      .map((line) => /^co-authored-by:\s*(.+)$/i.exec(line)?.[1]?.trim())
+      .filter((value): value is string => value !== undefined)
+      .map(trailerFamily)
+  );
 }
 
 /**
@@ -75,12 +79,14 @@ function bodyFamilies(prBody: string): ImplementerFamily[] {
   const families: ImplementerFamily[] = [];
   let fence: { char: string; length: number } | null = null;
   for (const raw of prBody.replace(/\r\n/g, "\n").split("\n")) {
+    // Four spaces or a tab of indentation is a Markdown code block, not body text.
+    const indentedCode: boolean = fence === null && /^( {4}|\t)/.test(raw);
     const line = raw.trim();
-    const marker = /^(`{3,}|~{3,})(.*)$/.exec(line);
+    const marker: RegExpExecArray | null = indentedCode ? null : /^(`{3,}|~{3,})(.*)$/.exec(line);
     if (marker !== null) {
-      const run = marker[1] ?? "";
+      const run: string = marker[1] ?? "";
       const rest = (marker[2] ?? "").trim();
-      const char = run.charAt(0);
+      const char: string = run.charAt(0);
       if (fence === null) {
         fence = { char, length: run.length };
       } else if (char === fence.char && run.length >= fence.length && rest === "") {
@@ -88,7 +94,7 @@ function bodyFamilies(prBody: string): ImplementerFamily[] {
       }
       continue;
     }
-    if (fence !== null || line.startsWith(">")) continue;
+    if (fence !== null || indentedCode || line.startsWith(">")) continue;
     // Allow a leading emoji or bullet, but nothing that reads as a sentence.
     const attribution = /^[^\p{L}\p{N}`]{0,6}generated with \[?([^\](]+)/iu.exec(line)?.[1];
     if (attribution === undefined) continue;
