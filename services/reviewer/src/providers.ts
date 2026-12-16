@@ -31,6 +31,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
 import { isSdkRetryableStatus } from "./openai-retry-policy";
+import { runClaudeCliReview } from "./claude-cli-provider";
 import {
   sharedSubscriptionTokenSource,
   subscriptionTokenFilePath,
@@ -2498,6 +2499,15 @@ async function callGoogle(
   };
 }
 
+/**
+ * Ceiling for one `claude` CLI review run. A run's length grows with the diff and with the
+ * effort level, so this is a backstop against a hung process, not a budget: a run stopped
+ * here has already spent its plan usage and posts nothing. 30 minutes is a chosen value,
+ * not a measured one. The longest observed run was over 10 minutes, on a full pull request
+ * at the CLI's default effort; it was stopped by the previous 10-minute ceiling.
+ */
+const CLAUDE_CLI_REVIEW_TIMEOUT_MS = 30 * 60 * 1000;
+
 async function callAnthropic(
   config: ReviewerConfig,
   systemPrompt: string,
@@ -2508,6 +2518,31 @@ async function callAnthropic(
     log.warn(
       "provider anthropic does not yet support reviewer tools (mt#1126 MVP is OpenAI-only); falling back to no-tools path"
     );
+  }
+
+  if (config.anthropicAuth === "subscription") {
+    const review = await runClaudeCliReview({
+      model: config.providerModel,
+      systemPrompt,
+      userPrompt,
+      timeoutMs: CLAUDE_CLI_REVIEW_TIMEOUT_MS,
+      effort: config.claudeEffort,
+    });
+    return {
+      text: review.text,
+      tokensUsed: review.usage.totalTokens,
+      usage: review.usage,
+      provider: "anthropic",
+      model: config.providerModel,
+      subscriptionBilled: true,
+      toolCalls: review.toolCalls,
+      concludeReviewGuard: review.concludeReviewGuard,
+      timing: {
+        roundLatenciesMs: review.runLatenciesMs,
+        timeoutCount: 0,
+        retryOutcomes: [],
+      },
+    };
   }
 
   const client = new Anthropic({ apiKey: config.providerApiKey });

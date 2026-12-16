@@ -38,6 +38,8 @@ Railway-hosted service (stateless, this package)
        (see [OpenAI on a ChatGPT plan](#openai-on-a-chatgpt-plan)).
    - `REVIEWER_PROVIDER=google` + `GOOGLE_AI_API_KEY` (Gemini 2.5 Pro)
    - `REVIEWER_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (fallback only — same family as implementer, captures context-isolation benefit only; the service will log a degraded-config warning at startup when this is selected)
+     - Or, in place of the API key, `REVIEWER_ANTHROPIC_AUTH=subscription` to run on a Claude plan
+       through the `claude` CLI (see [Claude on a Claude plan](#claude-on-a-claude-plan)).
 5. Deploy to Railway (see `DEPLOY.md`)
 6. Register webhook in the `minsky-reviewer` App settings:
    - URL: `https://<railway-service>.up.railway.app/webhook`
@@ -124,6 +126,61 @@ What differs from API-key mode:
   logs `openai.subscription_retry`.
 - A 401 triggers one token refresh and one resend, separate from the retries above.
 - A stream that arrives with HTTP 200 and then reports a failure is not retried.
+
+### Claude on a Claude plan
+
+With `REVIEWER_ANTHROPIC_AUTH=subscription` the Anthropic provider runs each review through the
+`claude` CLI in print mode, under the operator's own Claude sign-in, and `ANTHROPIC_API_KEY` is not
+read. The default, `REVIEWER_ANTHROPIC_AUTH=api-key`, is metered API usage.
+
+Sign in once on the machine that runs the reviewer: run `claude` and use `/login`. For a machine
+with no browser, `claude setup-token` prints a long-lived token; export it as
+`CLAUDE_CODE_OAUTH_TOKEN` in the reviewer's environment. `REVIEWER_MODEL` takes any model name the
+CLI accepts.
+
+```
+bun scripts/smoke-claude-cli-review.ts             # preview: says what it would run
+bun scripts/smoke-claude-cli-review.ts --execute   # one real review of a sample diff, posts nothing
+```
+
+How a review runs:
+
+- One CLI run per review, or per chunk of a large diff. The run returns a single object, constrained
+  by a JSON schema, holding the findings, the spec verification, the documentation-impact assessment
+  and the conclusion. Each part is validated and handled the same way as the OpenAI provider's
+  output tool calls.
+- A result that fails validation, or concludes REQUEST_CHANGES with no blocking finding, is sent
+  back once with the reason. A second incoherent conclusion is accepted and flagged; a second
+  invalid result fails the review.
+- Runs use `--effort medium` unless `REVIEWER_CLAUDE_EFFORT` names another level (`low`, `medium`,
+  `high`, `xhigh`, `max`). On one 32K-character diff: low took 55 seconds and about 2,800 output
+  tokens, medium 147 seconds and about 8,200, the CLI's default 262 seconds and about 16,000.
+- Reviews run one at a time, however many webhooks arrive.
+- The reviewer has no file tools in this mode: it sees the diff and the context in the prompt, and
+  nothing else in the repository.
+
+Isolation from the machine it runs on:
+
+- The CLI runs in an empty temporary directory that is deleted afterwards, with built-in tools off
+  (`--tools ""`), no settings files (`--setting-sources ""`), no MCP servers
+  (`--strict-mcp-config`) and no saved session. `CLAUDE.md` files and project rules do not reach it.
+- The CLI adds the signed-in account's email address to the model's context.
+- The child process receives an allowlisted environment: `PATH`, `HOME`, locale and temp-dir
+  variables, `USER`, `LOGNAME`, `SHELL`, the Claude config-dir variables and
+  `CLAUDE_CODE_OAUTH_TOKEN`. The GitHub App key, the
+  webhook secret, the database URL and `ANTHROPIC_API_KEY` are withheld.
+- The system prompt is passed by a mode-0600 file and the review prompt on stdin, so neither appears
+  in the process list.
+
+What differs from API-key mode:
+
+- `review_timing.cost_usd` is null. Token counts are recorded.
+- The plan's usage limit is shared with the operator's other Claude use. A run that fails with HTTP
+  429 or a usage-limit message raises `SubscriptionUsageLimitError` and is not retried. This
+  detection has not yet been observed against a real limit.
+- A run is stopped after 30 minutes. That is a backstop against a hung process, not a measured
+  bound; a stopped run posts nothing.
+- Failed runs are not retried.
 
 ## Tests
 
