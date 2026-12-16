@@ -86,6 +86,42 @@ keeps the genuine pipe; ACP enters through the other harnesses and API-key mode.
 facing question — keep the seam, seek approval, or defer — is a vendor commitment and is parked
 with the principal as ask#11489.
 
+## Clarification (2026-12-16): what "the prohibited path" covers
+
+The constraint quoted above calls "the Agent SDK with OAuth" the prohibited path. Read against
+Anthropic's current wording, that prohibition binds Minsky as a product offered to other people. It
+is not a statement about the genuine binary under its owner's own sign-in.
+
+Claude Code's legal and compliance page (`code.claude.com/docs/en/legal-and-compliance`, read
+2026-12-16; the page carries no revision date) says, under "Authentication and credential use":
+
+> Developers building products or services that interact with Claude's capabilities, including
+> those using the Agent SDK, should use API key authentication through Claude Console or a
+> supported cloud provider. Anthropic does not permit third-party developers to offer Claude.ai
+> login into their own applications, or to route requests through Free, Pro, Max, or Ultra plan
+> credentials on behalf of their users.
+
+and, two paragraphs later:
+
+> Nor does it prevent an end user from signing in to the unmodified Claude Code binary with their
+> own Claude subscription
+
+The same page says advertised plan limits "assume ordinary, individual usage of Claude Code and the
+Agent SDK".
+
+What follows for this record:
+
+- A Minsky build distributed to customers must not sign them in with Claude.ai credentials through
+  the Agent SDK, and must not route their requests through plan credentials. That is the prohibited
+  path, unchanged.
+- An operator running the unmodified `claude` binary on their own machine under their own
+  subscription is the permitted seam. This is the same seam the constraint already names.
+- The PR reviewer's Claude provider uses that seam: in subscription mode it spawns `claude -p` under
+  the operator's own sign-in, one run at a time (`services/reviewer/src/claude-cli-provider.ts`). It
+  does not use the Agent SDK and does not call the Messages API with a plan token.
+- An unattended reviewer is automated use of a personal plan. Whether a given volume still counts as
+  "ordinary, individual usage" is Anthropic's judgment, not something this record settles.
+
 ## Alternatives considered
 
 - **Delegate supervision to Claude Code's daemon** (dispatch, reply, attach and subscribe over its
