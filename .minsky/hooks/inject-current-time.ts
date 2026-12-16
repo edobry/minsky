@@ -27,6 +27,7 @@
 // @see .claude/hooks/skill-staleness-detector.ts — sibling discipline hook
 
 import { readInput, writeOutput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -134,9 +135,7 @@ function computeOffsetMinutesForZone(now: Date, timeZone: string): number {
  * sibling hooks (parallel-work-guard, bundle-boot-smoke, etc.).
  */
 function isOverrideTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(value);
 }
 
 /**

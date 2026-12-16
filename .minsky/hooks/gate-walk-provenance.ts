@@ -89,6 +89,7 @@
 // @see scripts/replay-gate-walk-provenance.ts — the SC8 measurement
 
 import { findRepoRoot, readInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext, RecordAndExit } from "./merge-gate-fire-log";
@@ -281,8 +282,7 @@ export function fireLogDecisionFor(_classification: GateWalkClassification): "al
 
 /** True when the operator override is set. */
 export function isOverridden(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(env[OVERRIDE_ENV_VAR]);
 }
 
 /**
