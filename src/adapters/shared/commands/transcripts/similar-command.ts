@@ -40,6 +40,7 @@ import {
   deprecatedConversationAlias,
   resolveConversationId,
 } from "./conversation-id-param";
+import { limitParam, allProjectsParam, workspaceParam } from "./transcript-filter-params";
 import { resolveTranscriptProjectScope } from "./resolve-transcript-project-scope";
 
 // ── Registration ──────────────────────────────────────────────────────────────
@@ -78,25 +79,9 @@ export function registerTranscriptSimilarCommand(
         "Harness conversation id (agent-session UUID) — find conversations similar to this seed"
       ),
       sessionId: deprecatedConversationAlias("sessionId"),
-      limit: {
-        schema: z.number().int().positive(),
-        description: "Maximum number of results to return (default 10)",
-        required: false,
-        defaultValue: 10,
-      },
-      allProjects: {
-        schema: z.boolean(),
-        description:
-          "Return results across all projects (default: scoped to the resolved current project, mt#2417)",
-        required: false,
-        defaultValue: false,
-      },
-      workspace: {
-        schema: z.string().optional(),
-        description:
-          "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
-        required: false,
-      },
+      limit: limitParam(),
+      allProjects: allProjectsParam(),
+      workspace: workspaceParam(),
     },
 
     async execute(params, context): Promise<TranscriptTurnResult[] | TranscriptSessionResult[]> {
