@@ -60,6 +60,7 @@ import type {
 } from "../../packages/domain/src/detectors/secret-request-in-chat";
 import { logCalibrationRecord, logEvaluationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * When false the hook records and injects NOTHING beyond its calibration entry.
@@ -228,10 +229,7 @@ export function renderWorstCase(): string {
 
 function isOverridden(): string | undefined {
   const value = process.env[OVERRIDE_ENV_VAR];
-  if (value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes") {
-    return value;
-  }
-  return undefined;
+  return isTruthyEnvValue(value) ? value : undefined;
 }
 
 function calibrationRecord(
