@@ -142,6 +142,58 @@ describe("detectImplementerFamily", () => {
     ).toBe("unknown");
   });
 
+  test("a fence marker indented four spaces does not close a fence", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: ["```", "    ```", CODEX_LINE, "```"].join("\n"),
+        commitMessages: [],
+      })
+    ).toBe("unknown");
+  });
+
+  test("a fence closes on a marker indented up to three spaces", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: ["```", CODEX_LINE, "   ```", "Generated with [Claude Code](x)"].join("\n"),
+        commitMessages: [],
+      })
+    ).toBe("anthropic");
+  });
+
+  test("a closing marker followed by text, or of the other character, does not close", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: ["```", "``` not a close", "~~~", CODEX_LINE].join("\n"),
+        commitMessages: [],
+      })
+    ).toBe("unknown");
+  });
+
+  test("a line that only resembles attribution is not attribution", () => {
+    for (const line of [
+      `<!-- ${CODEX_LINE} -->`,
+      `"${CODEX_LINE}"`,
+      `\`${CODEX_LINE}\``,
+      `| ${CODEX_LINE} |`,
+      `# ${CODEX_LINE}`,
+      `Note: ${CODEX_LINE}`,
+    ]) {
+      expect(detectImplementerFamily({ prBody: line, commitMessages: [] })).toBe("unknown");
+    }
+  });
+
+  test("a bullet or an emoji before the attribution line is allowed", () => {
+    expect(detectImplementerFamily({ prBody: `- ${CODEX_LINE}`, commitMessages: [] })).toBe(
+      "openai"
+    );
+    expect(
+      detectImplementerFamily({
+        prBody: "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+        commitMessages: [],
+      })
+    ).toBe("anthropic");
+  });
+
   test("a trailer block of several trailers is read", () => {
     expect(
       detectImplementerFamily({

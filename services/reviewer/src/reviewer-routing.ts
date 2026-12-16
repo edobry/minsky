@@ -66,37 +66,47 @@ function commitFamilies(message: string): ImplementerFamily[] {
   );
 }
 
+/** An opening or closing code-fence line, by CommonMark's rules: at most 3 spaces of indent. */
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * An attribution line: optionally a list bullet, optionally one emoji, then
+ * `Generated with <tool>`. Anything else before the words (a quote mark, an HTML comment
+ * opener, a backtick, prose) means the line is not attribution.
+ */
+const ATTRIBUTION_LINE =
+  /^(?:[-*+] )?(?:\p{Extended_Pictographic}\uFE0F? ?)?generated with \[?([^\](]+)/iu;
+
 /**
  * The families named by a pull request body's attribution line: a line of its own that
- * starts `Generated with …`, outside code fences and block quotes. A marker that is
- * quoted, fenced, or mentioned mid-sentence is documentation, not attribution.
+ * starts `Generated with …`. A marker that is quoted, in a code block, or mentioned
+ * mid-sentence is documentation, not attribution.
  *
- * A fence closes only on a line of the same character, at least as long as the one that
- * opened it, with nothing after it. So a three-backtick example inside a four-backtick
- * fence stays inside.
+ * Code blocks follow CommonMark. A fence opens on a line indented at most 3 spaces with
+ * 3 or more backticks or tildes (a backtick fence's info string holds no backtick). It
+ * closes only on a line indented at most 3 spaces, of the same character, at least as
+ * long, with nothing after it; an unclosed fence runs to the end. Outside a fence, a
+ * line indented 4 or more spaces, or by a tab, is treated as code.
  */
 function bodyFamilies(prBody: string): ImplementerFamily[] {
   const families: ImplementerFamily[] = [];
   let fence: { char: string; length: number } | null = null;
   for (const raw of prBody.replace(/\r\n/g, "\n").split("\n")) {
-    // Four spaces or a tab of indentation is a Markdown code block, not body text.
-    const indentedCode: boolean = fence === null && /^( {4}|\t)/.test(raw);
-    const line = raw.trim();
-    const marker: RegExpExecArray | null = indentedCode ? null : /^(`{3,}|~{3,})(.*)$/.exec(line);
-    if (marker !== null) {
-      const run: string = marker[1] ?? "";
-      const rest = (marker[2] ?? "").trim();
-      const char: string = run.charAt(0);
-      if (fence === null) {
-        fence = { char, length: run.length };
-      } else if (char === fence.char && run.length >= fence.length && rest === "") {
-        fence = null;
-      }
+    const marker: RegExpExecArray | null = FENCE_LINE.exec(raw);
+    const run: string = marker?.[1] ?? "";
+    const rest: string = marker?.[2] ?? "";
+    if (fence !== null) {
+      const closes: boolean =
+        run.charAt(0) === fence.char && run.length >= fence.length && rest.trim() === "";
+      if (closes) fence = null;
       continue;
     }
-    if (fence !== null || indentedCode || line.startsWith(">")) continue;
-    // Allow a leading emoji or bullet, but nothing that reads as a sentence.
-    const attribution = /^[^\p{L}\p{N}`]{0,6}generated with \[?([^\](]+)/iu.exec(line)?.[1];
+    if (run !== "" && !(run.startsWith("`") && rest.includes("`"))) {
+      fence = { char: run.charAt(0), length: run.length };
+      continue;
+    }
+    if (/^( {4}|\t| {0,3}>)/.test(raw)) continue;
+    const attribution = ATTRIBUTION_LINE.exec(raw.trim())?.[1];
     if (attribution === undefined) continue;
     if (/^claude code\b/i.test(attribution)) families.push("anthropic");
     else if (/^(openai )?(codex|chatgpt)\b/i.test(attribution)) families.push("openai");
