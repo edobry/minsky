@@ -152,6 +152,8 @@ How a review runs:
 - A result that fails validation, or concludes REQUEST_CHANGES with no blocking finding, is sent
   back once with the reason. A second incoherent conclusion is accepted and flagged; a second
   invalid result fails the review.
+- Runs use `--effort low`. At the CLI's default effort a 32K-character diff took 262 seconds and
+  about 16,000 output tokens; at low effort the same diff took 55 seconds and about 2,800.
 - Reviews run one at a time, however many webhooks arrive.
 - The reviewer has no file tools in this mode: it sees the diff and the context in the prompt, and
   nothing else in the repository.

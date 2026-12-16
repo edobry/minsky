@@ -62,11 +62,22 @@ export function buildClaudeChildEnv(
   return child;
 }
 
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
+
+/**
+ * Reasoning effort for a review run. Left to the CLI's own default, one 32K-character diff
+ * produced about 16,000 output tokens and took 262 seconds, and a full-size pull request
+ * ran past ten minutes.
+ */
+export const DEFAULT_CLAUDE_EFFORT: ClaudeEffort = "low";
+
 /** Arguments for one isolated, schema-constrained print-mode run. Prompts are not in argv. */
 export function buildClaudeArgv(
   model: string,
   systemPromptFile: string,
-  schemaJson: string
+  schemaJson: string,
+  effort: ClaudeEffort = DEFAULT_CLAUDE_EFFORT
 ): string[] {
   return [
     "-p",
@@ -78,6 +89,8 @@ export function buildClaudeArgv(
     "--no-session-persistence",
     "--model",
     model,
+    "--effort",
+    effort,
     "--system-prompt-file",
     systemPromptFile,
     "--output-format",
@@ -300,6 +313,7 @@ export interface ClaudeReviewRequest {
   systemPrompt: string;
   userPrompt: string;
   timeoutMs: number;
+  effort?: ClaudeEffort;
   env?: Record<string, string | undefined>;
   runner?: ClaudeRunner;
   scratch?: ClaudeScratch;
@@ -356,7 +370,8 @@ async function runOnce(
       argv: buildClaudeArgv(
         request.model,
         systemPromptFile,
-        JSON.stringify(buildReviewOutputSchema())
+        JSON.stringify(buildReviewOutputSchema()),
+        request.effort
       ),
       stdin: userPrompt,
       env: buildClaudeChildEnv(request.env ?? process.env),
