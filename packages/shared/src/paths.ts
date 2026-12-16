@@ -51,6 +51,25 @@ export function getMinskyStateDir(): string {
 }
 
 /**
+ * Minsky state directory with a `MINSKY_STATE_DIR` override on top.
+ *
+ * Precedence: `MINSKY_STATE_DIR`, else `XDG_STATE_HOME/minsky`, else
+ * `~/.local/state/minsky`. This is the resolution the hook state stores
+ * (grant stores, dispatch-intent store, dedup store, ...) use, so tests and
+ * operators can redirect them with one variable.
+ *
+ * It is a SIBLING of {@link getMinskyStateDir}, not a replacement: that
+ * function deliberately ignores `MINSKY_STATE_DIR` (see its doc comment for
+ * why). Use this one only where the `MINSKY_STATE_DIR` override is the
+ * established contract.
+ *
+ * @returns Minsky state directory path, honoring `MINSKY_STATE_DIR`
+ */
+export function getMinskyStateDirWithOverride(): string {
+  return process.env["MINSKY_STATE_DIR"] || getMinskyStateDir();
+}
+
+/**
  * Get Minsky's config directory (for user configuration)
  * @returns Minsky config directory path
  */
