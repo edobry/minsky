@@ -47,17 +47,18 @@ Railway-hosted service (stateless, this package)
 ## Local development
 
 The reviewer can run on a workstation against the same Postgres Minsky uses, with GitHub's webhooks
-reaching it through a [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) URL (mt#5249).
-The Railway deploy path is unchanged; pointing the App's webhook back at Railway restores it.
+reaching it through any public HTTPS tunnel (mt#5249). The Railway deploy path is unchanged;
+pointing the App's webhook back at Railway restores it.
 
-**Prerequisites:** a working Minsky config (`persistence.postgres.connectionString`), Tailscale logged in, and
-the reviewer App's credentials in the Minsky config dir (`~/.config/minsky/minsky-reviewer.json`
+**Prerequisites:** a working Minsky config (`persistence.postgres.connectionString`), a tunnel (see
+below), and the reviewer App's credentials in the Minsky config dir (`~/.config/minsky/minsky-reviewer.json`
 and `.pem`). The webhook secret is read from the Pulumi prod stack, so `pulumi whoami` must succeed.
 
 ```
 cd services/reviewer
 cp .env.local.example .env.local        # gitignored; Bun loads it automatically
-bun scripts/local-start.ts --funnel     # resolve DB + creds, funnel PORT, start server
+bun scripts/local-start.ts              # resolve DB + creds, start server on PORT
+bun scripts/local-start.ts --funnel     # same, and expose PORT via Tailscale Funnel
 ```
 
 `local-start.ts` takes the database URL from the Minsky config (the reviewer keeps its own tables
@@ -65,19 +66,34 @@ and migration ledger there, as it did on the shared hosted database), resolves t
 installation id, private key and webhook secret without printing them, keeps the sweeper and
 PR-watch loops off (`MERGE_STATE_SWEEPER_ENABLED=false`, `PR_WATCH_ENABLED=false`) unless you set
 them, and wraps the server in `caffeinate -is` on macOS so the host does not sleep while serving.
-The first `--funnel` run on a tailnet prints a consent link to enable Funnel; open it once and re-run.
+
+**Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
+gives you:
+
+- a public `https://` URL that forwards to `localhost:PORT`;
+- the request body passed through byte-for-byte — the webhook signature is an HMAC over the raw
+  body, so a relay that re-serializes the JSON breaks verification;
+- preferably a stable URL, so the App's webhook does not need repointing on every restart.
+
+[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) is the one verified here, and `--funnel` is
+a shortcut for `tailscale funnel --bg PORT`. The first run on a tailnet prints a consent link to
+enable Funnel; open it once and re-run. To use something else (ngrok with a static domain, a named
+Cloudflare Tunnel), start it yourself against `PORT`, run `local-start.ts` without `--funnel`, and
+pass that tunnel's URL to `webhook-url` below. smee.io is not recommended for a long-running setup:
+it is a public relay built for development, and anyone who knows the channel URL can read the
+payloads.
 
 **Pointing GitHub at the local instance** (dry run first; `--execute` applies):
 
 ```
 bun scripts/local-start.ts webhook-url                                              # show current
-bun scripts/local-start.ts webhook-url https://<node>.<tailnet>.ts.net/webhook --execute
+bun scripts/local-start.ts webhook-url https://<public-host>/webhook --execute
 ```
 
 This changes the App's webhook URL only (`PATCH /app/hook/config` with the App's own JWT); the
 secret is untouched. To return to Railway, run the same command with the Railway URL.
 
-Check it: `curl https://<node>.<tailnet>.ts.net/health` returns `"service":"minsky-reviewer"`.
+Check it: `curl https://<public-host>/health` returns `"service":"minsky-reviewer"`.
 
 ## Tests
 
