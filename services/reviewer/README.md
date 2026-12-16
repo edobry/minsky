@@ -2,8 +2,6 @@
 
 Standalone Railway-deployed webhook service that posts adversarial PR reviews as a separate GitHub App identity. Implements the Chinese-wall review architecture described in the [Structural Review position paper](https://www.notion.so/34a937f03cb481b38babf9b676f2f168).
 
-Part of Sprint A (mt#1083) under mt#1073.
-
 ## Architecture
 
 ```
@@ -46,10 +44,50 @@ Railway-hosted service (stateless, this package)
 
 ## Local development
 
+The reviewer can run on a workstation against the same Postgres Minsky uses, with GitHub's webhooks
+reaching it through any public HTTPS tunnel. Running it locally does not alter the Railway
+deployment; pointing the App's webhook back at Railway restores that path.
+
+**Prerequisites:** a working Minsky config (`persistence.postgres.connectionString`), a tunnel (see
+below), and the reviewer App's credentials in the Minsky config dir (`~/.config/minsky/minsky-reviewer.json`
+and `.pem`). The webhook secret is read from the Pulumi prod stack, so `pulumi whoami` must succeed.
+
 ```
-bun install
-bun run dev   # runs on localhost:3000 with smee.io webhook forwarding
+cd services/reviewer
+cp .env.local.example .env.local        # gitignored; Bun loads it automatically
+bun scripts/local-start.ts              # resolve DB + creds, start server on PORT
+bun scripts/local-start.ts --funnel     # same, and expose PORT via Tailscale Funnel
 ```
+
+`local-start.ts` takes the database URL from the Minsky config (the reviewer keeps its own tables
+and migration ledger there, as it does on the hosted database) and resolves the App id,
+installation id, private key and webhook secret without printing them.
+
+**Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
+gives you:
+
+- a public `https://` URL that forwards to `localhost:PORT`;
+- the request body passed through byte-for-byte — the webhook signature is an HMAC over the raw
+  body, so a relay that re-serializes the JSON breaks verification;
+- preferably a stable URL, so the App's webhook does not need repointing on every restart.
+
+[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) is the one verified here, and `--funnel` is
+a shortcut for `tailscale funnel --bg PORT`. The first run on a tailnet prints a consent link to
+enable Funnel; open it once and re-run. To use something else (ngrok with a static domain, a named
+Cloudflare Tunnel), start it yourself against `PORT`, run `local-start.ts` without `--funnel`, and
+pass that tunnel's URL to `webhook-url` below.
+
+**Pointing GitHub at the local instance** (dry run first; `--execute` applies):
+
+```
+bun scripts/local-start.ts webhook-url                                              # show current
+bun scripts/local-start.ts webhook-url https://<public-host>/webhook --execute
+```
+
+This changes the App's webhook URL only (`PATCH /app/hook/config` with the App's own JWT); the
+secret is untouched. To return to Railway, run the same command with the Railway URL.
+
+Check it: `curl https://<public-host>/health` returns `"service":"minsky-reviewer"`.
 
 ## Tests
 
@@ -69,19 +107,17 @@ Or from the repo root (single canonical invocation):
 bun run test:reviewer  # = cd services/reviewer && bun run test
 ```
 
-**CI status (mt#2367).** This suite runs on every PR as the
+**CI status.** This suite runs on every PR as the
 `Test (services/reviewer)` step in `.github/workflows/ci.yml`'s required
 `build` job — a failing reviewer unit test fails the required check and blocks
-merge. Before mt#2367 only the reviewer _typecheck_ ran in CI, so reviewer test
-regressions merged undetected (mt#2346 / mt#2350 each shipped 4 red `/retrigger`
-tests). The root `bun run test` deliberately scopes its paths and does **not**
+merge. The root `bun run test` deliberately scopes its paths and does **not**
 include `services/reviewer`, so this dedicated step is what gates the suite.
 
 This is distinct from the **live harness scripts** under `scripts/`
 (`seeded-bug-harness.ts`, `reviewer-benchmark.ts`, and the read-only
-`verify-diff-scope-subset.ts` — see [Diff-scope subset probe](#diff-scope-subset-probe-mt3663))
+`verify-diff-scope-subset.ts` — see [Diff-scope subset probe](#diff-scope-subset-probe))
 which must NOT run in CI —
-see [Re-running the harness](#re-running-the-harness-mt1515) → Notes. Those
+see [Re-running the harness](#re-running-the-harness) → Notes. Those
 consume real GitHub quota and create real PRs; the unit suite does neither.
 
 ## Tier activation
@@ -92,7 +128,7 @@ Reviewer runs on Tier 3 PRs (agent-authored) mandatory, Tier 2 (co-authored) opt
 
 **Sprint B/C:** switch to reading Minsky's provenance record directly via Minsky MCP — eliminates the marker-forgetting failure mode.
 
-## Tool access (mt#1126)
+## Tool access
 
 The reviewer exposes two read-only tools to the model during review so it can verify cross-file claims before reporting them as findings:
 
@@ -105,7 +141,7 @@ Both tools return a JSON envelope — see **Tool result envelope** below for the
 
 Both tools use the `contents: read` permission the App already holds.
 
-**Provider support (MVP):** OpenAI only. The reviewer runs a multi-turn completion loop — when the model returns tool calls, they are executed and results appended as messages, then the model is called again. Gemini and Anthropic fall back to the single-turn no-tools path and the service logs a warning (`[mt#1126/mt#1216] Running review without tools: …`) so operators can see why tool verification is absent.
+**Provider support (MVP):** OpenAI only. The reviewer runs a multi-turn completion loop — when the model returns tool calls, they are executed and results appended as messages, then the model is called again. Gemini and Anthropic fall back to the single-turn no-tools path and the service logs a warning (`Running review without tools: …`) so operators can see why tool verification is absent.
 
 **Tool gating (two axes):**
 
@@ -114,11 +150,11 @@ Both tools use the `contents: read` permission the App already holds.
 
 **Iteration cap:** The loop runs at most 10 rounds. If the cap is hit, the model is given one final turn to produce a text response; if no text is produced, the review body contains a `[TOOL CAP REACHED]` notice. Because that final turn is passed no tools, only 9 rounds can carry a tool call — and `conclude_review` is a tool call, so it must be emitted by round 9 or a post-loop forced pass has to extract the verdict.
 
-**Round budget signal (mt#3547):** After each round's tool results, the loop appends a `[TOOL BUDGET]` user message stating how many tool-capable rounds remain, escalating to explicit wrap-up guidance with two left. It is append-only — no earlier message is rewritten — so the OpenAI prompt-cache prefix stays valid. Its counterpart in the prompt is the "Your tool budget" section (tools-available path only), which grants explicit permission to conclude before the cap and requires any uncovered surface to be named in the `conclude_review` summary rather than passed over silently. Round count and whether the model concluded in-loop are surfaced on `ReviewOutput.toolLoop`; `services/reviewer/scripts/replay-round-budget.ts` replays PRs and reports them, with `--compare` for a before/after table.
+**Round budget signal:** After each round's tool results, the loop appends a `[TOOL BUDGET]` user message stating how many tool-capable rounds remain, escalating to explicit wrap-up guidance with two left. It is append-only — no earlier message is rewritten — so the OpenAI prompt-cache prefix stays valid. Its counterpart in the prompt is the "Your tool budget" section (tools-available path only), which grants explicit permission to conclude before the cap and requires any uncovered surface to be named in the `conclude_review` summary rather than passed over silently. Round count and whether the model concluded in-loop are surfaced on `ReviewOutput.toolLoop`; `services/reviewer/scripts/replay-round-budget.ts` replays PRs and reports them, with `--compare` for a before/after table.
 
 **Behavioral contract:** The `buildCriticConstitution(toolsAvailable)` helper emits one of two system-prompt sections. When tools are available, the prompt instructs the model to call `read_file` / `list_directory` before making cross-file claims and to mark unverified claims `[NON-BLOCKING] NEEDS VERIFICATION`. When tools are NOT available (non-OpenAI provider or forked PR where the access probe failed), the prompt explicitly tells the model no tools are wired up and that all cross-file claims MUST be marked non-blocking with `NEEDS VERIFICATION` — never blocking.
 
-**Verification-mode preamble (mt#1656 / mt#1640 Fix 1):** `buildCriticConstitution` accepts a fourth parameter `priorReviewsPresent: boolean = false`. When the reviewer-worker detects that prior bot reviews already exist on this PR (R≥2 review), it passes `priorReviewsPresent=true`, which swaps the standard adversarial preamble for a verification-mode preamble. The verification preamble reframes the task from unbounded adversarial discovery to bounded verification of the prior round's fixes: new BLOCKING findings are legitimate only when (a) introduced by the fix commit itself, or (b) a critical correctness/security/data-loss issue R1 missed. Otherwise the event verdict defaults to APPROVE. The reframe targets the no-stopping-rule structural problem (mt#1640): the standard preamble's "find SOMETHING every round" framing is correct for R1 but produces bikeshedding at R8+ when the diff has shrunk and substantive issues are addressed. R1 reviews always use the standard preamble (the default is `false`). Empirical validation runs post-merge via the existing `replay-severity.ts` and `measure-calibration.ts` corpus-replay tooling against historical multi-round PRs (mt#1465, mt#1309).
+**Verification-mode preamble:** `buildCriticConstitution` accepts a fourth parameter `priorReviewsPresent: boolean = false`. When the reviewer-worker detects that prior bot reviews already exist on this PR (R≥2 review), it passes `priorReviewsPresent=true`, which swaps the standard adversarial preamble for a verification-mode preamble. The verification preamble reframes the task from unbounded adversarial discovery to bounded verification of the prior round's fixes: new BLOCKING findings are legitimate only when (a) introduced by the fix commit itself, or (b) a critical correctness/security/data-loss issue R1 missed. Otherwise the event verdict defaults to APPROVE. The reframe targets the no-stopping-rule structural problem: the standard preamble's "find SOMETHING every round" framing is correct for R1 but produces bikeshedding at R8+ when the diff has shrunk and substantive issues are addressed. R1 reviews always use the standard preamble (the default is `false`). To validate it, replay historical multi-round PRs with the `replay-severity.ts` and `measure-calibration.ts` corpus-replay tooling.
 
 **Path normalization (`normalizeContentPath`):** User-supplied paths are normalized before calling the Contents API: `.`, `./`, `/`, and empty all map to `""` (repo root); leading `./` is stripped; leading slashes (e.g. `/src/foo.ts` → `src/foo.ts`) are stripped; trailing slashes are stripped. This absorbs common LLM path conventions that would otherwise produce spurious 404s.
 
@@ -130,16 +166,16 @@ Both tools use the `contents: read` permission the App already holds.
 - `list_directory` on a directory → `{"ok": true, "entries": [{"name", "type"}, …]}` where `type` is one of `file`, `dir`, `symlink`, or `submodule`. The four types are passed through so the model can see symlinked configs and submodule references accurately.
 - Unexpected errors on either tool → `{"ok": false, "error": "<message>"}`.
 
-The envelope structurally disambiguates "missing file" from "file whose content happens to be the literal string `null`" — a failure mode of the earlier raw-string protocol.
+The envelope structurally disambiguates "missing file" from "file whose content happens to be the literal string `null`".
 
 ## Comment commands
 
 The bot recognizes the following comment commands. Each must be the **entire first line** of the comment (whitespace-trimmed) — inline usage like `some text /review` is ignored.
 
-| Command              | Effect                                                                                         |
-| -------------------- | ---------------------------------------------------------------------------------------------- |
-| `/review` (mt#2127)  | Trigger a fresh review on the PR's current HEAD                                                |
-| `/resolve` (mt#2173) | Resolve all unresolved bot-authored review threads and dismiss stale CHANGES_REQUESTED reviews |
+| Command    | Effect                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------- |
+| `/review`  | Trigger a fresh review on the PR's current HEAD                                                |
+| `/resolve` | Resolve all unresolved bot-authored review threads and dismiss stale CHANGES_REQUESTED reviews |
 
 Shared guards (apply to all commands):
 
@@ -149,7 +185,7 @@ Shared guards (apply to all commands):
 
 ### `/review`
 
-Triggers a fresh review on the PR's current HEAD. Duplicate prevention: `runReview` acquires an inflight marker (mt#1907) keyed on PR + HEAD SHA, so rapid repeated `/review` comments coalesce at the review layer.
+Triggers a fresh review on the PR's current HEAD. Duplicate prevention: `runReview` acquires an inflight marker keyed on PR + HEAD SHA, so rapid repeated `/review` comments coalesce at the review layer.
 
 ### `/resolve`
 
@@ -161,7 +197,7 @@ The service exposes `POST /retrigger` for agent-driven retriggers. It is
 authenticated with the **Minsky MCP auth token** (`MINSKY_MCP_AUTH_TOKEN`) —
 the operator->service credential operators already hold for the hosted Minsky
 MCP endpoint, and which the reviewer service already has — **not** the webhook
-HMAC secret (mt#2346). Operators therefore never need to obtain or store the
+HMAC secret. Operators therefore never need to obtain or store the
 reviewer's webhook signing secret locally; that secret is sealed on the
 reviewer service and used only for GitHub->reviewer webhook signature
 verification.
@@ -185,7 +221,7 @@ Resolves its target URL from `reviewer.url` (env override `MINSKY_REVIEWER_URL`,
 hosted default otherwise) and its auth token from `mcp.auth.token` (env override
 `MINSKY_MCP_AUTH_TOKEN`) through the standard Minsky config system.
 
-## PR status comment (mt#2131)
+## PR status comment
 
 The reviewer bot maintains a persistent status comment on each PR that updates through the review lifecycle. The comment is identified by a hidden HTML marker (`<!-- minsky-reviewer-status -->`) and is updated in-place across review rounds.
 
@@ -225,7 +261,7 @@ Error and skip reasons are sanitized before posting to the PR. Only recognized s
 
 Draft PRs are skipped at all entry points — webhook handler, `/review` comment command, and `/retrigger` endpoint. No status comment is created for draft PRs.
 
-## In-flight marker: the current acquisition contract (mt#4267)
+## In-flight marker: the current acquisition contract
 
 Concurrent review attempts for the same `(owner, repo, pr_number, head_sha)` arbitrate through a
 row in `reviewer_inflight_reviews`. **The current mechanism is a conditional takeover:**
@@ -241,53 +277,46 @@ RETURNING id
 ```
 
 - A **live** row fails the `WHERE`, so nothing is updated and `RETURNING` is empty — the caller is
-  refused, exactly as before (mt#1907 AT-4/AT-5).
+  refused.
 - An **expired** row is taken over in the same statement, keeping its id.
 
-**Read this rather than the migration header.** `migrations/pg/0002_inflight_reviews.sql` describes
-the original mt#1907 shape, `ON CONFLICT ... DO NOTHING`, and that comment is left alone as the
-historical record of what that migration shipped — a migration is applied once and its text is not
-a live contract. The current contract is this section plus the module docblock in
-`src/inflight-marker.ts`.
+**This section, together with the module docblock in `src/inflight-marker.ts`, is the contract.**
+The header comment in `migrations/pg/0002_inflight_reviews.sql` describes
+`ON CONFLICT ... DO NOTHING`: that is the shape the migration created, not the acquisition logic
+the service runs.
 
 Expiry is enforced at **two** points, and both are load-bearing: acquire-time (above) makes a
 marker orphaned by a killed process recoverable by the next caller, whichever entry point that is;
 `pruneStaleMarkers`, run by the sweeper at the top of each cycle, reclaims rows for PRs nobody
-retriggers. Before mt#4267 only the second existed, so a marker orphaned by a redeploy refused
-every direct `/retrigger` until a sweeper cycle happened to sweep it — up to `SWEEPER_INTERVAL_MS`
-(default 10 min) away, and invisible to the caller.
+retriggers. Without the acquire-time check, a marker orphaned by a redeploy would refuse every
+direct `/retrigger` until a sweeper cycle swept it — up to `SWEEPER_INTERVAL_MS` (default 10 min)
+away, and invisible to the caller.
 
-### The marker is a LEASE, not a fixed window (mt#4993)
+### The marker is a LEASE, not a fixed window
 
 **A holder refreshes its own marker while it runs.** `startMarkerHeartbeat` pushes `expires_at` out
 every **60s** (`MARKER_HEARTBEAT_INTERVAL_MS`) for as long as `runReview` is executing, and stops in
-the same `finally` that releases the marker. The default TTL — **180s**, down from 5 minutes — is
+the same `finally` that releases the marker. The default TTL — **180s** — is
 therefore _derived_: `interval x 3`, three missed beats, not a bound on how long a review may take.
 
-**Why it changed.** The old 5-minute TTL was sized against "OpenAI's 120s model timeout plus
-overhead" — one model call. A review is a tool loop of up to `MAX_TOOL_ROUNDS` rounds, each able to
-spend 120s plus a 120s retry, with an outer whole-review retry above that. Measured over 30 days:
-**4.0% of reviews (134 of 3,383) ran longer than their own marker**, and 19 pairs of reviews
-overlapped on the same `(pr, head_sha)` — 17 of them starting after the TTL had elapsed, so the
-takeover documented above handed a live review's row to a second caller.
-
-Note that this and mt#4267 pull the same number in opposite directions — a dead holder's marker
-should expire _sooner_, a live holder's _later_ — which is why the fix is a heartbeat rather than a
-bigger number. The lease serves both: a live holder never expires, and a dead one is now reclaimed
-in **180s instead of 300s**.
+**Why a lease rather than a longer TTL.** A review is a tool loop of up to `MAX_TOOL_ROUNDS` rounds,
+each able to spend 120s plus a 120s retry, with an outer whole-review retry above that, so no fixed
+window bounds how long a review runs. Takeover and long reviews also pull the TTL in opposite
+directions — a dead holder's marker should expire _sooner_, a live holder's _later_. A heartbeat
+serves both: a live holder never expires, and a dead one is reclaimed in 180s.
 
 **Operational note — `REVIEWER_INFLIGHT_MARKER_TTL_MS` is bounded below.** A value under
 `MARKER_MIN_TTL_MS` (two heartbeat intervals, 120s) is **refused**, logged as
 `inflight_marker.ttl_env_below_floor`, and the derived default is used instead. A sub-interval TTL
-expires live holders between beats, which is not a tighter setting but the duplicate-review defect
-switched back on. Raising it is permitted and is also rarely what you want: it lengthens the
-mt#4267 blocked-retrigger window and buys nothing, since the heartbeat — not the TTL — is what
-covers a long review.
+expires live holders between beats, which lets a second caller take over a running review and
+produces duplicate reviews. Raising it is permitted and is also rarely what you want: it lengthens
+the blocked-retrigger window and buys nothing, since the heartbeat — not the TTL — is what covers a
+long review.
 
 Watch `inflight_marker.heartbeat_ownership_lost`: it fires when a holder's refresh finds the row
 already claimed by someone else, which means a lease lapsed anyway. It should be ~zero.
 
-## Re-running the harness (mt#1515)
+## Re-running the harness
 
 Two scripts under `services/reviewer/scripts/` codify the acceptance tests for the reviewer service fidelity and latency:
 
@@ -336,13 +365,13 @@ The benchmark lists recent merged PRs, identifies Tier-3 ones by body marker or 
 - The seeded-bug target directory (`scripts/__seeded_bug_targets__/`) is gitignored locally. Harness runs write files there but do not commit them; the remote branch is deleted by the harness in its cleanup step.
 - Results files (`seeded-bug-results.json`, `reviewer-benchmark-results.json`) are written locally in the `scripts/` directory. Commit them manually if you want to checkpoint a baseline.
 
-## Diff-scope subset probe (mt#3663)
+## Diff-scope subset probe
 
 `scripts/verify-diff-scope-subset.ts` is a live, operator-run probe for the invariant that a
 narrowed review scope never leaves the PR's own merge-base diff. It runs the **production**
-`resolveDiffScope` against the **real** GitHub responses for PR #2587 — the incident that
-produced mt#3663, where a merge-from-main commit in the compare range turned a 6-file PR into a
-157-file review surface and produced BLOCKING findings against four files the PR never touched.
+`resolveDiffScope` against the **real** GitHub responses for PR #2587, where a merge-from-main
+commit in the compare range turns a 6-file PR into a 157-file review surface that includes four
+files the PR never touched.
 
 **Do not add this script to CI.** Like the harness scripts above it consumes real GitHub API
 quota and needs live credentials. It is read-only (no PRs created, no writes of any kind), which
@@ -369,33 +398,33 @@ Exit 0 with `"status": "PASS"` means both cases held; exit 1 prints a `failures`
 case and check that broke.
 
 **Why the repo/PR coordinates are pinned rather than env-parameterized.** The script's assertions
-are _about this incident_: it checks that the compare range still contains four specific paths the
-reviewer falsely flagged, that the range's merge base still equals its base, and that case A
+are _about that PR_: it checks that the compare range still contains four specific paths outside
+the PR's own diff, that the range's merge base still equals its base, and that case A
 resolves to the full-diff fallback while case B narrows to exactly one file. Those expectations
 are meaningless against a different PR, so pointing the script elsewhere would not generalize it —
 it would just make it fail. Treat the pinned SHAs as part of the fixture, not as configuration.
 
-## Operator alerts (mt#2364 / mt#1596)
+## Operator alerts
 
 There are **two independent alert paths**, and they cover different failures. Which one fires
 tells you where the review died.
 
-### Path A — submission failures (mt#2350 circuit breaker)
+### Path A — submission failures (circuit breaker)
 
 When the submission-failure circuit breaker trips — a PR's review submission keeps failing with a
 non-retryable error and the sweeper has stopped retriggering it — the failure is surfaced two ways:
 
-1. **On-cockpit (Phase 1, mt#2363, always on):** an operator-routed `coordination.notify` Ask is created and rendered on the cockpit `AsksPage`.
-2. **Off-cockpit (Phase 2, mt#2364, opt-in):** an external alert sink pushes the same failure to a channel that reaches you when the cockpit isn't open (after-hours, weekend, mobile).
+1. **On-cockpit (Phase 1, always on):** an operator-routed `coordination.notify` Ask is created and rendered on the cockpit `AsksPage`.
+2. **Off-cockpit (Phase 2, opt-in):** an external alert sink pushes the same failure to a channel that reaches you when the cockpit isn't open (after-hours, weekend, mobile).
 
 The external sink is **disabled by default**. It fails open — a sink error never crashes the sweep, and never affects the circuit-breaker dedup (which is gated on the cockpit-Ask outcome).
 
-### Path B — pre-submission failures (mt#4881)
+### Path B — pre-submission failures
 
 Path A only ever sees a review that reached `submitReview`. A review that dies **earlier** — the
 model provider rejecting the prompt, credit exhaustion, a provider outage, the tool-loop timeout,
-a GitHub diff too large to fetch — writes no circuit-breaker row, so before mt#4881 it reached
-nobody. Measured: 88 such failures in 30 days against a tracker whose newest row was 3+ weeks old.
+a GitHub diff too large to fetch — writes no circuit-breaker row, so Path A never reports it.
+Path B covers those.
 
 `failure-alert.ts` is the seam. Every `failed_at_reviewer` write (both `server.ts` and
 `boot-recovery.ts`, each on its resolve and its throw path) goes through `recordReviewFailure`,
@@ -409,15 +438,15 @@ which creates an operator-routed `coordination.notify` Ask carrying the classifi
 - **`metadata.errorClass`** — one of `provider_token_limit`, `provider_credits_exhausted`,
   `provider_unavailable`, `provider_timeout`, `github_diff_too_large`, `github_submit_rejected`,
   `tls_self_signed`, `network_socket_closed`, `unclassified`, `unclassified_empty`. Classes were
-  derived from the measured population, which they name at ~95%. `unclassified_empty` is the
-  mt#2465 case (an octokit error with an empty `.message`) — read the row's stack.
+  derived from the measured population, which they name at ~95%. `unclassified_empty` is
+  an octokit error with an empty `.message` — read the row's stack.
 - **`metadata.occurrencesOnPr` / `.distinctPrsWithClass` / `.systemic` / `.windowMinutes`** — the
   aggregation facts, so a repeated condition is separable from a one-off without querying the DB.
 
 **Which ones need you.** `provider_credits_exhausted` is operator-only (add credits).
-`provider_unavailable` and `network_socket_closed` usually self-heal. `provider_token_limit`
-(mt#4879), `github_diff_too_large` (mt#4434) and `provider_timeout` (mt#1897) each have an owning
-cause task; the alert is telling you the class is recurring, not that you must act now.
+`provider_unavailable` and `network_socket_closed` usually self-heal. `provider_token_limit`,
+`github_diff_too_large` and `provider_timeout` are known recurring classes; the alert is telling
+you the class is recurring, not that you must act now.
 
 **Dedup, so the inbox stays usable.** One Ask per `(owner, repo, PR, error_class)` per 60 minutes;
 and once a class is already systemic (≥3 distinct PRs in the window), later PRs hit by that same
@@ -428,11 +457,10 @@ submit-path failure already owned by Path A is skipped here, so nothing double-a
 This path is **on-cockpit only** — it does not push to the external sink. It is fail-open: an
 alerting failure never affects the review.
 
-**In-PR signal.** A review that throws now also publishes a failing `minsky-reviewer/findings`
-check run on the PR head (ADR-030 channel 2). Before mt#4881 only the empty-output and CoT-leakage
-paths did, so the dominant failure classes left no durable PR mark — the status comment is updated
-in place and the next review overwrites it. If you are looking at a PR and wondering whether the
-reviewer ran, the check run is the signal that survives.
+**In-PR signal.** A review that throws publishes a failing `minsky-reviewer/findings` check run on
+the PR head (ADR-030 channel 2). The status comment is updated in place and overwritten by the next
+review, so if you are looking at a PR and wondering whether the reviewer ran, the check run is the
+signal that survives.
 
 **Verifying the classification and alert volume:** `scripts/replay-failure-alerting.ts` replays the
 real historical failures through the shipped classifier and dedup rules and reports the class
@@ -443,7 +471,7 @@ no Asks.
 MINSKY_PERSISTENCE_POSTGRES_URL=... bun services/reviewer/scripts/replay-failure-alerting.ts --days 30
 ```
 
-### Telegram (recommended) — Pulumi-native setup (mt#2419)
+### Telegram (recommended) — Pulumi-native setup
 
 The reviewer's env vars are owned by Pulumi (`infra/index.ts`); do NOT hand-edit them in the
 Railway dashboard (drift). The setup flow keeps the token out of chat, shell history, and the
@@ -480,7 +508,7 @@ repo (it lives passphrase-encrypted in the gitignored `infra/Pulumi.prod.yaml`):
    bun scripts/reviewer-alerts/verify-send.ts <chat-id>
    ```
 
-The Telegram sink posts via the Bot API `sendMessage` endpoint with a raw `fetch` — no SDK dependency. A future `MatrixAlertSink` (mt#1454) will drop in behind the same `AlertSink` interface.
+The Telegram sink posts via the Bot API `sendMessage` endpoint with a raw `fetch` — no SDK dependency. A future `MatrixAlertSink` will drop in behind the same `AlertSink` interface.
 
 #### Fallback: manual env vars (non-Pulumi deployments only)
 
@@ -512,7 +540,7 @@ ALERT_SINK_TYPE=telegram TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... \
 
 Sends one test message through the configured sink (SKIPs gracefully when no sink is configured).
 
-### Verify the DEPLOYED path (`POST /alert-test`, mt#2451)
+### Verify the DEPLOYED path (`POST /alert-test`)
 
 `smoke-alert-sink.ts` above proves the sink works from **your laptop's** env. To prove the
 **deployed** path — the service's own env config → its sink instance → Telegram → your phone —
@@ -543,112 +571,98 @@ The service is deliberately stateless. Any deployment target that supports Node.
 
 ### Review-scope feature flags
 
-- `REVIEWER_INCREMENTAL_DIFF_ENABLED` (mt#3471, **on** in production) — on a re-review round
+- `REVIEWER_INCREMENTAL_DIFF_ENABLED` (**on** in production) — on a re-review round
   (R>=2), show the model only the commits pushed since the last posted review instead of the whole
   PR diff again. The prior review's findings stay in the prompt and the file-reading tools still
   resolve at HEAD, so the round can still verify its own earlier BLOCKING findings. The base is the
   prior review's `commit_id`, so a force-push that orphans it produces a 404 rather than a
   silently-wrong range; that and any truncated or 5xx comparison fall back to the full diff
-  (`reviewer.incremental_diff_fallback_full`). Turning it off restores full-diff-every-round at the
-  original cost.
-- `REVIEWER_DIFF_SCOPE_BOUNDED_ENABLED` (mt#1875, **off**) — separate and quality-affecting:
+  (`reviewer.incremental_diff_fallback_full`). Turning it off sends the full diff on every round.
+- `REVIEWER_DIFF_SCOPE_BOUNDED_ENABLED` (**off**) — separate and quality-affecting:
   additionally DOWNGRADES a BLOCKING finding to NON-BLOCKING when its file:line falls outside the
   reviewed scope. Independent of the flag above by design, so the cost lever can run without
   changing what the reviewer blocks on. When both are on, the downgrade pass bounds itself to the
   same narrowed diff the model was shown.
 
-### Network-call timeouts (mt#1086)
+### Network-call timeouts
 
-Outbound model and GitHub API calls are wrapped with `AbortController` timeouts. Without timeouts, a hung outbound call holds the worker open until the platform kills it (~30-60s on Railway, longer elsewhere); with them, you see the failure in service logs immediately and the sweeper (mt#1260) re-triggers the review on its next pass.
+Outbound model and GitHub API calls are wrapped with `AbortController` timeouts. Without timeouts, a hung outbound call holds the worker open until the platform kills it (~30-60s on Railway, longer elsewhere); with them, you see the failure in service logs immediately and the sweeper re-triggers the review on its next pass.
 
-**Defaults and production latency (calibrated 2026-05-24):**
+**Defaults:**
 
-- `REVIEWER_MODEL_TIMEOUT_MS=120000` — model API calls (OpenAI / Anthropic / Google). 120s per tool-loop round. Timing-out rounds are recovered by `callToolloopWithRetry`; a second retry layer in `callReviewerWithRetry` catches any that propagate (mt#2083). **Two figures in this bullet were re-calibrated 2026-09-05 (mt#4996) and the originals are left here only as a pointer to what changed.** "Successful reviews complete in 50-60s" was a 2026-05-24 figure; over all history a clean review runs p50 99.6s / p95 244.7s, and a single completing tool-loop _round_ runs p50 7.7s / p99.9 105.0s. And the recovered cases are not "provider-side latency spikes" — see the settled-decision subsection below.
+- `REVIEWER_MODEL_TIMEOUT_MS=120000` — model API calls (OpenAI / Anthropic / Google). 120s per tool-loop round. Timing-out rounds are recovered by `callToolloopWithRetry`; a second retry layer in `callReviewerWithRetry` catches any that propagate. For scale: a clean review runs p50 99.6s / p95 244.7s, and a single completing tool-loop _round_ runs p50 7.7s / p99.9 105.0s.
 - `REVIEWER_TOOLLOOP_RETRY_TIMEOUT_MS=120000` — retry ceiling when a tool-loop round times out. Matches the primary timeout. Tunable at call time without redeploy.
 - `REVIEWER_TOOLLOOP_RETRY_ON_TIMEOUT=true` — enable/disable the per-round timeout retry. Default `"true"`.
 - `REVIEWER_GITHUB_TIMEOUT_MS=30000` — GitHub REST and GraphQL calls. 30s is generous; happy-path GitHub calls return in <5s. Lower it if you want to surface GitHub-side latency faster.
 
-**Timeout incident analysis (mt#2083, 2026-05-24):** PR #1252 (1-line bunfig.toml change) showed two timeout events on the webhook path. Initial diagnosis attributed this to insufficient timeout budget for trivial PRs. Production log analysis revealed both timeouts recovered via the existing per-round retry (`callToolloopWithRetry`) in 10-20 seconds — reviews posted successfully at 17:37:14 and 17:40:15. The sweeper at 17:41:12 caught a separate webhook-miss (mt#1372 class), not a timeout failure. An initial scope-aware tool-loop bypass (skipping tools for trivial PRs) was shipped and then reverted as a net-negative quality tradeoff. The retry timeout was raised from 90s to 120s and an outer `TimeoutError` catch was added as defense-in-depth. Per-review timing persistence (mt#2088) was filed to make future analyses queryable without Railway log access.
-
 **Validation:** timeout env vars must parse as positive integers. `0`, negative numbers, decimals, non-numeric strings, and whitespace-padded values are rejected at boot with a clear error pointing at the env var name. The reviewer will not start with malformed timeout config — by design, since silent NaN coercion would produce infinite waits, defeating the point.
 
-**Observing timeouts:** when a call exceeds its budget, a structured-shape JSON log is emitted to stderr with `event: "timeout"`, the operation name (e.g. `openai.chat.completions.create.toolloop`, `github.pulls.listFiles`), the configured `timeoutMs`, and elapsed `durationMs`. Then a typed `TimeoutError` propagates through `runReview` where `callReviewerWithRetry` retries once (mt#2083). If the retry also fails, the error is caught by the detached-review handler in `server.ts` and logged as `review_error`. The webhook returns 200 immediately on receipt regardless (ack-immediate per mt#1191); the sweeper (mt#1260) catches missed reviews on its next pass, so GitHub-level retry is not required here.
+**Observing timeouts:** when a call exceeds its budget, a structured-shape JSON log is emitted to stderr with `event: "timeout"`, the operation name (e.g. `openai.chat.completions.create.toolloop`, `github.pulls.listFiles`), the configured `timeoutMs`, and elapsed `durationMs`. Then a typed `TimeoutError` propagates through `runReview` where `callReviewerWithRetry` retries once. If the retry also fails, the error is caught by the detached-review handler in `server.ts` and logged as `review_error`. The webhook returns 200 immediately on receipt regardless (ack-immediate); the sweeper catches missed reviews on its next pass, so GitHub-level retry is not required here.
 
-**Tuning advice:** start with the defaults, and for the model timeout specifically, do not change it at all — see the next subsection. **The advice this paragraph used to give for model timeouts was wrong and is corrected here (mt#4996, 2026-09-05):** it said to lower `reasoning_effort` rather than raise the timeout, on the theory that "a model that needs >2 min on a Tier-3 PR is usually exhausting reasoning budget without producing useful output." A timing-out round is not a round that ran long — it is one that returned nothing at all, so trimming reasoning budget would degrade review quality without reducing timeouts. If GitHub timeouts fire, check that the reviewer App's installation token is current and that you aren't rate-limited.
+**Tuning advice:** start with the defaults, and for the model timeout specifically, do not change it at all — see the next subsection. Do not lower `reasoning_effort` to reduce model timeouts either: a timing-out round is not a round that ran long — it is one that returned nothing at all, so trimming reasoning budget would degrade review quality without reducing timeouts. If GitHub timeouts fire, check that the reviewer App's installation token is current and that you aren't rate-limited.
 
-### The 120s model timeout is settled — do not tune it (mt#4996)
+### The 120s model timeout is settled — do not tune it
 
-Decided 2026-09-05 after mt#1897 measured the failure and mt#4996 chose the remedy. The chosen
-remedy is **the existing retry stack**; no code changed. Recorded here because the question was
-re-opened three times and twice answered from percentiles that were artifacts of this very cap
-(mem#1373).
+`REVIEWER_MODEL_TIMEOUT_MS` stays configurable at boot and is deliberately not hard-coded — the knob
+exists for an incident. It should not be tuned in normal operation: the remedy for a timed-out
+round is the retry stack, not a different cap. The figures below are a baseline snapshot, not a
+live signal.
 
-**This is guidance, not a lock.** `REVIEWER_MODEL_TIMEOUT_MS` stays configurable at boot and is
-deliberately not hard-coded — the knob exists for an incident, and for whoever reopens this on the
-triggers below. It should simply not be tuned in normal operation, and the figures in this section
-are a 2026-09-05 snapshot rather than a live signal.
-
-**What the cap is doing, over 53,038 completing rounds across all reviewer history:** p50 7.7s,
-p95 38.2s, p99 62.3s, p99.9 105.0s, max 118.0s. Only 33 rounds (0.062%) exceed 110s.
+**What the cap is doing, over 53,038 completing rounds:** p50 7.7s, p95 38.2s, p99 62.3s,
+p99.9 105.0s, max 118.0s. Only 33 rounds (0.062%) exceed 110s.
 
 - **Do not lower it.** It already sits above p99.9. Lowering it starts truncating real work, and a
   truncated round has already spent its reasoning tokens and must start over.
-- **Do not raise it.** A round at the cap produced _nothing_, not something slow. Every observed
-  failure is at `round=0`, and PR #3625 burned four consecutive 120s attempts across two retry
-  layers without completing a single round. More budget makes each failure longer and recovers
-  nothing.
-- **The retry layers are the remedy, and they work.** 134 timeout events all-time, **133
-  recovered** — one unrecovered row in 103 days. Recovered retries land in 2.7s–95.3s on a fresh
-  connection, which is the same finding from the other side: the connection is stuck, the work is
-  not slow.
-- **Bursts recur and have been survived.** Eight days in 103 carry ≥5 timeout events, roughly one
-  every 13 days. The heaviest (2026-08-18, 27 events across 15 of 103 reviews) recovered 27 of 27.
+- **Do not raise it.** A round at the cap produced _nothing_, not something slow: every observed
+  timeout is at `round=0`, before any round completes. More budget makes each failure longer and
+  recovers nothing.
+- **The retry layers are the remedy.** Baseline event-level recovery is 99.25% (133 of 134 timeout
+  events). Recovered retries land in 2.7s–95.3s on a fresh connection: the connection is stuck,
+  the work is not slow.
+- **Bursts are expected.** Roughly one day in 13 carries ≥5 timeout events, and the retry stack
+  absorbs them.
 
-**The remedy that was declined, and why it is not a config change.** Stall detection — a
-time-to-first-token or stream-idle budget — is what the failure shape points at, since a hung
-request emits zero bytes and could be abandoned in seconds. It is not reachable from configuration:
-the tool loop calls `chat.completions.create` **non-streaming**, so no byte arrives before the whole
-completion does. There is no first token to time. Adopting it means converting the loop to
-streaming, alongside tool-call accumulation, the emission guards (mt#2828 / mt#2863) and usage
-accounting. Migrating to the Responses API is tracked separately as a **cost** lever under mt#2718,
-where its justification (cache utilization) is stronger than the timeout question supplies.
+**Stall detection is not available as a config change.** A time-to-first-token or stream-idle
+budget is what the failure shape points at, since a hung request emits zero bytes and could be
+abandoned in seconds. But the tool loop calls `chat.completions.create` **non-streaming**, so no
+byte arrives before the whole completion does and there is no first token to time. Adopting it
+means converting the loop to streaming, alongside tool-call accumulation, the emission guards and
+usage accounting. Migrating to the Responses API is a separate question: it is a **cost** lever,
+justified by cache utilization rather than by timeouts.
 
-**Reopen the question — do not re-derive the measurement — if any of these hold over a rolling 30
-days:** ≥2 `timeout-unrecovered` rows (baseline: 1 in 103 days); event-level recovery below 95%
-(baseline 99.25%); or completing-round p99.9 crossing 115s (baseline 105.0s), which is the one
-condition that would make the cap genuinely tight against real work. The unrecovered case also pages
-on its own via `reviewer-pre-submit-failure/v1` (mt#4881). Full reasoning and the queries:
-mt#4996 `## DECISION 2026-09-05`.
+**Revisit the cap if any of these hold over a rolling 30 days:** ≥2 `timeout-unrecovered` rows
+(baseline: 1 in 103 days); event-level recovery below 95% (baseline 99.25%); or completing-round
+p99.9 crossing 115s (baseline 105.0s), which is the one condition that would make the cap tight
+against real work. The unrecovered case also pages on its own via `reviewer-pre-submit-failure/v1`.
 
-### What watches those triggers (mt#4988)
+### What watches those triggers
 
-`timeout-regime-watch.ts` evaluates all three of the triggers above on a schedule, so the accept is
-not decide-and-forget. It reads `review_timing` only — no Railway credentials, no external call —
-records every reading against its threshold each cycle (`timeout_regime.cycle_complete`), and
-notifies through the alert sink at `warn` only when one crosses, at most once per trigger per
-crossing.
+`timeout-regime-watch.ts` evaluates all three of the triggers above on a schedule. It reads
+`review_timing` only — no Railway credentials, no external call — records every reading against its
+threshold each cycle (`timeout_regime.cycle_complete`), and notifies through the alert sink at
+`warn` only when one crosses, at most once per trigger per crossing.
 
 **It is not an incident channel and deliberately does not page.** A crossed trigger means a
-documented baseline moved, not that the reviewer is down, and the remedy is to reopen mt#4996's
-analysis. The alert body says so in as many words.
+documented baseline moved, not that the reviewer is down, and the remedy is to revisit the
+timeout decision above. The alert body says so in as many words.
 
-| Variable                           | Default          | What it does                                                                                                       |
-| ---------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `TIMEOUT_REGIME_WATCH_ENABLED`     | `false`          | Opt-in, matching the other non-urgent schedulers. Set `true` to start it.                                          |
-| `TIMEOUT_REGIME_WATCH_INTERVAL_MS` | `86400000` (24h) | Cycle cadence. The triggers are 30-day aggregates; they do not move hourly.                                        |
-| `TIMEOUT_REGIME_WATCH_WINDOW_DAYS` | `30`             | The rolling window mt#4996 stated its triggers over.                                                               |
-| `TIMEOUT_REGIME_WATCH_CAP_MS`      | `118000`         | Rounds at or above this are censored at the timeout cap, not measured, and are excluded from the p99.9 (mem#1373). |
-| `TIMEOUT_REGIME_MAX_UNRECOVERED`   | `2`              | Crossed at or above this many unrecovered events. Baseline: 1 in 103 days.                                         |
-| `TIMEOUT_REGIME_MIN_RECOVERY_BP`   | `9500`           | Crossed below this event-level recovery rate, in basis points (9500 = 95.00%). Baseline: 99.25%.                   |
-| `TIMEOUT_REGIME_MAX_P999_MS`       | `115000`         | Crossed above this completing-round p99.9. Baseline: 105.0s.                                                       |
+| Variable                           | Default          | What it does                                                                                            |
+| ---------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------- |
+| `TIMEOUT_REGIME_WATCH_ENABLED`     | `false`          | Opt-in, matching the other non-urgent schedulers. Set `true` to start it.                               |
+| `TIMEOUT_REGIME_WATCH_INTERVAL_MS` | `86400000` (24h) | Cycle cadence. The triggers are 30-day aggregates; they do not move hourly.                             |
+| `TIMEOUT_REGIME_WATCH_WINDOW_DAYS` | `30`             | The rolling window the triggers are stated over.                                                        |
+| `TIMEOUT_REGIME_WATCH_CAP_MS`      | `118000`         | Rounds at or above this are censored at the timeout cap, not measured, and are excluded from the p99.9. |
+| `TIMEOUT_REGIME_MAX_UNRECOVERED`   | `2`              | Crossed at or above this many unrecovered events. Baseline: 1 in 103 days.                              |
+| `TIMEOUT_REGIME_MIN_RECOVERY_BP`   | `9500`           | Crossed below this event-level recovery rate, in basis points (9500 = 95.00%). Baseline: 99.25%.        |
+| `TIMEOUT_REGIME_MAX_P999_MS`       | `115000`         | Crossed above this completing-round p99.9. Baseline: 105.0s.                                            |
 
-Every default is a value mt#4996 measured rather than a round number, per
-`decision-defaults.mdc §Thresholds`. **Known bound:** the once-per-crossing suppression is
-in-process, so a redeploy re-arms it and a still-crossed trigger notifies again on the next cycle.
-The `timeout_regime.trigger_crossed` log line carries `suppressionScope: "process-local"` so a
-repeat can be correlated against a restart rather than read as flapping.
+Every default is a measured value rather than a round number. **Known bound:** the
+once-per-crossing suppression is in-process, so a redeploy re-arms it and a still-crossed trigger
+notifies again on the next cycle. The `timeout_regime.trigger_crossed` log line carries
+`suppressionScope: "process-local"` so a repeat can be correlated against a restart rather than
+read as flapping.
 
-## Running a model A/B on production traffic (mt#4569)
+## Running a model A/B on production traffic
 
 `REVIEWER_EXPERIMENT_MODEL` runs a second model alongside the incumbent so the two can be compared. **Unset — the default — no experiment runs and every PR uses `REVIEWER_MODEL`.**
 
@@ -676,7 +690,7 @@ An unrecognized model name is _not_ refused — the check only detects known for
 
 ### Reading the results
 
-The arm is recoverable from each `review_timing` row on its own, via `model` and `config_fingerprint` (mt#4556). No time predicate belongs in a cohort query:
+The arm is recoverable from each `review_timing` row on its own, via `model` and `config_fingerprint`. No time predicate belongs in a cohort query:
 
 ```sql
 select case when pr_number % 2 = 0 then 'candidate' else 'incumbent' end as arm,
