@@ -17,6 +17,7 @@ import { ALL_PROJECTS, type ProjectScope } from "../project/scope";
 import { computeAutonomyClass, humanOriginFromChannel } from "./autonomy-class";
 import { loadAutonomySpecSignals } from "./autonomy-class-store";
 import { isTerminal } from "./workflows";
+import { parseTags } from "./parse-tags-column";
 import {
   buildAncestorLookup,
   isEmptyPointingQuery,
@@ -206,17 +207,6 @@ export async function archivePointing(
 }
 
 // ─── Backlog loading ──────────────────────────────────────────────────────────
-
-function parseTags(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === "string") : [];
-  } catch {
-    // intentional-swallow: a malformed tags column reads as untagged; the row still evaluates.
-    return [];
-  }
-}
 
 /** `content` is already the spec's first 4000 chars — the SQL below substrings it. */
 function originLineOf(content: string | null): string | null {

@@ -16,7 +16,7 @@ import {
   CommandCategory,
   type CommandParameterMap,
 } from "../command-registry";
-import { execAsync } from "@minsky/shared/exec";
+import { execAsync, safeShellQuote } from "@minsky/shared/exec";
 
 // Workspace root override for testing
 let workspaceRootOverride: string | null = null;
@@ -164,7 +164,7 @@ export function registerRepoCommands(): void {
 
       // Quote pattern if it contains spaces
       if (pattern.includes(" ")) {
-        args.push(`'${pattern.replace(/'/g, "'\\''")}'`);
+        args.push(safeShellQuote(pattern));
       } else {
         args.push(pattern);
       }

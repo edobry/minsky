@@ -23,6 +23,7 @@
  * @see mt#2320 — the watcher this verifies
  * @see scripts/smoke-prod-state-cache.ts — sibling smoke (DB-acquisition pattern)
  */
+import { sleep } from "@minsky/shared/sleep";
 import "reflect-metadata";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,8 +53,6 @@ function fail(reason: string): never {
   process.stdout.write(`FAIL: ${reason}\n`);
   process.exit(1);
 }
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 async function main(): Promise<void> {
   const { PersistenceService } = await import("@minsky/domain/persistence/service");
   const service = new PersistenceService();
