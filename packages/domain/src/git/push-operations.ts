@@ -1,6 +1,7 @@
 import { validateGitError } from "../schemas/error";
 import { validateProcess } from "../schemas/runtime";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 /**
  * Options for push operations.
@@ -173,14 +174,6 @@ export interface PushDependencies {
   now?: () => number;
 }
 
-// POSIX shell single-quote escape: wrap in '...', and replace each ' with '\''.
-// Required because deps.execAsync takes a single shell-string (not argv); paths
-// or remote/branch names with spaces or shell metacharacters must be quoted to
-// reach git correctly.
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
-
 /**
  * Push the current branch to a remote, supporting --repo, --remote, and --force.
  * Session resolution must happen at the adapter boundary before calling this.
@@ -201,8 +194,8 @@ function shellQuote(s: string): string {
 export async function pushImpl(options: PushOptions, deps: PushDependencies): Promise<PushResult> {
   const remote = options.remote || "origin";
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
-  const qRemote = shellQuote(remote);
+  const qWorkdir = safeShellQuote(workdir);
+  const qRemote = safeShellQuote(remote);
 
   // Resolve current branch via rev-parse --abbrev-ref HEAD. The literal
   // string "HEAD" is git's machine-readable signal for detached HEAD —
@@ -232,7 +225,7 @@ export async function pushImpl(options: PushOptions, deps: PushDependencies): Pr
   if (!branch) {
     throw new Error(`Cannot push: rev-parse returned an empty branch name for ${workdir}.`);
   }
-  const qBranch = shellQuote(branch);
+  const qBranch = safeShellQuote(branch);
 
   // 2. Validate remote exists
   const { stdout: remotesOut } = await deps.execAsync(`git -C ${qWorkdir} remote`);
@@ -255,7 +248,7 @@ export async function pushImpl(options: PushOptions, deps: PushDependencies): Pr
   // helper, -c http.extraheader sets the auth for github.com requests.
   if (options.authToken) {
     const encoded = Buffer.from(`x-access-token:${options.authToken}`).toString("base64");
-    pushCmd += ` -c credential.helper= -c http.https://github.com/.extraheader=${shellQuote(`AUTHORIZATION: basic ${encoded}`)}`;
+    pushCmd += ` -c credential.helper= -c http.https://github.com/.extraheader=${safeShellQuote(`AUTHORIZATION: basic ${encoded}`)}`;
   }
 
   pushCmd += ` push ${qRemote} ${qBranch}`;
@@ -349,9 +342,9 @@ export async function verifyRemoteRefAdvanced(
 ): Promise<RemoteRefVerification> {
   const remote = options.remote ?? "origin";
   const timeoutMs = options.timeoutMs ?? DEFAULT_REMOTE_VERIFY_TIMEOUT_MS;
-  const qWorkdir = shellQuote(workdir);
-  const qRemote = shellQuote(remote);
-  const qRef = shellQuote(`refs/heads/${branch}`);
+  const qWorkdir = safeShellQuote(workdir);
+  const qRemote = safeShellQuote(remote);
+  const qRef = safeShellQuote(`refs/heads/${branch}`);
 
   try {
     const raced = await raceAgainstTimeout(
@@ -536,7 +529,7 @@ async function resolveVerificationTarget(
   if (!branch) {
     try {
       const raced = await raceAgainstTimeout(
-        deps.execAsync(`git -C ${shellQuote(workdir)} rev-parse --abbrev-ref HEAD`),
+        deps.execAsync(`git -C ${safeShellQuote(workdir)} rev-parse --abbrev-ref HEAD`),
         timeoutMs
       );
       if (raced.timedOut) return undefined;
@@ -552,7 +545,7 @@ async function resolveVerificationTarget(
 
   try {
     const raced = await raceAgainstTimeout(
-      deps.execAsync(`git -C ${shellQuote(workdir)} rev-parse HEAD`),
+      deps.execAsync(`git -C ${safeShellQuote(workdir)} rev-parse HEAD`),
       timeoutMs
     );
     if (raced.timedOut) return undefined;

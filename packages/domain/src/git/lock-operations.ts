@@ -2,11 +2,7 @@ import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { stat, rm } from "fs/promises";
 import { join } from "path";
 import { validateProcess } from "../schemas/runtime";
-
-// POSIX shell single-quote escape
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export interface LockDependencies {
   execAsync: (
@@ -101,7 +97,7 @@ export function isIndexLockError(stderr: string): boolean {
  * `gitdir: <path>` indirection.
  */
 async function resolveGitDir(repoPath: string, deps: LockDependencies): Promise<string> {
-  const qRepo = shellQuote(repoPath);
+  const qRepo = safeShellQuote(repoPath);
   const { stdout } = await deps.execAsync(`git -C ${qRepo} rev-parse --absolute-git-dir`);
   return stdout.trim();
 }
@@ -141,7 +137,7 @@ async function checkLockLiveness(
 ): Promise<{ live: boolean; pid?: number; method: "lsof" | "ps" | "undetermined" }> {
   let lsofRanCleanly = false;
   try {
-    const { stdout } = await deps.execAsync(`lsof -t -- ${shellQuote(lockPath)}`);
+    const { stdout } = await deps.execAsync(`lsof -t -- ${safeShellQuote(lockPath)}`);
     lsofRanCleanly = true;
     const pids = stdout
       .split("\n")
