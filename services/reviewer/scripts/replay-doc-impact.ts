@@ -45,6 +45,7 @@ import { buildCriticConstitution, buildReviewPrompt } from "../src/prompt";
 import { readFileAtRef, listDirectoryAtRef } from "../src/github-client";
 import type { ReviewToolCall } from "../src/output-tools";
 import { resolveGitHubTokenOrSkip, getAuthSource } from "./harness-auth";
+import { fetchPr, type PrContext } from "./replay-github";
 
 /**
  * Target repository for the PR fetch.
@@ -136,55 +137,6 @@ function parseArgs(): Args {
   }
 
   return { prNumbers, attempts, model, outPath };
-}
-
-interface PrContext {
-  prNumber: number;
-  title: string;
-  body: string;
-  branchName: string;
-  baseBranch: string;
-  headSha: string;
-  /**
-   * Repo the head SHA lives in. For a fork PR this differs from the base repo, and
-   * reading file content at that SHA under the BASE coordinates is not reliable —
-   * so content reads use these, while the PR/diff fetch uses the base coordinates.
-   * Falls back to the base repo when the head repo is gone (deleted fork).
-   */
-  headOwner: string;
-  headRepo: string;
-  diff: string;
-}
-
-async function fetchPr(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  prNumber: number
-): Promise<PrContext> {
-  const [prResponse, diffResponse] = await Promise.all([
-    octokit.rest.pulls.get({ owner, repo, pull_number: prNumber }),
-    octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
-      owner,
-      repo,
-      pull_number: prNumber,
-      mediaType: { format: "diff" },
-    }),
-  ]);
-
-  const pr = prResponse.data;
-
-  return {
-    prNumber,
-    title: pr.title,
-    body: pr.body ?? "",
-    branchName: pr.head.ref,
-    baseBranch: pr.base.ref,
-    headSha: pr.head.sha,
-    headOwner: pr.head.repo?.owner?.login ?? owner,
-    headRepo: pr.head.repo?.name ?? repo,
-    diff: String(diffResponse.data),
-  };
 }
 
 export interface DocImpactObservation {
