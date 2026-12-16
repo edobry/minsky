@@ -11,7 +11,6 @@
  * `REVIEWER_PROVIDER` as before.
  */
 
-import type { Octokit } from "@octokit/rest";
 import {
   DEFAULT_PROVIDER_MODELS,
   REVIEWER_CALLTIME_ENV_VAR_NAMES,
@@ -20,43 +19,82 @@ import {
   type ReviewerConfig,
   type ReviewerProvider,
 } from "./config";
-import { fetchCommitMessagesSince } from "./github-client";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
-import { withTimeout } from "./with-timeout";
 
 export type { ImplementerFamily, ReviewRoute };
 
 type Env = Record<string, string | undefined>;
 
-const ANTHROPIC_SIGNALS: readonly RegExp[] = [
-  /co-authored-by:\s*claude\b/i,
-  /noreply@anthropic\.com/i,
-  /generated with \[?claude code/i,
-];
-
-// No Codex-authored commit exists in this repository to derive a signal from, so these are
-// the explicit markers only. A pull request written with an OpenAI model that carries none
-// of them is `unknown` and gets the default reviewer.
-const OPENAI_SIGNALS: readonly RegExp[] = [
-  /co-authored-by:\s*(codex|chatgpt|openai|gpt[- ]?\d)/i,
-  /noreply@openai\.com/i,
-  /generated with \[?(openai )?(codex|chatgpt)/i,
-];
+/** Which family a `Co-Authored-By` trailer's value names, if either. */
+function trailerFamily(value: string): ImplementerFamily {
+  if (/^claude\b/i.test(value) || /<[^<>\s]+@anthropic\.com>/i.test(value)) return "anthropic";
+  // No Codex-authored commit exists in this repository to derive a signal from, so these
+  // are the explicit markers only. A pull request written with an OpenAI model that
+  // carries none of them is `unknown` and gets the default reviewer.
+  if (/^(codex|chatgpt|openai|gpt[- ]?\d)/i.test(value) || /<[^<>\s]+@openai\.com>/i.test(value)) {
+    return "openai";
+  }
+  return "unknown";
+}
 
 /**
- * Read the implementer's model family from the pull request body and commit messages.
- * Text carrying both families' markers is `unknown`: neither reviewer is cross-family
- * for all of it.
+ * The families named by a commit message's trailers. Git trailers are the lines of the
+ * message's last paragraph, so a `Co-Authored-By:` line quoted earlier in the message,
+ * in prose or in an example, is not one.
+ */
+function commitFamilies(message: string): ImplementerFamily[] {
+  const paragraphs = message
+    .replace(/\r\n/g, "\n")
+    .trimEnd()
+    .split(/\n\s*\n/);
+  const last = paragraphs.length > 1 ? (paragraphs.at(-1) ?? "") : "";
+  return last
+    .split("\n")
+    .map((line) => /^co-authored-by:\s*(.+)$/i.exec(line.trim())?.[1])
+    .filter((value): value is string => value !== undefined)
+    .map(trailerFamily);
+}
+
+/**
+ * The families named by a pull request body's attribution line: a line of its own that
+ * starts `Generated with …`, outside code fences and block quotes. A marker that is
+ * quoted, fenced, or mentioned mid-sentence is documentation, not attribution.
+ */
+function bodyFamilies(prBody: string): ImplementerFamily[] {
+  const families: ImplementerFamily[] = [];
+  let fenced = false;
+  for (const raw of prBody.replace(/\r\n/g, "\n").split("\n")) {
+    const line = raw.trim();
+    if (/^(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced || line.startsWith(">")) continue;
+    // Allow a leading emoji or bullet, but nothing that reads as a sentence.
+    const attribution = /^[^\p{L}\p{N}`]{0,6}generated with \[?([^\](]+)/iu.exec(line)?.[1];
+    if (attribution === undefined) continue;
+    if (/^claude code\b/i.test(attribution)) families.push("anthropic");
+    else if (/^(openai )?(codex|chatgpt)\b/i.test(attribution)) families.push("openai");
+  }
+  return families;
+}
+
+/**
+ * Read the implementer's model family from the pull request's attribution: commit
+ * trailers and the body's `Generated with …` line. Attribution naming both families is
+ * `unknown`: neither reviewer is cross-family for all of it.
  */
 export function detectImplementerFamily(signals: {
   prBody: string;
   commitMessages: readonly string[];
 }): ImplementerFamily {
-  const text = [signals.prBody, ...signals.commitMessages].join("\n");
-  const anthropic = ANTHROPIC_SIGNALS.some((pattern) => pattern.test(text));
-  const openai = OPENAI_SIGNALS.some((pattern) => pattern.test(text));
-  if (anthropic === openai) return "unknown";
-  return anthropic ? "anthropic" : "openai";
+  const families = new Set<ImplementerFamily>([
+    ...signals.commitMessages.flatMap(commitFamilies),
+    ...bodyFamilies(signals.prBody),
+  ]);
+  families.delete("unknown");
+  if (families.size !== 1) return "unknown";
+  return families.has("anthropic") ? "anthropic" : "openai";
 }
 
 export function isRoutingEnabled(env: Env = process.env): boolean {
@@ -189,29 +227,4 @@ function fallbackNote(exhaustedProvider: string, candidate: ReviewerConfig): str
   return `Fallback reviewer: the ${exhaustedProvider} plan had no usage left.${
     sameFamily ? ` Same model family as the author (${candidate.provider}).` : ""
   }`;
-}
-
-export interface AuthorSignals {
-  prBody: string;
-  commitMessages: string[];
-}
-
-/** Fetch the text routing reads: the pull request body and its commit messages. */
-export async function fetchAuthorSignals(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  prNumber: number,
-  timeoutMs: number
-): Promise<AuthorSignals> {
-  const [pr, commits] = await Promise.all([
-    withTimeout("github.pulls.get", timeoutMs, (signal) =>
-      octokit.rest.pulls.get({ owner, repo, pull_number: prNumber, request: { signal } })
-    ),
-    fetchCommitMessagesSince(octokit, owner, repo, prNumber, undefined, timeoutMs),
-  ]);
-  return {
-    prBody: pr.data.body ?? "",
-    commitMessages: commits.map((commit) => commit.message),
-  };
 }

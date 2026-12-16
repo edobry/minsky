@@ -186,7 +186,7 @@ What differs from API-key mode:
   detection has not yet been observed against a real limit.
 - A run is stopped after 30 minutes. That is a backstop against a hung process, not a measured
   bound; a stopped run posts nothing.
-- Failed runs are not retried.
+- Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left is tried on the OpenAI provider (see below).
 
 ### Choosing the reviewer per pull request
 
@@ -200,7 +200,12 @@ Set `REVIEWER_ROUTE_BY_AUTHOR=true` to pick the reviewer from the model family t
 
 Unset, every review uses `REVIEWER_PROVIDER`.
 
-**How authorship is read.** From the pull request body and its commit messages. Claude is recognised by a `Co-Authored-By: Claude …` trailer, a `noreply@anthropic.com` address, or a `Generated with [Claude Code]` line. An OpenAI model is recognised by a `Co-Authored-By:` trailer naming Codex, ChatGPT, OpenAI or a GPT model, a `noreply@openai.com` address, or a `Generated with Codex` line. Text with markers from both, or from neither, is unknown. The OpenAI markers have not been checked against a real Codex pull request; one that carries none of them is treated as unknown.
+**How authorship is read.** From two places only:
+
+- `Co-Authored-By:` trailers, meaning lines in the last paragraph of a commit message. A trailer naming Claude or an `@anthropic.com` address is Claude. One naming Codex, ChatGPT, OpenAI or a GPT model, or an `@openai.com` address, is OpenAI.
+- A line of its own in the pull request body that starts `Generated with [Claude Code]` or `Generated with Codex` / `ChatGPT`, outside code fences and block quotes.
+
+A marker quoted in prose, in a code block, or earlier in a commit message is not attribution. Attribution naming both families, or none, is unknown. The OpenAI markers have not been checked against a real Codex pull request; one that carries none of them is treated as unknown. If the commit list cannot be fetched, the body alone is used.
 
 **Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-sonnet-4-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
 
@@ -212,7 +217,11 @@ Tier: 2
 Fallback reviewer: the openai plan had no usage left. Same model family as the author (anthropic).
 ```
 
-When every usable provider is out of usage, no review is posted. The failure is reported like any other failed review, and the sweeper tries again on its next pass (`SWEEPER_ENABLED`, every 10 minutes by default). Only a usage limit triggers the fallback; any other error fails the review as before.
+When every usable provider is out of usage, no review is posted. The failure is reported like any other failed review, and the sweeper tries again on its next pass (`SWEEPER_ENABLED`, every `SWEEPER_INTERVAL_MS`, 10 minutes by default). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit triggers the fallback; any other error fails the review as before.
+
+All attempts for one review run under a single in-flight marker and against the same fetched head, so a fallback cannot be overtaken by another review of that head.
+
+ChatGPT-plan reviews are not queued; Claude-plan reviews run one at a time (see above).
 
 Each decision is logged as `reviewer_route_selected`, and each fallback as `reviewer_route_fallback`.
 
@@ -272,7 +281,7 @@ Both tools use the `contents: read` permission the App already holds.
 
 **Tool gating (two axes):**
 
-- **Provider capability.** Tools are wired into the call when `REVIEWER_PROVIDER=openai`, or `REVIEWER_PROVIDER=anthropic` with `REVIEWER_ANTHROPIC_AUTH=subscription`. Other providers receive the no-tools system prompt, which explicitly tells the model to mark cross-file claims as `NEEDS VERIFICATION` instead of `BLOCKING`.
+- **Provider capability.** Tools are wired into the call when `REVIEWER_PROVIDER=openai`, or `REVIEWER_PROVIDER=anthropic` with `REVIEWER_ANTHROPIC_AUTH=subscription`. Other providers receive the no-tools system prompt, which explicitly tells the model to mark cross-file claims as `NEEDS VERIFICATION` instead of `BLOCKING`. With per-pull-request routing on, this is decided by the provider that actually runs the review, not by `REVIEWER_PROVIDER`.
 - **Fork accessibility.** The App is installed on the base repo; it may not have read access to forks. For forked PRs the service runs a lightweight fork-access probe at review start — one `read_file` for `README.md`, falling back to `package.json`. If either resolves, tools are enabled on the fork; if both 403/404, tools are disabled and the no-tools prompt is used to avoid silent failures from tool calls the App can't complete.
 
 **Iteration cap:** The loop runs at most 10 rounds. If the cap is hit, the model is given one final turn to produce a text response; if no text is produced, the review body contains a `[TOOL CAP REACHED]` notice. Because that final turn is passed no tools, only 9 rounds can carry a tool call — and `conclude_review` is a tool call, so it must be emitted by round 9 or a post-loop forced pass has to extract the verdict.
@@ -796,6 +805,8 @@ read as flapping.
 ### How the split works
 
 Even-numbered PRs are reviewed by `REVIEWER_EXPERIMENT_MODEL`; odd-numbered PRs keep `REVIEWER_MODEL`. Both arms occupy the same window, which is the whole point: a cohort comparison needs no time predicate, so week-to-week traffic shifts hit both arms equally instead of masquerading as a model effect.
+
+With per-pull-request routing on (`REVIEWER_ROUTE_BY_AUTHOR=true`), the experiment applies only to reviews that run on `REVIEWER_PROVIDER`. A review routed or fallen back to the other provider uses that provider's model whatever the PR number, so a parity query must exclude those rows: add `and provider = '<REVIEWER_PROVIDER>'` to the query below.
 
 The unit is the **PR**, not the review. A PR is reviewed once per push (measured mean 1.94 rounds, max 13), and every round of one PR stays in the same arm — otherwise `$/converged-PR` and rounds-to-convergence, the metrics this exists to produce, would be uncomputable. Assignment is recomputed from the PR number in each process rather than stored, so it survives restarts with nothing to keep in sync.
 

@@ -85,8 +85,48 @@ describe("detectImplementerFamily", () => {
 
   test("markers from both families are unknown", () => {
     expect(
-      detectImplementerFamily({ prBody: "", commitMessages: [CLAUDE_TRAILER, CODEX_TRAILER] })
+      detectImplementerFamily({
+        prBody: "",
+        commitMessages: [`a\n\n${CLAUDE_TRAILER}`, `b\n\n${CODEX_TRAILER}`],
+      })
     ).toBe("unknown");
+  });
+
+  test("a trailer quoted in a commit body or a pull request body is not attribution", () => {
+    expect(
+      detectImplementerFamily({
+        prBody: [
+          "Detects `Co-Authored-By: Codex <noreply@openai.com>` trailers.",
+          "",
+          "```",
+          "Generated with Codex",
+          "```",
+          "> Generated with [Claude Code](https://claude.com/claude-code)",
+          "This was not generated with Codex.",
+        ].join("\n"),
+        commitMessages: [
+          `feat: detect authorship\n\nExample trailer:\nCo-Authored-By: Codex <noreply@openai.com>\n\nSigned-off-by: A Human <a@example.com>`,
+        ],
+      })
+    ).toBe("unknown");
+  });
+
+  test("genuine attribution wins over a quoted example of the other family", () => {
+    expect(
+      detectImplementerFamily({
+        prBody:
+          "Recognises `Co-Authored-By: Codex <noreply@openai.com>`.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+        commitMessages: [
+          `feat: x\n\nHandles Co-Authored-By: Codex <noreply@openai.com> lines.\n\n${CLAUDE_TRAILER}`,
+        ],
+      })
+    ).toBe("anthropic");
+  });
+
+  test("a subject-only commit has no trailers", () => {
+    expect(detectImplementerFamily({ prBody: "", commitMessages: [CLAUDE_TRAILER] })).toBe(
+      "unknown"
+    );
   });
 
   test("prose that only mentions a model is not a marker", () => {
@@ -277,18 +317,19 @@ interface Harness {
 function harness(
   commitMessages: string[],
   outOfUsage: ReadonlySet<string> = new Set(),
-  signalsFail = false
+  signalsFail = false,
+  prBody = PR_CONTEXT.body
 ): Harness {
   const calls: string[] = [];
   const bodies: string[] = [];
   const deps: RunReviewDeps = {
     octokitFactory: async () => ({}) as unknown as Octokit,
-    prContextFetcher: async () => PR_CONTEXT,
+    prContextFetcher: async () => ({ ...PR_CONTEXT, body: prBody }),
     appIdentityFetcher: async () => ({ login: "minsky-reviewer[bot]" }),
     priorReviewFetcher: async () => [],
-    authorSignalFetcher: async () => {
+    commitMessageFetcher: async () => {
       if (signalsFail) throw new Error("GitHub 502");
-      return { prBody: PR_CONTEXT.body, commitMessages };
+      return commitMessages.map((message, index) => ({ sha: `sha-${index}`, message }));
     },
     reviewerCaller: async (config) => {
       calls.push(`${config.provider}:${config.providerModel}`);
@@ -397,11 +438,42 @@ describe("runReview with per-PR routing", () => {
     expect(h.calls).toEqual([CANDIDATE_CALL]);
   });
 
-  test("a failed signal read still reviews, on the default provider", async () => {
+  test("a failed commit read still routes on the pull request body", async () => {
+    const h = harness([], new Set(), true, `${PR_CONTEXT.body}\n\nGenerated with Codex`);
+    const result = await review(h, true);
+    expect(result.status).toBe("reviewed");
+    expect(h.calls).toEqual([`anthropic:${CLAUDE_MODEL}`]);
+  });
+
+  test("a failed commit read with no attribution in the body uses the default provider", async () => {
     const h = harness([], new Set(), true);
     const result = await review(h, true);
     expect(result.status).toBe("reviewed");
     expect(h.calls).toEqual([CANDIDATE_CALL]);
+  });
+
+  test("a fallback runs inside one lease: the marker is taken once and released once", async () => {
+    const h = harness([`fix: x\n\n${CLAUDE_TRAILER}`], new Set(["openai"]));
+    const statements: string[] = [];
+    let contextFetches = 0;
+    h.deps.prContextFetcher = async () => {
+      contextFetches += 1;
+      return PR_CONTEXT;
+    };
+    h.deps.db = {
+      execute: async (query: unknown) => {
+        statements.push(JSON.stringify(query));
+        return statements.length === 1 ? [{ id: "marker-row-1" }] : [];
+      },
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+    } as unknown as RunReviewDeps["db"];
+    const result = await review(h, true);
+    expect(result.status).toBe("reviewed");
+    expect(h.calls).toEqual([CANDIDATE_CALL, `anthropic:${CLAUDE_MODEL}`]);
+    // One acquire and one release. A second acquire would have been denied by this
+    // stub and returned a concurrent_inflight skip instead of a review.
+    expect(statements).toHaveLength(2);
+    expect(contextFetches).toBe(1);
   });
 
   test("OpenAI out of usage: Claude reviews and the header says it is a same-family fallback", async () => {
