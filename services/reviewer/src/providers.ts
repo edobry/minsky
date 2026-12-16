@@ -32,6 +32,7 @@ import { homedir } from "node:os";
 import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
 import { isSdkRetryableStatus } from "./openai-retry-policy";
 import { runClaudeCliReview } from "./claude-cli-provider";
+import { FILE_TOOL_DEFINITIONS } from "./file-tool-definitions";
 import {
   sharedSubscriptionTokenSource,
   subscriptionTokenFilePath,
@@ -737,51 +738,76 @@ export function buildListDirectoryEnvelope(entries: DirEntry[] | null): ListDire
   return { ok: true, entries };
 }
 
+/**
+ * Run one read-only file tool call and return the JSON envelope the model sees.
+ *
+ * Shared by the OpenAI tool loop and the Claude CLI relay, so both paths apply the same
+ * per-call timeout, the same read window and size caps, and emit the same log line.
+ * Throws on timeout or a GitHub failure; callers turn that into an error envelope.
+ */
+export async function executeFileTool(
+  tools: ReviewerToolContext,
+  fnName: string,
+  args: Record<string, unknown>,
+  timeoutMs: number
+): Promise<string> {
+  const path = typeof args.path === "string" ? args.path : "";
+
+  if (fnName === "read_file") {
+    // mt#1086 PR #969 R1 BLOCKING #2 + R2 BLOCKING #2:
+    // Defense-in-depth wrap around the tool call AND propagate
+    // the AbortSignal into the inner function so abort actually
+    // cancels the underlying GitHub request (the R1 wrap by itself
+    // only short-circuited locally). The signal flows:
+    //   withTimeout → tools.readFile → readFileAtRef.callerSignal
+    //   → Octokit `request: { signal }`.
+    const content = await withTimeout("tools.read_file", timeoutMs, (signal) =>
+      tools.readFile(path, signal)
+    );
+    // mt#3544: the model may pass a 1-based offset to continue reading a
+    // previously windowed file. A non-numeric or absent value degrades to
+    // "from the top" rather than erroring — the argument is model-supplied.
+    const rawOffset = args.offset;
+    const offset =
+      typeof rawOffset === "number" && Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 1;
+    const envelope = buildReadFileEnvelope(content, offset);
+    const resultContent = JSON.stringify(envelope);
+    // mt#3544 SC4: per-read size logging. Three distinct measurements,
+    // kept separate because conflating them makes the distribution
+    // useless: `preCapChars` is the file as fetched, `postCapChars` is
+    // the content field the model actually receives (window + notice),
+    // and `envelopeChars` is the full serialized tool result — the true
+    // wire cost, which also carries JSON escaping and the window object.
+    // PR #2530 R1: `postCapChars` previously held the envelope's JSON
+    // length, which is not comparable to `preCapChars` and would have
+    // silently corrupted the reduction ratio this log exists to measure.
+    const windowed = "window" in envelope && envelope.window !== undefined;
+    log.info("reviewer.read_file_result", {
+      event: "reviewer.read_file_result",
+      path,
+      offset,
+      preCapChars: content !== null && content.kind === "text" ? content.content.length : 0,
+      postCapChars: "content" in envelope ? envelope.content.length : 0,
+      envelopeChars: resultContent.length,
+      windowed,
+      ...(windowed && envelope.window !== undefined
+        ? { totalLines: envelope.window.totalLines }
+        : {}),
+    });
+    return resultContent;
+  } else if (fnName === "list_directory") {
+    const entries = await withTimeout("tools.list_directory", timeoutMs, (signal) =>
+      tools.listDirectory(path, signal)
+    );
+    return JSON.stringify(buildListDirectoryEnvelope(entries));
+  } else {
+    return JSON.stringify({ ok: false, error: `unknown_tool: ${fnName}` });
+  }
+}
+
 /** OpenAI function definitions for the reviewer read-only tools. */
-const REVIEWER_TOOL_DEFINITIONS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
-  {
-    type: "function",
-    function: {
-      name: "read_file",
-      description:
-        'Read the content of a file from the PR\'s HEAD ref. Returns a JSON envelope: {"ok":true,"content":string,"truncated":boolean} for text, {"ok":true,"content":string,"truncated":false,"binary":true,"size":number} for binary (not decoded), {"ok":false,"error":"not_found"} when the file does not exist, or {"ok":false,"error":string} on other failures. Large files are returned one window at a time: the envelope then carries a "window" object {startLine,endLine,totalLines,nextOffset?} and the content begins with a "[Showing lines X-Y of Z...]" notice. When "window" is present you have NOT seen the whole file — call read_file again with offset=nextOffset to read on. See the system prompt for full envelope semantics.',
-      parameters: {
-        type: "object",
-        properties: {
-          path: {
-            type: "string",
-            description: "Path to the file, relative to the repository root (e.g. src/foo/bar.ts)",
-          },
-          offset: {
-            type: "integer",
-            description:
-              "1-based line number to start reading from. Omit to start at the beginning. Pass the nextOffset from a previous windowed result to continue reading a large file.",
-          },
-        },
-        required: ["path"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "list_directory",
-      description:
-        'List immediate children of a directory at the PR\'s HEAD ref. Returns a JSON envelope: {"ok":true,"entries":[{"name":string,"type":"file"|"dir"|"symlink"|"submodule"},…]} on success, {"ok":false,"error":"not_found"} when the directory does not exist, or {"ok":false,"error":string} on other failures. See the system prompt for full envelope semantics.',
-      parameters: {
-        type: "object",
-        properties: {
-          path: {
-            type: "string",
-            description:
-              'Path to the directory, relative to the repository root (e.g. src/foo). Use an empty string "" for the repository root.',
-          },
-        },
-        required: ["path"],
-      },
-    },
-  },
-];
+const REVIEWER_TOOL_DEFINITIONS: OpenAI.Chat.Completions.ChatCompletionTool[] =
+  FILE_TOOL_DEFINITIONS;
 
 /** Set of output tool names for fast membership checks in the tool-use loop. */
 const OUTPUT_TOOL_NAMES = new Set<string>(OUTPUT_TOOL_DEFINITIONS.map((t) => t.function.name));
@@ -1861,59 +1887,7 @@ export async function callOpenAIWithClient(
         // Read-only tool (read_file, list_directory) or unknown tool.
         try {
           const args = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
-          const path = typeof args.path === "string" ? args.path : "";
-
-          if (fnName === "read_file") {
-            // mt#1086 PR #969 R1 BLOCKING #2 + R2 BLOCKING #2:
-            // Defense-in-depth wrap around the tool call AND propagate
-            // the AbortSignal into the inner function so abort actually
-            // cancels the underlying GitHub request (the R1 wrap by itself
-            // only short-circuited locally). The signal flows:
-            //   withTimeout → tools.readFile → readFileAtRef.callerSignal
-            //   → Octokit `request: { signal }`.
-            const content = await withTimeout("tools.read_file", timeoutMs, (signal) =>
-              tools.readFile(path, signal)
-            );
-            // mt#3544: the model may pass a 1-based offset to continue reading a
-            // previously windowed file. A non-numeric or absent value degrades to
-            // "from the top" rather than erroring — the argument is model-supplied.
-            const rawOffset = args.offset;
-            const offset =
-              typeof rawOffset === "number" && Number.isFinite(rawOffset)
-                ? Math.trunc(rawOffset)
-                : 1;
-            const envelope = buildReadFileEnvelope(content, offset);
-            resultContent = JSON.stringify(envelope);
-            // mt#3544 SC4: per-read size logging. Three distinct measurements,
-            // kept separate because conflating them makes the distribution
-            // useless: `preCapChars` is the file as fetched, `postCapChars` is
-            // the content field the model actually receives (window + notice),
-            // and `envelopeChars` is the full serialized tool result — the true
-            // wire cost, which also carries JSON escaping and the window object.
-            // PR #2530 R1: `postCapChars` previously held the envelope's JSON
-            // length, which is not comparable to `preCapChars` and would have
-            // silently corrupted the reduction ratio this log exists to measure.
-            const windowed = "window" in envelope && envelope.window !== undefined;
-            log.info("reviewer.read_file_result", {
-              event: "reviewer.read_file_result",
-              path,
-              offset,
-              preCapChars: content !== null && content.kind === "text" ? content.content.length : 0,
-              postCapChars: "content" in envelope ? envelope.content.length : 0,
-              envelopeChars: resultContent.length,
-              windowed,
-              ...(windowed && envelope.window !== undefined
-                ? { totalLines: envelope.window.totalLines }
-                : {}),
-            });
-          } else if (fnName === "list_directory") {
-            const entries = await withTimeout("tools.list_directory", timeoutMs, (signal) =>
-              tools.listDirectory(path, signal)
-            );
-            resultContent = JSON.stringify(buildListDirectoryEnvelope(entries));
-          } else {
-            resultContent = JSON.stringify({ ok: false, error: `unknown_tool: ${fnName}` });
-          }
+          resultContent = await executeFileTool(tools, fnName, args, timeoutMs);
         } catch (err: unknown) {
           resultContent = JSON.stringify({
             ok: false,
@@ -2514,12 +2488,6 @@ async function callAnthropic(
   userPrompt: string,
   tools?: ReviewerToolContext
 ): Promise<ReviewOutput> {
-  if (tools) {
-    log.warn(
-      "provider anthropic does not yet support reviewer tools (mt#1126 MVP is OpenAI-only); falling back to no-tools path"
-    );
-  }
-
   if (config.anthropicAuth === "subscription") {
     const review = await runClaudeCliReview({
       model: config.providerModel,
@@ -2527,6 +2495,20 @@ async function callAnthropic(
       userPrompt,
       timeoutMs: CLAUDE_CLI_REVIEW_TIMEOUT_MS,
       effort: config.claudeEffort,
+      ...(tools
+        ? {
+            // Per-call bound, the same value the OpenAI loop passes for each tool call
+            // (REVIEWER_MODEL_TIMEOUT_MS). The whole CLI run has its own, longer backstop.
+            fileTools: (name: string, args: Record<string, unknown>) =>
+              executeFileTool(tools, name, args, config.modelTimeoutMs),
+          }
+        : {}),
+    });
+    log.info("reviewer.claude_cli_review", {
+      event: "reviewer.claude_cli_review",
+      fileToolsActive: tools !== undefined,
+      fileToolCalls: review.fileToolCalls ?? 0,
+      runs: review.runLatenciesMs.length,
     });
     return {
       text: review.text,
@@ -2543,6 +2525,12 @@ async function callAnthropic(
         retryOutcomes: [],
       },
     };
+  }
+
+  if (tools) {
+    log.warn(
+      "provider anthropic in api-key mode does not support reviewer tools; falling back to no-tools path"
+    );
   }
 
   const client = new Anthropic({ apiKey: config.providerApiKey });
