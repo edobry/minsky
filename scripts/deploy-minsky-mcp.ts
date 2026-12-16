@@ -61,10 +61,10 @@
 import { spawnSync, type SpawnSyncReturns } from "child_process";
 import { existsSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { dirname } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/server";
+import { expandTilde } from "@minsky/shared/paths";
 
 // ---------------------------------------------------------------------------
 // Manifest — service-specific constants. Everything that isn't a secret.
@@ -126,10 +126,6 @@ const ENV_SPEC: EnvSpec[] = [
 // ---------------------------------------------------------------------------
 // Shell + Railway CLI helpers.
 // ---------------------------------------------------------------------------
-
-function expandTilde(p: string): string {
-  return p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
-}
 
 type ShResult = { ok: boolean; stdout: string; stderr: string; status: number };
 
