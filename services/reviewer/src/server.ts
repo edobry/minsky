@@ -42,7 +42,11 @@ import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-swee
 import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
 import { getDb, type ReviewerDb } from "./db/client";
 import { applyMigrations } from "./db/migrate";
-import { recoverPendingReviews, loadBootRecoveryConfig } from "./boot-recovery";
+import {
+  recoverPendingReviews,
+  loadBootRecoveryConfig,
+  createGithubPullRequestLookup,
+} from "./boot-recovery";
 import {
   bootDomainContainer,
   buildReviewDomainDeps,
@@ -1784,7 +1788,8 @@ if (import.meta.main) {
     // createApp use; undefined when no container booted.
     domainServices
       ? new DomainAskEmitter(makeContainerAskRepoProvider(domainServices.container))
-      : undefined
+      : undefined,
+    createGithubPullRequestLookup(config)
   ).catch((err: unknown) => {
     log.error("boot_recovery.unhandled_error", {
       event: "boot_recovery.unhandled_error",
