@@ -15,6 +15,7 @@ import { log } from "@minsky/shared/logger";
 import { describeContainerPersistenceUnavailability } from "./persistence-unavailability";
 import { DrizzleAskRepository, type AskRepository } from "@minsky/domain/ask/repository";
 import type { AskKind } from "@minsky/domain/ask/types";
+import { ASK_KIND_VALUES } from "@minsky/domain/storage/schemas/ask-schema";
 import {
   getRollupForTask,
   getRollupForKind,
@@ -27,16 +28,6 @@ import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/t
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-const ALL_KINDS: AskKind[] = [
-  "capability.escalate",
-  "information.retrieve",
-  "authorization.approve",
-  "direction.decide",
-  "coordination.notify",
-  "quality.review",
-  "stuck.unblock",
-];
 
 // ---------------------------------------------------------------------------
 // Repository factory
@@ -77,7 +68,7 @@ const attentionReportParams = {
     required: false,
   },
   kind: {
-    schema: z.enum(ALL_KINDS as [AskKind, ...AskKind[]]).optional(),
+    schema: z.enum(ASK_KIND_VALUES).optional(),
     description: "Ask kind to report on. Returns top 10 most expensive tasks for this kind.",
     required: false,
   },

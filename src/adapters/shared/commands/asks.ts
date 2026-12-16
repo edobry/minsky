@@ -103,7 +103,11 @@ import { makeProductionGithubReviewClient } from "./asks-github-client";
 import { emitSystemEventBestEffort } from "./system-event-emit";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
 import { createEventEmitter } from "@minsky/domain/events/emitter";
-import { asksTable } from "@minsky/domain/storage/schemas/ask-schema";
+import {
+  asksTable,
+  ASK_KIND_VALUES,
+  ASK_STATE_VALUES,
+} from "@minsky/domain/storage/schemas/ask-schema";
 import {
   resolveEntityIdPrefixOrThrow,
   classifyIdInput,
@@ -120,27 +124,6 @@ import { appendAskFormLintCalibrationRecord } from "./ask-form-lint-calibration"
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-const ALL_STATES: AskState[] = [
-  "detected",
-  "classified",
-  "routed",
-  "suspended",
-  "responded",
-  "closed",
-  "cancelled",
-  "expired",
-];
-
-const ALL_KINDS: AskKind[] = [
-  "capability.escalate",
-  "information.retrieve",
-  "authorization.approve",
-  "direction.decide",
-  "coordination.notify",
-  "quality.review",
-  "stuck.unblock",
-];
 
 // ---------------------------------------------------------------------------
 // Repository factory
@@ -329,12 +312,12 @@ const asksListParams = {
     required: false,
   },
   state: {
-    schema: z.enum(ALL_STATES as [AskState, ...AskState[]]).optional(),
+    schema: z.enum(ASK_STATE_VALUES).optional(),
     description: "Filter by Ask state (detected | classified | routed | ...)",
     required: false,
   },
   kind: {
-    schema: z.enum(ALL_KINDS as [AskKind, ...AskKind[]]).optional(),
+    schema: z.enum(ASK_KIND_VALUES).optional(),
     description: "Filter by Ask kind (quality.review | direction.decide | ...)",
     required: false,
   },
@@ -444,7 +427,7 @@ async function gatherAsks(
   }
   // No state filter — gather across all states.
   const all: Ask[] = [];
-  for (const s of ALL_STATES) {
+  for (const s of ASK_STATE_VALUES) {
     const subset = await repo.listByState(s, projectScope);
     all.push(...subset);
   }
@@ -783,7 +766,7 @@ const contextRefSchema = z.object({
 // drift from the real one.
 export const asksCreateParams = {
   kind: {
-    schema: z.enum(ALL_KINDS as [AskKind, ...AskKind[]]),
+    schema: z.enum(ASK_KIND_VALUES),
     description: "Ask kind (one of the 7 ADR-008 taxonomy values)",
     required: true,
   },
