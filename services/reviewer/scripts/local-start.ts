@@ -6,6 +6,7 @@
  *
  *   bun scripts/local-start.ts                      # resolve DB + App creds, start server
  *   bun scripts/local-start.ts --funnel             # also expose PORT via `tailscale funnel --bg`
+ *   bun scripts/local-start.ts --keep-awake         # macOS: also prevent sleep while serving (caffeinate)
  *   bun scripts/local-start.ts webhook-url          # show the App's current webhook URL
  *   bun scripts/local-start.ts webhook-url <url>    # preview a repoint (dry run)
  *   bun scripts/local-start.ts webhook-url <url> --execute   # repoint the App's webhook
@@ -218,8 +219,10 @@ async function startCommand(args: string[]): Promise<void> {
   if (args.includes("--funnel")) startFunnel(port);
 
   const serverCmd = ["bun", "run", "src/server.ts"];
-  // Keep the Mac awake while serving: an idle-sleeping host drops webhooks.
-  const cmd = process.platform === "darwin" ? ["caffeinate", "-is", ...serverCmd] : serverCmd;
+  // Opt-in only: preventing sleep changes the host's power behavior, which is
+  // the operator's call. Without it, a sleeping host misses webhook deliveries.
+  const keepAwake = args.includes("--keep-awake") && process.platform === "darwin";
+  const cmd = keepAwake ? ["caffeinate", "-is", ...serverCmd] : serverCmd;
   console.log(`Starting: ${cmd.join(" ")} (port ${port})`);
   const child = Bun.spawn(cmd, { cwd: SERVICE_DIR, env, stdout: "inherit", stderr: "inherit" });
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
