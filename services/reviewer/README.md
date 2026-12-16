@@ -47,7 +47,7 @@ Railway-hosted service (stateless, this package)
 ## Local development
 
 The reviewer can run on a workstation against the same Postgres Minsky uses, with GitHub's webhooks
-reaching it through any public HTTPS tunnel (mt#5249). The Railway deploy path is unchanged;
+reaching it through any public HTTPS tunnel. The Railway deploy path is unchanged;
 pointing the App's webhook back at Railway restores it.
 
 **Prerequisites:** a working Minsky config (`persistence.postgres.connectionString`), a tunnel (see
