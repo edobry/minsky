@@ -40,7 +40,7 @@ import { getSharedPersistenceService } from "../shared-persistence";
 import { describeWidgetDegradedReason } from "../db-providers";
 
 // ---------------------------------------------------------------------------
-// Payload shape — mirrored by useS3Gauges.ts on the frontend.
+// Payload shape — useS3Gauges.ts imports these types directly (no mirror to keep in sync).
 // ---------------------------------------------------------------------------
 
 export interface S3GaugesPayload {
