@@ -28,6 +28,15 @@ import { withTimeout, TimeoutError } from "./with-timeout";
 import { log } from "./logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
+import { isSdkRetryableStatus } from "./openai-retry-policy";
+import { runClaudeCliReview } from "./claude-cli-provider";
+import {
+  sharedSubscriptionTokenSource,
+  subscriptionTokenFilePath,
+} from "./openai-subscription-auth";
+import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 import {
   evaluateConcludeReviewCall,
   DEFAULT_MAX_CONCLUDE_REVIEW_REJECTIONS,
@@ -316,6 +325,11 @@ export interface ReviewOutput {
   provider: ReviewerConfig["provider"];
   model: string;
   /**
+   * True when the run was served by a subscription plan rather than metered API usage.
+   * Such a run has no per-token price, so its recorded cost is null.
+   */
+  subscriptionBilled?: boolean;
+  /**
    * Structured output tool calls emitted by the model during review. Each
    * entry is a parsed, validated discriminated-union call: submit_finding,
    * submit_inline_comment, submit_spec_verification, submit_documentation_impact,
@@ -417,8 +431,8 @@ export interface CallReviewerOptions {
 export function isReasoningModel(model: string): boolean {
   // o1, o3, o4 and future o-series reasoning models
   if (/^o\d/.test(model)) return true;
-  // gpt-5 family (gpt-5, gpt-5-turbo, gpt-5-mini, etc.)
-  if (/^gpt-5(\b|-)/.test(model)) return true;
+  // gpt-5 and gpt-6 families (gpt-5, gpt-5-mini, gpt-5.6-luna, gpt-6.3-astra, etc.)
+  if (/^gpt-[56](\b|-)/.test(model)) return true;
   return false;
 }
 
@@ -990,7 +1004,7 @@ interface ChatCreateBaseParams {
  *          was actually appended to accumulatedToolCalls.
  */
 async function forceConcludeReview(
-  client: OpenAI,
+  client: ReviewerChatClient,
   baseParams: ChatCreateBaseParams,
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
@@ -1129,7 +1143,7 @@ async function forceConcludeReview(
  * assessment is available when the model formulates its conclusion.
  */
 async function forceDocumentationImpact(
-  client: OpenAI,
+  client: ReviewerChatClient,
   baseParams: ChatCreateBaseParams,
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
@@ -1266,7 +1280,7 @@ async function forceDocumentationImpact(
  *          cannot tell that apart from a call that came back empty.
  */
 async function forceFindings(
-  client: OpenAI,
+  client: ReviewerChatClient,
   baseParams: ChatCreateBaseParams,
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
@@ -1419,7 +1433,7 @@ async function forceFindings(
  * Exported for tests only — production code should call callOpenAI.
  */
 export async function callOpenAIWithClient(
-  client: OpenAI,
+  client: ReviewerChatClient,
   model: string,
   systemPrompt: string,
   userPrompt: string,
@@ -1968,6 +1982,9 @@ export async function callOpenAIWithClient(
         finally_emitted: forced.emitted,
       });
     } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
       log.info("reviewer.doc_impact_reminder", {
         event: "reviewer.doc_impact_reminder",
         provider: "openai",
@@ -2053,6 +2070,9 @@ export async function callOpenAIWithClient(
         gate_branch: gateBranch,
       });
     } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
       // API error (network, rate limit, etc.) on the forced call. Log and
       // fall through; composition-side recovery handles the missing event.
       log.info("reviewer.conclude_review_reminder", {
@@ -2118,6 +2138,9 @@ export async function callOpenAIWithClient(
         ...(fields.skipReason ? { skip_reason: fields.skipReason } : {}),
       });
     } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
       // API error (network, rate limit, timeout) on the forced call. Log and
       // fall through; the mt#2685 recovery pass supplies the placeholder
       // finding downstream exactly as it does today.
@@ -2214,16 +2237,7 @@ export const OPENAI_SDK_TIMEOUT_MS = 10 * 60 * 1000;
  */
 type FetchLike = OpenAICore.Fetch;
 
-/**
- * Statuses the OpenAI SDK retries internally, verified against the installed
- * openai@4.104.0 `core.js#shouldRetry` rather than taken from the docs: 408
- * (request timeout), 409 (lock timeout), 429 (rate limit), and any >= 500.
- * Connection errors are retried too, on a separate branch that never yields a
- * response and so cannot be observed here.
- */
-export function isSdkRetryableStatus(status: number): boolean {
-  return status === 408 || status === 409 || status === 429 || status >= 500;
-}
+export { isSdkRetryableStatus };
 
 /**
  * Render the fetch target for a log line.
@@ -2402,8 +2416,26 @@ async function callOpenAI(
   tools?: ReviewerToolContext,
   options?: CallReviewerOptions
 ): Promise<ReviewOutput> {
-  const client = createReviewerOpenAIClient(config.providerApiKey);
-  return callOpenAIWithClient(
+  const onSubscription = config.openaiAuth === "subscription";
+  const client: ReviewerChatClient = onSubscription
+    ? createResponsesChatClient(
+        sharedSubscriptionTokenSource(subscriptionTokenFilePath(process.env, homedir())),
+        undefined,
+        {
+          maxRetries: OPENAI_SDK_MAX_RETRIES,
+          onRetry: ({ retry, status, delayMs }) => {
+            log.warn("openai.subscription_retry", {
+              event: "openai.subscription_retry",
+              retry,
+              status,
+              delayMs: Math.round(delayMs),
+              maxRetries: OPENAI_SDK_MAX_RETRIES,
+            });
+          },
+        }
+      )
+    : createReviewerOpenAIClient(config.providerApiKey);
+  const output = await callOpenAIWithClient(
     client,
     config.providerModel,
     systemPrompt,
@@ -2412,6 +2444,7 @@ async function callOpenAI(
     options,
     config.modelTimeoutMs
   );
+  return onSubscription ? { ...output, subscriptionBilled: true } : output;
 }
 
 async function callGoogle(
@@ -2466,6 +2499,15 @@ async function callGoogle(
   };
 }
 
+/**
+ * Ceiling for one `claude` CLI review run. A run's length grows with the diff and with the
+ * effort level, so this is a backstop against a hung process, not a budget: a run stopped
+ * here has already spent its plan usage and posts nothing. 30 minutes is a chosen value,
+ * not a measured one. The longest observed run was over 10 minutes, on a full pull request
+ * at the CLI's default effort; it was stopped by the previous 10-minute ceiling.
+ */
+const CLAUDE_CLI_REVIEW_TIMEOUT_MS = 30 * 60 * 1000;
+
 async function callAnthropic(
   config: ReviewerConfig,
   systemPrompt: string,
@@ -2476,6 +2518,31 @@ async function callAnthropic(
     log.warn(
       "provider anthropic does not yet support reviewer tools (mt#1126 MVP is OpenAI-only); falling back to no-tools path"
     );
+  }
+
+  if (config.anthropicAuth === "subscription") {
+    const review = await runClaudeCliReview({
+      model: config.providerModel,
+      systemPrompt,
+      userPrompt,
+      timeoutMs: CLAUDE_CLI_REVIEW_TIMEOUT_MS,
+      effort: config.claudeEffort,
+    });
+    return {
+      text: review.text,
+      tokensUsed: review.usage.totalTokens,
+      usage: review.usage,
+      provider: "anthropic",
+      model: config.providerModel,
+      subscriptionBilled: true,
+      toolCalls: review.toolCalls,
+      concludeReviewGuard: review.concludeReviewGuard,
+      timing: {
+        roundLatenciesMs: review.runLatenciesMs,
+        timeoutCount: 0,
+        retryOutcomes: [],
+      },
+    };
   }
 
   const client = new Anthropic({ apiKey: config.providerApiKey });
