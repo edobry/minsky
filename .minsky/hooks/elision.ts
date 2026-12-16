@@ -4,11 +4,15 @@
 //
 // A detector that regex-matches natural-language trigger phrases must not
 // fire on text the assistant is DESCRIBING rather than asserting — quoted
-// rule text, pasted tool output, calibration-log excerpts. These helpers
-// blank such contexts with a SAME-LENGTH, NON-MATCHING filler: same length so
-// character offsets are preserved for downstream excerpt slicing, non-matching
-// so a caller's own `\s+` cannot run through the hole and match text that was
-// never adjacent.
+// rule text, pasted tool output, calibration-log excerpts. The helpers built
+// on `blankSameLength` blank such contexts with a SAME-LENGTH, NON-MATCHING
+// filler: same length so character offsets are preserved for downstream
+// excerpt slicing, non-matching so a caller's own `\s+` cannot run through the
+// hole and match text that was never adjacent.
+//
+// Exception: `elideMarkdownContexts` fills with plain SPACES, so a caller's
+// `\s+` CAN span its output. That is the filler its three detectors already
+// ran with; changing it would change what they match.
 //
 // The filler is imported, not restated (mt#4793). This module is consumed by
 // 12 hooks and is the widest-reach elision surface in the tree; when mt#4792
