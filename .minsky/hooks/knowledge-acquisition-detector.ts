@@ -116,6 +116,7 @@
 // @see .minsky/hooks/pre-narration-detector.ts — trailing-window suppression precedent
 // @see .minsky/hooks/transcript.ts — shared turn-boundary + tool-use helpers
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput, readHostCap, deriveBudgets, findRepoRoot } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
@@ -1281,7 +1282,7 @@ export const RUNG2_NOMINATION_ENV_VAR = "MINSKY_KA_RUNG2_NOMINATION";
 /** True when the operator has opted into the Rung-2 nomination path. */
 export function isRung2NominationEnabled(): boolean {
   const raw = process.env[RUNG2_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 export function createSkillNominator(cwd: string): SkillNominator {
@@ -1382,10 +1383,7 @@ export async function run(
   ctx: DispatchContext
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -1448,10 +1446,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {

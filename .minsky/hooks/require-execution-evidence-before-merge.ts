@@ -36,6 +36,7 @@
 // @see mt#3033 — this addition; mt#2542 (root incident); mt#2263 (calibration ladder)
 // @see mt#3059 / mt#3316 / mt#3339 — graduation lineage (WARN -> deny)
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { execWithPath, findRepoRoot, readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
@@ -963,7 +964,7 @@ export const AT_COVERAGE_CALIBRATION_LOG = `.minsky/${AT_COVERAGE_STREAM}-calibr
 /** True when the AT-coverage check is skipped via env var. */
 export function isAtCoverageSkipped(): boolean {
   const v = process.env[AT_COVERAGE_SKIP_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /**
