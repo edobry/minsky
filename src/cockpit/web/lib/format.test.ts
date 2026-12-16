@@ -6,8 +6,13 @@
  * "attention" tie-breaker, and the row "Age" column all derive from these, so
  * the client default order matches the server order and the displayed age.
  */
-import { describe, test, expect } from "bun:test";
-import { changesetRecencyIso, changesetRecencyTime } from "./format";
+import { afterEach, beforeEach, describe, test, expect, setSystemTime } from "bun:test";
+import {
+  changesetRecencyIso,
+  changesetRecencyTime,
+  formatDeadlineRemaining,
+  formatRelative,
+} from "./format";
 
 describe("changesetRecencyIso", () => {
   test("prefers lastActivityAt over createdAt", () => {
@@ -60,5 +65,44 @@ describe("changesetRecencyTime", () => {
     );
     expect(sorted[0]).toBe(recent);
     expect(sorted[1]).toBe(stale);
+  });
+});
+
+describe("formatRelative", () => {
+  const NOW = Date.parse("2026-06-15T12:00:00Z");
+  const ago = (ms: number) => new Date(NOW - ms).toISOString();
+  beforeEach(() => setSystemTime(new Date(NOW)));
+  afterEach(() => setSystemTime());
+
+  test("renders seconds, minutes, hours and days", () => {
+    expect(formatRelative(ago(5_000))).toBe("5s ago");
+    expect(formatRelative(ago(5 * 60_000 + 500))).toBe("5m ago");
+    expect(formatRelative(ago(3 * 3_600_000 + 500))).toBe("3h ago");
+    expect(formatRelative(ago(2 * 86_400_000 + 500))).toBe("2d ago");
+  });
+
+  test("returns unknown for an unparseable timestamp", () => {
+    expect(formatRelative("not-a-date")).toBe("unknown");
+  });
+});
+
+describe("formatDeadlineRemaining", () => {
+  const NOW = Date.parse("2026-06-15T12:00:00Z");
+  const ahead = (ms: number) => new Date(NOW + ms).toISOString();
+  beforeEach(() => setSystemTime(new Date(NOW)));
+  afterEach(() => setSystemTime());
+
+  test("returns null when there is no deadline", () => {
+    expect(formatDeadlineRemaining(undefined)).toBeNull();
+  });
+
+  test("returns overdue for a past deadline", () => {
+    expect(formatDeadlineRemaining(ahead(-1_000))).toBe("overdue");
+  });
+
+  test("renders minutes, hours and days left", () => {
+    expect(formatDeadlineRemaining(ahead(5 * 60_000 + 5_000))).toBe("5m left");
+    expect(formatDeadlineRemaining(ahead(3 * 3_600_000 + 5_000))).toBe("3h left");
+    expect(formatDeadlineRemaining(ahead(2 * 86_400_000 + 5_000))).toBe("2d left");
   });
 });
