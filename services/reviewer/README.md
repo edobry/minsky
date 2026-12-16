@@ -152,8 +152,9 @@ How a review runs:
 - A result that fails validation, or concludes REQUEST_CHANGES with no blocking finding, is sent
   back once with the reason. A second incoherent conclusion is accepted and flagged; a second
   invalid result fails the review.
-- Runs use `--effort low` unless `REVIEWER_CLAUDE_EFFORT` names another level. At the CLI's default effort a 32K-character diff took 262 seconds and
-  about 16,000 output tokens; at low effort the same diff took 55 seconds and about 2,800.
+- Runs use `--effort medium` unless `REVIEWER_CLAUDE_EFFORT` names another level (`low`, `medium`,
+  `high`, `xhigh`, `max`). On one 32K-character diff: low took 55 seconds and about 2,800 output
+  tokens, medium 147 seconds and about 8,200, the CLI's default 262 seconds and about 16,000.
 - Reviews run one at a time, however many webhooks arrive.
 - The reviewer has no file tools in this mode: it sees the diff and the context in the prompt, and
   nothing else in the repository.
@@ -177,7 +178,8 @@ What differs from API-key mode:
 - The plan's usage limit is shared with the operator's other Claude use. A run that fails with HTTP
   429 or a usage-limit message raises `SubscriptionUsageLimitError` and is not retried. This
   detection has not yet been observed against a real limit.
-- One run may take up to 10 minutes before it is stopped. That ceiling is provisional.
+- A run is stopped after 30 minutes. That is a backstop against a hung process, not a measured
+  bound; a stopped run posts nothing.
 - Failed runs are not retried.
 
 ## Tests

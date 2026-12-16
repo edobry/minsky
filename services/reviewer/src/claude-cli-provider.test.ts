@@ -128,7 +128,7 @@ describe("isolation", () => {
       "--strict-mcp-config",
     ]);
     expect(argv).toContain("--no-session-persistence");
-    expect(argv[argv.indexOf("--effort") + 1]).toBe("low");
+    expect(argv[argv.indexOf("--effort") + 1]).toBe("medium");
     const high = buildClaudeArgv(MODEL, "/tmp/x/system-prompt.md", "{}", "high");
     expect(high[high.indexOf("--effort") + 1]).toBe("high");
     expect(argv).not.toContain("--bare");

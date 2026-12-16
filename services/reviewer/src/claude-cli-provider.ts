@@ -66,11 +66,16 @@ export function buildClaudeChildEnv(
 export { CLAUDE_EFFORTS, type ClaudeEffort } from "./claude-effort";
 
 /**
- * Reasoning effort for a review run. Left to the CLI's own default, one 32K-character diff
- * produced about 16,000 output tokens and took 262 seconds, and a full-size pull request
- * ran past ten minutes.
+ * Reasoning effort for a review run when REVIEWER_CLAUDE_EFFORT is unset. `medium` is what the
+ * OpenAI path uses when it has no file tools, which is this path's situation.
+ *
+ * Measured on one 32K-character diff with claude-sonnet-4-6 (2026-12-16):
+ *   low     55s    ~2,800 output tokens   4 findings
+ *   medium  147s   ~8,200 output tokens   5 findings
+ *   default 262s  ~16,000 output tokens   5 findings
+ * Whether the extra findings are better ones was not assessed.
  */
-export const DEFAULT_CLAUDE_EFFORT: ClaudeEffort = "low";
+export const DEFAULT_CLAUDE_EFFORT: ClaudeEffort = "medium";
 
 /** Arguments for one isolated, schema-constrained print-mode run. Prompts are not in argv. */
 export function buildClaudeArgv(

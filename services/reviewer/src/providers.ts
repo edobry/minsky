@@ -2500,10 +2500,13 @@ async function callGoogle(
 }
 
 /**
- * Ceiling for one `claude` CLI review run. PROVISIONAL: set before any full review had
- * been timed on this route; replace with a value grounded in measured run times.
+ * Ceiling for one `claude` CLI review run. A run's length grows with the diff and with the
+ * effort level, so this is a backstop against a hung process, not a budget: a run stopped
+ * here has already spent its plan usage and posts nothing. 30 minutes is a chosen value,
+ * not a measured one. The longest observed run was over 10 minutes, on a full pull request
+ * at the CLI's default effort; it was stopped by the previous 10-minute ceiling.
  */
-const CLAUDE_CLI_REVIEW_TIMEOUT_MS = 10 * 60 * 1000;
+const CLAUDE_CLI_REVIEW_TIMEOUT_MS = 30 * 60 * 1000;
 
 async function callAnthropic(
   config: ReviewerConfig,
