@@ -1,0 +1,173 @@
+/**
+ * Access tokens for OpenAI "Sign in with ChatGPT" plan usage.
+ *
+ * The sign-in itself is a one-time browser flow (`scripts/openai-subscription.ts login`)
+ * that writes a token file. This module turns that file into a fresh access token on
+ * demand: it refreshes shortly before expiry, persists the rotated refresh token before
+ * handing the new access token out, and serializes refreshes so two reviews running at
+ * once cannot both spend the same single-use refresh token.
+ *
+ * Serialization is per token source, so every caller in a process must share one source per
+ * token file: use `sharedSubscriptionTokenSource`. Two reviewer processes sharing one token file
+ * could still race; the service runs as a single process.
+ */
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { safeTruncate } from "@minsky/shared/safe-truncate";
+
+export const OPENAI_SUBSCRIPTION_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
+export const OPENAI_SUBSCRIPTION_API_BASE = "https://api.openai.com/v1";
+
+/** Refresh this long before the recorded expiry, so a token cannot lapse mid-request. */
+const EXPIRY_SKEW_MS = 60_000;
+const TOKEN_REQUEST_TIMEOUT_MS = 30_000;
+const TOKEN_FILE_MODE = 0o600;
+
+export interface SubscriptionTokenState {
+  hostId: string;
+  clientId?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  idToken?: string;
+  scope?: string;
+  expiresAtMs?: number;
+}
+
+export interface SubscriptionTokenStore {
+  read(): SubscriptionTokenState | null;
+  write(state: SubscriptionTokenState): void;
+}
+
+export interface SubscriptionTokenSource {
+  /** A token valid for at least the skew window, refreshing first if needed. */
+  getAccessToken(): Promise<string>;
+  /** Refresh regardless of recorded expiry — for a 401 on a token believed fresh. */
+  forceRefresh(): Promise<string>;
+}
+
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export function subscriptionTokenFilePath(
+  env: Record<string, string | undefined>,
+  home: string
+): string {
+  const xdg = env["XDG_CONFIG_HOME"];
+  const base = xdg && xdg !== "" ? xdg : `${home}/.config`;
+  return `${base}/minsky/reviewer-siwc.json`;
+}
+
+/** File-backed store. Writes go to a temp file and are renamed into place. */
+export function createFileTokenStore(path: string): SubscriptionTokenStore {
+  return {
+    read() {
+      if (!existsSync(path)) return null;
+      return JSON.parse(readFileSync(path, "utf8")) as SubscriptionTokenState;
+    },
+    write(state) {
+      mkdirSync(dirname(path), { recursive: true });
+      const temp = `${path}.${process.pid}.tmp`;
+      writeFileSync(temp, JSON.stringify(state, null, 2), { mode: TOKEN_FILE_MODE });
+      chmodSync(temp, TOKEN_FILE_MODE);
+      renameSync(temp, path);
+    },
+  };
+}
+
+interface TokenEndpointResponse {
+  access_token: string;
+  refresh_token?: string;
+  id_token?: string;
+  expires_in: number;
+  scope?: string;
+}
+
+const NOT_SIGNED_IN =
+  "OpenAI subscription auth is not signed in. Run `bun scripts/openai-subscription.ts login` in services/reviewer.";
+
+export function createSubscriptionTokenSource(
+  store: SubscriptionTokenStore,
+  fetchImpl: FetchLike = (input, init) => fetch(input, init),
+  now: () => number = Date.now
+): SubscriptionTokenSource {
+  let inFlight: Promise<string> | null = null;
+
+  async function refresh(staleAccessToken: string | undefined): Promise<string> {
+    // Re-read: another caller may have refreshed while this one waited its turn.
+    const state = store.read();
+    if (!state?.clientId || !state.refreshToken) throw new Error(NOT_SIGNED_IN);
+    if (
+      state.accessToken &&
+      state.accessToken !== staleAccessToken &&
+      (state.expiresAtMs ?? 0) - EXPIRY_SKEW_MS > now()
+    ) {
+      return state.accessToken;
+    }
+    const response = await fetchImpl(OPENAI_SUBSCRIPTION_TOKEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: state.clientId,
+        refresh_token: state.refreshToken,
+        resource: OPENAI_SUBSCRIPTION_API_BASE,
+      }).toString(),
+      signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      // The endpoint's error body carries an error code, never a token.
+      const body = await response.text();
+      throw new Error(
+        `OpenAI subscription token refresh failed (HTTP ${response.status}): ${safeTruncate(body, 500, "head")}. ` +
+          "If the refresh token is expired or revoked, sign in again."
+      );
+    }
+    const tokens = (await response.json()) as TokenEndpointResponse;
+    // Persist before returning: the old refresh token is already spent.
+    store.write({
+      ...state,
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token ?? state.refreshToken,
+      idToken: tokens.id_token ?? state.idToken,
+      scope: tokens.scope ?? state.scope,
+      expiresAtMs: now() + tokens.expires_in * 1000,
+    });
+    return tokens.access_token;
+  }
+
+  function serialized(staleAccessToken: string | undefined): Promise<string> {
+    if (!inFlight) {
+      inFlight = refresh(staleAccessToken).finally(() => {
+        inFlight = null;
+      });
+    }
+    return inFlight;
+  }
+
+  return {
+    async getAccessToken() {
+      const state = store.read();
+      if (!state?.accessToken) throw new Error(NOT_SIGNED_IN);
+      if ((state.expiresAtMs ?? 0) - EXPIRY_SKEW_MS > now()) return state.accessToken;
+      return serialized(state.accessToken);
+    },
+    forceRefresh() {
+      return serialized(store.read()?.accessToken);
+    },
+  };
+}
+
+const sharedSources = new Map<string, SubscriptionTokenSource>();
+
+/**
+ * The process-wide token source for a token file. Concurrent reviews must go through the same
+ * source, or each would refresh on its own and the second would present a refresh token the
+ * first had already spent.
+ */
+export function sharedSubscriptionTokenSource(path: string): SubscriptionTokenSource {
+  let source = sharedSources.get(path);
+  if (!source) {
+    source = createSubscriptionTokenSource(createFileTokenStore(path));
+    sharedSources.set(path, source);
+  }
+  return source;
+}
