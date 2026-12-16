@@ -37,6 +37,7 @@
 // @see block-git-gh-cli.ts — sibling hook (enforces merge_method; complementary, not redundant)
 
 import { readInput, writeOutput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import { classifyOverride } from "./fire-log";
@@ -214,8 +215,7 @@ export function findGhApiPutMergeSegment(command: string): string | null {
 export const BYPASS_MERGE_OVERRIDE_ENV = "MINSKY_FORCE_BYPASS";
 
 function isOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
-  const val = env[BYPASS_MERGE_OVERRIDE_ENV]?.toLowerCase();
-  return val === "1" || val === "true" || val === "yes";
+  return isTruthyEnvValue(env[BYPASS_MERGE_OVERRIDE_ENV]);
 }
 
 // ---------------------------------------------------------------------------
