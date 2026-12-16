@@ -49,6 +49,9 @@ export async function triggerStartupTranscriptIngest(
   if (!persistenceProvider.capabilities.sql) return;
 
   if (options?.initRetryDelayMs !== undefined) {
+    // mt#2980 R2: initRetryDelayMs exists only so tests can skip the real 5s init
+    // retry sleep. Reject it outside NODE_ENV=test (via the shared test-only-seam
+    // helper) so production can never run with a shortened retry delay.
     assertTestEnv("triggerStartupTranscriptIngest({ initRetryDelayMs })");
   }
 

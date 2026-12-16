@@ -381,8 +381,8 @@ export const ALLOW_TEST_DB_ENV_VAR = "MINSKY_ALLOW_TEST_DB";
  * Decide whether a resolved database must be refused.
  *
  * Extracted as a pure function so the decision is unit-testable without a live
- * connection, mirroring how `assertTestEnvironment` keeps its own
- * NODE_ENV check in one readable place.
+ * connection. The test-only NODE_ENV guard used elsewhere in this file comes from
+ * the shared `test-only-seam` helper.
  *
  * `isProductionResolution` is the load-bearing input: a getter built WITHOUT
  * the `getProvider` seam resolves through `getCachedPersistenceProvider`, i.e.
