@@ -21,6 +21,7 @@
  *
  *   bun scripts/verify-persistence-self-heal.ts
  */
+import { sleep } from "@minsky/shared/sleep";
 import "reflect-metadata";
 import { TsyringeContainer, RETRY_MIN_INTERVAL_MS } from "@minsky/domain/composition/container";
 import { PersistenceService } from "@minsky/domain/persistence/service";
@@ -75,11 +76,6 @@ function fail(message: string): never {
   console.error(`FAIL: ${message}`);
   process.exit(1);
 }
-
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 /** Gate: is the live database reachable at all? If not, skip rather than fail. */
 async function liveDbReachable(): Promise<boolean> {
