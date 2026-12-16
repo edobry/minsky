@@ -96,6 +96,10 @@ describe("formatDeadlineRemaining", () => {
     expect(formatDeadlineRemaining(undefined)).toBeNull();
   });
 
+  test("returns null for an unparseable deadline", () => {
+    expect(formatDeadlineRemaining("not-a-date")).toBeNull();
+  });
+
   test("returns overdue for a past deadline", () => {
     expect(formatDeadlineRemaining(ahead(-1_000))).toBe("overdue");
   });

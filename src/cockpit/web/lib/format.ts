@@ -55,6 +55,7 @@ export function formatRelative(isoTimestamp: string): string {
 export function formatDeadlineRemaining(isoDeadline: string | undefined): string | null {
   if (!isoDeadline) return null;
   const deadline = new Date(isoDeadline).getTime();
+  if (isNaN(deadline)) return null;
   const now = Date.now();
   const diffMs = deadline - now;
   if (diffMs <= 0) return "overdue";
