@@ -150,6 +150,9 @@ railway variable set MINSKY_REVIEWER_WEBHOOK_SECRET=<secret-from-openssl>
 
 railway variable set REVIEWER_PROVIDER=openai
 railway variable set OPENAI_API_KEY=<your-key>
+# OPTIONAL — the model for REVIEWER_PROVIDER. Defaults to that provider's default
+# model (see DEFAULT_PROVIDER_MODELS in src/config.ts).
+# railway variable set REVIEWER_MODEL=<model>
 
 # REQUIRED: Postgres connection for the convergence-metrics schema. The
 # service reads MINSKY_PERSISTENCE_POSTGRES_URL — the canonical name, also
@@ -168,6 +171,24 @@ railway variable set OPENAI_API_KEY=<your-key>
 railway variable set MINSKY_SESSIONDB_POSTGRES_URL=<your-supabase-postgres-url>
 
 railway variable set MINSKY_REVIEWER_TIER2_ENABLED=false
+```
+
+### Per-pull-request reviewer routing (optional)
+
+Off by default. When on, the reviewer reads the `Co-Authored-By` trailers of a pull
+request's commits and prefers the provider of the other model family; when a subscription
+plan has no usage left it falls back to the next usable provider. Behaviour and limits are
+in the README, "Choosing the reviewer per pull request".
+
+```bash
+# OPTIONAL — off by default. Set to "true" to choose the provider per pull request.
+# railway variable set REVIEWER_ROUTE_BY_AUTHOR=true
+
+# OPTIONAL — the model used when routing sends a review to a provider other than
+# REVIEWER_PROVIDER. Each defaults to that provider's default model. A provider is
+# only used when it has credentials (its API key, or subscription auth).
+# railway variable set REVIEWER_MODEL_OPENAI=<openai-model>
+# railway variable set REVIEWER_MODEL_ANTHROPIC=<anthropic-model>
 ```
 
 ### Recovery layer activation (mt#1614 + mt#1811)
@@ -579,7 +600,10 @@ other.
 
 **Reviewer identity matches PR author:** you've configured the reviewer App ID to be the same as the implementer App. They must be distinct Apps.
 
-**Review posts but uses Claude:** you've left `REVIEWER_PROVIDER=anthropic` which is the fallback path; switch to `openai` or `google` for real model diversity.
+**Review posts but uses Claude:** two possible reasons.
+
+- Routing off (`REVIEWER_ROUTE_BY_AUTHOR` unset): you've left `REVIEWER_PROVIDER=anthropic`, which is the fallback path; switch to `openai` or `google` for real model diversity.
+- Routing on: a Claude review can be intended whatever `REVIEWER_PROVIDER` is, when Claude is usable (`ANTHROPIC_API_KEY` is set, or `REVIEWER_ANTHROPIC_AUTH=subscription`). A pull request whose commits carry an OpenAI `Co-Authored-By` trailer is sent to Claude first. Claude can also be a fallback: the order tried is the preferred provider, then `REVIEWER_PROVIDER`, then OpenAI, then Anthropic, skipping any that is not usable, and a review moves to the next one only when a subscription plan has no usage left. So `REVIEWER_PROVIDER` affects the fallback order but not the first choice for a pull request with known authorship. The `reviewer_route_selected` log line for the pull request shows the family detected and the exact order (`implementerFamily`, `providers`), and the review header says when a review is a fallback.
 
 **Merged PRs not auto-syncing to DONE (mt#1614 recovery layer silent):** if PRs merge cleanly on GitHub but their Minsky tasks stay at IN-REVIEW, the recovery layer is not active. Tail `railway logs` and check for one of two distinct causes:
 
