@@ -1,16 +1,16 @@
 #!/usr/bin/env bun
 /**
- * Spike: can the reviewer run on "Sign in with ChatGPT" plan usage?
+ * Sign in with ChatGPT for the reviewer's OpenAI subscription auth mode
+ * (`REVIEWER_OPENAI_AUTH=subscription`), plus diagnostics for that route.
  *
- * One-off measurement script, not wired into the service. It signs in with PKCE on a
- * loopback callback, then measures whether a streamed Responses call on that route honors
- * a forced `tool_choice` for a namespaced function tool, and whether `reasoning` and
- * `prompt_cache_key` are accepted.
+ * `login` is the one-time browser sign-in (PKCE on a loopback callback) that writes the token
+ * file the service reads. `models` lists what the plan offers. `refresh` exercises the refresh
+ * grant. `probe` sends small streamed Responses calls in several `tool_choice` shapes.
  *
- *   bun scripts/spike-siwc.ts login            # browser sign-in, stores tokens
- *   bun scripts/spike-siwc.ts models           # list models available on the plan
- *   bun scripts/spike-siwc.ts probe [--model <slug>] [--variants <name,name>]
- *   bun scripts/spike-siwc.ts refresh          # refresh grant, stores the rotated token
+ *   bun scripts/openai-subscription.ts login            # browser sign-in, stores tokens
+ *   bun scripts/openai-subscription.ts models           # list models available on the plan
+ *   bun scripts/openai-subscription.ts probe [--model <slug>] [--variants <name,name>]
+ *   bun scripts/openai-subscription.ts refresh          # refresh grant, stores the rotated token
  *
  * Egress: auth.openai.com (authorize, token) and api.openai.com (models, responses).
  * `probe` sends a fixed one-line prompt and a toy tool definition; no repository content.
@@ -79,7 +79,7 @@ function base64Url(bytes: Buffer): string {
 }
 
 function fail(message: string): never {
-  console.error(`spike-siwc: ${message}`);
+  console.error(`openai-subscription: ${message}`);
   process.exit(1);
 }
 
@@ -346,7 +346,11 @@ const VARIANTS: Variant[] = [
   },
   {
     name: "top-level-forced+prompt_cache_key",
-    body: { tools: TOP_LEVEL_TOOLS, tool_choice: FORCE_BY_NAME, prompt_cache_key: "spike-siwc" },
+    body: {
+      tools: TOP_LEVEL_TOOLS,
+      tool_choice: FORCE_BY_NAME,
+      prompt_cache_key: "reviewer-probe",
+    },
   },
 ];
 
@@ -521,4 +525,6 @@ else if (command === "probe")
   await probe(flagValue("--model"), flagValue("--variants")?.split(","));
 else if (command === "refresh") await refresh();
 else
-  fail("usage: spike-siwc.ts <login|models|probe [--model <slug>] [--variants <names>]|refresh>");
+  fail(
+    "usage: openai-subscription.ts <login|models|probe [--model <slug>] [--variants <names>]|refresh>"
+  );

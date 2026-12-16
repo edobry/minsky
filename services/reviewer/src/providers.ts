@@ -28,6 +28,13 @@ import { withTimeout, TimeoutError } from "./with-timeout";
 import { log } from "./logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
+import {
+  createFileTokenStore,
+  createSubscriptionTokenSource,
+  subscriptionTokenFilePath,
+} from "./openai-subscription-auth";
 import {
   evaluateConcludeReviewCall,
   DEFAULT_MAX_CONCLUDE_REVIEW_REJECTIONS,
@@ -316,6 +323,11 @@ export interface ReviewOutput {
   provider: ReviewerConfig["provider"];
   model: string;
   /**
+   * True when the run was served by a subscription plan rather than metered API usage.
+   * Such a run has no per-token price, so its recorded cost is null.
+   */
+  subscriptionBilled?: boolean;
+  /**
    * Structured output tool calls emitted by the model during review. Each
    * entry is a parsed, validated discriminated-union call: submit_finding,
    * submit_inline_comment, submit_spec_verification, submit_documentation_impact,
@@ -417,8 +429,8 @@ export interface CallReviewerOptions {
 export function isReasoningModel(model: string): boolean {
   // o1, o3, o4 and future o-series reasoning models
   if (/^o\d/.test(model)) return true;
-  // gpt-5 family (gpt-5, gpt-5-turbo, gpt-5-mini, etc.)
-  if (/^gpt-5(\b|-)/.test(model)) return true;
+  // gpt-5 and gpt-6 families (gpt-5, gpt-5-mini, gpt-5.6-luna, gpt-6.3-astra, etc.)
+  if (/^gpt-[56](\b|-)/.test(model)) return true;
   return false;
 }
 
@@ -990,7 +1002,7 @@ interface ChatCreateBaseParams {
  *          was actually appended to accumulatedToolCalls.
  */
 async function forceConcludeReview(
-  client: OpenAI,
+  client: ReviewerChatClient,
   baseParams: ChatCreateBaseParams,
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
@@ -1129,7 +1141,7 @@ async function forceConcludeReview(
  * assessment is available when the model formulates its conclusion.
  */
 async function forceDocumentationImpact(
-  client: OpenAI,
+  client: ReviewerChatClient,
   baseParams: ChatCreateBaseParams,
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
@@ -1266,7 +1278,7 @@ async function forceDocumentationImpact(
  *          cannot tell that apart from a call that came back empty.
  */
 async function forceFindings(
-  client: OpenAI,
+  client: ReviewerChatClient,
   baseParams: ChatCreateBaseParams,
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
@@ -1419,7 +1431,7 @@ async function forceFindings(
  * Exported for tests only — production code should call callOpenAI.
  */
 export async function callOpenAIWithClient(
-  client: OpenAI,
+  client: ReviewerChatClient,
   model: string,
   systemPrompt: string,
   userPrompt: string,
@@ -2402,8 +2414,15 @@ async function callOpenAI(
   tools?: ReviewerToolContext,
   options?: CallReviewerOptions
 ): Promise<ReviewOutput> {
-  const client = createReviewerOpenAIClient(config.providerApiKey);
-  return callOpenAIWithClient(
+  const onSubscription = config.openaiAuth === "subscription";
+  const client: ReviewerChatClient = onSubscription
+    ? createResponsesChatClient(
+        createSubscriptionTokenSource(
+          createFileTokenStore(subscriptionTokenFilePath(process.env, homedir()))
+        )
+      )
+    : createReviewerOpenAIClient(config.providerApiKey);
+  const output = await callOpenAIWithClient(
     client,
     config.providerModel,
     systemPrompt,
@@ -2412,6 +2431,7 @@ async function callOpenAI(
     options,
     config.modelTimeoutMs
   );
+  return onSubscription ? { ...output, subscriptionBilled: true } : output;
 }
 
 async function callGoogle(

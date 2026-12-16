@@ -20,6 +20,15 @@ export const REVIEWER_PROVIDERS = ["openai", "google", "anthropic"] as const;
 
 export type ReviewerProvider = (typeof REVIEWER_PROVIDERS)[number];
 
+/**
+ * How the OpenAI provider authenticates. `api-key` is metered API usage. `subscription`
+ * uses the operator's ChatGPT plan through a one-time browser sign-in
+ * (`bun scripts/openai-subscription.ts login`) and needs no API key.
+ */
+export const OPENAI_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type OpenAIAuthMode = (typeof OPENAI_AUTH_MODES)[number];
+
 export interface ReviewerConfig {
   appId: number;
   privateKey: string;
@@ -32,6 +41,8 @@ export interface ReviewerConfig {
   provider: ReviewerProvider;
   providerApiKey: string;
   providerModel: string;
+  /** Absent means `api-key`. Only read by the OpenAI provider. */
+  openaiAuth?: OpenAIAuthMode;
 
   tier2Enabled: boolean;
 
@@ -158,10 +169,17 @@ export function loadConfig(): ReviewerConfig {
     );
   }
 
+  const openaiAuth = optionalEnv("REVIEWER_OPENAI_AUTH", "api-key") as OpenAIAuthMode;
+  if (!OPENAI_AUTH_MODES.includes(openaiAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_OPENAI_AUTH must be one of ${OPENAI_AUTH_MODES.join("|")}, got "${openaiAuth}"`
+    );
+  }
+
   const providerApiKey = (() => {
     switch (provider) {
       case "openai":
-        return requireEnv("OPENAI_API_KEY");
+        return openaiAuth === "subscription" ? "" : requireEnv("OPENAI_API_KEY");
       case "google":
         return requireEnv("GOOGLE_AI_API_KEY");
       case "anthropic":
@@ -200,6 +218,7 @@ export function loadConfig(): ReviewerConfig {
     provider,
     providerApiKey,
     providerModel,
+    openaiAuth,
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 
