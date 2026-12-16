@@ -52,6 +52,17 @@
 import { readdirSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
+import {
+  GHCR_REGISTRY_HOST,
+  type ParsedGhcrImageRef,
+  parseGhcrImageRef,
+  DIGEST_LAG_MIN_SUSTAINED_INTERVAL_MS,
+  formatPendingPairMarker,
+  parsePendingPairMarker,
+  formatPendingFirstObservedMarker,
+  parsePendingFirstObservedMarker,
+  isDigestLagSustainedByElapsedTime,
+} from "./lib/digest-lag-markers";
 
 const HEALTH_TIMEOUT_MS = 10_000;
 const RAILWAY_TIMEOUT_MS = 15_000;
@@ -368,29 +379,11 @@ function runDeduplicationPhase(services: DiscoveredService[]): void {
 // a real lag at smoke-test time is a legitimate finding, not a smoke
 // failure, so this never calls fail() on a mismatch by itself).
 
-const GHCR_REGISTRY_HOST = "ghcr.io";
 /** Media types that mark a manifest response as a multi-arch index/manifest-list (mt#3251 R1). */
 const GHCR_INDEX_MEDIA_TYPES = new Set([
   "application/vnd.oci.image.index.v1+json",
   "application/vnd.docker.distribution.manifest.list.v2+json",
 ]);
-
-interface ParsedGhcrImageRef {
-  repository: string;
-  tag: string;
-}
-
-function parseGhcrImageRef(image: string): ParsedGhcrImageRef | null {
-  const prefix = `${GHCR_REGISTRY_HOST}/`;
-  if (!image.startsWith(prefix)) return null;
-  const rest = image.slice(prefix.length);
-  const colonIndex = rest.lastIndexOf(":");
-  if (colonIndex <= 0 || colonIndex === rest.length - 1) return null;
-  const repository = rest.slice(0, colonIndex);
-  const tag = rest.slice(colonIndex + 1);
-  if (!repository || !tag) return null;
-  return { repository, tag };
-}
 
 /** Mirrors the production monitor's GhcrManifestResult (mt#3251 R1). */
 interface GhcrManifestResult {
@@ -608,54 +601,13 @@ async function runDigestLagPhase(services: DiscoveredService[]): Promise<void> {
 // Phase 5: digest-lag sustained-check elapsed-time logic (mt#3284)
 // ---------------------------------------------------------------------------
 //
-// Unit-level, no network — mirrors
-// scripts/post-deploy-health-monitor.ts's pending-tracker marker
-// format/parse functions and its isDigestLagSustainedByElapsedTime decision
-// function exactly (same rationale as Phase 3's issueTitle mirror: keep the
-// smoke test aligned with production logic without importing internals from
-// a script that isn't a package module). Exercises the two false-positive-
-// preventing properties this task (mt#3284) added: a rapid re-observation
+// Unit-level, no network — exercises the pending-tracker marker
+// format/parse functions and the isDigestLagSustainedByElapsedTime decision
+// function imported from scripts/lib/digest-lag-markers.ts, the same module
+// the production monitor uses (so this tests the real code, not a copy).
+// Exercises the two false-positive-preventing properties this task (mt#3284) added: a rapid re-observation
 // must NOT be treated as sustained, and a genuinely-elapsed observation
 // MUST be treated as sustained.
-
-/** Mirrors production's DIGEST_LAG_MIN_SUSTAINED_INTERVAL_MS (mt#3284). */
-const DIGEST_LAG_MIN_SUSTAINED_INTERVAL_MS = 8 * 60 * 1000; // 8 minutes
-
-/** Mirrors production's formatPendingPairMarker / parsePendingPairMarker. */
-function formatPendingPairMarker(deployedDigest: string, registryDigest: string): string {
-  return `PENDING_DIGEST_PAIR: ${deployedDigest}|${registryDigest}`;
-}
-const PENDING_PAIR_RE = /PENDING_DIGEST_PAIR:\s*(\S+)\|(\S+)/;
-function parsePendingPairMarker(
-  body: string | null
-): { deployed: string; registry: string } | null {
-  if (!body) return null;
-  const match = PENDING_PAIR_RE.exec(body);
-  if (!match) return null;
-  const [, deployed, registry] = match;
-  if (!deployed || !registry) return null;
-  return { deployed, registry };
-}
-
-/** Mirrors production's formatPendingFirstObservedMarker / parsePendingFirstObservedMarker. */
-function formatPendingFirstObservedMarker(firstObservedAtIso: string): string {
-  return `PENDING_DIGEST_FIRST_OBSERVED_AT: ${firstObservedAtIso}`;
-}
-const PENDING_FIRST_OBSERVED_RE = /PENDING_DIGEST_FIRST_OBSERVED_AT:\s*(\S+)/;
-function parsePendingFirstObservedMarker(body: string | null): string | null {
-  if (!body) return null;
-  const match = PENDING_FIRST_OBSERVED_RE.exec(body);
-  if (!match) return null;
-  const [, isoString] = match;
-  if (!isoString || Number.isNaN(Date.parse(isoString))) return null;
-  return isoString;
-}
-
-/** Mirrors production's isDigestLagSustainedByElapsedTime pure decision function. */
-function isDigestLagSustainedByElapsedTime(nowMs: number, firstObservedAtIso: string): boolean {
-  const elapsedMs = nowMs - Date.parse(firstObservedAtIso);
-  return elapsedMs >= DIGEST_LAG_MIN_SUSTAINED_INTERVAL_MS;
-}
 
 function runDigestLagSustainedPhase(): void {
   console.log("\nPhase 5: digest-lag sustained-check elapsed-time logic (mt#3284)");
