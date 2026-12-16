@@ -100,17 +100,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Needed before the build as well as before the push: the build pulls the
-      # bun base image from the GHCR mirror (mt#5281).
-      - name: Login to GHCR (base-image mirror)
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       # Builds the committed Dockerfile unchanged; the wrapper only redirects
-      # the digest-pinned bun base to the GHCR mirror (same digest, same content).
+      # the digest-pinned bun base to the public GHCR mirror (same digest, same
+      # content; mt#5281). No registry login is needed to read the mirror.
       - name: Build Docker image
         run: scripts/ci/docker-build-with-mirrored-base.sh Dockerfile --load -t $IMAGE:ci .
 

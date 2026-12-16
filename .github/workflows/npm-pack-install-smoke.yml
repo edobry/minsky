@@ -43,10 +43,6 @@ jobs:
   npm-pack-install-smoke:
     name: npm-pack-install-smoke
     runs-on: ubuntu-latest
-    # packages: read lets the job pull the service image from the GHCR mirror.
-    permissions:
-      contents: read
-      packages: read
 
     services:
       postgres:
@@ -54,9 +50,6 @@ jobs:
         # `vector` type and the bootstrap snapshot runs CREATE EXTENSION IF NOT EXISTS vector.
         # Pulled from the GHCR mirror of pgvector/pgvector:pg16, not Docker Hub (mt#5281).
         image: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: minsky_test
           POSTGRES_PASSWORD: minsky_test

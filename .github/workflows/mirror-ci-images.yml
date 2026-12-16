@@ -9,9 +9,12 @@ name: Mirror CI Images
 # cold-start-migrate, npm-pack-install-smoke and docker-build-smoke are
 # required checks, so nothing could merge.
 #
-# This workflow is the ONLY writer of the mirror. It never runs on
-# `pull_request`, so code from an unmerged branch is never executed with
-# permission to write packages; PR jobs get `packages: read` and only pull.
+# This workflow is the ONLY writer of the mirror, and both jobs are gated to
+# `refs/heads/main` (a manual dispatch from any other ref does nothing), so
+# code from an unmerged branch is never executed with permission to write
+# packages. The mirror packages are PUBLIC, like this repository, so the jobs
+# that consume them pull anonymously: no login, no token, no package
+# permission. If a package is ever made private, those jobs fail at image pull.
 #
 # What is mirrored:
 #   - pgvector/pgvector:pg16 and postgres:16 — service containers. A service
@@ -25,7 +28,7 @@ name: Mirror CI Images
 #   - push to main touching this file, the scripts, or a Dockerfile.
 #   - weekly schedule, because `pg16` and `16` are mutable tags that receive
 #     patch releases.
-#   - workflow_dispatch, for a manual refresh or first-time seeding.
+#   - workflow_dispatch from main, for a manual refresh or first-time seeding.
 #
 # A failed run leaves every previously mirrored tag in place (see the staging
 # step in scripts/ci/mirror-image.sh).
@@ -59,6 +62,9 @@ concurrency:
 jobs:
   mirror-service-images:
     name: mirror (${{ matrix.image.source }})
+    # Main only, including manual dispatch: `workflow_dispatch` can be pointed
+    # at any branch, and this job runs that ref's scripts with packages: write.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -83,6 +89,8 @@ jobs:
 
   mirror-bun-bases:
     name: mirror (bun base images)
+    # Main only, for the same reason as the job above.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

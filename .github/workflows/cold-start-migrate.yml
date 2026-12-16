@@ -28,10 +28,6 @@ jobs:
   cold-start-migrate:
     name: cold-start-migrate
     runs-on: ubuntu-latest
-    # packages: read lets the job pull the service image from the GHCR mirror.
-    permissions:
-      contents: read
-      packages: read
 
     services:
       postgres:
@@ -42,11 +38,9 @@ jobs:
         #
         # Pulled from the GHCR mirror of pgvector/pgvector:pg16 rather than
         # Docker Hub, which rate-limits shared runners (mt#5281; the mirror is
-        # filled by mirror-ci-images.yml).
+        # filled by mirror-ci-images.yml). The mirror package is public, so
+        # no credentials are needed to pull it.
         image: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: minsky_test
           POSTGRES_PASSWORD: minsky_test

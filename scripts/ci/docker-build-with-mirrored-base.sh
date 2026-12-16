@@ -18,8 +18,8 @@
 # plain `docker build` keep using the Dockerfile's own reference.
 #
 # This script only READS the mirror. Filling it is mirror-ci-images.yml's job,
-# which runs from `main` — so a pull-request build never needs, and is never
-# given, permission to write packages.
+# which runs from `main` only — so a pull-request build never needs, and is
+# never given, any package permission.
 #
 # If a pinned digest is not in the mirror (a base-image bump that has not
 # reached `main` yet, or the mirror being unreachable), the build runs WITHOUT
@@ -30,7 +30,7 @@
 # A reference with no digest is never redirected: without a digest there is no
 # way to hold the mirror to the same content.
 #
-# The caller must already be logged in to the mirror registry.
+# The mirror package is public, so no registry login is needed to read it.
 
 set -uo pipefail
 
