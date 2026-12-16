@@ -66,7 +66,7 @@ export function classifyIdInput(
     return { kind: "invalid", reason: "id must not be empty" };
   }
 
-  // Canonical (lowercase, dashed) UUID shape — matched to detect full-UUID passthrough.
+  // Full dashed UUID shape (any case) — detects full-UUID passthrough; lowercased below.
   if (UUID_RE.test(trimmed)) {
     return { kind: "resolved", id: trimmed.toLowerCase() };
   }
