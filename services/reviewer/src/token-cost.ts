@@ -120,6 +120,8 @@ export interface TokenCostSource {
     cachedTokens: number;
   };
   model: string;
+  /** Served by a subscription plan: tokens are recorded, cost is null. */
+  subscriptionBilled?: boolean;
 }
 
 /** The token/cost fields recorded on a `review_timing` row. */
@@ -147,6 +149,8 @@ export function timingTokenFields(output: TokenCostSource): TimingTokenFields {
     outputTokens: completionTokens,
     reasoningTokens,
     cachedTokens,
-    costUsd: computeCostUsd(output.model, promptTokens, completionTokens, cachedTokens),
+    costUsd: output.subscriptionBilled
+      ? null
+      : computeCostUsd(output.model, promptTokens, completionTokens, cachedTokens),
   };
 }

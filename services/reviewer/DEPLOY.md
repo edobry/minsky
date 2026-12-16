@@ -108,8 +108,17 @@ than an automated one.
 4. **Webhook secret** generated: `openssl rand -hex 32`.
 5. **Model-provider API key** for whichever provider you chose:
    - OpenAI (`OPENAI_API_KEY`) — default, GPT-5
+     - `REVIEWER_OPENAI_AUTH` — `api-key` (default) or `subscription`. Leave it unset on Railway:
+       `subscription` runs on a ChatGPT plan from a token file that is rewritten on every refresh,
+       so it needs a persistent private disk and a single instance. See the README's
+       "OpenAI on a ChatGPT plan".
    - Google (`GOOGLE_AI_API_KEY`) — Gemini 2.5 Pro
    - Anthropic (`ANTHROPIC_API_KEY`) — fallback, captures only context-isolation benefit
+     - `REVIEWER_ANTHROPIC_AUTH` — `api-key` (default) or `subscription`. Leave it unset on Railway:
+       `subscription` runs each review through a signed-in `claude` CLI on the host, which a
+       Railway container does not have. See the README's "Claude on a Claude plan".
+     - `REVIEWER_CLAUDE_EFFORT` — optional, subscription mode only: the `claude` CLI effort level
+       (`low`, `medium`, `high`, `xhigh`, `max`). Default `medium`.
 
 ## First deploy
 
