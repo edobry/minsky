@@ -33,6 +33,7 @@
  * `ReviewListEntry` (pre-mt#2656 behavior).
  */
 
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { resolveSessionContextWithFeedback } from "../session-context-resolver";
 import type { SessionProviderInterface } from "../types";
 import {
@@ -990,8 +991,7 @@ export async function sessionPrWaitForReview(
 ): Promise<SessionPrWaitForReviewResult> {
   const { sessionDB } = deps;
   const now = deps.now ?? (() => Date.now());
-  const sleep =
-    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep ?? defaultSleep;
   const createBackend = deps.createBackend ?? createRepositoryBackendFromSession;
   const getTokenProvider = deps.getTokenProvider ?? defaultGetTokenProvider;
 
