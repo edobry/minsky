@@ -365,8 +365,10 @@ to the process start.
 - `deployment_logs` is not supported; the output goes to the terminal that ran
   the start command.
 
-The scheduled post-deploy health monitor skips non-Railway services, since its
-Railway and image-registry checks say nothing about a local process.
+The scheduled post-deploy health monitor keeps probing a local service's
+health URL, and its "health check down" alert names the restart command. Only
+its Railway-deployment and image-registry checks are marked not applicable,
+since they say nothing about a local process.
 
 ## Adding a new platform (Vercel example)
 
