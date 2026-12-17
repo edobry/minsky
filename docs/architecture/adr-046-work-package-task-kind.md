@@ -5,7 +5,7 @@
 **Accepted** — 2026-08-30. Decided by the principal after a week of adversarial naming and design
 rounds (2026-08-24 → 2026-08-30), closing the conversation-succession RFC's open forks
 (Notion `3a0937f0-3cb4-81ac-8979-ef3c902f5d49`, §DECIDED; consequence analysis on the decision
-page, Artifact `2e956bfd-38a2-455e-9534-65c19c54a5ae`). Carried out by mt#2911 (Phase 1).
+page, Artifact `2e956bfd-38a2-455e-9534-65c19c54a5ae`). Phase 1 carries it out.
 
 ## Decision (read this first)
 
@@ -17,30 +17,24 @@ Four calls, decided together:
 
 1. **The entity is named `work package`.** Never bare "package" (collides with `packages/` and npm
    vocabulary); `wp#` is not minted — packages ride ordinary `mt#N` ids.
-2. **It ships as a task KIND**, an entry in the `WORKFLOWS` registry (mt#1812/mt#3010), not as a
+2. **It ships as a task KIND**, an entry in the `WORKFLOWS` registry, not as a
    sibling substrate entity on the Ask pattern.
 3. **Lifecycle is mutate-plus-log**: the row persists across claims, releases and successions;
    `origin` (`groomed` | `succession` | `release` | `completed`) is a per-transfer fact in
    `work_package_transfers`, not a per-row column. Supersede-on-write and mint-per-succession are
-   rejected. _Amended 2026-09-13 (mt#5132):_ `completed` is the exit entry — appended when the
-   package-lifecycle sweep closes a package whose every member is terminal (the RFC's Correction 2
-   terminal state, reached by a third path beside successor-writes-handoff and cockpit-manual).
-   The same sweep releases a claim whose holder has shown no presence for 24h, the RFC's
-   "claims self-stale" window read from `presence_claims` rather than from process liveness; a
-   SessionEnd hook releases a `conv:`-scoped claim sooner, as a latency optimization.
-   _Amended 2026-09-13 (mt#5133) — deviation recorded:_ from acceptance (2026-08-30; the design
-   rounds began 2026-08-24) until 2026-09-13, mint-per-succession is what actually SHIPPED —
-   `/handoff` step 8 called `tasks_create` unconditionally, because the package surface exposed
-   create, claim and release only and nothing could rewrite a package's members or append a
-   `succession` transfer. Measured cost: the onboarding queue became a 7-link chain
-   (mt#5030 → mt#5035 → mt#5041 → mt#5053 → mt#5074 → mt#5107 → mt#5119) with the origin
-   still TODO, and 31 of 74 packages open on 2026-09-13. Repair: `tasks.package.succeed`
-   (the primitive this decision assumed — rewrite members and briefing, append the
-   `succession` transfer, render the log into the spec's `## Transfers`, release) and the
-   skill's step-8 branch that uses it when the conversation holds a package; the sibling
-   sweep (mt#5132) closes the finished ones. The existing chains are not migrated by either.
+   rejected. `completed` is the exit entry — appended when the package-lifecycle sweep closes a
+   package whose every member is terminal (the RFC's Correction 2 terminal state, reached by a
+   third path beside successor-writes-handoff and cockpit-manual). The same sweep releases a
+   claim whose holder has shown no presence for 24h, the RFC's "claims self-stale" window read
+   from `presence_claims` rather than from process liveness; a SessionEnd hook releases a
+   `conv:`-scoped claim sooner, as a latency optimization. Succession goes through
+   `tasks.package.succeed`, which rewrites members and briefing, appends the `succession`
+   transfer, renders the log into the spec's `## Transfers`, and releases; the `/handoff`
+   skill's step 8 uses it when the conversation holds a package, and mint-per-succession
+   (calling `tasks_create` for each succession) would chain packages with the origin still TODO.
+   Chains minted before `tasks.package.succeed` existed are not migrated.
 4. **Collision prevention stays at task entry**, not on the entity: `warn-peer-task-activity`
-   flips from advisory to deny (mt#4788, substrate open question 4 answered "prevent" for this
+   flips from advisory to deny (substrate open question 4 answered "prevent" for this
    surface). A package create that queues a task another open package already queues is
    ANNOTATED, never refused — reference is not reservation.
 
@@ -51,7 +45,7 @@ the principal hand-carrying (and once corrupting) handoff text between chat wind
 two handoff memories independently nominating the same task to two tabs while a third owned it —
 a real double-preemption that took a task to DONE out from under its owner (2026-08-24, mem#1231);
 and a handoff asserting it had created a memory that does not exist, relayed through three surfaces
-unverified (mem#676 R5). A grooming use-case was added by the principal: a curator bundles open
+unverified. A grooming use-case was added by the principal: a curator bundles open
 backlog tasks with a briefing for any agent to claim — same entity, no predecessor.
 
 The naming survived unusual scrutiny: two blind cold reads (a fresh model given the design
@@ -85,11 +79,11 @@ above his tracker).
   population prior is the singular per-actor agenda (reserved for a future "my docket" view);
   "session" is ADR-022-reserved and "plan" triple-collides; imports an unused frame; names a
   mid-execution snapshot (the dispatch tier); collides with cockpit entity-threads and CS threads;
-  relocated to task grain (the spec-as-worklog finding, mt#4589).
+  relocated to task grain (the spec-as-worklog finding).
 
 ## Consequences
 
-- mt#2911 builds Phase 1: registry entry, `claimed_by`/`claimed_at`, `work_package_members`
+- Phase 1 builds: registry entry, `claimed_by`/`claimed_at`, `work_package_members`
   (ordered refs with `status_at_write`), `work_package_transfers`, claim/release commands
   (claim = single conditional UPDATE from READY), per-origin briefing validation with
   **create-time resolution of every cited entity ref**, `/handoff` writing a succession-origin
@@ -102,5 +96,5 @@ above his tracker).
   to pick up; a handoff says what changed hands; a docket says what's mine._ The `/handoff` skill
   keeps its name; the dispatch-tier `handoff.md` keeps its tier.
 - Phase 2 (session-start claim hook, crash backstop) and Phase 3 (scope addressing, blocked on
-  mt#2885) inherit this schema; the deferred self-staling claim machinery returns only with
+  the scope-addressing prerequisite) inherit this schema; the deferred self-staling claim machinery returns only with
   unattended claiming.
