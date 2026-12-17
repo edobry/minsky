@@ -33,52 +33,11 @@
  */
 
 import "reflect-metadata";
+import { bootstrapDb } from "./lib/backfill-common";
 import { projectsTable } from "@minsky/domain/storage/schemas/projects-schema";
 import { setProjectDisplayNameIfUnset } from "@minsky/domain/project/projects-repository";
 import { deriveDisplayNameFromSlug } from "@minsky/domain/project/slug";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-
-// ---------------------------------------------------------------------------
-// DB bootstrap — same real-container path as backfill-ask-short-ids.ts, so
-// this script resolves the SAME connection production code does rather than
-// hand-parsing config or a connection string.
-// ---------------------------------------------------------------------------
-
-async function bootstrapDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-
-  // Duck-typed guard (PR #2110 R1), not `instanceof PersistenceProvider` —
-  // see backfill-ask-short-ids.ts's identical comment for why.
-  interface SqlCapablePersistence {
-    getDatabaseConnection: () => Promise<PostgresJsDatabase | null>;
-  }
-  const isSqlCapablePersistence = (p: unknown): p is SqlCapablePersistence =>
-    !!p &&
-    !!(p as { capabilities?: { sql?: boolean } }).capabilities?.sql &&
-    typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
-
-  if (!isSqlCapablePersistence(persistence)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
-  return connection;
-}
 
 // ---------------------------------------------------------------------------
 // Read + apply

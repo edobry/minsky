@@ -26,6 +26,7 @@ import { readCredentialRequest } from "@minsky/shared/credential-request";
 import { CredentialRequestForm } from "./CredentialRequestForm";
 import { readAppGrantRequest } from "@minsky/shared/app-grant-request";
 import { AppGrantRequestPanel } from "./AppGrantRequestPanel";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Types — mirrors of server Ask shape (no server imports on frontend)
@@ -351,35 +352,6 @@ async function readErrorBody(res: Response): Promise<string> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-export function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
-
-export function formatDeadlineRemaining(isoDeadline: string | undefined): string | null {
-  if (!isoDeadline) return null;
-  const deadline = new Date(isoDeadline).getTime();
-  const now = Date.now();
-  const diffMs = deadline - now;
-  if (diffMs <= 0) return "overdue";
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 60) return `${diffMin}m left`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h left`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d left`;
-}
 
 export interface KindStyle {
   badge: string;

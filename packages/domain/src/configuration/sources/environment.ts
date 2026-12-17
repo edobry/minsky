@@ -6,6 +6,7 @@
 
 import type { PartialConfiguration } from "../schemas";
 import { elementAt } from "@minsky/shared/array-safety";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Environment variable to configuration path mappings
@@ -678,10 +679,7 @@ export const OPERATOR_OVERRIDE_ENV_VARS: ReadonlySet<string> = new Set(
 const typeConverters = {
   string: (value: string): string => value,
   number: (value: string): number => Number(value),
-  boolean: (value: string): boolean => {
-    const normalized = value.toLowerCase();
-    return normalized === "true" || normalized === "1" || normalized === "yes";
-  },
+  boolean: (value: string): boolean => isTruthyEnvValue(value),
   json: (value: string): unknown => {
     try {
       return JSON.parse(value);
