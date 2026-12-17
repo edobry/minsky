@@ -29,7 +29,8 @@ import {
   type StreamHealth,
   type StreamHealthState,
 } from "../lib/workstream-health";
-import { fetchAsks, formatRelative, type AsksListResponse } from "./AskDetail";
+import { fetchAsks, type AsksListResponse } from "./AskDetail";
+import { formatRelative } from "../lib/format";
 import {
   useOptionalProject,
   projectLabelById,

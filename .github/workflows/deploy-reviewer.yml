@@ -136,7 +136,9 @@ jobs:
     # discarded at job end and never holds prod data.
     services:
       postgres:
-        image: postgres:16
+        # GHCR mirror of postgres:16, not Docker Hub (mt#5281; filled by
+        # mirror-ci-images.yml). The mirror package is public: no credentials.
+        image: ghcr.io/edobry/minsky-ci-mirror/postgres:16
         env:
           POSTGRES_USER: reviewer_smoke
           POSTGRES_PASSWORD: reviewer_smoke
@@ -152,8 +154,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Builds the committed Dockerfile unchanged; the wrapper only redirects
+      # the digest-pinned bun base to the public GHCR mirror (same digest, same
+      # content; mt#5281). No registry login is needed to read the mirror.
       - name: Build Docker image
-        run: docker build -t $IMAGE:ci -f services/reviewer/Dockerfile .
+        run: scripts/ci/docker-build-with-mirrored-base.sh services/reviewer/Dockerfile --load -t $IMAGE:ci .
 
       - name: Boot container and probe /health (throwaway Postgres)
         env:

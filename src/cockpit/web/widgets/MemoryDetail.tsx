@@ -42,6 +42,7 @@ import {
   useDeleteMemory,
   type MemorySupersedeInput,
 } from "../lib/memory-mutations";
+import { relativeTime } from "../lib/format";
 
 /**
  * ADR-012's association vocabulary, declared LOCALLY rather than imported
@@ -145,19 +146,6 @@ const TYPE_BADGE: Record<MemoryType, string> = {
  */
 const MEMORY_TYPE_OPTIONS: MemoryType[] = ["user", "feedback", "project", "reference"];
 const MEMORY_SCOPE_OPTIONS: MemoryScope[] = ["project", "user", "cross_project"];
-
-function relativeTime(date: Date | string): string {
-  const d = date instanceof Date ? date : new Date(date);
-  const diffMs = Date.now() - d.getTime();
-  if (isNaN(diffMs)) return "—";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
 
 function MetaRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (

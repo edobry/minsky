@@ -49,6 +49,7 @@ import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { readInput } from "./types";
 import type { ClaudeHookInput } from "./types";
+import { truncateWithMarker } from "@minsky/shared/truncate-with-marker";
 
 /** Guard name for MINSKY_HOOK_OVERRIDE. */
 export const RELEASE_CLAIMS_HOOK_NAME = "release-work-package-claims-on-session-end";
@@ -97,10 +98,6 @@ export interface ReleaseClaimsOutcome {
   command?: string[];
   exitCode?: number;
   timedOut?: boolean;
-}
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max)}…[truncated]` : s;
 }
 
 /** The exact argv the hook spawns for a payload. Pure; pinned by the unit test. */
@@ -163,8 +160,8 @@ export function runReleaseClaimsOnSessionEnd(
       exitCode: result.exitCode,
       timedOut: result.timedOut ?? false,
       ...(ok
-        ? { stdout: truncate(result.stdout, 600) }
-        : { stderr: truncate(result.stderr || result.stdout, 2000) }),
+        ? { stdout: truncateWithMarker(result.stdout, 600) }
+        : { stderr: truncateWithMarker(result.stderr || result.stdout, 2000) }),
     },
   });
   return { skipped: false, command, exitCode: result.exitCode, timedOut: result.timedOut ?? false };

@@ -35,6 +35,7 @@ import {
   readRuleSelectionConfig,
   type RuleSelectionConfig,
 } from "../rules/selection-resolution";
+import { fileExists, normalizeToStringArray } from "./shared-seams";
 import type { MinskyCompileFsDeps } from "./types";
 
 /** File name of a TypeScript rule source inside a `.minsky/rules/<name>/` dir. */
@@ -68,20 +69,6 @@ export function ruleTsPath(workspacePath: string, name: string): string {
 /** Absolute path to a flat `<name>.mdc` markdown rule source. */
 export function ruleMdcPath(workspacePath: string, name: string): string {
   return join(ruleSourceDir(workspacePath), `${name}${MDC_EXT}`);
-}
-
-async function fileExists(fs: MinskyCompileFsDeps, path: string): Promise<boolean> {
-  try {
-    await fs.access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** gray-matter yields a scalar for a single-item YAML value; normalize to array. */
-function normalizeToStringArray(value: unknown): unknown {
-  return typeof value === "string" ? [value] : value;
 }
 
 /**

@@ -35,15 +35,13 @@
  * defeating the point of a multi-select rail. AT3 (mt#4763) only exercises
  * type-filter conditioning, which this satisfies.
  */
-import { eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
+import { eq, ilike, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import { createCachedSqlDbGetter } from "../db-providers";
 import { describeWidgetDegradedReason } from "../db-providers";
-import {
-  memoriesTable,
-  PROJECT_AGNOSTIC_MEMORY_SCOPES,
-} from "@minsky/domain/storage/schemas/memory-embeddings";
+import { memoriesTable } from "@minsky/domain/storage/schemas/memory-embeddings";
+import { scopedToProject } from "@minsky/domain/memory/project-scope-condition";
 import { escapeLikePattern } from "@minsky/domain/memory/intervening-task-lookup";
 import { isAllProjects, type ProjectScope } from "@minsky/domain/project/scope";
 import type { MemoryType, MemoryScope } from "@minsky/domain/memory/types";
@@ -95,13 +93,6 @@ interface FacetsFilter {
 // `/memories` toolbar actually exposes are included; `tags` is deliberately
 // excluded per the module docblock above.
 // ---------------------------------------------------------------------------
-
-function scopedToProject(projectScope: string) {
-  return or(
-    eq(memoriesTable.projectId, projectScope),
-    inArray(memoriesTable.scope, PROJECT_AGNOSTIC_MEMORY_SCOPES)
-  );
-}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function buildFacetConditions(filter: FacetsFilter): any[] {

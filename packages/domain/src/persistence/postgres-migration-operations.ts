@@ -17,6 +17,7 @@ import { assertPgvectorAvailableForMigration } from "./pgvector-preflight";
 // and in the deploy-keyed runner — an unbounded one there stalls startup rather
 // than merely leaking, since nothing downstream of the `finally` executes.
 import { CLOSE_TIMEOUT_SECONDS } from "./providers/postgres-provider";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Where migration SQL lives in the repository, relative to the repo root.
@@ -967,7 +968,7 @@ export async function runPostgresSchemaMigrations(
     // repo in a diverged state.
     if (isProdPostgresConnection(connectionString)) {
       const override = process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV];
-      const isOverrideActive = ["1", "true", "yes"].includes((override ?? "").toLowerCase());
+      const isOverrideActive = isTruthyEnvValue(override);
 
       if (isOverrideActive) {
         log.cli(

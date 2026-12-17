@@ -30,11 +30,21 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import {
   conversationIdParam,
   deprecatedConversationAlias,
   resolveConversationId,
 } from "./conversation-id-param";
+import {
+  limitParam,
+  roleParam,
+  originKindParam,
+  fromParam,
+  toParam,
+  allProjectsParam,
+  workspaceParam,
+} from "./transcript-filter-params";
 import { log } from "@minsky/shared/logger";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import {
@@ -88,55 +98,17 @@ export function registerTranscriptSearchCommand(
         description: "Natural-language search query to embed and match against transcript turns",
         required: true,
       },
-      limit: {
-        schema: z.number().int().positive(),
-        description: "Maximum number of results to return (default 10)",
-        required: false,
-        defaultValue: 10,
-      },
-      role: {
-        schema: z.enum(["user", "assistant"]),
-        description: "Filter to turns by role: 'user' or 'assistant'",
-        required: false,
-      },
-      originKind: {
-        schema: z.string(),
-        description:
-          "Filter by who authored the turn's user text: 'human' for operator speech only, or a " +
-          "harness kind ('compact_summary', 'harness_meta', 'task_notification', 'peer', 'sdk'). " +
-          'NOT the same axis as `role`: `role: "user"` only means the turn HAS user text, and ' +
-          "43.5% of such turns are harness-written (mt#4289). Each result carries `userOrigin`.",
-        required: false,
-      },
-      from: {
-        schema: z.string(),
-        description:
-          "ISO date string — include only turns whose own timestamp is on/after this date",
-        required: false,
-      },
-      to: {
-        schema: z.string(),
-        description:
-          "ISO date string — include only turns whose own timestamp is on/before this date",
-        required: false,
-      },
+      limit: limitParam(),
+      role: roleParam(),
+      originKind: originKindParam(),
+      from: fromParam(),
+      to: toParam(),
       conversationId: conversationIdParam(
         "Restrict results to a single harness conversation by its id (agent-session UUID)"
       ),
       session: deprecatedConversationAlias("session"),
-      allProjects: {
-        schema: z.boolean(),
-        description:
-          "Return results across all projects (default: scoped to the resolved current project, mt#2417)",
-        required: false,
-        defaultValue: false,
-      },
-      workspace: {
-        schema: z.string().optional(),
-        description:
-          "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
-        required: false,
-      },
+      allProjects: allProjectsParam(),
+      workspace: workspaceParam(),
       projection: projectionParam(),
     },
 
@@ -152,29 +124,7 @@ export function registerTranscriptSearchCommand(
       const allProjects = params.allProjects as boolean | undefined;
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.search requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.search");
 
       // ── Build embedding service ──────────────────────────────────────────
       const { createEmbeddingServiceFromConfig } = await import(
