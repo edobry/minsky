@@ -47,10 +47,4 @@ It is *EXTREMELY* important that your generated code can be run immediately by t
       },
     };
   },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const inputs = await this.gatherInputs(input);
-    return this.render(inputs, input);
-  },
 };

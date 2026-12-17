@@ -42,7 +42,7 @@ import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { entityToPath } from "../lib/entity-codec";
 import { cn } from "../lib/utils";
-import { formatRelative } from "../widgets/AskDetail";
+import { formatRelative } from "../lib/format";
 import {
   fetchEngprodProposals,
   acceptProposal,

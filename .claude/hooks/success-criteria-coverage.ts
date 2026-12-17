@@ -45,6 +45,7 @@ import {
   CAPTURE_SCHEMA_FIELD,
   CAPTURE_SCHEMA_VERSION,
 } from "./judged-input-capture";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /** One item parsed from a task spec's `## Success Criteria` section. */
 export interface SuccessCriterionItem {
@@ -690,8 +691,7 @@ export const SC_COVERAGE_CALIBRATION_LOG = `.minsky/${SC_COVERAGE_STREAM}-calibr
 
 /** True when the SC-coverage check is skipped via env var. */
 export function isScCoverageSkipped(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = env[SC_COVERAGE_SKIP_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(env[SC_COVERAGE_SKIP_ENV_VAR]);
 }
 
 /** Result of running the SC-coverage calibration surface for one merge attempt. */

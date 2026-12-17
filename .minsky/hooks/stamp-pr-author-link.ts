@@ -31,6 +31,7 @@ import type { ToolHookInput } from "./types";
 // module loads. The dynamic persistence import below needs it, and a dynamic
 // import cannot install it retroactively.
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
+import { isObject } from "@minsky/shared/is-object";
 
 const COVERED_TOOL_NAME = "mcp__minsky__session_pr_create";
 const LOG_PREFIX = "[stamp-pr-author-link]";
@@ -50,10 +51,6 @@ const LOG_PREFIX = "[stamp-pr-author-link]";
  * is what the fail-open contract already expects.
  */
 const DB_DEADLINE_MS = 8000;
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
-}
 
 /**
  * Pull the Minsky workspace session id out of the `session_pr_create` payload.

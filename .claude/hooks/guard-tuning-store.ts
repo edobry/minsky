@@ -33,26 +33,20 @@
 // `readTunedThreshold` in `types.ts` for the chain and its rationale.
 //
 // Self-containment (per `.claude/hooks/SPEC.md`): imports ONLY `node:fs`,
-// `node:os`, `node:path`.
+// `node:path`, and `@minsky/shared/paths` (state-dir resolution).
 //
 // @see mt#3581 — this module's task
 // @see docs/architecture/adr-032-guard-threshold-tuning-loop.md §D1 — the bounds
 // @see .minsky/hooks/ask-grant-store.ts — the store pattern this mirrors
 
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 
 const GUARD_TUNING_STORE_FILENAME = "guard-tuning.json";
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-export function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
-}
+export const getStateDir = getMinskyStateDirWithOverride;
 
 /** Absolute path to the guard-tuning store file. */
 export function getGuardTuningStorePath(): string {
