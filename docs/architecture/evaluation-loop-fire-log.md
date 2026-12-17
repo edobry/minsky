@@ -356,15 +356,13 @@ cannot exercise its own not-yet-merged code (the hooks that fire during a PR's m
 whichever version is already deployed in the main workspace's `.claude/hooks/`), so synthetic
 invocation is the only pre-merge verification route for such a change.
 
-**Why the absence was by design.** Every one of the ~10 hooks above ran as a
-standalone `settings.json` entry, not a `GUARD_REGISTRY` entry sharing the dispatcher's fire-log
-call site — this module's own opening comment scoped merge gates out explicitly ("eventually a
-merge gate — Phase 3, out of scope here"), and the "Known gaps" section above documents the
-Phase-3 deferral. This was a deliberate scope boundary of the Phase-1/Phase-2
-landings, not a silent dependency failure (the class where a dependency inside a mechanism is
-dead and the failure is swallowed into an empty result).
+**Coverage contract.** Every one of the ~10 hooks above is a standalone `settings.json`
+entry, not a `GUARD_REGISTRY` entry sharing the dispatcher's fire-log call site, so each
+records through the shared `makeRecordAndExit` factory. A merge gate that never appears in
+`fire-log.jsonl` over a window containing merges is therefore a wiring defect to investigate,
+not an expected exclusion.
 
-**Pre-build-out baseline.** Before the build-out, `fire-log.jsonl` contained **zero**
+**Pre-build-out baseline (a measurement, not the current state).** Before the build-out, `fire-log.jsonl` contained **zero**
 `guardName` entries for any merge-gate hook and **zero**
 `toolName: mcp__minsky__session_pr_merge` entries anywhere across 50,248 lines spanning the
 file's entire available 7-day window — despite confirmed real merges in that window.
@@ -429,8 +427,8 @@ subsequent usage (the next `tasks_status_set`, `tasks_create`,
 
 The canary runner above proves a detector's DECISION LOGIC still works by feeding it
 SYNTHETIC input. That is necessary but not sufficient: a detector can pass its canary
-while never actually firing on REAL input (the dead-hook shape — 9 days of zero
-real fires while the task read `status:DONE`). The coverage-receipt gate is the LIVE half of the same
+while never actually firing on REAL input (the dead-hook shape: a detector with zero
+real fires over an extended period that its own tests and task status do not reveal). The coverage-receipt gate is the LIVE half of the same
 broken-vs-dormant story (RFC Phase 1, success criterion 5):
 
 - **Provenance field.** Every `*-calibration.jsonl` entry a detector writes at
@@ -515,7 +513,6 @@ broken-vs-dormant story (RFC Phase 1, success criterion 5):
   The "nothing to check" early exit therefore gates on whether ANY calibration log exists on
   disk, not on the detector set: the union is never empty while any guard declares a log, and
   a machine that has never run a guard has no logs, so gating on the set would flag everything
-  in a fresh clone. It runs at calibration-review cadence
   in a fresh clone. It runs at calibration-review cadence
   (`/calibration-review` Step 1b), NOT as a merge gate — a flagged detector is a review
   signal, not a commit blocker.

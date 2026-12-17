@@ -249,12 +249,11 @@ produces only a report is recorded as a **failed** review in its own fire-log."
 ## First review record (2026-07-18)
 
 The review was run against the real corpus (`~/.local/state/minsky/fire-log.jsonl`
-
-- the six legacy calibration logs), after tagging the original fix
-  and recurrence-discovery tasks with `family:causal-premise-detector`. This section is the durable, in-repo record
-  the RFC calls for ("its own execution is fire-logged... must end in explicit
-  decisions") — the three artifacts below (panel output, ask id, fire-log line)
-  are independently verifiable, not just PR-body prose.
+and the six legacy calibration logs), after tagging the original fix
+and recurrence-discovery tasks with `family:causal-premise-detector`. This section is the durable, in-repo record
+the RFC calls for ("its own execution is fire-logged... must end in explicit
+decisions") — the panel output and the fire-log line below
+are independently verifiable, and the routed ask is summarized, not just PR-body prose.
 
 ### Summary
 
@@ -289,8 +288,9 @@ signals (auto-affirm vs. outlier, and why) are stable across that drift.
 
 The review files one `direction.decide` ask — the 22 auto-affirmed guards in one summary line, plus two
 outlier groups (the canary-missing pre-commit-scope gap; `causal-premise-detector`'s
-recurrence-since-done) each with flip/tune/retire/affirm options. Independently
-queryable: `mcp__minsky__asks_list` / `asks_respond`.
+recurrence-since-done) each with flip/tune/retire/affirm options. The ask's id is not
+reproduced here; identify it among the `direction.decide` asks returned by
+`mcp__minsky__asks_list` by that summary content.
 
 ### The self-review fire-log record
 

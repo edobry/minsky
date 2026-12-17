@@ -418,9 +418,11 @@ or §C above — no stream absent from the inventory (AT1).
 The command output above is a measurement taken on 2026-08-12; editing the
 recorded numbers in place would turn an observation into an assertion. `causal-premise-evaluations.jsonl`
 was added after the snapshot, so the live counts are one higher on
-both the total and the `*-evaluations.jsonl` line. §A–§C above are the live
-inventory and are kept current; re-run the commands rather than trusting this
-block's figures.
+both the total and the `*-evaluations.jsonl` line. §A–§C list the streams of that snapshot, with paths updated to their
+current state-dir locations, and §I lists the streams added since. The commands above scan
+the repo-rooted `.minsky/` directory as it was when measured and do not find streams that now
+live in the state dir; for live counts, enumerate `<state dir>/projects/<key>/*-calibration.jsonl`,
+`*-evaluations.jsonl` and the flat §C/§D paths.
 
 ### H.4 — state-dir stream existence + size (guard/calibration + adjacent)
 
@@ -441,7 +443,7 @@ streams also present.
 
 ## I. 27 streams added to the manifest (2026-08-31)
 
-§A and §B above are a dated snapshot (2026-08-12) and are left as written; this section carries
+§A and §B above list the streams of the 2026-08-12 snapshot; this section carries
 the streams added since, so the doc still lists every row the manifest holds.
 
 **Why the manifest needs a coverage check.** The manifest is what the ingest walks, so a declared stream missing from it is
