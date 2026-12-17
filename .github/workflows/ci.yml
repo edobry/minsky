@@ -268,6 +268,12 @@ jobs:
   # cap names the step that hung. Measured healthy run 2026-12-17: 3m57s (run
   # 49945580717). Largest step cap is 15 (bun install), so 4 + 15 = 19 -> 25, the
   # same figure `test-forced-tz` carries for the same shape of job.
+  #
+  # mt#5296 re-measurement with the sharded `Test` step, 2026-12-17: 1m29s and
+  # 1m24s (runs 50037688314 and 50038956534), down from 2m36s serial (run
+  # 49977396625). The rule now gives 2 + 15 = 17; the cap stays at 25, which
+  # still satisfies it. The sharded runner also bounds each shard at 5 minutes
+  # on its own (DEFAULT_SHARD_TIMEOUT_MS), well inside this cap.
   test-unit:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -842,6 +848,9 @@ jobs:
     # same way. Measured healthy run 2026-08-19: 3m58s (run 32284790015). Largest
     # step cap here is 15 (bun install), so 4 + 15 = 19 → 25. Raised from 20 in
     # PR #3164 R1, which left only 1 minute of headroom over the rule.
+    # mt#5296 re-measurement with the sharded step, 2026-12-17: 1m48s on both
+    # runs 50037688314 and 50038956534 (3m01s serial, run 49977396625). 25 still
+    # satisfies the rule (2 + 15 = 17).
     timeout-minutes: 25
     env:
       TZ: Pacific/Kiritimati
