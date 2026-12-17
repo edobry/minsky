@@ -116,6 +116,15 @@ What differs from API-key mode:
 - Requests go to the Responses API, streamed, and are not stored by OpenAI.
 - `max_completion_tokens` and `prompt_cache_retention` are not sent; the route rejects both.
 - Reasoning from one tool round is not carried into the next.
+- Each review model call is one session, as the Codex CLI does it: every request carries the same
+  random id as the `session-id` header and as `prompt_cache_key`, and once a response returns an
+  `x-codex-turn-state` token, every later request of that call replays it. (In API-key mode the
+  cache key is shared by all reviews instead.) The first response of each call logs
+  `openai.subscription_session` with whether it carried a token. Sending these raised the cached
+  share of input tokens on the plan. Measured on local reviews on 2026-12-16, before the change
+  and in the first half hour after it (5 reviews per model after, so treat the after-figures as
+  early): `gpt-6.2-sol` 8.1% of input cached (66 reviews) to 59.0%; `gpt-6.1-terra` 56.7%
+  (54 reviews) to 80.0%. Why caching was low without them is not established.
 - `review_timing.cost_usd` is null: a plan run has no per-token price. Token counts are recorded.
 - The plan has a usage limit shared with other ChatGPT use. When it is exhausted the review fails
   with `SubscriptionUsageLimitError`; it is not retried, because waiting does not restore the
