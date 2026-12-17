@@ -9,7 +9,7 @@ Operator-side procedures for the Supabase project that backs Minsky
 - After incidents: re-confirm rules survived (Supabase rule storage has had migration glitches in the past).
 - When tuning thresholds: track changes here so the runbook reflects current intent, not history.
 
-The 2026-04-28 disk-I/O exhaustion incident — three concurrent `transcripts ingest --all` runs (mt#1419) plus 25 zombie `minsky mcp start` processes (mt#1417) cumulatively burned the I/O budget on the Free tier — is the originating incident for these rules. Goal: 70% threshold fires the operator email _before_ the cliff so we have time to act.
+These rules exist because of a disk-I/O exhaustion failure mode: three concurrent `transcripts ingest --all` runs plus 25 zombie `minsky mcp start` processes cumulatively burned the I/O budget on the Free tier. Goal: 70% threshold fires the operator email _before_ the cliff so we have time to act.
 
 ## Standard rule set
 
@@ -35,9 +35,9 @@ The 2026-04-28 disk-I/O exhaustion incident — three concurrent `transcripts in
 
 The public Supabase Management API does not expose notification-rule CRUD. Empirical verification (2026-04-28): all 107 endpoints in `/api/v1/openapi.json` reviewed; zero match `notif` or `alert`. Tested paths `/v1/projects/{ref}/notifications`, `/api/v1/projects/{ref}/notifications`, `/platform/projects/{ref}/notifications` — all 404 or 401. The dashboard's notification rules page uses a separate dashboard-internal API not exposed publicly.
 
-**The only programmatic alternative** is to scrape Supabase's Prometheus-compatible Metrics API (~200 Postgres health metrics) into your own time-series store and configure alerts in Prometheus / Grafana / a custom cockpit panel. This is significantly more work than the dashboard but more flexible. Tracked as a sibling of mt#1422.
+**The only programmatic alternative** is to scrape Supabase's Prometheus-compatible Metrics API (~200 Postgres health metrics) into your own time-series store and configure alerts in Prometheus / Grafana / a custom cockpit panel. This is significantly more work than the dashboard but more flexible. Not built yet.
 
-Practically: **set the rules in the dashboard (Option A above).** mt#1422 has been re-scoped accordingly.
+Practically: **set the rules in the dashboard (Option A above).** Automated provisioning is scoped to Metrics API scraping for self-hosted alerting, since the public API does not expose notification CRUD.
 
 ### Operator JSON-source-of-truth for dashboard rules
 
@@ -92,11 +92,10 @@ ALTER DATABASE postgres SET idle_in_transaction_session_timeout = '60s';
 
 ## Related tasks
 
-- **mt#1421** — parent: infrastructure cost awareness (Supabase + Railway)
-- **mt#1422** — automate the Management API rule provisioning (TODO)
-- **mt#1417** — MCP subprocess leak (the contributor that pushed I/O over budget today)
-- **mt#1419** — atomic upsert in AgentTranscriptIngestService (the other contributor)
-- **mt#1393** — parent of mt#1421: cost/limit-aware capacity (AI providers + infra)
+- Infrastructure cost awareness (Supabase + Railway) is the parent concern, itself part of cost/limit-aware capacity (AI providers + infra).
+- Not handled yet: automated alert-rule provisioning (Metrics API scraping for self-hosted alerting).
+- MCP subprocess leak: one of the two contributors that pushed I/O over budget.
+- Atomic upsert in `AgentTranscriptIngestService`: the other contributor.
 
 ## Related operator docs
 

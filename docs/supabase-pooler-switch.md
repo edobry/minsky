@@ -29,7 +29,7 @@ Verification was time-bound (2026-04-28) and region-specific (this project is in
 
 **The fix is the Supabase IPv4 Address add-on (~$4/month per project).** Without it, the dedicated pooler is reachable only from genuinely-dual-stack networks. Until purchased, **stay on Supavisor everywhere** — that's the correct steady state, not a workaround.
 
-The cost-benefit decision (2026-04-28): Option A (stay on Supavisor) chosen. The 2026-04-28 incident's root cause was zombie processes (mt#1417) + ingestion bug (mt#1419), not Supavisor. Pooler choice was orthogonal to the actual failure mode; defer the IPv4 add-on until we see a real shared-pooler-noisy-neighbor incident.
+The cost-benefit decision: Option A (stay on Supavisor) is chosen. The earlier I/O-exhaustion incident's root cause was zombie processes plus an ingestion bug, not Supavisor. Pooler choice was orthogonal to the actual failure mode; defer the IPv4 add-on until we see a real shared-pooler-noisy-neighbor incident.
 
 ## The switch (three places)
 
@@ -57,18 +57,17 @@ Two changes: username `postgres.yvkkrpyjhoiilmizlnac` → `postgres`, host `aws-
 
 Service ID: `a7c5195f-55de-472a-87e4-34e921a15171` (per `project_minsky_mcp_deployment.md`).
 
-The current persistence contract (post-mt#1271, per `docs/deploy-minsky-railway.md`) requires both an explicit backend selector AND the connection string. The legacy single-var shortcut (`MINSKY_SESSIONDB_POSTGRES_URL` alone) does NOT flip the backend selector; historically (pre-mt#2339) this silently fell back to SQLite, but SQLite has since been removed entirely, so an unset backend selector now fails loudly with a "PostgreSQL configuration required" error at boot instead — the canonical paired form below avoids the ambiguity either way:
+The current persistence contract (per `docs/deploy-minsky-railway.md`) requires both an explicit backend selector AND the connection string. The legacy single-var shortcut (`MINSKY_SESSIONDB_POSTGRES_URL` alone) does NOT flip the backend selector; an unset backend selector fails loudly with a "PostgreSQL configuration required" error at boot instead — the canonical paired form below avoids the ambiguity either way:
 
 ```bash
 # Canonical: backend selector + connection string
 railway variables --set MINSKY_PERSISTENCE_BACKEND=postgres
 railway variables --set MINSKY_PERSISTENCE_POSTGRES_URL='postgresql://postgres:<password>@db.yvkkrpyjhoiilmizlnac.supabase.co:6543/postgres'
 
-# Legacy (still accepted post-mt#1271 but only when paired with the SESSIONDB selector):
+# Legacy (still accepted but only when paired with the SESSIONDB selector):
 #   MINSKY_SESSIONDB_BACKEND=postgres + MINSKY_SESSIONDB_POSTGRES_URL=...
 # The single-var MINSKY_POSTGRES_URL fallback alone is NOT sufficient — it skips
-# the backend selector. Historically this landed on SQLite; SQLite has since been
-# removed (mt#2339), so this now fails fast at boot instead. See feedback_railway_config memory.
+# the backend selector, so it fails fast at boot. See feedback_railway_config memory.
 ```
 
 Trigger redeploy; verify health endpoint:
@@ -108,7 +107,7 @@ If anything regresses, swap back to the Supavisor connection string in the same 
 
 ## Related tasks
 
-- mt#1421 — parent: infrastructure cost awareness
-- mt#1422 — was Management API alert-rule provisioning; re-scoped on 2026-04-28 to "Metrics API scraping for self-hosted alerting" since the public API doesn't expose notification CRUD
-- mt#1426 — credential entry surface (so future connection-string changes don't require operator-level YAML editing)
-- mt#1427 — MCP-cached-config-vs-file-edit drift (relevant: after the local config change, MCP needs reload to pick it up)
+- Infrastructure cost awareness is the parent concern.
+- Alert-rule provisioning is scoped to Metrics API scraping for self-hosted alerting, since the public API doesn't expose notification CRUD.
+- Credential entry surface: so future connection-string changes don't require operator-level YAML editing.
+- MCP-cached-config-vs-file-edit drift: after the local config change, MCP needs a reload to pick it up.

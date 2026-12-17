@@ -1,15 +1,15 @@
 # The shipped rule corpus
 
-> **This file replaced the rule _template system_ guide (mt#4974).** The template
+> **This file replaced the rule _template system_ guide.** The template
 > system it documented — `packages/domain/src/rules/templates/*.ts`,
 > `RuleTemplateService`, and the `minsky rules generate` command — no longer
 > exists. The path is kept so old links resolve to an explanation rather than a 404. Skip to [What replaced it](#what-replaced-it) for the current mechanism.
 
 ## What was retired, and why
 
-Until mt#4974, the only rules Minsky installed into a project it manages were six
-TypeScript string templates rendered at `init` time. Measured in a scratch repo on
-2026-09-04, that mechanism was broken in three independent ways:
+The only rules Minsky used to install into a project it manages were six
+TypeScript string templates rendered at `init` time. Measured in a scratch repo, that
+mechanism was broken in three independent ways:
 
 - **Nothing read the output.** None of the six carried `alwaysApply: true` or
   `globs`, so they landed in neither `CLAUDE.md` nor `.claude/rules` — the only
@@ -62,7 +62,7 @@ declining breaks Minsky.
 
 `onDemand: true` declares that landing in neither `CLAUDE.md` nor `.claude/rules`
 is _deliberate_ — the rule is fetched by name with `rules_get`. Without the marker,
-that state is indistinguishable from a misconfigured rule (mt#3107).
+that state is indistinguishable from a misconfigured rule.
 
 **These fields never reach harness output.** `buildRuleMdc` composes
 `.cursor/rules/*.mdc` frontmatter from its own allow-list, so metadata that steers
@@ -83,18 +83,14 @@ minsky compile                   # apply it to the harness outputs
 ```
 
 **Optional rules stay installed until someone removes them.** That is the cost the
-principal accepted in choosing "propose then decline" (ask#11764) over withholding,
+principal accepted in choosing "propose then decline" over withholding,
 and it is why `init` says plainly what it installed rather than only that the rules
 exist.
 
-> Earlier revisions of this page said `init` wrote **only** the base tier, because
-> until Phase 2 (mt#573) wired selection there was no way for a user to decline
-> anything. Phase 2 shipped; mt#4872 widened the scaffold and added the report.
-
 ### Overwrite is content-aware
 
-`init --overwrite` used to replace rule files unconditionally, which for a file a
-user may have edited is indistinguishable from discarding their work. It now
+`init --overwrite` does not replace rule files unconditionally, because for a file a
+user may have edited that is indistinguishable from discarding their work. It
 replaces a file whose content matches a hash Minsky is known to have shipped, and
 **reports** one that does not, leaving it alone. The hash table and its coverage
 bound are documented in `scaffold-history.ts`.
@@ -132,15 +128,11 @@ $ minsky compile
   and re-run.
 ```
 
-**Your rules still reach the agent** (mt#5003). Minsky's always-apply rules are written
+**Your rules still reach the agent.** Minsky's always-apply rules are written
 to `.claude/rules/` as files with **no `paths` frontmatter**, which Claude Code loads at
 launch at the same priority `./CLAUDE.md` would have had — so your instructions and
 Minsky's coexist rather than competing for one file. Path-scoped rules land in the same
 directory with their `paths:` frontmatter, as they always have.
-
-> Earlier revisions of this page said the opposite — that the base rules reached your
-> agent through no automatic channel and had to be requested by name. That was true
-> between mt#4986 and mt#5003 and is no longer.
 
 **Minsky does not create a `CLAUDE.md` for you.** A project that has none stays that
 way; the rules go to `.claude/rules/`. If you want the file, ask for it once —
@@ -171,15 +163,14 @@ hook groups, and `.minsky/config.yaml` merges every key `init` does not own. The
 monolithic files were the exception by inheritance rather than by choice: in Minsky's
 own repository `CLAUDE.md` genuinely is wholly generated.
 
-## …and never silently overwrites a per-file output it did not write (mt#5065)
+## …and never silently overwrites a per-file output it did not write
 
-The paragraph above was measured on files with names Minsky was not going to write.
+The paragraph above covers files with names Minsky is not going to write.
 A file with the **same name** as a generated output — your own
 `.cursor/rules/dont-ignore-errors.mdc`, a `.claude/agents/reviewer.md` you wrote, or a
-scaffold copy you edited months ago — was a different case: every per-file target
-ended in a bare write, so the file was replaced, the run exited 0, and the path
-appeared under "files written" exactly like a routine regeneration. A cold-agent run
-against a real project lost three tracked rule files that way (mt#4705).
+scaffold copy you edited months ago — is a different case. A bare write at every
+per-file target would replace the file, exit 0, and list the path under "files written"
+exactly like a routine regeneration, silently losing tracked rule files.
 
 **The same banner decides, at every per-file write.** Before any of the per-file
 targets — `.claude/skills/`, `.claude/agents/`, `.claude/hooks/`, `.claude/rules/`,
@@ -207,22 +198,21 @@ per-file output Minsky declined to write is left out of the staleness comparison
 (and still named), so a project carrying one collision does not fail its pre-commit
 check forever.
 
-**Agent files now carry the banner too.** `.claude/agents/*.md` was the one per-file
-output emitted without one, which left it outside the hand-edit guard and would have
-made every existing agent file read as yours. The pipeline recognises an agent file
-it generated before the banner existed — the content is identical to what it would
-write, banner line aside — and regenerates it without a prompt; only a file whose
-content actually differs is treated as yours.
+**Agent files carry the banner too.** `.claude/agents/*.md` carries the generation
+banner like every other per-file output, so the hand-edit guard covers it. The pipeline
+also recognises an agent file it generated without a banner — the content is identical
+to what it would write, banner line aside — and regenerates it without a prompt; only a
+file whose content actually differs is treated as yours.
 
 **What this does not decide.** Whether a banner-less file is an _untouched_ copy of
 Minsky's historical scaffold. The rules-plane RFC assigns that to its Phase 1
-provenance manifest (mt#4871): an untouched copy will be replaced automatically, a
-divergent one reported and left alone. Until then every banner-less collision is
+provenance manifest: an untouched copy will be replaced automatically, a
+divergent one reported and left alone. Until that lands every banner-less collision is
 treated as yours — the safe direction — and `--overwrite` is the manual path.
 
 ## Selection: which of the shipped rules a project actually gets
 
-Shipped in mt#573 (RFC Phase 2). Selection is **corpus membership** — a rule is
+Selection (RFC Phase 2) is **corpus membership** — a rule is
 either in this project's active set or it is not, and the same answer is used
 everywhere.
 
@@ -242,8 +232,8 @@ Three things combine, in this order:
    intersected with the rules the project actually has, so naming a rule you do
    not have cannot conjure one.
 
-`base` is the one tier `disabled` cannot remove — declining it breaks Minsky
-(ask#11286). The entry is ignored and `minsky compile` says so rather than
+`base` is the one tier `disabled` cannot remove — declining it breaks Minsky.
+The entry is ignored and `minsky compile` says so rather than
 letting it look honoured.
 
 ### Presets are derived, not listed
@@ -253,7 +243,7 @@ letting it look honoured.
 preset names to maintain, and a preset **cannot** name a rule the project does
 not have. A bundle may legitimately be empty — `style` is, in a fresh project,
 because nothing installs a `style` rule until you opt in. `opinionated` is not:
-`init` scaffolds it by default (mt#4872), so its bundle lists what you can
+`init` scaffolds it by default, so its bundle lists what you can
 decline.
 
 ### Where it is applied
@@ -281,11 +271,9 @@ selection and how many rules are active out of the total.
 ### One source directory, every harness
 
 `.minsky/rules/` is where rule sources live regardless of `--rule-format`.
-`.cursor/rules/` is compiled output, exactly like `.claude/rules/`. Before
-mt#573 a Cursor project — which is also what a project with no detected harness
-gets — had its sources written straight into `.cursor/rules/`, so there was
-nothing upstream for selection to filter and the rule set was fixed at `init`
-forever.
+`.cursor/rules/` is compiled output, exactly like `.claude/rules/`. Writing a Cursor project's sources — which is also what a project with no detected harness
+gets — straight into `.cursor/rules/` would leave nothing upstream for selection to
+filter and fix the rule set at `init` forever.
 
 ## Adding or changing a shipped rule
 
@@ -296,16 +284,16 @@ forever.
 
 Promoting a rule to `base` is not a routine edit: it makes the rule
 non-declinable for every Minsky user. The current base set was scoped by the
-principal (recorded on mt#4964) rather than derived from the corpus audit's
+principal rather than derived from the corpus audit's
 candidate tier column.
 
 ## Related
 
-- RFC "The rules Minsky ships" (Notion `3ce937f0`, Accepted 2026-09-04) — the
+- RFC "The rules Minsky ships" (Notion `3ce937f0`) — the
   plane split, tiers, and selection-at-init design.
-- mt#4744 — the 61-row corpus audit the promotion set comes from.
-- mt#573 — Phase 2, which wired selection so a declined rule actually leaves the
+- The 61-row corpus audit the promotion set comes from.
+- RFC Phase 2, which wired selection so a declined rule actually leaves the
   compiled output.
-- mt#4872 — Phase 3, which scaffolds the opinionated tier by default and reports
-  the declinable set (ask#11764, "propose then decline").
+- RFC Phase 3, which scaffolds the opinionated tier by default and reports
+  the declinable set ("propose then decline").
 - ADR-016 — the compile pipeline this corpus feeds.

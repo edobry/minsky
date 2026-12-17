@@ -1,7 +1,7 @@
 # Standing pointings
 
-Reference for the `tasks pointings` command family (mt#5129 — Phase 1b of the
-backlog-prioritization RFC, Notion `3ae937f0`, accepted 2026-09-13).
+Reference for the `tasks pointings` command family (Phase 1b of the
+backlog-prioritization RFC, Notion `3ae937f0`).
 
 "Standing pointing" is a working label, not a decided name; the concept sets domain
 precedent and the name is the principal's. These commands introduce identifiers only.
@@ -31,7 +31,7 @@ does, falling open to all projects when the identity does not resolve.
 ### `declare`
 
 ```
-minsky tasks pointings declare <name> [--tags a,b] [--parentIds mt#1,mt#2] [--taskIds mt#7] \
+minsky tasks pointings declare <name> [--tags a,b] [--parentIds mt#NNNN,mt#NNNN] [--taskIds mt#NNNN] \
   [--autonomyClass pull-only|principal-gated|contained] [--wipLimit N]
 ```
 
@@ -102,7 +102,7 @@ The four flags, per item:
   free-text match: a third of the backlog mentions the word.
 - `daysSinceTouched` — from `updated_at`.
 
-Plus `autonomyClass` (mt#5130): the task's computed class — `principal-gated`, `pull-only`,
+Plus `autonomyClass`: the task's computed class — `principal-gated`, `pull-only`,
 `contained`, or `unknown` (`docs/autonomy-class.md`). An annotation, not a filter: membership in a
 pointing never overrides the class, so a `principal-gated` candidate is the principal's to pick and
 is never auto-selected. The consumer-side deny lands on Phase 2's pull.
@@ -116,7 +116,7 @@ to ask for a new one — not an error.
 returns the ids a query matches without going through the command. The remainder sweep below uses
 the same matcher to ask "does any live pointing match this task?" before parking one.
 
-## The remainder (mt#5131)
+## The remainder
 
 Everything outside every live pointing has a stated disposition rather than a count (RFC §Roadmap
 Phase 1): an open task untouched 90+ days that no live pointing matches is **parked** — `CLOSED`,
@@ -133,7 +133,7 @@ Two entry points, one mechanism (`packages/domain/src/tasks/remainder-expiry.ts`
   registered in `start-command.ts`): daily; `REMAINDER_EXPIRY_ENABLED` (default off),
   `REMAINDER_EXPIRY_EXECUTE` (default off = shadow: computes and logs the plan, writes nothing),
   `REMAINDER_EXPIRY_INTERVAL_MS`, `REMAINDER_EXPIRY_TICK_CAP` (default 50 parks per tick). Enabling
-  it and running the first execute are operator steps (mt#5138) — the first `--execute` is a bulk
+  it and running the first execute are operator steps — the first `--execute` is a bulk
   mutation over shared state and runs under a wrapper task after its dry-run is recorded.
 
 **`declare` resurrects in the same call.** A pointing declared after a park brings its parked tasks
@@ -155,5 +155,5 @@ so a bulk park is attributable to the run that made it. A dry-run emits nothing.
 ## What this does not do (yet)
 
 No pull, no claim, no lease, no WIP admission, no spec-freshness check at queue entry — those are
-Phase 2 (continuation-pull). No cockpit widget — that follows the mt#5123 design pass. No
-computed autonomy class for a TASK — that is mt#5130; this stores only the class a POINTING declares.
+Phase 2 (continuation-pull). No cockpit widget — that follows a design pass. A
+TASK's computed autonomy class is in `docs/autonomy-class.md`; this stores only the class a POINTING declares.
