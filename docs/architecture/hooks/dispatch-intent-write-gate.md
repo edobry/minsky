@@ -166,7 +166,7 @@ declaration (or lets the TTL expire) rather than bypassing the gate. Unlike the 
 there is no legitimate "confirmed false positive" case here — a `"read-only"` declaration
 existing at all means SOMEONE explicitly asked for the write-bound to apply for that session.
 
-## Acceptance walk: would this deny a runaway fork's `session_pr_edit`?
+## Acceptance walk: would this have denied the incident fork's `session_pr_edit`?
 
 Yes, for the fork's EARLY write attempts — conditional on the orchestrator following the
 dispatch discipline in `.minsky/rules/subagent-routing.mdc` §"Never fork for bounded lookups...".
