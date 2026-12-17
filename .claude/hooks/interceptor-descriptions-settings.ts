@@ -229,7 +229,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "post-session-start",
     {
       description:
-        "Labels and colors the iTerm tab for the task a new session is bound to, and writes the session-label state file. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
+        "Labels and colors the iTerm tab for the task a new session is bound to, and appends to the session-label state file; a subagent's session_start writes neither. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
       failureClasses: ["lost-signal"],
       provenance: [hook("post-session-start")],
       stratum: "standalone",
