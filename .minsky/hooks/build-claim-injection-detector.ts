@@ -91,6 +91,7 @@ import {
   findToolUseInputs,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
+import { elideMarkdownContexts } from "./elision";
 import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
@@ -336,23 +337,13 @@ function hasRebuildEvidence(lines: TranscriptLine[]): boolean {
  * deliberately KEEPS inline code because a backticked symbol IS the claim it
  * detects — this detector's usability/delivery phrases are natural language,
  * not code symbols: a phrase quoted inline (citing a prior message, a log
- * line, a string literal) or inside a blockquote is not a fresh claim.
- * Mirrors `causal-premise-detector.ts`'s `elideMarkdownContexts`, which elides
- * inline code for the same reason (mt#2923 R1 non-blocking #2 — guards the
- * overfire boundary on a quoted/backticked usability claim).
+ * line, a string literal) or inside a blockquote is not a fresh claim
+ * (mt#2923 R1 non-blocking #2 — guards the overfire boundary on a
+ * quoted/backticked usability claim). The shared implementation lives in
+ * `./elision` as `elideMarkdownContexts`; this alias keeps the name callers
+ * and tests already import.
  */
-export function elideBlocksAndQuotes(text: string): string {
-  let result = text;
-  // Fenced code blocks (``` or ~~~ fences, 3+ markers)
-  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
-    " ".repeat(m.length)
-  );
-  // Inline code spans (variable backtick run length)
-  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
-  // Blockquote lines (up to 3 leading spaces + one or more > markers)
-  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
-  return result;
-}
+export const elideBlocksAndQuotes = elideMarkdownContexts;
 
 /** Return the first matched usability/delivery claim phrase in `assistantText`, or undefined. */
 function detectUsabilityClaim(assistantText: string): string | undefined {

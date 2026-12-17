@@ -24,7 +24,6 @@ import { log } from "@minsky/shared/logger";
 import { isSqlCapable } from "../../persistence/types";
 import {
   createConfiguredTaskService as createConfiguredTaskServiceImpl,
-  TaskServiceOptions,
   TaskServiceInterface,
   TaskSpecContentResult,
 } from "../taskService";
@@ -40,7 +39,12 @@ import {
   type TaskStatusGetParams,
   type TaskSpecContentParams,
 } from "../../schemas/tasks";
-import { resolveRepoPath, normalizeTaskIdInput } from "./shared-helpers";
+import {
+  resolveRepoPath,
+  normalizeTaskIdInput,
+  requirePersistence,
+  type InjectedTaskServiceFactory,
+} from "./shared-helpers";
 import type { BasePersistenceProvider } from "../../persistence/types";
 import { assertKnownKind } from "../workflows";
 import { ALL_PROJECTS, type ProjectScope } from "../../project/scope";
@@ -49,28 +53,6 @@ import {
   resolveReadScope,
   type ReadScopeResolution,
 } from "../../project/read-scope";
-
-function requirePersistence(
-  provider: BasePersistenceProvider | undefined
-): BasePersistenceProvider {
-  if (!provider) {
-    throw new Error(
-      "persistenceProvider is required when taskService is not injected. " +
-        "Provide one of: deps.taskService or deps.persistenceProvider."
-    );
-  }
-  return provider;
-}
-
-/**
- * Factory signature for the test-injection seam. Persistence is NOT required
- * here because test mocks don't use it — they return pre-built mock services.
- * The real `createConfiguredTaskServiceImpl` requires persistence and is called
- * directly on the production path with `requirePersistence(deps?.persistenceProvider)`.
- */
-type InjectedTaskServiceFactory = (
-  options: Omit<TaskServiceOptions, "persistenceProvider">
-) => Promise<TaskServiceInterface>;
 
 /**
  * List tasks with given parameters

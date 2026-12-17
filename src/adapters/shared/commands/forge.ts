@@ -72,8 +72,7 @@ export function resolveForgePersistence(ctx: CommandExecutionContext): Persisten
  * Build a ForgeBackend by reading the project configuration.
  *
  * Lazy-imported so the domain layer is not loaded at command-registration time.
- * Uses the same code path as createChangesetAwareRepositoryBackend and the
- * github-adapter's `isAvailable` method.
+ * Uses the same code path as the github-adapter's `isAvailable` method.
  */
 async function resolveForgeBackend(ctx: CommandExecutionContext) {
   const { getRepositoryBackendFromConfig } = await import(

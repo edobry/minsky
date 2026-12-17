@@ -667,14 +667,8 @@ export function findRealPromptIndices(lines: TranscriptLine[]): number[] {
  * private there, so the second detector needing a window would otherwise have had to
  * copy it. Hoisting rather than copying is what keeps the boundary rule single.
  *
- * **Pending migration:** `pre-narration-detector.ts` still carries its own private
- * copy. It could not be touched when this landed — open PR #3412 changes that file
- * and `parallel-work-guard` correctly denied the overlap — so the duplicate is
- * deliberate and short-lived. Migrate it onto this export and delete the private one
- * once #3412 merges; the two are byte-equivalent in behaviour, which is what makes
- * the migration a deletion rather than a rewrite. Tracked in mt#4701's spec under
- * `## Parallel-work reframe`, with a 2026-09-01 threshold for filing it separately
- * if #3412 has not merged.
+ * `pre-narration-detector.ts` consumes this export (its former private copy was
+ * deleted once it could be migrated, mt#5266).
  *
  * @param windowTurns turns to include. **Pass `>= 1`.** A window LARGER than the
  *                    transcript yields the whole transcript, which is the safe
@@ -684,9 +678,8 @@ export function findRealPromptIndices(lines: TranscriptLine[]): number[] {
  *                    the single most recent turn. That is the opposite of the safe
  *                    direction, and a suppressor built on it would silently stop
  *                    suppressing. Behaviour is preserved verbatim from the
- *                    `pre-narration-detector.ts` original rather than "fixed" here,
- *                    so the pending migration above stays a deletion rather than a
- *                    semantic change; pinned by a test.
+ *                    original `pre-narration-detector.ts` implementation rather than
+ *                    "fixed" here; pinned by a test.
  */
 export function windowSlice(lines: TranscriptLine[], windowTurns: number): TranscriptLine[] {
   let boundaries = 0;

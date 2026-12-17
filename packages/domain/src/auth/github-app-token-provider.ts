@@ -13,8 +13,7 @@
 
 import { createSign } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { expandTilde } from "@minsky/shared/paths";
 import type { TokenProvider, TokenRole } from "./token-provider";
 import { createTimeoutFetch } from "../github/octokit-timeout";
 import { trustedGitHubUrl } from "../github/trusted-url";
@@ -190,9 +189,7 @@ class SingleAppClient {
       );
     }
 
-    const resolvedPath = this.privateKeyFile.startsWith("~/")
-      ? join(homedir(), this.privateKeyFile.slice(2))
-      : this.privateKeyFile;
+    const resolvedPath = expandTilde(this.privateKeyFile);
 
     return readFileSync(resolvedPath, "utf8") as string;
   }

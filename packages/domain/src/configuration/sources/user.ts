@@ -5,12 +5,12 @@
  * home directory following XDG base directory specifications.
  */
 
-import { readFileSync, existsSync } from "fs";
+import { existsSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
-import { parse } from "yaml";
 import { log } from "@minsky/shared/logger";
 import type { LoadedProjectConfigFile } from "./project";
+import { loadConfigFile, validateConfigFile } from "./config-file-format";
 
 /**
  * User configuration file locations
@@ -62,34 +62,6 @@ export function loadUserConfiguration(): Record<string, unknown> {
   }
 
   return {};
-}
-
-/**
- * Load configuration from a specific file
- */
-function loadConfigFile(filePath: string): Record<string, unknown> | null {
-  try {
-    const content = readFileSync(filePath, "utf8") as string;
-    const extension = filePath.split(".").pop()?.toLowerCase();
-
-    switch (extension) {
-      case "json":
-        return JSON.parse(content);
-
-      case "yaml":
-      case "yml":
-        return parse(content);
-
-      default:
-        log.warn(`Warning: Unsupported config file format: ${extension}`);
-        return null;
-    }
-  } catch (error) {
-    log.warn(
-      `Warning: Failed to parse config file ${filePath}: ${error instanceof Error ? error.message : String(error)}`
-    );
-    return null;
-  }
 }
 
 /**
@@ -156,44 +128,7 @@ export function userConfigDirExists(): boolean {
 /**
  * Validate user configuration file format
  */
-export function validateUserConfigFile(filePath: string): {
-  valid: boolean;
-  error?: string;
-  format?: string;
-} {
-  if (!existsSync(filePath)) {
-    return { valid: false, error: "File does not exist" };
-  }
-
-  try {
-    const extension = filePath.split(".").pop()?.toLowerCase();
-
-    if (!["json", "yaml", "yml"].includes(extension || "")) {
-      return { valid: false, error: `Unsupported file format: ${extension}` };
-    }
-
-    const content = readFileSync(filePath, "utf8") as string;
-
-    switch (extension) {
-      case "json":
-        JSON.parse(content);
-        return { valid: true, format: "json" };
-
-      case "yaml":
-      case "yml":
-        parse(content);
-        return { valid: true, format: "yaml" };
-
-      default:
-        return { valid: false, error: `Unknown format: ${extension}` };
-    }
-  } catch (error) {
-    return {
-      valid: false,
-      error: `Parse error: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-}
+export const validateUserConfigFile = validateConfigFile;
 
 /**
  * Create user configuration directory if it doesn't exist

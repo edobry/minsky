@@ -39,6 +39,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
+# `main` (and scheduled / manual runs) are never cancelled. Same block and same
+# reasoning as ci.yml — see the note there.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   npm-pack-install-smoke:
     name: npm-pack-install-smoke
@@ -48,7 +55,8 @@ jobs:
       postgres:
         # pgvector-enabled image, matching cold-start-migrate.yml — the schema uses the
         # `vector` type and the bootstrap snapshot runs CREATE EXTENSION IF NOT EXISTS vector.
-        image: pgvector/pgvector:pg16
+        # Pulled from the GHCR mirror of pgvector/pgvector:pg16, not Docker Hub (mt#5281).
+        image: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
         env:
           POSTGRES_USER: minsky_test
           POSTGRES_PASSWORD: minsky_test

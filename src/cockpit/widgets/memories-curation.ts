@@ -61,14 +61,12 @@
  * difference is information mt#1619 needs, not a discrepancy to reconcile
  * here. Nothing in this file mutates anything.
  */
-import { eq, inArray, or, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import { createCachedSqlDbGetter, describeWidgetDegradedReason } from "../db-providers";
-import {
-  memoriesTable,
-  PROJECT_AGNOSTIC_MEMORY_SCOPES,
-} from "@minsky/domain/storage/schemas/memory-embeddings";
+import { memoriesTable } from "@minsky/domain/storage/schemas/memory-embeddings";
+import { scopedToProject } from "@minsky/domain/memory/project-scope-condition";
 import { DEFAULT_COLD_DAYS } from "@minsky/domain/memory/types";
 import { isAllProjects, type ProjectScope } from "@minsky/domain/project/scope";
 import type { MemoryType, MemoryScope } from "@minsky/domain/memory/types";
@@ -132,13 +130,6 @@ interface CurationFilter {
 // number. The duplicate query applies `superseded_by IS NULL` itself, since a
 // superseded copy is not a redundant row — it is already resolved.
 // ---------------------------------------------------------------------------
-
-function scopedToProject(projectScope: string) {
-  return or(
-    eq(memoriesTable.projectId, projectScope),
-    inArray(memoriesTable.scope, PROJECT_AGNOSTIC_MEMORY_SCOPES)
-  );
-}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function buildCurationConditions(filter: CurationFilter): any[] {

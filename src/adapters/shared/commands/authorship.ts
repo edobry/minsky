@@ -26,6 +26,7 @@ import type { SharedCommandRegistry } from "../command-registry";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { requireSqlDatabase } from "./resolve-sql-database";
 import { ARTIFACT_TYPES } from "@minsky/domain/provenance/types";
 import type { ArtifactType } from "@minsky/domain/provenance/types";
 
@@ -90,29 +91,7 @@ export function registerAuthorshipCommands(
       const { artifactId, artifactType } = params;
 
       try {
-        const persistenceProvider = (() => {
-          if (context.container?.has("persistence")) {
-            return context.container.get(
-              "persistence"
-            ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-          }
-          return null;
-        })();
-
-        if (!persistenceProvider) {
-          throw new Error(
-            "DI container missing 'persistence'. " +
-              "Ensure the container was initialized before running this command."
-          );
-        }
-
-        const db = await persistenceProvider.getDatabaseConnection();
-        if (!db) {
-          throw new Error(
-            "getDatabaseConnection() returned null. " +
-              "authorship.get requires a PostgreSQL backend with Drizzle ORM."
-          );
-        }
+        const db = await requireSqlDatabase(context, "authorship.get");
 
         const { ProvenanceService } = await import("@minsky/domain/provenance/provenance-service");
         const provenanceService = new ProvenanceService(
@@ -171,31 +150,7 @@ export function registerAuthorshipCommands(
       const { dryRun = false } = params;
 
       try {
-        // Resolve the persistence provider from DI container or fall back to a
-        // fresh PersistenceService (same pattern used by cli.ts).
-        const persistenceProvider = (() => {
-          if (context.container?.has("persistence")) {
-            return context.container.get(
-              "persistence"
-            ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-          }
-          return null;
-        })();
-
-        if (!persistenceProvider) {
-          throw new Error(
-            "DI container missing 'persistence'. " +
-              "Ensure the container was initialized before running this command."
-          );
-        }
-
-        const db = await persistenceProvider.getDatabaseConnection();
-        if (!db) {
-          throw new Error(
-            "getDatabaseConnection() returned null. " +
-              "Authorship recomputation requires a PostgreSQL backend with Drizzle ORM."
-          );
-        }
+        const db = await requireSqlDatabase(context, "Authorship recomputation");
 
         // Import domain services
         const { ProvenanceService } = await import("@minsky/domain/provenance/provenance-service");
