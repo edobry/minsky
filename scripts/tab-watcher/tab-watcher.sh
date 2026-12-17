@@ -87,7 +87,12 @@ build_snapshot() {
   iterm_dump=$(dump_iterm_tabs)
 
   pids_list=$(discover_candidate_pids | tr '\n' ' ')
-  pids_csv=$(echo "$pids_list" | tr ' ' '\n' | grep -v '^$' | paste -sd, -)
+  # `|| true` is load-bearing under `set -o pipefail`: with no claude CLI running the list is
+  # empty, `grep -v '^$'` finds nothing to print and exits 1, and `set -e` kills the run before
+  # any snapshot is written. An empty list is a valid observation (zero sessions), so it has to
+  # produce an empty snapshot, not a failed run — the launchd job would otherwise fail every
+  # cycle whenever the last claude session closes. Same hazard class as the two sites below.
+  pids_csv=$(echo "$pids_list" | tr ' ' '\n' | grep -v '^$' | paste -sd, - || true)
 
   if [ -n "$pids_csv" ]; then
     # One multi-PID lsof call gets cwd + txt for every candidate.

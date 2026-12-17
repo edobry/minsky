@@ -14,10 +14,13 @@
  *   file writes, touching no process table and no iTerm; portable, and it runs on CI's Linux
  *   runners as-is.
  * - **Producer** — Darwin-only, and honestly so. It spawns the daemon body, which enumerates
- *   the live process table via `lsof`/`ps` and needs a running Claude session to have any
- *   session rows at all. That is a real platform+environment dependency, NOT the defensive
- *   guard declined in `install.test.ts` (mt#3873) — there, everything the tests exercised was
- *   portable and a skip would have traded real coverage for nothing.
+ *   the live process table via `lsof`/`ps` and needs a claude process to have any session rows
+ *   at all. That is a real platform dependency, NOT the defensive guard declined in
+ *   `install.test.ts` (mt#3873) — there, everything the tests exercised was portable and a skip
+ *   would have traded real coverage for nothing. The claude process is a stub this file spawns
+ *   itself (see `STUB_ENV`), so the block does not depend on what the developer happens to be
+ *   running: a Claude Code desktop install lives under a path with a space in it and matches
+ *   nothing the watcher looks for.
  */
 
 /* eslint-disable custom/no-real-fs-in-tests --
@@ -27,7 +30,7 @@
  * scripts' own TAB_WATCHER_STATE_DIR seam, and torn down in `afterEach`.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -217,9 +220,63 @@ describe("memory reading when vm_stat is unavailable", () => {
   });
 });
 
+/**
+ * Environment that makes the watcher see exactly one claude process: the stub below. The dump
+ * is forced empty (the unresponsive-iTerm path under test), and `CLAUDE_BIN_PATTERN` — the
+ * watcher's own seam for which executable counts as the claude CLI — is pointed at `sleep`,
+ * the binary the stub actually execs.
+ */
+const STUB_ENV = { TAB_WATCHER_FORCE_EMPTY_DUMP: "1", CLAUDE_BIN_PATTERN: "/sleep$" };
+
 describe.skipIf(!isDarwin)("producer (SC1, SC3, SC4, SC5)", () => {
+  let stubDir: string;
+  let stub: ReturnType<typeof Bun.spawn>;
+
+  // The watcher's candidate filter wants an argv whose first word is `<path>/claude` with no
+  // space in the path, so the stub is `sleep` re-labelled via `exec -a`. Its tty is `??` (no
+  // controlling terminal), which is still a non-empty join key for the recovery path.
+  beforeAll(async () => {
+    stubDir = mkdtempSync(join(tmpdir(), "tw-stub-claude-"));
+    stub = Bun.spawn(["bash", "-c", 'exec -a "$0" sleep 300', join(stubDir, "claude")], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    // `exec` has not happened yet at spawn time. Once it has, ps reports the re-labelled argv0
+    // as the command name (not the exec'd image), so wait for that label.
+    for (let i = 0; i < 100; i++) {
+      const comm = Bun.spawnSync(["ps", "-o", "comm=", "-p", String(stub.pid)]);
+      if (new TextDecoder().decode(comm.stdout).trim() === join(stubDir, "claude")) return;
+      await Bun.sleep(20);
+    }
+    throw new Error("stub claude process never took on its claude argv0");
+  });
+
+  afterAll(() => {
+    stub.kill();
+    rmSync(stubDir, { recursive: true, force: true });
+  });
+
+  test("exits 0 with an empty snapshot when no claude process is running", () => {
+    // The case that used to fail: `ps` reports nothing, so the candidate list is empty and
+    // `grep -v '^$'` exited 1 under `set -euo pipefail`. A `ps` stub first on PATH removes the
+    // dependency on what the developer machine is running.
+    const shimDir = mkdtempSync(join(tmpdir(), "tw-ps-shim-"));
+    writeFileSync(join(shimDir, "ps"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    try {
+      const result = runWatcher({
+        ...STUB_ENV,
+        PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+      });
+      expect(result.exitCode).toBe(0);
+      const snap = readSnapshot() as { sessions: unknown[] };
+      expect(snap.sessions).toEqual([]);
+    } finally {
+      rmSync(shimDir, { recursive: true, force: true });
+    }
+  });
+
   test("marks the dump unavailable and claims no grouping when history is empty", () => {
-    const result = runWatcher({ TAB_WATCHER_FORCE_EMPTY_DUMP: "1" });
+    const result = runWatcher(STUB_ENV);
     expect(result.exitCode).toBe(0);
 
     const snap = readSnapshot();
@@ -232,7 +289,7 @@ describe.skipIf(!isDarwin)("producer (SC1, SC3, SC4, SC5)", () => {
   test("recovers the prior grouping by tty and attributes it to history", () => {
     // Seed from a REAL run so the ttys are ones the next run will actually observe — the join
     // key has to match live processes for recovery to be visible at all.
-    expect(runWatcher({ TAB_WATCHER_FORCE_EMPTY_DUMP: "1" }).exitCode).toBe(0);
+    expect(runWatcher(STUB_ENV).exitCode).toBe(0);
     const baseline = readSnapshot() as { sessions: Array<Record<string, unknown>> };
     expect(baseline.sessions.length).toBeGreaterThan(0);
 
@@ -246,7 +303,7 @@ describe.skipIf(!isDarwin)("producer (SC1, SC3, SC4, SC5)", () => {
       })
     );
 
-    expect(runWatcher({ TAB_WATCHER_FORCE_EMPTY_DUMP: "1" }).exitCode).toBe(0);
+    expect(runWatcher(STUB_ENV).exitCode).toBe(0);
     const snap = readSnapshot() as {
       iterm_dump: string;
       iterm_grouping_source: string;
@@ -263,7 +320,7 @@ describe.skipIf(!isDarwin)("producer (SC1, SC3, SC4, SC5)", () => {
   });
 
   test("does not chain recovery off an already-recovered snapshot", () => {
-    expect(runWatcher({ TAB_WATCHER_FORCE_EMPTY_DUMP: "1" }).exitCode).toBe(0);
+    expect(runWatcher(STUB_ENV).exitCode).toBe(0);
     const baseline = readSnapshot() as { sessions: Array<Record<string, unknown>> };
 
     // A prior snapshot that was ITSELF recovered. Accepting it would keep re-dating a stale
@@ -279,7 +336,7 @@ describe.skipIf(!isDarwin)("producer (SC1, SC3, SC4, SC5)", () => {
       })
     );
 
-    expect(runWatcher({ TAB_WATCHER_FORCE_EMPTY_DUMP: "1" }).exitCode).toBe(0);
+    expect(runWatcher(STUB_ENV).exitCode).toBe(0);
     const snap = readSnapshot() as {
       iterm_grouping_source: string;
       sessions: Array<Record<string, unknown>>;
@@ -289,7 +346,7 @@ describe.skipIf(!isDarwin)("producer (SC1, SC3, SC4, SC5)", () => {
   });
 
   test("treats a legacy snapshot with populated window ids as observed", () => {
-    expect(runWatcher({ TAB_WATCHER_FORCE_EMPTY_DUMP: "1" }).exitCode).toBe(0);
+    expect(runWatcher(STUB_ENV).exitCode).toBe(0);
     const baseline = readSnapshot() as { sessions: Array<Record<string, unknown>> };
 
     // Predates all three fields — every snapshot already on disk looks like this.
@@ -301,7 +358,7 @@ describe.skipIf(!isDarwin)("producer (SC1, SC3, SC4, SC5)", () => {
       })
     );
 
-    expect(runWatcher({ TAB_WATCHER_FORCE_EMPTY_DUMP: "1" }).exitCode).toBe(0);
+    expect(runWatcher(STUB_ENV).exitCode).toBe(0);
     const snap = readSnapshot() as {
       iterm_grouping_source: string;
       sessions: Array<Record<string, unknown>>;
