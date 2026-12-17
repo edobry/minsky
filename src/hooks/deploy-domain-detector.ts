@@ -58,6 +58,7 @@
 
 import { readFileSync, readdirSync, existsSync } from "fs";
 import { join, relative } from "path";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Env var that, when truthy (`1` / `true` / `yes`), skips the deploy-domain
@@ -146,9 +147,7 @@ export interface DeployDomainCheckResult {
 
 /** True when the env-var value enables the override (matches sibling hooks). */
 export function isDeployDomainOverrideTruthy(envValue: string | undefined): boolean {
-  if (!envValue) return false;
-  const v = envValue.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(envValue);
 }
 
 /**

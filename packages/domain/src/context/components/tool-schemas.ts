@@ -380,12 +380,6 @@ ${JSON.stringify(cleanToolSchemas, null, 2)}`;
       },
     };
   },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const gatheredInputs = await this.gatherInputs(input);
-    return this.render(gatheredInputs, input);
-  },
 };
 
 export function createToolSchemasComponent(): ContextComponent {

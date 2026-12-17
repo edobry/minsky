@@ -31,6 +31,7 @@
 import { createHash } from "node:crypto";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
+import { assertTestEnvironment } from "@minsky/domain/utils/test-only-seam";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
@@ -350,20 +351,6 @@ export interface CachedSqlDbGetter {
   __resetForTests(): void;
 }
 
-/**
- * Guard for the test-only reset surface: `bun test` sets NODE_ENV to "test",
- * so any other environment reaching a reset API is production misuse — throw
- * instead of silently corrupting the live singleton caches. (Reviewer-bot
- * non-blocking finding, PR #2159.)
- */
-function assertTestEnvironment(api: string): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(
-      `${api} is test-only (NODE_ENV must be "test"; got ${JSON.stringify(process.env.NODE_ENV)})`
-    );
-  }
-}
-
 /** @internal Test-only registry of every getter this factory has produced, so `__resetDbProvidersForTests()` (below) can reset all of them without needing to name each one individually. */
 const _allCachedSqlDbGetters: CachedSqlDbGetter[] = [];
 
@@ -394,8 +381,8 @@ export const ALLOW_TEST_DB_ENV_VAR = "MINSKY_ALLOW_TEST_DB";
  * Decide whether a resolved database must be refused.
  *
  * Extracted as a pure function so the decision is unit-testable without a live
- * connection, mirroring how `assertTestEnvironment` above keeps its own
- * NODE_ENV check in one readable place.
+ * connection. The test-only NODE_ENV guard used elsewhere in this file comes from
+ * the shared `test-only-seam` helper.
  *
  * `isProductionResolution` is the load-bearing input: a getter built WITHOUT
  * the `getProvider` seam resolves through `getCachedPersistenceProvider`, i.e.

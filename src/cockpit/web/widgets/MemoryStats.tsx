@@ -4,22 +4,7 @@ import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useProject } from "../lib/project-context";
 
-interface MemoriesStatsPayload {
-  total: number;
-  supersededCount: number;
-  byType: {
-    user: number;
-    feedback: number;
-    project: number;
-    reference: number;
-  };
-  recentCount: number;
-  topAccessed: Array<{
-    id: string;
-    name: string;
-    accessCount: number;
-  }>;
-}
+import type { MemoriesStatsPayload } from "../../widgets/memories-stats";
 
 interface MemoryStatsProps {
   /** Render-context variant; defaults to the home-grid card frame. */

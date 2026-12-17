@@ -2,6 +2,7 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
+import { formatRelative } from "../lib/format";
 
 // Mirrors McpServerStatusPayload in src/cockpit/widgets/mcp-server-status.ts.
 type DeploymentStatus =
@@ -99,18 +100,6 @@ function deployStatusColor(status: string): string {
   }
 }
 
-function formatRelative(isoTimestamp: string): string {
-  const diffMs = Date.now() - new Date(isoTimestamp).getTime();
-  if (isNaN(diffMs)) return "unknown";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
-
 function formatDuration(ms: number): string {
   const sec = Math.floor(ms / 1000);
   if (sec < 60) return `${sec}s`;
@@ -143,9 +132,7 @@ interface McpServerStatusBodyProps {
 
 function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
   if (query.isError) {
-    return (
-      <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>
-    );
+    return <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>;
   }
 
   if (query.isLoading || !query.data) {
@@ -200,9 +187,9 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
       )}
       {payload.anomalies.m4ResourceNearLimit && (
         <div className="mb-2 rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-500">
-          M4 — Resource near limit (CPU {formatPercent(payload.metrics?.cpuPercent ?? null)},
-          memory {formatPercent(payload.metrics?.memoryPercent ?? null)}). Consider upgrading the
-          Railway plan.
+          M4 — Resource near limit (CPU {formatPercent(payload.metrics?.cpuPercent ?? null)}, memory{" "}
+          {formatPercent(payload.metrics?.memoryPercent ?? null)}). Consider upgrading the Railway
+          plan.
         </div>
       )}
 

@@ -38,6 +38,7 @@ import {
 } from "@minsky/domain/tasks/work-package-lifecycle-sweep";
 import { releaseClaimsForConversation } from "@minsky/domain/tasks/work-package-lifecycle";
 import { runTransfersRefresh } from "@minsky/domain/tasks/work-package-transfers-projection";
+import { UUID_RE } from "@minsky/shared/constants";
 
 /**
  * SessionEnd `reason` values under which a conversation's claims are LEFT
@@ -45,8 +46,6 @@ import { runTransfersRefresh } from "@minsky/domain/tasks/work-package-transfers
  * `clear`, `resume`, `logout`, `prompt_input_exit`, `other`.
  */
 export const SESSION_END_REASONS_KEEPING_CLAIMS = ["clear", "resume"] as const;
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function getDb(getPersistenceProvider: () => unknown) {
   const provider = getPersistenceProvider() as SqlCapablePersistenceProvider | undefined;

@@ -1,6 +1,6 @@
 # Reviewer benchmark corpus
 
-Committed inputs for the reviewer benchmark (mt#2726 Milestone A, mt#2746, mt#2991).
+Committed inputs for the reviewer benchmark.
 
 | File                     | What it is                                                                                                                                      |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -9,8 +9,7 @@ Committed inputs for the reviewer benchmark (mt#2726 Milestone A, mt#2746, mt#29
 
 ## `judge-verdicts-v1.json` is a measurement record, not a reference document
 
-This is the point most likely to be misread, and it has been misread at least once
-(PR #3383 R1), so it is stated here rather than left implicit.
+This is the point most likely to be misread, and it is easy to misread, so it is stated here rather than left implicit.
 
 Every `rationale` string in this file is **raw model output, stored verbatim**. It is evidence
 about what a specific model said on a specific date — not a claim the repository is making, and
@@ -39,7 +38,7 @@ reference and inflate the very kappa the gold set exists to measure.
 ## `selectedIds` is load-bearing and must not be re-derived
 
 The 76 ids in `selectedIds` are already pushed to Braintrust as dataset `reviewer-gold-set-v1`
-and are what the human labeling pass labels (mt#4627). `findDisagreementWeightedSubset` derives
+and are what the human labeling pass labels. `findDisagreementWeightedSubset` derives
 that subset FROM the verdicts, so **re-running the ordinary judge pass would select a different
 76** and desync the repo from the labeling UI. Any operation on this file must leave
 `selectedIds`, `disagreementCount`, `candidateCount`, `judgedCount` and `corpusVersion`
@@ -50,11 +49,11 @@ untouched.
 Rows where at least one judge call FAILED. This exists because a failed call is not visibly
 failed: `judgeFinding`'s catch returns `verdict: "VALID"` — a legitimate `FindingVerdict` — with
 the real cause in `parseError`, so a dead judge is indistinguishable from one that judged
-`VALID` unless you look at that field. mt#4616 owns fixing that mechanism.
+`VALID` unless you look at that field.
 
 The bias is **directional, not random**: on the 2-member panel the fallback `VALID` pulls the
-aggregate toward `VALID` through `aggregateVerdicts`' plurality rule. When mt#4633 repaired the
-21 contaminated rows, 16 of their aggregates changed and every one moved AWAY from `VALID`.
+aggregate toward `VALID` through `aggregateVerdicts`' plurality rule. Repairing a contaminated
+row can therefore only move its aggregate away from `VALID`, never toward it.
 
 Repair (needs judge-provider credentials; env-first, Minsky-config fallback):
 
@@ -72,7 +71,7 @@ contaminated it makes zero calls and writes nothing.
 
 - `../../scripts/run-judge-pass.ts` — produces the verdicts.
 - `../../scripts/extract-judge-verdicts.ts` — projects a run artifact into the committed form.
-- `../../scripts/repair-judge-verdicts.ts` — repairs contaminated rows (mt#4633).
+- `../../scripts/repair-judge-verdicts.ts` — repairs contaminated rows.
 - `../../scripts/score-human-labels.ts` — joins human labels by id and computes kappa; holds
   contaminated rows OUT of the statistic.
 - `../../scripts/push-braintrust-gold-set.ts` — pushes the BLIND labeling set.

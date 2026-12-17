@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { UUID_RE } from "@minsky/shared/constants";
 
 // Unified Task ID System
 // Task IDs: md#123, gh#456, json#789
@@ -73,9 +74,6 @@ export function extractLocalId(taskId: string): string | null {
   return parsed ? parsed.localId : null;
 }
 
-/** UUID v4 regex for identifying UUID-format session IDs */
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 // Session/Branch conversion functions
 
 /** @deprecated Use generateSessionId() for new sessions. Kept for legacy session ID parsing. */
@@ -116,7 +114,8 @@ export function generateSessionId(idGenerator?: () => string): string {
  * Check if a session ID is a UUID-format session ID (new format).
  */
 export function isUuidSessionId(name: string): boolean {
-  return UUID_REGEX.test(name);
+  // Identifies UUID-format session IDs (any RFC-4122 version).
+  return UUID_RE.test(name);
 }
 
 /**

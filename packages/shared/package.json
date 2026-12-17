@@ -12,6 +12,7 @@
     "./safe-truncate": "./src/safe-truncate.ts",
     "./strip-ansi": "./src/strip-ansi.ts",
     "./escape-regexp": "./src/escape-regexp.ts",
+    "./sleep": "./src/sleep.ts",
     "./harness-markup": "./src/harness-markup.ts",
     "./dispatch-stamp": "./src/dispatch-stamp.ts",
     "./minsky-notices": "./src/minsky-notices.ts",
@@ -39,6 +40,9 @@
     "./tool-effect": "./src/tool-effect.ts",
     "./credential-request": "./src/credential-request.ts",
     "./app-grant-request": "./src/app-grant-request.ts",
-    "./memory-tag-namespaces": "./src/memory-tag-namespaces.ts"
+    "./memory-tag-namespaces": "./src/memory-tag-namespaces.ts",
+    "./env-flag": "./src/env-flag.ts",
+    "./is-object": "./src/is-object.ts",
+    "./truncate-with-marker": "./src/truncate-with-marker.ts"
   }
 }

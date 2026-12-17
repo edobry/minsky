@@ -1,10 +1,6 @@
 import { validateProcess } from "../schemas/runtime";
 import { runGitCommandWithLockHandling, type LockDependencies } from "./lock-operations";
-
-// POSIX shell single-quote escape
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export type ResetDependencies = LockDependencies;
 
@@ -64,9 +60,9 @@ export async function resetImpl(
   }
 
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
+  const qWorkdir = safeShellQuote(workdir);
   const target = options.target ?? "HEAD";
-  const qTarget = shellQuote(target);
+  const qTarget = safeShellQuote(target);
 
   await runGitCommandWithLockHandling(
     `git -C ${qWorkdir} reset --${options.mode} ${qTarget}`,

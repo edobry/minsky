@@ -31,6 +31,7 @@
  * pass, non-zero = fail.
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import { spawn, spawnSync } from "child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "fs";
 import { tmpdir } from "os";
@@ -51,10 +52,6 @@ function makeHome(): string {
   mkdirSync(join(home, "minsky"), { recursive: true });
   writeFileSync(join(home, "minsky", "config.yaml"), "version: 1\nbackendConfig: {}\n");
   return home;
-}
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise((r) => setTimeout(r, ms));
 }
 
 function isPidAlive(pid: number): boolean {

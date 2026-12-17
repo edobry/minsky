@@ -1559,6 +1559,38 @@
       "sourceFile": "dispatch-userpromptsubmit"
     },
     {
+      "guardName": "doc-task-id-check",
+      "description": "Blocks a commit that adds a task-ID citation to a README, DEPLOY.md or docs/ file, which should describe current behavior rather than point at the task that produced it.",
+      "failureClasses": ["corrupt-record"],
+      "provenance": ["src/hooks/pre-commit.ts", "src/hooks/doc-task-id-detector.ts"],
+      "stratum": "precommit",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "pre-commit",
+      "pointSource": "stratum",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": null
+    },
+    {
       "guardName": "dockerfile-bun-build-regen",
       "description": "Keeps the Dockerfile's bun-build invocation in sync with the build configuration.",
       "failureClasses": ["broken-main"],
