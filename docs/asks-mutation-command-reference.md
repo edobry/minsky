@@ -95,6 +95,6 @@ mechanism that drops the field.
 - `packages/domain/src/ask/repair.ts` — the domain verb and the authority rule in full.
 - `packages/domain/src/ask/edit.ts` — the content surface and its provenance keys.
 - `packages/domain/src/ask/close-as-resolved.ts` — the two terminal paths.
-- `docs/research/mt1529-inbox-cli-ux-spec.md` — a point-in-time design brief for post-v1 inbox
+- https://app.notion.com/p/439937f03cb4815b80d4e7be37bd33d2 — a point-in-time design brief for post-v1 inbox
   verbs. It predates these commands and treats `src/adapters/shared/commands/asks.ts` as a
   read-only anchor; the command registrations there, not that brief, are the current surface.

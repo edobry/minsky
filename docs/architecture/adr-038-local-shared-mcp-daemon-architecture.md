@@ -11,7 +11,7 @@ prototype; mt#3884 measured a minimal Rust equivalent of the same job at ~2.9–
 smaller, confirming the ~38MB was mostly the interpreted runtime's floor rather than the shim's
 own work. The resource table and the "gives up roughly half" framing are updated below with both
 figures; the runtime recommendation to mt#3812 (stay on Bun for v1) follows the table. See
-`docs/mcp-http-daemon-spike-findings.md` §Rust shim measurement for the full method and raw
+https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §Rust shim measurement for the full method and raw
 samples.
 
 ## The call
@@ -45,7 +45,7 @@ conversation, and that halving the process cost is a sufficient win to build for
 Today every Claude Code conversation runs its own `minsky mcp proxy` supervising its own
 `minsky mcp start` child (mt#1714, `docs/architecture/stdio-proxy.md`). mt#1713 proposes replacing
 that with one shared local HTTP daemon. The Phase-1 spike (mt#3766,
-`docs/mcp-http-daemon-spike-findings.md`) retired the protocol risk: Claude Code 2.1.222
+https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80) retired the protocol risk: Claude Code 2.1.222
 transparently reissues `InitializeRequest` on a stale session and retries the in-flight call in
 38–47ms; cold start is ~5.1s median; `unix://` URLs are rejected outright.
 
@@ -221,7 +221,7 @@ the connection open:
 ```
 
 **~2.9–3.4 MB, settled — ≈12x smaller than the Bun figure above.** Full method, the identity-stamp
-capture, and cleanup verification: `docs/mcp-http-daemon-spike-findings.md` §Rust shim
+capture, and cleanup verification: https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §Rust shim
 measurement.
 
 ### Revised resource win, against the census baseline
@@ -250,7 +250,7 @@ never the reason the shim topology gives up roughly half of direct HTTP's win �
 ~38 MB/conversation floor (measured separately, above) is what accounts for that gap, and this
 measurement does not touch that number. Full methodology, all raw samples, and the two
 companion restart-recovery experiments:
-`docs/mcp-http-daemon-spike-findings.md` §N-scale measurement.
+https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §N-scale measurement.
 
 Stated plainly (as of the 2026-08-06 Bun-only measurement): **choosing the shim gives up roughly
 half of the available win.** It is still a real win — the shim costs ~32% of today's pair, and
@@ -473,7 +473,7 @@ the user rather than continuing to retry. At N-way concurrency, any client whose
 land inside a restart's ~5s window will see this, not a staggered-and-silent recovery. This should
 be an explicit requirement for Phase 2 (mt#3812's shim, or the supervisor in mt#3814/mt#3815) —
 e.g. retry-with-backoff specifically around connection-refused — rather than assumed to come free.
-Full experiment detail: `docs/mcp-http-daemon-spike-findings.md` §N-scale measurement, Experiment 3.
+Full experiment detail: https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §N-scale measurement, Experiment 3.
 
 **`MAX_HTTP_SESSIONS`.** Currently `null` (uncapped) by default. Leave it uncapped locally. A cap
 sized to expected conversation count would be wrong: Observation D shows conversations mint
@@ -809,7 +809,7 @@ code that was never touched.
 ## References
 
 - mt#1713 — parent RFC; July 2026 decision package; 2026-08-05 process census.
-- mt#3766 / `docs/mcp-http-daemon-spike-findings.md` — Phase-1 spike (session-ID invalidation
+- [MCP HTTP daemon spike findings](https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80) (archived in Notion) — Phase-1 spike (session-ID invalidation
   PASS, cold start ~5.1s, unix sockets rejected, OAuth auto-wire side-finding).
 - mt#3764 — HTTP-mode orphan self-exit on ppid→1; composes with tray supervision (Question 3).
 - ask#7151 — operator chose the full build (2026-08-06).
