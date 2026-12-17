@@ -41,6 +41,7 @@
 // @see mem#598 — family root `retrospective-under-run`
 // @see mt#3602 — the sibling tooling gap (memory_patch) from the same incident
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ClaudeHookInput } from "./types";
 import { extractLastAssistantTurn, extractAssistantText } from "./transcript";
 import type { TranscriptLine } from "./transcript";
@@ -303,10 +304,7 @@ export async function run(
   storeDir?: string
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
