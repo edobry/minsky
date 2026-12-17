@@ -29,7 +29,7 @@
  * @see src/domain/calibration/rationalization-review.ts — sibling pure module; `OVERRIDE_RATE_BUDGET`
  */
 
-import { OVERRIDE_RATE_BUDGET } from "./rationalization-review";
+import { OVERRIDE_RATE_BUDGET, percentile } from "./rationalization-review";
 
 // ---------------------------------------------------------------------------
 // Input shapes
@@ -196,13 +196,6 @@ export type ThresholdTuningDecision = ThresholdProposal | ThresholdNoChange;
 // ---------------------------------------------------------------------------
 // Decision
 // ---------------------------------------------------------------------------
-
-/** Nearest-rank percentile over a sorted-ascending array. Empty input -> null. */
-function percentile(sortedAsc: number[], p: number): number | null {
-  if (sortedAsc.length === 0) return null;
-  const idx = Math.min(sortedAsc.length - 1, Math.ceil((p / 100) * sortedAsc.length) - 1);
-  return sortedAsc[Math.max(0, idx)] ?? null;
-}
 
 /**
  * The bound, already normalized to the positive-integer contract below.

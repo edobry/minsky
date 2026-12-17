@@ -135,7 +135,7 @@ export const OVERRIDE_RATE_BUDGET = 0.2;
 // ---------------------------------------------------------------------------
 
 /** Nearest-rank percentile over a sorted-ascending numeric array. Empty input -> null. */
-function percentile(sortedAsc: number[], p: number): number | null {
+export function percentile(sortedAsc: number[], p: number): number | null {
   if (sortedAsc.length === 0) return null;
   const idx = Math.min(sortedAsc.length - 1, Math.ceil((p / 100) * sortedAsc.length) - 1);
   return sortedAsc[Math.max(0, idx)] ?? null;
