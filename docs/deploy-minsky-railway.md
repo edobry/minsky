@@ -286,13 +286,7 @@ because the wrong application also serves a generic healthy response; only a ser
 signal (e.g. `POST /retrigger` reachability, or the health body's `service` field, see the
 "Continuous monitoring" section above) tells the two states apart.
 
-**Recovery.** Apply the intended image-source state (set the Pulumi `Service` resource's `sourceImage` in
-`infra/index.ts` and apply it with Pulumi), then verify it live — the service's health body `service` field and the latest
-deployment's `commitHash` (null for an image deploy, non-null when a repo build produced it), not
-only the configured `source` (see the sequencing rule below). Only then remove the standing trigger
-by disconnecting the GitHub source from the Railway dashboard (see below), keep
-`RAILWAY_DOCKERFILE_PATH` pinned as defense in depth, and re-check after the next deployment that it
-is still image-built.
+The sections below cover removing the standing trigger and verifying what is serving.
 
 ### Setting `sourceRepo: null` does not delete the trigger
 
