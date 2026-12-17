@@ -4,8 +4,8 @@
  * at-merge-handler.test.ts.
  */
 
-import { describe, expect, test } from "bun:test";
-import type { SessionRecord } from "@minsky/domain/session";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { SessionStatus, type SessionRecord } from "@minsky/domain/session";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type {
   PostMergeStateSyncParams,
@@ -121,6 +121,31 @@ describe("runAtMergeStateSync", () => {
     expect(count).toBe(0);
   });
 
+  test("on a sync timeout, does not return until the mutation settles, and does not retry", async () => {
+    let calls = 0;
+    let mutationFinished = false;
+    const apply: ApplyPostMergeSyncFn = async () => {
+      calls++;
+      await new Promise<void>((r) => setTimeout(r, 300));
+      mutationFinished = true;
+      return result();
+    };
+
+    const started = performance.now();
+    await runAtMergeStateSync(
+      {
+        ...deps(apply, new FakeSessionProvider({ initialSessions: [session()] })),
+        callTimeoutMs: 50,
+      },
+      INPUT
+    );
+
+    // The caller's inflight entry is this promise; it must cover the mutation.
+    expect(mutationFinished).toBe(true);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(250);
+    expect(calls).toBe(1);
+  });
+
   test("omits mergeSha and mergedAt from the sync params when the payload lacks them", async () => {
     const calls: PostMergeStateSyncParams[] = [];
     await runAtMergeStateSync(
@@ -135,5 +160,41 @@ describe("runAtMergeStateSync", () => {
     );
 
     expect(calls).toEqual([{ sessionId: SESSION_ID, trigger: "webhook" }]);
+  });
+});
+
+// The production path: no applySyncFn, so the real applyPostMergeStateSync
+// runs against the injected providers. Its workspace cleanup resolves
+// directories under XDG_STATE_HOME, which is pointed at a path that does not
+// exist, so no real directory can be touched.
+describe("runAtMergeStateSync — default domain path", () => {
+  let savedStateHome: string | undefined;
+
+  beforeEach(() => {
+    savedStateHome = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = `/nonexistent-minsky-at-merge-test-${crypto.randomUUID()}`;
+  });
+
+  afterEach(() => {
+    if (savedStateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = savedStateHome;
+  });
+
+  test("moves the task to DONE and the session out of PR_OPEN through the injected services", async () => {
+    const sessionId = crypto.randomUUID();
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [{ ...session(), sessionId, status: SessionStatus.PR_OPEN }],
+    });
+    const taskService = new FakeTaskService({
+      initialTasks: [{ id: TASK_ID, title: "at-merge default path", status: "IN-REVIEW" }],
+    });
+
+    await runAtMergeStateSync({ sessionProvider, taskService }, INPUT);
+
+    expect(await taskService.getTaskStatus(TASK_ID)).toBe("DONE");
+    // Cleanup may delete the record after marking it MERGED; either way it
+    // must no longer be PR_OPEN.
+    const after = await sessionProvider.getSession(sessionId);
+    expect(after?.status ?? SessionStatus.MERGED).toBe(SessionStatus.MERGED);
   });
 });

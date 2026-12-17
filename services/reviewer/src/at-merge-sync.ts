@@ -12,16 +12,25 @@
  * Failure handling — only the transport changed in mt#2842:
  * - The session lookup fails or finds no session: log and return. The
  *   merge-state sweeper backstops on its next cycle.
- * - The sync call throws or times out: log and return without retrying (the
- *   MCP path likewise did not retry when the tool returned nothing).
+ * - The sync call throws or times out: log `sync_tool_unavailable` and stop
+ *   without retrying (the MCP path likewise did not retry when the tool
+ *   returned nothing).
  * - The sync reports a partial failure: retry with 1s / 3s / 9s backoff
  *   (PR #1121 R1 BLOCKING #1), then log `sync_retry_exhausted` and leave it
  *   to the sweeper. `applyPostMergeStateSync` is idempotent, so retries are
  *   safe.
  *
- * Every domain call is bounded at 15s, the same budget the MCP calls had
- * (PR #1010 R1): the caller keeps this promise in the server's `inflight`
- * set, and an unbounded call would hold graceful shutdown open.
+ * Timeouts: each domain call gets the 15s budget the MCP calls had. For the
+ * read-only session lookup, a timeout abandons the call. For the sync, it does
+ * NOT: the MCP path's mutation ran in the MCP server's own process, so the
+ * reviewer could walk away from it, but this mutation runs in the reviewer's
+ * process. The caller keeps the returned promise in the server's `inflight`
+ * set, and graceful shutdown waits on that set (bounded by its own drain
+ * window) before exiting. If this function returned at the timeout, shutdown
+ * could exit mid-mutation — e.g. after the session is marked MERGED, which the
+ * sweeper (it scans PR_OPEN sessions only) would never revisit. So on a sync
+ * timeout the event is logged at the 15s mark, and the function then waits
+ * for the mutation to settle before returning.
  */
 
 import type { SessionProviderInterface } from "@minsky/domain/session";
@@ -53,6 +62,8 @@ export interface AtMergeSyncDeps {
    * `taskService`.
    */
   applySyncFn?: ApplyPostMergeSyncFn;
+  /** Test seam for the per-call budget. Defaults to AT_MERGE_CALL_TIMEOUT_MS. */
+  callTimeoutMs?: number;
 }
 
 export interface AtMergeSyncInput {
@@ -91,13 +102,12 @@ export async function runAtMergeStateSync(
   input: AtMergeSyncInput
 ): Promise<void> {
   const { taskId, mergeSha, mergedAt, deliveryId } = input;
+  const timeoutMs = deps.callTimeoutMs ?? AT_MERGE_CALL_TIMEOUT_MS;
 
   let sessionId: string | null;
   try {
-    const record = await withTimeout(
-      "at_merge_handler.session_lookup",
-      AT_MERGE_CALL_TIMEOUT_MS,
-      () => deps.sessionProvider.getSessionByTaskId(taskId)
+    const record = await withTimeout("at_merge_handler.session_lookup", timeoutMs, () =>
+      deps.sessionProvider.getSessionByTaskId(taskId)
     );
     sessionId = record?.sessionId ?? null;
   } catch (err: unknown) {
@@ -129,28 +139,54 @@ export async function runAtMergeStateSync(
   const maxAttempts = SYNC_RETRY_DELAYS_MS.length + 1;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    // Held outside withTimeout so a timeout can still wait on the mutation.
+    const attemptPromise = applySync(syncParams);
     let result: PostMergeStateSyncResult;
     try {
       result = await withTimeout(
         "at_merge_handler.apply_post_merge_state_sync",
-        AT_MERGE_CALL_TIMEOUT_MS,
-        () => applySync(syncParams)
+        timeoutMs,
+        () => attemptPromise
       );
     } catch (err: unknown) {
       // A thrown or timed-out call is not a partial failure: there is no
       // result saying which effects landed. Retrying would repeat the same
-      // call; the sweeper picks it up instead.
-      log.warn("at_merge_handler.sync_failed", {
-        event: "at_merge_handler.sync_failed",
+      // call; the sweeper picks it up instead. Same event name the MCP path
+      // used when the tool returned nothing.
+      const timedOut = err instanceof TimeoutError;
+      log.warn("at_merge_handler.sync_tool_unavailable", {
+        event: "at_merge_handler.sync_tool_unavailable",
         delivery_id: deliveryId,
         taskId,
         sessionId,
         attempt,
-        reason: err instanceof TimeoutError ? "timeout" : "error",
+        reason: timedOut ? "timeout" : "error",
         error: errorMessage(err),
         message:
           "applyPostMergeStateSync threw or timed out. The merge-state sweeper will catch this.",
       });
+      if (timedOut) {
+        // Keep the mutation inside the caller's inflight tracking (see the
+        // module header) and record how it ended.
+        await attemptPromise.then(
+          (late) =>
+            log.info("at_merge_handler.sync_settled_after_timeout", {
+              event: "at_merge_handler.sync_settled_after_timeout",
+              delivery_id: deliveryId,
+              taskId,
+              sessionId,
+              partialFailure: late.partialFailure,
+            }),
+          (lateErr: unknown) =>
+            log.warn("at_merge_handler.sync_settled_after_timeout", {
+              event: "at_merge_handler.sync_settled_after_timeout",
+              delivery_id: deliveryId,
+              taskId,
+              sessionId,
+              error: errorMessage(lateErr),
+            })
+        );
+      }
       return;
     }
 
