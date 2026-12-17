@@ -40,8 +40,15 @@ concurrency:
 # anything else. When Ubuntu ships a new ripgrep build this stops matching and
 # every leg uses apt again, as before, until this is updated from the
 # "ripgrep .deb: ... apt index SHA256=" line an apt-path run prints.
+#
+# Pinned file: ripgrep_15.1.0-1ubuntu1_amd64v3.deb, read on 2026-12-17 from both
+# runner images then in rotation (20261129.15.1, 20261214.36.1), whose apt index
+# and downloaded file agreed. `amd64v3` is Ubuntu's build for x86-64-v3 CPUs,
+# which apt picks when the runner's CPU supports it; a runner without that
+# support may restore this build and be unable to run it, which is why the
+# install step runs `rg --version` before accepting the cached copy.
 env:
-  RG_DEB_SHA256: "unset"
+  RG_DEB_SHA256: "32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569"
 
 jobs:
   # ── Layout (mt#5285) ───────────────────────────────────────────────────────
@@ -529,7 +536,14 @@ jobs:
             if [ "$actual" != "$RG_DEB_SHA256" ]; then
               echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
             elif sudo timeout 90 dpkg -i "$deb"; then
-              source="cache"
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
             else
               echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
             fi
@@ -757,7 +771,14 @@ jobs:
             if [ "$actual" != "$RG_DEB_SHA256" ]; then
               echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
             elif sudo timeout 90 dpkg -i "$deb"; then
-              source="cache"
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
             else
               echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
             fi
@@ -1331,7 +1352,14 @@ jobs:
             if [ "$actual" != "$RG_DEB_SHA256" ]; then
               echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
             elif sudo timeout 90 dpkg -i "$deb"; then
-              source="cache"
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
             else
               echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
             fi
