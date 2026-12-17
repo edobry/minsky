@@ -282,7 +282,7 @@ index is still MAINTAINED, which is where the ~3x gap between the two columns ab
 **What mis-costing it causes.** A chunk sized against Postgres's ~65535 bind-parameter ceiling
 (a limit this write never approaches) rather than against time fails on large sessions: a fixed
 500-row chunk issues a 500-row statement that exceeds the timeout whenever a session has at least
-500 turns. Without retry, that chunk writes nothing and — because a failed chunk correctly
+500 turns; 49 sessions were in that population when measured. Without retry, that chunk writes nothing and — because a failed chunk correctly
 suppresses the orphan DELETE — the session silently keeps its stale rows while reporting an
 ordinary success. The benchmark above used 500 rows as its largest input; it is not the current
 default.
