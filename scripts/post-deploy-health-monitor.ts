@@ -343,6 +343,17 @@ async function discoverServices(repoRoot: string): Promise<ServiceDef[]> {
       continue;
     }
 
+    // mt#5327: a `local` target keeps a dormant Railway block for moving back.
+    // This monitor reads Railway deployments and the GHCR image, neither of
+    // which describes a process on an operator's machine, so watching it here
+    // would report a months-old Railway record as current.
+    if ((cfg as { platform: unknown }).platform !== "railway") {
+      console.log(
+        `[discovery] ${name} is deployed to "${String((cfg as { platform: unknown }).platform)}", not Railway — skipping`
+      );
+      continue;
+    }
+
     const railway = (cfg as { railway: Record<string, unknown> }).railway;
     const serviceId = typeof railway["serviceId"] === "string" ? railway["serviceId"] : "";
     const healthUrl =
