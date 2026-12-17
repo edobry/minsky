@@ -67,7 +67,7 @@ export class LocalRestartRequiredError extends Error {
   ) {
     super(
       `${reason} Nothing restarts a local deployment on merge: ` +
-        `update the checkout, then restart it with \`${startCommand}\` from ${workingDirectory}.`
+        `update the checkout that holds ${workingDirectory}, then restart it with \`${startCommand}\`.`
     );
     this.name = "LocalRestartRequiredError";
   }
@@ -154,8 +154,9 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     _lines?: number
   ): Promise<LogLine[]> {
     throw new Error(
-      "A local deployment keeps no log store: its output goes to the terminal that ran " +
-        `\`${this.config.local.startCommand}\` in ${this.config.local.workingDirectory}.`
+      "A local deployment keeps no log store: its output goes wherever the process running from " +
+        `${this.config.local.workingDirectory} writes it, either the terminal that started it or ` +
+        "the log file of the service manager that supervises it."
     );
   }
 

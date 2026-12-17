@@ -62,8 +62,10 @@
  * `MINSKY_CDP_URL` (default `http://127.0.0.1:9222`), `MINSKY_PEEK_TASK_ID`
  * (default `mt#4123` — any task page carrying at least one entity ref works).
  *
- * Sibling whose CDP shape this follows: `scripts/verify-peek-pane-layout.ts`.
+ * CDP plumbing, including the focus emulation every tab needs, comes from
+ * `scripts/lib/cdp-tab.ts` (mt#4358).
  */
+import { cdp, evaluate, openTab, pollUntil, setViewport, sleep } from "./lib/cdp-tab";
 import { preflightCockpit } from "./lib/verify-preflight";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
@@ -92,73 +94,6 @@ const CONSERVATION_TOLERANCE_PX = 2;
 const MIN_PAGE_COLUMN_PX = 300;
 
 await preflightCockpit({ cockpitUrl: COCKPIT, cdpUrl: CDP });
-
-// --- CDP plumbing (shape follows verify-peek-pane-layout.ts) -------------
-
-type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/**
- * Poll an in-page condition from OUTSIDE, one `Runtime.evaluate` per attempt.
- *
- * Not a style preference — see the long note on the same function in
- * `verify-peek-pane-layout.ts`: an in-page loop stays pinned to the document
- * that existed when it started, which for a freshly-opened tab is the
- * pre-navigation one.
- */
-async function pollUntil(
-  ws: WebSocket,
-  expression: string,
-  satisfied: (value: string) => boolean,
-  deadlineMs: number
-): Promise<boolean> {
-  const started = Date.now();
-  while (Date.now() - started < deadlineMs) {
-    const value = await evaluate(ws, expression).catch(() => "");
-    if (satisfied(value)) return true;
-    await sleep(200);
-  }
-  return false;
-}
 
 // --- In-page expressions -------------------------------------------------
 
@@ -224,7 +159,7 @@ const READINESS_DIAGNOSTIC = `(() => {
  * Never throws: this runs on the failure path, and an error here would replace
  * the real finding with a second one.
  */
-async function diagnose(seam: string): Promise<string> {
+async function diagnose(ws: WebSocket, seam: string): Promise<string> {
   const raw = await evaluate(ws, READINESS_DIAGNOSTIC).catch(
     (e: unknown) => `{"diagnosticFailed":${JSON.stringify(String(e))}}`
   );
@@ -417,22 +352,9 @@ const startUrl = `${COCKPIT}/tasks/${encodeURIComponent(TASK_ID)}`;
 
 let ws: WebSocket;
 try {
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(startUrl)}`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url: startUrl });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   await teardownAll();
   console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
@@ -442,48 +364,25 @@ try {
 /** Diagnostic from openPeek's most recent failure, for the caller to report. */
 let lastOpenPeekDiagnostic = "";
 
-async function openPeek(): Promise<boolean> {
+async function openPeek(ws: WebSocket): Promise<boolean> {
   lastOpenPeekDiagnostic = "";
   if ((await evaluate(ws, PEEK_IS_OPEN).catch(() => "")) === "open") return true;
   if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000))) {
-    lastOpenPeekDiagnostic = await diagnose("openPeek:no-refs-within-25s");
+    lastOpenPeekDiagnostic = await diagnose(ws, "openPeek:no-refs-within-25s");
     return false;
   }
   if ((await evaluate(ws, CLICK_PAGE_REF)) === "no-entity-ref") {
-    lastOpenPeekDiagnostic = await diagnose("openPeek:click-found-no-ref");
+    lastOpenPeekDiagnostic = await diagnose(ws, "openPeek:click-found-no-ref");
     return false;
   }
   const opened = await pollUntil(ws, PEEK_IS_OPEN, (v) => v === "open", 20_000);
-  if (!opened) lastOpenPeekDiagnostic = await diagnose("openPeek:pane-never-filled-within-20s");
+  if (!opened) lastOpenPeekDiagnostic = await diagnose(ws, "openPeek:pane-never-filled-within-20s");
   return opened;
 }
 
 try {
-  await cdp(ws, "Runtime.enable");
-
-  // Tell the page it is focused (mt#4349).
-  //
-  // A tab opened via `PUT /json/new` in the shared browser is not the
-  // foreground tab, and Chrome throttles a backgrounded page: timers are
-  // clamped and work the app defers past first paint can stall for a long time.
-  // The measured failure signature matches that exactly — the shell renders,
-  // `readyState` reaches "complete", and the page then sits with zero entity
-  // refs and an "Attention …" placeholder that never resolves, while a direct
-  // curl of the same endpoint returns full data 30/30 times.
-  //
-  // `setFocusEmulationEnabled` makes the page believe it has focus without
-  // requiring the tab to actually be raised, which would fight the operator for
-  // their own browser.
-  await cdp(ws, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {
-    // Older protocol builds may not carry it; the run is still valid, just
-    // subject to the throttling this works around.
-  });
-
-  await cdp(ws, "Emulation.setDeviceMetricsOverride", {
-    ...VIEWPORT,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  // openTab has already enabled Runtime and focus emulation (mt#4349).
+  await setViewport(ws, VIEWPORT);
 
   // Start from no stored preference, so assertion 2's "before" is the documented
   // default rather than whatever a previous run left behind — and this script's
@@ -497,11 +396,12 @@ try {
   // stale preference as though it were the default, which is how this script
   // first reported "the handle is not tracking the pointer" for a handle that
   // was working: the pane was already pinned at its ceiling, so a widening drag
-  // had nowhere to go and the delta was legitimately 0. The sibling script's
-  // `pollUntil` docblock records the same trap in its polling form.
+  // had nowhere to go and the delta was legitimately 0. `pollUntil`'s docblock
+  // in `lib/cdp-tab.ts` records the same trap in its polling form.
   if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000))) {
     throw new Error(
       `${startUrl} never mounted the app — cannot establish a clean baseline${await diagnose(
+        ws,
         "initial-mount:no-refs-within-25s"
       )}`
     );
@@ -513,7 +413,7 @@ try {
   await cdp(ws, "Page.reload").catch(() => {});
   await sleep(500);
 
-  if (!(await openPeek())) {
+  if (!(await openPeek(ws))) {
     failures.push(
       `${startUrl} rendered no entity ref to click, or the peek never opened${lastOpenPeekDiagnostic}`
     );
@@ -603,7 +503,7 @@ try {
       const widthBeforeReload = dragged.paneWidth;
       await cdp(ws, "Page.reload");
       await sleep(600);
-      if (await openPeek()) {
+      if (await openPeek(ws)) {
         const reloaded = await readStableState(ws, "the reload to restore the width");
         console.log(`after reload: pane=${reloaded.paneWidth}px stored=${reloaded.storedWidth}`);
         if (Math.abs(reloaded.paneWidth - widthBeforeReload) > CONSERVATION_TOLERANCE_PX) {
@@ -649,12 +549,7 @@ try {
         // page mt#4123 was filed for. Measured by shrinking the viewport with
         // the preference already stored — the peek survives a resize because its
         // pane state lives in the URL, so this is the same pane throughout.
-        await cdp(ws, "Emulation.setDeviceMetricsOverride", {
-          width: NARROW_VIEWPORT.width,
-          height: NARROW_VIEWPORT.height,
-          deviceScaleFactor: 1,
-          mobile: false,
-        });
+        await setViewport(ws, NARROW_VIEWPORT);
         await sleep(400);
         const narrow = await readStableState(ws, "the narrow viewport to re-clamp");
         console.log(
@@ -684,11 +579,7 @@ try {
         // 8. The held pair: one width for the assembly, and the assembly clamped
         // rather than each pane. This is the combination mt#4123 reasoned about
         // at 1440 only, and the reason the ceiling divides by the pane count.
-        await cdp(ws, "Emulation.setDeviceMetricsOverride", {
-          ...VIEWPORT,
-          deviceScaleFactor: 1,
-          mobile: false,
-        });
+        await setViewport(ws, VIEWPORT);
         await sleep(300);
         const held = await evaluate(
           ws,

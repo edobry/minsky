@@ -375,8 +375,8 @@ export async function loadLocalRestartHints(cwd: string): Promise<Record<string,
       const { config } = await resolveDeploymentConfig(service, cwd);
       if (config.platform === "local") {
         hints[service] =
-          `restart with \`${config.local.startCommand}\` from \`${config.local.workingDirectory}\`` +
-          " after updating that checkout";
+          `update the checkout that holds \`${config.local.workingDirectory}\`, then restart with ` +
+          `\`${config.local.startCommand}\``;
       }
     } catch {
       // intentional-swallow: an unloadable config only loses the local wording; see above.

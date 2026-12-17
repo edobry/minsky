@@ -1,9 +1,8 @@
 # unowned-finding-scan
 
 **Event:** `PostToolUse` on `mcp__minsky__tasks_status_set`
-**Status:** log-only (calibration-first, ADR-024 ladder / mt#2263)
+**Status:** log-only (calibration-first, ADR-024 ladder)
 **Override:** `MINSKY_SKIP_UNOWNED_FINDING_SCAN`
-**Task:** mt#4246
 
 ## What it catches
 
@@ -33,40 +32,39 @@ The finding is written into the one artifact none of them reads for this purpose
 
 An item is discharged by one of two explicit markers, and by nothing else:
 
-- `[owner: mt#4238]` — someone holds it.
+- `[owner: mt#NNNN]` — someone holds it.
 - `[no-owner: one-line cleanup, no task warranted]` — deliberately unowned, with a stated reason.
 
 **This is the guard's central design decision and it was made against a measurement, not a
-preference.** The first draft discharged an item on any `mt#N`-shaped reference. That test cannot
-distinguish a reference in OWNER position ("filed as mt#4238") from one in SUBJECT position
-("mt#3130's build list is stale"), and the corpus turned out to be made entirely of the second
+preference.** Discharging an item on any `mt#N`-shaped reference cannot
+distinguish a reference in OWNER position ("filed as mt#NNNN") from one in SUBJECT position
+("mt#NNNN's build list is stale"), and the measured corpus is made entirely of the second
 shape.
 
-**The counts are stated at two points, because the guard changed between them.** When the reference
+**The counts are stated at two points, because the scan widened between them.** When the reference
 test was measured, the replay saw only LIST items and found **four**, across three specs — every one
 carrying a reference in SUBJECT position and none declaring an owner. The reference test discharged
-**4 of 4**, including both items from the originating incident: recall zero on the class it exists to
+**4 of 4**, including both items from the originating failure: recall zero on the class it exists to
 catch.
 
-Widening to prose-bodied sections (below) then took the corpus to **six items across four specs**, of
-which **five** carry a bare reference. The sixth — mt#3265's prose section — carries none and was
+Widening to prose-bodied sections (below) took the corpus to **six items across four specs**, of
+which **five** carry a bare reference. The sixth — a prose section — carries none and was
 invisible to the list-only scan altogether.
 
-Do not collapse these into one figure. An earlier draft of this page said "all six carried a bare
-reference … discharged 6 of 6", which overstates both: the reference test never saw the sixth item,
-and that item has no reference to discharge on (PR #3098 R4).
+Do not collapse these into one figure. "All six carried a bare reference … discharged 6 of 6"
+overstates both: the reference test never saw the sixth item, and that item has no reference to
+discharge on.
 
 Widening the pattern (`filed as|tracked by|owned by`) is the obvious next move and is the wrong
 one: that is a phrase corpus over free text, which ADR-024 assigns to Rung 2 and whose recall arms
 race that ADR exists to end. A marker moves the judgment to the author, where it belongs — the
 guard checks that ownership was **declared**, never infers it. Same construction the
-execution-evidence gate already teaches with `[scN-deferred: mt#NNNN]`.
+execution-evidence gate teaches with `[scN-deferred: mt#NNNN]`.
 
 The cost is honest and is the point: **an item whose owner exists but is not declared in the spec
-still fires.** mt#3845's first item is the sharpest case — it WAS actioned (mt#4238 was filed for
-it) and its text said only "it needs a follow-up task filed once #3078 merges". A reader of that
-record could not tell it was owned. That is the defect this guard is named for, not a false
-positive.
+still fires.** The sharpest case is an item that WAS actioned (a task was filed for it) and whose
+text said only "it needs a follow-up task filed once the PR merges". A reader of that record could
+not tell it was owned. That is the defect this guard is named for, not a false positive.
 
 A bare reference is still recorded on each finding as `bareRefPresent`, so a later calibration
 review can measure how often one appears without re-running the corpus.
@@ -74,13 +72,13 @@ review can measure how often one appears without re-running the corpus.
 ## A prose-bodied section counts as one finding
 
 If a findings section contains no list items, its prose is treated as a single item. This is not a
-widening for its own sake: mt#4228's real section (`## The third guard, recorded not fixed`) is
+widening for its own sake: a real section (`## The third guard, recorded not fixed`) is
 four paragraphs, an undischarged conditional — "file separately if the measurement justifies it" —
 and no bullet anywhere. A list-items-only reading would make "write the finding as a paragraph" a
 complete evasion of a guard whose entire trigger is the heading above it. **The heading is the
 structural trace; the bullet is formatting.**
 
-Distinct from the limitation the task accepts: a loose sentence in `## Outcome` under **no**
+Distinct from the accepted limitation: a loose sentence in `## Outcome` under **no**
 findings heading stays invisible, because there is no structural trace to key on. Reading all
 outcome prose for "is this a finding with no owner" would be a semantic judgment, not a check.
 
@@ -104,10 +102,11 @@ nothing rather than guessing.
 
 ### Why PostToolUse
 
-Deviates from the task spec's "Stop/PreToolUse" wording, recorded per the spec-decision
-reconciliation discipline. The guard never denies, so PreToolUse buys nothing; PostToolUse
+The guard never denies, so PreToolUse buys nothing; PostToolUse
 additionally means a FAILED transition writes no record, and it matches the sibling already keyed
-on this tool+status axis (`drive-ready-to-implementation.ts`, PostToolUse on → READY).
+on this tool+status axis (`drive-ready-to-implementation.ts`, PostToolUse on → READY). (This
+differs from the originating spec's "Stop/PreToolUse" wording, as a recorded spec-decision
+reconciliation.)
 
 Deliberately NOT hosted inside `tasks-status-set-guard.ts`, which is a DENY-tier state-machine
 validator — folding a calibration-first advisory into a deny-tier guard would mix intervention
@@ -116,31 +115,31 @@ types in one file and put an unproven check on a blocking path.
 ## Measured rate
 
 `scripts/replay-unowned-findings.ts` scans every spec through the persistence provider in one
-query. Run 2026-08-18 over **4,128 specs**: **6 unowned items across 4 tasks** (mt#3845 ×2,
-mt#4220 ×2, mt#4228, mt#3265), **5 of 6 carrying a bare reference**.
+query. Run over **4,128 specs**: **6 unowned items across 4 tasks**, **5 of 6 carrying a bare
+reference**.
 
 Hand-classification: **6 true positives, 0 false positives.** Two were genuinely unowned live
-findings that nothing was tracking — a dead `COCKPIT_PALETTE_EXEMPT_FILES` entry (filed as mt#4254)
-and 23 `driven_sessions` rows stuck non-terminal (filed as mt#4255, up from the 2 the record
-claimed). The other four had owners that the record did not name. All six were discharged with
-markers, and a re-run reports zero.
+findings that nothing was tracking — a dead `COCKPIT_PALETTE_EXEMPT_FILES` entry and 23
+`driven_sessions` rows stuck non-terminal (up from the 2 the record claimed). The other four had
+owners that the record did not name. All six were discharged with markers, and a re-run reports
+zero.
 
-The replay was originally written to shell out to `minsky tasks spec get` once per task. At ~0.8s
-of bun startup apiece it could not finish more than ~150 specs inside a tool timeout, and the 150 it
-reached returned **zero** — a sampling artifact that reads exactly like a real zero. **A sampled
-replay of a rare pattern measures the sampler, not the pattern.**
+A replay that shells out to `minsky tasks spec get` once per task cannot finish: at ~0.8s of bun
+startup apiece it reaches only ~150 specs inside a tool timeout, and those 150 return **zero** — a
+sampling artifact that reads exactly like a real zero. **A sampled replay of a rare pattern
+measures the sampler, not the pattern.**
 
 ## Scope
 
-The posture stays log-only. mt#4246 explicitly scopes flipping it out of calibration-first as out,
-and a 6-item corpus is too small a base to justify injecting on. The number that would change this
-is the rate of NEW fires per week once the marker convention is in use, not the one-time backlog.
+The posture stays log-only. Flipping it out of calibration-first is out of scope, and a 6-item
+corpus is too small a base to justify injecting on. The number that would change this is the rate
+of NEW fires per week once the marker convention is in use, not the one-time backlog.
 
 ## Registration — six sites, not five
 
-Recorded because this task's own planning gate enumerated **five** and CI caught the sixth. A new
-STANDALONE hook (one registered directly in `.claude/settings.json` rather than through the ADR-028
-dispatcher) must be added to all of:
+A new STANDALONE hook (one registered directly in `.claude/settings.json` rather than through the
+ADR-028 dispatcher) must be added to all of the following. Enumerating only five and letting CI
+catch the sixth is the failure to avoid:
 
 1. `.claude/settings.json` — the hook command itself.
 2. `.minsky/hooks/known-guard-names.ts` → `STANDALONE_GUARD_NAMES`.
@@ -173,18 +172,17 @@ missing.
 - The same items with markers added, asserting silence, so the adoption cost is demonstrated.
 - A prose-bodied section, and a section whose preamble prose must not double-count against its own
   bullets.
-- **Fence tracking is document-scoped** (PR #3098 R1): a findings heading quoted inside a fence
+- **Fence tracking is document-scoped**: a findings heading quoted inside a fence
   OUTSIDE any section must not open one — the shape this guard's own documentation takes — plus the
   parity control that a real section after a closed fence is still detected.
-- **A deeper subheading does not split a prose section** (PR #3098 R2), with the control that a
+- **A deeper subheading does not split a prose section**, with the control that a
   same-level heading still closes it. Both controls exist because the obvious over-correction (never
   close on a heading) would pass the first test and break the boundary.
 
 ## Cross-references
 
-- mt#4246 — this guard
-- mt#4213 — the `## Success Criteria` sibling (prose explains, artifact stays wrong)
-- mt#3831 — the CHAT surface of the same obligation
+- The `## Success Criteria` sibling guard (prose explains, artifact stays wrong)
+- The CHAT surface of the same obligation
 - `work-completion.mdc §Never notice an issue without acting on it` — the family root
 - `docs/architecture/adr-042-gate-battery-enforcement-shape.md` — the structured-trace
   discriminator, applied here by analogy

@@ -1,8 +1,7 @@
 # turn-end-stale-state-assertion-scan
 
 **Event:** `Stop` · **Posture:** calibration-first, record-only · **Override:**
-`MINSKY_SKIP_STALE_STATE_ASSERTION_SCAN` · **Task:** mt#4199 · **Family:**
-`assertion-without-verification` (mem#669)
+`MINSKY_SKIP_STALE_STATE_ASSERTION_SCAN` · **Family:** `assertion-without-verification`
 
 ## What it catches
 
@@ -12,20 +11,21 @@ says that entity is already terminal. The principal goes to act on it and finds 
 ## Why a guard, when a cue already said this
 
 `/check-premise` cue (i) — "An open item still needing the principal's action" — names this exact
-shape and prescribes the exact falsifier: _re-read the item's LIVE state THIS turn_. It shipped as
-mt#3216 on 2026-07-25, after R16. The assertion then recurred twice:
+shape and prescribes the exact falsifier: _re-read the item's LIVE state THIS turn_. The assertion
+still recurs. Three failure modes:
 
-| R   | Date       | Shape                                                                                                                    |
-| --- | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
-| R16 | 2026-07-25 | ask asserted pending from a 26-minute-old read; the agent's own merge had triggered the sweep that closed it             |
-| R17 | 2026-08-16 | ask asserted pending from a **three-day-old** read, across a conversation boundary; the principal answered it in the gap |
-| R18 | 2026-08-17 | not a stale read at all — a MECHANISM asserted to work because the call arming it returned success (cue (h)'s surface)   |
+- **A stale read.** An ask is asserted pending from a 26-minute-old read; the agent's own merge
+  had triggered the sweep that closed it.
+- **A read across a conversation boundary.** An ask is asserted pending from a **three-day-old**
+  read; the principal answered it in the gap.
+- **A mechanism asserted to work.** Not a stale read at all — a MECHANISM asserted to work because
+  the call arming it returned success (cue (h)'s surface).
 
-R17 and R18 failed for one structural reason, and it is not "the cue needs widening": both triggers
+The last two fail for one structural reason, and it is not "the cue needs widening": both triggers
 land while composing the CLOSING MESSAGE, where there is no tool call to gate on, and
-`/check-premise` is invoke-on-demand. mt#4191 then measured the general case — **the skill has never
-been invoked, zero times across 558 conversations and 1488 transcript files, while eight tasks have
-been filed to improve its cue text.** The cue tier here is inert, not weak.
+`/check-premise` is invoke-on-demand. The general case was measured — **the skill has been
+invoked zero times across 558 conversations and 1488 transcript files.** The cue tier here is
+inert, not weak.
 
 Stop is the only interception point that runs at composition time. That is the whole argument for
 this guard.
@@ -54,7 +54,7 @@ genuinely IS awaiting the principal, and that true negative is the one this guar
 
 ### Cost
 
-A cold hook DB connect measures 3.3–5.5s (mt#2430's staged breakdown), which is why the gate runs
+A cold hook DB connect measures 3.3–5.5s (a staged breakdown), which is why the gate runs
 first and unconditionally. On the overwhelmingly common turn this guard costs a few regex scans and
 never touches the database. The registration carries `timeoutMs: 8000` against the guard's own
 4s lookup bound so a slow read cannot consume the whole budget.
@@ -80,31 +80,31 @@ before any enforcement posture is chosen.
 
 ## The scope question left open
 
-mem#669 R18 is the same family and would NOT be caught here: it was an assertion about a
-MECHANISM's effect, not about an entity's state. The durable shape is _an assertion in the closing
-message that the substrate contradicts_, of which the pending-entity case is one instance. Widening
-to that is a scope decision and should be driven by this guard's own replay evidence, not assumed —
-recorded in mem#669 R18 rather than pre-empted here.
+The mechanism-assertion failure mode above is the same family and would NOT be caught here: it is
+an assertion about a MECHANISM's effect, not about an entity's state. The durable shape is _an
+assertion in the closing message that the substrate contradicts_, of which the pending-entity case
+is one instance. Widening to that is a scope decision and should be driven by this guard's own
+replay evidence, not assumed.
 
 ## Testing
 
 `turn-end-stale-state-assertion-scan.test.ts` splits along the same seam as the implementation: the
 IO-free gate (`findPendingClaims`) carries every precision property, and the pure
 `classifyResolved` carries the terminal-vs-open decision, driven by two state maps rather than a
-patched database. Negative controls run before the first commit — removing the proximity bound,
-treating an unresolved ref as terminal, and counting `suspended` as terminal each break exactly one
+patched database. Negative controls — removing the proximity bound,
+treating an unresolved ref as terminal, and counting `suspended` as terminal — each break exactly one
 test.
 
 ## Cross-references
 
-mem#669 (family record, R16–R18) · mt#3216 (the cue) · mt#4191 (the never-invoked measurement) ·
-mt#4194 (the `/plan-task` skill-text sibling) · mt#2544 (family anchor) ·
+The family record for `assertion-without-verification` · the `/check-premise` cue ·
+the measurement that the skill is never invoked · the `/plan-task` skill-text sibling ·
 `turn-end-unescalated-incident-scan.md` (the hybrid phrase-trigger/state-check template) ·
 `duplicate-signature-scan.md` (the bounded fail-open substrate-read template)
 
-## The second class: the ask's own text declares it resolved (mt#4375)
+## The second class: the ask's own text declares it resolved
 
-As shipped, this scan tested exactly one thing — the entity's **state column**:
+The scan's first class tests exactly one thing — the entity's **state column**:
 
 ```ts
 isTerminal = TERMINAL_ASK_STATES.includes(resolved.state.toLowerCase());
@@ -118,7 +118,7 @@ can be finished without its state column saying so.**
 
 `stale-suspended-close.ts` `classify()` never auto-closes a non-commit-auth
 `authorization.approve` ask — **by any signal**: not parent-terminal, not supersession, not TTL.
-That carve-out is deliberate and correct (mt#3215 / ask#6024: such a subject can legitimately
+That carve-out is deliberate and correct (such a subject can legitimately
 outlive its parent task), and `isCommitAuthAsk` requires a `metadata.commitMessage` that an
 incident ask does not carry.
 
@@ -128,14 +128,15 @@ mechanisms leave a gap between them, and this class closes it.
 
 ### Originating incident (2026-08-20)
 
-A turn-end report told the principal that `ask#9278` was "Still yours" with "a real unanswered
-question." The scan did not fire, correctly: `refs_status` had returned `suspended` that same
-turn. The ask's own title read _"RESOLVED — reviewer restored…"_ and its question opened
-**_"RESOLVED. No action needed from you."_** The principal caught it by reading the ask.
+The failure mode: a turn-end report tells the principal that an ask is "still yours" with "a real
+unanswered question", while the ask's own title and question text declare it resolved (for example
+a title starting _"RESOLVED — …"_ and a question opening **_"RESOLVED. No action needed from
+you."_**). The state check does not help, because the live status (`suspended`) was re-derived and
+reported accurately.
 
-Note what was NOT the failure: the state was re-derived live and reported accurately. What went
-unverified was the prior session's _characterization_ of that state, inherited from a handoff.
-See mem#1166 — a status call cannot falsify a judgment about what a state MEANS.
+What goes unverified is the prior session's _characterization_ of that state, inherited from a
+handoff.
+A status call cannot falsify a judgment about what a state MEANS.
 
 ### The predicate
 
@@ -143,14 +144,14 @@ See mem#1166 — a status call cannot falsify a judgment about what a state MEAN
 
 1. The text **opens** with `resolved` followed by a word boundary, after leading markdown
    emphasis/heading/quote marks are stripped. Anchoring at the head is what separates a
-   declaration from a mention — _"blocked until mt#4294 is resolved"_ contains the same word and
+   declaration from a mention — _"blocked until mt#NNNN is resolved"_ contains the same word and
    asserts the opposite.
 2. It contains a phrase from `RESOLUTION_DECLARATION_PHRASES` (currently `no action needed`)
    within `RESOLUTION_DECLARATION_WINDOW` (200) characters of the head. That phrase has no
    non-declarative reading, so it does not need the positional anchor.
 
 Emphasis-stripping is load-bearing: the originating ask wrote `**RESOLVED. …**`, so a check
-anchored on the raw first character would have missed the exact case this exists for.
+anchored on the raw first character would miss the exact case this exists for.
 
 ### Kept disjoint from the state-column class
 
@@ -167,6 +168,6 @@ ASK-only. A task has no equivalent "body declares itself done" convention, and `
 `ask-schema.ts`; they are read defensively anyway, per the trust-boundary discipline
 `isStateRow`'s docblock states for driver rows.
 
-The sibling axis — extending the scan to **PR** refs — is mt#4207, and is a different problem:
-its cost is a GitHub network round-trip on the closing-message path, where this change adds two
+The sibling axis — extending the scan to **PR** refs — is a different problem:
+its cost is a GitHub network round-trip on the closing-message path, where this class adds two
 columns to the existing local Postgres query and no new round-trip.

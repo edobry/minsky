@@ -2,13 +2,15 @@
 
 Standalone webhook service that posts adversarial PR reviews as a separate GitHub App identity. Implements the Chinese-wall review architecture described in the [Structural Review position paper](https://www.notion.so/34a937f03cb481b38babf9b676f2f168).
 
-> **Where it runs now:** since 2026-12-15 the live reviewer runs on the operator's Mac, started by
-> `scripts/local-start.ts` and reached by GitHub through a Tailscale Funnel URL — see
-> [Local development](#local-development). `deploy.config.ts` declares this as a `local` target, so
-> `deployment_wait-for-latest` reports whether the running process includes a given commit. A merged
-> change is live only after that process is restarted from an updated checkout; nothing restarts it
-> on merge. The Railway deployment described below is paused, and its configuration is kept for a
-> return to it.
+> **Where it runs now:** since 2026-12-15 the live reviewer runs on the operator's Mac, as the launchd
+> job `local.minsky.reviewer`. The job runs `scripts/local-start.ts`, and GitHub reaches it through a
+> Tailscale Funnel URL; see [Local development](#local-development). `deploy.config.ts` declares this
+> as a `local` target, so `deployment_wait-for-latest` reports whether the running process includes a
+> given commit. A merged change is live only after that process restarts from an updated checkout,
+> and nothing restarts it on merge. Restart it with
+> `launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer`, and do not start a second copy by hand;
+> see [Running it under launchd](#running-it-under-launchd). The Railway deployment described below is
+> paused, and its configuration is kept for a return to it.
 
 ## Architecture
 
@@ -70,6 +72,9 @@ cp .env.local.example .env.local        # gitignored; Bun loads it automatically
 bun scripts/local-start.ts              # resolve DB + creds, start server on PORT
 bun scripts/local-start.ts --funnel     # same, and expose PORT via Tailscale Funnel
 ```
+
+Run it this way only when no launchd job is loaded (see
+[Running it under launchd](#running-it-under-launchd)); otherwise the two collide on `PORT`.
 
 `local-start.ts` takes the database URL from the Minsky config (the reviewer keeps its own tables
 and migration ledger there, as it does on the hosted database) and resolves the App id,
@@ -238,6 +243,34 @@ All attempts for one review run under a single in-flight marker and against the 
 ChatGPT-plan reviews are not queued; Claude-plan reviews run one at a time (see above).
 
 Each decision is logged as `reviewer_route_selected`, and each fallback as `reviewer_route_fallback`.
+
+### Running it under launchd
+
+The live instance runs as the launchd job `local.minsky.reviewer`, which runs `local-start.ts` from
+this directory with keep-alive: whenever the process exits, launchd starts it again.
+
+- **Restart**, for example to pick up a merged change after updating the checkout:
+
+  ```
+  launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer
+  ```
+
+  Do not kill the process and run `local-start.ts` yourself. launchd restarts the job within a second
+  and takes the port, and the hand-started copy fails with `EADDRINUSE` but can linger.
+
+- **Check that the job exists:** `launchctl print gui/$(id -u)/local.minsky.reviewer`. It reports the
+  state, the run count and the log path, `~/Library/Logs/minsky-reviewer-local-<timestamp>.log`.
+- **Stop it:** `launchctl remove local.minsky.reviewer`.
+- **Recreate it** when `launchctl print` says it is missing. The job was created with
+  `launchctl submit`, which does not survive a reboot or logout. Run from this directory, with nothing
+  listening on `PORT`:
+
+  ```
+  log="$HOME/Library/Logs/minsky-reviewer-local-$(date +%Y%m%d-%H%M%S).log"
+  launchctl submit -l local.minsky.reviewer -o "$log" -e "$log" -- \
+    /usr/bin/env "PATH=$PATH" /bin/sh -c 'cd "$1" && exec "$2" scripts/local-start.ts' \
+    reviewer "$PWD" "$(command -v bun)"
+  ```
 
 ## Tests
 
