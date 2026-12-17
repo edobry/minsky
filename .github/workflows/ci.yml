@@ -72,6 +72,31 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys): any lockfile or package.json change is a
+      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED right after the install
+      # (step below), never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+
+      # Unconditional here: this leg runs a second install for services/reviewer
+      # later, which needs Bun's package cache even when node_modules restored.
       - name: Cache Bun install (shared root + services/reviewer)
         uses: actions/cache@v4
         with:
@@ -88,6 +113,20 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
+
+      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
+      # `bun install` produced. Concurrent legs that miss together race to save
+      # the same key; the losers' saves are refused and log a warning, harmless.
+      - name: Save installed node_modules
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # mt#5285: Prettier's own result cache, restored across runs. `format:check`
       # passes `--cache --cache-strategy content`. Measured locally 2026-12-16:
@@ -320,7 +359,31 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys): any lockfile or package.json change is a
+      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED right after the install
+      # (step below), never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -331,6 +394,20 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
+
+      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
+      # `bun install` produced. Concurrent legs that miss together race to save
+      # the same key; the losers' saves are refused and log a warning, harmless.
+      - name: Save installed node_modules
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a RUNTIME dependency of session.grep_search (mt#3163), which
       # spawns `rg` directly — it is not a test-only convenience. ubuntu-latest
@@ -479,6 +556,31 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys): any lockfile or package.json change is a
+      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED right after the install
+      # (step below), never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+
+      # Unconditional here: this leg runs a second install for services/reviewer
+      # later, which needs Bun's package cache even when node_modules restored.
       - name: Cache Bun install (shared root + services/reviewer)
         uses: actions/cache@v4
         with:
@@ -490,6 +592,20 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
+
+      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
+      # `bun install` produced. Concurrent legs that miss together race to save
+      # the same key; the losers' saves are refused and log a warning, harmless.
+      - name: Save installed node_modules
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see the
       # identical step in `test-unit` for the rationale, including the mt#4300
@@ -656,7 +772,31 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys): any lockfile or package.json change is a
+      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED right after the install
+      # (step below), never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -672,6 +812,20 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
+
+      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
+      # `bun install` produced. Concurrent legs that miss together race to save
+      # the same key; the losers' saves are refused and log a warning, harmless.
+      - name: Save installed node_modules
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       - uses: actions/setup-node@v4
         with:
@@ -894,7 +1048,31 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys): any lockfile or package.json change is a
+      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED right after the install
+      # (step below), never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -910,6 +1088,20 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
+
+      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
+      # `bun install` produced. Concurrent legs that miss together race to save
+      # the same key; the losers' saves are refused and log a warning, harmless.
+      - name: Save installed node_modules
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see
       # the identical step in the `test-unit` job above for rationale, including the
