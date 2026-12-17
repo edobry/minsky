@@ -37,9 +37,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 
 - [**Shared Command Registry**](./architecture.md#1-shared-command-registry) — How CLI and MCP interfaces share the same command definitions
 - [**MCP Server**](../CONTRIBUTING.md#running-the-mcp-server) — How to start and inspect the MCP server locally
-- [**MCP Migration Guide**](./mcp-migration-guide.md) — Notes on MCP method/parameter migrations
 - [**MCP Schema Composition Guide**](./mcp-schema-composition-guide.md) — Schema patterns for MCP tools
-- [**MCP Signaling Spike Findings**](./mcp-signaling-spike-findings.md) — Findings from the MCP signaling spike
 
 ### Git Workflows
 
@@ -73,7 +71,6 @@ live in `src/utils/test-utils/`. Architecture-level docs:
 
 ## Migrations
 
-- [**Memory Migration**](./memory-migration.md) — Memory subsystem migration notes
 - [**Domain Schema Architecture**](./domain-schema-architecture.md) — Domain schema design
 
 ## Conventions
@@ -81,7 +78,6 @@ live in `src/utils/test-utils/`. Architecture-level docs:
 - [**ASCII-Only Code Symbols**](#) — see CLAUDE.md (project-wide ASCII rule)
 - [**Variable Naming Guide**](./VARIABLE_NAMING_GUIDE.md) — Variable naming conventions
 - [**`as unknown` Prevention**](./as-unknown-prevention-guidelines.md) — Guidelines against unsafe `as unknown` casts
-- [**Stale Reference Checklist**](./stale-reference-checklist.md) — Checklist for catching stale references during edits
 - [**Logging**](./logging.md) — Logging configuration and patterns
 
 ## Operations
@@ -144,6 +140,6 @@ set. `minsky rules config` shows what is currently selected.
 When updating documentation:
 
 - Keep examples runnable against the current codebase. If a doc claims a tool/utility exists, verify it does.
-- Update cross-references when moving content; broken links are surfaced by the stale-reference checklist.
+- Update cross-references when moving content; search the repo for the old path before deleting or renaming a doc.
 - Prefer linking from this index over duplicating content in multiple places.
 - Per-machine, ephemeral, or task-specific documentation does not belong here — that lives in tasks (DB), PRs (GitHub), or memories.
