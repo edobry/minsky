@@ -163,6 +163,15 @@ easy to over-read. Four things it does NOT tell you:
   fixed this, but the fix reaches a process only on MCP reconnect — assume attribution is stale.
 - **`lastRefreshedAt` IS trustworthy**, as of mt#3889: probing no longer refreshes the claims it
   reports, so the timestamp reflects the peer's activity rather than your own read.
+- **A claim means someone WROTE to the task, not that someone looked at it.** Reads
+  (`tasks_get`, `tasks_spec_get`, `tasks_status_get`, anything `@minsky/shared/tool-effect`
+  classifies `reads`) write no claim. Neither does the filer's own spec, edit or deps call
+  within 15 minutes of `tasks_create`: such a follow-up used to leave a fresh claim on a task
+  filed for someone else, and the receiving agent would halt on it. A filer who goes on to
+  `session_start` still claims. Two other caveats: every Code-tab conversation in the Claude
+  desktop app shares ONE unattributed connection, so its claims all carry one
+  `com.anthropic.claude-desktop:hash:<...>` id whichever conversation made them; and a tool the
+  classifier does not know still claims, so an unclassified read can produce one.
 
 ### The precedence rule, and why an enumeration of causes was not enough (mt#3967)
 
