@@ -1,13 +1,13 @@
 # `new-surface-design-pass` — did anyone JUDGE the surface, not just photograph it
 
-**Task:** mt#4124 · **Seam:** `PreToolUse` on `mcp__minsky__session_pr_create` ·
+**Seam:** `PreToolUse` on `mcp__minsky__session_pr_create` ·
 **Posture:** calibration-first, recorder-only · **Override:** `MINSKY_SKIP_NEW_SURFACE_DESIGN_PASS=1`
 
 ## The gap this closes
 
-mt#2421 added the render-path surface to the execution-evidence gate so that a PR changing
-something whose purpose is to be LOOKED AT hands the principal something to look at. It checks the
-PR body for a URL or an image.
+The execution-evidence gate's render-path surface exists so that a PR changing something whose
+purpose is to be LOOKED AT hands the principal something to look at. It checks the PR body for a
+URL or an image.
 
 That check cannot distinguish two different things:
 
@@ -16,28 +16,26 @@ That check cannot distinguish two different things:
 | "I produced an artifact"                            | **Yes** — stripping every URL and image from a body flips it |
 | "I looked at this surface and judged it acceptable" | **No** — same answer either way                              |
 
-Per mem#704, a probe that returns the same result whether or not the thing is true carries no
-information. On the judgment axis, artifact-presence is that probe. This guard asks the other half.
+A probe that returns the same result whether or not the thing is true carries no information. On
+the judgment axis, artifact-presence is that probe. This guard asks the other half.
 
-Note the per-proposition nuance: mt#2421's check is not useless, and this does not replace it. It is
-accurate about the proposition it tests and silent on the one the pipeline was reading it as
-answering.
+Note the per-proposition nuance: the artifact-presence check is not useless, and this does not
+replace it. It is accurate about the proposition it tests and silent on the one the pipeline was
+reading it as answering.
 
 ## The incident
 
-**mt#3694 / PR #2942 (2026-08-13)** shipped the cockpit side peek. It:
+The failure mode is a PR that satisfies the artifact-presence check while the judgment is absent.
+A render-path change can carry two browser screenshots of the running surface, evidence that the
+branch was served and the right build asserted via `/api/health` identity, a step-by-step
+reproduce recipe in the PR body, and even a real visual defect caught that way (a pane titled
+with 36 characters of raw UUID) — and still ship with zero padding, page-scale typography in a
+~416px column, and a card border plus a second scrollbar nested inside the pane's own scroller.
 
-- produced two browser screenshots of the running surface,
-- served the branch and asserted `/api/health` identity so the right build was under test,
-- wrote a step-by-step reproduce recipe into the PR body,
-- and caught a real visual defect that way (a pane titled with 36 characters of raw UUID).
-
-The gate was satisfied — replayed at planning time against the real 12,562-byte body and real file
-list: `applicable: true`, `hasArtifact: true`, no warning emitted.
-
-The pane still shipped with zero padding, page-scale typography in a ~416px column, and a card
-border plus a second scrollbar nested inside the pane's own scroller. The principal reported it on
-sight: _"its p obviously bad, for instance, there's no padding."_ Fixed by mt#4123.
+Replayed against such a PR's real 12,562-byte body and real file list, the gate returns
+`applicable: true`, `hasArtifact: true`, no warning emitted: the artifact-presence check is
+satisfied while the visible layout defects (no padding) remain, which is the gap the second
+trigger's judgment requirement addresses.
 
 ### Why the artifact was produced and the judgment was not
 
@@ -53,25 +51,24 @@ criterion being held (the readable-label convention); the padding collided with 
 
 The obvious fix — "add a looks-good criterion to the spec" — fails for a structural reason. The
 agent authoring the spec is the agent verifying it, in the same session, and will author an equally
-weak criterion. Per mem#736, self-authorship is an **aggravating** factor, not a mitigating one. A
+weak criterion. Self-authorship is an **aggravating** factor, not a mitigating one. A
 criterion-tier fix has exactly the problem the criterion had.
 
 **The discriminator has to be something the agent cannot satisfy by writing prose about itself.**
 
 `/impeccable` and `/cockpit-design` both exist, are correctly scoped to this work (visual hierarchy,
-spacing, typography, density), and neither was invoked at any point across the entire feature. That
-was established empirically at planning time, not assumed: extracting every `Skill` tool_use from
-the authoring conversation `93e98f39-ab98-47e5-b04b-82b17165f3ad` yields `plan-task` x2,
-`implement-task`, `retrospective`, `handoff` — no design skill of any kind.
+spacing, typography, density), and in the failure case neither was invoked at any point across the
+entire feature. That was established empirically, not assumed: extracting every `Skill` tool_use
+from the authoring conversation yields only planning, implementation, retrospective and handoff
+skills — no design skill of any kind.
 
 This mirrors the discriminator the corpus already trusts elsewhere ("was this symbol read this
 turn?") rather than asking the agent to self-report diligence.
 
 **The content was already correct; only the invocation was missing.** `/cockpit-design`'s
-"Verifying a render change, and handing it over (mt#2421)" section already prescribes exercising the
+"Verifying a render change, and handing it over" section already prescribes exercising the
 surface as a user, capturing the FULL uncropped render at ≥1440×900, and presenting it without an
-aesthetic verdict. Coverage was not the failing variable — which is the meta-pattern mt#4124's
-`## Context` records, observed twice in one day across two unrelated families.
+aesthetic verdict. Coverage was not the failing variable: guidance existed and was not consulted.
 
 ## What fires
 
@@ -92,32 +89,29 @@ conversation.
 
 Skill invocation unqualified is too blunt: a one-line CSS tweak on a render path should not demand a
 design pass. `git diff --name-status main...HEAD` yields A/M status, so "adds a new user-facing
-surface" is decidable without a semantic guess, and an edit is `M` and never fires.
+surface" is decidable without a semantic guess, and an edit is `M` and never fires on this trigger.
 
 A **rename** (`R`) is deliberately not counted. Relocating an existing component is not designing a
 new surface, and counting it would fire on every refactor that moves a file.
 
-PR #2942 added `PeekBody.tsx`, `PeekHost.tsx` and `ui/sheet.tsx`, so the worked example survives the
-narrowing — which is the point of choosing it.
+A PR adding a peek body, a peek host and a UI sheet component survives the narrowing — which is the
+point of choosing it as the worked example.
 
-## The second trigger, and why the first one was not enough (mt#4356)
+## The second trigger, and why the first one was not enough
 
-The original module fired only on an **ADDED** render-path file, deliberately: a one-line tweak to
+The first trigger fires only on an **ADDED** render-path file, deliberately: a one-line tweak to
 an existing component should not demand a design pass, and `A` vs `M` decides that without a
 semantic guess.
 
-**That proxy missed the largest class of design work — changing how an existing surface looks.**
-mt#4251's whole deliverable was a visual treatment across five controls; it modified two
-render-path files and added none, so this module could not fire, and the principal reported the
-appearance of the merged result. That is the SECOND instance of the exact failure this module
-exists to prevent (R1 mem#1026 / mt#3694; R2 mem#1156 / mt#4251) — a recurrence after the fix
-shipped DONE, which makes it a containment gap rather than a diligence one. The whole cockpit
-redesign sequence — mt#4220, mt#4250, mt#4251, mt#4348 — is `M`-only and purely visual, and every
-one of them was invisible to the detector built for it.
+**That proxy misses the largest class of design work — changing how an existing surface looks.** A
+deliverable that is a visual treatment across five controls can modify two render-path files and
+add none, so the first trigger cannot fire, and the principal reports the appearance of the merged
+result. The whole cockpit redesign sequence is `M`-only and purely visual, and every part of it is
+invisible to a detector keyed on added files.
 
-So there are two triggers now:
+So there are two triggers:
 
-1. **`added-surface`** — the branch ADDS a render-path file. Unchanged.
+1. **`added-surface`** — the branch ADDS a render-path file.
 2. **`modified-surface-visual-spec`** — the branch MODIFIES one AND the bound task's spec declares
    the change is visually judged (`SPEC_VISUAL_PHRASES`: screenshot, viewport, "for the principal
    to judge", "aesthetic acceptance", …).
@@ -132,11 +126,11 @@ spec fetch — a CLI round trip — runs only when it can change the answer.
 Replayed over three real transcripts (`scripts/replay-new-surface-design-pass.ts`), reading each
 PR's real per-file statuses from `gh api` and each bound spec from the `minsky` CLI:
 
-| Verdict                          | Count | PRs                                               |
-| -------------------------------- | ----- | ------------------------------------------------- |
-| FIRES                            | 3     | #3171 (mt#4251), #3180 (mt#4348), #3086 (mt#4250) |
-| NOT-APPLICABLE                   | 6     | #3074, #3085, #3129, #3090, #3098, #3099          |
-| UNKNOWN (PR number unresolvable) | 3     | —                                                 |
+| Verdict                          | Count |
+| -------------------------------- | ----- |
+| FIRES                            | 3     |
+| NOT-APPLICABLE                   | 6     |
+| UNKNOWN (PR number unresolvable) | 3     |
 
 3 of 9 measured calls fire, and all three are cockpit visual work; the six silent ones are ordinary
 non-render PRs. **Both directions are represented** — the discriminator is not firing on
@@ -152,21 +146,20 @@ supplies the larger sample.
 
 ### Harness note worth keeping
 
-The first run of this measurement reported `NOT-APPLICABLE` for both mt#4251 and mt#4348 — a clean
-zero that was entirely an artifact. The replay derived the bound task id from the PR **title**, and
-`session_pr_create` titles are description-only by convention (the `fix(mt#NNNN):` prefix is added
-by the tool afterwards), so the id was always `null`, no spec was ever fetched, and trigger 2 could
-never fire. The live guard reads `tool_input.task` and was never affected. The replay now reads the
-same param. A measurement harness that cannot reproduce a known positive is not measuring anything,
-and its zero is indistinguishable from a clean corpus.
+A replay that derives the bound task id from the PR **title** reports `NOT-APPLICABLE` for known
+positives — a clean zero that is entirely an artifact. `session_pr_create` titles are
+description-only by convention (the `fix(mt#NNNN):` prefix is added by the tool afterwards), so the
+id is always `null`, no spec is ever fetched, and trigger 2 can never fire. The live guard reads
+`tool_input.task` and is unaffected; the replay reads the same param. A measurement harness that
+cannot reproduce a known positive is not measuring anything, and its zero is indistinguishable from
+a clean corpus.
 
 ## Why this seam and not the merge gate
 
 The discriminator's input is a `Skill` tool_use in the conversation that **wrote the code**. At merge
 time that conversation is not at hand: the merge gate holds only the merging conversation's
 `transcript_path`, and reaching the authoring one would need the `pr_author` link
-(`minsky_session_links`, mt#3101) plus DB access from a merge gate, which no merge gate performs
-today.
+(`minsky_session_links`) plus DB access from a merge gate, which no merge gate performs.
 
 At `session_pr_create` the hook's own `transcript_path` IS the authoring conversation.
 
@@ -177,13 +170,13 @@ This is a sibling surface, not a replacement — the two ask different questions
 
 **Recorder-only, log-only.** The fire rate against real render-path PRs has not been measured, and
 the narrowing that makes the check plausible is itself what calibration has to size. Injecting
-before that is the mem#719 failure mode: noise that trains the reader to discount the true positives.
+before that is the noise failure mode: it trains the reader to discount the true positives.
 
-Per ADR-024's ladder — which does **not** govern this module (ADR-024 scopes itself to
-`UserPromptSubmit` guidance hooks matching trigger phrases in the agent's own output; this is a
-PreToolUse seam guard reading a diff and a tool list) but whose cheapest-sufficient-first discipline
-is the nearest accepted precedent. The sibling `render-path-evidence.ts` records the same
-extend-not-govern relationship for itself.
+ADR-024's ladder does **not** govern this module (ADR-024 scopes itself to `UserPromptSubmit`
+guidance hooks matching trigger phrases in the agent's own output; this is a PreToolUse seam guard
+reading a diff and a tool list) but its cheapest-sufficient-first discipline is the nearest
+accepted precedent. The sibling `render-path-evidence.ts` records the same extend-not-govern
+relationship for itself.
 
 Registered per **ADR-028 §D7**: a registry entry in `registry-pr-create-guards.ts`, receiving the
 dispatcher-resolved transcript as a parameter rather than re-deriving it. Not a standalone
@@ -207,12 +200,11 @@ count. A fire-only log cannot support a rung decision.
 
 ## Cross-references
 
-- **mt#4124** — this guard · **mt#2421** — the mechanism whose containment this repairs
-- **mt#4123** — the styling defect that got through · **mt#3694 / PR #2942** — the incident
-- **mt#2386** — the rule-tier sibling, `humility.mdc §Stakes filter → Subjective quality is not
-yours to certify`. It governs what an agent may ASSERT about a finished render; this governs
-  whether design guidance was consulted while BUILDING it. They do not overlap: PR #2942 already
-  complied with that rule's substance and shipped the defect anyway.
-- **mem#704** — a probe that cannot fail carries no information · **mem#736** — self-authorship
-  aggravates · **mem#719** — why a noisy detector costs its own true positives
+- The execution-evidence gate's render-path surface — the mechanism whose containment this repairs
+- The rule-tier sibling, `humility.mdc §Stakes filter → Subjective quality is not yours to
+certify`. It governs what an agent may ASSERT about a finished render; this governs
+  whether design guidance was consulted while BUILDING it. They do not overlap: a PR can comply
+  with that rule's substance and still ship the defect.
+- A probe that cannot fail carries no information · self-authorship aggravates · why a noisy
+  detector costs its own true positives (the corresponding memory entries)
 - `.minsky/hooks/render-path-evidence.ts` · `.minsky/hooks/evidence-provenance-table.ts`
