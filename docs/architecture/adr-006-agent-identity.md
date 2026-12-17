@@ -102,16 +102,17 @@ Fallback when Layers 3 and 2 don't produce a value. Construct an ID from `client
 
 - `kind` — reverse-domain string, forward-compatible with SEP-1289. Normalization table:
 
-| `clientInfo.name` / channel              | `kind`                         |
-| ---------------------------------------- | ------------------------------ |
-| `claude-code`                            | `com.anthropic.claude-code`    |
-| `claude-ai` (Claude desktop app)         | `com.anthropic.claude-desktop` |
-| `codex-tui`, `codex_vscode`              | `com.openai.codex`             |
-| `cursor`                                 | `com.cursor.cursor`            |
-| `zed` (or Zed's declared name)           | `app.zed.zed`                  |
-| Minsky-dispatched subagent               | `minsky.native-subagent`       |
-| GitHub-App-based agent (non-MCP channel) | `github-app`                   |
-| No recognized signal                     | `unknown`                      |
+| `clientInfo.name` / channel                                                    | `kind`                         |
+| ------------------------------------------------------------------------------ | ------------------------------ |
+| `claude-code`                                                                  | `com.anthropic.claude-code`    |
+| `claude-ai` (Claude desktop app, Chat)                                         | `com.anthropic.claude-desktop` |
+| `local-agent-mode-<server>` (desktop app, Code tab via app-configured servers) | `com.anthropic.claude-desktop` |
+| `codex-tui`, `codex_vscode`                                                    | `com.openai.codex`             |
+| `cursor`                                                                       | `com.cursor.cursor`            |
+| `zed` (or Zed's declared name)                                                 | `app.zed.zed`                  |
+| Minsky-dispatched subagent                                                     | `minsky.native-subagent`       |
+| GitHub-App-based agent (non-MCP channel)                                       | `github-app`                   |
+| No recognized signal                                                           | `unknown`                      |
 
 - `scope` — how `id` is scoped: `conv` (conversation UUID), `run` (execution run), `proc` (process-level fallback), `inst` (installation), `hash` (last-resort hash).
 - `id` — unique within kind+scope.
