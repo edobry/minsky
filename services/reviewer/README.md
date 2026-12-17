@@ -1,6 +1,14 @@
 # minsky-reviewer
 
-Standalone Railway-deployed webhook service that posts adversarial PR reviews as a separate GitHub App identity. Implements the Chinese-wall review architecture described in the [Structural Review position paper](https://www.notion.so/34a937f03cb481b38babf9b676f2f168).
+Standalone webhook service that posts adversarial PR reviews as a separate GitHub App identity. Implements the Chinese-wall review architecture described in the [Structural Review position paper](https://www.notion.so/34a937f03cb481b38babf9b676f2f168).
+
+> **Where it runs now:** since 2026-12-15 the live reviewer runs on the operator's Mac, started by
+> `scripts/local-start.ts` and reached by GitHub through a Tailscale Funnel URL — see
+> [Local development](#local-development). `deploy.config.ts` declares this as a `local` target, so
+> `deployment_wait-for-latest` reports whether the running process includes a given commit. A merged
+> change is live only after that process is restarted from an updated checkout; nothing restarts it
+> on merge. The Railway deployment described below is paused, and its configuration is kept for a
+> return to it.
 
 ## Architecture
 

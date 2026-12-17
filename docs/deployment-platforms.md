@@ -320,6 +320,50 @@ existing `scripts/railway/logs.ts` could be reused as a streaming primitive
 requires shelling out to the Railway CLI — out of scope for v1 per the spec.
 v1 polls the `SERVICE_DEPLOYMENTS_QUERY` directly.
 
+## Local adapter
+
+`platform: "local"` declares a service that runs as a process on an operator's
+machine and is published through a tunnel, rather than deployed to a hosting
+platform. The reviewer uses it:
+
+```ts
+// services/reviewer/deploy.config.ts (abridged)
+export default defineDeployment({
+  platform: "local",
+  healthUrl: "https://<node>.ts.net/health",
+  local: {
+    startCommand: "bun scripts/local-start.ts",
+    workingDirectory: "services/reviewer",
+    port: 3000,
+    publicUrl: "https://<node>.ts.net",
+  },
+  // Optional and unread while platform is "local": kept so moving back to
+  // Railway is a change of `platform` alone.
+  railway: { projectId: "...", environmentId: "...", serviceId: "..." },
+});
+```
+
+There is no platform to ask what was deployed, so the service reports it on its
+health endpoint: `commit` (git HEAD when the process started), `startedAt` and
+`host`. The adapter maps those onto a `DeploymentRecord`, with `createdAt` set
+to the process start.
+
+- `deployment_status` reads the health endpoint. An unreachable or non-200
+  instance is `CRASHED`.
+- `deployment_wait-for-latest` does not poll. Nothing restarts a local process
+  on merge, so an instance that started before `notBefore` will not be
+  replaced by waiting; the call fails at once with the restart command and
+  directory.
+- `expectCommitSha` is judged by containment: a process started after later
+  merges still runs the expected commit, so a running commit that contains it
+  is `confirmed`. A running commit that does not contain it is `mismatch`,
+  meaning the checkout was not updated or the process was not restarted.
+- `deployment_logs` is not supported; the output goes to the terminal that ran
+  the start command.
+
+The scheduled post-deploy health monitor skips non-Railway services, since its
+Railway and image-registry checks say nothing about a local process.
+
 ## Adding a new platform (Vercel example)
 
 To add Vercel support:
