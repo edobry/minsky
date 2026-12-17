@@ -16,15 +16,17 @@ const scan = Bun.spawnSync(
     "*.test.tsx",
     "*.test.js",
   ],
-  { stdout: "inherit", stderr: "inherit" }
+  { stdout: "inherit", stderr: "pipe" }
 );
 
-// Only grep's "no matches" status is a pass. A failed scan must fail CI.
+// Git can return 1 for both a clean scan and an unreadable file. Only
+// accept "no matches" when Git also finished without diagnostics.
+if (scan.stderr.length > 0 || (scan.exitCode !== 0 && scan.exitCode !== 1)) {
+  process.stderr.write(scan.stderr);
+  console.error("Could not scan for placeholder tests.");
+  process.exit(2);
+}
 if (scan.exitCode === 0) {
   console.error("Replace the flagged placeholders with meaningful tests.");
   process.exit(1);
-}
-if (scan.exitCode !== 1) {
-  console.error("Could not scan for placeholder tests.");
-  process.exit(2);
 }
