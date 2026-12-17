@@ -67,6 +67,7 @@
 // @see ADR-042 — why this sits at the write seam rather than at READY or merge
 
 import { readInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { findToolCallsWithResults, extractToolUseNames } from "./transcript";
@@ -808,11 +809,7 @@ export function claimsCausalTaskAttribution(specText: string, ownTaskId: string 
 
 export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[claim-provenance-scan] OVERRIDE: ack=${overrideVal} session=${

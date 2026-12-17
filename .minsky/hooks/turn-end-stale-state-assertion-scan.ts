@@ -78,6 +78,7 @@ import {
   readTaskEvents,
 } from "./warn-peer-task-activity";
 import { extractFinalTurn, parseTranscript, type TranscriptLine } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_STALE_STATE_ASSERTION_SCAN";
 
@@ -1321,10 +1322,7 @@ export async function run(
   storeDir?: string
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
