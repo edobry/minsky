@@ -135,11 +135,11 @@ The `ci` and `review` abstractions intentionally smooth over the data-model diff
 
 ## Implementation PRs
 
-- **[#569](https://github.com/edobry/minsky/pull/569)** — Remove LOCAL/REMOTE repository backends (~5,700 lines deleted)
-- **[#582](https://github.com/edobry/minsky/pull/582)** — Remove dead prepared-merge-commit code from GitService
-- **[#594](https://github.com/edobry/minsky/pull/594)** — Introduce ForgeBackend with PR, CI, and Review sub-interfaces
-- **[#597](https://github.com/edobry/minsky/pull/597)** — Extend config schema for multi-forge extensibility (`gitlab`, `bitbucket` enum values and config sections)
-- **[#628](https://github.com/edobry/minsky/pull/628)** — Add `submitReview` to ReviewOperations for bot-identity PR reviews
+- Removal of the LOCAL/REMOTE repository backends (~5,700 lines deleted)
+- Removal of dead prepared-merge-commit code from GitService
+- Introduction of ForgeBackend with PR, CI, and Review sub-interfaces
+- Config schema extension for multi-forge extensibility (`gitlab`, `bitbucket` enum values and config sections)
+- `submitReview` added to ReviewOperations for bot-identity PR reviews
 
 ## References
 

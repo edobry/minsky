@@ -17,7 +17,7 @@ pre-filter, post-filter, and in-filter (single-stage).
 
 ### The bug that surfaced this
 
-`tasks_search` silently returned only the oldest tasks; every more-recent task was
+`tasks_search` silently returned only tasks numbered up to about 465; every more-recent task was
 invisible, while `tasks_similar` (no filter) worked across the full corpus. Root cause,
 verified at three levels (code, SQL three-valued logic, live DB):
 

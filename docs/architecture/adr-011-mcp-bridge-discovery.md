@@ -31,18 +31,16 @@ command. So the silent layer recurred while the loud ones self-healed.
 
 ### Recurrence history (4 documented)
 
-| #   | Symptom                                                                                                                                                                                                                                                                                      |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1st | `registerGitTools` call commented out; git commands not callable via MCP. Fixed by uncommenting.                                                                                                                                                                                             |
-| 2nd | Memory commands not callable via MCP; the `MEMORY` category was added but no `src/adapters/mcp/memory.ts` adapter and no `registerMemoryTools` call. Prompted the structural fix.                                                                                                            |
-| 3rd | Shipped 9 forge commands with (1)(2)(3) wired; missed (4)(5). Post-merge live verification caught the gap.                                                                                                                                                                                   |
-| 4th | Tactical fix for the 3rd. First attempt added `FORGE` only to `registerAllMainCommandsWithMcp` array (zero production callers — functionally a no-op). PR review caught it and required `src/adapters/mcp/forge.ts` + `start-command.ts` wiring. Within-PR recurrence of the same bug class. |
+The silent layer fails in a small number of recognizable ways:
 
-The structural fix was prescribed after the 2nd recurrence but went unimplemented
-while two further recurrences occurred within a 24-hour window. CLAUDE.md
-`§Work Completion > Process corrections require structural fixes` explicitly
+- A per-category registration call is commented out or never added, so the category's commands are not callable via MCP.
+- A category is added to the enum with no `src/adapters/mcp/<group>.ts` adapter and no `register<Group>Tools` call.
+- A category ships with layers (1)(2)(3) wired and (4)(5) missed; only post-merge live verification notices.
+- A fix wires the category only into `registerAllMainCommandsWithMcp`, which has zero production callers — functionally a no-op that looks like a fix in review.
+
+CLAUDE.md `§Work Completion > Process corrections require structural fixes`
 names "the same feedback given repeatedly" as the structural-fix escalation
-trigger.
+trigger; this failure class meets it.
 
 ### What the silent failure actually exposed
 
