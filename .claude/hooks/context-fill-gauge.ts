@@ -38,6 +38,7 @@
 // ---------------------------------------------------------------------------
 
 import { readTunedThreshold } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readTunedValue } from "./guard-tuning-store";
 import type { ClaudeHookInput } from "./types";
 import type { TranscriptLine } from "./transcript";
@@ -481,10 +482,7 @@ export function run(
   const logEvaluation = deps.logEvaluationRecordFn ?? logEvaluationRecord;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     // Record the override rather than returning silently (PR #3144 R2).
     //
