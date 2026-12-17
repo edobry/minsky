@@ -81,6 +81,7 @@ import {
   describeHealthIdentityResult,
   identityForServiceDir,
 } from "@minsky/domain/deployment/health-identity";
+import { isRailwayCredentialError } from "./lib/deploy-credential-error";
 
 const EXIT_OK = 0;
 const EXIT_CHECK_FAILED = 1;
@@ -198,11 +199,6 @@ function parseArgs(argv: string[]): Args | { error: string } {
  * store), so "unconfigured" surfaces as a throw from deep inside the adapter
  * rather than a missing env var we can test up front. Recognise it by shape.
  */
-function looksLikeMissingCredentials(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
-  return /not authoriz|unauthorized|no railway token|config\.json|not logged in|401/i.test(message);
-}
-
 function fail(message: string): never {
   console.error(`FAIL: ${message}`);
   process.exit(EXIT_CHECK_FAILED);
@@ -261,7 +257,7 @@ async function main(): Promise<void> {
           `triggered — NOT that a deploy is still building. Go find out why it did not fire.`
       );
     }
-    if (looksLikeMissingCredentials(err)) {
+    if (isRailwayCredentialError(config.platform, err)) {
       const detail = err instanceof Error ? err.message : String(err);
       if (skipIfUnconfigured) {
         console.log(`SKIP: Railway credentials not configured (${detail})`);
