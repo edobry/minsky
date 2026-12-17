@@ -364,6 +364,12 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.package.succeed": "mutates",
   // mt#5143: one-shot `## Transfers` re-render (dry-run default; --execute rewrites specs).
   "tasks.packages.refresh-transfers": "mutates",
+  // mt#5326: the three context commands share one handler
+  // (`context-commands.ts` `createContextCommand`) that reads the task, its spec
+  // and graph, and returns a generated prompt. Nothing is written back.
+  "tasks.analyze": "reads",
+  "tasks.decompose": "reads",
+  "tasks.estimate": "reads",
   "tasks.available": "reads",
   "tasks.children": "reads",
   "tasks.claims.list": "reads",
@@ -439,9 +445,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
  * had no way to make.
  */
 export const KNOWN_UNCLASSIFIED: readonly string[] = [
-  "tasks.analyze", // description alone does not say whether it writes analysis back
-  "tasks.decompose", // may create subtasks; handler indirection hid the call
-  "tasks.estimate", // same shape as analyze
   "tasks.dispatch-recover", // "detect/classify/prepare" — the prepare half is unclear
   "provenance.recompute", // deprecated shim; delegates somewhere unread
   "session.focus", // description is a shared constant; effect on window state unread

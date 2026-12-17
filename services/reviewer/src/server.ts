@@ -38,6 +38,7 @@ import {
 } from "./findings-aggregation";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
+import { captureRuntimeIdentity } from "./runtime-identity";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
 import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
 import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
@@ -231,6 +232,13 @@ export interface TerminalCheckRunPublication {
  * unreachable and would verify nothing.
  */
 export type TerminalCheckRunPublisher = (p: TerminalCheckRunPublication) => Promise<void>;
+
+/**
+ * Captured once at module load, which is process start (or a hot reload, which
+ * loads new code and so should re-capture). A later `git pull` in the checkout
+ * must not change what /health reports, because the running code is unchanged.
+ */
+const RUNTIME_IDENTITY = captureRuntimeIdentity();
 
 export function createApp(
   cfg: ReviewerConfig,
@@ -1031,6 +1039,9 @@ export function createApp(
             model: cfg.providerModel,
             tier2Enabled: cfg.tier2Enabled,
             inflightCount: inflight.size,
+            // mt#5327: which build is answering. A local deploy target has no
+            // platform record of what was deployed, so this is the record.
+            ...RUNTIME_IDENTITY,
           }),
           { headers: { "content-type": "application/json" } }
         );

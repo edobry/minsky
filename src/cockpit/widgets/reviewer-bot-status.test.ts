@@ -22,6 +22,8 @@ import {
   runQueriesWithLimit,
   extractTaskIdFromBranch,
   parseOwnerRepoSlug,
+  resolveReviewerHealthUrl,
+  FALLBACK_REVIEWER_HEALTH_URL,
   type ReviewerBotStatusPayload,
   type ReviewerHealthProbeResult,
 } from "./reviewer-bot-status";
@@ -1242,5 +1244,40 @@ describe("createReviewerBotStatusWidget — project scope (mt#4746)", () => {
     // run their own fetch — coalescing across them would silently serve one
     // project's in-flight result to the other's request.
     expect(probeCalls).toBe(2);
+  });
+});
+
+describe("resolveReviewerHealthUrl (mt#5327)", () => {
+  const ENV = "MINSKY_REVIEWER_HEALTH_URL";
+
+  async function withEnv<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+    const saved = process.env[ENV];
+    if (value === undefined) delete process.env[ENV];
+    else process.env[ENV] = value;
+    try {
+      return await fn();
+    } finally {
+      if (saved === undefined) delete process.env[ENV];
+      else process.env[ENV] = saved;
+    }
+  }
+
+  test("uses the health URL declared in the reviewer's deploy config", async () => {
+    const url = await withEnv(undefined, () =>
+      resolveReviewerHealthUrl(async () => ({ healthUrl: "https://declared.example.test/health" }))
+    );
+    expect(url).toBe("https://declared.example.test/health");
+  });
+
+  test("the env override wins over the declaration", async () => {
+    const url = await withEnv("https://override.example.test/health", () =>
+      resolveReviewerHealthUrl(async () => ({ healthUrl: "https://declared.example.test/health" }))
+    );
+    expect(url).toBe("https://override.example.test/health");
+  });
+
+  test("falls back to the Railway URL when no declaration can be read", async () => {
+    const url = await withEnv(undefined, () => resolveReviewerHealthUrl(async () => null));
+    expect(url).toBe(FALLBACK_REVIEWER_HEALTH_URL);
   });
 });

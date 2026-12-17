@@ -10,7 +10,7 @@ import {
   sessionPrDrivePostMerge,
   type SessionPrDrivePostMergeDependencies,
 } from "./pr-drive-post-merge-subcommand";
-import type { DeploymentRecord } from "../../deployment/index";
+import { assessBuildIdentity, type DeploymentRecord } from "../../deployment/index";
 import type { PrChangedFile, RepositoryBackend } from "../../repository/index";
 import type { SessionProviderInterface, SessionRecord } from "../types";
 
@@ -70,6 +70,10 @@ function makeDeps(
       waitCalls.push({ service, notBefore: options?.notBefore });
       return deploymentByService[service] ?? mkDeployment();
     },
+    // Exact-match judgement, so these tests do not read the repo's real
+    // deploy configs (where the reviewer is a `local` target, mt#5327).
+    assessIdentity: async (_service: string, deployment: DeploymentRecord, sha?: string) =>
+      assessBuildIdentity(deployment, sha),
     get waitCalls() {
       return waitCalls;
     },
@@ -345,5 +349,25 @@ describe("sessionPrDrivePostMerge session resolution after cleanup (mt#4425)", (
     );
     expect(result.skipped).toBe(false);
     expect(result.watchedServices).toEqual(["reviewer"]);
+  });
+});
+
+describe("sessionPrDrivePostMerge identity judgement seam (mt#5327)", () => {
+  const MERGE_SHA = "b65baf9402d64e78d368ae17e2a805fe29b55126";
+  const NEIGHBOUR_SHA = "ce9af92bf0432cf8059527f1f9d721441503878a";
+
+  test("the injected judgement decides the verdict, so a local target can accept a containing commit", async () => {
+    const deps = makeDeps([], { reviewer: mkDeployment({ commitHash: NEIGHBOUR_SHA }) });
+    const seen: Array<{ service: string; sha?: string }> = [];
+    deps.assessIdentity = async (service, _deployment, sha) => {
+      seen.push({ service, sha });
+      return { identity: "confirmed", reason: "contains" };
+    };
+    const result = await sessionPrDrivePostMerge(
+      { sessionId: SESSION_ID, services: ["reviewer"], mergedCommitSha: MERGE_SHA },
+      deps
+    );
+    expect(seen).toEqual([{ service: "reviewer", sha: MERGE_SHA }]);
+    expect(result.results[0]?.buildIdentity).toBe("confirmed");
   });
 });

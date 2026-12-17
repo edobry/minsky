@@ -1,6 +1,5 @@
 {
-  "*.{ts,js}": ["bash -c 'eslint --fix \"$@\" || true' --", "prettier --write"],
-  "*.test.{ts,js}": ["bash -c 'eslint --fix \"$@\" || true' --", "prettier --write"],
-  "*.tsx": ["prettier --write"],
-  "*.{json,md}": ["prettier --write"]
+  "*.{ts,js}": ["bash -c 'eslint --fix \"$@\" || true' --", "bun run format:staged"],
+  "*.tsx": ["bun run format:staged"],
+  "*.{json,md}": ["bun run format:staged"]
 }
