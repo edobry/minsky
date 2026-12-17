@@ -923,8 +923,8 @@ database takes to serve it again has two parts:
   `MINSKY_AUTO_MIGRATE` is opted in. This adds to the delay above.
 
 End to end, `bun scripts/verify-persistence-reboot-recovery.ts --daemon` (against a database you
-name explicitly) measures a real daemon whose database port is closed at boot and opened later; it
-reported `db: ok` about 16 s after the port opened. Retries are driven by calls, so a process that
+name explicitly) measures a real daemon whose database port is closed at boot and opened later,
+timed to the first `memory_search` call that succeeds; that was about 15 s after the port opened. Retries are driven by calls, so a process that
 receives none does not retry, and the call that arrives just after the gate opens may still be
 served the degraded provider.
 

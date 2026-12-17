@@ -48,7 +48,7 @@ import { PersistenceService } from "@minsky/domain/persistence/service";
 import { UnconfiguredPersistenceProvider } from "@minsky/domain/persistence/unconfigured-provider";
 import { assessPersistenceHealth } from "@minsky/domain/persistence/health";
 import { maskConnectionString } from "@minsky/domain/persistence/connection-string";
-import type { PersistenceConfig, PersistenceProvider } from "@minsky/domain/persistence/types";
+import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import { writeDiscoveryRecord } from "../src/mcp/daemon/local-daemon";
 
 const RECOVERY_BOUND_MS = 60_000;
@@ -173,14 +173,17 @@ function providerOf(c: TsyringeContainer): PersistenceProvider {
 }
 
 async function runInProcessMode(target: Target): Promise<void> {
-  const config = {
-    backend: "postgres",
-    postgres: { connectionString: target.proxiedDsn },
-  } as PersistenceConfig;
+  // The service loads its connection the production way: from configuration,
+  // where MINSKY_PERSISTENCE_POSTGRES_URL takes precedence.
+  process.env.MINSKY_PERSISTENCE_POSTGRES_URL = target.proxiedDsn;
+  const { initializeConfiguration, CustomConfigFactory } = await import(
+    "@minsky/domain/configuration"
+  );
+  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
   // Registered as composition/domain.ts registers it: ONE shared service,
   // getProviderWithRetry() on every resolution, a failure converted into a
   // configured-but-unavailable substitute.
-  const service = new PersistenceService(Math.random, { loadConfig: () => config });
+  const service = new PersistenceService();
   const container = new TsyringeContainer();
   container.register(
     "persistence" as never,
@@ -213,6 +216,11 @@ async function runInProcessMode(target: Target): Promise<void> {
     );
     if (!bootError.includes(CONFIGURED_WORDING) || bootError.includes("connectionString")) {
       fail(`degraded-provider error does not report a configured-but-unreachable database`);
+    }
+    if (!bootError.includes(`127.0.0.1:${target.port}`)) {
+      fail(
+        "the boot failure is not against the forwarded port; configuration did not take the target"
+      );
     }
     console.log(`boot        : degraded, health mode=${bootHealth.mode}`);
     console.log(`              method error: ${safeTruncate(bootError, 140, "head")}`);
@@ -343,33 +351,39 @@ async function runDaemonMode(target: Target): Promise<void> {
   const httpPort = freePort();
   const base = `http://127.0.0.1:${httpPort}`;
   const token = crypto.randomUUID();
+  // Both the daemon and the status reader use this directory, so nothing the
+  // test daemon writes at startup (discovery, daemon state) lands in the
+  // operator's real state directory.
   const stateDir = mkdtempSync(join(tmpdir(), "mt5324-state-"));
   const childEnv: Record<string, string | undefined> = {
     ...process.env,
+    MINSKY_STATE_DIR: stateDir,
     MINSKY_PERSISTENCE_POSTGRES_URL: target.proxiedDsn,
     MINSKY_MCP_AUTH_TOKEN: token,
   };
   delete childEnv[AUTO_MIGRATE_VAR];
-  const daemon = Bun.spawn(
-    [
-      "bun",
-      "run",
-      "src/cli.ts",
-      "mcp",
-      "start",
-      "--http",
-      "--host=127.0.0.1",
-      `--port=${httpPort}`,
-    ],
-    { env: childEnv, stdout: "ignore", stderr: "ignore" }
-  );
-  writeDiscoveryRecord(
-    { host: "127.0.0.1", port: httpPort, pid: daemon.pid, startedAt: new Date().toISOString() },
-    { env: { MINSKY_STATE_DIR: stateDir } }
-  );
 
+  let daemon: ReturnType<typeof Bun.spawn> | null = null;
   let forwarder: TCPSocketListener<ProxyData> | null = null;
   try {
+    daemon = Bun.spawn(
+      [
+        "bun",
+        "run",
+        "src/cli.ts",
+        "mcp",
+        "start",
+        "--http",
+        "--host=127.0.0.1",
+        `--port=${httpPort}`,
+      ],
+      { env: childEnv, stdout: "ignore", stderr: "ignore" }
+    );
+    writeDiscoveryRecord(
+      { host: "127.0.0.1", port: httpPort, pid: daemon.pid, startedAt: new Date().toISOString() },
+      { env: { MINSKY_STATE_DIR: stateDir } }
+    );
+
     let boot: HealthBody | null = null;
     const bootDeadline = Date.now() + 60_000;
     while (Date.now() < bootDeadline && boot === null) {
@@ -404,31 +418,38 @@ async function runDaemonMode(target: Target): Promise<void> {
       console.log(`degraded    : ${name} isError=${r.isError}: ${brief(r.text)}`);
     }
 
-    // /health resolves the persistence key on every request, so polling it is
-    // the continued traffic the retry needs.
+    // Keep DB-backed calls arriving through the outage; they are the traffic
+    // the retry needs.
     const outageEnd = Date.now() + OUTAGE_MS;
     while (Date.now() < outageEnd) {
-      const h = await readHealth(base);
-      if (h?.ready) fail("daemon reported ready while the port was still closed");
+      const r = await callToolText(base, token, "memory_search", { query: "probe" });
+      if (!r.isError) fail("memory_search succeeded while the port was still closed");
       await sleep(CALL_INTERVAL_MS);
     }
     forwarder = startForwarder(target.port, target.upstreamHost, target.upstreamPort);
     const upAt = Date.now();
     console.log(`outage      : port held closed for ${OUTAGE_MS / 1_000}s; port now open`);
 
-    let healthyAfterMs: number | null = null;
-    let last: HealthBody | null = null;
+    // The bound is timed to the first DB-backed tool call that succeeds.
+    let servedAfterMs: number | null = null;
+    let lastError = "";
     while (Date.now() - upAt <= RECOVERY_BOUND_MS + 30_000) {
-      last = await readHealth(base);
-      if (last?.ready && last.db === "ok") {
-        healthyAfterMs = Date.now() - upAt;
+      const r = await callToolText(base, token, "memory_search", { query: "probe" });
+      if (!r.isError) {
+        servedAfterMs = Date.now() - upAt;
         break;
       }
+      lastError = r.text;
       await sleep(CALL_INTERVAL_MS);
     }
-    if (healthyAfterMs === null) fail(`/health never reported db=ok; last ${JSON.stringify(last)}`);
+    if (servedAfterMs === null) {
+      fail(
+        `memory_search never succeeded after the port opened; last error ${brief(lastError, 300)}`
+      );
+    }
+    if (daemon.exitCode !== null) fail(`the daemon exited (code ${daemon.exitCode})`);
     console.log(
-      `recovered   : /health ready=true db=ok ${(healthyAfterMs / 1_000).toFixed(1)}s after the port opened`
+      `recovered   : memory_search succeeded ${(servedAfterMs / 1_000).toFixed(1)}s after the port opened (same pid ${daemon.pid})`
     );
 
     const healedStatus = await readMcpStatus(stateDir);
@@ -439,20 +460,15 @@ async function runDaemonMode(target: Target): Promise<void> {
     }
     console.log(`mcp status  : state=${healedStatus.state} db=${healedStatus.db} (recovered)`);
 
-    const healedMemory = await callToolText(base, token, "memory_search", { query: "probe" });
-    if (healedMemory.isError) {
-      fail(`memory_search still failing after recovery: ${brief(healedMemory.text, 300)}`);
-    }
-    if (daemon.exitCode !== null) fail(`the daemon exited (code ${daemon.exitCode})`);
-    console.log(`tool call   : memory_search succeeded after recovery (same pid ${daemon.pid})`);
-
-    if (healthyAfterMs > RECOVERY_BOUND_MS) {
-      fail(`recovery took ${healthyAfterMs}ms, over the ${RECOVERY_BOUND_MS}ms bound`);
+    if (servedAfterMs > RECOVERY_BOUND_MS) {
+      fail(`recovery took ${servedAfterMs}ms, over the ${RECOVERY_BOUND_MS}ms bound`);
     }
     console.log(`\nPASS: daemon recovered within ${RECOVERY_BOUND_MS / 1_000}s with no restart`);
   } finally {
-    daemon.kill();
-    await daemon.exited;
+    if (daemon) {
+      daemon.kill();
+      await daemon.exited;
+    }
     forwarder?.stop(true);
     rmSync(stateDir, { recursive: true, force: true });
   }

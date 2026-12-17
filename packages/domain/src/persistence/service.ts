@@ -57,12 +57,6 @@ export function buildPersistenceConfigFrom(runtimeConfig: Configuration): Persis
   };
 }
 
-/** Collaborators {@link PersistenceService} reaches by default; overridable for tests. */
-export interface PersistenceServiceDeps {
-  createProvider?: (config: PersistenceConfig) => Promise<PersistenceProvider>;
-  loadConfig?: () => PersistenceConfig;
-}
-
 /**
  * Persistence service — injectable instance.
  *
@@ -125,14 +119,8 @@ export class PersistenceService {
    *   the backoff schedule is actually jittered (SC3) rather than pure
    *   doubling — tests inject a deterministic function to pin the jittered
    *   value or to prove two different `rand`s produce different schedules.
-   * @param deps Injectable provider creation and config loading (mt#5324), so a
-   *   test can drive this service's real retry path against a database that
-   *   is down and then comes back, without patching the module-wide factory.
    */
-  constructor(
-    private readonly rand: () => number = Math.random,
-    private readonly deps: PersistenceServiceDeps = {}
-  ) {}
+  constructor(private readonly rand: () => number = Math.random) {}
 
   /**
    * Initialize the persistence service with configuration.
@@ -164,11 +152,8 @@ export class PersistenceService {
     this.attemptCount += 1;
     recordAttemptStart(this.retryState);
     try {
-      const persistenceConfig =
-        config || (this.deps.loadConfig ?? PersistenceService.loadConfiguration)();
-      const provider = await (this.deps.createProvider ?? PersistenceProviderFactory.create)(
-        persistenceConfig
-      );
+      const persistenceConfig = config || PersistenceService.loadConfiguration();
+      const provider = await PersistenceProviderFactory.create(persistenceConfig);
       await provider.initialize();
       this.provider = provider;
       this.lastAttemptErrorMessage = undefined;

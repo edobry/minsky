@@ -32,6 +32,7 @@ import {
 } from "../persistence/retry-backoff";
 import { PersistenceService } from "../persistence/service";
 import { UnconfiguredPersistenceProvider } from "../persistence/unconfigured-provider";
+import { PersistenceProviderFactory } from "../persistence/factory";
 import type { PersistenceConfig, PersistenceProvider } from "../persistence/types";
 
 /** The recovery bound mt#5324 commits to. */
@@ -49,6 +50,12 @@ const CONFIG = {
   backend: "postgres",
   postgres: { connectionString: "postgresql://recovery-bound-test" },
 } as PersistenceConfig;
+
+/** `PersistenceService`'s config loader, reached the way `getProviderWithRetry()` reaches it at boot. */
+const serviceStatics = PersistenceService as unknown as {
+  loadConfiguration: () => PersistenceConfig;
+};
+
 const REFUSED = "connect ECONNREFUSED 127.0.0.1:55432";
 
 /** Let the container's fire-and-forget retry, and the service attempt inside it, finish. */
@@ -65,18 +72,17 @@ async function measureRecoveryMs(upAtMs: number, jitter: () => number): Promise<
   let nowMs = T0;
   setSystemTime(new Date(nowMs));
   let attempts = 0;
-  const service = new PersistenceService(jitter, {
-    loadConfig: () => CONFIG,
-    createProvider: async () =>
-      ({
-        async initialize() {
-          attempts += 1;
-          if (nowMs - T0 < upAtMs) throw new Error(REFUSED);
-        },
-        getCapabilities: () => ({ sql: true }),
-        async close() {},
-      }) as unknown as PersistenceProvider,
-  });
+  PersistenceProviderFactory.create = (async () =>
+    ({
+      async initialize() {
+        attempts += 1;
+        if (nowMs - T0 < upAtMs) throw new Error(REFUSED);
+      },
+      getCapabilities: () => ({ sql: true }),
+      async close() {},
+    }) as unknown as PersistenceProvider) as typeof PersistenceProviderFactory.create;
+  serviceStatics.loadConfiguration = () => CONFIG;
+  const service = new PersistenceService(jitter);
 
   const c = new TsyringeContainer();
   c.register(
@@ -112,8 +118,13 @@ async function measureRecoveryMs(upAtMs: number, jitter: () => number): Promise<
 }
 
 describe("persistence recovery bound after a boot-time outage (mt#5324)", () => {
+  // Both are module-wide statics; restore them so no other test sees the simulation.
+  const realCreate = PersistenceProviderFactory.create;
+  const realLoadConfiguration = serviceStatics.loadConfiguration;
   afterEach(() => {
     setSystemTime();
+    PersistenceProviderFactory.create = realCreate;
+    serviceStatics.loadConfiguration = realLoadConfiguration;
   });
 
   test("the container and retry-backoff schedules stay identical", () => {

@@ -591,23 +591,28 @@ describe("PersistenceService (instance)", () => {
 describe("getProviderWithRetry failure reason (mt#5324)", () => {
   test("a failed attempt surfaces the initialization error, not a generic not-initialized", async () => {
     const refused = "connect ECONNREFUSED 127.0.0.1:55432";
-    const service = new PersistenceService(Math.random, {
-      createProvider: async () =>
-        ({
-          initialize: () => Promise.reject(new Error(refused)),
-          getCapabilities: () => ({}),
-          close: () => Promise.resolve(),
-        }) as unknown as PersistenceProvider,
-    });
-    await expect(
-      service.initialize({
-        backend: "postgres",
-        postgres: { connectionString: FAKE_CONNECTION_STRING },
-      })
-    ).rejects.toThrow(refused);
-    // The backoff gate now refuses a new attempt; the caller must still be
-    // told the real cause.
-    await expect(service.getProviderWithRetry()).rejects.toThrow(refused);
-    await expect(service.getProviderWithRetry()).rejects.not.toThrow("not initialized");
+    const service = new PersistenceService();
+    const { PersistenceProviderFactory } = await import("./factory");
+    const origCreate = PersistenceProviderFactory.create;
+    PersistenceProviderFactory.create = (async () =>
+      ({
+        initialize: () => Promise.reject(new Error(refused)),
+        getCapabilities: () => ({}),
+        close: () => Promise.resolve(),
+      }) as unknown as PersistenceProvider) as typeof PersistenceProviderFactory.create;
+    try {
+      await expect(
+        service.initialize({
+          backend: "postgres",
+          postgres: { connectionString: FAKE_CONNECTION_STRING },
+        })
+      ).rejects.toThrow(refused);
+      // The backoff gate now refuses a new attempt; the caller must still be
+      // told the real cause.
+      await expect(service.getProviderWithRetry()).rejects.toThrow(refused);
+      await expect(service.getProviderWithRetry()).rejects.not.toThrow("not initialized");
+    } finally {
+      PersistenceProviderFactory.create = origCreate;
+    }
   });
 });
