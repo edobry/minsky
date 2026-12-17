@@ -20,13 +20,13 @@ This document covers:
 ### Lifecycle axis vs. work-content axis
 
 Task kind operates on the **lifecycle axis**: which state machine applies to this task?
-It is orthogonal to the **work-content axis** (mt#455), which classifies what kind of
+It is orthogonal to the **work-content axis**, which classifies what kind of
 work a task involves (research, design, implementation, refactor, docs, test, chore).
 
 | Field  | Axis         | Values (v1)                               | Answers                              |
 | ------ | ------------ | ----------------------------------------- | ------------------------------------ |
 | `kind` | Lifecycle    | `implementation`, `umbrella`, `state-ops` | Which state machine applies?         |
-| `type` | Work content | (mt#455)                                  | What kind of work does this task do? |
+| `type` | Work content | (future)                                  | What kind of work does this task do? |
 
 ### Why kind exists
 
@@ -38,7 +38,7 @@ tasks but broke down for **umbrella tasks** (epics, tracking issues) that:
 - Complete when all children complete, not when a PR is merged
 - Don't have a planning gate (READY), code review phase (IN-REVIEW), or a PR-merged terminal state (DONE)
 
-The originating incident (mt#1768, 2026-05-13) was an umbrella task that sat at READY
+The motivating case was an umbrella task that sat at READY
 with all 10 children DONE. The state machine had no clean terminal path — DONE requires
 an IN-REVIEW transition, but there's no PR to review. The workaround was to CLOSE the
 task with a completion note, which misrepresents completion as abandonment.
@@ -49,7 +49,7 @@ task with a completion note, which misrepresents completion as abandonment.
 
 ### `implementation` (default)
 
-The existing state machine, encoded as data. All tasks created before mt#1812 shipped
+The existing state machine, encoded as data. Tasks created before kinds existed
 have this kind by default (via the `kind TEXT NOT NULL DEFAULT 'implementation'` column).
 
 **States:** `TODO`, `PLANNING`, `READY`, `IN-PROGRESS`, `IN-REVIEW`, `DONE`, `BLOCKED`, `CLOSED`
@@ -74,11 +74,10 @@ CLOSED    → TODO (reopen)
 - `READY → IN-PROGRESS` can only happen via `session_start`, not `tasks_status_set`.
 - `PLANNING → IN-PROGRESS` must go through READY first.
 
-**Parent-DONE guard (mt#1649).** A transition to `DONE` is refused while the task has
+**Parent-DONE guard.** A transition to `DONE` is refused while the task has
 children and any child is non-terminal. It fires on the DONE target **regardless of
-kind** — since mt#2311 collapsed the workflows to a single success terminal, this one
-guard is also the umbrella/state-ops closeout guard (mt#2606's separate
-umbrella → COMPLETED guard was folded into it). Semantics:
+kind** — every workflow shares a single success terminal, so this one
+guard is also the umbrella/state-ops closeout guard. Semantics:
 
 - **Terminal** for the check is the domain predicate `isTerminalTaskStatus()` —
   the union of the workflow registry's terminal states, `DONE` / `CLOSED`.
@@ -94,13 +93,13 @@ mt#A (PLANNING), mt#B (TODO). Resolve one of: ...` followed by the three suggest
 - Enforced in `setTaskStatusFromParams` (`tasks/commands/mutation-commands.ts`,
   helper `assertChildrenCompleteForDone` over the `findIncompleteChildren` core).
   Domain-layer only — no Claude Code hook — since the `tasks.ts` facade
-  (mt#2606/PR #1897) already routes every `tasks_status_set` / `tasks_dispatch`
+  already routes every `tasks_status_set` / `tasks_dispatch`
   caller through this gate server-side. Requires an injected `taskGraphService`
   (the MCP/CLI registry always injects one); direct domain callers without it
   skip the guard rather than fail.
 - `CLOSED` is not guarded — abandoning a parent with open children remains legal.
-- Originating incident: mt#1503 was set DONE on 2026-05-04 while its lynchpin child
-  (mt#1073) sat at PLANNING; the pinned regression fixture lives in
+- Failure mode it prevents: a parent set DONE while its lynchpin child sat at PLANNING;
+  the pinned regression fixture lives in
   `packages/domain/src/tasks/parent-done-closeout-guard.test.ts`. Umbrella-flavored
   facade coverage lives in `umbrella-closeout-guard.test.ts`.
 
@@ -139,10 +138,9 @@ CLOSED     → TODO (reopen)
 **Key differences from `implementation`:**
 
 - `IN-PROGRESS → DONE` is a legal operator-set transition (no merge event required).
-  What distinguishes umbrella completion is the PATH, not the terminal's name: since
-  mt#2311 (principal decision 2026-06-05) every kind shares the single success
-  terminal `DONE`. (The kind's original `COMPLETED` terminal from mt#1812 was
-  removed; rows were migrated by `0055_collapse_completed_to_done`.)
+  What distinguishes umbrella completion is the PATH, not the terminal's name: every kind shares the single success
+  terminal `DONE`. (Legacy `COMPLETED` rows were migrated by
+  `0055_collapse_completed_to_done`.)
 - No `READY` state — umbrella tasks don't have a planning-completeness gate before work starts.
 - No `IN-REVIEW` state — umbrella tasks don't go through a PR review phase.
 - No `BLOCKED` state — umbrellas that are blocked can just stay `IN-PROGRESS` or revert
@@ -151,11 +149,9 @@ CLOSED     → TODO (reopen)
   restriction for umbrellas).
 
 **Closeout guard.** Umbrella closeout ("all children done") is enforced by the
-**Parent-DONE guard (mt#1649)** documented under the `implementation` kind above —
-one guard for every kind since the terminal collapse. An umbrella whose children
+**Parent-DONE guard** documented under the `implementation` kind above —
+one guard for every kind. An umbrella whose children
 are not all DONE/CLOSED cannot reach DONE; the error names the incomplete children.
-(mt#2606 originally shipped this as a separate umbrella → COMPLETED guard; mt#2311
-folded it in.)
 
 **Tool mappings:**
 | State | GitHub Issues | Linear | Jira |
@@ -174,15 +170,13 @@ reflected in `mappings.linear.type = "Project"`. Jira's natural primitive is **E
 ### `state-ops`
 
 No-code / pure-state tasks — triage sweeps, config-only ops, decision records, and
-**investigations** — that terminate honestly without a session workspace or a PR (mt#2661).
+**investigations** — that terminate honestly without a session workspace or a PR.
 
-**Investigation tasks live here (mt#455).** A separate `kind: "research"` was proposed and
-declined (ask `0480a4c3`, 2026-07-15): after mt#2311's single-terminal collapse its state
-machine was identical to state-ops, and the classification-axes RFC's decision frame (Q1)
+**Investigation tasks live here.** There is no separate `kind: "research"`: with a single
+success terminal its state machine would be identical to state-ops, and the classification-axes RFC's decision frame (Q1)
 reserves new kinds for state-machine differences. Investigation-shaped work — "audit X and
 report", "compare A/B and decide", "root-cause Y" — is filed as `kind: "state-ops"`; the
-work-content distinction (research vs. ops) belongs to the future `type` axis (mt#455's
-original framing).
+work-content distinction (research vs. ops) belongs to the future `type` axis.
 
 **States:** `TODO`, `PLANNING`, `READY`, `IN-PROGRESS`, `DONE`, `CLOSED`
 
@@ -202,8 +196,7 @@ CLOSED      → TODO (reopen)
 **Key differences from `implementation`:**
 
 - `IN-PROGRESS → DONE` is a legal direct operator transition — "objective achieved
-  without a PR-merge event" (single success terminal since mt#2311; the kind's
-  original `COMPLETED` terminal was removed).
+  without a PR-merge event" (single success terminal).
 - `READY → IN-PROGRESS` is a **legal direct transition** via `tasks_status_set`. The
   implementation-kind special case that reserves this transition for `session_start`
   (`status-transitions.ts`) is gated on `kind === "implementation"` and does not apply
@@ -217,7 +210,7 @@ CLOSED      → TODO (reopen)
   task still goes through `/plan-task` before work starts; it just doesn't require a
   session workspace to move past `READY` into `IN-PROGRESS`.
 
-**Findings-gated DONE + no-session walk (mt#455):**
+**Findings-gated DONE + no-session walk:**
 
 - **`session_start` refuses state-ops tasks** with an error naming this flow — there is
   no code workspace to clone. Work happens in the main agent context.
@@ -228,7 +221,7 @@ CLOSED      → TODO (reopen)
   A trailing qualifier is fine when a delimiter introduces it — `## Findings (2026-07-31)`,
   `## Outcome — recommendation`, `## Closeout evidence: deployed` — but a bare continuation
   (`## Findings summary`, `## Outcomes`) is refused, and the refusal says so rather than
-  reporting the section as missing (mt#3443).
+  reporting the section as missing.
 - **The walk**: `tasks_status_set` READY → IN-PROGRESS → do the work → record findings
   via `tasks_spec_patch` → `tasks_status_set` → DONE. `/plan-task` Step 4 encodes this
   (it skips the `/implement-task` chain-walk for this kind), and its gate criteria adapt:
@@ -248,7 +241,7 @@ CLOSED      → TODO (reopen)
 
 ### `work-package`
 
-A claimable bundle of tasks with an authored briefing (ADR-046, mt#2911 — Phase 1 of the
+A claimable bundle of tasks with an authored briefing (ADR-046 — Phase 1 of the
 conversation-succession RFC). The package IS a task: its spec is the briefing, it gets an
 ordinary `mt#N` id, and two side tables carry what the task row cannot —
 `work_package_members` (the ordered member REFERENCE set; not parent/child, no rollup, no
@@ -267,17 +260,17 @@ taken; always the two-word form.
   (ordered task refs, per-member rationale) and `## Grouping rationale`.
 - `succession` — a finishing conversation packages its in-flight work; `/handoff`'s terminal
   step writes one. Requires `## Situation`, `## Decisions`, `## Provenance`. A conversation
-  that already HOLDS a package does not mint another: `tasks package succeed` (mt#5133)
+  that already HOLDS a package does not mint another: `tasks package succeed`
   rewrites that package's members and briefing from the new succession briefing, appends a
   `succession` transfer carrying the outcome, renders the transfer log into the spec's
   `## Transfers` section, and releases the claim — the same row re-enters the pool. Every
   transfer writer (create, release, complete, succession) re-renders that section after its
-  commit, best-effort (mt#5143): the log is the source of truth and the section is its
+  commit, best-effort: the log is the source of truth and the section is its
   projection; `tasks packages refresh-transfers` is the one-shot that repairs a missing or
   stale one.
 
 Create-time validation (domain-side, every surface) refuses a missing/illegal origin, missing
-per-origin sections, and any cited entity ref that does not resolve (mem#676 R5's
+per-origin sections, and any cited entity ref that does not resolve (the
 phantom-citation class). A member already queued by another open package produces an
 ANNOTATION naming the sibling — never a refusal (reference ≠ reservation).
 
@@ -303,13 +296,13 @@ CLOSED      → TODO (reopen)
   two concurrent claims get exactly one winner. `tasks release` returns a claimed package to
   `READY`, clears the identity, and appends a transfer-log entry (`origin: "release"`).
   Claim identity is engagement-long ownership on the tasks row — deliberately NOT the
-  15-minute presence-claims table (mem#1231's grain distinction).
+  15-minute presence-claims table (a different grain).
 - **`session_start` refuses the kind** — a package is claimed, then its member tasks are
   worked as ordinary tasks (each with its own session).
 - **Consumer-side default-deny:** `tasks_available`, routing, backlog counts, and the
   workstream widget exclude the kind unless an explicit `kind: "work-package"` filter names
   it. A package is picked up deliberately, never auto-served.
-- **Its status is kept honest by a sweep, not by hand (mt#5132).** The `package-lifecycle`
+- **Its status is kept honest by a sweep, not by hand.** The `package-lifecycle`
   loop on `minsky-ops` (every 15 min; `minsky tasks packages sweep` is the one-shot form,
   dry-run by default) does two things: a READY or IN-PROGRESS package whose every member is
   terminal goes `DONE` with an `origin: "completed"` transfer naming the members (a package with
@@ -450,32 +443,32 @@ Where:
 The heuristic is conservative: it prefers to leave ambiguous tasks as `"implementation"`
 rather than mis-classify them.
 
-### Promote-only semantics (mt#2761)
+### Promote-only semantics
 
 The script is **promote-only**: it never changes a task whose current kind is
 anything other than `"implementation"`. Only `"implementation"` (the default kind,
-and the kind every task had before mt#1812 shipped) is eligible for promotion to
-`"umbrella"`. A task already classified as `"state-ops"` (mt#2661), a hand-set
+and the kind every task had before kinds existed) is eligible for promotion to
+`"umbrella"`. A task already classified as `"state-ops"`, a hand-set
 `"umbrella"` on a leaf task (see the reclassification table below), or any other
 kind is always left untouched — even when the hasChildren/hasPr heuristic above
 would, taken alone, suggest a different kind for it.
 
-This was added after a 2026-07-13 re-run of the backfill demoted 5 tasks that had
-been deliberately reclassified outside the heuristic's signal:
+The guard exists because the bare heuristic would demote tasks that were deliberately
+reclassified outside its signal:
 
-- `mt#2625`, `mt#2645` — the mt#2661 `state-ops` back-annotations. Both have no
-  children of their own and no PR, so the bare heuristic computes
-  `"implementation"` for them — a demotion of a manual `state-ops` classification.
-- `mt#1533`, `mt#1534`, `mt#1535` — hand-classified `umbrella` leaf tasks (the
-  mt#1451 children; see the reclassification table below). These have no
-  children of their own either, so the bare heuristic also computes
-  `"implementation"` for them — a demotion of a manual `umbrella` classification.
+- `state-ops` back-annotations. They have no children of their own and no PR, so the
+  bare heuristic computes `"implementation"` for them — a demotion of a manual
+  `state-ops` classification.
+- Hand-classified `umbrella` leaf tasks (children of the task-graph reorganization epic;
+  see the reclassification table below). They have no children of their own either, so
+  the bare heuristic also computes `"implementation"` for them — a demotion of a manual
+  `umbrella` classification.
 
-Before the fix, the script only ever computed `"umbrella"` or `"implementation"`
-and treated any mismatch between that computation and the task's current kind as
-a change to apply — which silently demoted any non-default kind the heuristic
-didn't know about. The promote-only guard closes this: a task's current kind is
-only ever changed when it is presently `"implementation"`.
+The script only ever computes `"umbrella"` or `"implementation"`; without the guard it would
+treat any mismatch between that computation and the task's current kind as a change to
+apply, silently demoting any non-default kind the heuristic doesn't know about. The
+promote-only guard closes this: a task's current kind is only ever changed when it is
+presently `"implementation"`.
 
 The classification decision is implemented as a small pure function,
 `classifyTaskKind()` in `scripts/migrate-task-kinds-classify.ts` (unit-tested in
@@ -508,19 +501,17 @@ bun scripts/migrate-task-kinds.ts --verbose
 
 ## Reclassification of originating incidents
 
-After the system shipped, the following tasks were reclassified as `kind: "umbrella"`:
+The following tasks are classified as `kind: "umbrella"`:
 
-| Task    | Title                     | Status               |
-| ------- | ------------------------- | -------------------- |
-| mt#1768 | Cockpit bundle umbrella   | COMPLETED (now DONE) |
-| mt#1451 | Task graph reorganization | CLOSED               |
-| mt#1533 | (child of mt#1451)        | CLOSED               |
-| mt#1534 | (child of mt#1451)        | CLOSED               |
-| mt#1535 | (child of mt#1451)        | CLOSED               |
-| mt#1143 | Cockpit v0                | PLANNING             |
+| Title                                         | Status   |
+| --------------------------------------------- | -------- |
+| Cockpit bundle umbrella                       | DONE     |
+| Task graph reorganization                     | CLOSED   |
+| (three children of Task graph reorganization) | CLOSED   |
+| Cockpit v0                                    | PLANNING |
 
-mt#1768's transition to (then) COMPLETED proved the umbrella terminal-state path
-end-to-end; mt#2311 later collapsed COMPLETED into DONE and migrated its rows
+The Cockpit bundle umbrella's transition to its success terminal proved the umbrella
+terminal-state path end-to-end; legacy `COMPLETED` rows were migrated to `DONE`
 (`0055_collapse_completed_to_done`).
 
 ---
@@ -536,7 +527,7 @@ A task's kind selects **which state machine applies to it**. So a kind change ca
 | `umbrella`  | `READY`, `IN-REVIEW`, `BLOCKED` |
 | `state-ops` | `IN-REVIEW`, `BLOCKED`          |
 
-### The kind change is refused, not migrated (mt#3137)
+### The kind change is refused, not migrated
 
 `tasks edit --kind` refuses a change whose target kind does not recognize the task's current status, naming the conflict and the statuses that _would_ be legal:
 
@@ -573,7 +564,7 @@ Step 2 alone is enough if the task is not yet stranded.
 
 ---
 
-## Parked tasks: the `auto-expired` tag and the reopen path (mt#5131)
+## Parked tasks: the `auto-expired` tag and the reopen path
 
 `CLOSED` carries one more meaning than "abandoned or superseded by hand": the backlog
 remainder's disposition (RFC `3ae937f0` Phase 1). An open task that is untouched for 90+ days
@@ -596,18 +587,12 @@ runs and how to run it by hand: `docs/standing-pointings.md §The remainder`.
 
 ## Cross-references
 
-- `mt#1812` — this feature's tracking task
-- `mt#1768` — originating incident (Cockpit bundle umbrella, CLOSED with workaround note)
-- `mt#2661` — `state-ops` kind (no-code tasks cannot terminate honestly); back-annotated
-  mt#2625 and mt#2645, the two originating CLOSED-as-delivered workarounds
-- `mt#455` — work-content type classification (orthogonal axis)
 - `packages/domain/src/tasks/workflows.ts` — the workflow registry
 - `packages/domain/src/tasks/status-transitions.ts` — the gate that dispatches on kind
 - `packages/domain/src/storage/migrations/pg/0036_add_task_kind.sql` — DB migration
-- `scripts/migrate-task-kinds.ts` — kind backfill script (promote-only, mt#2761)
+- `scripts/migrate-task-kinds.ts` — kind backfill script (promote-only)
 - `scripts/migrate-task-kinds-classify.ts` — extracted, unit-tested classification function
 - `scripts/smoke-task-kinds.ts` — smoke test for the system
-- `mt#2761` — promote-only fix + reflect-metadata boot fix for the backfill script
 - CLAUDE.md `## Task Lifecycle` — overview of the current state machine
 - CLAUDE.md `## Verification surfaces` — the merge gate that atomically sets DONE
-- `mt#3137` — kind-change status-compatibility refusal (`checkKindChangeStatusCompatibility` in `packages/domain/src/tasks/workflows.ts`)
+- `packages/domain/src/tasks/workflows.ts` — `checkKindChangeStatusCompatibility`, the kind-change status-compatibility refusal

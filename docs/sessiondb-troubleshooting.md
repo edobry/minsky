@@ -3,9 +3,9 @@
 > **Renamed from "SessionDB troubleshooting".** Postgres is the **only** supported persistence
 > backend ([ADR-018](architecture/adr-018-domain-persistence-pattern.md),
 > [ADR-027](architecture/adr-027-postgres-only-persistence-confirmed.md)) — SQLite has been
-> removed entirely (mt#2339, mt#2329), not merely deprecated. There is no `minsky sessiondb`
+> removed entirely, not merely deprecated. There is no `minsky sessiondb`
 > command; the current command family is `minsky persistence`. See
-> [§Historical](#historical-sqlite-issues-pre-mt2339) for what this guide used to cover.
+> [§Historical](#historical-sqlite-issues) for what this guide used to cover.
 
 This guide covers diagnosing and resolving Postgres persistence issues. For migrating data or
 running schema migrations, see the [Migration Guide](./sessiondb-migration-guide.md). For
@@ -120,15 +120,14 @@ for the full mechanism, and
 many connections one process opens.
 
 **Different symptom, different mechanism:** DB-backed calls that HANG rather than fail, while a CLI
-DB read returns promptly, are this process's own pool being full — not the pooler refusing it. Since
-mt#4473 that produces a bounded `EPOOLADMISSIONTIMEOUT` refusal instead of an indefinite wait; see
+DB read returns promptly, are this process's own pool being full — not the pooler refusing it. That produces a bounded `EPOOLADMISSIONTIMEOUT` refusal instead of an indefinite wait; see
 [In-process admission bound](./persistence-configuration.md#in-process-admission-bound-mt2773-extended-mt4473)
 for how to read the saturation counters and what to do about it.
 
 ## Schema-drift audit (Postgres)
 
 `minsky persistence check` runs a **read-only schema-drift audit** on the Postgres backend
-(mt#1641). It exists because the drizzle migration ledger (`drizzle.__drizzle_migrations`)
+It exists because the drizzle migration ledger (`drizzle.__drizzle_migrations`)
 records migrations by hash with no post-apply schema verification — so a manual `DROP COLUMN`
 or a migration that was tracked-applied without its `CREATE TABLE` ever running leaves the
 ledger looking clean while the live schema diverges. The audit compares the **declared
@@ -165,9 +164,9 @@ Include the command output (with the connection string's credentials redacted �
 `persistence check` already masks them in its own log lines), your OS, and the steps to
 reproduce.
 
-## Historical: SQLite issues (pre-mt#2339)
+## Historical: SQLite issues
 
-Before mt#2339 (SQLite backend removal), this guide covered SQLite-specific failures
+Before the SQLite backend was removed, this guide covered SQLite-specific failures
 (`SQLITE_BUSY`, `SQLITE_CORRUPT`, `SQLITE_READONLY`), their error-code table, `sqlite3`-based
 recovery procedures (`.recover`, `PRAGMA integrity_check`), and the `sessiondb.sqliteOptions`
 config keys (`journalMode`, `synchronous`, `cacheSize`). None of that applies to the current

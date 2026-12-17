@@ -1,16 +1,14 @@
 # Principal Context — extended rationale
 
-> Extracted from `.minsky/rules/principal-context.mdc` (mt#3085 corpus trim, Phase 2 of the
-> 2026-07-22 context-audit roadmap, mem#682; Phase 1 = mt#3083 / PR #2205). The compiled rule
+> Extracted from `.minsky/rules/principal-context.mdc` (a corpus trim). The compiled rule
 > carries the persona statement, the full `§Decisions Eugene reserves` list verbatim, the
 > framework-trigger rule, and a one-line framework implication; this file holds the full
 > per-category framework detail, the anti-patterns, and the incident narrative. Nothing here
 > changes agent behavior — the directive text in the rule is the complete behavioral contract.
 >
-> **Updated mt#1878 (2026-08-03):** the framework trigger is no longer a 4-step list in the
-> rule — it is one sentence naming the same four moves (name the framework, check it against
-> this rule, switch if wrong, say what you switched) plus a pointer to **`/declare-framework`**,
-> which carries the protocol. The substance is unchanged; only its shape and location are.
+> The framework trigger in the rule is one sentence naming four moves (name the framework,
+> check it against this rule, switch if wrong, say what you switched) plus a pointer to
+> **`/declare-framework`**, which carries the protocol.
 
 ## Why this rule exists
 
@@ -130,12 +128,12 @@ skill is agent-invoked discipline, not harness-fired. See
 
 ## Originating incidents
 
-- **2026-05-12 R3 retrospective** — across 15+ turns of platform-recommendation discussion,
+- **Wrong-framework recommendation** — across 15+ turns of platform-recommendation discussion,
   agent applied OSS-purist evaluation framework to a commercial-product-loop decision without
   ever surfacing the framework choice. User had to articulate "I, Eugene, as the principal of
   whatever company is producing Minsky" themselves to break the agent out of the wrong frame.
-  Bridge memory: `feedback_explicit_framework_selection`. Structural escalation: mt#1789 —
-  IMPLEMENTED 2026-05-13 via `/declare-framework` skill.
+  Bridge memory: `feedback_explicit_framework_selection`. Structural escalation: the
+  `/declare-framework` skill.
 
 ## The knowledge surface (mt#4248)
 
@@ -150,7 +148,7 @@ framework applies. It carried no **epistemic** dimension: nothing about what he 
 agent calibrated vocabulary to the domain it was working in rather than to the person it was
 writing for, which is writing for a generic peer.
 
-Originating incident, 2026-08-18 (conversation `mt#4220`). The agent wrote: _"`strings` on a
+The failure this prevents: the agent wrote: _"`strings` on a
 Mach-O misses text in compressed regions, and I drew a confident negative from it anyway."_
 He replied: _"also, sorry, what does 'strings on a Mach-O' mean?"_ — note the "sorry": the
 cost lands as the principal apologising for a gap the agent created.
@@ -168,7 +166,7 @@ said _"Help me understand this. I'm a little confused."_ Two instances, two diff
 vocabularies — one from an outside technical domain, one Minsky-process shorthand.
 
 **Altitude.** He named this a **theory-of-mind** capability, and that is the right frame. It
-is the mt#1034 attention-allocation thesis — route scarce principal attention deliberately —
+is the attention-allocation thesis — route scarce principal attention deliberately —
 applied to the LEXICAL layer of a message rather than to whether the message is sent at all.
 An unexplained term is a small, silent attention tax charged without consent.
 
@@ -180,16 +178,13 @@ probably knows, and nothing here is a competence judgement.
 
 **Confirmed gaps** — he asked outright. Gloss on first use in a message.
 
-| Term         | Date       | Signal                                                                                                                                                                                                                                         |
-| ------------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Mach-O`     | 2026-08-18 | _"what does 'strings on a Mach-O' mean?"_                                                                                                                                                                                                      |
-| `strings(1)` | 2026-08-18 | same question; both terms were in the one unglossed clause                                                                                                                                                                                     |
-| `CSCW`       | 2026-08-22 | _"I've never heard of that field before ... I'm confused about how I've never heard that phrase before"_ — self-reported after reading it unglossed in an agent-authored research brief; not asked outright at the point of contact (mem#1201) |
+| Term         | Date       | Signal                                                                                                                                                                                                                              |
+| ------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Mach-O`     | 2026-08-18 | _"what does 'strings on a Mach-O' mean?"_                                                                                                                                                                                           |
+| `strings(1)` | 2026-08-18 | same question; both terms were in the one unglossed clause                                                                                                                                                                          |
+| `CSCW`       | 2026-08-22 | _"I've never heard of that field before ... I'm confused about how I've never heard that phrase before"_ — self-reported after reading it unglossed in an agent-authored research brief; not asked outright at the point of contact |
 
-First entry appended since the ledger's initial seeding (mt#4248) — exercises the append path
-end to end, per mt#4442's acceptance tests.
-
-**Confirmed known** — he used these unprompted in the 2026-08-17/18 mt#4220 conversation:
+**Confirmed known** — he used these unprompted in the originating conversation:
 
 `affordance`, `visual guides`, `typography`, `collapsing`, `toggle`, `persona`,
 `theory of mind`, `UX`, `MCP`, `CLI`, `subagent`, `fork`, `retro`, `handoff`, `deeplink`.
@@ -270,7 +265,7 @@ direction: it manufactures false CONFIRMED-KNOWN entries, which suppress glosses
 "he knows it" is silent; a wrong "he doesn't" is merely wordy.
 
 **Measured, not inferred** — `scripts/measure-principal-turn-purity.ts`, over the 25
-most-recently-modified transcripts (the script's default sample size as of mt#4264 — a bare
+most-recently-modified transcripts (the script's default sample size — a bare
 `bun scripts/measure-principal-turn-purity.ts` reproduces this run with no `--files` flag
 required):
 
@@ -286,19 +281,16 @@ plausibly typed turns:        168 (56.8%)
 
 **99.1% of the column's characters are agent-authored.** The principal's actual typed prose is
 0.9% of it. Any term-frequency pass over unfiltered `user_text` is reading the corpus, not the
-principal. (Re-verified mt#4264, 2026-08-18, against the fixed script — the figure moved from a
-previously-cited 99.0%/1.0% to 99.1%/0.9%. That is the "25 most-recently-modified transcripts"
-window shifting as new conversations accrue, not a correction to the original measurement; the
-conclusion is unchanged.)
+principal. (The exact figure drifts slightly as the "25 most-recently-modified transcripts"
+window shifts with new conversations; the conclusion does not move.)
 
-Worth recording how that number was reached, because the first attempt got it backwards: a
-paired-`<tag>` scan reported **0.0%** contamination — a clean-looking result falsified by its
-own denominator, since it implied 226 human turns averaging 23,500 characters each. The
-dominant injected material is not tag-wrapped, so nothing was there to match. The instrument
-returned the same answer a genuinely clean corpus would have (mem#704), and the tell was in the
-output it did produce, not in an error.
+A paired-`<tag>` scan is the wrong instrument here: it reports **0.0%** contamination — a
+clean-looking result falsified by its own denominator, since it implies 226 human turns averaging
+23,500 characters each. The dominant injected material is not tag-wrapped, so nothing is there to
+match. The instrument returns the same answer a genuinely clean corpus would, and the tell is in
+the output it does produce, not in an error.
 
-**What a real build would therefore need**, if a later task takes it up:
+**What a real build would therefore need**, if it is built:
 
 1. **An authorship filter, not a role filter** — exclude turns carrying `minsky:prompt:v1` /
    `minsky:dispatch:v1` stamps, expanded skill bodies, and `<command-message>` /
@@ -315,8 +307,7 @@ thin per-session but grows continuously and costs nothing to accumulate. The bui
 doing when the hand-maintained confirmed-known list starts to rot — that is the trigger to
 watch, not a date.
 
-**Update 2026-08-19 (mt#4289): requirement 1 now exists as a column, and it does not need
-markers.** `agent_transcript_turns.user_origin` records who authored each turn's `user_text`,
+**Requirement 1 exists as a column, and it does not need markers.** `agent_transcript_turns.user_origin` records who authored each turn's `user_text`,
 classified at extraction from the harness's OWN fields — `isCompactSummary`, `isMeta`,
 `origin.kind`, `promptSource` — rather than from the text. So the authorship filter this section
 calls for is `user_origin = 'human'` (exposed as `originKind` on `transcripts_search-text` /
@@ -325,7 +316,7 @@ available instrument: both are heuristics over the text, and the structural fiel
 thing without guessing.
 
 Two things are worth carrying forward rather than discarding. **The magnitude cross-validates.**
-mt#4289 measured 43.5% harness-authored across the whole production corpus by an entirely
+A separate measurement found 43.5% harness-authored across the whole production corpus by an entirely
 independent method (prefix classes over `user_text`, prod-wide, 8,245 of 18,948 rows); this
 section's 43.2% came from marker-matching over 25 local transcripts. Two methods, two
 populations, the same number — which is the strongest evidence either has. **The 99.1%-of-chars
@@ -340,14 +331,14 @@ should treat `user_origin = 'human'` as necessary and not sufficient, and keep a
 
 ### Substrates deliberately NOT used
 
-- **`principal_corpus`** (`packages/domain/src/principal-corpus/`, mt#1930) is the **tweet
+- **`principal_corpus`** (`packages/domain/src/principal-corpus/`) is the **tweet
   archive** — its command description is literally "Semantic search over the principal-corpus
   tweet archive." It feeds the `pz-voice` skill for **register** (how he writes), not for
   knowledge (what he knows), and it is drawn from a different context than the one this
   calibration serves. It is proof the "indexed corpus of the principal's own words" pattern
   works here; it is not the corpus for this. Revisit only with a stated reason.
-- **Honcho** (Plastic Labs) was raised by the principal and evaluated in mt#4248's spec.
-  Recommendation there: not for this scope — over-buying a general user-psychology engine for a
+- **Honcho** (Plastic Labs) was raised by the principal and evaluated for this axis.
+  Recommendation: not for this scope — over-buying a general user-psychology engine for a
   one-axis need, a second state store against `decision-defaults.mdc §Datastores`, and priced
   for a many-user model this system does not have. **That evaluation is `inferred`, one
   channel** — a single web search of secondary sources, with gate (k) checks (license SPDX,
@@ -373,18 +364,18 @@ originating incident, the evaluation of the three candidate homes (the substance
 not a formality), the worked walk-throughs including the counter-case that keeps the rule from
 firing everywhere, and the enforcement-tier statement.
 
-Quotations below are as recorded in mem#1086 (`5b8858f0`), which carries the incident and the
+Quotations below are as recorded in the incident memory, which carries the incident and the
 channel analysis.
 
 ### Why this axis exists
 
 `§The knowledge surface` above models what he KNOWS, so vocabulary can be pitched at its edge.
 This one models what he CAN SEE, so investigation can draw on it. They are two halves of one
-root, stated in mem#1086: **the agent's model of the principal is one-directional.** He is the
+root, stated in the incident memory: **the agent's model of the principal is one-directional.** He is the
 recipient of output — never a party with STATE the agent can reason about, nor a VANTAGE POINT
 it can draw on.
 
-Originating incident, 2026-08-17/18 (mt#4220). He asked for a conversation-view behaviour "like
+The failure this prevents: he asked for a conversation-view behaviour "like
 how Claude Code does it" — runs of consecutive agent actions folded into one line. To check
 whether that behaviour existed, the agent ran `strings -n 6` over the installed Claude Code
 Mach-O binary and read two published doc pages. Zero hits. It reported the behaviour absent and
@@ -409,7 +400,7 @@ found info about that claude code feature using methods besides scanning the bin
 looking online for screenshots or whatever?"_
 
 **The cost shape is why this is worth a rule rather than a memory.** The adjacent-but-different
-work that shipped in the feature's place (de-carding, mt#4220) was independently worth doing, so
+work that shipped in the feature's place (de-carding) was independently worth doing, so
 nothing looked unfinished — a plausible deliverable landed, and the wrong scoping stayed
 invisible until he noticed it himself.
 
@@ -419,7 +410,7 @@ This is the constraint that decided where the guidance could live, so it is reco
 summarised:
 
 - **`user-preferences.mdc §Probe before deferring`** fires on deferral prose — "requires X
-  access", "deferred to operator", "I can't verify until…". Its third shape (mt#3930) even says
+  access", "deferred to operator", "I can't verify until…". Its third shape even says
   the probe may be a QUESTION rather than a tool call, which is exactly the mechanic needed here.
   But **no deferral prose was emitted.** The agent was not stuck; it was busy, and confidently
   wrong. Every arm of that bullet is a claim of inability and this failure contains none, so
@@ -428,7 +419,7 @@ summarised:
   same artifact — the spec said verbatim _"Bounded to what was checked: the installed binary's
   extractable strings and the two published docs pages; the classic-renderer source was not
   read."_ The unbounded conclusion drove the scope decision anyway, from elsewhere in the same
-  document. That is mem#1086's own subject; its revised root cause is upstream of it — a single
+  document. That is the incident memory's own subject; its revised root cause is upstream of it — a single
   low-quality channel was treated as a search.
 - **The `research-sandwich` skill** exists for multi-modal fan-out and was not reached for.
   Nothing signals when one channel is insufficient. See the home evaluation for why that skill
@@ -450,7 +441,7 @@ point.
 
 **`user-preferences.mdc §Probe before deferring` — rejected as the primary home.** It owns the
 probe mechanic, including the question-as-probe form, and it has precedent for an ACTION-keyed
-arm: §Probe before SELF-IMPROVISING (mt#3154) explicitly says _"No deferral prose is emitted
+arm: §Probe before SELF-IMPROVISING explicitly says _"No deferral prose is emitted
 here, so the tell is the ACTION, not the wording."_ So the shape is admissible there. But the
 bullet's organising question is _am I unable to act?_, and the incident's agent was mid-stride
 and confident. Guidance filed under a deferral bullet is retrieved when an agent feels stuck,
@@ -463,8 +454,8 @@ is unusually direct: the agent wrote that rule's channel bound into the spec ver
 §Bound a negative claim demonstrably WAS in hand at the decision point. It complied and stopped
 one sentence short — the rule tells you how to LABEL a negative and never asks whether to go get
 a better one. The modality rule is also squarely in that rule's family: it generalises §Absence
-in a derived view ("the view is silent about your question") and mem#704 ("a probe that cannot
-fail is not verification") from a data view to a SEARCH. What does not fit there is the
+in a derived view ("the view is silent about your question") and the principle that "a probe that cannot
+fail is not verification" from a data view to a SEARCH. What does not fit there is the
 principal-as-source trigger: claim-confidence is a vocabulary for stating warrant, not a rule
 about whom to ask.
 
@@ -480,8 +471,8 @@ did not notice you were researching. The exclusion is correct and was left alone
 (what he has direct access to), and this is the rule that models the principal; "who could
 answer this?" resolves here. It is `alwaysApply`, so availability is equal to the other two
 candidates and the choice is purely about the cue. Landing it beside `§What Eugene knows` also
-makes the pair legible as ONE model rather than two rules that cite each other — mt#4248's
-shipped text already forward-references this half by name. Headroom was the tiebreaker on a tie
+makes the pair legible as ONE model rather than two rules that cite each other — the knowledge-surface
+text already forward-references this half by name. Headroom was the tiebreaker on a tie
 that did not exist: 5,655 chars before this addition.
 
 **Net: the guidance is split by nature, not by convenience** — the channel-selection trigger
@@ -544,14 +535,13 @@ asserts the guidance is present on every surface an agent reads it from, and tha
 counter-case and the conjunction survive edits. It checks that the rules still SAY this, never
 that an investigation obeyed it.
 
-**The mechanizable slice deliberately not built.** mem#1086's budget proposes one: a durable
+**The mechanizable slice deliberately not built.** The incident memory's budget proposes one: a durable
 artifact containing BOTH a channel-bounded negative AND an unbounded conclusion drawn from it is
 a two-sentence pattern that is detectable in a way the general case is not. That is a
 claim-confidence-family detector about artifact text, not a channel-selection detector, and it
-belongs to whoever picks up that budget — note mem#1086's own correction, that the existing
+belongs to whoever picks up that budget — note the incident memory's own correction, that the existing
 `negative-existence-claim` detector cannot host it (it requires a cited DONE Minsky task, and
-this class of claim is about third-party products). Filed here rather than built, per the task's
-`## Scope`.
+this class of claim is about third-party products). Not built.
 
 ## Cross-references
 
@@ -561,27 +551,25 @@ this class of claim is about third-party products). Filed here rather than built
   `§Build vs buy` and `§Multi-step direction execution` reference principal-context implicitly
 - `work-completion.mdc` — work-completion discipline that presupposes commercial-product framing
 - `.claude/skills/declare-framework/SKILL.md` — structural enforcement of the trigger rule
-  (mt#1789)
-- mt#1034 — attention-allocation subsystem (eventually the structural home for persona-aware
+  (a skill step requiring explicit framework declaration)
+- The attention-allocation subsystem (eventually the structural home for persona-aware
   decision frameworks)
-- mt#1789 — structural escalation task (skill-step requiring explicit framework declaration) —
-  IMPLEMENTED
 - `feedback_explicit_framework_selection` — meta-rule on naming frameworks before applying them
   (bridge memory, retiring with this skill)
-- mt#4248 — the knowledge-surface axis (`§The knowledge surface` above)
-- mt#4259 — **the reciprocal half, now shipped**: the principal as an EVIDENCE CHANNEL, not only
+- The knowledge-surface axis (`§The knowledge surface` above)
+- The vantage-point axis — **the reciprocal half**: the principal as an EVIDENCE CHANNEL, not only
   the recipient of findings (`§The vantage point` above). Same root — the agent's model of him is
-  one-directional: he is never a party with STATE the agent can reason about (mt#4248, what he
-  knows) nor a VANTAGE POINT it can draw on (mt#4259, what he can see). **Coordinated, not
+  one-directional: he is never a party with STATE the agent can reason about (the knowledge surface, what he
+  knows) nor a VANTAGE POINT it can draw on (the vantage point, what he can see). **Coordinated, not
   merged** — a knowledge model and a probe habit are different builds, per `decision-defaults.mdc
 §Task overlap` — but a design for either that ignores the other treats a symptom: a vocabulary
   model that never asks him what he knows is guessing, and a probe habit that asks in terms he
   must decode reproduces the problem while trying to solve it. The two sections are deliberately
   adjacent in the rule so the model reads as one thing.
-- `claim-confidence.mdc §Before accepting a zero result` — mt#4259's other half: whether a channel
+- `claim-confidence.mdc §Before accepting a zero result` — the vantage-point axis's other half: whether a channel
   can PERCEIVE the kind of thing being sought. Split by nature, not convenience; the reasoning is
   in `§Where this landed, and the three homes evaluated`.
-- mem#1086 (`5b8858f0`) — the incident record and channel analysis both tasks cite
+- The incident memory — the incident record and channel analysis both axes cite
 - `user-preferences.mdc §Plain-language first` — the ADJACENT rule, deliberately a different
   class: process-internal shorthand, not outside-domain technical terms. Both failed in the
   same session, which is the evidence they are not one rule.
