@@ -172,7 +172,7 @@ The rendering contract holds for the two states that matter — an open ask read
 operator response", a settled one reads "the ask is spent" — and the line says something
 specific when the snapshot is unavailable.
 
-### Why there is no live read
+### Why the live read had to go
 
 The dispatcher routes "unbounded-latency network I/O inside a synchronous dispatcher budget" to
 the cache-plus-sweep pattern rather than into a guard (ADR-028 D7(5)). A live lookup is exactly

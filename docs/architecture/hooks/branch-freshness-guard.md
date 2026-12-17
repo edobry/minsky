@@ -211,7 +211,7 @@ workspace returns `upstream: null, ahead: null, behind: null`. `localBranchConta
 yes, exit 1 is no, and any **other** exit is a real failure returning `null` — rendering the
 generic guidance rather than confidently asserting the wrong remedy.
 
-### Effect on the clean-tree auto-merge
+### Effect on the auto-merge
 
 The clean-tree auto-merge runs only when the guard has **positive overlap knowledge** —
 `shouldAttemptAutoMerge` requires `overlap.overlaps === true`, which covers a real file overlap and

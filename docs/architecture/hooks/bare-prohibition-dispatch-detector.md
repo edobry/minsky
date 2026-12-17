@@ -22,7 +22,7 @@ look.
 So a prohibition crossing that boundary must carry its basis, plus an explicit licence to falsify
 it: _"…if that basis doesn't hold, say so and proceed."_
 
-## The narrowing — a missing licence does not fire on its own
+## The narrowing — a missing licence no longer fires on its own
 
 A missing licence-to-falsify is not independently sufficient to fire. When it was, measurement
 showed 8/8 false positives: it caught scope decisions ("don't touch the cockpit in this pass"),

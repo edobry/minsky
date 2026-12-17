@@ -29,27 +29,29 @@ state] — [evidential warrant + basis]"), not a block.
 
 ## Measured disposition: alive, dormant, kept
 
-The detector is kept even though its live calibration log has never been written. Three
+The detector is kept even though its live calibration log has never been written. The first
+measurement below located the cause at condition (a); that blockage has since been cleared (see
+"Re-measured" below), so the funnel figures in this section describe the pre-fix state. Three
 explanations were possible — broken wiring, deterrence (the guard changed behavior), or dormancy
 (the condition is rare) — and the measurements settle it:
 
 - **Not broken.** `bun scripts/run-guard-canaries.ts --json` reports this detector PASS, so the
   full path (dispatcher → registry → `run()` → detection → calibration write) is alive.
 - **Not deterrence.** `bun scripts/replay-build-claim-injection.ts --json` replays the real
-  detector over recorded transcripts and reports a per-condition funnel; the funnel dies at
-  condition (a), long before any behavioral question about claim language could arise.
-- **Dormancy, with a locatable cause.** Condition (a)'s proxy is the binding constraint, for two
-  independent reasons: `DEPLOY_SURFACE_PATTERNS` matches only deploy-CONFIG files (`infra/`,
+  detector over recorded transcripts and reports a per-condition funnel; the funnel died at
+  condition (a) in that first measurement, long before any behavioral question about claim language could arise.
+- **Dormancy, with a locatable cause.** At the first measurement, condition (a)'s proxy was the
+  binding constraint, for two independent reasons: `DEPLOY_SURFACE_PATTERNS` matched only deploy-CONFIG files (`infra/`,
   Dockerfiles, `railway.json`, deploy workflows), and Minsky merges in a main-agent conversation
   whose implementation edits live in a dispatched subagent's transcript, so the main transcript
-  can show a merge with zero file-edit tool calls.
+  could show a merge with zero file-edit tool calls.
 
 **Disposition: keep, with the contract anchored to `liveSinceDate: "2026-08-08"`** — the date the
 canary last PROVED the invocation path alive, which is what that field dates (the 30-day window
 runs to 2026-09-07). Retiring the detector would re-open the chat seam, which no other mechanism
 covers at the CHAT surface — the sibling PR-body usability-claim gate covers the PR-BODY surface
-only, and it reads the PR's real changed-file list from the forge, which is exactly the signal
-this detector lacks. Keeping costs ~nothing: `INJECTION_ENABLED` is `false`, so it injects no
+only, and it reads the PR's real changed-file list from the forge, which is the signal the in-transcript proxy lacked (the detector now reads the recorded verdict
+derived from it; see "Re-measured"). Keeping costs ~nothing: `INJECTION_ENABLED` is `false`, so it injects no
 context and writes no records.
 
 Per ADR-024's coverage-receipt done-gate — _"zero live fires in 7 days retroactively fails the
