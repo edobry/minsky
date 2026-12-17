@@ -50,6 +50,7 @@
 // @see .minsky/hooks/duplicate-check-search-provenance.ts — the tasks_create sibling
 // @see mem#966 — the incident and the general rule
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readFileSync } from "node:fs";
 import { findRepoRoot, readInput } from "./types";
 import type { ToolHookInput } from "./types";
@@ -375,11 +376,7 @@ export function run(
   deps: RunDeps = {}
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[evidence-record-provenance] OVERRIDE: ack=${overrideVal} session=${
