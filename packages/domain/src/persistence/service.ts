@@ -225,6 +225,13 @@ export class PersistenceService {
         this.retryInFlight = false;
       }
     }
+    // Report WHY the database is unavailable. Falling through to getProvider()
+    // would throw its generic "not initialized" error, which then becomes the
+    // reason every degraded-provider message shows the operator in place of
+    // the real cause, e.g. a refused connection (mt#5324).
+    if (!this.provider && this.lastAttemptErrorMessage !== undefined) {
+      throw new Error(this.lastAttemptErrorMessage);
+    }
     return this.getProvider();
   }
 
