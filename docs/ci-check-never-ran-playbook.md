@@ -9,7 +9,7 @@ both can co-occur. Treat them independently; the recovery for one does not neces
 other.
 
 Typical presentation: two consecutive pushes to a branch produce zero Actions runs, after an
-earlier push to the same branch got full CI. See `## Root cause` below for the investigation.
+earlier push to the same branch got full CI. See `## Root cause` below for how to diagnose it.
 
 ## 1. Discriminate before you recover
 
@@ -48,25 +48,22 @@ around.
   records, which is a useful tell: **zero runs is a different symptom from a cancelled run**).
 - **A genuine GitHub-side incident.** Check https://www.githubstatus.com/ — but query the actual
   incident **history/API**, not just the current homepage banner (the banner only reflects status
-  _now_, not status at the time you're investigating). Two concrete data points: the window of the originating miss (~00:17–00:50Z on 2026-07-14) had
-  **no** overlapping incident (GitHub's only incident that day was a Codespaces-scoped degradation
-  from 08:21–09:56 UTC, seven-plus hours later and a different service). By contrast, a
-  **confirmed** incident occurred on 2026-07-16, "Degraded REST API Availability"
-  (~22:00–23:50Z+), which produced HTTP 503 "Unicorn" pages on `gh`-CLI check-run/PR reads and
-  blocked three independent agents' merge attempts that evening (a _different_ mechanism than this
-  playbook's zero-workflow-run class, see `## Related-but-distinct family` below, but useful as a
-  concrete example of what an actual confirmed incident's evidence trail looks like, for
-  calibration).
-- **Push-authentication path (leading hypothesis for the originating miss).** See
+  _now_, not status at the time you're investigating). Compare the incident's start and end times with the affected commit's push time, and check which
+  GitHub service the incident covered: an incident scoped to a different service (for example a
+  Codespaces-only degradation) or hours away from the push does not explain missing Actions runs.
+  A REST API degradation is a _different_ mechanism than this playbook's zero-workflow-run class: it
+  produces HTTP 503 "Unicorn" pages on `gh`-CLI check-run/PR reads rather than a missing dispatch
+  (see `## Related-but-distinct family` below).
+- **Push-authentication path (a hypothesis to test, not a confirmed cause).** See
   `## Root cause` below — `session_commit`'s push conditionally uses a GitHub App installation
   token, silently falling back to system-keychain credentials on any token-resolution failure, and
   keychain-credential pushes are documented (in this repo's own `push-operations.ts`) to not
   reliably trigger `pull_request` workflows.
 - **Rapid-force-push ref races.** Two force-pushes to the same ref in quick succession can cause
   GitHub to process only the later one, silently dropping the dispatch for the discarded ref
-  update. Ruled out for the originating miss: both commits were normal fast-forward pushes (no
-  `--force`), and the empty-commit wake was a deliberate, manually-triggered follow-up after
-  noticing the first miss, not a rapid double-push.
+  update. Rule it out by checking push shape: normal fast-forward pushes (no `--force`), with an
+  empty-commit wake that was a deliberate, manually-triggered follow-up after noticing a first miss
+  rather than a rapid double-push, cannot be a ref race.
 
 ## 3. Legitimate re-trigger options, in preference order
 
@@ -149,7 +146,7 @@ created). It does NOT cover:
 
 - **Reviewer-bot webhook misses** (the review never posts) — see
   `.minsky/skills/merge-coordination/skill.ts` §7a; same event-delivery-miss shape, different
-  system (the `minsky-reviewer[bot]` webhook receiver, not GitHub Actions), different incident lineage.
+  system (the `minsky-reviewer[bot]` webhook receiver, not GitHub Actions), different failure history.
 - **`gh`-CLI transport failures reading _existing_ check-run/PR state** (HTTP 503s, rate limits,
   mislabeled errors) during merge-gate evaluation — a GitHub REST degradation produced
   exactly this. That family is about
@@ -158,51 +155,47 @@ created). It does NOT cover:
 
 ## Root cause
 
-**Confirmed via direct evidence:**
+**Checks that separate the explanations:**
 
-- `forge_ci_run_list branch:<branch>` returned zero runs for both missed commits
-  across every workflow in the repo (not just one) — consistent with a genuine dispatch miss, not
-  a single misconfigured workflow.
-- One missed commit touched only `src/cockpit/web/pages/DrivenSessionPage.{tsx,test.tsx}`; the
-  other was a true empty commit (zero file changes). Neither `ci.yml` nor `bundle-boot-smoke.yml` has a
-  `paths:` filter that could have excluded either — ruled out.
-- No `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml` — a cancellation-based
-  explanation is ruled out (and would in any case have left a `cancelled` run record, not zero
+- `forge_ci_run_list branch:<branch>` returning zero runs across every workflow in the repo (not
+  just one) is consistent with a genuine dispatch miss, not a single misconfigured workflow.
+- Neither `ci.yml` nor `bundle-boot-smoke.yml` has a `paths:` filter, so no commit — including an
+  empty commit or one touching only `src/cockpit/web/pages/` files — can be excluded by path.
+- No `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml`, so a cancellation-based
+  explanation is ruled out (and would in any case leave a `cancelled` run record, not zero
   records).
-- GitHub's incident history shows no overlap with the ~00:17–00:50Z window on 2026-07-14 (the only
-  incident that day, 08:21–09:56 UTC, was Codespaces-scoped and hours later) — ruled out.
-- Both pushes were normal fast-forwards (not force-pushed); the second was a deliberate,
-  manually-triggered wake attempt after the first miss was already noticed, not a rapid
-  back-to-back push — a ref-race is not a plausible explanation here.
+- GitHub's incident history for the push window: no overlapping incident covering Actions rules
+  out a GitHub-side outage.
+- Push shape: normal fast-forward pushes (not force-pushed), with any empty-commit wake being a
+  deliberate follow-up after the first miss rather than a rapid back-to-back push, rule out a
+  ref race.
 
-**Leading hypothesis (grounded in code, not directly confirmed via runtime log for the originating
-instance):** `session_commit`'s push path (`packages/domain/src/session/session-commands.ts`,
+**Hypothesis to test (grounded in code, not confirmed by a runtime log):** `session_commit`'s push path (`packages/domain/src/session/session-commands.ts`,
 ~lines 383–401) conditionally resolves a GitHub App installation token via
 `tokenProvider.getToken("implementer")`, gated on `tokenProvider?.isServiceAccountConfigured()`. On
 any failure to obtain the token, it logs a `log.warn` and **silently falls back to system-keychain
 credentials** for the push. Per this repo's own `push-operations.ts` (lines
 105–108): pushing with the App token "triggers `pull_request` workflows (unlike `GITHUB_TOKEN` or
 system-keychain credentials)" — i.e., the keychain-credential fallback path is documented in this
-codebase as unreliable for triggering downstream workflow dispatch. Since the two earlier pushes
-on the same branch (at 00:17Z and 00:25Z) _did_ get full CI while the two
-later ones did not, the failure is intermittent per-push rather than a standing misconfiguration —
-consistent with the prior finding on this exact class: the trigger drop is intermittent, not 100%
-systematic.
+codebase as unreliable for triggering downstream workflow dispatch. If earlier pushes
+on the same branch got full CI while later ones did not, the failure is intermittent per-push rather
+than a standing misconfiguration — consistent with this class of trigger drop being intermittent,
+not 100% systematic.
 
-This hypothesis is not confirmed by a direct runtime log for the two pushes (the
-token-fallback warning is a `log.warn` on the MCP server process; no persisted server log from that
-session was available). The warning is also a structured,
+Confirming it for a specific push needs that push's runtime log (the
+token-fallback warning is a `log.warn` on the MCP server process, and a persisted server log may not
+exist). The warning is also a structured,
 queryable signal: the fallback emits a structured warning event
 (`session.commit.push_credential_fallback`) and the `session_commit` result carries a
-`credentialPath` field (`app-token` / `keychain-unconfigured` / `keychain-fallback`), so a future
-recurrence can be confirmed directly from the tool result rather than inferred from code-reading.
+`credentialPath` field (`app-token` / `keychain-unconfigured` / `keychain-fallback`), so a recurrence
+can be confirmed directly from the tool result rather than inferred from code-reading.
 
 The fallback is deliberately narrow — it fires only
 on a permission-denial phrase co-occurring with a 403, so that a deliberate server-side block is
 never converted into a successful push under a different identity — and an App-token push that
-fails outside that signature is declined silently, which in the logs is indistinguishable
-from a fallback that never ran, so that case emits
-`session.commit.push_fallback_declined` carrying git's reason. So when diagnosing this class, the
+fails outside that signature is not retried under another identity; it emits
+`session.commit.push_fallback_declined` carrying git's reason. Without that event a declined push
+would look in the logs like a fallback that never ran. So when diagnosing this class, the
 absence of `session.commit.push_credential_fallback` does not mean "the fallback logic did not
 run": check for the declined event too, and read its `reason`.
 

@@ -467,7 +467,9 @@ instead of starting forever.
 
 **The route is read-only.** No composer, send path, or session driver channel is
 reachable on it — it never opens the driven WebSocket at all. Controllability
-lives on `/driven/:id`; mounting a composer on this route is not built yet.
+lives on `/driven/:id`. Mounting a composer on this route is not built yet, and it would need the
+same presence-based refusal as attach (`POST /api/driven-session/attach`), because a second writer on
+a conversation's transcript silently forks its history.
 
 ### Runs of agent actions fold behind one line
 
@@ -716,11 +718,9 @@ so the pane opens with its prior turns rather than empty.
 
 ### Memory curation worklists
 
-`/memories` leads with five **worklists** in place of the old stats card. Each is a count whose
+`/memories` leads with five **worklists**. Each is a count whose
 click navigates the table to exactly that population, where the write actions below
-already live — so they are queue heads, not statistics. The stats card they replaced showed a
-total, a type breakdown, a 7-day count, a superseded count and a top-3-accessed list; all true,
-none actionable.
+are available — so they are queue heads for curation, not statistics.
 
 | Worklist   | Predicate                                           | URL                                 |
 | ---------- | --------------------------------------------------- | ----------------------------------- |
@@ -853,7 +853,7 @@ health indicator reflects the `db` field in addition to overall HTTP reachabilit
   v3 scrubber/phone (the §Plant Board surface)
 - Slow-clock topology auto-derivation + interlock history (§Slow-clock topology + interlock history)
 - Guard vocabulary: "hook" = registration mechanics, "interlock" = domain noun, "weld" = verb only;
-  the route was renamed from `/plant/weld-history`
+  "weld" does not appear in route names
 - Harness-host ladder: driven-session host, drive view, task-bound launch, cost/usage readout (the
   §Driven sessions surface)
 - The rail: persistent spine, mobile drawer, desktop collapse (the §The rail surface)

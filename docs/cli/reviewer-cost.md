@@ -45,10 +45,10 @@ Most of it is self-describing. Three things are not:
   comparable to one that does not. A non-zero count means: do not quote a delta from this window.
 
 **The at-cap bucket uses `>= 10` rounds, not `= 10`.** It answers "spent every round available to
-it." The round-cap diagnosis table buckets by _exact_ round count, and rows exist with 11–36 rounds (chunked
-reviews append across calls), so **this command's at-cap share will not reproduce that table's figure**
-and is not supposed to. Over one week of production data this reported 39.6% of calls / 58.5% of spend against
-35.1% / 47.0% for an exact-`= 10` query on the same rows.
+it." A query that buckets by _exact_ round count (`= 10`) will not reproduce it: rows exist with 11–36 rounds (chunked
+reviews append across calls), so **this command's at-cap share will not match an exact-`= 10` figure**
+and is not supposed to. Example, over one week of production rows: this command reports 39.6% of calls /
+58.5% of spend at cap, against 35.1% / 47.0% for an exact-`= 10` query on the same rows.
 
 **`Per active day` divides by days with at least one call**, not by calendar days in the window. A
 window spanning a quiet weekend does not dilute the rate.
@@ -65,13 +65,13 @@ retriggers accepted, CI green, and still produce nothing. Run this command over 
   _no tokens_. That is the fingerprint of the model call failing, and it is visible from the table
   without reading a single log line.
 
-A window that read `0 priced calls / 27 null-token rows` resolved to
-`429 You have no credits remaining` (`credit_balance_exhausted`) in the reviewer's deploy logs. Not
+A window reading `0 priced calls` with a non-zero null-token count (for example `0 priced calls / 27 null-token rows`)
+warrants checking the reviewer's deploy logs for `429 You have no credits remaining`
+(`credit_balance_exhausted`); the fingerprint alone does not establish that cause. Not
 handled yet: no alert pages on a depleted balance, so it is noticed only when someone runs this
 command or the pipeline has already stopped.
 
 ## See also
 
-- The round-cap diagnosis this command measures.
-- The production watch that consumes these numbers.
-- Reusable query shapes and the `iteration_index = 0` warning (stored as a memory).
+- This command measures the reviewer's round-cap behavior, and a production watch consumes the same numbers.
+- Reusable query shapes and the `iteration_index = 0` warning are stored in a memory; search memories for "review_timing" to find them.

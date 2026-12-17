@@ -276,16 +276,20 @@ deploy resolves to. If the trigger is still registered, a push to the branch fir
 and if no dockerfile path is pinned for that build, Railway falls back to auto-detecting a
 Dockerfile from the repo — which is not necessarily the one the target service is supposed to run.
 
-This is the mechanism behind a reviewer wrong-image failure: the
-reviewer service (`minsky-reviewer-webhook`) had `source.image` pointing at
-`ghcr.io/edobry/minsky-reviewer:latest`, but a standing GitHub deployment trigger predating the
-image-source migration was still registered on the service. Pushes to `main` kept firing that
-trigger, which built the repo-root `Dockerfile` (the Minsky MCP server image, not the reviewer's)
-and deployed it onto the reviewer's host — so the reviewer intermittently served the wrong
-application even though its declared source was correct. `GET /health` returned 200 throughout,
-because the wrong application also serves a generic healthy response; only a reviewer-specific
+**Failure mode (wrong image).** A service such as the reviewer (`minsky-reviewer-webhook`) has
+`source.image` pointing at `ghcr.io/edobry/minsky-reviewer:latest` while a standing GitHub deployment
+trigger from before the image-source setup is still registered on it. Each push to `main` fires that
+trigger, which builds the repo-root `Dockerfile` (the Minsky MCP server image, not the reviewer's)
+and deploys it onto the reviewer's host, so the service intermittently serves the wrong
+application even though its declared source is correct. `GET /health` returns 200 throughout,
+because the wrong application also serves a generic healthy response; only a service-specific
 signal (e.g. `POST /retrigger` reachability, or the health body's `service` field, see the
-"Continuous monitoring" section above) could tell the two states apart.
+"Continuous monitoring" section above) tells the two states apart.
+
+**Recovery.** Remove the standing trigger by disconnecting the GitHub source from the Railway
+dashboard (see below), keep `RAILWAY_DOCKERFILE_PATH` pinned as defense in depth, then confirm with
+`railway status --json` that `source` shows the image and the latest deployment's `commitHash` is
+`null` (see the sequencing rule below).
 
 ### Setting `sourceRepo: null` does not delete the trigger
 
@@ -334,16 +338,16 @@ has never actually been exercised by a real trigger-fired repo build** — treat
 strong-evidence, not live-verified, unless and until a trigger-fired build is observed picking it
 up.
 
-The reviewer deploy pipeline works end-to-end through its intended
-path: `.github/workflows/deploy-reviewer.yml` deploys the reviewer on merge using a per-project
-`RAILWAY_REVIEWER_TOKEN`, and the deployed image digest matches
-`ghcr.io/edobry/minsky-reviewer:latest` with `/health` returning the reviewer's own identity. The
-`RAILWAY_DOCKERFILE_PATH` variable above remains a defense-in-depth measure against a
+The intended reviewer deploy path is image-source:
+`.github/workflows/deploy-reviewer.yml` deploys the reviewer on merge using a per-project
+`RAILWAY_REVIEWER_TOKEN`. To verify a reviewer deployment, check that the deployed image digest
+matches `ghcr.io/edobry/minsky-reviewer:latest` and that `/health` returns the reviewer's own
+identity. The `RAILWAY_DOCKERFILE_PATH` variable above remains a defense-in-depth measure against a
 trigger-fired build, not evidence that one has occurred.
 
 ### Sequencing rule: apply the new state and verify it live before removing the old pin
 
-The incident above generalizes into a rule for the next source migration on any service: **apply
+That failure mode generalizes into a rule for the next source migration on any service: **apply
 the new source state and verify it live BEFORE removing the old pin.** A config that PINS build
 behavior — a `dockerfilePath`, a `railway.json`, a version constraint, a branch filter — must not
 be deleted until the state it is being migrated TO is live and confirmed. With the pin gone and
@@ -370,8 +374,8 @@ railway status --json | jq '.environments.edges[0].node.serviceInstances.edges[]
 Then confirm the running service is the one you expect via its `/health` body, not merely a 200
 — a generic 200 is served by the wrong application too.
 
-Deleting `services/reviewer/railway.json` in the same change that declares the reviewer service
-image-source, while the live service is still repo-source, has this failure: the next unrelated
+For example, deleting `services/reviewer/railway.json` in the same change that declares the reviewer service
+image-source, while the live service is still repo-source, causes this failure: the next unrelated
 merge to `main` fires the standing repo trigger described above, Railway falls back to the
 repo-root Dockerfile, and the Minsky MCP Server is deployed onto the reviewer host.
 
@@ -545,8 +549,7 @@ convincingly as the right one.
 This is not hypothetical. When the Minsky MCP server is deployed onto
 the reviewer's Railway host, it serves `/health` 200 while
 every reviewer route 404s. Railway's healthcheck reads the status code only, so
-**the one signal wired to alerting is the one signal that cannot detect the
-fault.** Such an outage is found only when a human notices reviews aren't arriving.
+**it cannot distinguish the two applications**; the service-identity probe below can.
 
 The rule this yields: **a verification probe must be able to fail.** Before
 treating a probe's output as evidence, establish that the broken state would
@@ -896,8 +899,8 @@ Follow-up when those bounds are exceeded: JWT issuance from Minsky, per-agent cl
 ## Cockpit preview: passkey gate
 
 The `cockpit-preview` service (`https://cockpit-preview-production.up.railway.app`) is
-**passkey-gated and denies by default**. Without the gate it would serve the live corpus to anyone with the
-URL (an unauthenticated `GET /api/tasks` returns every production task).
+**passkey-gated and denies by default**. Without the gate, an unauthenticated `GET /api/tasks` would return
+production task data to anyone with the URL.
 
 **First run.** Open the URL. With no passkey registered, the sign-in screen offers _Set up a
 passkey_; completing that ceremony both enrolls the credential and signs you in. **That window is
