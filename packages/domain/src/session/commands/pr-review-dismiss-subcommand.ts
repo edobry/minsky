@@ -14,7 +14,7 @@
  *     the GitHub MCP `pull_request_review_write` tool is banned by mt#1030).
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
 import { MinskyError, ResourceNotFoundError, ValidationError } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
@@ -71,18 +71,7 @@ export async function sessionPrReviewDismiss(
     );
   }
 
-  const resolvedContext = await resolveSessionContextWithFeedback({
-    sessionId: params.sessionId,
-    task: params.task,
-    repo: params.repo,
-    sessionProvider: sessionDB,
-    allowAutoDetection: true,
-  });
-
-  const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-  if (!sessionRecord) {
-    throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-  }
+  const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
   if (sessionRecord.backendType !== "github") {
     throw new ValidationError(
