@@ -41,7 +41,8 @@ jobs:
   # run creation to `build` concluding, with the same 32,998 tests across 1,799
   # files as the parent commit's serial run 49941997623):
   #
-  #   static-checks  format, lint, typechecks, the two coverage invariants
+  #   static-checks  typechecks, the two coverage invariants
+  #   lint           format check and ESLint (split from static-checks, mt#5330)
   #   test-unit      the main unit suite (the long pole)
   #   test-suites    reviewer, src/mcp, hooks, cockpit components, eslint-rules,
   #                  the interceptor audit, the bundle build
@@ -62,7 +63,9 @@ jobs:
     # step-level cap in the job; see the note that used to head the serial job,
     # kept on `test-unit` below). Measured healthy run 2026-12-17, COLD Prettier
     # cache (the slow case): 4m04s (run 49945580717). Largest step cap is 15 (bun
-    # install), so 4 + 15 = 19 -> 20.
+    # install), so 4 + 15 = 19 -> 20. That measurement included format and lint,
+    # which moved to `lint` (mt#5330), so the cap is now generous; kept rather
+    # than re-derived from runs of the new layout.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -99,6 +102,144 @@ jobs:
       # it: measured on the first run of this change, a hit's install added 12
       # local workspace links in under 0.5s, and the reviewer installs reported
       # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
+      - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
+      # mt#4300 (PR #3164 R1): the mt#3623 loop retries but never bounded an
+      # attempt, so a hung registry connection held this step open on the job's
+      # budget alone. No per-attempt `timeout` here — `bun install` is resumable and
+      # cache-warm, so killing it mid-fetch is worse than letting it finish; the
+      # step-level backstop is the right granularity for this one.
+      - name: Install dependencies
+        timeout-minutes: 15
+        run: bun install --frozen-lockfile --no-progress
+
+      # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
+      # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
+      # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`
+      # transpiles it without type-checking.
+      # mt#3476: the injected skill listing is charged against a shared cumulative
+      # budget, and going over it silently drops descriptions — a skill listed
+      # name-only cannot be routed to. Fails on an OWNED description over the cap or
+      # on the listing total; vendored descriptions are reported, not gated (their
+      # text is upstream-owned and reverts on refetch, per ADR-015).
+      - name: Skill listing description budget
+        run: bun run skills:budget:check
+
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Type check (hooks)
+        run: bun run typecheck:hooks
+
+      - name: Type check (scripts)
+        run: bun run typecheck:scripts
+
+      # mt#3102: `packages/**` test files were in NO tsconfig program — the root
+      # `include` omits `packages`, and package SOURCE only entered a program via
+      # import reachability from `src/` (which never reaches a test file, nor a
+      # source file exported only through a barrel). A compile-time assertion
+      # written there was therefore inert. `if: !cancelled()` mirrors the reviewer
+      # steps so the gate holds regardless of earlier-step failures.
+      - name: Type check (packages)
+        if: ${{ !cancelled() }}
+        run: bun run typecheck:packages
+
+      # mt#3780: the steps above each run ONE project; nothing asserted the set
+      # of projects is COMPLETE. Four trees had been found checked-by-nothing
+      # (mt#3082/mt#3088, mt#2900, mt#3498, mt#3102), three of them only because
+      # someone hand-ran a negative control. This step fails when a tracked
+      # .ts/.tsx file is claimed by no project CI runs and is not explicitly
+      # allowlisted with a reason.
+      - name: Typecheck coverage invariant
+        if: ${{ !cancelled() }}
+        run: bun run check:typecheck-coverage
+
+      # mt#3935: the sibling invariant for EXECUTION. A test file can be
+      # committed, reviewed and merged while running in no suite at all — four
+      # such holes were found before this step, every one of them by a person
+      # who happened to look rather than by any mechanism. This step fails when
+      # a tracked *.test.ts/.tsx file is executed by no PR-gating suite and is
+      # not allowlisted with a reason and an owning task.
+      - name: Test-reachability invariant
+        if: ${{ !cancelled() }}
+        run: bun run check:test-reachability
+
+      # Run reviewer typecheck even if earlier steps fail so AT-1/AT-2
+      # ("step always runs regardless of which paths changed or which
+      # earlier checks fail") hold structurally, not just by step ordering.
+      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
+      # `bun install` steps — retry without a bound left it on the job budget alone.
+      - name: Type check (services/reviewer)
+        timeout-minutes: 15
+        if: ${{ !cancelled() }}
+        working-directory: services/reviewer
+        run: |
+          bun install --frozen-lockfile --no-progress
+          bun run typecheck
+
+      # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
+      # no CI step, so five .ts files (astro.config, the Bun static server and
+      # its logger, the og-cover tool) were checked by nothing. `astro check`
+      # rather than `tsgo -p` because Astro's docs are explicit that `tsc`
+      # "ignores .astro files entirely" while `astro check` checks both .astro
+      # and .ts (https://docs.astro.build/en/guides/typescript/); it also runs
+      # its own content sync, so no separate `astro sync` step is needed.
+      # No install step: services/site is a root workspace, so the root
+      # `bun install` above already hoisted its deps.
+      - name: Type check (services/site)
+        if: ${{ !cancelled() }}
+        working-directory: services/site
+        run: bun run typecheck
+
+      # Reviewer-image module-resolution smoke (mt#2453): replicates the
+      # reviewer Dockerfile's COPY set in a temp dir and fails if any relative
+      # import reachable from the boot entry points escapes into root src/
+      # (the class that crashed bootDomainContainer in deploy 8128911c).
+      # Needs only bun + the checkout (~2s); no install, env vars, or DB.
+      - name: Smoke (reviewer image module resolution)
+        if: ${{ !cancelled() }}
+        run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
+
+  # Format check + ESLint, split out of `static-checks` (mt#5330). Both legs
+  # ran serially on one runner, and with lint at 30-51s and the typecheck steps
+  # at about 50s, `static-checks` had become the longest leg after mt#5296 and
+  # mt#5315 shortened the test legs. Nothing in either half reads the other's
+  # output: the Prettier steps only feed `format:check`, and the mtime pin is
+  # read by nothing after it. Setup steps are identical to `static-checks`; the
+  # node_modules notes live there.
+  #
+  # Sizing rule (see `test-unit`): format check cold is about 70s (mt#5308's
+  # measurements), lint at most 51s observed, setup about 20s: 2.5 + 15 (bun
+  # install cap) -> 20.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
       - name: Restore installed node_modules
         id: node-modules
         uses: actions/cache/restore@v4
@@ -238,93 +379,6 @@ jobs:
         # plain YAML scalar.
         run: |
           bun run lint:strict --concurrency 4 --rule 'prettier/prettier: off'
-
-      # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
-      # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
-      # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`
-      # transpiles it without type-checking.
-      # mt#3476: the injected skill listing is charged against a shared cumulative
-      # budget, and going over it silently drops descriptions — a skill listed
-      # name-only cannot be routed to. Fails on an OWNED description over the cap or
-      # on the listing total; vendored descriptions are reported, not gated (their
-      # text is upstream-owned and reverts on refetch, per ADR-015).
-      - name: Skill listing description budget
-        run: bun run skills:budget:check
-
-      - name: Type check
-        run: bun run typecheck
-
-      - name: Type check (hooks)
-        run: bun run typecheck:hooks
-
-      - name: Type check (scripts)
-        run: bun run typecheck:scripts
-
-      # mt#3102: `packages/**` test files were in NO tsconfig program — the root
-      # `include` omits `packages`, and package SOURCE only entered a program via
-      # import reachability from `src/` (which never reaches a test file, nor a
-      # source file exported only through a barrel). A compile-time assertion
-      # written there was therefore inert. `if: !cancelled()` mirrors the reviewer
-      # steps so the gate holds regardless of earlier-step failures.
-      - name: Type check (packages)
-        if: ${{ !cancelled() }}
-        run: bun run typecheck:packages
-
-      # mt#3780: the steps above each run ONE project; nothing asserted the set
-      # of projects is COMPLETE. Four trees had been found checked-by-nothing
-      # (mt#3082/mt#3088, mt#2900, mt#3498, mt#3102), three of them only because
-      # someone hand-ran a negative control. This step fails when a tracked
-      # .ts/.tsx file is claimed by no project CI runs and is not explicitly
-      # allowlisted with a reason.
-      - name: Typecheck coverage invariant
-        if: ${{ !cancelled() }}
-        run: bun run check:typecheck-coverage
-
-      # mt#3935: the sibling invariant for EXECUTION. A test file can be
-      # committed, reviewed and merged while running in no suite at all — four
-      # such holes were found before this step, every one of them by a person
-      # who happened to look rather than by any mechanism. This step fails when
-      # a tracked *.test.ts/.tsx file is executed by no PR-gating suite and is
-      # not allowlisted with a reason and an owning task.
-      - name: Test-reachability invariant
-        if: ${{ !cancelled() }}
-        run: bun run check:test-reachability
-
-      # Run reviewer typecheck even if earlier steps fail so AT-1/AT-2
-      # ("step always runs regardless of which paths changed or which
-      # earlier checks fail") hold structurally, not just by step ordering.
-      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
-      # `bun install` steps — retry without a bound left it on the job budget alone.
-      - name: Type check (services/reviewer)
-        timeout-minutes: 15
-        if: ${{ !cancelled() }}
-        working-directory: services/reviewer
-        run: |
-          bun install --frozen-lockfile --no-progress
-          bun run typecheck
-
-      # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
-      # no CI step, so five .ts files (astro.config, the Bun static server and
-      # its logger, the og-cover tool) were checked by nothing. `astro check`
-      # rather than `tsgo -p` because Astro's docs are explicit that `tsc`
-      # "ignores .astro files entirely" while `astro check` checks both .astro
-      # and .ts (https://docs.astro.build/en/guides/typescript/); it also runs
-      # its own content sync, so no separate `astro sync` step is needed.
-      # No install step: services/site is a root workspace, so the root
-      # `bun install` above already hoisted its deps.
-      - name: Type check (services/site)
-        if: ${{ !cancelled() }}
-        working-directory: services/site
-        run: bun run typecheck
-
-      # Reviewer-image module-resolution smoke (mt#2453): replicates the
-      # reviewer Dockerfile's COPY set in a temp dir and fails if any relative
-      # import reachable from the boot entry points escapes into root src/
-      # (the class that crashed bootDomainContainer in deploy 8128911c).
-      # Needs only bun + the checkout (~2s); no install, env vars, or DB.
-      - name: Smoke (reviewer image module resolution)
-        if: ${{ !cancelled() }}
-        run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
 
   # The main unit suite, alone on its runner because it is the long pole: 204s
   # of run 49940453046's 569s. mt#4300: without a cap, GitHub's 6-hour default
@@ -702,7 +756,7 @@ jobs:
 
   # The required check (mt#5285). Branch protection requires a check named
   # `build`; this job keeps that name and that meaning — "everything the serial
-  # job ran has passed" — now that the work is spread over three legs.
+  # job ran has passed" — now that the work is spread over the legs in `needs`.
   #
   # `if: always()` is load-bearing and is NOT the step-level `always()` the
   # concurrency note above warns about. Without it, a failed or cancelled leg
@@ -717,7 +771,7 @@ jobs:
   # so the cap is a plain backstop rather than the sizing rule's sum.
   build:
     runs-on: ubuntu-latest
-    needs: [static-checks, test-unit, test-suites]
+    needs: [static-checks, lint, test-unit, test-suites]
     if: ${{ always() }}
     timeout-minutes: 5
     steps:
