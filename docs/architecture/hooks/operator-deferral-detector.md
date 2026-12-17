@@ -405,8 +405,10 @@ Two hazards in how a record is built, each with its fix:
   (`findKillInvocation(...).verb`), not the command's leading token.
 - **Head truncation can omit the matched segment.** `safeTruncate(command, 240, "head")` keeps the
   head, and the kill is in the tail, so two of the five records do not contain the kill at all.
-  `context` therefore leads with the matching SEGMENT. Replaying such a record through the current
-  parse reports it UNREADABLE rather than quiet, which is the honest answer.
+  `context` therefore leads with the matching SEGMENT. A legacy record written with a
+  head-truncated excerpt that lacks the kill, when replayed through the current parse, is reported
+  UNREADABLE rather than quiet, which is the honest answer; records written with the segment-first
+  `context` replay to the verb they name.
 
 Invariant: a stored excerpt is not the judged input, and a rating taken from it can invert the
 verdict (the same lesson as for the `retrospective-trigger` calibration log). A record must carry
