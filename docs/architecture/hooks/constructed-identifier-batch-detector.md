@@ -1,11 +1,11 @@
 # Constructed-Identifier Detector (calibration)
 
-> Extracted from `.minsky/rules/hook-observers.mdc` (mt#3667) — full narration,
-> cross-references, and design rationale for this observer. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Extracted from `.minsky/rules/hook-observers.mdc` — full narration, cross-references, and design
+> rationale for this observer. The compiled rule corpus carries only a terse index entry; this file
+> is the durable detail.
 
 **Hook file:** `.minsky/hooks/constructed-identifier-batch-detector.ts`
-**Status:** calibration-first (mt#3125, mt#3340)
+**Status:** calibration-first
 **Override:** `MINSKY_ACK_CONSTRUCTED_IDENTIFIER_BATCH`
 
 Catches an agent writing an identifier it could not yet know — a task id, ask id, or memory id
@@ -23,15 +23,15 @@ the batch is dispatched as one message, the consuming call cannot have seen the 
 result — so the consumed id was constructed. This pass needs no comparison of values; the
 co-occurrence is sufficient.
 
-### (2) Consume-before-mint — exact, cross-message (mt#3340)
+### (2) Consume-before-mint — exact, cross-message
 
-A write naming an `mt#` / `ask#` / `mem#` id that has **no source earlier in the transcript**,
-followed LATER in the same turn by a call that mints that kind of id.
+A write naming an `mt#NNNN` / `ask#NNN` / `mem#NNN` id that has **no source earlier in the
+transcript**, followed LATER in the same turn by a call that mints that kind of id.
 
 This pass runs post-hoc, which lets it be EXACT rather than categorical: it compares the written
 token against the id the minting call actually returned. It exists because the batch pass's
-same-message-only rule silently assumed mint-before-consume, and the opposite order — write the
-id you expect, then create the thing — was invisible to it.
+same-message-only rule assumes mint-before-consume, and the opposite order — write the id you
+expect, then create the thing — is invisible to it.
 
 ## Consume surfaces
 
@@ -45,15 +45,14 @@ chat, which is ephemeral and contradictable.
 
 ## Cross-references
 
-- mt#3125 — the batch pass.
-- mt#3340 — the consume-before-mint pass.
+- The batch pass and the consume-before-mint pass are the two passes above.
 - `guessed-session-path-guard.md` — root-tier sibling.
 - `CLAUDE.md §Sequence Dependent Tool Calls` — the rule this enforces ("Never construct an
   identifier").
 
-## The consume-before-mint pass carries an EXISTENCE discriminator (mt#3991)
+## The consume-before-mint pass carries an EXISTENCE discriminator
 
-A written `mt#` id that **already exists** is not a construction — it is an ordinary
+A written `mt#NNNN` id that **already exists** is not a construction — it is an ordinary
 cross-reference. The pass checks this with **one bounded DB lookup per turn**.
 
 Without that check the pass fired on ordinary citations and measured **9/10 false**. Its original
@@ -64,6 +63,6 @@ task graph, or knows from the session it planned, has no transcript source for i
 Two deliberate asymmetries:
 
 - **A lookup that cannot run fires anyway** (fail-toward-firing). A DB the hook cannot reach must
-  not silently convert the detector into a no-op; that is the mem#534 dead-detector shape.
+  not silently convert the detector into a no-op (the dead-detector shape).
 - **`ask#` and `mem#` are unchecked.** Every measured fire was `mt#`, and each additional id space
   costs another lookup in a bounded per-turn budget. Widen it when a fire justifies it.
