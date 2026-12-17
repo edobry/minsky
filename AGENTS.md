@@ -1344,8 +1344,12 @@ answers (mt#3985)`.
 
 When the principal's subject is **your own communication** — too long, wrong register, "why are you
 talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
-**Any live advisory loses to the principal's words** (the deferral detectors push toward action; a
-concision complaint asks for none). Incident + mechanics:
+**A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
+X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
+only what the message also asks to change. **A message that arrives mid-turn, beside a tool
+result, carries the same weight as one that opens a turn.**
+**Any live advisory loses to the principal's words** (the deferral detectors push toward action;
+a question asks for none). Incident + mechanics:
 `docs/rules-rationale/communication-contract.md §A message about how you are communicating`.
 
 ## The channel model
@@ -1471,12 +1475,8 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-**`forceImmediate` is no longer part of this (mt#4427).** This paragraph used to say to pass
-`forceImmediate: true` as well, because it "controls whether the ask waits for the next service
-window before landing in the inbox". No ask waits any more: the router's suspend branches were
-retired along with the service-window runtime (mt#4410, mt#4421, mt#4427), so every ask lands in
-the inbox at creation and the flag is a stored no-op. `severity: "incident"` alone is the whole
-instruction. The param is still accepted, so an older call that passes it does not fail.
+**`forceImmediate` is a stored no-op** — every ask lands in the inbox at creation. It is still
+accepted, so a call passing it does not fail.
 
 **What the substrate guarantees**, so you neither repeat nor second-guess it: exactly one
 notification per ask (the claim is a conditional write, so a repeat create or a later edit cannot
@@ -1488,15 +1488,8 @@ failure never fails ask creation — the ask is the decision record.
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
 inbox.
 
-**The marker now ROUTES, not just notifies (mt#3851).** This paragraph used to warn that marking
-a non-operator-routed ask is inert — the notification fires only for operator-routed asks. That
-warning described a defect, not a design: `severity: "incident"` set a flag the router read to
-skip its policy phase and then ignored when picking a target, so five of the seven kinds
-(`capability.escalate`, `stuck.unblock`, `information.retrieve`, `coordination.notify`,
-`quality.review`) went to a subagent / retriever / peer / reviewer and no human was ever reached
-— which is the opposite of what the marker is for. The router now forces `operator` + inbox for
-EVERY kind carrying the marker, so there is no longer such a thing as a marked-but-unroutable
-ask. Pick the kind that fits the question; the marker decides who sees it.
+**The marker ROUTES, not just notifies.** The router forces `operator` + inbox for every ask kind
+carrying it. Pick the kind that fits the question; the marker decides who sees it.
 
 **Dedupe carve-out — now the only transport judgment left to you.** When the principal is
 actively responding in the same conversation, a notification is redundant; omit the marker and
