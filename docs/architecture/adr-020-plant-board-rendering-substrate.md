@@ -47,7 +47,7 @@ a separate cross-panel SVG overlay layer, and visual reflow breaks spatial stabi
 connected system. The schematic aesthetic — the thing that makes the plant feel like an
 organism — does not survive the transition.
 
-### Research synthesis (memory `82c7a58e-3917-4cf3-8b7c-9a488c28e846`)
+### Research synthesis
 
 Research on 2026-06-09 examined three bodies of prior art:
 
@@ -172,7 +172,7 @@ coherent and readable, not cluttered. Data-ink ratio (Tufte) applies at the node
 - The SVG-schematic and CSS panel-grid implementation lines (retired).
 - The substrate convergence (this ADR's acceptance; route retirement) and the
   instrument-parity port (the acceptance caveat).
-- **Memory `82c7a58e-3917-4cf3-8b7c-9a488c28e846`** — Thread-the-needle research
+- **Memory** — Thread-the-needle research
   (Tufte, ISA-101 HMI, Shneiderman, react-flow).
 - **`docs/brand-system.md`** — Token palette (VSM organ colors, typography, motion budget).
 - **`minsky-brand` skill** — Brand register (cyberbrain/Section-9 aesthetic frame).

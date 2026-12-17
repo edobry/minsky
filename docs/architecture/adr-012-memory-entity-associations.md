@@ -25,15 +25,15 @@ indexed, and audited without text-parsing memory content.
 
 ### Current use cases (validated by codebase research)
 
-| #   | Use case                             | Direction             | Access pattern                                           | Current mechanism                                          |
-| --- | ------------------------------------ | --------------------- | -------------------------------------------------------- | ---------------------------------------------------------- |
-| 1   | **Bridge-memory retirement**         | memory → task         | Given task ID (DONE), find all bridge memories citing it | Body-text grep for "Tracking task: mt#X"                   |
-| 2   | **Rule provenance**                  | rule → memory         | Given rule file, find originating memory                 | Prose citation in `.mdc` files (e.g., `Memory 'bd2c08be'`) |
-| 3   | **Skill provenance**                 | skill → memory        | Given skill file, find originating memory                | Prose citation in SKILL.md files                           |
-| 4   | **Task-memory linkage**              | memory → task         | Given task ID, find related memories                     | Content-embedded "mt#XXXX" mentions                        |
-| 5   | **Session-memory linkage**           | memory → session      | Given session, find memories created in it               | `sourceSessionId` field (write-only, no reverse index)     |
-| 6   | **Memory-search injection tracking** | memory → session turn | Which memory IDs were injected into a given turn?        | Not tracked — hook injects content without IDs             |
-| 7   | **Supersession lineage**             | memory → memory       | Walk supersession chain                                  | `supersededBy` field + `lineage()` method (working)        |
+| #   | Use case                             | Direction             | Access pattern                                           | Current mechanism                                      |
+| --- | ------------------------------------ | --------------------- | -------------------------------------------------------- | ------------------------------------------------------ |
+| 1   | **Bridge-memory retirement**         | memory → task         | Given task ID (DONE), find all bridge memories citing it | Body-text grep for "Tracking task: mt#X"               |
+| 2   | **Rule provenance**                  | rule → memory         | Given rule file, find originating memory                 | Prose citation in `.mdc` files (e.g., `Memory '<id>'`) |
+| 3   | **Skill provenance**                 | skill → memory        | Given skill file, find originating memory                | Prose citation in SKILL.md files                       |
+| 4   | **Task-memory linkage**              | memory → task         | Given task ID, find related memories                     | Content-embedded "mt#XXXX" mentions                    |
+| 5   | **Session-memory linkage**           | memory → session      | Given session, find memories created in it               | `sourceSessionId` field (write-only, no reverse index) |
+| 6   | **Memory-search injection tracking** | memory → session turn | Which memory IDs were injected into a given turn?        | Not tracked — hook injects content without IDs         |
+| 7   | **Supersession lineage**             | memory → memory       | Walk supersession chain                                  | `supersededBy` field + `lineage()` method (working)    |
 
 ### Near-term use cases (planned, not yet implemented)
 

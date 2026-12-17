@@ -11,7 +11,7 @@ of an ad-hoc inline path. On match, the hook injects an `additionalContext`
 reminder naming each matched surface, the matched phrase, and the
 canonical substrate the agent should have used. This is the structural
 escalation of the substrate-bypass pattern documented in
-memory `f6607043-be47-43e6-baec-47dbe40221c4`: five recurrences
+the build-path-as-research memory: five recurrences
 across recommendation-time and action-execution-time surfaces
 confirmed memory-tier + corpus-rule-tier enforcement was insufficient.
 
@@ -20,7 +20,7 @@ confirmed memory-tier + corpus-rule-tier enforcement was insufficient.
 **Five trigger surfaces** (each exported as a separate pure detector
 function for testability):
 
-1. **Verbal-commitment detection.** Regex-matches first-person
+1. **Verbal-commitment detection** (`detectVerbalCommitment`). Regex-matches first-person
    future-action phrases (`I'd update X`, `I'll save Y`, `going forward
 I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    assistant text. Match fires ONLY when no corresponding tool_use line
@@ -31,7 +31,7 @@ I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    `mcp__minsky__session_search_replace`. The verbal commitment
    evaporates at end-of-turn unless the encoding tool is called same-turn.
 
-2. **Skill-bypass detection.** Heuristic match on inline retrospective
+2. **Skill-bypass detection** (`detectSkillBypass`). Heuristic match on inline retrospective
    shape: assistant text contains 2+ section-heading markers
    (`Acknowledgment`, `Categorization`, `Root cause` / `Root Cause`,
    `Fixes`, `Retrospective:`) in the same turn. Match fires ONLY when no
@@ -40,7 +40,7 @@ I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    the canonical `/retrospective` skill which enforces Step 0 (premise
    validation), Step 0.5 (triage), and Step 3 (recurrence check).
 
-3. **DB-substrate bypass detection.** Substring match on phrases
+3. **DB-substrate bypass detection** (`detectDbSubstrateBypass`). Substring match on phrases
    (`v1 reads JSONL`, `read JSONL directly`, `extend the DB later`,
    `DB doesn't have`, `DB is incompatible`) combined with proximity-match
    (same paragraph, ≤300 chars) to the word `transcript`. Targets the
@@ -144,15 +144,14 @@ session) also exits silently.
   writes "I'd update memory X" and asks the user "Want me to add that update?" — both deferrals;
   no `memory_update` call is made. The verbal commitment evaporates at end-of-turn.
 
-**Originating memory:** `f6607043-be47-43e6-baec-47dbe40221c4`
-(`feedback_build_path_as_research_at_action_time`).
+**Originating memory:** `feedback_build_path_as_research_at_action_time`.
 
 **Cross-references:**
 
 - `decision-defaults.mdc §Build vs buy` — corpus rule the hook escalates
   from (this hook is the hook-tier escalation per the `/retrospective` skill's repeated-failure
   rule, since the corpus tier was insufficient).
-- `feedback_build_path_as_research_at_action_time` (id `f6607043`) —
+- `feedback_build_path_as_research_at_action_time` —
   originating memory documenting the failure modes above.
 - `feedback_build_vs_buy_default_for_non_core` — the recommendation-time
   slice of the same pattern family.

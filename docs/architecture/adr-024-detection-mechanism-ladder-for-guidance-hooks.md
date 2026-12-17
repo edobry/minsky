@@ -5,7 +5,7 @@
 **Accepted** (2026-06-25)
 
 Derived from the RFC _Detection-mechanism strategy for the guidance-hook family_ (Notion
-`383937f0-3cb4-819d-8024-cf7aa778773f`, Accepted 2026-06-25; memory anchor `d9c10ef1`). Records
+`383937f0-3cb4-819d-8024-cf7aa778773f`, Accepted 2026-06-25). Records
 the **direction** (a ladder), not a single fixed mechanism. Corrects the earlier "hooks can't
 detect semantic coherence" framing in `docs/architecture/agent-guidance-mechanisms.md`.
 
@@ -167,7 +167,7 @@ embedding; learned confirm) are gated by measured evidence, not dates.
 ## References
 
 - RFC: _Detection-mechanism strategy for the guidance-hook family_ — Notion
-  `383937f0-3cb4-819d-8024-cf7aa778773f`; memory `d9c10ef1`.
+  `383937f0-3cb4-819d-8024-cf7aa778773f`.
 - **ADR-031** — the event-axis sibling of this ADR: WHICH lifecycle event the same
   family scans on, and what it reads there. This ADR decides the _mechanism_ (how a detector
   matches) and deliberately leaves the _event_ open; ADR-031 closes it. The two are orthogonal and

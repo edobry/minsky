@@ -70,7 +70,7 @@ The label check alone would miss the `/handoff` skill's own closing line, which 
 title in the label and the short id in a trailing parenthetical:
 
 ```
-Handoff recorded: [interception taxonomy + thin-hooks RFC](minsky://memory/764137ed-…) — memory `764137ed` (mem#NNNN).
+Handoff recorded: [interception taxonomy + thin-hooks RFC](minsky://memory/<uuid>) — memory `<uuid-prefix>` (mem#NNNN).
 ```
 
 The link and the flagged ref name the same entity, one clause apart, and the

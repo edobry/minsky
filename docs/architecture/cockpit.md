@@ -1542,7 +1542,7 @@ type is agent-triggered, so a quiet window in `system_events` means "nobody was 
   (interface), `src/cockpit/claude-transport.ts` + `claude-transport-parsing.ts` +
   `claude-cwd-preflight.ts` (the Claude stream-json implementation)
 - Rung 3 cloud→local relay channel; owns its own distinct auth surface, out of scope here
-- Memory `Cockpit stack and design/engineering bundle` (id `0cc1304c-0de3-4e5e-8e7a-b446bc70a995`) — durable cross-cutting reference
+- Memory `Cockpit stack and design/engineering bundle` — durable cross-cutting reference
 - Guard vocabulary: "hook" names the Claude Code
   registration mechanics only; "interlock" is the domain noun used here and in
   UI copy; "weld" survives only as a verb ("welding an interlock"). See

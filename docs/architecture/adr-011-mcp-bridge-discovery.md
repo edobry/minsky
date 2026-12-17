@@ -182,7 +182,7 @@ adapter dispatch unchanged. See the AI row above for why AI is not excluded.
 ### Retraction + parameter deletion
 
 The AI category is not excluded from auto-bridging. An exclusion list was
-considered (bridge memory f4306866) and rejected: it was unprincipled —
+considered and rejected: it was unprincipled —
 post-hoc rationalization rather than a criterion-justified verdict.
 
 The opt-out parameter itself does not exist. An evaluation of whether it
@@ -216,7 +216,7 @@ in one of two buckets — {dispatched, fallback}.
 - Dual-name (dotted + underscored) MCP tool registration pattern (adjacent; the discovery loop does not change this).
 - Broader RFC on SharedCommandRegistry architecture — this ADR documents an incremental decision compatible with that future work.
 - `feedback_chinese_wall_reviewer_directionally_correct_wrong_mechanism_pattern`
-  (memory `83237129`) — pattern that let the 3rd recurrence escape with the bug;
+  — pattern that let the 3rd recurrence escape with the bug;
   this ADR's structural fix prevents the bug class regardless.
 - ADR-005 — ForgeBackend sub-interfaces (FORGE category routes through it).
 - ADR-008 — attention-allocation subsystem (uses `CommandCategory.TOOLS`).

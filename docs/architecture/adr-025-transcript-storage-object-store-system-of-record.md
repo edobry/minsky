@@ -162,7 +162,7 @@ objects are covered by the Supabase project backup, which is false (see
 `## Corrections`; the unmitigated gap is an off-Supabase mirror, not handled yet).** Postgres
 remains the single source of truth for all structured **product** state; the archive is a raw landing zone
 that the disposable index is built from — the data-lake shape, consistent with "the search index is
-derived data" (memory `70b595dc`, ADR-013/ADR-018).
+derived data" (ADR-013/ADR-018).
 
 ## Alternatives considered
 
@@ -274,8 +274,8 @@ from convention:
   embedding granularity; the capture entry points that become upload-then-parse. (The
   `TranscriptSearchRepository` abstraction is adjacent — it abstracts the search/similarity
   services — but is **not** a prerequisite for this blob-storage change.)
-- **Memory:** `df19d9e1` (Postgres-via-Supabase default + the four-criteria second-store bar this ADR
-  clears), `70b595dc` (search index is derived data), `115c8a59` (require-Postgres / single-store).
+- **Memory:** the Postgres-via-Supabase default and the four-criteria second-store bar this ADR
+  clears; the search index is derived data; require-Postgres / single-store.
 - **Decision record:** ask `8bec2e60` (the principal decision this ADR formalizes). Independent advisor
   critique (2026-07-01) informed the context-inspector-latency, policy-framing, and legacy-format
   corrections. Accepted 2026-07-08; the recorded decision was principal-confirmed

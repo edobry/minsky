@@ -161,9 +161,9 @@ a separate follow-up — not SQLite, and not the `DatabaseStorage` abstraction.
   the forge\_\* DI work (bare `createSessionProvider` + misleading error string); the partial
   `sessiondb`->`persistence` rename; the original three-backend session storage and the JSON
   backend removal; the ADR-002 integration work; the domain-package extraction.
-- **Memory:** `df19d9e1` (Postgres-via-Supabase default datastore — ADR-002 builds on it);
-  `70b595dc` (vector/search index is derived data — informs the transcripts/vector treatment,
-  ADR-013); `021b612a` (architecture patterns — "no DI fallbacks", "complete alignment before
+- **Memory:** the Postgres-via-Supabase default datastore (ADR-002 builds on it);
+  vector/search index is derived data (informs the transcripts/vector treatment,
+  ADR-013); architecture patterns — "no DI fallbacks", "complete alignment before
   deletion").
 - **Key code (evidence):** `packages/domain/src/session/session-db-adapter.ts` (sole `getStorage()`
   consumer); `packages/domain/src/persistence/types.ts` (capability tiers); `.../ask/repository.ts`,
