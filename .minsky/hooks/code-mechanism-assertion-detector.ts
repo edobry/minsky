@@ -2602,10 +2602,7 @@ export async function run(
   deps: RunDeps = {}
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -2867,10 +2864,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
