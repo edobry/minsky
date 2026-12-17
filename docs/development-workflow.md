@@ -67,20 +67,21 @@ The pre-commit hooks run in a specific sequence, with each layer serving a disti
 
 **Technology**: Prettier with project-specific configuration
 
-**Files affected**: `.ts`, `.js`, `.json`, `.md`
+Prettier covers `.ts`, `.tsx`, `.js`, `.json` and `.md` files.
 
 **Behavior**:
 
-- Automatically formats all staged files
+- Automatically formats matching staged files
 - Validates syntax during formatting
 - Fails if syntax errors prevent formatting
 - Changes are applied before commit
 
-**Configuration**: `.prettierrc` and `package.json`
+The staged file patterns live in [`.lintstagedrc.json`](../.lintstagedrc.json). The repository-wide commands in [`package.json`](../package.json) use the same [Prettier configuration](../.prettierrc.json).
 
 ```bash
-# Manual execution
-bun run format
+bun run format:check  # Check formatting without rewriting files
+bun run format        # Apply Prettier fixes
+bun run format:all    # Apply Prettier fixes, then ESLint fixes
 ```
 
 #### 2. Test tiering — the full suite runs at pre-push + CI, not pre-commit (mt#2716)
@@ -138,8 +139,11 @@ is placed by cost, following common practice for large suites:
   `src/mcp` + hooks), with the same fail-closed gate.
 
 ```bash
-# Full truncation-safe suite locally (what pre-push runs)
-bun scripts/run-tests-gated.ts
+# Reproduce the checks selected by the pre-push hook
+bun run test:all
+
+# Run all main and isolated MCP tests regardless of the diff
+MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all
 
 # Main suite only (src/mcp excluded) / isolated src/mcp
 bun run test
@@ -195,7 +199,7 @@ bun run lint:fix
 
 ```bash
 # Manual execution
-bun test src/eslint-rules/fixtures-test.test.js --timeout=5000
+bun test eslint-rules/fixtures-test.test.js --timeout=5000
 ```
 
 #### 5. Secret Scanning Layer
@@ -238,8 +242,11 @@ bun install
 brew install gitleaks  # macOS
 
 # Daily development
-bun test                    # Run unit tests
-bun run test:integration   # Run integration tests (manual)
+bun run test:all          # Run the pre-push checks for this diff
+bun run test:components   # Run Cockpit web tests
+bun run typecheck         # Check the root and Cockpit web projects
+bun lint:tests            # Run the CI placeholder check
+bun run test:integration  # Run integration tests (manual)
 bun run lint              # Check code quality
 bun run lint:fix          # Fix auto-fixable issues
 bun run format            # Format code
@@ -269,9 +276,9 @@ git commit -m "feat: add new feature"
 git commit --no-verify -m "emergency commit"
 
 # Better: Fix the specific issue
-bun run format  # Fix formatting
-bun test       # Fix test failures
-bun run lint   # Fix linting issues
+bun run format    # Fix formatting
+bun run test:all  # Verify test fixes
+bun run lint      # Check linting
 ```
 
 ## Test Organization
@@ -296,9 +303,9 @@ Test Categories:
 
 ### Test Configuration
 
-**Unit Tests** (`bun test` — the full suite):
+**Unit Tests** (`bun run test:all` selects tests based on the diff):
 
-- Full suite ≈ 8300 tests (~4.3 min); **NOT run on every commit** (mt#2716)
+- Run `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all` for the full main and isolated MCP suites
 - Mock all external dependencies
 - No real filesystem operations
 - No real network requests
@@ -334,8 +341,8 @@ Test Categories:
 **Solutions**:
 
 ```bash
-# Check specific file syntax
-bun run format --check
+# Check formatting and locate syntax errors
+bun run prettier --check "**/*.{ts,tsx,js,json,md}"
 
 # Fix syntax errors manually
 # Then retry commit
@@ -434,26 +441,14 @@ The pre-commit hooks are optimized for fast execution:
 
 - **`.husky/pre-commit`**: Main pre-commit script
 - **`package.json`**: Test and script definitions
-- **`.prettierrc`**: Code formatting configuration
+- **`.prettierrc.json`**: Code formatting configuration
+- **`.lintstagedrc.json`**: Staged file patterns and commands
 - **`eslint.config.js`**: Linting rules and configuration
 - **`.gitleaks.toml`**: Secret scanning configuration
 
-### Key Configuration Sections
+### Local test quality check
 
-**package.json scripts**:
-
-```json
-{
-  "scripts": {
-    "test": "bun test --timeout=15000",
-    "test:integration": "RUN_INTEGRATION_TESTS=1 bun test --timeout=30000",
-    "lint": "eslint . --quiet",
-    "lint:fix": "eslint . --fix",
-    "format": "prettier --write \"**/*.{ts,js,json,md}\"",
-    "secrets:scan": "gitleaks detect --source ."
-  }
-}
-```
+Run `bun lint:tests` from the repository root to reproduce CI's **Prevent Placeholder Tests** check. It scans tracked and untracked, non-ignored `.test.ts`, `.test.tsx` and `.test.js` files for placeholder assertions and comments. Each match includes the file and line number.
 
 ## Benefits and Impact
 

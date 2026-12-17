@@ -18,8 +18,8 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 1. **When to Run Tests**
    - Run tests after ANY change to:
-     - Source code files (*.ts, *.js)
-     - Test files (*.test.ts, *.spec.ts)
+     - Source code files (*.ts, *.tsx, *.js)
+     - Test files (*.test.ts, *.test.tsx, *.test.js, *.spec.ts)
      - Configuration files that affect test behavior
    - Do NOT run tests for:
      - Documentation changes (*.md)
@@ -29,9 +29,11 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 2. **Which Tests to Run**
    - Run all tests in the affected package/module
    - For changes to shared utilities or core functionality, run all tests
-   - Use `bun test` for the default test suite
-   - Use `bun test --coverage` when making significant changes
-   - Use `bun lint:tests` to scan for placeholder tests
+   - Use `bun run test:all` for the pre-push checks selected by the diff
+   - Use `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all` to run the entire main and isolated MCP suites
+   - Run `bun run test:components` separately for Cockpit web changes
+   - Use `bun run test:coverage` for main-suite coverage when making significant changes
+   - Use `bun lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
 
 3. **Test Success Criteria**
    - All tests must pass (no failures)
@@ -45,10 +47,10 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 ### Batch Verification
 - After each set of related changes, run all of these checks:
   ```bash
-  bun lint        # Check code quality
-  bun type-check  # Verify TypeScript types
-  bun test        # Run tests
-  bun lint:tests  # Check for placeholder tests
+  bun lint           # Check code quality
+  bun run typecheck  # Check the root and Cockpit web projects
+  bun run test:all   # Run the gated suites
+  bun lint:tests     # Check for placeholder tests
   ```
 
 ### Verification Checkpoints
