@@ -38,6 +38,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 - [**Shared Command Registry**](./architecture.md#1-shared-command-registry) — How CLI and MCP interfaces share the same command definitions
 - [**MCP Server**](../CONTRIBUTING.md#running-the-mcp-server) — How to start and inspect the MCP server locally
 - [**MCP Schema Composition Guide**](./mcp-schema-composition-guide.md) — Schema patterns for MCP tools
+- [**MCP Error Codes**](./mcp-error-codes.md) — Structured `error.data.code` values and how `session.pr.merge` classifies failures
 
 ### Git Workflows
 

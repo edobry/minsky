@@ -15,12 +15,11 @@
  * capture taken before the state settled looks exactly like a correct one.
  *
  * Usage:
- *   bun scripts/capture-memories-render.ts [--cockpit http://127.0.0.1:4767] [--out <dir>]
+ *   bun scripts/capture-memories-render.ts [--cockpit http://127.0.0.1:4767] [--out docs/evidence/mt-4767]
  *
  * Exit codes: 0 captured all views · 1 a view failed to render · 2 could not run.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const EXIT_PASS = 0;
@@ -34,7 +33,7 @@ function arg(name: string, fallback: string): string {
 
 const COCKPIT = arg("cockpit", "http://127.0.0.1:4767");
 const CDP = process.env["MINSKY_CDP_URL"] ?? "http://127.0.0.1:9222";
-const OUT = arg("out", join(tmpdir(), "memories-render"));
+const OUT = arg("out", "docs/evidence/mt-4767");
 const VIEWPORT = { width: 1440, height: 900 };
 
 /** Each view: a URL suffix, a filename, and the testid that proves it rendered. */
