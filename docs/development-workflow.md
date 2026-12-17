@@ -78,6 +78,8 @@ Prettier covers `.ts`, `.tsx`, `.js`, `.json` and `.md` files.
 
 The staged file patterns live in [`.lintstagedrc.json`](../.lintstagedrc.json). The repository-wide commands in [`package.json`](../package.json) use the same [Prettier configuration](../.prettierrc.json).
 
+Keep the staged patterns disjoint. lint-staged runs the groups in parallel, with ESLint fixes before Prettier for TypeScript and JavaScript. Prettier 3.5.3 normally deletes the default cache on an uncached write. `format:staged` passes `--cache-location` without enabling caching so parallel writers leave the `format:check` cache alone. After upgrading Prettier or changing these commands, run `bun scripts/verify-staged-formatting.ts` to check this behavior in a temporary Git repository.
+
 ```bash
 bun run format:check  # Check formatting without rewriting files
 bun run format        # Apply Prettier fixes
