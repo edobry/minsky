@@ -292,7 +292,7 @@ corrupt.
    → { deleted: true, refetched: true }
 ```
 
-### Root cause of abandoned locks
+### Root cause of the originating incident
 
 An abandoned lock traces to a burst of `staleness_exit` MCP server respawns (the stale-source
 mechanism) during the lock's creation window — evidenced in
