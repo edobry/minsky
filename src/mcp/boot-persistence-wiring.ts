@@ -22,8 +22,20 @@ import { getErrorMessage } from "@minsky/domain/errors/index";
 import { isDegradedSubstitute } from "@minsky/domain/persistence/unconfigured-provider";
 import { log } from "@minsky/shared/logger";
 
-/** `wired`: the feature is live. `pending`: waiting for persistence to recover. */
-export type BootWiringState = "wired" | "pending";
+/**
+ * `wired`: the feature is live. `pending`: waiting for persistence to recover.
+ * `failed`: persistence was live but the feature could not be activated for a
+ * reason a later recovery would not change (a configuration error); not
+ * retried.
+ */
+export type BootWiringState = "wired" | "pending" | "failed";
+
+/**
+ * What one wiring attempt reports: true when the feature is live, false when
+ * persistence is not usable yet, or `{ failed }` with the reason when it
+ * cannot be activated at all.
+ */
+export type WiringAttemptOutcome = boolean | { failed: string };
 
 /** Current state of every site registered through {@link wireOnPersistence}, by name. */
 export type BootWiringStates = ReadonlyMap<string, BootWiringState>;
@@ -60,9 +72,9 @@ export function resetBootWiringStatesForTests(): void {
 export async function wireOnPersistence(
   container: AppContainerInterface,
   name: string,
-  attempt: () => Promise<boolean>
+  attempt: () => Promise<WiringAttemptOutcome>
 ): Promise<BootWiringState> {
-  const run = async (): Promise<boolean> => {
+  const run = async (): Promise<WiringAttemptOutcome> => {
     try {
       return await attempt();
     } catch (err) {
@@ -87,7 +99,16 @@ export async function wireOnPersistence(
     try {
       for (;;) {
         recoveryQueued = false;
-        if (await run()) {
+        const outcome = await run();
+        if (typeof outcome === "object") {
+          states.set(name, "failed");
+          unsubscribe();
+          log.warn(`[mt#5325] ${name} could not be activated; not retrying`, {
+            reason: outcome.failed,
+          });
+          return;
+        }
+        if (outcome) {
           states.set(name, "wired");
           unsubscribe();
           if (recoveryDriven) log.info(`[mt#5325] ${name} wired after persistence recovered`);
@@ -103,7 +124,7 @@ export async function wireOnPersistence(
 
   if (container.onRecovered) {
     unsubscribe = container.onRecovered("persistence", async () => {
-      if (states.get(name) === "wired") return;
+      if (states.get(name) !== "pending") return;
       await attemptUntilSettled(true);
     });
   }

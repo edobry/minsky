@@ -249,7 +249,7 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     expect(holder.current).toBeNull();
   });
 
-  test("a scheduler that fails to start is not published", async () => {
+  test("a scheduler that fails to start is not published and is recorded as failed", async () => {
     const boot = await bootWithOutage();
     const holder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };
     const wiring = wireKnowledgeScheduler(
@@ -263,6 +263,6 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     await boot.retryNow();
     await wiring;
     expect(holder.current).toBeNull();
-    expect(getBootWiringStates().get("knowledge-scheduler")).toBe("wired");
+    expect(getBootWiringStates().get("knowledge-scheduler")).toBe("failed");
   });
 });

@@ -239,7 +239,9 @@ OAuth provider, the memory instructions bundle, subagent dispatch tracking and t
 scheduler. Each is wired again when the container reports persistence recovered, which happens only
 after the services built on persistence have been rebuilt. The three startup jobs (embedding sweep,
 transcript ingest, disconnect-event sweep) wait for that point and run once. The daemon log records
-`<feature> wired after persistence recovered` for each. Two limits:
+`<feature> wired after persistence recovered` for each. A feature that persistence recovery
+cannot fix, such as a knowledge source whose schedule never fires, logs `<feature> could not be
+activated; not retrying` with the reason instead; `/health` does not report it. Two limits:
 
 - Recovery is triggered by a DB-backed call or a `/health` probe, so a daemon nothing calls stays
   degraded.
