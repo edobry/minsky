@@ -74,7 +74,7 @@ Each mechanism is recorded as: **class**, **shape**, **fit profile**, **latency*
   is **unobserved from agent-side**; recommendation locks in `exit-plus-message` for
   staleness only.
 - **Latency:** transport-bounded (sub-second).
-- **Example:** `docs/mcp-signaling-spike-findings.md` Recommendation §.
+- **Example:** https://app.notion.com/p/439937f03cb481629fa3f047294af205 Recommendation §.
 - **Production status:** **inert for in-context delivery.** Fires server-to-client; UI
   render path unconfirmed, no path into the model context. Track mt#1144 (cockpit) and
   any future Claude Code roadmap for changes.
