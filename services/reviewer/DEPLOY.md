@@ -5,8 +5,9 @@
 > `.github/workflows/deploy-reviewer.yml` is disabled. Deploying a reviewer change currently means
 > updating the checkout and restarting the local launchd job with
 > `launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer`. Do not start a second copy with
-> `bun scripts/local-start.ts` while the job is loaded; see
-> [Running it under launchd](README.md#running-it-under-launchd). Check what
+> `bun scripts/local-start.ts` while the job is loaded. The job was created with `launchctl submit`,
+> which does not survive a reboot or logout; to check for it, recreate it when it is missing, or stop
+> it, follow [Running it under launchd](README.md#running-it-under-launchd) in the README. Check what
 > is running with `deployment_wait-for-latest service=reviewer notBefore=<merge time>
 expectCommitSha=<merge sha>`, or by reading `commit` and `startedAt` from the reviewer's `/health`.
 > Everything below describes the Railway path, kept so the service can move back by setting `PLATFORM`
