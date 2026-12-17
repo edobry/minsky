@@ -20,14 +20,11 @@ such call anywhere in the session and pass both.
 
 ## Originating incident
 
-An `agent_spawns` investigation produced a real finding and was converted straight into a task
-carrying exactly that fabricated narrative. Four tasks already owned the work — one (DONE) had
-shipped the new task's own first criterion weeks earlier, one owned the 290 undiscriminated rows
-with a better diagnosis, one the ambiguous-link sweep, one the reconciliation mechanism. The
-closest was filed **84 minutes earlier by another actor on the same table.** The new task was
-closed as a duplicate.
+A task can be filed with a duplicate-check record whose search narrative is fabricated: it asserts
+searches that never ran, while existing tasks already own the work (including a recent one filed by
+another actor on the same table).
 
-`duplicate-signature-scan` caught it, correctly — because the fabricated provenance happened to
+`duplicate-signature-scan` catches such a record only when the fabricated provenance happens to
 coincide with wrong verdicts. When it does not, no duplicate is filed, nothing downstream is wrong,
 and a false statement about process stays in the record.
 

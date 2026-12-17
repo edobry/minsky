@@ -27,8 +27,9 @@ blocking (flip WARN to deny once the calibration false-positive rate is measured
 Override: `MINSKY_SKIP_AT_COVERAGE=1`. Fail: silent (no WARN) on any task-spec fetch/parse
 error.
 
-**Why this exists:** a PR merged with proxy evidence while the spec's literal AT — "services boot
-on the role" — was silently deferred, and the change crashed production post-merge.
+**Why this exists:** proxy checks do not establish that services boot on the required role. A
+spec's literal AT that is silently deferred while a PR merges on proxy evidence leaves the actual
+behavior unverified until production.
 
 ### The absent-vs-present-elsewhere partition (FP-4)
 
@@ -176,9 +177,10 @@ above is the backstop that makes that acceptable.
 Override: `MINSKY_SKIP_SC_COVERAGE=1` (merge-time half). Calibration log:
 `.minsky/execution-evidence-sc-coverage-calibration.jsonl`.
 
-**Why this exists:** a task's headline criterion — a one-line grep — was authored by the agent
-before implementation, never run, and shipped past clean typecheck, clean lint and 1487 passing
-tests with the exact control the principal had screenshotted still unmigrated.
+**Why this exists:** passing general validation (typecheck, lint, the full test suite) does not
+establish that a criterion-specific check ran or passed. A one-line grep criterion that is authored
+before implementation and never run can ship past all of them with the thing it checks still
+unmigrated.
 
 ## Task-id resolution
 

@@ -60,15 +60,14 @@ override env-var name's source of truth lives in
 cannot drift.
 
 **Why this exists:** an agent asserts a calendar fact without checking it, and the error cascades
-into durable artifacts. Two recorded failures:
+into durable artifacts. Two failure modes:
 
-- While computing a soak-period earliest-eligible date, the agent stated "May 24 (Saturday)". May 24
-  was Sunday. The wrong weekday produced a wrong "earliest eligible" date in a spec amendment. The
-  `date` command was available and would have taken under a second.
-- After a memory was created saying "always run `date` before stating calendar facts", the user
-  asked "what's the status of this." The agent responded with a status report stating "scheduled for
-  Monday May 25" and "soak completes Tuesday May 26" without re-checking the date. The actual date
-  was Saturday May 30; the routine had fired 5 days earlier.
+- A wrong weekday corrupts date arithmetic: a misstated weekday for a given date produces a wrong
+  "earliest eligible" date in a spec amendment, when the `date` command would have answered in
+  under a second.
+- A generic status prompt ("what's the status of this") carries no calendar keywords, so a stored
+  "always run `date` before stating calendar facts" memory is not surfaced, and the agent reports
+  scheduled days and dates from a stale belief about today.
 
 **Why a memory-tier fix is insufficient:** the memory-search hook injects memories that match
 keywords in the USER'S prompt; "what's the status of this" has no calendar keywords → memory not

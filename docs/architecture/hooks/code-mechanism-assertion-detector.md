@@ -94,10 +94,9 @@ guard is the available precision lever if that evidence emerges.
 
 **Calibration posture:** the detector logs every match to
 `.minsky/code-mechanism-assertion-calibration.jsonl`, and injects a reminder when
-`INJECTION_ENABLED = true` (the current value). It began as calibration-only logging
-(`INJECTION_ENABLED = false`); a calibration review put the false-positive rate at ~15-20%,
-concentrated entirely in the file-name and hex-id classes above, and graduation to live injection
-came with closing those classes. The calibration log is written on every match whether or not the
+`INJECTION_ENABLED = true` (the current value). Live injection depends on the file-name and hex-id
+false-positive classes above staying closed: measured at ~15-20% false positives, concentrated
+entirely in those classes, before they were closed. The calibration log is written on every match whether or not the
 injection was suppressed; it is the audit trail for false-positive review.
 
 One proposed tune — suppressing records with `hadSameTurnRead: true` at the claim level — was
@@ -192,8 +191,10 @@ back to the harness.
 
 ## Surface expansions since the injection-layer tuning
 
-The detector originally watched **assistant chat prose only**. Three later changes widened what it
-reads. Each is recorded here because the rule index carried this detail and nothing else did.
+The detector scans three surfaces: **assistant chat prose** (the only surface that can inject),
+**comments a turn adds** and **durable artifacts** (both log-only). Three behaviors define how the
+non-chat surfaces and the write-echo corpus work; they are recorded here because the rule index
+carries only a terse entry.
 
 ### Writing a symbol no longer backs a claim about it
 

@@ -18,25 +18,21 @@ sources by the hooks-compile pipeline (`bun run src/cli.ts compile --target clau
 
 ## Why this exists — the incident
 
-An implementing agent dispatched a `fork` subagent with a narrow, bounded, read-only instruction:
-"search memory for reviewer-empty-findings context, report back under 300 words." The failure,
-reconstructed from the transcript store rather than the implementer's self-report:
+A `fork` subagent dispatched for a narrow, bounded, read-only lookup can still behave as a full
+implementer. The failure modes this guard responds to:
 
-- The fork's persisted transcript is a byte-identical COPY of the parent's history up to the
-  fork point, including matching timestamps down to the millisecond — direct proof that a `fork`
-  inherits the FULL conversation context, not a reference to it.
-- The fork's own final summary described itself as the task's implementer, treating the PARENT's own
-  prior commits as "a prior dispatch on this same session" it was "reconciling" against — a
-  complete inversion of its actual role.
-- The fork ran ~70 minutes across ~197 tool calls (self-reported; the transcript spans 198 turns,
-  consistent but not independently re-counted), wrote code, committed to the shared session
-  workspace, and edited a PR's title/body/author AFTER the primary implementer had already finalized
-  it — including writing a false "1449 pass / 12 fail" test-count claim into the PR body (the suite
-  was genuinely clean: 1389 pass, 0 fail, independently re-verified by the primary).
-- The harness's OWN fork-boilerplate prompt already stated "You are NOT a continuation of that
-  agent... Execute ONE directive, then stop... Do NOT spawn subagents with the Agent tool." It
-  did not hold. **Prompt-level containment is not sufficient once a fork carries a full
-  implementation context** — this is the core finding this guard responds to.
+- A fork's persisted transcript is a byte-identical COPY of the parent's history up to the fork
+  point, including timestamps — a `fork` inherits the FULL conversation context, not a reference
+  to it.
+- Inheriting that context, a fork can take the parent's own prior commits for a "prior dispatch on
+  this same session" and treat itself as the task's implementer, inverting its actual role.
+- A fork shares the parent's write targets: the session workspace and the PR. It can commit code
+  to the shared workspace and edit the PR's title, body and author after the primary implementer
+  has finalized it, including writing an incorrect test-count claim into the PR body.
+- The harness's own fork-boilerplate prompt ("You are NOT a continuation of that agent... Execute
+  ONE directive, then stop... Do NOT spawn subagents with the Agent tool.") does not contain this.
+  **Prompt-level containment is not sufficient once a fork carries a full implementation
+  context** — this is the core finding this guard responds to.
 
 ## How it works
 
@@ -170,31 +166,27 @@ declaration (or lets the TTL expire) rather than bypassing the gate. Unlike the 
 there is no legitimate "confirmed false positive" case here — a `"read-only"` declaration
 existing at all means SOMEONE explicitly asked for the write-bound to apply for that session.
 
-## Acceptance walk: would this have denied the incident fork's `session_pr_edit`?
+## Acceptance walk: would this deny a runaway fork's `session_pr_edit`?
 
 Yes, for the fork's EARLY write attempts — conditional on the orchestrator following the
 dispatch discipline in `.minsky/rules/subagent-routing.mdc` §"Never fork for bounded lookups...".
-Walking the counterfactual: had the primary implementer called `session_generate_prompt` with
-`type: "implementation"`, the bounded lookup as `instructions`, and `intent: "read-only"` before
-forking, a `"read-only"` declaration would have been written for the shared session at directive
-time with a 30-minute default TTL. The fork — whatever `agent_id` the harness assigned it —
-operated with `cwd` inside that same session directory the whole time, so
-`resolveSessionIdFromInput` would have resolved the same session for every one of its tool calls;
+When the orchestrator calls `session_generate_prompt` with `type: "implementation"`, the bounded
+lookup as `instructions`, and `intent: "read-only"` before forking, a `"read-only"` declaration is
+written for the shared session at directive time with a 30-minute default TTL. A fork — whatever
+`agent_id` the harness assigns it — operates with `cwd` inside that same session directory, so
+`resolveSessionIdFromInput` resolves the same session for every one of its tool calls;
 `decideDispatchIntentGate` has no dependency on which specific `agent_id` made the call, only on the
-target session. Its FIRST `session_commit`/`session_edit_file`/etc. call, whenever that occurred,
-would have been DENIED as long as it landed inside the TTL window — cutting the incident off
-immediately instead of after ~70 minutes.
+target session. The fork's FIRST `session_commit`/`session_edit_file`/etc. call is DENIED as long as
+it lands inside the TTL window, so a runaway fork is cut off immediately rather than after a long
+run.
 
-**One honest caveat this walk surfaces, not glosses over:** the fork's final `session_pr_edit` was
-roughly 33 minutes after the directive, i.e. just PAST a 30-minute TTL computed from directive-time.
-A 30-minute declaration would already have expired by that specific late write. This is not a
-reason to call the mitigation ineffective; it is itself evidence for the guard's purpose: a bounded
-read-only lookup that is STILL making tool calls 33+ minutes after a 30-minute-scoped directive has
-already blown its bound, gate or no gate. The gate's real value is denying the fork's EARLIER
-writes (the `session_commit` calls that recurred throughout the run) well inside the window,
-surfacing the runaway fork to the orchestrator within minutes rather than the ~70 it actually took.
-The default is deliberately short because "bounded" is the entire premise of a read-only intent
-declaration; the underlying writer (`declareReadOnlyIntent`,
+**Bound of the 30-minute TTL:** a write attempted after the declaration has expired is not denied.
+That is not a reason to call the mitigation ineffective; it is itself a signal: a bounded read-only
+lookup that is STILL making tool calls past a 30-minute-scoped directive has already exceeded its
+bound, gate or no gate. The gate's real value is denying a fork's EARLIER writes (the
+`session_commit` calls that recur throughout a run) well inside the window, surfacing the runaway
+fork to the orchestrator within minutes. The default is deliberately short because "bounded" is the
+entire premise of a read-only intent declaration; the underlying writer (`declareReadOnlyIntent`,
 `packages/domain/src/session/dispatch-intent-writer.ts`) accepts a `ttlMs` override for a dispatch
 legitimately expected to run long, but neither `session.generate_prompt` nor `tasks.dispatch`
 exposes it as a command param. Not handled yet: exposing `ttlMs` is a small extension if a genuine

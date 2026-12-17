@@ -100,7 +100,7 @@ transcript PREFIX that preceded it — which is exactly what the live guard sees
 These are the hand-classified numbers. Two caveats a later reader needs:
 
 - **The window slides.** It is the 40 MOST RECENT transcripts, and a measuring session is itself
-  one of them and still growing — a re-run minutes later reads slightly different counts. Compare
+  one of them and still growing — a re-run minutes later reads different counts (354 / 73 / 18 against the first sweep's numbers). Compare
   rates, not counts, and re-measure before concluding anything moved.
 - **Scoping PR extraction to the collision paragraph changes the numbers, and the post-change sweep
   has NOT been hand-classified.** It reads 371 / 74 / 15, a 20.3% rate. That is a rate improvement

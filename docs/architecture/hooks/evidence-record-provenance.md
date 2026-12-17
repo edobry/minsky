@@ -31,15 +31,15 @@ guard generalizes.
 
 ### The originating recurrence
 
-A commit pushed to a task branch carried:
+A commit message can carry a negative-control claim such as:
 
 > Negative control — `SharedConversationPage > reads ONLY the public share endpoint`: swapping
 > `NO_ENTITY_INDEX` for `useEntityIndex()` … makes it fail with 2 requests instead of 1 …
 
-No control had been run at the time of the commit. It was run immediately after, self-caught, and
-the real figure was **7** requests, not 2 — so the pushed claim was both unverified and wrong.
-Every gate passed: the test-first evidence surface checks the label is PRESENT, exactly as the
-duplicate-check record gate does, and nothing asked whether the run happened.
+with no control run behind it, and the figure can be wrong as well as unverified. Label-presence
+gates cannot tell an observed failure from a claimed one: the test-first evidence surface checks the
+label is PRESENT, exactly as the duplicate-check record gate does, and nothing asks whether the run
+happened.
 
 ## The discharge table
 
@@ -205,13 +205,12 @@ write" is a property of the input rather than logic the guard implements. That m
 it conflates two different orderings. The free one is _the run happened before the COMMIT_. The one
 that matters is _the run happened before the last EDIT it describes_, and it needs computing.
 
-**The originating instance.** `validate_typecheck` ran and returned `errorCount: 0` across eight
-projects. Tests were written afterwards. The PR body pasted that `errorCount: 0` as its typecheck
-evidence, and CI's `build` job then failed on
-`.minsky/hooks/success-criteria-coverage.test.ts(593,49): error TS2353` — in `tsconfig.hooks.json`,
-a project the earlier local run HAD covered. The evidence was accurate about the tree it observed
-and false about the diff it was attached to. A guard that only asks whether any typecheck ran is
-silent on it.
+**The failure mode.** A typecheck run returns `errorCount: 0` across eight projects, and tests are
+written afterwards. A PR body that pastes that `errorCount: 0` as its typecheck evidence is
+accurate about the tree the run observed and false about the diff it is attached to: CI's `build`
+job can then fail on a type error in a test file added after the run, in a project the earlier
+local run HAD covered (for example `tsconfig.hooks.json`). A guard that only asks whether any
+typecheck ran is silent on it.
 
 Two gaps, in this order:
 
@@ -412,15 +411,14 @@ the `tasks_create` sibling and is handled there; see `duplicate-check-search-pro
 
 This guard's registration is the **first dispatcher entry** on the commit/PR-body seam. Those three
 tool names also appear in `.claude/settings.json`, but only on standalone hooks
-(`check-branch-fresh`, `dispatch-intent-write-gate`), so no `GUARD_REGISTRY` guard could reach a
-commit message until the entry existed — a defect class `registry.test.ts`'s parity block catches
-in advance. The entry's timeout is DERIVED: the sum of the routed guards' budgets plus
+(`check-branch-fresh`, `dispatch-intent-write-gate`), so no `GUARD_REGISTRY` guard can reach a
+commit message without a dispatcher entry — a defect class `registry.test.ts`'s parity block
+catches in advance. The entry's timeout is DERIVED: the sum of the routed guards' budgets plus
 `DISPATCH_TIMEOUT_MARGIN_MS`, asserted for equality by that same block.
 
-Registering it also pushed `.minsky/hooks/registry.ts` past the 1500-line `max-lines` error tier —
-the file sat exactly at the ceiling, so the registry's capacity to hold guards had become a
-function of the lint budget. The split that made room is `registry-matcher-pairs.ts`, and its
-headroom is what the registration uses.
+`.minsky/hooks/registry.ts` is bounded by the 1500-line `max-lines` error tier, so the registry's
+capacity to hold guards is a function of the lint budget. `registry-matcher-pairs.ts` is the split
+that holds matcher pairs and provides the headroom this registration uses.
 
 ## Cross-references
 

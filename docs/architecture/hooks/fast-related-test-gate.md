@@ -18,8 +18,9 @@ PreToolUse hook.
 The full unit suite (~8300 tests, ~4.3 min) runs in `.husky/pre-push` + CI
 (`scripts/run-tests-gated.ts`), not in pre-commit — a per-commit gate that slow
 is the documented "slow hook → developers `--no-verify` it → worse than no hook"
-anti-pattern. That leaves a real gap: **zero automated test signal at commit
-time**. The community middle ground for this gap is running only the tests
+anti-pattern. Without a related-test gate, keeping the full suite out of
+pre-commit would leave **zero automated test signal at commit time**. The
+community middle ground for that gap is running only the tests
 related to changed files (`jest --findRelatedTests`, `vitest related`,
 lint-staged) — `bun test` has no native equivalent, so this gate builds one.
 
@@ -31,8 +32,9 @@ lint-staged) — `bun test` has no native equivalent, so this gate builds one.
    - **Sibling test** — `src/foo/bar.ts` changed → `src/foo/bar.test.ts` (if it
      exists) is related. A changed test file is related to itself.
    - **Bounded reverse-dependency-graph walk** — builds a regex-based (not
-     AST) import graph over the same file scope `scripts/run-tests-main.ts`
-     uses (`ROOTS` minus `EXCLUDE_DIR_PREFIXES`), then BFS-walks the REVERSE
+     AST) import graph over `GRAPH_ROOTS` from `scripts/run-tests-main.ts`
+     (`ROOTS` plus the selector-only roots, minus `EXCLUDE_DIR_PREFIXES`; see
+     the graph-scope tradeoff below), then BFS-walks the REVERSE
      edges (importers) from each changed file up to `maxDepth` hops (default
      3). Any test file reached this way — because it imports the changed
      file, or imports something that transitively does — is related too.
@@ -84,7 +86,9 @@ lint-staged) — `bun test` has no native equivalent, so this gate builds one.
 moderately-central domain file): 16 related test files found (sibling +
 transitive importers via the graph walk), 166 tests run, ~3.1s wall time —
 well under the 60–90s bypass-risk threshold this gate targets. A narrower
-single-sibling-test case (sibling heuristic only, no graph walk) completes in ~1.0s.
+single-sibling-test case was measured at ~1.0s on an earlier implementation that had no
+reverse-dependency graph walk; that figure is a sibling-only baseline excluding graph-walk
+cost, and was not re-measured for the current gate.
 
 ## Override mechanism
 

@@ -33,11 +33,11 @@ An agent that concludes a tool surface is unavailable and **rebuilds** it out of
 nothing, defers nothing, and says nothing. It reads as diligence, which is exactly why no other
 surface sees it.
 
-The recorded failure is the gap in one line — "the act-path family is wider than the kill verb": ~20
+The failure mode is the gap in one line — the act-path family is wider than the kill verb: a run of
 `Bash` calls reconstructing `tasks get|spec get|status set|edit`, `memory get|patch`,
-`tools asks list|get`, with the operator told in the turn's final message. Three durable writes took
-that path, so every PreToolUse guard bound to the MCP tool names was bypassed as a side effect — a
-cost the turn's own report understated as "I used CLI equivalents throughout."
+`tools asks list|get`. Durable writes that take that path bypass every PreToolUse guard bound to the
+MCP tool names as a side effect, a cost a report like "I used CLI equivalents throughout"
+understates.
 
 ## Why the trigger is tool-call state
 

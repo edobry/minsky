@@ -34,10 +34,8 @@ That task's spec, under a heading reading `ROOT CAUSE FOUND`, says:
 > **Multiple concurrent agent sessions on one machine** make this dramatically more likely than CI
 > alone would suggest.
 
-That was the condition that actually held — the machine was running a 900-second suite plus several
-concurrent agent sessions. The distinguishing ground was false, the new task was a duplicate, and it
-was CLOSED as subsumed the same session. All three tiers passed: the record was present, it conceded
-no signature token it needed to, and the search genuinely ran.
+So the distinguishing ground was false and the new task was a duplicate. All three tiers pass such a
+record: it is present, it concedes no signature token it needs to, and the search genuinely ran.
 
 The rule this mechanizes is also in the corpus as prose: _"a `confirm-orthogonal` verdict written
 without opening the candidate's spec is not a reconciliation, it is a guess with a checkbox. Open
