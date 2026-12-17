@@ -351,10 +351,29 @@ jobs:
       # ("Ran N tests across M file(s)") is missing, or whenever its own
       # "<N> fail" summary line reports N > 0 — both independent of the
       # process exit code.
+      #
+      # mt#5296: this step runs the suite through scripts/run-tests-main-sharded.ts
+      # (`test:sharded`), which splits the SAME file list `bun run test` uses
+      # (it imports `discoverTestFiles` from run-tests-main.ts) across one
+      # `bun test` process per core. The serial step was 127.8s of this job's
+      # 156s on run 49977396625, on one of the runner's four cores.
+      #
+      # The greps below are unchanged and still gate the step. The sharded
+      # runner applies the same two checks to every shard on its own (a shard
+      # with no completion summary, or an unparseable fail count, fails the
+      # run), then prints one aggregate `<N> fail` line and one aggregate
+      # `Ran N tests across M files.` line last, in bun's own shape, so
+      # `tail -1` below reads the aggregate.
+      #
+      # No duration cache is restored here, on purpose: without one the runner
+      # assigns files round-robin over the sorted file list, so which files
+      # share a process depends only on the file list. A restored cache would
+      # rebalance shards from the previous run's timings and change that
+      # grouping from run to run.
       - name: Test
         run: |
           set -o pipefail
-          bun run test 2>&1 | tee test-output.log
+          bun run test:sharded 2>&1 | tee test-output.log
           TEST_EXIT=${PIPESTATUS[0]}
 
           # Note: bun prints singular "1 file" (no trailing "s") when exactly
@@ -864,8 +883,10 @@ jobs:
             echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
           done
 
+      # mt#5296: same sharded runner as `test-unit`'s `Test` step (see the note
+      # there). TZ is inherited by every shard process from the job env.
       - name: Test (forced TZ=Pacific/Kiritimati)
-        run: bun run test
+        run: bun run test:sharded
 
       - name: Test hooks (forced TZ=Pacific/Kiritimati)
         run: bun run test:hooks
