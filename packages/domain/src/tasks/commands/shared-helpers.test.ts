@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { createMock } from "../../../../../src/utils/test-utils/mocking";
+import { FakePersistenceProvider } from "../../persistence/fake-persistence-provider";
 import type { TaskServiceInterface } from "../taskService";
 import {
   resolveTaskService,
@@ -109,6 +110,36 @@ describe("resolveTaskService", () => {
     await resolveTaskService(deps, {}, BOTH);
 
     expect(factory).toHaveBeenCalledWith({ workspacePath: "/fallback", backend: undefined });
+  });
+
+  test("does not read deps.resolveRepoPath when a main workspace path is produced", async () => {
+    const factory: InjectedTaskServiceFactory = mockOf(async () => makeService("factory"));
+    const deps: TaskServiceResolutionDeps = {
+      createConfiguredTaskService: factory,
+      resolveMainWorkspacePath: async () => "/main",
+    };
+    Object.defineProperty(deps, "resolveRepoPath", {
+      get() {
+        throw new Error("resolveRepoPath must not be read");
+      },
+    });
+
+    await resolveTaskService(deps, {}, BOTH);
+
+    expect(factory).toHaveBeenCalledWith({ workspacePath: "/main", backend: undefined });
+  });
+
+  test("builds the real default service from the persistence provider when no factory is injected", async () => {
+    const service = await resolveTaskService(
+      {
+        persistenceProvider: new FakePersistenceProvider(),
+        resolveMainWorkspacePath: async () => "/test/workspace",
+      },
+      {},
+      BOTH
+    );
+
+    expect(service.getWorkspacePath()).toBe("/test/workspace");
   });
 
   test("mainWorkspacePath=false never reads or calls resolveMainWorkspacePath", async () => {

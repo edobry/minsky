@@ -122,10 +122,14 @@ export async function resolveTaskService(
   if (deps?.taskService) return deps.taskService;
 
   const mainPath = honor.mainWorkspacePath ? await deps?.resolveMainWorkspacePath?.() : undefined;
-  const repoResolver =
-    (honor.repoPathOverride ? deps?.resolveRepoPath : undefined) || resolveRepoPath;
+  // Resolver selection stays on the right of `??` so deps.resolveRepoPath is only
+  // read when no main workspace path was produced, as in the original blocks.
   const workspacePath =
-    mainPath ?? (await repoResolver({ session: params.session, repo: params.repo }));
+    mainPath ??
+    (await ((honor.repoPathOverride ? deps?.resolveRepoPath : undefined) || resolveRepoPath)({
+      session: params.session,
+      repo: params.repo,
+    }));
 
   return deps?.createConfiguredTaskService
     ? await deps.createConfiguredTaskService({ workspacePath, backend: params.backend })
