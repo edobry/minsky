@@ -7,7 +7,11 @@
 import { resolveRepoPath as resolveRepoPathBase } from "../../repo-utils";
 import type { SessionProviderInterface } from "../../session/index";
 import type { BasePersistenceProvider } from "../../persistence/types";
-import type { TaskServiceInterface, TaskServiceOptions } from "../taskService";
+import {
+  createConfiguredTaskService,
+  type TaskServiceInterface,
+  type TaskServiceOptions,
+} from "../taskService";
 
 // Re-export task status constants and schemas for callers that import from taskCommands
 export { TASK_STATUS } from "../taskConstants";
@@ -67,9 +71,57 @@ export function requirePersistence(
 /**
  * Factory signature for the test-injection seam. Persistence is NOT required
  * here because test mocks don't use it — they return pre-built mock services.
- * The real `createConfiguredTaskServiceImpl` requires persistence and is called
+ * The real `createConfiguredTaskService` requires persistence and is called
  * directly on the production path with `requirePersistence(deps?.persistenceProvider)`.
  */
 export type InjectedTaskServiceFactory = (
   options: Omit<TaskServiceOptions, "persistenceProvider">
 ) => Promise<TaskServiceInterface>;
+
+/**
+ * Dependencies a task command may inject to control how its task service is
+ * resolved. Every field is optional; each command's own `deps` type is a
+ * structural subset of this one.
+ */
+export interface TaskServiceResolutionDeps {
+  taskService?: TaskServiceInterface;
+  createConfiguredTaskService?: InjectedTaskServiceFactory;
+  persistenceProvider?: BasePersistenceProvider;
+  resolveRepoPath?: typeof resolveRepoPath;
+  resolveMainWorkspacePath?: () => Promise<string>;
+}
+
+/**
+ * Resolve the task service a command should use.
+ *
+ * Precedence: an injected `deps.taskService` wins. Otherwise the workspace path
+ * is `deps.resolveMainWorkspacePath()` when that returns a value, else
+ * `(deps.resolveRepoPath ?? resolveRepoPath)({ session, repo })`. The service is
+ * then built by `deps.createConfiguredTaskService` when injected, or by the real
+ * `createConfiguredTaskService` with the (required) persistence provider.
+ *
+ * `createDefault` is the production factory; it is a parameter only so tests can
+ * observe the default branch without constructing a real task service.
+ */
+export async function resolveTaskService(
+  deps: TaskServiceResolutionDeps | undefined,
+  params: { session?: string; repo?: string; backend?: string },
+  createDefault: typeof createConfiguredTaskService = createConfiguredTaskService
+): Promise<TaskServiceInterface> {
+  if (deps?.taskService) return deps.taskService;
+
+  const workspacePath =
+    (await deps?.resolveMainWorkspacePath?.()) ??
+    (await (deps?.resolveRepoPath || resolveRepoPath)({
+      session: params.session,
+      repo: params.repo,
+    }));
+
+  return deps?.createConfiguredTaskService
+    ? await deps.createConfiguredTaskService({ workspacePath, backend: params.backend })
+    : await createDefault({
+        workspacePath,
+        backend: params.backend,
+        persistenceProvider: requirePersistence(deps?.persistenceProvider),
+      });
+}

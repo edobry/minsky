@@ -43,6 +43,7 @@ import {
   resolveRepoPath,
   normalizeTaskIdInput,
   requirePersistence,
+  resolveTaskService,
   type InjectedTaskServiceFactory,
 } from "./shared-helpers";
 import type { BasePersistenceProvider } from "../../persistence/types";
@@ -84,27 +85,11 @@ export async function listTasksFromParams(
     assertKnownKind(validParams.kind);
 
     // Use DI-provided taskService when available
-    let taskService = deps?.taskService;
-    if (!taskService) {
-      // Prefer injected main workspace path for tests; otherwise resolve from repo
-      const workspacePath =
-        (await deps?.resolveMainWorkspacePath?.()) ??
-        (await resolveRepoPath({
-          session: validParams.session,
-          repo: validParams.repo,
-        }));
-
-      taskService = deps?.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps?.persistenceProvider),
-          });
-    }
+    const taskService = await resolveTaskService(deps, {
+      session: validParams.session,
+      repo: validParams.repo,
+      backend: validParams.backend,
+    });
 
     // Resolve project scope (ADR-021, mt#2416; ported from the former tasks.ts-only
     // duplicate — mt#2783; routed through the shared read-scope helper by mt#5155 so
@@ -282,26 +267,11 @@ export async function getTaskStatusFromParams(
     const validParams = taskStatusGetParamsSchema.parse(paramsWithQualifiedId);
 
     // Use DI-provided taskService when available
-    let taskService = deps?.taskService;
-    if (!taskService) {
-      const workspacePath =
-        (await deps?.resolveMainWorkspacePath?.()) ??
-        (await (deps?.resolveRepoPath || resolveRepoPath)({
-          session: validParams.session,
-          repo: validParams.repo,
-        }));
-
-      taskService = deps?.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps?.persistenceProvider),
-          });
-    }
+    const taskService = await resolveTaskService(deps, {
+      session: validParams.session,
+      repo: validParams.repo,
+      backend: validParams.backend,
+    });
 
     // Get the task
     const task = await taskService.getTask(validParams.taskId);
@@ -352,25 +322,11 @@ export async function getTaskSpecContentFromParams(
     const taskId = taskIdString;
 
     // Use DI-provided taskService when available
-    let taskService = deps.taskService;
-    if (!taskService) {
-      const resolveRepo = deps.resolveRepoPath || resolveRepoPath;
-      const workspacePath = await resolveRepo({
-        session: validParams.session,
-        repo: validParams.repo,
-      });
-
-      taskService = deps.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps.persistenceProvider),
-          });
-    }
+    const taskService = await resolveTaskService(deps, {
+      session: validParams.session,
+      repo: validParams.repo,
+      backend: validParams.backend,
+    });
 
     // Delegate to service which reads spec content from the backend
     const result = await taskService.getTaskSpecContent(taskId, validParams.section);
