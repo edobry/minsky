@@ -73,8 +73,10 @@ I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
 rebuilt`, `for you`). Unlike the other four surfaces this one is log-only:
    on a match it appends a record to the `operator-instruction-trigger`
    calibration stream and injects no reminder. Its own skip variable is
-   `MINSKY_SKIP_OPERATOR_INSTRUCTION_TRIGGER`, which skips both detection and
-   the calibration write; `MINSKY_ACK_SUBSTRATE_BYPASS` does not govern it.
+   `MINSKY_SKIP_OPERATOR_INSTRUCTION_TRIGGER`, which skips only this
+   surface's detection and calibration write. `MINSKY_ACK_SUBSTRATE_BYPASS`
+   returns before any detection runs, so it also suppresses this surface's
+   calibration record along with the other four.
    The canonical response it points at is doing the step yourself, or filing
    the automation gap (`decision-defaults.mdc §Turnkey, not portal`).
 

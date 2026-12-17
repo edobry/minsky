@@ -164,7 +164,7 @@ a separate follow-up — not SQLite, and not the `DatabaseStorage` abstraction.
 - **Memory:** the Postgres-via-Supabase default datastore (ADR-002 builds on it);
   vector/search index is derived data (informs the transcripts/vector treatment,
   ADR-013); architecture patterns — "no DI fallbacks", "complete alignment before
-  deletion").
+  deletion".
 - **Key code (evidence):** `packages/domain/src/session/session-db-adapter.ts` (sole `getStorage()`
   consumer); `packages/domain/src/persistence/types.ts` (capability tiers); `.../ask/repository.ts`,
   `.../pr-watch/repository.ts`, `.../ask/wake-pending-repository.ts` (Shape 1 reference);
