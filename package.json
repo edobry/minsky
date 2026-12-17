@@ -51,6 +51,7 @@
     "check:agent-tool-provisioning": "bun run scripts/check-agent-tool-provisioning.ts",
     "prepublishOnly": "bun run build",
     "lint": "eslint .",
+    "lint:tests": "bun scripts/check-placeholder-tests.ts",
     "lint:strict": "eslint . --max-warnings=0",
     "lint:fix": "eslint . --fix",
     "prepare": "husky",

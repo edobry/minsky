@@ -38,20 +38,7 @@ jobs:
         run: bun install
 
       - name: Detect placeholder tests
-        run: |
-          # Check for bare expect(true).toBe(true) placeholder assertions
-          if grep -r --exclude-dir=node_modules "expect(true)\.toBe(true)" --include="*.test.ts" --include="*.test.js" .; then
-            echo "::error::Placeholder assertions detected (expect(true).toBe(true)). Please replace with real assertions."
-            exit 1
-          fi
-
-          # Check for tests explicitly marked as placeholders via comments
-          if grep -r --exclude-dir=node_modules "// [Pp]laceholder\|// TODO.*test\|// FIXME.*test" --include="*.test.ts" --include="*.test.js" .; then
-            echo "::error::Placeholder test comments detected. Please implement proper tests."
-            exit 1
-          fi
-
-          echo "No placeholder tests detected."
+        run: bun run lint:tests
 
       # mt#4779 — a newly ADDED test file that executes none of the PR's changed
       # lines is vacuous by construction. Log-only (calibration-first per
