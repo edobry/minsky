@@ -2,9 +2,8 @@
 
 ## Status
 
-**Accepted** — 2026-08-24. Decided by the principal in answer to
-[ask#8004](minsky://ask/f022e484-6047-44ad-8c2f-a6200064cb11), option
-`Postgres lines now, object storage later as a cold tier` (responded 2026-08-24T15:07:59Z).
+**Accepted** — 2026-08-24. Decided by the principal, choosing the option
+`Postgres lines now, object storage later as a cold tier` (2026-08-24).
 **Supersedes the mechanism of ADR-025**, which remains in the corpus as decision lineage and is
 marked `Superseded by` at its own `## Status`.
 
@@ -38,7 +37,7 @@ meanwhile, is incremental. An immutable store plus incremental capture means the
 every prefix of every session. At the observed ~69 captures per session that projects to roughly 35x
 the final corpus size — about 100 GB against the 1.4 GB the design was meant to relieve. Resolving
 the contradiction means abandoning either no-delete or capture-time upload, and either is a new
-decision rather than an amendment; mem#1107 records that conclusion.
+decision rather than an amendment.
 
 **Nothing had been built on it.** `putRaw`'s only callers are `scripts/transcript-archive/smoke.ts`
 and its unit tests. The retention projection is therefore a projection about an
@@ -56,13 +55,13 @@ because Supabase Storage supports no S3 lifecycle configuration either).
   front of any second store. ADR-025 cleared that bar on an argument this decision reverses — see
   `## Consequences → The second-store bar, re-derived`.
 - **Measured cost of the Postgres option.** The lines table expands the raw corpus by **1.714x**
-  over a 21-session stratified sample, projecting roughly +1 GB (mem#773). **Read that figure with
+  over a 21-session stratified sample, projecting roughly +1 GB. **Read that figure with
   its decay caveat:** it was measured before a write-amplification defect was fixed that some of
-  mem#773's neighbouring numbers were partly measuring. The 1.714x
+  the neighbouring numbers were partly measuring. The 1.714x
   expansion is a size ratio and is not affected by that fix; the surrounding update counts are.
 - **A second live consumer for the bucket.** The file-upload payload on an ask needs object
   storage for a non-transcript reason. This is the agent's reasoning, not part of the decision: it
-  comes from ask#8004's option _description_, which is agent-authored. The principal endorsed the
+  comes from the option's _description_, which is agent-authored. The principal endorsed the
   option's **label**, which commits to object storage surviving as a later cold tier and certifies
   nothing about the file-upload work.
 - **Answerability is untouched either way.** The governing constraint (principal, 2026-07-01) — that
@@ -71,7 +70,7 @@ because Supabase Storage supports no S3 lifecycle configuration either).
 
 ## Options considered
 
-These are ask#8004's four, as presented to the principal.
+These are the four options as presented to the principal.
 
 - **Postgres lines now, object storage later as a cold tier (CHOSEN).** The insert-only table is the
   live landing zone; the archive is re-scoped to a one-way seal-at-close tier. Keeps the bucket work.
@@ -96,7 +95,7 @@ These are ask#8004's four, as presented to the principal.
 | **Legacy blob backfill**            | Existing `agent_transcripts` blobs must be archived to object storage before the column can be dropped                   | **Re-point, do not close.** The backfill is still needed — the surviving blobs are the only copy for the sessions whose JSONL is gone — but its destination becomes the lines table. Its `harness='legacy'` handling decision (pre-extracted `TranscriptMessage[]`, not raw JSONL) carries over unchanged. |
 | **Disaster-recovery posture**       | Supabase database backups do not cover Storage objects, so an unbacked bucket would hold the only copy of the raw corpus | **Survives, re-scoped; stops gating.** The raw corpus moves into Postgres, so the bucket is no longer the only copy and this task no longer gates the blob drop. It becomes the owner of the DR question the new posture raises — see below.                                                               |
 | **Bucket provisioning**             | Bucket provisioning is a transcript-storage prerequisite                                                                 | **Not orphaned; re-justified.** Provisioning survives, because the bucket survives. Its justification moves from transcripts to the file-upload payload, which is the tier that now needs it live.                                                                                                         |
-| **Ask file-upload payload storage** | Its storage half was gated on ask#8004 rather than decided independently                                                 | **Ungated.** Object storage exists and the live transcript path no longer needs it, so the file-upload work may claim the bucket without re-arguing the second-store bar from scratch — the bar is cleared below, for the cold tier, and its own use rides on the same store.                              |
+| **Ask file-upload payload storage** | Its storage half was gated on this decision rather than decided independently                                            | **Ungated.** Object storage exists and the live transcript path no longer needs it, so the file-upload work may claim the bucket without re-arguing the second-store bar from scratch — the bar is cleared below, for the cold tier, and its own use rides on the same store.                              |
 
 ### What changes for two other ADRs
 
@@ -111,7 +110,7 @@ reads as a task-graph event rather than a corpus one.
   content-risk surface moves inside the database, where ordinary query paths can reach it. That
   widens who must not leak it; it does not change where ADR-040's gate binds.
 - **ADR-044** (_An entity thread's agent turns derive from the harness transcript_, **Accepted**
-  2026-08-19, decided by the principal via ask#9257) — cites ADR-025 as precedent: _"ADR-025 decided
+  2026-08-19, decided by the principal) — cites ADR-025 as precedent: _"ADR-025 decided
   for the transcript subsystem that the raw transcript is the immutable system of record and Postgres
   is a rebuildable derived index. This ADR applies that same stance one layer up."_ **Its decision is
   unaffected; that one citation no longer holds as written.** The half ADR-044 actually relies on —
@@ -196,8 +195,8 @@ A reader who doubts any row runs its check rather than re-deriving the argument.
 
 ### Also true
 
-- Postgres grows by roughly +1 GB for the raw corpus (1.714x expansion — mem#773, with the decay
-  caveat in `## Decision drivers`). Against a database measured at 7,422 MB (mem#1207),
+- Postgres grows by roughly +1 GB for the raw corpus (1.714x expansion, with the decay
+  caveat in `## Decision drivers`). Against a database measured at 7,422 MB,
   and an 8 GB Pro figure that is an overage charge at $0.125/GB rather than a wall.
 - ADR-025's **promoted-column register** survives intact, along with both properties it requires
   (derived at parse time, backfilled by re-parse). The register's reason for existing does not depend
@@ -214,8 +213,7 @@ A reader who doubts any row runs its check rather than re-deriving the argument.
   trigger is a promise that never fires. **Owners:** the bucket-provisioning work for provisioning, the disaster-recovery posture task for
   the durability posture it serves. Neither is scheduled by this ADR.
 - **Whether to buy point-in-time recovery, or keep an independent copy gating the move.** A paid plan
-  upgrade is a vendor commitment reserved to the principal. Routed as
-  [ask#9995](minsky://ask/af68c3e5-a676-4610-bf65-8493311232fd), owned by the disaster-recovery
+  upgrade is a vendor commitment reserved to the principal. Routed to the principal as an open question, owned by the disaster-recovery
   posture task. This record states the measured posture and does not pre-empt the answer; the
   answer decides only whether that task's re-scope leaves it gating.
 - **The ingest mechanism itself** — table shape, ordinal assignment, idempotency under re-ingest and
@@ -232,9 +230,4 @@ ADR-017 (capture triggers), ADR-018 (canonical persistence pattern + require-Pos
 decision moves toward rather than away from), ADR-013 (filtered vector search), ADR-002 (persistence
 providers), ADR-040 and ADR-044 (both inherit ADR-025 — see `## Consequences`).
 
-**Decision record:** ask#8004 (the principal decision this ADR formalizes, answered 2026-08-24);
-ask#9995 (the open DR question this ADR does not settle).
-
-**Memory:** mem#1207 (fresh 2026-08-22 measurements) · mem#1107 (the three Fable advisories and the
-prior-art survey, relayed-vs-verified marked) · mem#773 (write amplification and the 1.714x
-expansion, with its measurement-decay header) · mem#1233 (the handoff carrying this decision).
+**Decision record:** the principal decision this ADR formalizes was made 2026-08-24; the open disaster-recovery question is not settled here.

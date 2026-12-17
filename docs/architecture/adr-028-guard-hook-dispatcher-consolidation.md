@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-07-07). D3's override-var consolidation re-confirmed 2026-08-20 (ask#9323); Phase 7's
+Accepted (2026-07-07). D3's override-var consolidation re-confirmed 2026-08-20; Phase 7's
 execution is separate, tracked work. The measured population and the rest of the decision live in D3's
 status note — deliberately not restated here, because that number moves and two copies drift.
 
@@ -380,7 +380,7 @@ mints another bespoke var.
 was accepted, 99 at the latest measurement (2026-08-22) — roughly triple the surface D3 exists to
 collapse to 1.
 
-**The decision was put to the operator as ask#9323 and answered 2026-08-20: "Consolidate to one
+**The decision was put to the operator and answered 2026-08-20: "Consolidate to one
 variable."** D3 stands as written and Phase 7's override-var retirement is to be executed; a
 separate task owns it, including a ratchet that fails the build when a new `operator-override`
 entry appears, so the count cannot resume growing after the migration.

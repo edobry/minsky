@@ -43,7 +43,7 @@ Four calls, decided together:
 Handoffs between conversations were memory records. Three measured failures drove reification:
 the principal hand-carrying (and once corrupting) handoff text between chat windows (2026-07-17);
 two handoff memories independently nominating the same task to two tabs while a third owned it —
-a real double-preemption that took a task to DONE out from under its owner (2026-08-24, mem#1231);
+a real double-preemption that took a task to DONE out from under its owner (2026-08-24);
 and a handoff asserting it had created a memory that does not exist, relayed through three surfaces
 unverified. A grooming use-case was added by the principal: a curator bundles open
 backlog tasks with a briefing for any agent to claim — same entity, no predecessor.

@@ -15,7 +15,7 @@ Originally **ACCEPTED** 2026-07-08.
 **Do not implement from this record.** ADR-045 reverses the mechanism below: an insert-only
 `transcript_lines` table in Postgres becomes the live landing zone, and object storage is re-scoped
 from the immutable system of record to a one-way cold seal-at-close tier. The principal decided this
-in answer to ask#8004 on 2026-08-24.
+on 2026-08-24.
 
 **What is superseded, and what still stands.** Superseded: `## Decision`, the upload-then-parse
 capture path, and the `## Consequences` items that depend on the archive being the live landing zone.
@@ -27,7 +27,7 @@ lineage; the two corrections are unaltered in substance.
 
 Why a new record rather than an amendment: this ADR's own text declares archive objects immutable
 while capture is incremental, so resolving that contradiction means abandoning either no-delete or
-capture-time upload — a new decision either way. mem#1107 records that conclusion.
+capture-time upload — a new decision either way.
 
 ## Corrections
 
@@ -56,9 +56,8 @@ that would hold the only copy of the raw transcripts for ~60% of sessions. Not h
 off-Supabase mirror of the archive.
 
 Criterion (d) is only partially met, the off-Supabase mirror is outstanding, and ADR-045 is the
-authoritative decision (see Status; the choice was put to the principal as
-[ask#8004](minsky://ask/f022e484-6047-44ad-8c2f-a6200064cb11), with an in-Postgres `transcript_lines`
-alternative whose storage cost was measured in mem#773).
+authoritative decision (see Status; the choice was put to the principal, with an
+in-Postgres `transcript_lines` alternative whose storage cost was measured).
 
 ### 2026-08-18 — the lifecycle-policy leg of the `pg_largeobject` rejection does not hold on Supabase
 
@@ -75,7 +74,7 @@ between them.
 Scope note: this is a SECOND instance of the same defect class as the correction above — an unverified
 factual premise about Supabase load-bearing in this ADR's reasoning. It records the verified fact and
 stops there. It does NOT re-weigh the two remaining legs (backup-set consumption, independent HTTP URL),
-and it does NOT revisit the decision; that is [ask#8004](minsky://ask/f022e484-6047-44ad-8c2f-a6200064cb11).
+and it does NOT revisit the decision, which the principal made.
 
 ## Context
 
@@ -261,7 +260,7 @@ from convention:
    - A skip-if-unchanged guard on that upsert must list every promoted column, or the sweep skips
      unchanged rows and populates nothing — silently, still reporting success.
    - Running the sweep corpus-wide is a bulk shared-state operation, not a step inside a feature
-     PR: ~327k rows at ~9.5–17.5s per 100-row chunk (mem#950); it needs its own authorized run.
+     PR: ~327k rows at ~9.5–17.5s per 100-row chunk (measured); it needs its own authorized run.
 
 ## Cross-references
 

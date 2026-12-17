@@ -1,6 +1,6 @@
 # ADR-033: Install channel for the Minsky CLI
 
-**Status:** Accepted (ask#6804 answered "(a) npm/bun global package" by the principal, 2026-08-03T21:52Z)
+**Status:** Accepted (the principal chose "(a) npm/bun global package", 2026-08-03)
 **Date:** 2026-08-03
 
 > **Package name: `@edobry/minsky`, not `minsky`.**
@@ -132,8 +132,8 @@ Update it in the same change that cuts a release._
 
 ## Relationship to the hosted/self-host fork
 
-This ADR decides the **local CLI install channel only**. The hosted deployment path — the Railway image (cli-entry "Profile B", which builds the bundle at image-build time and never uses an install channel) and the harness-host program (mem#524) — is a separate distribution question, deliberately untouched here.
+This ADR decides the **local CLI install channel only**. The hosted deployment path — the Railway image (cli-entry "Profile B", which builds the bundle at image-build time and never uses an install channel) and the harness-host program — is a separate distribution question, deliberately untouched here.
 
 ## Cross-references
 
-Hook provisioning + resolver · migrations triad precedent · `scripts/cli-entry.ts` bin-entry install profiles · release version automation (coordinate) · tray app distribution (orthogonal artifact) · skill distribution (adjacent asset class) · mem#340 (progressive adoption T0 presumes an install channel).
+Hook provisioning + resolver · migrations triad precedent · `scripts/cli-entry.ts` bin-entry install profiles · release version automation (coordinate) · tray app distribution (orthogonal artifact) · skill distribution (adjacent asset class).

@@ -20,7 +20,7 @@ reversal.
 ingested before `CREDENTIAL_SCRUB_CUTOFF_ISO` (`2026-07-18T00:00:00.000Z`) unless the caller asserts
 `verifiedRescrubbed`. The cutoff is the date a sweep confirmed the stored corpus scrubbed to
 residue=0 — that sweep found all four live Minsky-config API keys in plaintext across 35
-conversations (mem#634), so the risk it addresses is real and measured, not hypothetical.
+conversations, so the risk it addresses is real and measured, not hypothetical.
 
 The gate was written for ONE caller: `exportGourceLog`, which writes a file. Later surfaces
 inherited it by proximity rather than by decision, and the surfaces reading stored transcripts
@@ -115,4 +115,3 @@ is rejected, this is the branch to take; the reversal is mechanical.
 - The credential scrubber and the sweep that set the cutoff; the passkey gate; share links.
 - Live secrets reaching transcripts via `ps` output are upstream of this gate: that is about what
   ENTERS the corpus, where this ADR is about what leaves it. Not handled yet.
-- mem#634 — the triage that measured the leak this cutoff responds to.
