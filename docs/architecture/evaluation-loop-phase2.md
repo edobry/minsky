@@ -1,12 +1,12 @@
 # Evaluation-loop Phase 2 (recurrence-after-done + the rationalization review)
 
-Architecture reference for mt#2901, Phase 2 of the evaluation-loop RFC (Notion
-`392937f0-3cb4-8188-aad6-d7d041de814b`, Accepted 2026-07-08). Companion to
+Architecture reference for Phase 2 of the evaluation-loop RFC (Notion
+`392937f0-3cb4-8188-aad6-d7d041de814b`, Accepted). Companion to
 `docs/architecture/evaluation-loop-fire-log.md` (Phase 1: fire-log instrumentation,
 canaries, the legacy-calibration adapter — all data sources this document's
 mechanisms consume).
 
-Phase 2 ships two things per the RFC's Part 2 and Part 3:
+Phase 2 consists of two things per the RFC's Part 2 and Part 3:
 
 1. The `/retrospective` skill's **recurrence-after-DONE contradiction check** —
    `.minsky/skills/retrospective/SKILL.md`.
@@ -18,7 +18,7 @@ convention**, described first below since both mechanisms consume it.
 
 ## Family-membership metadata convention
 
-**Open question the RFC left for this task:** "The exact shape of the
+**Open question the RFC left for Phase 2:** "The exact shape of the
 family-to-fix-task registry field (task metadata is the substrate; the schema
 needs a design pass in Phase 2)."
 
@@ -42,7 +42,7 @@ needs a design pass in Phase 2)."
   versioned, structured substrate), not in memory tags." A task row is a durable,
   status-machine-governed record; a memory-entry free-text tag is not.
 
-No new schema, migration, or backend capability was needed — this is a **convention
+No new schema, migration, or backend capability is needed — this is a **convention
 on an existing field**, not new infrastructure (per the RFC's Position #2: "build
 almost nothing new").
 
@@ -57,9 +57,9 @@ almost nothing new").
     (e.g. `family:causal-premise-detector`). This is a deliberate design choice: it
     lets the rationalization review join family data directly onto a panel row by
     `guardName === familySlug`, with no separate name-mapping table to keep in sync
-    (avoiding a repeat of `calibration-sweep.ts`'s `CALIBRATION_NAME_TO_GUARD_NAME`
-    staleness class — see that module's own doc comment on the mt#2889 PR #2012 R1
-    incident where a registry addition landed after the map was written).
+    (avoiding the staleness class of `calibration-sweep.ts`'s
+    `CALIBRATION_NAME_TO_GUARD_NAME`, where a registry addition landing after the
+    map was written leaves the map stale — see that module's own doc comment).
   - **Multi-guard or non-guard families** (a rule, a process step, a pattern
     spanning several enforcement points): a short kebab-case description of the
     pattern, matching the naming already used in `/retrospective`'s Step 3
@@ -89,11 +89,10 @@ warns against). Instead:
   to add one — the incident is freshly classified, the family name (if any) is
   already known from Step 3's family-level recurrence check, and the citation is
   already being verified for liveness.
-- **This task's worked example is the corpus's first two entries.** `mt#2216`
-  (`family:causal-premise-detector`, the original fix, DONE 2026-06-08) and
-  `mt#2832` (`family:causal-premise-detector`, the recurrence-discovery task, DONE
-  2026-07-16) were tagged during this task's implementation — see the worked
-  example in the skill file and the rationalization review's real output.
+- **The worked example is the corpus's first two entries.** Two tasks carry
+  `family:causal-premise-detector`: the original fix and the recurrence-discovery
+  task, both DONE — see the worked example in the skill file and the
+  rationalization review's real output.
 - **No task is required to carry a family tag.** The rationalization review's
   `recurrencesSinceDone` panel column is `"n/a"` for every guard with no
   family-tagged task on file — an honest "no data yet," never a silent zero.
@@ -106,17 +105,16 @@ T" timestamp — `Task.updatedAt` is a generic last-modification timestamp, bump
 
 - Tagging a task for family membership **after** it reaches DONE resets the anchor
   used for `recurrencesSinceDone` to "the tagging time," not the true DONE
-  transition time — this happened to this task's own worked example (`mt#2216`'s
-  `updatedAt` moved from 2026-06-08 to the moment it was tagged during mt#2901's
-  implementation).
+  transition time — this happened to the worked example's original fix task, whose
+  `updatedAt` moved to the moment it was tagged.
 - The practical effect is a **conservative undercount**, never an inflated one: the
   review only counts fires strictly after the (later, artificial) anchor, so it
   reports fewer recurrences than a true DONE-date anchor would — it cannot show
   phantom recurrences that didn't happen.
 - **Does NOT cover:** recovering the true historical DONE-transition timestamp for
-  a task tagged well after the fact. **Owner:** no task filed yet for a distinct
-  `doneAt`/status-history column — this is a gap, not a resolved concern; a future
-  task should add one if `recurrencesSinceDone` precision becomes load-bearing for
+  a task tagged well after the fact. Not handled yet: there is no distinct
+  `doneAt`/status-history column — this is a gap, not a resolved concern; one
+  should be added if `recurrencesSinceDone` precision becomes load-bearing for
   a disposition decision (today it is one column among several judgment-free
   signals, not the sole trigger — the retrospective-skill check below does not
   depend on this timestamp at all, only on the DONE/not-DONE state).
@@ -133,7 +131,7 @@ the fix task is DONE and the incident pattern just recurred."
 `.minsky/skills/retrospective/SKILL.md` Step 5 already ran a liveness check on
 every cited structural-fix task (`{TODO,PLANNING,READY,IN-PROGRESS,IN-REVIEW}` =
 alive; `{CLOSED,DONE,BLOCKED}` = dead-as-target) — and already NOTED, in prose,
-that a DONE citation whose pattern recurred is stale. Phase 2 promotes that note
+that a DONE citation whose pattern recurred is stale. The check promotes that note
 into a **first-class, mandatory output section** ("Recurrence-after-DONE") with a
 structural test: the cited task's status is DONE, **and** it carries a
 `family:<slug>` tag matching the current incident's family. When both hold, the
@@ -147,30 +145,29 @@ patch — rather than treating the per-surface fix as sufficient on its own.
   DONE, where that task (or another task in the same family) carries a
   `family:<slug>` tag matching the slug the current incident's failure pattern
   resolves to.
-- The worked example below (mt#2216 → mt#2832) is exactly this case, walked
-  through step by step.
+- The worked example (the original fix task and the recurrence-discovery task in
+  the `family:causal-premise-detector` family) is exactly this case.
 
 ### Does NOT cover
 
 - **Recurrences that never trigger a `/retrospective` invocation.** The RFC names
   a backstop for this: "a periodic sweep over family-linked memories... for
-  recurrences that never pass through a retrospective." That sweep is **NOT
-  implemented by this task** — it is explicitly out of scope (this task's Scope
-  section: the skill extension, the metadata convention, the first review run, the
-  cadence recommendation; not a new standing sweep mechanism). **No owner task is
-  filed yet for the periodic-sweep backstop** — this is a real gap, not a
+  recurrences that never pass through a retrospective." That sweep is **not
+  implemented yet** — Phase 2 consists of the skill extension, the metadata
+  convention, the first review run, and the cadence recommendation, not a standing
+  sweep mechanism. **No owner is assigned to the periodic-sweep backstop** — this is a real gap, not a
   resolved concern, and per `CLAUDE.md §Recovery layer spec discipline` it is
   named here explicitly rather than left implicit. The rationalization review
   (below) is a PARTIAL substitute in the interim: its `recurrencesSinceDone`
   column surfaces continued fires for family-tagged guards regardless of whether a
   retrospective ever ran — but only for guards with a family tag already on file,
   and on the review's cadence (quarterly), not in near-real-time.
-- **A cited DONE task with no family tag yet.** The pre-existing Step 5 prose note
+- **A cited DONE task with no family tag yet.** The Step 5 prose note
   ("the citation is stale... perpetuates the false-cover") still fires — the
   retrospective still flags the DONE-but-recurred situation in prose — but the
   new **structured** "Recurrence-after-DONE" section, with its containment-failure
   recommendation requirement, needs the family-tag match to fire. This degrades
-  gracefully (the old behavior is a strict subset of the new), not silently: the
+  gracefully (the prose-only behavior is a strict subset of the structured one), not silently: the
   retrospective's Step 5 output should still name the gap even without a tag
   match, and per the migration path above, this is the moment to add the tag.
 - **A family whose current incident's slug cannot be determined** (Step 3's
@@ -188,10 +185,9 @@ duplicate.
 ### Integration choice
 
 **A standalone script** (`scripts/rationalization-review.ts`), not a new
-`observability.*`/`calibration.*` shared command. Per this task's spec ("pick the
-cheaper integration and note it"): the review needs three real-world read
+`observability.*`/`calibration.*` shared command. This is the cheaper integration: the review needs three real-world read
 surfaces — the fire-log, the full guard-canary suite, and `GUARD_REGISTRY` — that
-`scripts/run-guard-canaries.ts` (mt#2889) already proves the wiring pattern for,
+`scripts/run-guard-canaries.ts` already proves the wiring pattern for,
 and it runs on a periodic/manual cadence (quarterly per the RFC), not as an
 interactive CLI/MCP command a user invokes ad hoc. Registering a new shared
 command would add Zod-schema-and-registry boilerplate for a mechanism whose
@@ -252,12 +248,13 @@ produces only a report is recorded as a **failed** review in its own fire-log."
 
 ## First review record (2026-07-18)
 
-Run against the real corpus (`~/.local/state/minsky/fire-log.jsonl` + the six
-legacy calibration logs) on 2026-07-18, after tagging `mt#2216`/`mt#2832` with
-`family:causal-premise-detector`. This section is the durable, in-repo record
-the RFC calls for ("its own execution is fire-logged... must end in explicit
-decisions") — the three artifacts below (panel output, ask id, fire-log line)
-are independently verifiable, not just PR-body prose.
+The review was run against the real corpus (`~/.local/state/minsky/fire-log.jsonl`
+
+- the six legacy calibration logs), after tagging the original fix
+  and recurrence-discovery tasks with `family:causal-premise-detector`. This section is the durable, in-repo record
+  the RFC calls for ("its own execution is fire-logged... must end in explicit
+  decisions") — the three artifacts below (panel output, ask id, fire-log line)
+  are independently verifiable, not just PR-body prose.
 
 ### Summary
 
@@ -268,7 +265,7 @@ are independently verifiable, not just PR-body prose.
 - **23 guards auto-affirmed**; **20 outliers** — of which 19 are `canary-missing`
   (every one of them is a pre-commit pipeline step: `code-formatting`,
   `compile-check`, `type-check`, `unit-tests`, `eslint-validation`, etc. — these
-  were never in scope for the mt#2889 canary mechanism, which covers
+  were never in scope for the canary mechanism, which covers
   `GUARD_REGISTRY` + standalone dispatcher guards, not the pre-commit pipeline) and
   **one** (`causal-premise-detector`) is `recurrence-since-done` — the worked
   example, confirmed live.
@@ -277,7 +274,7 @@ are independently verifiable, not just PR-body prose.
 
 **Caveat surfaced by this first run, carried into the routed ask:** the
 canary-missing outliers are overwhelmingly a coverage-scope artifact (pre-commit
-steps were out of scope for mt#2889's canary declarations), not a signal that 19
+steps were out of scope for the canary declarations), not a signal that 19
 guards are actually broken. The routed ask treats this as ONE grouped outlier
 rather than 19 individually-argued ones, per the RFC's "guards packaged... reduces
 notification overhead" intent — flagging it explicitly rather than letting a large
@@ -290,11 +287,10 @@ signals (auto-affirm vs. outlier, and why) are stable across that drift.
 
 ### The routed ask (durable id)
 
-`direction.decide` ask **`c8fc1f97-f062-4da0-8b51-f367504738c2`** (filed
-2026-07-18) — the 22 auto-affirmed guards in one summary line, plus two
+The review files one `direction.decide` ask — the 22 auto-affirmed guards in one summary line, plus two
 outlier groups (the canary-missing pre-commit-scope gap; `causal-premise-detector`'s
 recurrence-since-done) each with flip/tune/retire/affirm options. Independently
-queryable: `mcp__minsky__asks_list` / `asks_respond` with this id.
+queryable: `mcp__minsky__asks_list` / `asks_respond`.
 
 ### The self-review fire-log record
 
@@ -388,7 +384,7 @@ First review: holding the RFC's quarterly (90-day) initial cadence. Observed vol
 CAVEAT (recurrencesSinceDone): the anchor timestamp is the family-tagged fix task's `updatedAt` — ANY subsequent edit to that task (including the family-tag edit itself) bumps it, so this count is a CONSERVATIVE UNDERCOUNT relative to the true DONE-transition time, never inflated. Affects: causal-premise-detector. Full explanation: docs/architecture/evaluation-loop-phase2.md "Known limitation."
 ```
 
-Note this re-run (post-R1-fixes, after `--execute` had already appended one
+Note this re-run (after `--execute` had already appended one
 `rationalization-review` self-record) shows a 45th "guard" —
 `rationalization-review` itself, canary-missing (it is a review tool, not a
 guard; no canary is expected) — and `causal-premise-detector`'s
@@ -407,13 +403,12 @@ unchanged and stable.
   extension + worked example.
 - `src/domain/calibration/rationalization-review.ts`,
   `scripts/rationalization-review.ts` — implementation.
-- `src/domain/calibration/calibration-sweep.ts` — the mt#2889 legacy-calibration
+- `src/domain/calibration/calibration-sweep.ts` — the legacy-calibration
   adapter this review's corpus depends on; the naming-map staleness precedent this
   document's slug-derivation choice avoids repeating.
 - `.claude/skills/calibration-review/SKILL.md` — the sibling per-log FP-rate
   review this review's auto-affirm/outlier packaging and `direction.decide` Ask
   kind generalize corpus-wide.
-- mt#2589 — RFC tracking task; mt#2597 / mt#2889 — Phase 1; mt#2901 — this task.
-- mt#2896 — the never-reviewed cadence-trigger task (complementary, cross-reference
-  only — out of scope for this task; makes the review loop itself see low-volume
-  logs, which is a different concern from this review's own cadence).
+- The never-reviewed cadence trigger is a complementary mechanism, outside this
+  document: it makes the review loop itself see low-volume logs, which is a
+  different concern from this review's own cadence.
