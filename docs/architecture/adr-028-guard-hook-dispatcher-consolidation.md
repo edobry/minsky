@@ -448,7 +448,7 @@ handled yet.
 
 ### D5 — Subagent merge policy: default-deny with an explicit, auditable capability grant
 
-Of the three options the spec poses — (a) blanket `agent_id`-non-empty deny, (b) unconditional
+Of three options — (a) blanket `agent_id`-non-empty deny, (b) unconditional
 allow when review+CI are green, (c) a per-dispatch capability flag — **this ADR decides (c),
 default-deny**, not a reflexive (a):
 
@@ -472,10 +472,10 @@ default-deny**, not a reflexive (a):
   collision an orchestrator watching in aggregate would have caught (the exact class
   `parallel-work-guard.ts` exists to catch, at `session_start`/`tasks_create` time — merge
   time has no equivalent check today). Blanket allow removes the one checkpoint before an
-  **irreversible** action: merge auto-sets the task to DONE (per the mt#2511/mt#2515
-  task-hijack-guard family's explicit framing, "auto-DONE is irreversible").
-- **Why not reflexive (a) with no escape valve:** it would regress the exact throughput the
-  mt#2607 burndown demonstrated — 18 tasks merged same-day via parallel implementer dispatch —
+  **irreversible** action: merge auto-sets the task to DONE (per the task-hijack-guard family's
+  explicit framing, "auto-DONE is irreversible").
+- **Why not reflexive (a) with no escape valve:** it would regress the throughput a parallel-implementer burndown
+  demonstrates (18 tasks merged in one day)
   by funneling every merge back through the main agent's own bounded tool budget, making the
   orchestrator a serialization bottleneck for work it had already scoped as independent and
   low-risk. (c)'s grant is strictly _safer_ than (b) — nothing about it weakens
@@ -487,8 +487,8 @@ it — see Migration Plan Phase 3.
 
 ### D6 — Framework-level input plumbing: transcript resolution at the dispatcher boundary
 
-Institutionalize the mt#2637 fix (`resolveTranscriptCandidates()` in
-`.claude/hooks/transcript.ts`, shipped PR #1806) as a **framework guarantee**, not a per-guard
+Institutionalize the `resolveTranscriptCandidates()` fix (in
+`.claude/hooks/transcript.ts`) as a **framework guarantee**, not a per-guard
 opt-in. The dispatcher resolves the full set of transcript candidates **once**, before
 invoking any guard — using `resolveTranscriptCandidates(transcript_path, agent_id)` to cover
 both the main-thread case and the background-subagent case (parent transcript +
@@ -500,8 +500,8 @@ themselves** — they receive already-resolved inputs as function parameters. Th
 entire **class** of "guard written against `transcript_path` naively, breaks for
 background-dispatched subagents" bugs at the framework boundary, rather than requiring each of
 the ~14 `UserPromptSubmit`-plus-`check-task-spec-read` guards to remember to call the helper
-correctly (mt#2637 was one instance; the bug class was latent in every other transcript-reading
-guard until this ADR's dispatcher lands). The same principle extends to `readHostCap()` — today
+correctly (the `check-task-spec-read` false positive was one instance; the bug class is latent in every
+transcript-reading guard that resolves the path itself). The same principle extends to `readHostCap()` — today
 each of 14 processes independently re-reads and re-parses `.claude/settings.json`; the
 dispatcher reads it once per event and derives per-guard sub-budgets from `deriveBudgets()`.
 
@@ -544,23 +544,21 @@ registry entry itself, reviewed against a lint for schema completeness, is the a
 "a new `.ts` file plus a new `settings.json` block plus a new env var" stops being a unit of
 friction that makes people hesitate (correctly or not) to add a check.
 
-### D8 — Guard-override reachability: file-based grant channel (Phase-7 adjunct, mt#2658)
+### D8 — Guard-override reachability: file-based grant channel (Phase-7 adjunct)
 
 Every guard override today — including D3's own unified `MINSKY_HOOK_OVERRIDE` — is an
 environment variable read by the hook subprocess, which inherits the **harness's launch-time
 env**. An agent mid-session structurally cannot self-serve any such override for
 MCP-tool-matched guards: setting the var via a `Bash` call does not propagate to the sibling
-harness subprocess the guard hook actually runs in. This was hit twice on 2026-07-07 —
-`MINSKY_FORCE_DUPLICATE_OK` unreachable when the duplicate-child matcher false-positived on
-generic shared tokens ("dispatcher", "phase") during this very ADR's own child-task filing
-(the workaround at the time was retitling the child to dodge the heuristic — the exact
-anti-pattern `feedback_use_sanctioned_cli_override_for_mcp_scoped_guards_dont_retitle_to_dodge`
-warns against), and mt#2637's spec independently documenting the same unreachability for
-`MINSKY_SKIP_SPEC_READ_CHECK`.
+harness subprocess the guard hook actually runs in. Two instances: `MINSKY_FORCE_DUPLICATE_OK` is
+unreachable when the duplicate-child matcher false-positives on generic shared tokens
+("dispatcher", "phase") — and the wrong workaround is retitling the child to dodge the heuristic,
+the anti-pattern `feedback_use_sanctioned_cli_override_for_mcp_scoped_guards_dont_retitle_to_dodge`
+warns against — and `MINSKY_SKIP_SPEC_READ_CHECK` is unreachable in the same way.
 
-mt#2651's D5 capability-grant store (`.minsky/hooks/merge-grant-store.ts`) already proved the
+D5's capability-grant store (`.minsky/hooks/merge-grant-store.ts`) already proves the
 reachable alternative: a small, auditable, TTL-bound JSON file the guard reads at decision
-time, writable mid-session via a script call. mt#2658 generalizes that ONE-guard-scoped
+time, writable mid-session via a script call. D8 generalizes that ONE-guard-scoped
 pattern (`session_pr_merge` capability, implicitly scoped to `taskId`) into a store any guard
 can use, explicitly keyed by `(guardName, scope)`:
 
@@ -568,7 +566,7 @@ can use, explicitly keyed by `(guardName, scope)`:
   `GuardGrant { guardName, scope, issuedAt, ttlMs, issuedBy?, reason }`. `reason` is
   **mandatory** — every issuance is necessarily an audit record, preserving the
   deliberate-friction property env vars accidentally provided (a grant can never be issued
-  silently, matching this ADR's Success-Criteria framing for mt#2658).
+  silently).
 - **`checkOverride()` (D3) grows an optional `scope` parameter.** When supplied, and the env
   var didn't already override the guard, `checkOverride` additionally consults the grant store
   for a valid, unexpired `(guardName, scope)` match before returning `overridden: false`.
@@ -598,10 +596,10 @@ the reachability gap env vars structurally cannot close: an env var set via `Bas
 never reaches the sibling hook subprocess, no matter how the operator or agent expresses it.
 This task explicitly does **not** migrate every legacy per-guard env var onto the grant-store
 pattern — that remains Phase 7's scope (see Migration Plan below, "deprecation-shim removal");
-mt#2658 adds the reachable channel alongside the existing ones for guards that need
+D8 adds the reachable channel alongside the existing ones for guards that need
 mid-session override capability, and records this two-channel split (env var = operator-level
 standing override; grant file = agent-reachable mid-session override) as the intended
-**override end-state** — Phase 7's eventual retirement is of the 33 remaining _bespoke_
+**override end-state** — Phase 7's eventual retirement is of the remaining _bespoke_
 per-guard env vars in favor of the unified `MINSKY_HOOK_OVERRIDE`, not of the env-var channel
 itself.
 
@@ -610,17 +608,17 @@ itself.
 **Easier:**
 
 - `UserPromptSubmit` drops from 14 spawned processes to 1; `mcp__minsky__session_pr_merge`
-  drops from 4 to 1 (further simplified once mt#2617's shared PR-fetch lands underneath it).
+  drops from 4 to 1 (further simplified by a shared PR-fetch underneath it).
 - New guards cost a registry entry, not a new file + settings.json edit + new env var.
 - One `checkOverride()` / `logCalibrationRecord()` implementation instead of 34 vars and 6+
   hand-rolled calibration writers; `custom/no-unregistered-minsky-env-var`'s registration
   surface shrinks by ~33 entries.
 - Guard-ordering semantics (first-deny-wins) become an explicit, testable registry property
   instead of an implicit `settings.json` array-order accident.
-- The mt#2637 transcript-resolution bug class is closed structurally for every current and
+- The transcript-resolution bug class is closed structurally for every current and
   future transcript-reading guard, not patched per-instance.
 - Subagent merge policy becomes a structural, auditable grant instead of an instruction the
-  subagent can (and twice did) ignore.
+  subagent can (and in 2 of 6 observed dispatches did) ignore.
 - `settings.json`'s copy-pasted matcher strings (e.g. `"Edit|Write|NotebookEdit"` duplicated
   across 3 blocks) become a derived artifact instead of 3 independently-hand-maintained facts.
 
@@ -635,15 +633,12 @@ itself.
   dev-only CLI wrapper or invoking it through a small in-repo test harness. A CLI wrapper is a
   cheap, explicit Phase 6 deliverable if this friction proves real in practice.
 
-  **The friction proved real, and the harness shipped: `scripts/run-dispatcher-scenario.ts`
-  (mt#3756).** On 2026-08-03 three separate hand-rolled harnesses were built in one day to
-  verify dispatcher behavior end to end — twice for mt#3612's `updatedInput`, once for
-  mt#3625's stdout-swallowing. Each registered fixture guards into the LIVE dispatcher on the
-  operator's real state dir, because no contained way to do it existed. That wrote 19 records
-  into the production fire-log and ran an unreviewed guard returning `deny` against real
-  `Bash` calls in the operator's own conversation. The harness runs the real `runDispatcher`
-  with synthetic registrations inside an isolated `MINSKY_STATE_DIR` / `CLAUDE_PROJECT_DIR`,
-  and ships both of those verifications as named scenarios. Use it rather than hand-rolling;
+  `scripts/run-dispatcher-scenario.ts` is the contained harness for verifying dispatcher behavior
+  end to end. It runs the real `runDispatcher` with synthetic registrations inside an isolated
+  `MINSKY_STATE_DIR` / `CLAUDE_PROJECT_DIR`. Without it, verification registers fixture guards into
+  the LIVE dispatcher on the operator's real state dir, which writes records into the production
+  fire-log (19 in one observed case) and runs an unreviewed guard returning `deny` against real
+  `Bash` calls in the operator's own conversation. Use it rather than hand-rolling;
   `scripts/audit-fire-log.ts` is the read-side check that catches it when someone doesn't.
 
   Note this is NOT the same need as a unit test: `dispatcher.test.ts` injects
@@ -651,7 +646,7 @@ itself.
   the real context resolution — which is why those three verifications reached for the live
   dispatcher in the first place.
 
-- The registry is a new artifact that must itself compile correctly (mt#2304 dependency) —
+- The registry is a new artifact that must itself compile correctly (a dependency on the hooks compile pipeline) —
   Phase 1 cannot land independently of a working `.minsky/hooks/` → `.claude/hooks/` compile
   target for at least the dispatcher + framework files, even if individual guard migration is
   deferred.
@@ -662,19 +657,17 @@ itself.
 
 ## Migration plan
 
-Sequenced per the spec's explicit guidance: **detector family first** (adopts mt#2263/ADR-024's
+Sequenced as follows: **detector family first** (adopts ADR-024's
 existing shared-mechanism precedent; lowest blast radius, all injection-only); **merge-gate
-stack after mt#2617 lands** (shared PR-fetch changes those hooks' internal shape anyway — land
+stack after the shared PR-fetch refactor lands** (shared PR-fetch changes those hooks' internal shape anyway — land
 that refactor first on the current architecture, then migrate the simplified result).
 
 - **Phase 0 (this ADR).** Decision only. No code.
 - **Phase 1 — Framework primitives.** Build the dispatcher core, registry schema + loader,
   `checkOverride()`, `logCalibrationRecord()`, and the D6 transcript/host-cap resolution-at-
-  boundary, self-contained under `.minsky/hooks/framework/` (compiled via mt#2304's
-  `claude-hooks` target). Ships inert alongside the existing per-hook files — no behavior
-  change yet. **Depends on mt#2304's redo landing first** (or lands directly at
-  `.claude/hooks/framework/` and gets folded into `.minsky/hooks/` when mt#2304 merges, per
-  operator sequencing preference at implementation time).
+  boundary, under `.minsky/hooks/` (compiled via the `claude-hooks` target). Ships inert alongside
+  the existing per-hook files — no behavior change yet. **Depends on the `claude-hooks` compile
+  target** existing first.
 - **Phase 2 — Migrate all 14 `UserPromptSubmit` hooks onto one dispatcher.** Two sub-waves:
   (2a) the 7 guidance detectors (`substrate-bypass-detector` through
   `calibration-review-cadence-detector`) — highest scaffold-duplication payoff, all
@@ -684,11 +677,11 @@ that refactor first on the current architecture, then migrate the simplified res
   blast radius for a dispatcher bug).
 - **Phase 3 — Subagent merge-policy structural gate (D5).** Independent of the dispatcher
   migration; can land in parallel with Phase 1/2. Implements the capability-grant mechanism
-  and the `session_pr_merge` `PreToolUse` check. High priority given the observed 33% failure
+  and the `session_pr_merge` `PreToolUse` check. High priority given the observed 2-of-6 failure
   rate of instruction-only enforcement.
 - **Phase 4 — Migrate the `session_pr_merge` merge-gate stack** (`require-review-before-merge`,
   `require-execution-evidence-before-merge`, `require-deploy-verification-before-merge`,
-  `block-out-of-band-merge`) onto the dispatcher. **Blocked on mt#2617** landing first — these
+  `block-out-of-band-merge`) onto the dispatcher. **Blocked on the shared PR-fetch refactor** landing first — these
   are deny-capable and share redundant PR-data fetches; refactor the fetch on the current
   architecture, verify correctness, then migrate the simplified guards.
 - **Phase 5 — Migrate the remaining `PreToolUse` blocks**: the `Bash`/`session_exec`
@@ -700,11 +693,11 @@ that refactor first on the current architecture, then migrate the simplified res
 - **Phase 6 — Migrate `PostToolUse`, `Stop`/`SubagentStop`, `SessionStart`, `SessionEnd`**
   (fewer entries each; lower urgency; opportunistic alongside sibling work).
 - **Phase 7 — Retirement.** Remove the legacy override vars after the deprecation window
-  (**the override-var half is owned by mt#4428 as of 2026-08-20 — see D3's status note**);
+  (**the override-var half is owned by a separate task as of 2026-08-20 — see D3's status note**);
   regenerate `.claude/settings.json`'s `hooks` block as a compile output derived from the
   registry; remove standalone `if (import.meta.main)` entrypoints from fully-migrated guard
   modules (keep a thin dev CLI wrapper if Phase-6 debugging friction proves real); audit every
-  remaining transcript-reading guard for D6 compliance (close the mt#2637 bug class
+  remaining transcript-reading guard for D6 compliance (close the transcript-resolution bug class
   completely, not just the one instance already fixed).
 
 ## Community practice (gate (l))
@@ -724,10 +717,12 @@ hook frameworks/power-user projects, and general plugin-registry precedent (ESLi
   precedent for "declarative registry + single dispatcher per lifecycle event," specifically
   for the tool this ADR targets.
 - **Extend.** Neither ESLint nor the Elixir `claude` package needs a compiled-source pipeline
-  (mt#2304) or calibration-telemetry-as-a-service (D4) — both are Minsky-specific needs (a
+
+  or calibration-telemetry-as-a-service (D4) — both are Minsky-specific needs (a
   canonical-source-to-harness-output compile step already used for skills/rules/agents; guards
   that are behavioral _detectors_ emitting FP-calibration data, not pure lint rules). This ADR
   extends the matched pattern with those two Minsky-specific framework services.
+
 - **Deviate.** From Anthropic's own documented default — same-matcher hooks run in parallel,
   each its own process (code.claude.com/docs/en/hooks) — this ADR deliberately deviates,
   consolidating to one process per event regardless of Claude Code's own parallelism, because
@@ -749,21 +744,20 @@ hook frameworks/power-user projects, and general plugin-registry precedent (ESLi
 
 ## Appendix: draft child-task decomposition (NOT filed — for review after ADR acceptance)
 
-Per the spec's instruction, no `tasks_create` calls were made. The following is a draft
-breakdown for review; final task titles/scoping happen at filing time, sequenced against the
-Migration Plan phases above.
+No tasks have been filed from this ADR. The following is a draft breakdown for review; final task
+titles/scoping happen at filing time, sequenced against the Migration Plan phases above.
 
 1. **Guard-dispatcher framework primitives** (Phase 1) — dispatcher core, registry
    schema+loader, `checkOverride()`, `logCalibrationRecord()`, D6 transcript/host-cap
-   resolution-at-boundary. Depends on: mt#2304 redo landing (or lands in parallel and folds in).
+   resolution-at-boundary. Depends on: the `claude-hooks` compile target (or lands in parallel and folds in).
 2. **Migrate `UserPromptSubmit` guidance-detector family onto the dispatcher** (Phase 2a) — 7
-   detectors, shared calibration schema. Adopts/closes mt#2263.
+   detectors, shared calibration schema. Adopts ADR-024's shared mechanism.
 3. **Migrate remaining `UserPromptSubmit` hooks onto the dispatcher** (Phase 2b) — 7 hooks,
    completes the highest-volume event (target: 14 → 1 spawn).
 4. **Subagent merge-policy structural gate** (Phase 3) — capability-grant mechanism +
    `session_pr_merge` `PreToolUse` check per D5. Independent; can start immediately.
 5. **Migrate the `session_pr_merge` merge-gate stack onto the dispatcher** (Phase 4) — 4
-   guards. Depends on: mt#2617 (shared PR-fetch) merged first.
+   guards. Depends on: the shared PR-fetch refactor merged first.
 6. **Migrate remaining `PreToolUse` blocks onto the dispatcher** (Phase 5) — bypass-merge
    family, write-guard families, `session_start`/`tasks_create`/`tasks_status_set` families,
    `check-branch-fresh`, GitHub-MCP-PR-write ban.
@@ -772,35 +766,33 @@ Migration Plan phases above.
 8. **Retire legacy override vars + generate `settings.json` from the registry** (Phase 7) —
    deprecation-shim removal, registry-derived `settings.json` `hooks` block, remove standalone
    guard entrypoints (or ship a thin dev CLI wrapper if needed).
-9. **Audit and close the mt#2637 transcript-resolution bug class across all guards** (folds
+9. **Audit and close the transcript-resolution bug class across all guards** (folds
    into Phase 2/5/6 as each guard migrates, but tracked as an explicit completeness check
    against every guard that reads `transcript_path`, not just the one instance already fixed).
-10. **Guard-override reachability: file-based grant channel** (D8, mt#2658) — SHIPPED, ahead
+10. **Guard-override reachability: file-based grant channel** (D8) — SHIPPED, ahead
     of the Migration Plan's own sequencing: independent of the Phase 1–7 dispatcher migration
-    (mirroring D5's independence), generalizes mt#2651's merge-grant store into
+    (mirroring D5's independence), generalizes D5's merge-grant store into
     `.minsky/hooks/guard-grant-store.ts`, extends `checkOverride()` with the optional `scope`
     parameter, adds `scripts/grant-guard-override.ts`, and wires the duplicate-child matcher
     onto the channel as the first (and motivating) consumer.
 
 ## Cross-references
 
-- **Depends on / composes with:** mt#2304 (`.minsky/hooks/` → `.claude/hooks/` compile
-  pipeline redo — the canonical-source home for the dispatcher, registry, and migrated guard
-  modules); ADR-016 (compile pipeline convergence — the pipeline mt#2304 extends).
-- **Sequenced after:** mt#2617 (shared PR-fetch across the merge-gate stack — Phase 4
+- **Depends on / composes with:** the `.minsky/hooks/` → `.claude/hooks/` compile pipeline (the
+  canonical-source home for the dispatcher, registry, and migrated guard modules); ADR-016 (compile
+  pipeline convergence — the pipeline that compile target extends).
+- **Sequenced after:** the shared PR-fetch refactor across the merge-gate stack (Phase 4
   dependency).
-- **Adopts:** mt#2263 / ADR-024 (detection-mechanism ladder for the guidance-hook family — the
-  matching-logic layer this ADR's process layer wraps); mt#2651 (D5 merge-grant store — the
-  narrower, single-guard-scoped precedent D8 generalizes).
-- **Originating incidents:** mt#2607 (July 2026 holistic audit — findings F1/F2/F4/F9, the
-  "organizational scar tissue" framing); mt#2612 PR #1792 and mt#2615 PR #1795 (subagent
-  bypass-merge instances motivating D5); mt#2637 (transcript-resolution bug motivating D6);
-  the 2026-07-07 `MINSKY_FORCE_DUPLICATE_OK` unreachability during this ADR's own child-task
-  filing, and mt#2637's independent documentation of the same unreachability for
-  `MINSKY_SKIP_SPEC_READ_CHECK` (both motivating D8).
+- **Adopts:** ADR-024 (detection-mechanism ladder for the guidance-hook family — the
+  matching-logic layer this ADR's process layer wraps); D5's merge-grant store (the narrower,
+  single-guard-scoped precedent D8 generalizes).
+- **Motivating evidence:** a July 2026 holistic audit of the guard family (the "organizational
+  scar tissue" framing); two subagent bypass-merge instances (D5); the transcript-resolution bug
+  (D6); the unreachability of `MINSKY_FORCE_DUPLICATE_OK` and `MINSKY_SKIP_SPEC_READ_CHECK`
+  mid-session (D8).
 - **In-repo precedent:** `src/hooks/pre-commit.ts` (the single-dispatcher, pluggable-pure-
   checks counter-example this ADR generalizes to the Claude Code hook family).
-- **Distinct-but-adjacent:** `packages/domain/src/detectors/` (mt#1035/mt#1543 — the
+- **Distinct-but-adjacent:** `packages/domain/src/detectors/` (the
   attention-allocation System 3\* detector framework; explicitly out of scope, see Context).
 - **Framework files referenced:** `.claude/hooks/types.ts` (`readHostCap`, `deriveBudgets`,
   `readInput`, `writeOutput`), `.claude/hooks/transcript.ts` (`resolveTranscriptCandidates`,
@@ -810,4 +802,3 @@ merge.ts` (the D5 structural template), `.claude/hooks/SPEC.md` (behavioral-spec
   generalized grant store), `.claude/hooks/merge-grant-store.ts` (D5's narrower precedent),
   `scripts/grant-guard-override.ts` (D8's issuance surface), `scripts/grant-subagent-merge.ts`
   (D5's issuance surface — the shape D8's script mirrors).
-- **Implementation task:** mt#2658 — D8's tracking task.
