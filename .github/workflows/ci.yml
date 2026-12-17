@@ -166,7 +166,7 @@ jobs:
         # Block scalar on purpose: the rule argument contains `: `, which ends a
         # plain YAML scalar.
         run: |
-          bun run lint:strict --rule 'prettier/prettier: off'
+          bun run lint:strict --concurrency 4 --rule 'prettier/prettier: off'
 
       # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
       # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
