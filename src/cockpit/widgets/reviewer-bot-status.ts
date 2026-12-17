@@ -58,15 +58,30 @@ import { describeWidgetDegradedReason } from "../db-providers";
 // ---------------------------------------------------------------------------
 
 /**
- * Reviewer service health endpoint. The Railway service is named
- * `minsky-reviewer-webhook` (see infra/index.ts), so its generated public
- * domain is `minsky-reviewer-webhook-production.up.railway.app` — verified 200
- * (the bare `minsky-reviewer.up.railway.app` host does not exist). Override in
- * prod via MINSKY_REVIEWER_HEALTH_URL once cockpit env-var IaC lands (mt#2407).
+ * Fallback reviewer health endpoint: the Railway deployment's generated domain
+ * (`minsky-reviewer-webhook-production.up.railway.app`). Used only when neither
+ * MINSKY_REVIEWER_HEALTH_URL nor the reviewer's deploy.config.ts can be read.
  */
-export const REVIEWER_HEALTH_URL =
-  process.env.MINSKY_REVIEWER_HEALTH_URL ??
+export const FALLBACK_REVIEWER_HEALTH_URL =
   "https://minsky-reviewer-webhook-production.up.railway.app/health";
+
+/**
+ * The reviewer health URL to probe: MINSKY_REVIEWER_HEALTH_URL when set, else
+ * the `healthUrl` declared in services/reviewer/deploy.config.ts (mt#5327 — a
+ * local Funnel host since 2026-12-15), else {@link FALLBACK_REVIEWER_HEALTH_URL}.
+ */
+export async function resolveReviewerHealthUrl(
+  declared: () => Promise<{ healthUrl: string | null } | null> = async () => {
+    // Lazy, like mcp-server-status.ts: the cockpit should not pay the
+    // deployment-domain import cost at module load.
+    const deployment = await import("@minsky/domain/deployment");
+    return deployment.resolveDeclaredEndpoints("reviewer");
+  }
+): Promise<string> {
+  const override = process.env.MINSKY_REVIEWER_HEALTH_URL;
+  if (override) return override;
+  return (await declared())?.healthUrl ?? FALLBACK_REVIEWER_HEALTH_URL;
+}
 
 /** Probe request timeout. */
 const PROBE_TIMEOUT_MS = 5_000;
@@ -900,7 +915,7 @@ function extractVerdictCounts(rows: Record<string, unknown>[]): VerdictCounts {
  */
 async function probeReviewerHealth(): Promise<ReviewerHealthProbeResult> {
   try {
-    const res = await fetch(REVIEWER_HEALTH_URL, {
+    const res = await fetch(await resolveReviewerHealthUrl(), {
       method: "GET",
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
