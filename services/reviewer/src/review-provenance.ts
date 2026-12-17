@@ -1,20 +1,21 @@
 import { z } from "zod";
-import type { ReviewToolCall } from "./output-tools";
+import {
+  SubmitSpecVerificationArgsSchema,
+  ConcludeReviewArgsSchema,
+  SubmitAdoptionSweepArgsSchema,
+  type ReviewToolCall,
+} from "./output-tools";
 import { reconcileEventWithBlockingCount } from "./compose-review";
 import { SYNTHESIZED_FINDING_FILE } from "./empty-findings-recovery";
 
 export const PROVENANCE_MARKER_START = "<!-- minsky-review-provenance:";
 export const PROVENANCE_MARKER_END = " -->";
 
-export const SpecVerificationEntrySchema = z.object({
-  criterion: z.string().min(1),
-  // "Unverifiable" (mt#3919): the criterion's artifact lives outside this diff
-  // (e.g. another task's spec) and could not be fetched. Distinct from
-  // "Not Met" (the artifact WAS read and does not carry the change) — see
-  // output-tools.ts's SubmitSpecVerificationArgsSchema for the full contract.
-  status: z.enum(["Met", "Not Met", "N/A", "Unverifiable"]),
-  evidence: z.string().min(1),
-});
+// Stored-provenance entry schemas for spec verification, conclusion, and adoption
+// sweep are deliberate aliases of the tool-arg schemas in output-tools.ts: the
+// persisted entry shape IS the tool-call shape, so the parse schema is coupled to
+// the tool-arg schema on purpose (a change to one changes the other).
+export const SpecVerificationEntrySchema = SubmitSpecVerificationArgsSchema;
 
 export const DocImpactEntrySchema = z.object({
   kind: z.enum(["no-update-needed", "updated-in-pr", "blocking-needs-update"]),
@@ -36,18 +37,9 @@ export const FindingsSummarySchema = z.object({
   synthesizedBlocking: z.number().int().min(0).default(0),
 });
 
-export const ConclusionEntrySchema = z.object({
-  event: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]),
-  summary: z.string().min(1),
-});
+export const ConclusionEntrySchema = ConcludeReviewArgsSchema;
 
-export const AdoptionSweepEntrySchema = z.object({
-  symbol: z.string().min(1),
-  kind: z.enum(["function", "class", "type", "cli-command", "mcp-tool", "hook", "capability"]),
-  consumersFound: z.array(z.string()).default([]),
-  classification: z.enum(["Adopted", "Missing consumers"]),
-  notes: z.string().optional(),
-});
+export const AdoptionSweepEntrySchema = SubmitAdoptionSweepArgsSchema;
 
 export const ReviewProvenanceSchema = z.object({
   specVerification: z.array(SpecVerificationEntrySchema),
