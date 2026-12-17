@@ -279,13 +279,14 @@ new tuple version must be inserted into every index on the table — the GIN ind
 embedding column is never WRITTEN by extraction (the ADR's own preservation invariant), but its
 index is still MAINTAINED, which is where the ~3x gap between the two columns above comes from.
 
-**What mis-costing it causes.** A chunk sized against Postgres's ~65535 bind-parameter ceiling
-(a limit this write never approaches) rather than against time fails on large sessions: a fixed
-500-row chunk issues a 500-row statement that exceeds the timeout whenever a session has at least
-500 turns; 49 sessions were in that population when measured. Without retry, that chunk writes nothing and — because a failed chunk correctly
-suppresses the orphan DELETE — the session silently keeps its stale rows while reporting an
-ordinary success. The benchmark above used 500 rows as its largest input; it is not the current
-default.
+**What mis-costing it causes.** Sizing a chunk against Postgres's ~65535 bind-parameter ceiling (a
+limit this write never approaches) rather than against time fails on large sessions. A writer using
+a fixed 500-row chunk, the benchmark's largest input and not the current default, issues a 500-row
+statement that exceeds the timeout for any session with at least 500 turns; 49 sessions were in that
+population when measured. Without retry such a chunk writes nothing and — because a failed chunk
+correctly suppresses the orphan DELETE — the session silently keeps its stale rows while reporting
+an ordinary success. The current writer sizes chunks against time (`DEFAULT_TURN_CHUNK_SIZE`, 100
+rows) and splits and retries a chunk that times out.
 
 **Consequence for future work.** Treat extraction as cheap in DEPENDENCIES and expensive in
 DATABASE WRITES. Anything that re-materializes turn rows in bulk (a corpus sweep, a re-extraction
