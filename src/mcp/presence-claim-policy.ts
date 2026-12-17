@@ -15,6 +15,7 @@
  *    receiving agent halted on it.
  *
  * So: a call classified `reads` by `@minsky/shared/tool-effect` writes no claim,
+ * nor does a dry-run preview of a mutating tool ({@link isPreviewCall}),
  * and the creating actor's task-record edits ({@link isTaskRecordAuthoringTool})
  * within {@link CREATOR_FOLLOW_UP_WINDOW_MS} of the create write no claim, provided
  * the actor id is conversation-scoped. An unattributed caller keeps claiming,
@@ -33,6 +34,31 @@ import { conversationIdFromAgentId } from "@minsky/domain/agent-identity/format"
 /** True when the called tool is `tasks.create`, in either spelling. */
 export function isTaskCreateTool(toolName: string): boolean {
   return canonicalToolId(toolName) === "tasks.create";
+}
+
+/**
+ * Whether this call is a preview that writes nothing.
+ *
+ * The repo's convention for a tool that can preview is a boolean `execute`
+ * parameter that defaults to false (`tasks.edit`, `tasks.bulk-edit`, the
+ * package and pointing sweeps): without `execute: true` the handler returns a
+ * dry-run preview. A tool name alone cannot tell the two apart, so read the
+ * tool's declared input schema and the call's arguments. An explicit
+ * `dryRun: true` argument is honoured too.
+ */
+export function isPreviewCall(args: Record<string, unknown>, inputSchema: unknown): boolean {
+  if (args.dryRun === true) return true;
+  const properties =
+    inputSchema && typeof inputSchema === "object"
+      ? (inputSchema as { properties?: unknown }).properties
+      : undefined;
+  const executeProp =
+    properties && typeof properties === "object"
+      ? (properties as Record<string, unknown>).execute
+      : undefined;
+  if (!executeProp || typeof executeProp !== "object") return false;
+  if ((executeProp as { type?: unknown }).type !== "boolean") return false;
+  return args.execute !== true;
 }
 
 /**
@@ -101,13 +127,15 @@ export type TaskClaimDecision =
   | { readonly write: true }
   | {
       readonly write: false;
-      readonly reason: "reads-presence" | "read-only-tool" | "creator-follow-up";
+      readonly reason: "reads-presence" | "read-only-tool" | "preview" | "creator-follow-up";
     };
 
 export interface TaskClaimDecisionInput {
   /** The tool name as called (`tasks_get` or `tasks.get`; both classify). */
   readonly toolName: string;
   readonly readsPresence?: boolean;
+  /** The call is a dry-run preview ({@link isPreviewCall}). */
+  readonly preview?: boolean;
   readonly actorId: string;
   /** What the ledger holds for this task, if anything. */
   readonly creation?: TaskCreationRecord;
@@ -118,6 +146,7 @@ export interface TaskClaimDecisionInput {
 export function decideTaskClaim(input: TaskClaimDecisionInput): TaskClaimDecision {
   if (input.readsPresence) return { write: false, reason: "reads-presence" };
   if (classifyTool(input.toolName) === "reads") return { write: false, reason: "read-only-tool" };
+  if (input.preview) return { write: false, reason: "preview" };
 
   const creation = input.creation;
   if (

@@ -71,6 +71,18 @@ async function connectedServer() {
       handler: async (args: Record<string, unknown>) => handler(args),
     });
   }
+  // `tasks.edit` previews unless `execute: true`, declared the way the real
+  // command's schema emits it (asserted against production in the policy test).
+  server.addTool({
+    name: "tasks.edit",
+    description: "stand-in for tasks.edit",
+    inputSchema: {
+      type: "object",
+      properties: { execute: { type: "boolean", default: false } },
+      additionalProperties: true,
+    },
+    handler: async () => ({ success: true }),
+  });
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connectTransport(serverTransport);
@@ -120,6 +132,15 @@ describe("presence claim writes through the MCP server (mt#5326)", () => {
   test.each(["tasks_status_set", SPEC_PATCH])("%s writes a claim", async (toolName) => {
     const { upserts, call, close } = await connectedServer();
     await call(toolName, { taskId: TASK }, RECEIVER);
+    expect(upserts.map((u) => u.actorId)).toEqual([RECEIVER]);
+    await close();
+  });
+
+  test("a tasks_edit preview claims nothing; the same edit with execute claims", async () => {
+    const { upserts, call, close } = await connectedServer();
+    await call("tasks_edit", { taskId: TASK, title: "x" }, RECEIVER);
+    expect(upserts).toEqual([]);
+    await call("tasks_edit", { taskId: TASK, title: "x", execute: true }, RECEIVER);
     expect(upserts.map((u) => u.actorId)).toEqual([RECEIVER]);
     await close();
   });

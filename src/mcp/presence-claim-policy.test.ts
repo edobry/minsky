@@ -7,6 +7,7 @@ import {
   TaskCreationLedger,
   createdTaskIdOf,
   decideTaskClaim,
+  isPreviewCall,
   isTaskCreateTool,
   isTaskRecordAuthoringTool,
 } from "./presence-claim-policy";
@@ -79,7 +80,7 @@ describe("decideTaskClaim", () => {
     test("an unattributed id shared by filer and receiver keeps claiming", () => {
       // Every Claude desktop Code tab shares one Layer-1 id, so equal ids here do
       // not show the call came from the filer.
-      const shared = "com.anthropic.claude-desktop:hash:40781f48b7020a41";
+      const shared = "com.anthropic.claude-desktop:proc:40781f48b7020a41";
       expect(
         decideTaskClaim({
           toolName: SPEC_PATCH,
@@ -96,6 +97,42 @@ describe("decideTaskClaim", () => {
         decideTaskClaim({ toolName: SPEC_PATCH, actorId: FILER, creation: old, nowMs: NOW })
       ).toEqual({ write: true });
     });
+  });
+});
+
+describe("isPreviewCall", () => {
+  test("the production tasks.edit schema reads as a preview unless execute is true", async () => {
+    // The real parameter map, converted the way registration converts it, so a
+    // change to either half (the param, or the JSON Schema it emits) fails here.
+    const { tasksEditParams } = await import("../adapters/shared/commands/tasks/task-parameters");
+    const { convertParametersToZodSchema } = await import(
+      "../adapters/mcp/shared-command-integration"
+    );
+    const { CommandMapper } = await import("./command-mapper");
+    const mapper = new CommandMapper({ addTool: () => {} } as never, {
+      repositoryPath: "/mock/test-repo",
+    });
+    const schema = mapper.zodToJsonSchema(convertParametersToZodSchema(tasksEditParams));
+
+    expect(isPreviewCall({ taskId: "mt#1", title: "x" }, schema)).toBe(true);
+    expect(isPreviewCall({ taskId: "mt#1", title: "x", execute: false }, schema)).toBe(true);
+    expect(isPreviewCall({ taskId: "mt#1", title: "x", execute: true }, schema)).toBe(false);
+  });
+
+  test("a tool with no execute parameter is never a preview, unless dryRun is set", () => {
+    const schema = { type: "object", properties: { taskId: { type: "string" } } };
+    expect(isPreviewCall({ taskId: "mt#1" }, schema)).toBe(false);
+    expect(isPreviewCall({ taskId: "mt#1", dryRun: true }, schema)).toBe(true);
+    expect(isPreviewCall({ taskId: "mt#1" }, undefined)).toBe(false);
+  });
+
+  test("a preview of a mutating tool writes no claim", () => {
+    expect(
+      decideTaskClaim({ toolName: "tasks_edit", preview: true, actorId: OTHER, nowMs: NOW })
+    ).toEqual({ write: false, reason: "preview" });
+    expect(
+      decideTaskClaim({ toolName: "tasks_edit", preview: false, actorId: OTHER, nowMs: NOW })
+    ).toEqual({ write: true });
   });
 });
 

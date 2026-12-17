@@ -33,7 +33,7 @@ import {
   type IdentityFallbackEvent,
 } from "@minsky/domain/agent-identity/resolve";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
-import { identityFallbackLogDetail } from "./identity-fallback-log";
+import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
 
 /**
  * How many distinct Layer 1 agentIds the identity-fallback reporter remembers
@@ -73,6 +73,7 @@ import {
   TaskCreationLedger,
   createdTaskIdOf,
   decideTaskClaim,
+  isPreviewCall,
   isTaskCreateTool,
 } from "./presence-claim-policy";
 
@@ -630,6 +631,9 @@ export class MinskyMCPServer {
    * (PR #2877 R1).
    */
   private reportedIdentityFallbacks = new Set<string>();
+  private identityFallbackObserver:
+    | ((detail: IdentityFallbackLogDetail, isFirst: boolean) => void)
+    | undefined;
 
   // For HTTP transport: map sessionId → {server, transport, lastActiveAt}.
   // Each MCP session owns its own Server instance because the SDK's Server
@@ -1629,7 +1633,8 @@ export class MinskyMCPServer {
             request.params.arguments || {},
             agentId,
             tool.readsPresence,
-            tool.name
+            tool.name,
+            isPreviewCall(request.params.arguments || {}, tool.inputSchema)
           ).catch((err) => {
             log.debug("presence claim write failed (non-blocking)", {
               error: getErrorMessage(err),
@@ -2055,6 +2060,7 @@ export class MinskyMCPServer {
     }
 
     const detail = identityFallbackLogDetail(event);
+    this.identityFallbackObserver?.(detail, isFirst);
 
     if (isFirst) {
       log.warn(
@@ -2127,6 +2133,17 @@ export class MinskyMCPServer {
    * mt#2562: Set the presence claim repository. Called from the MCP start command
    * after the persistence provider resolves. When unset, `writeTaskClaim` is a no-op.
    */
+  /**
+   * Receive the exact detail the Layer-1 fallback reporter logs (mt#5326).
+   * Called before the log line, with whether this is the first report of that
+   * id. Diagnostics and tests only; the log line is unaffected.
+   */
+  setIdentityFallbackObserver(
+    observer: ((detail: IdentityFallbackLogDetail, isFirst: boolean) => void) | undefined
+  ): void {
+    this.identityFallbackObserver = observer;
+  }
+
   setPresenceClaimRepository(repo: PresenceClaimRepository): void {
     this.presenceClaimRepo = repo;
   }
@@ -2148,6 +2165,7 @@ export class MinskyMCPServer {
     actorId: string,
     readsPresence?: boolean,
     toolName?: string,
+    preview?: boolean,
     nowMs: number = Date.now()
   ): Promise<void> {
     // mt#3889: a presence READ must not write presence — an observation that
@@ -2183,6 +2201,7 @@ export class MinskyMCPServer {
     const decision = decideTaskClaim({
       toolName: toolName ?? "",
       readsPresence,
+      preview,
       actorId,
       creation: this.taskCreationLedger.get(subjectId),
       nowMs,

@@ -66,14 +66,12 @@ async function connectedServer(): Promise<{
     },
   });
 
-  // The server's fallback sink, replaced on this instance so the test reads the
-  // event the real resolution produced rather than parsing log output.
+  // The detail the server's real fallback reporter logs, delivered to an
+  // injected observer rather than parsed out of log output.
   const fallbackEvents: Array<{ metaKeys: readonly string[]; clientName?: string }> = [];
-  (server as unknown as { reportIdentityFallback: (e: unknown) => void }).reportIdentityFallback = (
-    event: unknown
-  ) => {
-    fallbackEvents.push(event as { metaKeys: readonly string[]; clientName?: string });
-  };
+  server.setIdentityFallbackObserver((detail) => {
+    fallbackEvents.push(detail);
+  });
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connectTransport(serverTransport);
@@ -149,12 +147,7 @@ describe("declared identity is read from the SDK v2 handler context (mt#5160)", 
     });
 
     expect(fallbackEvents).toHaveLength(1);
-    // Assert on the detail the server's reporter actually logs, not only the
-    // resolver event, so dropping a field in the mapping fails here.
-    const { identityFallbackLogDetail } = await import("./identity-fallback-log");
-    const detail = identityFallbackLogDetail(
-      fallbackEvents[0] as Parameters<typeof identityFallbackLogDetail>[0]
-    );
+    const detail = fallbackEvents[0] as { metaKeys: readonly string[]; clientName?: string };
     expect(detail.metaKeys).toEqual(["a.key", "vendor/thread"]);
     expect(detail.clientName).toBe("test-client");
     expect(JSON.stringify(detail)).not.toContain("value-that-must-not-leak");
