@@ -289,9 +289,11 @@ signal (e.g. `POST /retrigger` reachability, or the health body's `service` fiel
 **Recovery.** Read the live state first with `railway status --json` to see what is actually
 serving: `source` shows whether the service is image- or repo-sourced, and a non-null `commitHash`
 on the latest deployment means a repo build produced it (see the sequencing rule below). Then
-remove the standing trigger by disconnecting the GitHub source from the Railway dashboard (see
-below), keep `RAILWAY_DOCKERFILE_PATH` pinned as defense in depth, and re-read the live state after
-the next deployment: `source` should show the image and `commitHash` should be `null`.
+apply the intended image-source state (declare `source.image` in `infra/index.ts` and apply it with
+Pulumi) and verify it live before removing any old pin. Then remove the standing trigger by
+disconnecting the GitHub source from the Railway dashboard (see below), keep
+`RAILWAY_DOCKERFILE_PATH` pinned as defense in depth, and re-read the live state after the next
+deployment: `source` should show the image and `commitHash` should be `null`.
 
 ### Setting `sourceRepo: null` does not delete the trigger
 
