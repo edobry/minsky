@@ -1004,12 +1004,14 @@ Recipes + leak-containment runbook: same doc, `§Secret-bearing output`.
 - **Runtime**: Bun (not Node.js)
 - **Type checking**: Automated by hooks (`tsgo`). Use `mcp__minsky__validate_typecheck` for explicit checks. **Never run `bun run tsc` manually.**
 - **Lint**: Automated by hooks. Use `mcp__minsky__validate_lint` for explicit checks.
-- **Tests**: `bun scripts/run-tests-gated.ts` — the full suite, and the ONLY invocation that
+- **Tests**: `bun scripts/run-tests-gated.ts` — the full suite, and the ONLY local invocation that
   fail-closes on a truncated run. Do NOT hand-type `bun test <directories>` for a broad run:
   passing `./src` recurses into `src/mcp`, which triggers a Bun 1.2.21 defect that silently
   stops the runner mid-stream and exits **0 with no summary at all** — a green signal backed by
   zero executed tests (mt#2632; mechanism in `docs/testing-patterns.md`). The gated runner is
-  what `.husky/pre-push` and CI already use: it runs `scripts/run-tests-main.ts` (explicit file
+  what `.husky/pre-push` uses (CI runs the same two file sets as separate steps, the main list
+  through `scripts/run-tests-main-sharded.ts`: one process per core, each held to the same
+  missing-summary check): it runs `scripts/run-tests-main.ts` (explicit file
   list walked from that file's `ROOTS` — `src/`, `packages/`, the gated `tests/` subdirectories,
   and `scripts/` since mt#1084 — with `src/mcp/**` excluded) then
   `scripts/run-tests-mcp-isolated.ts` (each `src/mcp` file in its own process), and treats a

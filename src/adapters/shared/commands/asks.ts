@@ -120,6 +120,7 @@ import {
 } from "@minsky/domain/ask/form-lint";
 import { linkifyExternalRefs } from "@minsky/domain/ask/external-refs";
 import { appendAskFormLintCalibrationRecord } from "./ask-form-lint-calibration";
+import { trySqlDatabase } from "./resolve-sql-database";
 
 // ---------------------------------------------------------------------------
 // Repository factory
@@ -170,18 +171,7 @@ async function buildCompositeWakeSink(
 async function getAskDb(
   container: AppContainerInterface | undefined
 ): Promise<PostgresJsDatabase | null> {
-  if (!container?.has("persistence")) return null;
-  try {
-    const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-    if (!persistenceProvider.getDatabaseConnection) return null;
-    const db = await persistenceProvider.getDatabaseConnection();
-    return db ?? null;
-  } catch (err: unknown) {
-    log.warn("asks: could not resolve database connection", {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
+  return trySqlDatabase(container, "asks: could not resolve database connection");
 }
 
 /**

@@ -20,8 +20,8 @@
 
 import { z } from "zod";
 import { defineCommand, CommandCategory } from "../../command-registry";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
-import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { requireTaskSqlDb } from "./require-task-sql-db";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { readScopeToProjectScope, resolveReadScope } from "@minsky/domain/project/read-scope";
 import { ALL_PROJECTS, type ProjectScope } from "@minsky/domain/project/scope";
@@ -43,16 +43,11 @@ import { REMAINDER_AGE_DAYS } from "@minsky/domain/tasks/remainder-expiry";
 // Shared plumbing
 // ---------------------------------------------------------------------------
 
-async function getDb(getPersistenceProvider: () => unknown) {
-  const provider = getPersistenceProvider() as SqlCapablePersistenceProvider | undefined;
-  if (!provider?.getDatabaseConnection) {
-    throw new ValidationError(
-      "Pointings require the SQL persistence provider, which is not available."
-    );
-  }
-  const db = await provider.getDatabaseConnection();
-  if (!db) throw new ValidationError("Could not obtain a database connection for pointings.");
-  return db;
+function getDb(getPersistenceProvider: () => unknown) {
+  return requireTaskSqlDb(getPersistenceProvider, {
+    unavailable: "Pointings require the SQL persistence provider, which is not available.",
+    noConnection: "Could not obtain a database connection for pointings.",
+  });
 }
 
 /**

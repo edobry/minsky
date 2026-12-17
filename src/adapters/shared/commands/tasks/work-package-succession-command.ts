@@ -23,8 +23,8 @@
 
 import { z } from "zod";
 import { defineCommand, CommandCategory } from "../../command-registry";
+import { requireTaskSqlDb } from "./require-task-sql-db";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { ValidationError } from "@minsky/domain/errors/index";
 import { isQualifiedTaskId } from "@minsky/domain/tasks/task-id";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
@@ -107,18 +107,12 @@ export function parseMemberList(members: string): string[] {
     });
 }
 
-async function getDb(getPersistenceProvider: () => unknown) {
-  const provider = getPersistenceProvider() as SqlCapablePersistenceProvider | undefined;
-  if (!provider?.getDatabaseConnection) {
-    throw new ValidationError(
-      "Work-package succession requires the SQL persistence provider, which is not available."
-    );
-  }
-  const db = await provider.getDatabaseConnection();
-  if (!db) {
-    throw new ValidationError("Could not obtain a database connection for the succession.");
-  }
-  return db;
+function getDb(getPersistenceProvider: () => unknown) {
+  return requireTaskSqlDb(getPersistenceProvider, {
+    unavailable:
+      "Work-package succession requires the SQL persistence provider, which is not available.",
+    noConnection: "Could not obtain a database connection for the succession.",
+  });
 }
 
 /**
