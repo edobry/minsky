@@ -50,6 +50,7 @@
  * Usage: bun scripts/verify-conv-identity-injection.ts
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import { spawn, type ChildProcess } from "child_process";
 import { appendFileSync, mkdtempSync, readFileSync, existsSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -102,10 +103,6 @@ interface CaseResult {
 interface CapturedFrame {
   method?: string;
   params?: { _meta?: Record<string, unknown>; [key: string]: unknown };
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 async function runCase(opts: {

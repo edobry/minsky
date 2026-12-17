@@ -35,6 +35,7 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
+import { safeReadFile } from "./safe-read-file";
 
 /**
  * JSONL line types preserved from Claude Code transcripts.
@@ -531,18 +532,5 @@ async function safeGlob(pattern: string, cwd: string): Promise<string[]> {
     return await glob(pattern, { cwd, absolute: true });
   } catch {
     return [];
-  }
-}
-
-/**
- * Wraps `fs.readFile` in the same swallow-and-return-null pattern. A file that
- * is deleted, rotated, or temporarily unreadable between discovery and read
- * yields `null` instead of throwing.
- */
-async function safeReadFile(path: string): Promise<string | null> {
-  try {
-    return String(await fs.readFile(path, "utf-8"));
-  } catch {
-    return null;
   }
 }

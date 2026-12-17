@@ -27,6 +27,7 @@ import type { AppProvisioner } from "./provisioner";
 import { BrowserCancelledError } from "./provisioner";
 import type { AppManifestSpec, AppCredentials } from "./types";
 import { pemToPkcs8ArrayBuffer } from "./pem-utils";
+import { arrayBufferToBase64Url } from "./base64url";
 import { escapeHtmlAttribute } from "../../html/escape";
 import { trustedGitHubUrl } from "../../github/trusted-url";
 
@@ -394,11 +395,4 @@ async function lookupInstallationId(
   }>;
   const inst = installations.find((i) => i.account.login === owner);
   return inst?.id;
-}
-
-function arrayBufferToBase64Url(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 }

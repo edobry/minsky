@@ -42,6 +42,7 @@ import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { readInput } from "./types";
 import type { ClaudeHookInput } from "./types";
+import { truncateWithMarker } from "@minsky/shared/truncate-with-marker";
 
 export const GUARD_EVENTS_INGEST_OVERRIDE_ENV = "MINSKY_SKIP_GUARD_EVENTS_INGEST_HOOK";
 export const HOOK_LOG_FILENAME = "guard-events-ingest-hook-log.jsonl";
@@ -66,10 +67,6 @@ export function isTruthy(value: string | undefined): boolean {
   if (!value) return false;
   const v = value.toLowerCase();
   return v === "1" || v === "true" || v === "yes";
-}
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max)}…[truncated]` : s;
 }
 
 export interface IngestOutcome {
@@ -115,7 +112,7 @@ export function runGuardEventsIngestOnSessionEnd(
     ingest: {
       exitCode: ingest.exitCode,
       timedOut: ingest.timedOut ?? false,
-      ...(ingestOk ? {} : { stderr: truncate(ingest.stderr || ingest.stdout, 2000) }),
+      ...(ingestOk ? {} : { stderr: truncateWithMarker(ingest.stderr || ingest.stdout, 2000) }),
     },
   });
 

@@ -40,6 +40,7 @@
  * that half is the operator's to report.
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import {
   resolvePrincipalChannel,
   createRealPrincipalChannelDeps,
@@ -65,8 +66,6 @@ import { sendTelegramMessage } from "@minsky/domain/notify/telegram-transport";
  * command timeout — launch it detached and read the log.
  */
 const SPACING_MS = 70_000;
-
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main(): Promise<void> {
   const resolution = await resolvePrincipalChannel(createRealPrincipalChannelDeps());
