@@ -14,6 +14,7 @@ import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory, defineCommand } from "../command-registry";
 import { log } from "@minsky/shared/logger";
 import type { ReviewerConfig } from "@minsky/domain/configuration/schemas/reviewer";
+import { resolveDeclaredEndpoints } from "@minsky/domain/deployment";
 
 // ---------------------------------------------------------------------------
 // Constants & defaults
@@ -24,17 +25,14 @@ import type { ReviewerConfig } from "@minsky/domain/configuration/schemas/review
 // override is resolved through the config system (mt#2269), not a direct
 // `process.env` read here.
 //
-// mt#2359: this is the SINGLE source of truth for the default reviewer host —
-// the test imports it (rather than re-declaring a literal that can silently
-// drift to a different value and mask a bug). The value MUST be the Railway
-// auto-generated public domain `<service>-<environment>.up.railway.app`; the
-// service is named `minsky-reviewer-webhook` (infra/index.ts) in the
-// `production` environment, hence the `-production` suffix. The prior value
-// omitted `-production` and 404'd the default retrigger path. The public host
-// can't be cheaply derived at runtime (deploy.config.ts holds Railway IDs, not
-// the hostname; live derivation needs Railway API creds the operator lacks), so
-// this cached constant is intentional — guarded by scripts/smoke-retrigger-default-url.ts
-// which probes `/health` so a future drift to a dead host is caught.
+// mt#2359 / mt#5327: the FALLBACK reviewer host, used only when the reviewer's
+// declared target cannot be read (e.g. this command running outside the Minsky
+// repository). The default actually used is the public origin declared in
+// services/reviewer/deploy.config.ts — see `resolveDeclaredReviewerUrl` — so
+// moving the reviewer (to a local Funnel host since 2026-12-15) moves this
+// tool with it. The value here is the Railway auto-generated public domain
+// `<service>-<environment>.up.railway.app` for the `minsky-reviewer-webhook`
+// service; the test imports it rather than re-declaring the literal.
 export const DEFAULT_REVIEWER_URL = "https://minsky-reviewer-webhook-production.up.railway.app";
 
 // ---------------------------------------------------------------------------
@@ -227,6 +225,17 @@ async function createReviewCommentClient(githubToken: string): Promise<ReviewCom
  */
 export interface RetriggerDependencies {
   createCommentClient?: (githubToken: string) => Promise<ReviewCommentClient>;
+  /** Default reviewer origin when `reviewer.url` is unset. Defaults to {@link resolveDeclaredReviewerUrl}. */
+  resolveDefaultUrl?: () => Promise<string>;
+}
+
+/**
+ * The reviewer origin declared in services/reviewer/deploy.config.ts (mt#5327),
+ * or {@link DEFAULT_REVIEWER_URL} when that config cannot be read.
+ */
+export async function resolveDeclaredReviewerUrl(): Promise<string> {
+  const declared = await resolveDeclaredEndpoints("reviewer");
+  return declared?.origin ?? DEFAULT_REVIEWER_URL;
 }
 
 /**
@@ -305,14 +314,15 @@ async function attemptCommentFallbackAfterFailure(args: {
  */
 export function resolveReviewerEndpoint(
   reviewer: ReviewerConfig,
-  mcpAuthToken: string | undefined
+  mcpAuthToken: string | undefined,
+  defaultUrl: string = DEFAULT_REVIEWER_URL
 ): {
   url: string;
   authToken: string;
   /** True when `reviewer.url` was unset and the Minsky-hosted default applied. */
   usedDefaultUrl: boolean;
 } {
-  const url = reviewer?.url ?? DEFAULT_REVIEWER_URL;
+  const url = reviewer?.url ?? defaultUrl;
   const usedDefaultUrl = !reviewer?.url;
 
   if (!mcpAuthToken) {
@@ -344,6 +354,7 @@ export async function runReviewerRetrigger(
 ): Promise<RetriggerResult> {
   const { pr, owner, repo } = args;
   const createCommentClient = deps.createCommentClient ?? createReviewCommentClient;
+  const resolveDefaultUrl = deps.resolveDefaultUrl ?? resolveDeclaredReviewerUrl;
 
   // Resolve the reviewer endpoint from the Minsky config system. The URL
   // override (MINSKY_REVIEWER_URL → reviewer.url, mt#2269) and the auth
@@ -395,7 +406,11 @@ export async function runReviewerRetrigger(
     url: reviewerUrl,
     authToken,
     usedDefaultUrl,
-  } = resolveReviewerEndpoint(cfg.reviewer, mcpAuthToken);
+  } = resolveReviewerEndpoint(
+    cfg.reviewer,
+    mcpAuthToken,
+    cfg.reviewer?.url ? DEFAULT_REVIEWER_URL : await resolveDefaultUrl()
+  );
 
   const url = `${reviewerUrl.replace(/\/$/, "")}/retrigger`;
 
@@ -406,7 +421,7 @@ export async function runReviewerRetrigger(
   // debugging an opaque 401/404.
   if (usedDefaultUrl) {
     log.cli(
-      `Using the default Minsky-hosted reviewer URL (${DEFAULT_REVIEWER_URL}). ` +
+      `Using the reviewer's declared default URL (${reviewerUrl}). ` +
         `Set reviewer.url (or MINSKY_REVIEWER_URL) to target your own reviewer deployment.`
     );
   }

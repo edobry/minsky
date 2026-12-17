@@ -40,6 +40,7 @@ import {
   buildSizeBudgetOverride,
   parseCliSizeBudgetChars,
 } from "../../adapters/shared/commands/compile/cli-options";
+import { formatCompileRunNotices } from "../../adapters/shared/commands/compile/render-run-notices";
 
 export function createCompileCommand(): Command {
   const compile = new Command("compile")
@@ -103,30 +104,9 @@ export function createCompileCommand(): Command {
         // probed targets rather than stopping at the first. mt#2992 adds
         // size-budget reporting per target, using the same "fix staleness
         // first" precedence classifyCompileCheckError encodes.
-        // mt#4986 SC2 — see the sibling renderer in
-        // `src/adapters/shared/commands/compile/compile-commands.ts` for why
-        // this is top-level rather than per-target.
-        for (const skipped of result.skippedForeignOutputs ?? []) {
-          log.cli(`[compile] ${skipped.reason}`);
-        }
-        // mt#5065 — see the sibling renderer for why a requested replacement
-        // is still named.
-        for (const replaced of result.foreignOverwritten ?? []) {
-          log.cli(
-            `[compile] Overwrote ${replaced} — it carried no generation banner (--overwrite).`
-          );
-        }
-
-        // mt#573 SC5. TOP-LEVEL `skipReasons`, which until now nothing rendered:
-        // the loop further down reads `targetResult.skipReasons`, per target.
-        // The selection report is a property of the RUN — one project config,
-        // resolved once — so it lands here, exactly like `skippedForeignOutputs`
-        // above. Rendering it per target would repeat it once per target, and on
-        // a single-target invocation `result.targets` is undefined and the
-        // per-target loop never runs at all, so it would not have been rendered
-        // even once. Caught by the live AT1 run, not by a test.
-        for (const reason of result.skipReasons ?? []) {
-          log.cli(`[compile] ${reason}`);
+        // Run-level notices, before the per-target lines (see render-run-notices.ts).
+        for (const line of formatCompileRunNotices(result)) {
+          log.cli(line);
         }
 
         if (result.targets && result.targets.length > 0) {

@@ -194,6 +194,30 @@ describe("resolveAgentIdWithLayer (provenance output, mt#3986)", () => {
     ]);
   });
 
+  test("mt#5326: the fallback event carries _meta key NAMES, sorted, and no values", () => {
+    const events: IdentityFallbackEvent[] = [];
+    resolveAgentIdWithLayer({
+      clientInfo: { name: "claude-ai" },
+      extras: { mcpReq: { _meta: { b: 1, a: "secret-value" } } },
+      signals: BASE_SIGNALS,
+      onFallback: (event) => events.push(event),
+    });
+
+    expect(events[0]?.metaKeys).toEqual(["a", "b"]);
+    expect(events[0]?.clientName).toBe("claude-ai");
+    expect(JSON.stringify(events[0])).not.toContain("secret-value");
+  });
+
+  test("mt#5326: a request with no _meta reports no key names", () => {
+    const events: IdentityFallbackEvent[] = [];
+    resolveAgentIdWithLayer({
+      clientInfo: { name: "claude-ai" },
+      signals: BASE_SIGNALS,
+      onFallback: (event) => events.push(event),
+    });
+    expect(events[0]?.metaKeys).toEqual([]);
+  });
+
   test("does NOT emit a fallback event when a declared key answers", () => {
     const events: IdentityFallbackEvent[] = [];
 

@@ -13,6 +13,9 @@ export {
   defineDeployment,
   isPlatformName,
   type DeploymentConfig,
+  type LocalDeploymentConfig,
+  type LocalTargetConfig,
   type PlatformName,
   type RailwayDeploymentConfig,
+  type RailwayTargetConfig,
 } from "@minsky/shared/deployment-config";

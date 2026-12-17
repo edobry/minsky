@@ -20,7 +20,7 @@
  */
 
 import { serializeAgentId, type ParsedAgentId } from "./format";
-import { type RequestExtras } from "./layer2";
+import { requestMetaOf, type RequestExtras } from "./layer2";
 import {
   readDeclaredIdentity,
   DEFAULT_DECLARED_IDENTITY_KEYS,
@@ -47,6 +47,14 @@ export interface IdentityFallbackEvent {
   readonly layer: IdentityLayer;
   /** The resolved id. REDACT before logging — a conversation id is an attribution key. */
   readonly agentId: string;
+  /**
+   * The `_meta` key NAMES the request carried, sorted; never their values
+   * (mt#5326). This is what tells us whether a client that falls back sends a
+   * per-conversation marker under a key we do not consult yet.
+   */
+  readonly metaKeys: readonly string[];
+  /** The connection's `clientInfo.name`, when it gave one. */
+  readonly clientName?: string;
 }
 
 /**
@@ -137,7 +145,13 @@ export function resolveAgentIdWithLayer(inputs: ResolveAgentIdInputs): AgentIdRe
   const parsed = resolveLayer1(inputs.clientInfo, inputs.signals, inputs.layer1Config);
   const agentId = serializeAgentId(parsed) ?? `${parsed.kind}:${parsed.scope}:${parsed.id}`;
 
-  inputs.onFallback?.({ keysTried, layer: 1, agentId });
+  inputs.onFallback?.({
+    keysTried,
+    layer: 1,
+    agentId,
+    metaKeys: Object.keys(requestMetaOf(inputs.extras) ?? {}).sort(),
+    clientName: inputs.clientInfo?.name,
+  });
 
   return { agentId, parsed, layer: 1, keyThatAnswered: null, keysTried };
 }
