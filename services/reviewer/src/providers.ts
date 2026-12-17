@@ -2397,6 +2397,12 @@ async function callOpenAI(
         undefined,
         {
           maxRetries: OPENAI_SDK_MAX_RETRIES,
+          onFirstResponse: ({ turnStateReceived }) => {
+            log.info("openai.subscription_session", {
+              event: "openai.subscription_session",
+              turnStateReceived,
+            });
+          },
           onRetry: ({ retry, status, delayMs }) => {
             log.warn("openai.subscription_retry", {
               event: "openai.subscription_retry",

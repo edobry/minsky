@@ -55,6 +55,7 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Checkbox } from "../components/ui/checkbox";
+import { formatRelative } from "../lib/format";
 
 /**
  * Kind badge (mt#2767 Row model; "driven-session" added by mt#2752;
@@ -324,27 +325,6 @@ const LIVENESS_ORDER: Record<string, number> = {
   orphaned: 3,
 };
 const LIVENESS_ORDER_NULL = 4;
-
-// ---------------------------------------------------------------------------
-// Relative-time helper — no external dep
-// ---------------------------------------------------------------------------
-
-function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
 
 // ---------------------------------------------------------------------------
 // Control bar

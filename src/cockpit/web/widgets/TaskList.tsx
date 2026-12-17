@@ -50,19 +50,13 @@ import {
 } from "../components/ui/select";
 
 // ---------------------------------------------------------------------------
-// Types — mirror of server TaskListItem / TaskListPayload
+// Types — TaskListItem is the server's own type (type-only import, erased at
+// build time); TaskListPayload is the web-side view of the same payload.
 // ---------------------------------------------------------------------------
 
-export interface TaskListItem {
-  id: string;
-  title: string;
-  status: string;
-  kind: string;
-  tags: string[];
-  parentId: string | null;
-  /** Owning project's slug, or null for a legacy/unscoped row (mt#4729 SC1). */
-  project: string | null;
-}
+import type { TaskListItem } from "../../widgets/task-list";
+
+export type { TaskListItem } from "../../widgets/task-list";
 
 interface TaskListPayload {
   tasks: TaskListItem[];

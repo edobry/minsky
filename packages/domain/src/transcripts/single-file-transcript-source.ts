@@ -31,6 +31,7 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
+import { safeReadFile } from "./safe-read-file";
 
 const HARNESS = "claude_code";
 const JSONL_EXT = ".jsonl";
@@ -168,14 +169,6 @@ function parseJsonlLine(line: string): JsonlLine | null {
     const parsed: unknown = JSON.parse(line);
     if (typeof parsed !== "object" || parsed === null) return null;
     return parsed as JsonlLine;
-  } catch {
-    return null;
-  }
-}
-
-async function safeReadFile(path: string): Promise<string | null> {
-  try {
-    return String(await fs.readFile(path, "utf-8"));
   } catch {
     return null;
   }

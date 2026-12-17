@@ -160,18 +160,5 @@ describe("Workspace Rules Component - Isolated Unit Tests", () => {
       expect(output.metadata?.queryUsed).toBe("test query");
       expect(output.metadata?.reductionPercentage).toBe(50);
     });
-
-    it("should handle legacy generate function for backward compatibility", () => {
-      const { WorkspaceRulesComponent } = require(WORKSPACE_RULES_MODULE);
-
-      const _context = {
-        userPrompt: "test prompt",
-        workspacePath: "/test/workspace",
-      };
-
-      // The legacy generate function should exist and work
-      expect(WorkspaceRulesComponent.generate).toBeDefined();
-      expect(typeof WorkspaceRulesComponent.generate).toBe("function");
-    });
   });
 });

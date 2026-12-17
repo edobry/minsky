@@ -20,13 +20,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchWidgetData } from "../lib/widget-client";
 
-export interface RetrospectiveLinkPayload {
-  eventId: string;
-  note: string | null;
-  taskId: string | null;
-  createdAt: string;
-  matchType: "task-ref" | "time-proximity";
-}
+import type { RetrospectiveLink as RetrospectiveLinkPayload } from "../../topology-derivation";
 
 export interface WeldEntryPayload {
   name: string;

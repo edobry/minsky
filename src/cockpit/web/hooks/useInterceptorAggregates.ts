@@ -22,6 +22,7 @@ import type {
   InterceptorAggregateRow,
   InterceptorAggregatesSnapshot,
 } from "@minsky/domain/guard-events/aggregates";
+import type { InterceptorDetailResult as InterceptorDetailPayload } from "../../interceptor-aggregates-cache";
 import { allAggregateRows } from "@minsky/domain/guard-events/interceptor-state";
 
 /** Mirrors `InterceptorAggregatesCatalogPayload` in the widget. */
@@ -30,15 +31,8 @@ export interface InterceptorAggregatesCatalogPayload {
   snapshot: InterceptorAggregatesSnapshot | null;
 }
 
-/** Mirrors `InterceptorDetailResult` in `interceptor-aggregates-cache.ts`. */
-export interface InterceptorDetailPayload {
-  guardName: string;
-  windowDays: number;
-  row: InterceptorAggregateRow | null;
-  /** True when the name is unknown to the fire log entirely — a finding, not an empty row. */
-  unknownToFireLog: boolean;
-  snapshotComputedAt: string | null;
-}
+/** The server's `InterceptorDetailResult`, under the name this hook's callers use. */
+export type { InterceptorDetailPayload };
 
 async function fetchAggregates(): Promise<InterceptorAggregatesCatalogPayload> {
   const data = await fetchWidgetData("interceptor-aggregates");
