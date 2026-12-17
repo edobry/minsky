@@ -43,22 +43,28 @@ export function isTaskCreateTool(toolName: string): boolean {
  * parameter that defaults to false (`tasks.edit`, `tasks.bulk-edit`, the
  * package and pointing sweeps): without `execute: true` the handler returns a
  * dry-run preview. A tool name alone cannot tell the two apart, so read the
- * tool's declared input schema and the call's arguments. An explicit
- * `dryRun: true` argument is honoured too.
+ * tool's declared input schema and the call's arguments. A `dryRun: true`
+ * argument counts only on a tool whose schema declares `dryRun`.
  */
 export function isPreviewCall(args: Record<string, unknown>, inputSchema: unknown): boolean {
-  if (args.dryRun === true) return true;
+  // Only a flag the tool itself declares counts. A caller can send any extra
+  // argument, and a handler that does not read `dryRun` performs the write
+  // anyway, so an undeclared flag must not suppress the claim.
+  if (declaresBooleanParam(inputSchema, "dryRun") && args.dryRun === true) return true;
+  if (declaresBooleanParam(inputSchema, "execute")) return args.execute !== true;
+  return false;
+}
+
+function declaresBooleanParam(inputSchema: unknown, name: string): boolean {
   const properties =
     inputSchema && typeof inputSchema === "object"
       ? (inputSchema as { properties?: unknown }).properties
       : undefined;
-  const executeProp =
+  const prop =
     properties && typeof properties === "object"
-      ? (properties as Record<string, unknown>).execute
+      ? (properties as Record<string, unknown>)[name]
       : undefined;
-  if (!executeProp || typeof executeProp !== "object") return false;
-  if ((executeProp as { type?: unknown }).type !== "boolean") return false;
-  return args.execute !== true;
+  return !!prop && typeof prop === "object" && (prop as { type?: unknown }).type === "boolean";
 }
 
 /**

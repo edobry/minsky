@@ -119,11 +119,18 @@ describe("isPreviewCall", () => {
     expect(isPreviewCall({ taskId: "mt#1", title: "x", execute: true }, schema)).toBe(false);
   });
 
-  test("a tool with no execute parameter is never a preview, unless dryRun is set", () => {
+  test("an undeclared preview flag is ignored: the handler would write anyway", () => {
     const schema = { type: "object", properties: { taskId: { type: "string" } } };
     expect(isPreviewCall({ taskId: "mt#1" }, schema)).toBe(false);
-    expect(isPreviewCall({ taskId: "mt#1", dryRun: true }, schema)).toBe(true);
-    expect(isPreviewCall({ taskId: "mt#1" }, undefined)).toBe(false);
+    expect(isPreviewCall({ taskId: "mt#1", dryRun: true }, schema)).toBe(false);
+    expect(isPreviewCall({ taskId: "mt#1", dryRun: true }, undefined)).toBe(false);
+  });
+
+  test("a declared dryRun flag set to true is a preview", () => {
+    const schema = { type: "object", properties: { dryRun: { type: "boolean", default: false } } };
+    expect(isPreviewCall({ dryRun: true }, schema)).toBe(true);
+    expect(isPreviewCall({ dryRun: false }, schema)).toBe(false);
+    expect(isPreviewCall({}, schema)).toBe(false);
   });
 
   test("a preview of a mutating tool writes no claim", () => {

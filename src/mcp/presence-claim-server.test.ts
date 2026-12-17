@@ -145,6 +145,13 @@ describe("presence claim writes through the MCP server (mt#5326)", () => {
     await close();
   });
 
+  test("an undeclared dryRun on a real status change still claims", async () => {
+    const { upserts, call, close } = await connectedServer();
+    await call("tasks_status_set", { taskId: TASK, status: "IN-PROGRESS", dryRun: true }, RECEIVER);
+    expect(upserts.map((u) => u.actorId)).toEqual([RECEIVER]);
+    await close();
+  });
+
   test("handoff: the filer's patch after create claims nothing; the receiver's patch claims", async () => {
     const { upserts, call, close } = await connectedServer();
 
