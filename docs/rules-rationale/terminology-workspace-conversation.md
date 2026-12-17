@@ -107,7 +107,7 @@ The fourth sense is **drive** (a principal decision).
   URI-type/route divergence this rule generalizes.
 - The terminology epic's prerequisite tiers (branded ids, id-space hardening, conversation
   labeling) are done; this rule is stage 1; stage 2 is the deferred mechanical tool-surface
-  rename.
+  rename, gated by the ADR-022 amendment.
 - ADR-044 — the drive's conversation-adoption schema (`drivenSessionConversationsTable`).
 - ADR-047 — the driver/transport split (`DriverTransport`, `ClaudeStreamJsonTransport`).
 - Not handled yet: retiring the frozen `mcp-session-id`/`McpSessionId` artifact, which waits on

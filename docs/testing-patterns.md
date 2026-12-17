@@ -219,7 +219,7 @@ enough padding files to cross whatever file-count/worker threshold triggers it â
 of the full 147-file suite, then either file an upstream Bun issue or land the
 `bun test`-summary-line CI hardening described below).
 
-### Minimal 4-file repro, refined trigger condition, CI hardening
+### Minimal 4-file repro, refined trigger condition, CI hardening landed
 
 The deep-fault-isolation follow-through had a narrowed goal: shrink the 147+/552-file full-suite repro to something small enough to
 iterate on in seconds instead of minutes, then either isolate the internal Bun fault or
