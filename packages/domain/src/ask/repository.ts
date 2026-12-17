@@ -54,16 +54,11 @@ import { isAllProjects, type ProjectScope } from "../project/scope";
 // (mt#4808) rather than reimplemented. Fail-open by contract — see its docblock.
 import { resolveTaskProjectId } from "../project/new-task-project";
 import { nextShortId, formatShortId, parseShortId } from "../utils/short-id";
+import { UUID_RE } from "@minsky/shared/constants";
 
 // ---------------------------------------------------------------------------
 // Id-shape resolution (mt#3259)
 // ---------------------------------------------------------------------------
-
-/**
- * Canonical UUID shape. `asks.id` is a Postgres `uuid` column, so comparing it
- * against a non-uuid string is a CAST ERROR, not an empty result.
- */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Build the WHERE clause selecting a single ask by id, accepting either id
@@ -81,6 +76,8 @@ function askIdWhere(id: string) {
   if (parsed && parsed.prefix === "ask") {
     return eq(asksTable.shortId, formatShortId("ask", parsed.n));
   }
+  // `asks.id` is a Postgres `uuid` column, so comparing it against a non-uuid string is a
+  // CAST ERROR, not an empty result; hence the UUID shape check before the id comparison.
   if (UUID_RE.test(trimmed)) return eq(asksTable.id, trimmed);
   return null;
 }
