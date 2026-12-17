@@ -90,11 +90,8 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       # mt#5285: Prettier's own result cache, restored across runs. `format:check`
-      # passes `--cache --cache-strategy content`, so a file is skipped only when
-      # its CONTENT hash, the Prettier version and the options resolved for it
-      # all match an entry written by a run in which that file passed — a file
-      # that fails is never cached. Measured locally 2026-12-16: 40.2s cold, 2.8s
-      # warm, same exit status.
+      # passes `--cache --cache-strategy content`. Measured locally 2026-12-16:
+      # 36s cold, 4s warm, same exit status.
       #
       # The key discards the cache whenever something Prettier's own key cannot
       # see might have changed: bun.lock (a plugin or transitive version), the
@@ -110,6 +107,42 @@ jobs:
           key: prettier-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-${{ github.run_id }}
           restore-keys: |
             prettier-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-
+
+      # mt#5285: without this step the cache above is restored and then matches
+      # NOTHING. Observed on run 49946747376: "Cache restored from key …" followed
+      # by an 87.8s `format:check`, the same as a cold run.
+      #
+      # Cause, read from the installed source and not from the docs: Prettier
+      # 3.5.3's bundled file-entry-cache marks an entry changed when
+      #   mtime differs  OR  size differs  OR  (content strategy) hash differs
+      # (node_modules/prettier/internal/cli.mjs, `getFileDescriptor`). So
+      # `--cache-strategy content` ADDS the hash to the mtime comparison rather
+      # than replacing it, and a fresh checkout gives every file a new mtime.
+      # Reproduced locally: re-`touch`ing the tracked files between two runs took
+      # the warm run from 4s back to 36s.
+      #
+      # Pinning mtime to a constant leaves `size OR hash` as the whole test, which
+      # is what "content strategy" is supposed to mean. It cannot hide a change:
+      # the hash is still compared. Negative control, run locally with a warm
+      # cache: an import line's quotes swapped (same byte size) and the file's
+      # mtime re-pinned still failed `format:check`. (A first attempt at that
+      # control swapped quotes inside a comment, which Prettier does not
+      # normalize, and so could not have failed — the import-line one can.)
+      #
+      # Scoped to the tracked files of the four extensions `format:check` globs,
+      # and placed immediately before it. Nothing later in this job reads mtimes:
+      # ESLint runs uncached, tsgo runs non-incremental, and the invariants read
+      # `git ls-files`.
+      #
+      # Retire this step when the pinned Prettier stops comparing mtime under the
+      # content strategy: a run with this step removed whose `format:check` is
+      # still fast on a restored cache is the evidence.
+      - name: Pin mtimes so the Prettier cache can match on a fresh checkout
+        # pipefail: GitHub's default shell is `bash -e` without it, so a failed
+        # `git ls-files` would otherwise be masked by xargs' own status.
+        run: |
+          set -o pipefail
+          git ls-files -z -- '*.ts' '*.js' '*.json' '*.md' | xargs -0 touch -d '2000-01-01T00:00:00Z'
 
       - name: Check formatting
         run: bun run format:check
