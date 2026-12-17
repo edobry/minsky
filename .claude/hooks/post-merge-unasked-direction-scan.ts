@@ -50,6 +50,7 @@ import {
 } from "../../packages/domain/src/detectors/unasked-direction-store";
 import type { TranscriptMessage } from "../../packages/domain/src/provenance/transcript-service";
 import type { ConversationId } from "../../packages/domain/src/ids";
+import { isObject } from "@minsky/shared/is-object";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -198,10 +199,6 @@ export function resolveSessionContext(input: ToolHookInput): {
   const taskId = firstString(TASK_ID_ACCESSORS.map((read) => read(params, result)));
 
   return taskId ? { sessionId, taskId } : { sessionId };
-}
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
 }
 
 /**

@@ -85,6 +85,7 @@ import { getErrorMessage } from "../errors/index";
 import { buildTurnDateRangeConditions } from "./transcript-search-filters";
 import { toDisplaySnippet } from "./text-snippet";
 import type { AgentSessionId } from "./transcript-source";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 /**
  * The handle drizzle hands a `db.transaction()` callback (mt#4919).
@@ -185,17 +186,6 @@ export interface TranscriptTurnResult {
 }
 
 /**
- * Single-quote a path for safe use in a shell command.
- *
- * A recorded `cwd` is arbitrary filesystem text — it can contain spaces, and in
- * principle a quote. Wrapping in single quotes neutralises everything except a
- * single quote itself, which is closed/escaped/reopened in the usual way.
- */
-function shellQuote(path: string): string {
-  return `'${path.replaceAll("'", `'\\''`)}'`;
-}
-
-/**
  * Build the ready-to-run resume hint for a harness conversation (mt#2523,
  * corrected by mt#3440). Single source of truth so CLI/MCP output and the
  * cockpit search surface never drift on the exact command string.
@@ -228,7 +218,7 @@ export function buildResumeHint(conversationId: string, cwd?: string | null): st
   if (!cwd) {
     return `${resume}  # run from the conversation's original directory (not recorded)`;
   }
-  return `cd ${shellQuote(cwd)} && ${resume}`;
+  return `cd ${safeShellQuote(cwd)} && ${resume}`;
 }
 
 /**

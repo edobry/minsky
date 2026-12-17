@@ -67,6 +67,7 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import { log } from "@minsky/shared/logger";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { TranscriptTurnResult } from "@minsky/domain/transcripts/transcript-fts-service";
@@ -287,29 +288,7 @@ export function registerTranscriptGetCommand(
       }
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.get requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.get");
 
       // ── Construct service and fetch session ──────────────────────────────
       const { TranscriptFtsService } = await import(

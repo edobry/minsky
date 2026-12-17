@@ -29,6 +29,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { EntityRef } from "../components/EntityRef";
 import { useProject } from "../lib/project-context";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Types — inline mirrors of server AttentionPayload / AttentionAsk.
@@ -113,42 +114,6 @@ function isAttentionPayload(payload: unknown): payload is AttentionPayload {
     Array.isArray((payload as { cohort?: unknown }).cohort) &&
     typeof (payload as { totalPending?: unknown }).totalPending === "number"
   );
-}
-
-// ---------------------------------------------------------------------------
-// Relative time helper — no external dep
-// ---------------------------------------------------------------------------
-
-function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
-
-/** Time remaining until deadline — returns null if no deadline or past. */
-function formatDeadlineRemaining(isoDeadline: string | undefined): string | null {
-  if (!isoDeadline) return null;
-  const deadline = new Date(isoDeadline).getTime();
-  const now = Date.now();
-  const diffMs = deadline - now;
-  if (diffMs <= 0) return "overdue";
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 60) return `${diffMin}m left`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h left`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d left`;
 }
 
 // ---------------------------------------------------------------------------

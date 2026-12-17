@@ -1,10 +1,6 @@
 import { validateProcess } from "../schemas/runtime";
 import { runGitCommandWithLockHandling, type LockDependencies } from "./lock-operations";
-
-// POSIX shell single-quote escape
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export type RestoreDependencies = LockDependencies;
 
@@ -51,9 +47,9 @@ export async function restoreImpl(
   }
 
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
+  const qWorkdir = safeShellQuote(workdir);
 
-  const quotedPaths = options.paths.map(shellQuote).join(" ");
+  const quotedPaths = options.paths.map(safeShellQuote).join(" ");
   await runGitCommandWithLockHandling(`git -C ${qWorkdir} restore -- ${quotedPaths}`, deps, {
     repoPath: workdir,
     repairLock: options.repairLock,

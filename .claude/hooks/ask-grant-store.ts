@@ -27,7 +27,7 @@
 // standing capability.
 //
 // Self-containment (per `.claude/hooks/SPEC.md`): imports ONLY `node:fs`,
-// `node:os`, `node:path` — no `packages/domain` import, so the hook keeps
+// `node:path`, and `@minsky/shared/paths` (state-dir resolution) — no `packages/domain` import, so the hook keeps
 // working even when the main codebase has type errors.
 //
 // @see mt#2823 — this module's tracking task
@@ -35,8 +35,8 @@
 // @see scripts/grant-ask-action.ts — the issuance surface
 
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 
 // ---------------------------------------------------------------------------
 // State-dir + store-path resolution (mirrors guard-grant-store.ts exactly)
@@ -45,13 +45,7 @@ import * as path from "path";
 const ASK_GRANT_STORE_FILENAME = "ask-grants.json";
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-export function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
-}
+export const getStateDir = getMinskyStateDirWithOverride;
 
 /** Absolute path to the shared ask-grant store file. */
 export function getAskGrantStorePath(): string {

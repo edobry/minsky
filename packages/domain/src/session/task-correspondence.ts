@@ -15,6 +15,8 @@
  * from commit refs — Seam 1 (mt#2515, the bind/advance spec-read guard) covers it.
  */
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+
 /** Override env var: set to "1"/"true"/"yes" to skip the correspondence check. */
 export const TASK_HIJACK_OVERRIDE_ENV = "MINSKY_ACK_TASK_HIJACK";
 
@@ -84,7 +86,7 @@ export function isTaskHijackOverride(
   env: Record<string, string | undefined> = process.env
 ): boolean {
   const v = env[TASK_HIJACK_OVERRIDE_ENV];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /** Build the block message naming the bound task, the referenced task(s), and the override. */
