@@ -21,6 +21,7 @@ import type {
   RegisterOptions,
   AppContainerInterface,
 } from "./types";
+import { RETRY_MAX_INTERVAL_MS, RETRY_MIN_INTERVAL_MS } from "../persistence/retry-backoff";
 
 interface Registration<T> {
   factory: ServiceFactory<T>;
@@ -73,23 +74,12 @@ function asDegradedSubstitute(value: unknown): DegradedSubstituteLike | null {
 }
 
 /**
- * Floor between re-initialization attempts for one key (mt#3635).
- *
- * `get()` fires a retry opportunistically, so on a busy process the only thing
- * bounding attempt RATE would otherwise be call rate. Grounded in observed
- * cadence per `decision-defaults.mdc §Thresholds`: the originating outage was a
- * ~20 s DNS blip, so a 10 s floor recovers within about one blip-length of the
- * condition clearing while capping attempts at 6/min under any call volume.
+ * Backoff schedule for re-initializing a degraded key (mt#3635). Shared with
+ * `PersistenceService.getProviderWithRetry` (mt#5324): the persistence key passes
+ * through both gates in series, so one pair of constants sets the recovery bound
+ * for both. Re-exported because callers (including scripts) import them from here.
  */
-export const RETRY_MIN_INTERVAL_MS = 10_000;
-
-/**
- * Ceiling for the exponential backoff. Bounds a LONG outage: the 2026-07-19
- * five-hour outage (mem#636) would see ~60 attempts at this cap rather than
- * ~1,800 at the floor, while still recovering within 5 minutes of the database
- * coming back.
- */
-export const RETRY_MAX_INTERVAL_MS = 5 * 60_000;
+export { RETRY_MIN_INTERVAL_MS, RETRY_MAX_INTERVAL_MS };
 
 /** Per-key backoff bookkeeping for {@link TsyringeContainer.retryDeferred}. */
 interface RetryState {

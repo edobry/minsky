@@ -903,12 +903,20 @@ also registering the retry" exists to close.
 | Trigger               | a `get()` of the affected key                |
 | Minimum interval      | 10 s (`RETRY_MIN_INTERVAL_MS`)               |
 | Backoff               | doubles per failed attempt, reset on success |
-| Ceiling               | 5 min (`RETRY_MAX_INTERVAL_MS`)              |
+| Ceiling               | 20 s (`RETRY_MAX_INTERVAL_MS`)               |
 | Concurrency           | at most one attempt in flight per key        |
 | During `initialize()` | suppressed                                   |
 
 Attempts are usage-gated, so there is no fixed attempt cap: a process that stops calling stops
 retrying. The 10 s floor is what prevents a busy process from re-attempting once per call.
+
+`PersistenceService.getProviderWithRetry` runs a second gate on the same schedule (with ±20%
+jitter), and the persistence key passes through both. While calls keep arriving, a process that
+booted without its database starts serving it within about 20 s of it coming back, including after
+an outage long enough for both gates to reach the ceiling. `bun
+scripts/verify-persistence-reboot-recovery.ts --daemon` checks this against a real daemon whose
+database port is closed at boot and opened later. A process that receives no calls does not retry,
+so its first call after recovery may still be served the degraded provider.
 
 This is a **cross-call re-initialization** and is distinct from `withPgPoolRetry` (mt#1193, the
 3-attempt / 150 ms / 2 s-cap schedule documented above), which is a **within-call** retry for pool
