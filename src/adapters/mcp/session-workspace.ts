@@ -7,7 +7,6 @@ import { readFile, writeFile, mkdir, readdir, unlink, stat } from "fs/promises";
 import { dirname, relative } from "path";
 import { z } from "zod";
 import { log } from "@minsky/shared/logger";
-import { SessionPathResolver } from "@minsky/domain/session/session-path-resolver";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import {
   FileReadSchema,
@@ -26,6 +25,7 @@ import {
   GrepSearchParameters,
 } from "@minsky/domain/schemas";
 import { createSuccessResponse, createErrorResponse } from "@minsky/domain/schemas";
+import { createPathResolver } from "./session-files";
 
 /**
  * The search target handed to ripgrep by `session.grep_search`.
@@ -139,20 +139,6 @@ function processFileContentWithLineRange(
         : `${actualStartLine}-${actualEndLine}`,
     summary,
   };
-}
-
-/**
- * Create a SessionPathResolver wired to lazily look up the sessionProvider
- * from the DI container at dispatch time. MCP tools register before
- * container.initialize() runs, so the provider isn't bound at registration
- * time but is bound by the time any handler dispatches (mt#1799).
- */
-function createPathResolver(
-  container?: import("@minsky/domain/composition/types").AppContainerInterface
-): SessionPathResolver {
-  return new SessionPathResolver(() =>
-    container?.has("sessionProvider") ? container.get("sessionProvider") : undefined
-  );
 }
 
 /**

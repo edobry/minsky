@@ -12,6 +12,7 @@ import matter from "gray-matter";
 import { agentDefinitionSchema } from "../../definitions/schemas";
 import type { AgentDefinition } from "../../definitions/types";
 import { createSkipRecorder } from "./skip-recorder";
+import type { DynamicImportFn } from "../shared-seams";
 import { COMPILE_GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import type {
   MinskyCompileTarget,
@@ -19,9 +20,6 @@ import type {
   MinskyTargetOptions,
   MinskyCompileFsDeps,
 } from "../types";
-
-/** Injectable dynamic import — overridden in tests. */
-export type DynamicImportFn = (path: string) => Promise<unknown>;
 
 const realDynamicImport: DynamicImportFn = (path: string) => import(path);
 

@@ -6,6 +6,7 @@
  * (or the timeout is reached).
  */
 
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { resolveSessionContextWithFeedback } from "../session-context-resolver";
 import type { SessionProviderInterface } from "../types";
 import {
@@ -177,8 +178,7 @@ export async function sessionPrChecks(
 ): Promise<ChecksResult> {
   const { sessionDB } = deps;
   const now = deps.now ?? (() => Date.now());
-  const sleep =
-    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep ?? defaultSleep;
   const createBackend = deps.createBackend ?? createRepositoryBackendFromSession;
   const timeoutMs = (params.timeoutSeconds ?? 600) * 1000;
   const intervalMs = (params.intervalSeconds ?? 30) * 1000;

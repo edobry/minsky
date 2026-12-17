@@ -21,23 +21,9 @@
 import { log } from "@minsky/shared/logger";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
 import type { BasePersistenceProvider } from "@minsky/domain/persistence/types";
+import { assertTestEnv } from "@minsky/domain/utils/test-only-seam";
 
 const INIT_RETRY_DELAY_MS = 5_000;
-
-/**
- * Test-only-seam guard (mt#2980 R2), same convention as
- * `src/cockpit/routes/events.ts`'s `assertTestEnv`: throws when a test-only
- * override is supplied outside `NODE_ENV=test` (set by `tests/setup.ts` for
- * every `bun test` run). This is the concrete "test-only gate" the
- * reviewer-bot requested for `initRetryDelayMs` — a caller that accidentally
- * threads a tiny override into a production path now fails loudly at call
- * time instead of silently shortening the real init-coordination delay.
- */
-function assertTestEnv(seam: string): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(`${seam} is test-only (NODE_ENV=${process.env.NODE_ENV ?? "unset"})`);
-  }
-}
 
 /**
  * Triggers a background transcript ingest sweep for all discoverable sessions.
@@ -63,6 +49,9 @@ export async function triggerStartupTranscriptIngest(
   if (!persistenceProvider.capabilities.sql) return;
 
   if (options?.initRetryDelayMs !== undefined) {
+    // mt#2980 R2: initRetryDelayMs exists only so tests can skip the real 5s init
+    // retry sleep. Reject it outside NODE_ENV=test (via the shared test-only-seam
+    // helper) so production can never run with a shortened retry delay.
     assertTestEnv("triggerStartupTranscriptIngest({ initRetryDelayMs })");
   }
 

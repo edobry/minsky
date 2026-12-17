@@ -7,7 +7,8 @@
 import { z } from "zod";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { CommandCategory, defineCommand } from "../../command-registry";
-import { CommonParameters, ConfigParameters, composeParams } from "../../common-parameters";
+import { composeParams } from "../../common-parameters";
+import { configCommandParams } from "./config-command-params";
 import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
 import { getConfigProviderForWorkspace } from "./helpers";
 
@@ -142,20 +143,6 @@ export async function checkGithubAppPermissionDrift(
       "change on the installing account — it does not apply until accepted.",
   };
 }
-
-/**
- * Shared parameters for config commands (eliminates duplication)
- */
-const configCommandParams = composeParams(
-  {
-    repo: CommonParameters.repo,
-    workspace: CommonParameters.workspace,
-    json: CommonParameters.json,
-  },
-  {
-    sources: ConfigParameters.sources,
-  }
-);
 
 /**
  * Config validate command

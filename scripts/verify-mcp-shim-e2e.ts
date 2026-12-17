@@ -51,6 +51,7 @@
  * Usage: bun scripts/verify-mcp-shim-e2e.ts
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import { spawn, type ChildProcess } from "child_process";
 import { randomUUID } from "crypto";
 import { createInterface } from "readline";
@@ -82,10 +83,6 @@ interface CaseResult {
   name: string;
   pass: boolean;
   detail: string;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 /**
