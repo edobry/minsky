@@ -506,7 +506,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "auto-session-title",
     {
       description:
-        "Emits a derived title for the conversation. Outputs a scalar rather than a decision about the trajectory.",
+        "Emits a derived title for the conversation, at most once per conversation and only from a turn that started a single workspace. Outputs a scalar rather than a decision about the trajectory.",
       failureClasses: ["lost-signal"],
       provenance: [hook("auto-session-title")],
       stratum: "registry",

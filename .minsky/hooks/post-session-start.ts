@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
-import { openSync, writeSync, closeSync, writeFileSync } from "fs";
+import { appendFileSync, closeSync, openSync, writeSync } from "fs";
 import { safeTruncate } from "../../src/utils/safe-truncate";
 
 const COLORS: [number, number, number][] = [
@@ -60,8 +60,37 @@ function emitITermEscapes(taskId: string, title: string): void {
   }
 }
 
+/**
+ * Why this invocation must write no session label, or null when it may.
+ *
+ * mt#5289: the label file is keyed on `session_id`, which a subagent's hook
+ * payload shares with its parent conversation, so a subagent's `session_start`
+ * used to retitle the PARENT. A subagent's payload carries `agent_id`.
+ */
+export function labelSkipReason(input: Pick<ToolHookInput, "agent_id">): string | null {
+  return input.agent_id ? `subagent session_start (agent_id ${input.agent_id})` : null;
+}
+
+/**
+ * One line of the label file. APPENDED, not overwritten (mt#5289): a turn that
+ * starts several workspaces leaves several lines, and `auto-session-title.ts`
+ * titles the conversation only when they name a single task.
+ */
+export function sessionLabelLine(taskId: string, title: string): string {
+  return `${JSON.stringify({ taskId, title })}\n`;
+}
+
 async function main(): Promise<void> {
   const input = await readInput<ToolHookInput>();
+
+  const skipReason = labelSkipReason(input);
+  if (skipReason) {
+    // Named skip, like the no-task-id skip below: a bare exit is
+    // indistinguishable from "ran fine, nothing to label". The iTerm escapes
+    // are skipped too — a subagent shares its parent's terminal tab.
+    process.stderr.write(`[post-session-start] skipped: ${skipReason} — no label emitted\n`);
+    process.exit(0);
+  }
 
   // Resolve the task id, preferring the result payload but NOT depending on it.
   //
@@ -135,7 +164,7 @@ async function main(): Promise<void> {
   // Write state file for auto-session-title hook
   const labelFile = `/tmp/claude-session-label-${sessionId}.json`;
   try {
-    writeFileSync(labelFile, JSON.stringify({ taskId, title }), "utf8");
+    appendFileSync(labelFile, sessionLabelLine(taskId, title), "utf8");
   } catch {
     // Silently ignore write errors
   }
@@ -143,4 +172,8 @@ async function main(): Promise<void> {
   process.exit(0);
 }
 
-main().catch(() => process.exit(0));
+// Entrypoint guard (mt#5289): importing this module for its exported helpers
+// must not read stdin; same gate as `auto-session-title.ts` (mt#2835).
+if (import.meta.main) {
+  main().catch(() => process.exit(0));
+}

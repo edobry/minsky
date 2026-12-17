@@ -164,7 +164,7 @@
     },
     {
       "guardName": "auto-session-title",
-      "description": "Emits a derived title for the conversation. Outputs a scalar rather than a decision about the trajectory.",
+      "description": "Emits a derived title for the conversation, at most once per conversation and only from a turn that started a single workspace. Outputs a scalar rather than a decision about the trajectory.",
       "failureClasses": ["lost-signal"],
       "provenance": [".minsky/hooks/auto-session-title.ts"],
       "stratum": "registry",
@@ -3344,7 +3344,7 @@
     },
     {
       "guardName": "post-session-start",
-      "description": "Labels and colors the iTerm tab for the task a new session is bound to, and writes the session-label state file. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
+      "description": "Labels and colors the iTerm tab for the task a new session is bound to, and appends to the session-label state file; a subagent's session_start writes neither. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
       "failureClasses": ["lost-signal"],
       "provenance": [".minsky/hooks/post-session-start.ts"],
       "stratum": "standalone",
