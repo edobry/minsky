@@ -33,8 +33,9 @@ with 36 characters of raw UUID) — and still ship with zero padding, page-scale
 ~416px column, and a card border plus a second scrollbar nested inside the pane's own scroller.
 
 Replayed against such a PR's real 12,562-byte body and real file list, the gate returns
-`applicable: true`, `hasArtifact: true`, no warning emitted: the verdict is satisfied while the
-principal's reaction on sight is _"its p obviously bad, for instance, there's no padding."_
+`applicable: true`, `hasArtifact: true`, no warning emitted: the artifact-presence check is
+satisfied while the visible layout defects (no padding) remain, which is the gap the second
+trigger's judgment requirement addresses.
 
 ### Why the artifact was produced and the judgment was not
 

@@ -408,10 +408,10 @@ Two hazards in how a record is built, each with its fix:
   `context` therefore leads with the matching SEGMENT. Replaying such a record through the current
   parse reports it UNREADABLE rather than quiet, which is the honest answer.
 
-A stored excerpt is not the judged input, and a rating taken from it can invert the verdict (the
-same lesson as for the `retrospective-trigger` calibration log): rating from `phrase` plus the
-visible head led to the conclusion that the family was "matching argument substrings, not
-actions", which it was not. With both fixes a record replays to the verb it names.
+Invariant: a stored excerpt is not the judged input, and a rating taken from it can invert the
+verdict (the same lesson as for the `retrospective-trigger` calibration log). A record must carry
+the verb and the segment that matched, so a rating from `phrase` plus the visible context judges
+the action itself rather than argument substrings.
 
 ### The trigger: the guard owns bulk, this surface owns the residue
 

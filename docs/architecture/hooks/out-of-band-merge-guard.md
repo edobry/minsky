@@ -22,8 +22,9 @@ that class at the merge surface.
    `post-merge config`, `serviceInstanceUpdate` (standalone), `Railway config change`,
    `rootDirectory`, `dockerfilePath` (pair-required). `out-of-band` is a PAIR_PARTNER but not a
    trigger (see Pair-requirement section below).
-   Each phrase is either a literal coordination instruction ("post-merge config") or a
-   Railway/GraphQL identifier with near-zero benign use.
+   The two standalone phrases are each either a literal coordination instruction
+   ("post-merge config") or a Railway/GraphQL identifier with near-zero benign use; the three
+   pair-required phrases are generic enough that they need a pair partner to fire.
 4. On match, blocks with a structured message naming each matched phrase, a short surrounding
    excerpt for context, and the override mechanism.
 

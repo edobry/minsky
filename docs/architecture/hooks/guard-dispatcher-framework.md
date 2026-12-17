@@ -365,8 +365,8 @@ module rather than widening a family past its header.
 
 Add the entry to the family module, not to `registry.ts` — the file needs no edit at all unless
 you are introducing a new family, which costs it one import and one spread. This is the point of
-the split: with all entries inline, `registry.ts` was at 1479 counted lines against a 1500
-`max-lines` ERROR ceiling, so a new guard risked tripping it. It is now a small fraction of that.
+the split: `registry.ts` holds only family imports and spreads, which keeps it well under the
+1500-line `max-lines` ERROR ceiling (inline entries measured 1479 counted lines against it).
 
 No current figure is quoted here on purpose: `bunx eslint .minsky/hooks/registry.ts` is the check,
 and the count moves every few merges.
