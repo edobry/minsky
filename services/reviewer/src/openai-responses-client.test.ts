@@ -682,6 +682,36 @@ describe("createResponsesChatClient cache affinity", () => {
     expect(seen).toEqual([false]);
   });
 
+  test("a token first sent on a later response is captured, and the first token is kept", async () => {
+    const replies: Record<string, string>[] = [
+      {},
+      { [TURN_STATE_HEADER]: TURN_STATE },
+      { [TURN_STATE_HEADER]: "a-different-token" },
+      {},
+    ];
+    const sentTokens: (string | undefined)[] = [];
+    const seen: boolean[] = [];
+    const client = createResponsesChatClient(
+      tokens,
+      async (_url, init) => {
+        sentTokens.push((init?.headers as Record<string, string>)[TURN_STATE_HEADER]);
+        return new Response(sse(functionCallStream(CONCLUDE, "{}")), {
+          status: 200,
+          headers: replies[sentTokens.length - 1] ?? {},
+        });
+      },
+      { sessionId: SESSION, onFirstResponse: (info) => seen.push(info.turnStateReceived) }
+    );
+    for (let i = 0; i < 4; i += 1) {
+      await client.chat.completions.create({
+        model: MODEL,
+        messages: [{ role: "user", content: "x" }],
+      });
+    }
+    expect(sentTokens).toEqual([undefined, undefined, TURN_STATE, TURN_STATE]);
+    expect(seen).toEqual([false]);
+  });
+
   test("two clients get different session ids by default", async () => {
     const ids: string[] = [];
     for (let i = 0; i < 2; i += 1) {

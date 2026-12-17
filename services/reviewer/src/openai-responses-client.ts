@@ -15,13 +15,14 @@
  * Not carried between rounds: the model's reasoning items. Function calls are replayed by
  * `call_id` only, so each round reasons afresh.
  *
- * Cache affinity: the ChatGPT backend keys prompt-cache affinity on a `session-id` request
- * header, and returns an `x-codex-turn-state` token that keeps later requests of the same
- * turn on the same backend. Both are what the Codex CLI sends (`openai/codex`,
- * `codex-rs/core/src/client.rs`). Without them, the rounds of one review land on different
- * backends and re-send their whole history uncached. Each client is one session: it sends
- * its own id as both `session-id` and `prompt_cache_key`, replacing the caller's key, and
- * replays the first turn-state token it receives.
+ * Cache affinity: per the Codex CLI source (`openai/codex`, `codex-rs/core/src/client.rs`),
+ * the ChatGPT backend derives prompt-cache affinity from a `session-id` request header and
+ * may return an `x-codex-turn-state` token for sticky routing within a turn. Each client is
+ * one session, as Codex does it: it sends its own id as both `session-id` and
+ * `prompt_cache_key`, replacing the caller's shared key, and once a response carries a
+ * turn-state token it replays that token on every later request. Why caching was low
+ * without these is not established; that sending them raised the cached share was measured
+ * (see the reviewer README).
  */
 import { randomUUID } from "node:crypto";
 import type OpenAI from "openai";
@@ -323,8 +324,8 @@ export interface ResponsesClientOptions {
   /** This client's session id. Defaults to a random UUID. */
   sessionId?: string;
   /**
-   * Called once, after the first successful response, with whether the server returned
-   * a turn-state token to replay.
+   * Called once, after the first successful response, with whether that response carried
+   * a turn-state token. A token arriving on a later response is still captured.
    */
   onFirstResponse?: (info: { turnStateReceived: boolean }) => void;
 }
@@ -360,9 +361,9 @@ export function createResponsesChatClient(
   let firstResponseSeen = false;
 
   function noteResponse(headers: Headers): void {
+    if (turnState === null) turnState = headers.get(TURN_STATE_HEADER);
     if (firstResponseSeen) return;
     firstResponseSeen = true;
-    turnState = headers.get(TURN_STATE_HEADER);
     options.onFirstResponse?.({ turnStateReceived: turnState !== null });
   }
 
