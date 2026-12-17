@@ -1,11 +1,11 @@
 # Negative-Existence-Claim Detector (calibration)
 
 > The compiled rule corpus (`hook-observers.mdc`) carries only a terse index entry; this
-> file is the durable detail — mechanism, incident history, design rationale, and
+> file is the durable detail — mechanism, failure modes, design rationale, and
 > false-positive posture. Read this before changing, citing, or reasoning about the hook.
 
 A `UserPromptSubmit` observer for one narrow, mechanizable slice of the
-`assertion-without-verification` family (anchor mt#2544):
+`assertion-without-verification` family:
 
 > A **negative existence claim** — "X is never called", "nothing implements Y", "zero call
 > sites", "no consumer reads Z" — written into a **durable artifact**, justified by a search
@@ -26,50 +26,46 @@ task's diff before this lands._
 
 ## Originating incidents
 
-Three uncontained recurrences; the third is the replay fixture in AT1.
-
-**Instance 3 (2026-08-10, mt#3916 — retracted same session; mem#924).** While planning
-mt#3881 the agent checked whether mt#2677's MCP progress mechanism had ever been called:
+An agent planning a task checks whether an MCP progress mechanism has ever been called:
 
 ```
 grep -rn 'progress?\.(' src packages --include='*.ts' | grep -v '\.test\.'
 ```
 
-One hit — a doc comment. The conclusion written into a durable artifact was "zero production
-call sites; no long-running tool has ever emitted progress." It was **false**. The bridge does
+One hit — a doc comment. The conclusion written into a durable artifact is "zero production
+call sites; no long-running tool has ever emitted progress." It is **false**. The bridge does
 not hand handlers a bare `progress`; it puts the reporter on the execution context as
-`onProgress`, and `grep onProgress` returns 25 hits across three wired tools — including the
-very tool mt#2677's originating incident was filed against.
+`onProgress`, and `grep onProgress` returns 25 hits across three wired tools.
 
-Two cheap falsifiers existed. Grepping the thing that CONSTRUCTS the capability rather than the
-capability's own name settles it in seconds. And mt#2677 was **DONE** — a task claiming to have
-shipped this is a reason to read what it shipped, not to assume it shipped half.
+Two cheap falsifiers exist. Grepping the thing that CONSTRUCTS the capability rather than the
+capability's own name settles it in seconds. And a task in **DONE** status claiming to have
+shipped the capability is a reason to read what it shipped, not to assume it shipped half.
 
-What makes the class worth mechanizing is that nothing about it looked sloppy: the grep ran,
-returned a real number, the number was reported honestly, and a full `/plan-task` gate battery
-walked cleanly on top of it — gate (o) even recorded the claim as "verified by grep, not
-inferred." The defect was in the PATTERN, so every downstream check inherited it. That is why
-the detector keys on the SHAPE of the evidence rather than on the claim's plausibility.
+What makes the class worth mechanizing is that nothing about it looks sloppy: the grep runs,
+returns a real number, the number is reported honestly, and a full planning gate battery can walk
+cleanly on top of it — one gate even records the claim as "verified by grep, not inferred." The
+defect is in the PATTERN, so every downstream check inherits it. That is why the detector keys on
+the SHAPE of the evidence rather than on the claim's plausibility.
 
 ## Why this sub-shape and not the family
 
-mt#2544's 2026-08-08 entry deliberately declined a family-wide detector: most of the family
-needs semantic judgment. This slice does not. All three conjuncts are machine-checkable, and
+A family-wide detector is declined: most of the `assertion-without-verification` family needs
+semantic judgment. This slice does not. All three conjuncts are machine-checkable, and
 the falsifier is deterministic — `git log`/diff on the cited DONE task shows what it shipped.
 
 ## The three conjuncts
 
 | #   | Conjunct                                                                         | Where the evidence comes from                                                                                          |
 | --- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 1   | A negative-existence claim in durable-artifact prose                             | `buildArtifactProseCorpus` (mt#3642), markdown-elided                                                                  |
+| 1   | A negative-existence claim in durable-artifact prose                             | `buildArtifactProseCorpus`, markdown-elided                                                                            |
 | 2   | A same-turn search was THIN (<=1 hit) **or** NARROW (scoped to a proper subtree) | search-class `tool_use` joined to its `tool_result` by `tool_use_id`; scope classified from the search's path argument |
 | 3   | The prose cites an `mt#N` that is DONE                                           | one bounded `select id from tasks where id in (...) and status = 'DONE'`                                               |
 
-**Conjunct 1 reuses mt#3642's extraction rather than adding a second reader.** That task
-extended `code-mechanism-assertion` to scan PR bodies, spec patches, memory bodies and ask
-justifications as `tool_use` INPUTs — exactly where this incident's false claim landed. Inline
-code is deliberately KEPT during elision (fenced blocks and blockquotes are not), because
-"`onProgress` has no callers" is precisely the claim being detected.
+**Conjunct 1 reuses the artifact-prose extraction rather than adding a second reader.** That
+extraction scans PR bodies, spec patches, memory bodies and ask justifications as `tool_use`
+INPUTs — exactly where a false absence claim lands. Inline code is deliberately KEPT during
+elision (fenced blocks and blockquotes are not), because "`onProgress` has no callers" is
+precisely the claim being detected.
 
 **Conjunct 3 runs only after 1 and 2 already hold**, so an ordinary artifact-writing turn costs
 no database round trip.
@@ -84,7 +80,7 @@ explicitly.
   permanent silence is indistinguishable from a dead one._ This family exists because
   silent-when-broken costs weeks to notice, and reporting a false positive is recoverable while
   reporting nothing is not. The flag lets a calibration pass separate these from confirmed hits
-  rather than pooling them. Same reasoning as mt#3991's `withoutExistingIds`.
+  rather than pooling them. The same reasoning applies to `withoutExistingIds`.
 - **Conjunct 2 fails AWAY from firing.** A search result whose shape could not be counted is
   NOT treated as thin. That failure is evidence about the PARSER, not about the corpus —
   treating it as thin would make every unfamiliar tool output a fire.
@@ -92,27 +88,26 @@ explicitly.
 The asymmetry is the point: in one case the dependency is unavailable, in the other the input
 is unrecognized. They warrant opposite defaults.
 
-## The scope leg (mt#4362)
+## The scope leg
 
-Conjunct 2 originally tested hit COUNT alone. That models thin evidence by **volume**, and the
-family's oldest axis is **territory**: a search can be narrow in scope and rich in hits. A
-subtree-scoped grep returning eight hits reads as thorough by exactly the signal the detector
-measured, while warranting nothing about the ground outside that subtree.
+Conjunct 2 tests hit COUNT and scope. A count-only test models thin evidence by **volume**, and
+the family's oldest axis is **territory**: a search can be narrow in scope and rich in hits. A
+subtree-scoped grep returning eight hits reads as thorough by exactly the signal a count measures,
+while warranting nothing about the ground outside that subtree.
 
-The originating instance is this repo's own: implementing mt#4359, an agent wrote
-_"truncateToCodePoints currently has NO call sites"_ into a durable docblock on the strength of
-`grep -rn "truncateToCodePoints" .minsky/hooks/` — one directory, **8 hits**. Repo-wide the
-symbol appears 16 times. Re-checked, the claim was TRUE, which is what makes the class nasty:
-the WARRANT was defective and the CONCLUSION was fine, so no outcome-based check could ever
-surface it. `minsky-reviewer[bot]` caught it as NON-BLOCKING on PR #3192; no gate did.
+The failure mode: an agent writes _"truncateToCodePoints currently has NO call sites"_ into a
+durable docblock on the strength of `grep -rn "truncateToCodePoints" .minsky/hooks/` — one
+directory, **8 hits**. Repo-wide the symbol appears 16 times. Re-checked, the claim was TRUE,
+which is what makes the class nasty: the WARRANT was defective and the CONCLUSION was fine, so no
+outcome-based check could ever surface it.
 
 ### Scope is classified in the ADAPTER, not the matcher
 
 The matcher reads a `scope` field; it never parses a command string. The grammar that extracts a
-path from one (`command-shape.ts`'s `suppliesPattern` + `nonFlagOperands`, consolidated by
-mt#4328 and consumed here via `nonexistent-search-path-detector`'s `tokenize`/`pathArgs`) lives
-in the hooks tree, and `packages/domain` does not import from there. Classifying in the adapter
-consumes the shared grammar exactly once and forks no second parser.
+path from one (`command-shape.ts`'s `suppliesPattern` + `nonFlagOperands`, consumed here via
+`nonexistent-search-path-detector`'s `tokenize`/`pathArgs`) lives in the hooks tree, and
+`packages/domain` does not import from there. Classifying in the adapter consumes the shared
+grammar exactly once and forks no second parser.
 
 ### Three buckets, because the covered tools do not agree on where scope lives
 
@@ -122,8 +117,8 @@ consumes the shared grammar exactly once and forks no second parser.
 | Structured path | `Grep`, `Glob`, `repo_search`, `git_search`                        | the call's `path` input — no grammar involved |
 | Unscopable      | `tasks_search`, `transcripts_search-text`, `session_grep_search`   | no path PREFIX dimension exists               |
 
-Shell-only was considered and rejected: four of the seven covered tool names carry a structured
-path, and a `Grep` with `path:` is now at least as common a subtree-scoped shape as a shell
+Shell-only coverage is rejected: four of the seven covered tool names carry a structured
+path, and a `Grep` with `path:` is at least as common a subtree-scoped shape as a shell
 `grep`. Covering only the shell case would leave the larger hole open.
 
 `session_grep_search` is the interesting member of the third bucket — it narrows by
@@ -152,8 +147,7 @@ unqualified claim, and silencing a turn because a sibling sentence was careful i
 over-suppression this family keeps re-learning.
 
 **The qualifier test gates only the scope leg.** A repo-wide search returning one hit is thin
-however the sentence is worded, so count-thin searches are admitted exactly as before — which is
-also what keeps the post-change replay delta attributable to this widening alone.
+however the sentence is worded, so count-thin searches are admitted regardless of qualifier.
 
 ## Rung placement (ADR-024)
 
@@ -177,27 +171,27 @@ ADR-024's Decision clause requires the ladder be "built on the shared
 `packages/domain/src/detectors/` framework so all guidance hooks consume one mechanism instead
 of divergent regex copies."
 
-mt#3918's SC6 asked the detector to "resolve its matching through" that framework. Read
-literally that is not satisfiable: **there is no Rung-1 matcher there to resolve through.**
-`embedding-nomination` is Rung 2; mt#1035's `Detector` interface returns `DetectionSignal[]`
-destined for the Ask router, a different surface that no guidance hook implements.
+Read literally, "resolve its matching through" that framework is not satisfiable at Rung 1:
+**there is no Rung-1 matcher there to resolve through.** `embedding-nomination` is Rung 2; the
+`Detector` interface returns `DetectionSignal[]` destined for the Ask router, a different surface
+that no guidance hook implements.
 
 So the clause is satisfied the only way it can be at Rung 1 — the matcher lives in the shared
 package and the hook is a thin adapter (corpus extraction, the status lookup, the evaluation
-stream, the fire log). This also serves the mt#3999 coordination directly: that task reads the
-same surface with a narrower third conjunct and is required by its own spec to consume this
-extraction rather than ship a second copy. A hook-local matcher would have forced it to import
-from the hooks tree, which is the divergence ADR-024 names.
+stream, the fire log). This also serves a coordinating detector that reads the same surface with
+a narrower third conjunct and is required to consume this extraction rather than ship a second
+copy. A hook-local matcher would force it to import from the hooks tree, which is the divergence
+ADR-024 names.
 
 If a shared Rung-1 matcher later lands, this module is what it generalizes from.
 
 ## Two shared-helper additions
 
-- `transcript.ts` now EXPORTS `extractToolResultText` (was module-private). It is the only
-  correct way to read a `tool_result` body.
-- `transcript.ts` gains `findToolCallsWithResults` — the `tool_use` -> `tool_result` join that
-  `findCreatedResourceIds` and `findDeniedToolCalls` each perform inline. This would have been
-  the third copy. It carries `hasResult` separately from `resultText` because an empty body and
+- `transcript.ts` EXPORTS `extractToolResultText`. It is the only correct way to read a
+  `tool_result` body.
+- `transcript.ts` provides `findToolCallsWithResults` — the `tool_use` -> `tool_result` join that
+  `findCreatedResourceIds` and `findDeniedToolCalls` each perform inline; a shared helper avoids a
+  third copy. It carries `hasResult` separately from `resultText` because an empty body and
   a call with no result are different facts: a search that found nothing returns `""`, a call
   still in flight returns nothing, and a hit-counter must not read the second as zero.
 
@@ -206,13 +200,13 @@ If a shared Rung-1 matcher later lands, this module is what it generalizes from.
 **Calibration-first** (`INJECTION_ENABLED = false`). It writes an evaluation record for every
 artifact-writing turn — fired or not, with each conjunct's outcome — so the MISS rate is
 measurable rather than just the hit count. A fire-only log cannot distinguish "precise" from
-"dead" (mem#534).
+"dead".
 
 The population it measures is artifact-writing turns; a chat-only turn writes no record and
 does not enter the denominator.
 
 Flipping `INJECTION_ENABLED` is an **enforcement-posture change and therefore the operator's
-call** (mt#3769), decided from the evaluation stream by a `/calibration-review` pass.
+call**, decided from the evaluation stream by a `/calibration-review` pass.
 
 **Owed before that flip:** the advisory's DONE-task-id axis has no `…and N more` cap, so its
 `attentionCost` (1600, measured 1559 saturated) is classified `render-probe-sample` — a
@@ -221,14 +215,13 @@ saturated sample, not a proved ceiling.
 ## Coverage receipt
 
 ADR-024's done-gate applies: >=1 `source:"live"` true positive within 7 days of ship; zero live
-fires in 7 days is a finding about the detector, not a formality. No separate wiring was
+fires in 7 days is a finding about the detector, not a formality. No separate wiring is
 needed — `buildCalibrationLogToGuards` derives the receipt from the registration's
-`calibrationLog`, verified live rather than assumed.
+`calibrationLog`.
 
 ## Cross-references
 
-mt#3918 (this detector) · mt#2544 (family anchor) · mem#924 (instance 3) · mem#534
-(coverage receipts) · mt#3642 (the artifact-prose surface reused here) · mt#3991 (the
-bounded-lookup and fail-toward-firing precedent) · mt#3314 (the prose tier this escalates from)
-· mt#3999 (consumes this matcher) · ADR-024 (the ladder) · ADR-032 (silence is
+The `assertion-without-verification` family anchor · the coverage-receipts memory · the
+artifact-prose surface reused here · the bounded-lookup and fail-toward-firing precedent · the
+prose tier this escalates from · ADR-024 (the ladder) · ADR-032 (silence is
 indistinguishable from death).

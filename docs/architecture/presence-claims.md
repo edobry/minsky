@@ -1,23 +1,23 @@
 # Presence claims — "who is working on this task right now"
 
-Task-grain agent presence (mt#2562). Records a lightweight, session-independent
-claim whenever an agent actively touches a task through MCP, and exposes it so
-the next agent (or the principal) can answer **"who is on task mt#X, and
+Task-grain agent presence. Records a lightweight, session-independent
+claim whenever an agent actively works a task through MCP (a write, not a read), and exposes it so
+the next agent (or the principal) can answer **"who is on task mt#NNNN, and
 where?"** with a single Minsky read instead of OS forensics (`lsof` / `ps` /
 terminal-app introspection).
 
 ## What it is (and is not)
 
 - **Is:** an informational, best-effort presence signal. A claim says "actor A
-  touched task mt#X at time T from context C". It is **advisory** — it informs
+  worked task mt#NNNN at time T from context C". It is **advisory** — it informs
   the "probe before claiming a shared resource" check; it does **not** lock a
   task or block a second agent.
 - **Is not:** a mutual-exclusion lock, a session-liveness signal
-  (`deriveSessionLiveness`, mt#951), or a last-touched-by identity field
-  (`agentId`, mt#1078). Presence is its own orthogonal dimension and is
+  (`deriveSessionLiveness`), or a last-touched-by identity field
+  (`agentId`). Presence is its own orthogonal dimension and is
   recordable even when **no Minsky session exists**.
 
-**Release (mt#4568) does not change any of the above.** An actor can now say "I
+**Release does not change any of the above.** An actor can say "I
 am done here" explicitly instead of waiting out the TTL — but that makes the
 advisory signal more ACCURATE, it does not make it a lock. In particular: **a
 task with no claim is not thereby safe to act on**, and no destructive action may
@@ -34,7 +34,7 @@ Postgres-only (ADR-018). Table `presence_claims` (migration slot `0050`):
 | `id`                 | uuid PK                                                            |
 | `subject_kind`       | grain discriminator — `task` in v1; `session` / `subagent` later   |
 | `subject_id`         | canonical task id (see Normalization)                              |
-| `actor_id`           | the `_meta["io.minsky/agent_id"]` value (mt#1078)                  |
+| `actor_id`           | the `_meta["io.minsky/agent_id"]` value                            |
 | `cc_conversation_id` | nullable — the "where" (Claude Code conversation)                  |
 | `tty`, `host`        | nullable — the "where" (terminal / machine)                        |
 | `session_id`         | nullable — set only when the claim coincides with a Minsky session |
@@ -45,26 +45,48 @@ Postgres-only (ADR-018). Table `presence_claims` (migration slot `0050`):
 `UNIQUE(subject_kind, subject_id, actor_id)` makes repeat touches a refresh, not
 a duplicate. `INDEX(subject_kind, subject_id)` serves the read query.
 
-**Cross-grain by design (mt#2562 owns the schema, decision [C]).** The
-`subject_kind` discriminator lets the session grain (mt#2284) and subagent grain
-(mt#2292) adopt this exact table with zero DDL changes — they write rows with a
-different `subject_kind`. Grain-specific extras (e.g. mt#2284's `entrypoint` /
-terminal-context bag) are deferred nullable additions.
+**Cross-grain by design (the task grain owns the schema).** The
+`subject_kind` discriminator lets the session grain and subagent grain
+adopt this exact table with zero DDL changes — they write rows with a
+different `subject_kind`. Grain-specific extras (e.g. the session grain's `entrypoint` /
+terminal-context bag) are nullable additions.
 
 ## Write path (session-independent)
 
 `MinskyMcpServer.writeTaskClaim` (`src/mcp/server.ts`) fires **fire-and-forget**
-at the `CallToolRequestSchema` seam — alongside the `agentId` write — on **every
-tool call that carries `args.task` or `args.taskId`**, regardless of whether a
-Minsky workspace session exists. That session-independence is the whole point:
-it catches an agent working a task directly in the main repo (no session) — the
+at the `CallToolRequestSchema` seam — alongside the `agentId` write — on tool
+calls that carry `args.task` or `args.taskId` **and represent work on the task**,
+regardless of whether a Minsky workspace session exists. That session-independence is the whole
+point: it catches an agent working a task directly in the main repo (no session) — the
 case `lsof`-based session-attachment detection structurally cannot see.
+
+Only writes claim. The decision lives in `decideTaskClaim` (`src/mcp/presence-claim-policy.ts`),
+and a call writes no claim when it is:
+
+- **A read.** A tool classified `reads` by `@minsky/shared/tool-effect` (`tasks.get`,
+  `tasks.spec.get`, `tasks.status.get`, …). An agent deciding whether to take a task reads it first,
+  so a claim written by that read would be exactly the claim it then finds and halts on.
+- **A tool that manages presence itself** (`readsPresence`), such as `tasks.claims.list` and
+  `tasks.claims.release`. An observation that mutates what it observes cannot answer the question
+  it was asked: a probe of a long-stale claim would otherwise report it fresh.
+- **A dry-run preview of a mutating tool.** A tool whose schema declares a boolean `execute`
+  parameter previews unless `execute: true`; a `dryRun: true` argument counts only on a tool whose
+  schema declares `dryRun`.
+- **The filer's own follow-up.** After `tasks.create`, the creating actor's task-record edits
+  (`tasks.edit`, `tasks.spec.*`, `tasks.deps.*`) within `CREATOR_FOLLOW_UP_WINDOW_MS` (15 minutes)
+  write no claim, so a task filed for another agent does not carry a fresh claim from its filer.
+  This applies only when the actor id is conversation-scoped: an unattributed caller keeps
+  claiming, because the server cannot tell the filer from the next conversation on the same
+  connection. The creation ledger (`TaskCreationLedger`, 512 entries) is in memory; a daemon
+  restart forgets it, which errs toward claiming.
+
+Every other call that names a task still claims, including an `unclassified` tool — dropping
+unknown tools would hide real work on a guess.
 
 - `actor_id` is resolved via the existing `resolveCallerAgentId`.
 - `project_id` is resolved (`resolveProjectIdentity` → `resolveProjectScope`)
-  and **stamped on write** — the explicit lesson from mt#2563 (asks shipped
-  read-scoping without write-stamping, so rows were invisible to the
-  default-scoped list; presence does not repeat that mistake).
+  and **stamped on write** — read-scoping without write-stamping would leave rows invisible to the
+  default-scoped list.
 - Failures are swallowed and logged at debug level — presence is best-effort and
   never surfaces to the MCP caller.
 
@@ -81,7 +103,7 @@ task to one key, defaulting a bare number to the `mt` backend (global `mt#N`
 numbering) while keeping backend prefixes distinct:
 
 ```
-"mt#2562" / "MT#2562" / "mt-2562" / "mt2562" / "#2562" / "2562"  → "mt2562"
+"mt#NNNN" / "MT#NNNN" / "mt-NNNN" / "mtNNNN" / "#NNNN" / "NNNN"  → "mtNNNN"
 "md#160"  / "md-160"                                             → "md160"
 ```
 
@@ -94,7 +116,7 @@ MCP tool `tasks_claims_list` — "who is actively working on this task right now
 
 | Parameter          | Type    | Default | Notes                                               |
 | ------------------ | ------- | ------- | --------------------------------------------------- |
-| `taskId`           | string  | —       | required; any surface form (`mt#2562` / `2562` / …) |
+| `taskId`           | string  | —       | required; any surface form (`mt#NNNN` / `NNNN` / …) |
 | `staleThresholdMs` | number  | 15 min  | age past which a claim is flagged stale             |
 | `includeStale`     | boolean | `false` | include stale claims in the result                  |
 
@@ -102,7 +124,7 @@ Response shape:
 
 ```jsonc
 {
-  "taskId": "mt2562", // the normalized subject id
+  "taskId": "mtNNNN", // the normalized subject id
   "claims": [
     // ordered most-recently-refreshed first
     {
@@ -125,7 +147,7 @@ Response shape:
 Best-effort: when no SQL persistence provider / DB connection is available it
 returns `{ claims: [] }` rather than throwing.
 
-## Release surface — `tasks.claims.release` (mt#4568)
+## Release surface — `tasks.claims.release`
 
 Deletes the CALLER's own claim rows for one task and reports what it removed.
 Without it, the only exit from a claim is `PRESENCE_CLAIM_TTL_MS`, and an agent
@@ -145,7 +167,7 @@ Three properties are load-bearing:
   calls `writeTaskClaim`, so this failure is invisible to a CLI-only test.**
 - **Self-reporting.** The result names the `actorId` and `claimedAt` of every row
   removed, so a caller can notice it deleted a claim it does not recognize — the
-  observable that makes an actor misattribution (mt#4440) visible rather than silent.
+  observable that makes an actor misattribution visible rather than silent.
 
 Not in scope: auto-release. Inferring "this agent is finished" from tool traffic is
 the same guessing problem in a new place; release is EXPRESSIBLE, not automatic.
@@ -166,21 +188,21 @@ deferred; TTL is the v1 staleness signal.)
 upsert → list → reap round-trip against real Postgres (skips gracefully without a
 DB).
 
-## Consumer: dispatch-recovery liveness signal (mt#3086)
+## Consumer: dispatch-recovery liveness signal
 
 `tasks.dispatch-recover` (`src/adapters/shared/commands/tasks/dispatch-recover-command.ts`)
 reads the **session-grain** claims (`subjectKind: "session"`, keyed on the dispatched
 subagent's Minsky session id) as a liveness signal, alongside commit-timestamp
 activity, before classifying a silent dispatch as `recover` (died/stalled) vs.
-`healthy` (alive but quiet). This is a NEW read consumer of the existing `session`
-grain — it adds no new write path and no new columns.
+`healthy` (alive but quiet). This is a read consumer of the `session`
+grain — it adds no write path and no columns.
 
 Rationale: a dispatch that is genuinely alive and working (reading code, running
-tests, making session-scoped MCP tool calls) but has produced no commit yet was,
-before this consumer existed, indistinguishable from a dead one — every such call
-already refreshes this session's presence claim via `writeSessionAttachment`
-(`src/mcp/server.ts`, described above), so no new instrumentation was required to
-make this signal available.
+tests, making session-scoped MCP tool calls) but has produced no commit yet is
+indistinguishable from a dead one on commits alone — every such call
+refreshes this session's presence claim via `writeSessionAttachment`
+(`src/mcp/server.ts`, described above), so no extra instrumentation is needed
+for this signal.
 
 The command's result carries an `activitySource` field
 (`"dispatch-start" | "commit" | "presence"`) on a `status: "healthy"` response,
@@ -195,12 +217,8 @@ window remains invisible to this signal, same as it was to commits alone).
 
 ## Cross-references
 
-- mt#2562 — this subsystem (task grain; owns the canonical schema).
-- mt#2284 — session-workspace presence (`session ps`); adopts this schema.
-- mt#2292 — subagent→task identity; adopts this schema.
-- mt#1990 — substrate RFC (the shared-blackboard vision this implements a slice of).
-- mt#1078 — `agentId` `_meta` channel (the actor identity reused here).
-- mt#2563 — the asks project_id write-stamping lesson this honors.
-- mt#3086 — dispatch-recovery false-positive fix; the session-grain consumer above.
+- The session-workspace presence (`session ps`) and subagent→task identity grains adopt this schema.
+- The substrate RFC — the shared-blackboard vision this implements a slice of.
+- The `agentId` `_meta` channel — the actor identity reused here.
 - CLAUDE.md §"Probe before claiming a shared resource" — the discipline this
   capability mechanizes into a single read.

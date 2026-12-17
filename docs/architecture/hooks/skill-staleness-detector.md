@@ -1,20 +1,20 @@
 # Skill/Agent/Rule Staleness Detector
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Full narration, cross-references, and worked examples for this hook/guard, which the compiled
+> rule corpus (`.minsky/rules/hook-files.mdc`) carries only as a terse index entry. This file is
+> the durable detail.
 
-**Dispatcher status:** migrated onto the ADR-028 guard-dispatcher framework (Phase 2b, mt#2687) —
-runs in-process via `dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry
-`skill-staleness-detector`; see `guard-dispatcher-framework.md`.
+**Dispatcher status:** runs in-process on the ADR-028 guard-dispatcher framework via
+`dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `skill-staleness-detector`; see
+`guard-dispatcher-framework.md`.
 
 A `UserPromptSubmit` hook that, on each agent turn, compares mtimes of files under
 `.claude/skills/**`, `.claude/agents/**`, and `.minsky/rules/**` against a session-start
 baseline, and injects an `additionalContext` warning when files have changed since the
-session started. This is the structural fix (mt#1622) for the skill-copy-staleness pattern
-recorded in `feedback_skill_copy_staleness_in_running_sessions`: skill bodies load into
-session context on first invocation and stay cached for the rest of the session, so
-structural fixes that update a skill on main don't propagate to running sessions.
+session started. This is the structural fix for the skill-copy-staleness pattern recorded in
+`feedback_skill_copy_staleness_in_running_sessions`: skill bodies load into session context on
+first invocation and stay cached for the rest of the session, so structural fixes that update a
+skill on main don't propagate to running sessions.
 
 **Hook file:** `.claude/hooks/skill-staleness-detector.ts`
 
@@ -61,7 +61,7 @@ The hook short-circuits before any filesystem work when opted out.
 - **Errors** at any stage (read, write, parse) result in silent skip — the hook is
   informational only and never blocks the user prompt.
 
-**Originating incident.** mt#1546 (2026-05-06): mt#1551 shipped on 2026-05-05 retiring
-the auditor dispatch from `/verify-task`; the next day mt#1546 hit `/verify-task` in a
-running session and got the OLD protocol because the SKILL.md text was loaded at session
-start, before the mt#1551 fix landed. This hook closes that gap for future cases.
+**Failure mode it guards against.** A skill changed on main after a running session has already
+loaded its text: the session keeps following the old protocol (for example, a `/verify-task`
+protocol that had since been retired) because the SKILL.md text was loaded at session start,
+before the change landed. This hook closes that gap.

@@ -329,7 +329,9 @@ export default defineDeployment({
   platform: "local",
   healthUrl: "https://<node>.ts.net/health",
   local: {
-    startCommand: "bun scripts/local-start.ts",
+    // The reviewer runs as a keep-alive launchd job, so its restart command
+    // is the launchd restart rather than the script the job runs.
+    startCommand: "launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer",
     workingDirectory: "services/reviewer",
     port: 3000,
     publicUrl: "https://<node>.ts.net",
@@ -339,6 +341,14 @@ export default defineDeployment({
   railway: { projectId: "...", environmentId: "...", serviceId: "..." },
 });
 ```
+
+The reviewer runs as a keep-alive launchd job (`local.minsky.reviewer`), so its
+`startCommand` restarts that job rather than starting a second process. A
+second, hand-started copy would collide with launchd's own restart on the
+port. The job is created with `launchctl submit`, which does not survive a
+reboot or logout. How to check for it, recreate it when it is missing, and
+stop it is in the reviewer README's
+[Running it under launchd](../services/reviewer/README.md#running-it-under-launchd).
 
 There is no platform to ask what was deployed, so the service reports it on its
 health endpoint: `commit` (git HEAD when the process started), `startedAt` and
@@ -359,8 +369,9 @@ to the process start.
   commit) also fails rather than passing.
 - The health URL is declared per platform in the service's config, so moving
   between `local` and `railway` switches the probed URL with the platform.
-- `deployment_logs` is not supported; the output goes to the terminal that ran
-  the start command.
+- `deployment_logs` is not supported; the output goes wherever the process
+  writes it (for the reviewer's launchd job, the log path that
+  `launchctl print` reports).
 
 The scheduled post-deploy health monitor keeps probing a local service's
 health URL, and its "health check down" alert names the restart command. Only

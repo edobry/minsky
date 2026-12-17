@@ -1,8 +1,8 @@
 # Substrate-Bypass Detector
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Full narration, cross-references, and worked examples for this hook/guard, which the compiled
+> rule corpus (`.minsky/rules/hook-files.mdc`) carries only as a terse index entry. This file is
+> the durable detail.
 
 A `UserPromptSubmit` hook that inspects the most-recent assistant turn in
 the session transcript and detects when the agent bypassed a canonical
@@ -10,9 +10,9 @@ Minsky substrate (DB tables, skills, MCP tools, file-edit tools) in favor
 of an ad-hoc inline path. On match, the hook injects an `additionalContext`
 reminder naming each matched surface, the matched phrase, and the
 canonical substrate the agent should have used. This is the structural
-escalation (mt#2020) of the substrate-bypass pattern documented in
-memory `f6607043-be47-43e6-baec-47dbe40221c4` after five recurrences
-(R1-R5) across recommendation-time and action-execution-time surfaces
+escalation of the substrate-bypass pattern documented in
+memory `f6607043-be47-43e6-baec-47dbe40221c4`: five recurrences
+across recommendation-time and action-execution-time surfaces
 confirmed memory-tier + corpus-rule-tier enforcement was insufficient.
 
 **Hook file:** `.claude/hooks/substrate-bypass-detector.ts`
@@ -44,15 +44,14 @@ I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    (`v1 reads JSONL`, `read JSONL directly`, `extend the DB later`,
    `DB doesn't have`, `DB is incompatible`) combined with proximity-match
    (same paragraph, ≤300 chars) to the word `transcript`. Targets the
-   specific bypass pattern from R3 (cockpit-context-inspector spec
-   session, 2026-05-21) where the agent framed an incomplete DB substrate
-   as "incompatible" and routed around it by reading on-disk JSONL
+   bypass pattern where the agent frames an incomplete DB substrate
+   as "incompatible" and routes around it by reading on-disk JSONL
    directly instead of extending `agent_transcripts` /
    `agent_transcript_turns`.
 
 **Detection scope.** The hook inspects the just-completed logical turn —
 the span between the last two REAL user prompts, via the shared
-`.claude/hooks/transcript.ts` helper (mt#2255). Because Claude Code records
+`.claude/hooks/transcript.ts` helper. Because Claude Code records
 `tool_result` blocks as user-role lines, the helper bounds the turn on real
 prompts (text content) rather than every user-role line, so a turn spanning
 several tool round-trips is NOT split at each `tool_result`. First-turn-of-session
@@ -85,7 +84,7 @@ acknowledged.
 **Env-var registration:** `MINSKY_ACK_SUBSTRATE_BYPASS` is registered in
 `HOOK_ONLY_ENV_VARS` at `packages/domain/src/configuration/sources/environment.ts`
 so the env-var-to-config dot-path parser skips it at boot (per the
-`custom/no-unregistered-minsky-env-var` ESLint rule from mt#1788). The
+`custom/no-unregistered-minsky-env-var` ESLint rule). The
 override env-var name's source of truth lives in
 `.claude/hooks/substrate-bypass-detector.ts` as the exported constant
 `OVERRIDE_ENV_VAR` so the hook, tests, and rule documentation cannot
@@ -97,57 +96,46 @@ The hook never blocks the user prompt — it is informational only.
 Empty or missing `transcript_path` (typical of the first turn of a
 session) also exits silently.
 
-**Originating incidents (R1-R5):**
+**Failure modes it guards against:**
 
-- **R1-R2 (2026-05-12, PR #1073 / mt#1783):** memory-search hook tune
-  session. User had explicitly sequenced "implement observability tool
-  FIRST, use hook tuning as its first test case" then said "do it now."
-  Agent compressed to in-house data extraction (grep + jq over
-  `/tmp/<hook>.log`) and skipped the SaaS evaluation step entirely —
-  build-path-as-research at action-execution time.
-- **R3 (2026-05-21, cockpit-context-inspector spec session):**
-  canonical-substrate bypass at v1/scope-defining time. Drafting the
-  cockpit-context-inspector spec, the existing transcripts-DB substrate
-  (mt#1313/mt#1324: `agent_transcripts`, `agent_transcript_turns`) was
-  missing attachment-line retention. Agent framed this as "DB
-  incompatible with v1 use case → route around by reading JSONL
-  directly." Accurate framing: "DB incomplete for v1 use case → extend
-  the canonical substrate."
-- **R4 (same session):** canonical-skill bypass at process-failure time.
-  User explicitly asked for a retrospective; agent wrote one inline using
-  the structural shape from the `/retrospective` skill rather than
-  invoking the skill — bypassing Step 0 premise validation, Step 0.5
+- **Build-path-as-research at action-execution time.** After an explicit sequencing of
+  "implement the observability tool FIRST, use hook tuning as its first test case", the agent
+  compresses to in-house data extraction (grep + jq over `/tmp/<hook>.log`) and skips the SaaS
+  evaluation step entirely.
+- **Canonical-substrate bypass at scope-defining time.** When drafting a spec, the existing
+  transcripts-DB substrate (`agent_transcripts`, `agent_transcript_turns`) is missing a needed
+  field (for example attachment-line retention). The agent frames this as "DB incompatible with
+  v1 use case → route around by reading JSONL directly." Accurate framing: "DB incomplete for v1
+  use case → extend the canonical substrate."
+- **Canonical-skill bypass at process-failure time.** The user explicitly asks for a
+  retrospective and the agent writes one inline using the structural shape from the
+  `/retrospective` skill rather than invoking it — bypassing Step 0 premise validation, Step 0.5
   triage, and Step 3 recurrence check.
-- **R5 (same session):** canonical-tool bypass at durable-artifact time.
-  In the inline retrospective, agent wrote "I'd update memory X" and
-  asked the user "Want me to add that update?" — both deferrals; no
-  `memory_update` call was made. Verbal commitment evaporated at
-  end-of-turn.
+- **Canonical-tool bypass at durable-artifact time.** In the inline retrospective, the agent
+  writes "I'd update memory X" and asks the user "Want me to add that update?" — both deferrals;
+  no `memory_update` call is made. The verbal commitment evaporates at end-of-turn.
 
-**Tracking task:** mt#2020. **Originating memory:**
-`f6607043-be47-43e6-baec-47dbe40221c4`
-(`feedback_build_path_as_research_at_action_time` — R3-R5 extension).
+**Originating memory:** `f6607043-be47-43e6-baec-47dbe40221c4`
+(`feedback_build_path_as_research_at_action_time`).
 
 **Cross-references:**
 
 - `decision-defaults.mdc §Build vs buy` — corpus rule the hook escalates
-  from (R2 corpus extension landed 2026-05-12; this hook is the
-  hook-tier escalation per the `/retrospective` skill's repeated-failure
-  rule after R3-R5 confirmed the corpus tier was insufficient).
+  from (this hook is the hook-tier escalation per the `/retrospective` skill's repeated-failure
+  rule, since the corpus tier was insufficient).
 - `feedback_build_path_as_research_at_action_time` (id `f6607043`) —
-  originating memory documenting R1-R5; updated to cite mt#2020 as the
-  structural escalation target.
-- `feedback_build_vs_buy_default_for_non_core` — R1 recommendation-time
+  originating memory documenting the failure modes above.
+- `feedback_build_vs_buy_default_for_non_core` — the recommendation-time
   slice of the same pattern family.
-- `/declare-framework` (mt#1789) — sibling skill enforcing framework
+- `/declare-framework` — sibling skill enforcing framework
   selection at recommendation time (this hook is the action-time
   complement).
-- mt#1788 — ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration
-  contract this hook's override env-var conforms to).
-- mt#1622 — `skill-staleness-detector.ts` (sibling UserPromptSubmit
-  hook with the same context-injection shape).
-- mt#2652 — this guard's process-dispatch mechanism migrated onto the
-  ADR-028 guard dispatcher (Phase 2a); its own detection logic (the four
-  detector functions above) is unchanged — see
+- The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` form the
+  env-var registration contract this hook's override env-var conforms to.
+- `skill-staleness-detector.ts` — sibling UserPromptSubmit
+  hook with the same context-injection shape.
+- This guard's process-dispatch mechanism runs on the
+  ADR-028 guard dispatcher (Phase 2a); its own detection logic (the
+  detector functions above) is separate from the dispatch — see
   `docs/architecture/hooks/guard-dispatcher-framework.md` and
   `docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md`.

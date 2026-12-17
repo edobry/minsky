@@ -8,9 +8,8 @@ own task dispatchable. The consumers default to deny: `principal-gated` and
 `unknown` are never served.
 
 Decision record: RFC "backlog prioritization — how work gets selected" (Notion
-`3ae937f0-3cb4-810c-9131-ff1938f20c61`, Accepted 2026-09-13), §"Autonomy is a
-computed floor, default-deny, with principal-gated dominant". Shipped by
-mt#5130 (Phase 1c of mt#3483). Code: `packages/domain/src/tasks/autonomy-class.ts`
+`3ae937f0-3cb4-810c-9131-ff1938f20c61`, Accepted), §"Autonomy is a
+computed floor, default-deny, with principal-gated dominant". Code: `packages/domain/src/tasks/autonomy-class.ts`
 (pure classifier), `autonomy-class-store.ts` (the bulk spec-section loader).
 
 ## The classes
@@ -33,7 +32,7 @@ mt#5130 (Phase 1c of mt#3483). Code: `packages/domain/src/tasks/autonomy-class.t
 - the title or `## Summary` contains a principal-reserved marker — `rename`,
   `naming`, `product name`, `customer-facing`, `product surface`, `vendor`,
   `paid plan`, `signup`, `pricing`, matched as whole words. The set is
-  deliberately narrow: on the 868-task default population (2026-09-13) it gates
+  deliberately narrow: on the 868-task default population at measurement it gates
   56 tasks; a set including `name`/`architecture`/`product`/`production` gated
   211 on incidental prose.
 
@@ -70,7 +69,7 @@ identified; a test pins it.
 ### Human origin
 
 `contained` requires `humanOrigin === true`, derived from the row's creation
-channel: `tasks.origin` (`human` | `agent` | `automated`, mt#5136), mapped by
+channel: `tasks.origin` (`human` | `agent` | `automated`), mapped by
 `humanOriginFromChannel` — only `human` is evidence for; `agent` and
 `automated` are evidence against; a NULL row (one that predates the column, no
 backfill) is no evidence at all, and the classifier reads both non-`human`
@@ -82,7 +81,7 @@ Bash tool runs the same CLI path the principal would), `tasks.dispatch`'s
 new-task mode and `session_start --description` write `agent`; the EngProd
 toil miner and the ops adoption sweeper write `automated`; a backend-to-backend
 migration copies the source row's value. `tasks.create` declares no `origin`
-parameter, so a payload carrying one is rejected at the MCP boundary (mt#2778)
+parameter, so a payload carrying one is rejected at the MCP boundary
 — a producer cannot claim `human`. One known imprecision: the reviewer
 service's adoption sweeper files through `tasks_create` over MCP, so its rows
 read `agent` although it is a loop; the classifier asks only `=== "human"`,
@@ -93,7 +92,7 @@ CLI cannot tell the principal at a terminal from an agent in a subprocess
 without a heuristic, and a GitHub issue never reaches the minsky task table —
 so `contained` is reachable and still empty. Which channel counts as human is
 the principal's call (a standing trust default; a cockpit form is product
-surface): mt#5161 owns it, ask#12169 carries the options.
+surface), and it is not decided yet; the options are with an open ask.
 
 The column is one of three "origin"s and the only one that is a channel: the
 work-package transfer log's `origin` is the transfer kind (`groomed` |
@@ -122,7 +121,7 @@ classifier reads as incident lineage.
   lands on Phase 2's pull). Membership in a pointing never overrides the
   class.
 
-- **Unattended supervisor** (`tasks.supervise`, mt#4571; wired by mt#5137):
+- **Unattended supervisor** (`tasks.supervise`):
   each tick classifies the frontier's dispatchable children with the same
   `classifyTasks` the routing service uses and spawns only servable ones. A
   withheld child is RECORDED rather than silently dropped — per tick on
@@ -138,9 +137,9 @@ classifier reads as incident lineage.
 
 ## EngProd proposals: the BLOCKED hack, retired
 
-Until mt#5130 the toil miner filed proposals `BLOCKED`, and the routing
-service's `["TODO", "IN-PROGRESS"]` filter kept them unservable — safety that
-lived in a status the filer set. Now:
+Proposals are not filed `BLOCKED`. Relying on the routing
+service's `["TODO", "IN-PROGRESS"]` filter to keep them unservable would make safety
+live in a status the filer sets. Instead:
 
 - proposals are filed **TODO** tagged `engprod-proposal`; the tag makes them
   `principal-gated`, so `tasks_available` never serves them, whatever their
@@ -151,13 +150,12 @@ lived in a status the filer set. Now:
   outside the cockpit counts as acceptance for the ledger too;
 - **rejecting** = CLOSED, as before;
 - the ledger's reconciliation (`decideReconciliation`) reads the disposition —
-  tag or status past TODO — never "left BLOCKED", so migrating the 15 live
-  proposals BLOCKED → TODO recorded nothing.
+  tag or status past TODO — never "left BLOCKED".
 
 The EngProd RFC (`3ac937f0-3cb4-816e-8af7-e5380f10a24b`) §R2 describes the
-retired mechanism; its amendment note points here.
+BLOCKED-status mechanism, which is not used; its amendment note points here.
 
 ## Overriding a class
 
-There is no override write path. The RFC's sub-decision (accepted 2026-09-13):
+There is no override write path. The RFC's accepted sub-decision:
 an override is principal-only, via an ask, if Phase 2 needs one.
