@@ -1,7 +1,6 @@
 # truncated-outcome-read-detector
 
 **Event:** `PreToolUse` (guard-dispatcher, `GUARD_REGISTRY`), matcher `Bash|mcp__minsky__session_exec`
-**Task:** mt#4096
 **Mode:** calibration-first — log-only, `denyCapable: false`
 **Log:** `.minsky/truncated-outcome-read-calibration.jsonl`
 **Override:** `MINSKY_SKIP_TRUNCATED_OUTCOME_READ=1` (plus the shared `MINSKY_HOOK_OVERRIDE` channel)
@@ -21,8 +20,8 @@ Both halves are required. Either alone is ordinary.
 ## Why truncation and not suppression
 
 `terminal-command-best-practices.mdc` already bans `>/dev/null` on a result you must read. The
-originating incident suppressed nothing — it ran `minsky session commit … 2>&1 | tail -6` and
-reported the push as done off the tail. The push had not landed.
+failure this detector targets suppresses nothing — it runs `minsky session commit … 2>&1 | tail -6`
+and reports the push as done off the tail. The push had not landed.
 
 **Suppression is conspicuous; truncation is not.** `>/dev/null` leaves an empty screen. A plausible
 six-line tail looks exactly like output that was read, and the field you needed is simply not among
@@ -32,10 +31,10 @@ derived view, accurate about itself and silent about the question being asked of
 
 ## The trigger worth internalizing: a mode switch that never switched back
 
-In the originating incident the PREVIOUS commit in the same session used `--json`, and its
-`"pushed": true` WAS read. That commit was rejected by the pre-commit lint gate, so the author
-switched to non-JSON plus `tail` to see the failure — the right move for diagnosis. After fixing
-the warning, the re-run stayed in the diagnostic mode.
+In the typical shape the PREVIOUS commit in the same session used `--json`, and its
+`"pushed": true` WAS read. That commit is rejected by the pre-commit lint gate, so the author
+switches to non-JSON plus `tail` to see the failure — the right move for diagnosis. After fixing
+the warning, the re-run stays in the diagnostic mode.
 
 One command serves two sub-operations that want opposite filters:
 
@@ -50,29 +49,28 @@ another line of prose asking for recall at exactly the moment attention is on th
 Does NOT fire on:
 
 - `| grep <field>` or `| jq …` — a **targeted** read is the remedy this detector recommends. Firing
-  here would tell the author to stop doing the correct thing. `grep` was in mt#4096's original spec
-  and was dropped at implementation for this reason.
+  here would tell the author to stop doing the correct thing. `grep` is deliberately not a
+  truncator here for this reason.
 - a read-only command truncated the same way (`git log | head -20`) — ordinary; firing would
-  produce the unmatchable noise mem#719 records as eroding trust in a detector's true positives.
+  produce the unmatchable noise that erodes trust in a detector's true positives.
 - an outcome-bearing command with no pipeline.
 - a heredoc body that merely CONTAINS the shape. No special handling is needed: the check reads the
   leading command of the pipeline's FIRST stage, which for `cat > f <<'EOF' … EOF` is `cat`. This
-  is the mt#4088 hazard (heredoc bodies are matchable text) avoided structurally.
+  avoids structurally the hazard that heredoc bodies are matchable text.
 
 ## Not governed by ADR-024
 
 ADR-024's ladder scopes itself to `UserPromptSubmit` guidance hooks matching behavioral trigger
-phrases in the agent's own prose; neither of its axes applies to a command string. mt#4096's
-planning audit initially concluded the opposite — that Rung 1's markdown-elision prescription
-answered the heredoc hazard — and that was **wrong**: `elideMarkdownNonProse` elides markdown code
-spans, and a shell heredoc is not markdown. The correction was found by reading the sibling
-`chained-verification-commands-detector`, which had already recorded the same conclusion for the
-same matcher class. Recorded here because a future reader reaching for ADR-024 will make the same
-mistake.
+phrases in the agent's own prose; neither of its axes applies to a command string. It is tempting
+to conclude the opposite — that Rung 1's markdown-elision prescription answers the heredoc hazard
+— and that is **wrong**: `elideMarkdownNonProse` elides markdown code spans, and a shell heredoc
+is not markdown. The sibling `chained-verification-commands-detector` records the same conclusion
+for the same matcher class. Recorded here because a future reader reaching for ADR-024 would make
+the same mistake.
 
 ## Why calibration-first rather than deny
 
-Three recent command-string guards (`block-bulk-process-kill`, `block-concurrent-bulk-mutation`,
+Three command-string guards (`block-bulk-process-kill`, `block-concurrent-bulk-mutation`,
 `block-secret-file-read`) ship DENYING, on the argument that a structured command string has no
 paraphrase axis so ADR-024's ladder does not govern. That argument does not transfer, and the
 difference matters because copying the wrong precedent here would block legitimate work: those
@@ -81,7 +79,7 @@ guards match commands that are **categorically wrong to run**. This one matches 
 the ones about to be relied on. That is a precision axis, it needs measuring, and calibration-first
 is the right default rather than a scheduling compromise.
 
-Flipping to enforcing is an operator decision (mt#3769), routed via `/calibration-review`.
+Flipping to enforcing is an operator decision, routed via `/calibration-review`.
 
 ## Record shape
 
@@ -90,37 +88,36 @@ Flipping to enforcing is an operator decision (mt#3769), routed via `/calibratio
   "timestamp": "…",
   "sessionId": "…",
   "toolName": "Bash",
-  "mutatingCommand": "minsky session commit --task 'mt#1' 'msg' 2>&1",
+  "mutatingCommand": "minsky session commit --task 'mt#NNNN' 'msg' 2>&1",
   "filter": "tail",
-  "phrase": "minsky session commit --task 'mt#1' 'msg' 2>&1 | tail",
+  "phrase": "minsky session commit --task 'mt#NNNN' 'msg' 2>&1 | tail",
   "outcome": "matched"
 }
 ```
 
-`timestamp` is ADR-028 §D4's spelling; records written before mt#5162 carry `ts` instead, and
-both shared readers accept either.
+`timestamp` is ADR-028 §D4's spelling; older records carry `ts` instead, and both shared readers
+accept either.
 
 `phrase` carries the violation SHAPE rather than the raw command, because a raw command is
-near-unique and would satisfy the sweep's distinct-phrase gate by construction, rendering it inert
-(the mt#3781 defect).
+near-unique and would satisfy the sweep's distinct-phrase gate by construction, rendering it inert.
 
 ## Cross-references
 
 `terminal-command-best-practices.mdc` (the rule this enforces) · `CLAUDE.md §Sequence Dependent
 Tool Calls` (the field-reading requirement) · `chained-verification-commands-detector.md` (sibling,
-same matcher class) · mt#3177 / mt#3205 (which made the fields exist and be returned; neither makes
-them get read) · mem#1012 (the bridge memory) · mt#4088 (the heredoc-matching hazard).
+same matcher class) · the `pushed` / `pushUnconfirmed` fields on commit/push results, which exist
+and are returned but do not by themselves get read · the bridge memory for this family.
 
-## The enumeration arm (mt#4176)
+## The enumeration arm
 
 ### What changed
 
-The detector originally fired only when a **state-mutating** command's output was positionally
-truncated, and its docblock excluded read-only commands on purpose:
+The detector's first arm fires when a **state-mutating** command's output is positionally
+truncated, and excludes read-only commands on purpose:
 
 > a read-only command truncated the same way (`git log | head -20`) — truncating a read is
-> ordinary and firing on it would produce the unmatchable noise mem#719 records as eroding trust
-> in a detector's true positives
+> ordinary and firing on it would produce the unmatchable noise that erodes trust in a
+> detector's true positives
 
 That exclusion is correct for a **sample** and wrong for an **enumeration**. The distinction is
 not read-vs-mutate:
@@ -136,23 +133,22 @@ patterns.
 
 ### Originating incident (2026-08-16)
 
-An agent enumerating the `mcp` subcommand set ran `bun src/cli.ts mcp --help | head -15` and
+An agent enumerating the `mcp` subcommand set runs `bun src/cli.ts mcp --help | head -15` and
 `minsky mcp --help | head -12`. Because Commander wraps long descriptions, a dozen lines hold far
-fewer than a dozen commands, and `proxy` and `shim` were both below the cut. The agent concluded
-neither was registered and began drafting that into a task spec as evidence that mt#3816's config
+fewer than a dozen commands, and `proxy` and `shim` fall below the cut. The agent concludes
+neither is registered and begins drafting that into a task spec as evidence that a config
 migration rewrites user entries to a command that does not exist — a serious claim about a
-feature's safety, resting entirely on lines a `head` had removed. The untruncated run
-(`sed -n '/Commands:/,$p' | grep -E '^\s+[a-z]' | awk '{print $1}' | sort -u`) falsified it in one
+feature's safety, resting entirely on lines a `head` removed. The untruncated run
+(`sed -n '/Commands:/,$p' | grep -E '^\s+[a-z]' | awk '{print $1}' | sort -u`) falsifies it in one
 call.
 
-Recorded in mem#1032 (`family:assertion-without-verification`) alongside two sibling probe
-failures from the same session.
+The failure belongs to the `family:assertion-without-verification` family.
 
 ### Why bare `-h` is excluded
 
 `-h` is widely a _value_ flag rather than a help flag — `ls -h`, `du -h`, `sort -h` all mean
 human-readable. Including it would fire on `ls -lh | head -20`, which is a textbook sample and
-exactly the false positive the preserved carve-out exists to prevent. `--help` has no such
+exactly the false positive the read-only carve-out exists to prevent. `--help` has no such
 collision. Two regression tests pin this.
 
 ### Precedence
@@ -164,7 +160,7 @@ fields are the costlier warning of the two.
 ### Attention cost
 
 The `outcome` branch renders longer than the `enumeration` branch — 508 vs 352 chars with the
-same command interpolated, measured 2026-08-16 — so `renderWorstCase()` stays posed on `outcome`
+same command interpolated, as measured — so `renderWorstCase()` stays posed on `outcome`
 and the guard's declared ceiling is unmoved. The command string remains the one unbounded axis,
 which is why `guard-feedback-shape.test.ts` classifies this probe a saturated SAMPLE rather than
-a proved ceiling; that predates the second arm.
+a proved ceiling.
