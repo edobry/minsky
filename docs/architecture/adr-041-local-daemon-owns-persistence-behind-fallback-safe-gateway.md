@@ -2,16 +2,16 @@
 
 ## Status
 
-**Proposed** — 2026-08-14. The deliverable was set by ask#8467 ("Short ADR, then subtasks") after
-ask#7665 declined the RFC that would have re-weighed buy-vs-build.
+**Proposed** — 2026-08-14. The operator set the deliverable as a short ADR followed by subtasks, after
+declining the RFC that would have re-weighed buy-vs-build.
 
 **Proposed is a merge-able state in this corpus** — ADR-037 and ADR-040 are both on main in it.
 Acceptance is a separate operator step on the merged document, recorded in this Status line when it
 happens (the pattern ADR-038 §Status shows).
 
-Two prior operator decisions bind this ADR and are not re-opened here: **ask#7583** — the shared
-local MCP daemon (ADR-038), not the cockpit daemon and not a third process, is the owner;
-**ask#7665** — build it rather than benchmark a localhost connection pooler first.
+Two prior operator decisions bind this ADR and are not re-opened here: the shared
+local MCP daemon (ADR-038), not the cockpit daemon and not a third process, is the owner; and to build it
+rather than benchmark a localhost connection pooler first.
 
 ## The call
 
@@ -240,7 +240,7 @@ latency — which is what makes this safe to ship one consumer at a time.
 - **ADR-038 (local shared MCP daemon) — EXTEND.** Same process, same fixed port, same token, same
   discovery file. This adds a non-MCP consumer that ADR-038's discovery-file format was already
   written to serve, and Question 1 records why that consumer needs no shim.
-- **ADR-014 (cockpit-daemon lifecycle) — considered, does not govern.** ask#7583 moved ownership
+- **ADR-014 (cockpit-daemon lifecycle) — considered, does not govern.** The operator decision moved ownership
   off the cockpit daemon. Supervision of the MCP daemon is ADR-014's model as generalized to N
   daemons (ADR-038 §Question 3), and this ADR consumes that rather than restating it.
 

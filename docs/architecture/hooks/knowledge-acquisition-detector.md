@@ -111,7 +111,7 @@ session transcript (`ctx.transcriptLines`), not just the last turn — the resea
 matching skill-load, and the propagation window, routinely span many turns. This mirrors
 `build-claim-injection-detector.ts`'s widening precedent.
 
-## Tool-interleaved transcript hazard (memory a3e60471)
+## Tool-interleaved transcript hazard
 
 Claude Code records `tool_result` blocks as USER-ROLE transcript lines. This detector's entire
 signal is tool calls interleaved with text, so it is maximally exposed to the trap that silently

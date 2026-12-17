@@ -5,7 +5,7 @@
 ## Status
 
 **Proposed** — 2026-08-16. Ratification is pending rather than assumed, and is
-routed to the principal as ask#10650.
+routed to the principal.
 
 **Proposed is a merge-able state in this corpus**, so the children that have shipped against this
 ADR are not evidence it was accepted — ADR-041 states the same for itself, and ADR-037 and ADR-040
@@ -49,10 +49,10 @@ transition the battery actually gates.
 sources — the task spec, `CLAUDE.md`, `.claude/rules/*` + `.minsky/rules/*`, memories, and
 `.minsky/policy/*`. The skills tree, where these gates live, is in none of them; and per ADR-008
 §Router the detector answers a different question entirely (does policy name an action's category
-AND its authority). It was measured live and dormant (mem#1045) — 6,108 invocations, zero records in
+AND its authority). It was measured live and dormant — 6,108 invocations, zero records in
 seven days — and an audit measured its decision at 97.7% "covered" across 1,760 records. **This ADR
 therefore decides enforcement shape independent of that detector's fate.** The detector's retirement
-(ask#8752, answered retire) removes the proposal's named vehicle and changes nothing below.
+(the operator answered retire) removes the proposal's named vehicle and changes nothing below.
 
 ### The discriminator, and why it is not a preference
 
@@ -79,7 +79,7 @@ boundary is handed that tool's input by the harness and never reads the transcri
 does not bear on it.
 
 What does bear on it is **where the evidence first exists**, plus a second consideration ADR-031
-does not address: **the battery is bypassable.** mem#416 enumerates four paths by which a task
+does not address: **the battery is bypassable.** Four paths exist by which a task
 reaches shipped code without `/plan-task` ever running — TODO → IN-PROGRESS directly via
 `session_start`, shipping under a different task id, manual `tasks_status_set`, and external
 advancement past PLANNING. A backstop on the READY transition fires only if someone sets READY. That
@@ -345,7 +345,7 @@ the parser the nominator needs already exists. It still must state which option 
 - **Merge-time venue for (g)/(h)** — **confirmed, and distinct from the enumeration-scope check.**
   The enumeration-scope check asks "the sweep ran; did it cover the prescribed directories?" at `pr`
   (originally `ready`; see its bullet above). The merge-time check asks "was this task ever gated at
-  all?" at `merge`, which is the only seam that catches mem#416's four bypass paths. Neither
+  all?" at `merge`, which is the only seam that catches those four bypass paths. Neither
   subsumes the other — and the re-scope widens the gap rather than closing it, since a `pr`-seam
   check is even further from the merge-time question than a `ready`-seam one was.
 
@@ -375,7 +375,7 @@ and a future task proposing (k) or (m) should argue the cost, not the feasibilit
 follows its evidence; posture stays operator-reserved and calibration-first; and any future gate
 added to the battery gets classified here before a detector is specced for it.
 
-**Resolution of the detector question.** ask#8752 was answered **retire**: the policy-coverage
+**Resolution of the detector question.** The operator answered **retire**: the policy-coverage
 detector is deleted. Nothing above changed, which is what this ADR's independence from that answer
 was for. One consequence lands on a row: the gate (p) nominator's spec had priced extending
 `corpus-loader.ts` before writing its own grep, and that module no longer exists — this ADR's
@@ -393,11 +393,11 @@ existing guidance to "prefer a standalone corpus read" is now the only option, n
   `.minsky/hooks/registry-pr-create-guards.ts` (its registration),
   `scripts/replay-enumeration-scope.ts --seam-compare` (the seam measurement),
   `docs/architecture/hooks/enumeration-scope-check.md`
-- Asks: ask#8752 (policy-coverage mechanism decision — CLOSED 2026-08-16, answered **retire**;
-  see §Consequences)
-- Memory entries: mem#416 (the battery is bypassable — four paths), mem#1045 (measured the detector
-  live and dormant — accurate when written, and the measurement that led to its retirement; its "read tool-call state, not prose" lesson still holds), mem#776 (search the ADR corpus
-  before proposing a mechanism)
+- Decision: the policy-coverage mechanism question, closed 2026-08-16, answered **retire** (see
+  §Consequences)
+- Findings: the battery is bypassable by four paths; the detector was measured live and dormant,
+  which led to its retirement (its "read tool-call state, not prose" lesson still holds); search
+  the ADR corpus before proposing a mechanism
 - Source read for this ADR: `packages/domain/src/detectors/policy-coverage/corpus-loader.ts`
   (**deleted**; retained here because it is the provenance for this ADR's SC3 finding —
   read at authoring time, no longer openable),

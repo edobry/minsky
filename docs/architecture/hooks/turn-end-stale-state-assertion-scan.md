@@ -126,7 +126,7 @@ So for this kind of ask the state column **cannot** catch up on its own. "Body s
 state says suspended" is not a race that settles; it accumulates. Two individually-correct
 mechanisms leave a gap between them, and this class closes it.
 
-### Originating incident (2026-08-20)
+### Originating incident
 
 The failure mode: a turn-end report tells the principal that an ask is "still yours" with "a real
 unanswered question", while the ask's own title and question text declare it resolved (for example

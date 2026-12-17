@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — amended 2026-09-04 (transport sense retired; fourth sense recorded). Originally accepted 2026-07-06, ask f0782a96 — "Agreed with all" on the July 2026 audit decisions; living record: memory 805ef48f.
+Accepted — amended 2026-09-04 (transport sense retired; fourth sense recorded). Originally accepted 2026-07-06 when the principal agreed with all of the July 2026 audit decisions.
 
 **Rollout is staged, not gated.** The principal funded the full rename as two tiers rather than deferring it behind a future go-decision:
 
@@ -83,12 +83,12 @@ unestablished, and this amendment asserts nothing about any of them. That determ
 the artifact's retirement once it is made, belongs to the MCP spec-pin upgrade (see §Follow-up
 below).
 
-### (c) A fourth sense: the drive (noun decided — "drive"; ask#11428, ask#12011)
+### (c) A fourth sense: the drive
 
 A fourth concept needs marking, distinct from all three above: the cockpit's supervised
 subject-surface that spawns and reconnects a harness process (`DrivenSessionRecord`,
 `src/cockpit/driven-session-host.ts`). This ADR records it as **Drive** — the owned noun was a
-principal decision, decided by **ask#11428** ("Own noun") and **ask#12011** ("drive").
+principal decision: the principal chose an own noun, and the noun "drive".
 
 Lifecycle (module docblock `driven-session-host.ts:1-26`;
 `packages/domain/src/storage/schemas/driven-sessions-schema.ts`):
@@ -102,8 +102,8 @@ Lifecycle (module docblock `driven-session-host.ts:1-26`;
   `stopRequested` — and a terminal state the conversation does not have (`unrecoverable`).
 - `driverGeneration` (declared `:222`, incremented `:1100`) counts **driver processes**, not
   conversations.
-- It is **not** the driver process — ask#9827 settled `actuator` → `driver` as the name for the
-  transport that runs it, and the module docblock (`:1-26`) keeps the two apart: the host "owns
+- It is **not** the driver process — the name for the transport that runs it was settled as
+  `driver` (formerly `actuator`), and the module docblock (`:1-26`) keeps the two apart: the host "owns
   the drive record" (line 5) but "does NOT know how a session driver is spawned" (line 9).
 - A proposed "fork-on-attach" change (recommended with conditions, not yet adopted) would let one
   drive's conversation series branch via `claude --resume --fork-session`. That is a **pending
@@ -114,8 +114,8 @@ own string census and documentation (Notion `3cf937f0-3cb4-8167-9a32-fec433c55e9
 **conversation** from a running **session** that holds one. That is this ADR's existing
 vocabulary; the finding confirms the target vocabulary needs no change, rather than driving one.
 
-The drive's owned noun was decided 2026-09-11: ask#11428 answered "Own noun" (2026-09-04) and
-ask#12011 answered "drive". The fourth sense is **drive**, with its own row in the vocabulary
+The drive's owned noun was decided 2026-09-11: the principal chose an own noun (2026-09-04),
+then chose "drive". The fourth sense is **drive**, with its own row in the vocabulary
 table. The identifier rename is phase 3 of the stage-2 rename.
 
 ### (d) The alternatives record corrected
@@ -140,6 +140,5 @@ package, which version, whether it implements the 2026-07-28 revision).
 - Related ADRs: ADR-006 (agent identity — `agentId` vs `agent_session_id`), ADR-017 (transcript capture), ADR-021 (project scoping), ADR-044 (the drive's conversation-adoption schema), ADR-047 (driver/transport split)
 - Related work: the terminology epic and its decision + inventory/research (persisted in that epic's spec); stage 1 (vocabulary in new code/docs/cockpit); stage 2 (mechanical tool-surface rename, gated by this amendment's phase-3 precondition); the param bug and id-space bug; the origin task (closed); transcript indexing; the MCP spec-pin upgrade (freeze-and-retire owner for the transport artifact)
 - Research: inventory + ecosystem + branded-types research, persisted in the epic's spec
-- Funding decision: 2026-07-06, ask f0782a96; living record memory 805ef48f
-- Principal decision: ask#11428 (the drive's owned noun, or composite treatment) —
-  answered "Own noun"; ask#12011 (the noun itself) — answered "drive", 2026-09-11
+- Funding decision: 2026-07-06
+- Principal decision (2026-09-11): the drive gets its own noun, and the noun is "drive"

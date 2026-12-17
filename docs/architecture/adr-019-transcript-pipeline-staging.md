@@ -253,7 +253,7 @@ a restated copy can fall out of step with a newly-added error condition.
   `agent_transcript_turns`, to be split); `agent-transcript-ingest-service.ts` (the capture entry point
   extraction moves onto); `transcript-fts-service.ts` / `transcript-similarity-service.ts` (the read
   paths); `agent-transcript-turns-schema.ts` (`fts_text` GENERATED, nullable `embedding`).
-- Memory: `10690591-10f9-448b-a9b7-f78e6e8e969c` (the two-stage-pipeline investigation).
+- Memory: the two-stage-pipeline investigation.
 - Origin: 2026-06-08 review of why "FTS works after ingest" was false.
 
 ## Correction: "Extract is cheap" was wrong about the WRITE

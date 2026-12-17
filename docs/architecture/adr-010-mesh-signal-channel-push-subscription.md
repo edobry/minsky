@@ -256,11 +256,8 @@ substrate ships immediately so downstream consumers unblock.
   (deferred-items consumer); the existing NOTIFY emit infrastructure
   (attention windows); the Matrix substrate evaluation (contrary-case
   sibling); agent identity (ADR-006); the mesh roadmap (parent).
-- Memory entries: `df19d9e1-f628-4a0f-a199-d6ae2502afb8`
-  (Postgres-via-Supabase default datastore — policy precedent);
-  `c66505b6-680c-4a41-8ef0-c71ec2a24a07` (reconciliation over replication —
-  adjacent principle); `fa3bcdaa-15b5-4286-b073-b3460cbcbb03` (Mesh
-  observability infrastructure — substrate of session liveness this builds
-  on); `63fbc195-fc1f-4e0e-be41-f109c3b169de` (Supabase Remote Database —
-  pool-budget context for the subscriber-direct-connection constraint).
+- Memory entries: the Postgres-via-Supabase default datastore (policy precedent); reconciliation
+  over replication (adjacent principle); mesh observability infrastructure (substrate of session
+  liveness this builds on); Supabase remote database (pool-budget context for the
+  subscriber-direct-connection constraint).
 - Mesh RFC (Notion): `33a937f0-3cb4-814f-8603-ff6faa52ec6b`.

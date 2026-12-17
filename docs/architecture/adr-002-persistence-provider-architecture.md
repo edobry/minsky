@@ -51,7 +51,7 @@
 > extension is still detectable — that is what the assertion catches. It is not a supported
 > deployment shape; it is a failure mode with a clear message.
 >
-> **Decision provenance:** the principal, via ask#11882 (`direction.decide`), choosing
+> **Decision provenance:** the principal chose
 > "Require pgvector" with its cost stated and accepted — this closes off "runs on any Postgres",
 > which matters if a customer's managed Postgres lacks the extension. That exposure is known and
 > accepted, not overlooked.

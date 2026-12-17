@@ -4,14 +4,14 @@
 
 **Accepted** (2026-08-03)
 
-Implements the mem#802 ownership principle ("customers emit signal, the system/vendor tunes") and
+Implements the ownership principle ("customers emit signal, the system/vendor tunes") and
 the beyond-Minsky RFC's amendment §3 (Notion `37a937f0-3cb4-81ed-9a08-fbdeebd8845d`). Extends
 ADR-028 §D2/§D4.
 
 ## Context
 
 Every `GUARD_REGISTRY` entry carries `tuningOwnership: invariant | preference | advisory`, and
-three thresholds are env-overridable. Those are the labels. mem#802 describes a loop — customer
+three thresholds are env-overridable. Those are the labels. The ownership principle describes a loop — customer
 usage emits signal, the signal moves thresholds within vendor-set bounds, and aggregated fleet
 signal improves shipped defaults — and nothing implements it.
 
@@ -32,7 +32,7 @@ scoping**: one machine-local file, one operator.
 | Decision OUTCOMES | `allow` / `warn` / `deny`, override consultation    | `fire-log.jsonl`                        | complete           |
 | Operator RESPONSE | whether the fire changed behavior                   | —                                       | **does not exist** |
 
-mem#802's parenthetical is precise ("the ADR-028 fire-log already records override consultation
+The principle's parenthetical is precise ("the ADR-028 fire-log already records override consultation
 per fire"): it covers decision outcomes, not all three streams. Live counts over
 2026-07-16 → 2026-08-03 settle it: `wall-of-text-detector` 2120 invocations / 98 `warn` / **0**
 override records; `silent-stretch-detector` 2230 / 0 / **0**. Across ~4,350 invocations of the
@@ -63,7 +63,7 @@ The module is correct and inert until the emitter lands, and inert is the honest
 Bounds, each a stated constraint rather than a tuning knob:
 
 - **`invariant` is checked first and independently of the corpus.** No observation set produces a
-  proposal for an `invariant` guard. This is mem#802's "never auto-relaxed by local dismissal
+  proposal for an `invariant` guard. This is the principle's "never auto-relaxed by local dismissal
   behavior" as a code path, not a convention.
 - **A proposal may not exceed 10x the SHIPPED default** — the same
   `PREFERENCE_OVERRIDE_MAX_MULTIPLE` ceiling already enforced on the human-set env var
@@ -153,7 +153,7 @@ existing, and the fleet path cannot be designed before the consent question is a
 
 ### The customer-vocabulary preference surface
 
-mem#802 is explicit that the customer's only owned job is preference expression _in their own
+The ownership principle is explicit that the customer's only owned job is preference expression _in their own
 terms_. `MINSKY_WALL_OF_TEXT_WORD_BUDGET` is the opposite: it names a detector and a unit the
 customer never sees. The surface this ADR specifies takes outcome-and-annoyance language and maps
 it onto thresholds the customer is never shown:
@@ -174,7 +174,7 @@ Three properties this surface must hold, and the reason each is here:
 2. **Expression is a nudge, not an assignment.** "Stop flagging this" moves one bounded step and
    is repeatable, rather than setting a value. A customer cannot express a number, so a customer
    cannot be blamed for one.
-3. **A `preference`-class move asks; an `advisory`-class move does not.** Per mem#802's per-class
+3. **A `preference`-class move asks; an `advisory`-class move does not.** Per the principle's per-class
    decision surfaces. `invariant` never appears on this surface at all.
 
 ## Consequences
@@ -186,7 +186,7 @@ Three properties this surface must hold, and the reason each is here:
 - Until the emitter ships, the tuner is inert by construction. That is visible (a `no-change` with
   `insufficient-labeled-observations`), not silent.
 - The customer-facing surface becomes the only place guard tuning is discussed with a customer.
-  Calibration review stays vendor-side, as mem#802 requires.
+  Calibration review stays vendor-side, as the principle requires.
 
 ### What would reopen this
 
@@ -214,7 +214,7 @@ The ownership labels, the account-layer ingest (the aggregation half's prerequis
 attribution (the provenance epoch above), and the rationalization review this extends are
 existing or separate work.
 
-### Correction (2026-08-03, ask#6800)
+### Correction (2026-08-03)
 
 Every record in `.minsky/wall-of-text-calibration.jsonl` — all 186 at the time of writing, back to
 the first on 2026-07-18 — carries `wordCount`, `lineCount`, and `trigger`. A record's measured
@@ -226,8 +226,8 @@ Retaining a text EXCERPT in wall-of-text calibration records is separate work. I
 prerequisite for tuning, but it does protect §D1's percentile: a measurement taken against the
 wrong transcript (a contamination class) is indistinguishable from a genuine one on `wordCount`
 alone, and §D1's own nearest-rank note makes a single such record decisive at cold start.
-Excluding one before it reaches the tuner requires seeing the text. See mem#827 for the misread
-this corrects.
+Excluding one before it reaches the tuner requires seeing the text. This corrects an earlier misread
+of the record.
 
 Re-runnable:
 
@@ -241,7 +241,7 @@ At the time of writing that is 186 of 186 records, split 166 `over-budget` / 19 
 1 `both`. The counts move as the detector fires; the invariant to check is that the first number
 equals the file's line count.
 
-- mem#802 (the ownership principle) · mem#816 (the handoff that corrected the "shipped" claim)
+- The ownership principle: customers emit signal, the system/vendor tunes
 - `docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md` §D2, §D4
 - `docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md` (the ladder this
   must not mask)

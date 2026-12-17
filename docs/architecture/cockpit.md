@@ -52,7 +52,7 @@ Three properties are load-bearing and easy to break:
   literally would break the hold gesture — a shift-click lands outside the open pane, so the
   pane would close at the same moment the hold opened the next one. `lib/peek-dismiss.ts` owns
   the verdict instead, exempting every pane, every entity ref, and the assembly's own chrome
-  (per operator decision ask#8509; the chrome exemption is the resize divider,
+  (the chrome exemption is the resize divider,
   which is a flex sibling of the panes and so "outside" all of them). Esc remains the
   one-pane-at-a-time unwind, and the FOCUS path never dismisses — tabbing behind a pane is not
   a dismissal gesture. Non-modal also means panes do NOT trap focus (verified in
@@ -475,7 +475,7 @@ or re-triggering one.
 
 **To verify a cockpit-web deploy, read `webBundle.commit`** — not `commit`, and
 not a grep of `dist/assets/*.js` for a string from the diff (the ad-hoc
-workaround mem#1291 documents, which this field supersedes).
+workaround this field supersedes).
 
 ```
 $ curl -s 127.0.0.1:3737/api/health | jq -c '{commit, webBundle}'
@@ -519,7 +519,7 @@ transient connection failures:
 | Field                    | Semantics                                                                                                                          |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `saturationRetries`      | Retries against a pool-exhaustion rejection. **Near-zero BY DESIGN** — see the trap below.                                         |
-| `staleConnectionRetries` | Retries against a stale/closed connection. The class production actually hits (mem#597).                                           |
+| `staleConnectionRetries` | Retries against a stale/closed connection. The class production actually hits.                                                     |
 | `retriesExhausted`       | **The alarm.** The retry budget ran out and the error reached the caller, i.e. retry tried and could not. A fault in either class. |
 | `lastRetryAt`            | ISO timestamp of the most recent retry of either class, or `null`.                                                                 |
 
@@ -536,7 +536,7 @@ So:
 - Read `retriesExhausted` **against the two attempt counters**, and never infer
   a fault from a low retry rate. A "rate dropped to zero" rule over a
   normally-zero signal cannot fail — it emits the same answer whether the
-  mechanism is healthy or dead (mem#704).
+  mechanism is healthy or dead.
 
 The post-deploy health monitor's check (d) applies exactly these rules
 (`packages/domain/src/deployment/monitor-recovery-alarm.ts`) and reports an
@@ -1055,7 +1055,7 @@ the next tick succeeded at 18:07:09.248Z. A check at 12 minutes sees a restart t
 (or `/api/health`'s `sweepLiveness`) rather than a domain tracker while you wait —
 `abandonedTicksOutstanding` falling to zero is the signal that recovery actually
 happened. Two further cautions from the same family: a restart is not reliably the
-remedy at all (mem#1178 records an occurrence that self-cleared with none), and
+remedy at all (an occurrence has self-cleared with none), and
 `minsky cockpit restart` DOES work under the tray under the tray.
 
 **Bounded re-init.** After `REINIT_FAILURE_THRESHOLD` (3) consecutive tick
@@ -1542,7 +1542,7 @@ type is agent-triggered, so a quiet window in `system_events` means "nobody was 
   (interface), `src/cockpit/claude-transport.ts` + `claude-transport-parsing.ts` +
   `claude-cwd-preflight.ts` (the Claude stream-json implementation)
 - Rung 3 cloud→local relay channel; owns its own distinct auth surface, out of scope here
-- Memory `Cockpit stack and design/engineering bundle` (id `0cc1304c-0de3-4e5e-8e7a-b446bc70a995`) — durable cross-cutting reference
+- Memory `Cockpit stack and design/engineering bundle` — durable cross-cutting reference
 - Guard vocabulary: "hook" names the Claude Code
   registration mechanics only; "interlock" is the domain noun used here and in
   UI copy; "weld" survives only as a verb ("welding an interlock"). See

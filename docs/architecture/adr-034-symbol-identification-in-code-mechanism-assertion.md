@@ -6,8 +6,7 @@ Accepted — 2026-08-01.
 
 **REOPENED — 2026-08-27.** Reopen condition 2 (measured FP rate above 10%) has fired: two
 classified windows at 73% and 77%. The Decision below stands as the record of what was chosen and
-why, and is NOT yet superseded — the replacement disposition is a principal decision, open at
-ask#10657. See `## Reopened` below for what the reopen does and does not license.
+why, and is NOT yet superseded — the replacement disposition is a principal decision, still open. See `## Reopened` below for what the reopen does and does not license.
 
 ## Context
 
@@ -81,8 +80,8 @@ extraction and its own drift. Two consequences:
 2. **It buys a staleness surface for a problem measured at zero.** This is a `UserPromptSubmit`
    hook with an explicit per-invocation budget (`readHostCap` / `deriveBudgets`), so the index must
    be cached and invalidated. A stale index produces silent false negatives, and a detector that
-   returns the same answer when it is broken as when it is healthy carries no information (mem#704;
-   several past incidents are this shape). Meanwhile a replay of the exclusions for timezones, product names, multi-segment dir paths and override
+   returns the same answer when it is broken as when it is healthy carries no information (several past
+   incidents are this shape). Meanwhile a replay of the exclusions for timezones, product names, multi-segment dir paths and override
    boilerplate measured 7/7
    known false positives silenced and 14/14 true positives retained — the current mechanism meets
    ADR-024's stated sufficiency bar today.
@@ -267,7 +266,7 @@ rule:
 
 That is the record routing this decision, not any ADR-ratification convention.
 
-Open at **ask#10657**, with five options and a measurement behind each. The agent recommendation is
+Open as a principal decision, with five options and a measurement behind each. The agent recommendation is
 (a) consolidate — leave admission as decided and spend the effort on pairing and the residue —
 on the attribution above. A follow-up applies whichever option is chosen, so the answer has a
 consumer once the decision is made.
@@ -302,14 +301,14 @@ than to another shape predicate. It was not in this ADR's original alternatives 
 - The current exclusions are listed in `## Context`.
 - `suppressionReasons` on this detector's records is what keeps its FP rate measurable at review
   cadence.
-- mem#704 — a probe that returns the same result when the system is broken is not verification; the
+- A probe that returns the same result when the system is broken is not verification; the
   reason a cached index's staleness is treated as a cost rather than an implementation detail.
 - Predicate PAIRING — the sub-operation this ADR does not reach and which the attribution measures
   at the same size as admission; the sentence-scoped filter is not built yet.
 - `isArtifactPair` — the most recent exclusion filter; the clause-scoped
   pairing variant was measured as a negative result.
 - `scripts/measure-cma-fp-attribution.ts` — the re-runnable attribution measurement.
-- ask#10657 — the open disposition decision.
+- The open disposition decision (a principal decision, not yet made).
 - RFC _The evaluation loop — auditing the regulators_
   (`https://app.notion.com/p/392937f03cb48188aad6d7d041de814b`, Accepted 2026-07-08) — defines the
   four dispositions and requires one when a guard exceeds its FP budget. Not in the in-repo ADR

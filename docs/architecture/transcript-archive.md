@@ -81,7 +81,7 @@ logged, and never leaves server-side contexts.
   (`createSignedUrl`) — signed with a dedicated internal key, never by exposing the
   service-role key.
 
-## Backup / disaster-recovery posture (VERIFIED 2026-07-08)
+## Backup / disaster-recovery posture
 
 **Finding:** Supabase database backups do **NOT** include Storage object contents. They cover
 only the `storage.objects` metadata rows; the object bytes live in Supabase's S3 backend,

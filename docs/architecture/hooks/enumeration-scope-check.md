@@ -120,7 +120,7 @@ Each was found by measuring, and each is pinned by a test.
    assertion on a verbatim fixture — the test that proves a fixture matches _something_ before any
    test asserts what it does not match.
 
-## Three more defects, found by review rather than by replay (PR #3141 R1)
+## Three more defects, found by review rather than by replay
 
 Replay measures the guard against real transcripts but cannot tell that the RECOGNIZER's vocabulary
 is wrong, because a wrong recognizer produces a plausible number. The recognizer's rules therefore

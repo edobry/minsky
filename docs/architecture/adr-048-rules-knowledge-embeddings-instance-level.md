@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted** — 2026-09-04. Decided by the principal via ask#11550 (option: _"Ratify the split as
+**Accepted** — 2026-09-04. Decided by the principal (option: _"Ratify the split as
 recommended"_), closing a disposition pending since the 2026-07-20 investigation.
 Supersedes two rows of the Phase 1.4 classification table of the project-identity work (§Supersedes).
 
@@ -175,4 +175,4 @@ owed on it.
 ADR-021 (project-scoping resolution model — _Proposed_; governs HOW scope resolves for entities
 already scoped, not WHETHER a table should be) · RFC `37a937f0-3cb4-81ed-9a08-fbdeebd8845d`
 ("Minsky beyond Minsky", the governing record; its Phase 1 entity set is disjoint from this
-one) · ask#11550 (the ratification).
+one).

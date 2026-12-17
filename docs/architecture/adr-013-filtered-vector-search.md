@@ -37,8 +37,8 @@ verified at three levels (code, SQL three-valued logic, live DB):
 table, which owns `status`). Copying a **mutable lifecycle field** into the derived index
 and relying on application code to keep both in sync is a **dual write** (Kleppmann, DDIA
 Ch. 11) — the canonical broken pattern; it drifts the moment any writer forgets. This is
-the third instance of the same `getVectorStorageForDomain` wiring gap (memory `61bc8282`
-covered `metadata`/`content_hash`).
+the third instance of the same `getVectorStorageForDomain` wiring gap (an earlier
+memory covered `metadata`/`content_hash`).
 
 ### What the community default says, and why it doesn't apply here
 
@@ -135,9 +135,9 @@ unjustified machinery.
 
 ## References
 
-- Memory `70b595dc` — derived data / unmanaged dual write (DDIA Ch. 11).
-- Memory `5392795e` — defaults have domains of validity (why this isn't a reversal of the
+- Memory: derived data / unmanaged dual write (DDIA Ch. 11).
+- Memory: defaults have domains of validity (why this isn't a reversal of the
   "denormalize" best practice).
-- Memory `61bc8282` — shared-infra latent bugs (`getVectorStorageForDomain` column-wiring gaps).
+- Memory: shared-infra latent bugs (`getVectorStorageForDomain` column-wiring gaps).
 - Kleppmann, _Designing Data-Intensive Applications_, Ch. 11 (derived data, dual writes).
 - pgvector filtered-search recall problem and 0.8 iterative scans (per the originating research).

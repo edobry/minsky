@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted** — 2026-08-06. Approved by the operator twice (ask#7151 — full build; ask#7273 — build it,
+**Accepted** — 2026-08-06. Approved by the operator twice (first for the full build, then to build it and
 measure a compiled shim first), and its first component has shipped and merged (`minsky mcp shim`).
 
 The ~38MB shim figure below was measured against a Bun-based prototype; a minimal Rust equivalent of
@@ -802,7 +802,6 @@ code that was never touched.
 - [MCP HTTP daemon spike findings](https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80) (archived in Notion) — Phase-1 spike (session-ID invalidation
   PASS, cold start ~5.1s, unix sockets rejected, OAuth auto-wire side-finding).
 - HTTP-mode orphan self-exit on ppid→1; composes with tray supervision (Question 3).
-- ask#7151 — operator chose the full build.
 - ADR-006 — agent identity scheme; Layer 3 is what Question 1 protects.
 - ADR-014 — tray as canonical supervisor of the cockpit daemon; Question 3 generalizes it.
 - ADR-022 — workspace / conversation / transport-session vocabulary used throughout.

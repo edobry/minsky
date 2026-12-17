@@ -156,7 +156,7 @@ detail: `docs/architecture/cockpit.md` § _Port recovery: displacing a wedged in
 - Related ADRs: ADR-002 (persistence-provider architecture) — sibling "one canonical owner with
   pluggable backends" shape; this ADR applies the same single-owner principle to process
   lifecycle.
-- Memory: `c627a052` (verification-discipline: exercise the actual user-facing surface) — the
+- Memory: verification discipline (exercise the actual user-facing surface) — the
   retrospective that surfaced the split-ownership bug.
 - Code: `src/cockpit/launchd.ts` (the launchd path, now optional),
   `cockpit-tray/src-tauri/src/main.rs` (`handle_menu_event` lifecycle handlers).

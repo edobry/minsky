@@ -3,7 +3,7 @@ name = "minsky-mcp-shim-spike"
 version = "0.1.0"
 edition = "2021"
 
-# Spike-only crate for mt#3884 -- NOT part of the minsky repo build (no
+# Spike-only crate for the compiled MCP shim -- NOT part of the minsky repo build (no
 # workspace member entry, not referenced from any build script). Kept here as
 # the reproducibility artifact for the RSS measurement recorded in
 # docs/mcp-http-daemon-spike-findings.md and ADR-038's resource table. Built
