@@ -101,6 +101,8 @@ export interface IngestDeps {
   embeddingsEnabled: boolean;
 }
 
+// Deliberately file-local (not `@minsky/shared/env-flag`): baseline hook, must stay
+// self-contained (self-containment.test.ts, mt#3503). Same semantics as `isTruthyEnvValue`.
 export function isTruthy(value: string | undefined): boolean {
   if (!value) return false;
   const v = value.toLowerCase();

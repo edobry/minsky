@@ -61,8 +61,8 @@ larger than a subtraction from 60 suggests.
 | -------------- | ------- |
 | already-domain | 13      |
 | movable        | 90      |
-| immovable      | 84      |
-| **total**      | **187** |
+| immovable      | 85      |
+| **total**      | **188** |
 
 Of the 90 movable, **18** land in ADR-026 tier 1 (they reach persistence, so the
 `ensureHookDomainBootstrap` requirement attaches); the other 72 are tier 2 —
@@ -260,7 +260,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `warn-stale-forward-reference.ts`          | standalone-hook  | findForwardReferences, decideStaleForwardReference                | side-effecting (injector+recorder)            | plant | advisory   |
 | `warn-unwired-task-relationship.ts`        | dispatcher-guard | findRelationshipAssertions, isDischarged                          | side-effecting (recorder)                     | plant | advisory   |
 
-## immovable (84)
+## immovable (85)
 
 | Module                                    | Role                | Reason                                                                                                                                                                                                                                                                                             | Effects                                       | Plane   |
 | ----------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ------- |
@@ -335,6 +335,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `registry-turn-end-guards.ts`             | registry            | no decision to lift — declarative wiring (ADR-028 D2's single source of truth for guard name/matcher/budget).                                                                                                                                                                                      | decides-only (derived: no fs write, no spawn) | plant   |
 | `registry.ts`                             | registry            | no decision to lift — declarative wiring (ADR-028 D2's single source of truth for guard name/matcher/budget).                                                                                                                                                                                      | side-effecting (derived: writes fs / spawns)  | plant   |
 | `render-path-evidence.ts`                 | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
+| `session-end-common.ts`                   | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `session-start.ts`                        | standalone-hook     | host-lifecycle entity — RFC §What never migrates: these keep the relay forever. It IS the harness binding, so there is no decision to relocate.                                                                                                                                                    | side-effecting (derived: writes fs / spawns)  | plant   |
 | `standalone-dup-probe.ts`                 | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `success-criteria-coverage.ts`            | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
@@ -432,6 +433,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `require-deploy-verification-before-merge.ts` | movable        | no          |
 | `retrospective-trigger-scanner.ts`            | movable        | yes         |
 | `secret-request-in-chat-detector.ts`          | already-domain | —           |
+| `session-end-common.ts`                       | immovable      | —           |
 | `spec-criterion-claim-detector.ts`            | already-domain | —           |
 | `stale-signal-sweep.ts`                       | movable        | yes         |
 | `stamp-pr-author-link.ts`                     | movable        | yes         |
