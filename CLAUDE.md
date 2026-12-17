@@ -676,7 +676,6 @@ which is the growth the consolidation exists to stop.
 - **Deploy-verification** — deploy-surface w/o commit; tray usability-claim. `[no-deploy-impact]`; `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
 - **Growth-justification** — CLAUDE.md aggregate growth w/o justif; also denies a PR pushing a rule past the 15K per-rule ceiling (mt#3676; pre-commit now bills only a commit that STAGES that rule). `MINSKY_SKIP_SIZE_JUSTIFICATION`.
 - **Pre-commit steps** — NUL/conflict-marker/workspace-COPY/deploy-domain/immutable+collision/fast-tests/migration-guard/duplicate-generated-content/adr-numbering-collision. `MINSKY_SKIP_*`.
-- **Doc task-ID** (mt#5268) — a pre-commit step that blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md` (not ADRs, `docs/rules-rationale/`, `docs/architecture/hooks/`, `docs/evidence/`). Added lines only. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
   Conflict-marker (mt#4307) blocks a staged file carrying git's `<{7}`/`={7}`/`>{7}` line-anchored
   markers, and unlike several siblings does NOT skip `src/generated/**` — that is where the
   originating corruption hid. An open/close marker fires alone (measured: zero repo-wide); a bare
@@ -684,6 +683,7 @@ which is the growth the consolidation exists to stop.
   indistinguishable. In Markdown-family files an isolated marker inside a fenced block is exempt so
   docs can quote one, but a COMPLETE block fires even fenced.
   `MINSKY_SKIP_CONFLICT_MARKER_CHECK`.
+- **Doc task-ID** (mt#5268) — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`. Held out: ADRs, `docs/{rules-rationale,architecture/hooks,evidence,incidents,research,spikes}/`. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
 - **False `[no-deploy-impact]` claim** (mt#4397) — a COMMIT-MSG hook, not pre-commit: git gives the
   message only to `commit-msg`, which also runs AFTER the regeneration-and-re-stage steps, so the
   staged set it reads is the one that ships. Denies when the message asserts the tag and

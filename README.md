@@ -40,10 +40,10 @@ Isolated workspaces that prevent conflicts and enable parallel work:
 
 ```bash
 # Start an isolated session for a task
-minsky session start --task mt#<id>
+minsky session start --task mt#NNNN
 
 # Work in the isolated environment
-cd $(minsky session dir mt#<id>)
+cd $(minsky session dir mt#NNNN)
 
 # Create a PR when ready
 minsky session pr create --title "Fix critical bug" --type fix
@@ -226,10 +226,10 @@ strings are masked in all output.
 minsky tasks create --title "Add user authentication"
 
 # Start a session
-minsky session start --task mt#<id>
+minsky session start --task mt#NNNN
 
 # Work in the isolated environment
-cd $(minsky session dir mt#<id>)
+cd $(minsky session dir mt#NNNN)
 
 # Make changes, then create a PR
 minsky session pr create --title "feat: Add user authentication"

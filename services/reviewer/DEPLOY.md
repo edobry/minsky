@@ -146,7 +146,7 @@ railway variable set OPENAI_API_KEY=<your-key>
 #
 # Use the same connection string you have at
 # `~/.config/minsky/config.yaml` → `persistence.postgres.connectionString`.
-# The Supabase transaction-mode pooler endpoint (port 6543) is confirmed
+# The Supabase transaction-mode pooler endpoint (port 6543)
 # works for these migrations.
 railway variable set MINSKY_SESSIONDB_POSTGRES_URL=<your-supabase-postgres-url>
 

@@ -66,6 +66,26 @@ describe("findAddedTaskIds", () => {
   });
 });
 
+describe("findAddedTaskIds edge cases", () => {
+  test("flags an ID glued to a preceding word character", () => {
+    const v = findAddedTaskIds(diffFor("README.md", "x-mt#12 and (mt#34)"));
+    expect(v[0]?.ids).toEqual(["mt#12", "mt#34"]);
+  });
+
+  test("an added line that looks like a file header is content, not a header", () => {
+    const diff = [
+      "diff --git a/README.md b/README.md",
+      "--- a/README.md",
+      "+++ b/README.md",
+      "@@ -1,0 +1,2 @@",
+      "+++ b/src/x.ts",
+      "+see mt#9",
+    ].join("\n");
+    const v = findAddedTaskIds(diff);
+    expect(v).toEqual([{ filePath: "README.md", line: 2, ids: ["mt#9"] }]);
+  });
+});
+
 describe("isDocTaskIdCheckOverridden", () => {
   test("honors the canonical MINSKY_HOOK_OVERRIDE forms", () => {
     expect(isDocTaskIdCheckOverridden("doc-task-id-check")).toBe(true);

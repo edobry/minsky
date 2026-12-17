@@ -21,6 +21,13 @@
  * another reason. It is a literal-pattern check and does not look for
  * change-history narrative, which needs a reader's judgment.
  *
+ * A rename is read as a delete plus an add, so IDs a file carries into scope
+ * (for example by moving into `docs/`) are checked too.
+ *
+ * The three held-out subtrees beyond the ADR/rationale/hooks/evidence set
+ * (`docs/incidents/`, `docs/research/`, `docs/spikes/`) are excluded pending the
+ * principal's ruling on whether history-recording docs count as reader-facing.
+ *
  * Override: `MINSKY_HOOK_OVERRIDE=doc-task-id-check` (or `all`), the canonical
  * form shared with the hook dispatcher.
  */
@@ -31,7 +38,7 @@ import { log } from "@minsky/shared/logger";
 export const DOC_TASK_ID_CHECK_GUARD_NAME = "doc-task-id-check";
 export const DOC_TASK_ID_CHECK_OVERRIDE_ENV = "MINSKY_HOOK_OVERRIDE";
 
-const TASK_ID_RE = /\bmt#\d+/g;
+const TASK_ID_RE = /mt#\d+/g;
 
 const SKIPPED_DIR_SEGMENTS: readonly string[] = [
   "node_modules",
@@ -88,16 +95,22 @@ export function findAddedTaskIds(diffText: string): DocTaskIdViolation[] {
   const violations: DocTaskIdViolation[] = [];
   let currentPath: string | null = null;
   let newLine = 0;
+  let inHunk = false;
   for (const raw of diffText.split("\n")) {
-    if (raw.startsWith("+++ ")) {
+    if (raw.startsWith("diff --git")) {
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk && raw.startsWith("+++ ")) {
       const target = raw.slice(4).trim();
       currentPath = target === "/dev/null" ? null : target.replace(/^b\//, "");
       continue;
     }
-    if (raw.startsWith("--- ") || raw.startsWith("diff --git")) continue;
+    if (!inHunk && raw.startsWith("--- ")) continue;
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
     if (hunk) {
       newLine = Number(hunk[1]);
+      inHunk = true;
       continue;
     }
     if (raw.startsWith("+")) {
@@ -135,7 +148,7 @@ export async function runDocTaskIdCheck(projectRoot: string): Promise<DocTaskIdC
   try {
     const diff = await execGitWithTimeout(
       "diff",
-      "diff --cached -U0 --no-color --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/ -- '*.md'",
+      "diff --cached -U0 --no-color --no-renames --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/ -- '*.md'",
       { workdir: projectRoot, timeout: 15000 }
     );
     const violations = findAddedTaskIds(diff.stdout.toString());
