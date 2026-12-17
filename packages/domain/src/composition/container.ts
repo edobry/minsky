@@ -21,6 +21,7 @@ import type {
   RegisterOptions,
   AppContainerInterface,
 } from "./types";
+import { log } from "@minsky/shared/logger";
 import { RETRY_MAX_INTERVAL_MS, RETRY_MIN_INTERVAL_MS } from "../persistence/retry-backoff";
 
 interface Registration<T> {
@@ -235,6 +236,14 @@ export class TsyringeContainer implements AppContainerInterface {
    * override the instant it settles.
    */
   private readonly manuallyOverridden = new Set<string>();
+  /**
+   * Listeners for {@link onRecovered} (mt#5325), by key. Code OUTSIDE the
+   * container that captured a degraded value at boot (the MCP daemon's
+   * memory enrichment, wake bridge, OAuth provider) has no other way to learn
+   * that the dependency came back; `reresolveDependents` only reaches keys
+   * this container itself registered.
+   */
+  private readonly recoveryListeners = new Map<string, Set<() => void | Promise<void>>>();
 
   constructor() {
     // Use a child container so each TsyringeContainer instance is isolated
@@ -378,6 +387,8 @@ export class TsyringeContainer implements AppContainerInterface {
         // reason a healed `persistence` key alone does not restore
         // `taskService`. Rebuild them.
         await this.reresolveDependents(key);
+        if (this.lifecycleEpoch !== epoch) return;
+        await this.notifyRecovered(key);
       } catch (err) {
         // Still unavailable — leave the substitute in place and try again
         // later, on a widened delay. Record the attempt against the currently
@@ -392,6 +403,38 @@ export class TsyringeContainer implements AppContainerInterface {
         this.retryInFlight.delete(key);
       }
     })();
+  }
+
+  /**
+   * Run `listener` each time `key` recovers from a degraded boot (mt#5325):
+   * after a background retry replaces its substitute with a real instance and
+   * the keys registered after it have been rebuilt. Not called while the key
+   * stays degraded, and never for a key that was healthy at boot. Returns an
+   * unsubscribe function.
+   */
+  onRecovered(key: ServiceKey, listener: () => void | Promise<void>): () => void {
+    const listeners = this.recoveryListeners.get(key) ?? new Set();
+    listeners.add(listener);
+    this.recoveryListeners.set(key, listeners);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  /** Run every recovery listener for `key`; one failing listener does not stop the rest. */
+  private async notifyRecovered(key: string): Promise<void> {
+    const listeners = this.recoveryListeners.get(key);
+    if (!listeners) return;
+    for (const listener of [...listeners]) {
+      try {
+        await listener();
+      } catch (err) {
+        log.warn("Container recovery listener failed", {
+          key,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
   }
 
   /**

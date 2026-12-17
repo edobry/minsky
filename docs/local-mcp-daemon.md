@@ -232,6 +232,17 @@ as _healthy_ on purpose — it is the expected offline/dev boot, and the `bundle
 asserts exactly that 200. So the status code cannot be the readiness signal without breaking a gate
 that depends on it, which is why `ready` exists as a separate field.
 
+**A daemon that booted while its database was down recovers without a restart.** Tool calls heal
+on their own: the container retries persistence on the next DB-backed call. The features wired once
+at startup heal too: memory enrichment, wake enrichment, the OAuth provider and the memory
+instructions bundle. Each is wired again when the container reports persistence recovered, and the
+daemon log records `<feature> wired after persistence recovered`. Two limits:
+
+- Recovery is triggered by a DB-backed call, so an idle daemon stays degraded until something calls
+  it.
+- A stdio client keeps the instructions it received at its handshake. Only sessions opened after
+  recovery get the bundle.
+
 ### Reading and restarting the daemon without the tray
 
 The cockpit tray's GUI menu also offers start/stop/restart, but a wedged daemon recovered only
