@@ -95,13 +95,16 @@ function promptText(content: unknown): string | null {
   return null;
 }
 
+/** Cheap prefilter for a user record, tolerant of whitespace in the JSON. */
+const USER_RECORD_PATTERN = /"type"\s*:\s*"user"/;
+
 /** Extract the current harness title and the first prompt from transcript JSONL. */
 export function readTranscriptTitleState(contents: string): TranscriptTitleState {
   let currentTitle: string | null = null;
   let firstPrompt: string | null = null;
   for (const line of contents.split("\n")) {
     const isTitle = line.includes('"custom-title"');
-    const isFirstPrompt = firstPrompt === null && line.includes('"type":"user"');
+    const isFirstPrompt = firstPrompt === null && USER_RECORD_PATTERN.test(line);
     if (!isTitle && !isFirstPrompt) continue;
     let record: {
       type?: unknown;

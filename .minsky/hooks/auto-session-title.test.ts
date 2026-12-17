@@ -171,6 +171,17 @@ describe("existing conversation title (mt#5347)", () => {
     expect(state).toEqual({ currentTitle: "Renamed", firstPrompt: "do mt#1 please" });
   });
 
+  test("records written with spaced JSON are still read", () => {
+    const spaced = [
+      '{"type": "user", "message": {"content": "do mt#1 please"}}',
+      '{"type": "custom-title", "customTitle": "do mt#1"}',
+    ].join("\n");
+    expect(readTranscriptTitleState(spaced)).toEqual({
+      currentTitle: "do mt#1",
+      firstPrompt: "do mt#1 please",
+    });
+  });
+
   test("hasDeliberateTitle: the app's first-prompt placeholder is replaceable, anything else is kept", () => {
     expect(hasDeliberateTitle({ currentTitle: null, firstPrompt: "x" })).toBe(false);
     expect(hasDeliberateTitle({ currentTitle: "do mt#1", firstPrompt: "do mt#1 please" })).toBe(

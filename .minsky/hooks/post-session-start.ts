@@ -214,7 +214,9 @@ async function main(): Promise<void> {
   }
 
   // Fetch task title via minsky CLI
-  const pathPrefix = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
+  // Homebrew's bin dirs are APPENDED as a fallback for a minimal hook PATH, not
+  // prepended: the caller's PATH decides which `minsky` runs (mt#5347).
+  const lookupPath = `${process.env.PATH || ""}:/opt/homebrew/bin:/usr/local/bin`;
   let lookup: TaskTitleLookup;
   try {
     const result = Bun.spawnSync(["minsky", "tasks", "get", taskId, "--json"], {
@@ -224,7 +226,7 @@ async function main(): Promise<void> {
       env: {
         MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT: "2",
         ...process.env,
-        PATH: pathPrefix,
+        PATH: lookupPath,
       },
       stdout: "pipe",
       stderr: "pipe",
