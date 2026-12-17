@@ -31,5 +31,6 @@
     "prettier": "^3.4.0",
     "prettier-plugin-astro": "^0.14.0",
     "typescript": "^5.6.0"
-  }
+  },
+  "//": "mt#5315 negative control: any package.json edit must change the node_modules cache key. Reverted in the next commit."
 }
