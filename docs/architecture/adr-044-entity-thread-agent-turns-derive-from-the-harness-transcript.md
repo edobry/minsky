@@ -225,16 +225,15 @@ be smuggled into this decision:
 
 ## Reconciliation with RFC 3bb937f0 (added 2026-08-19, after acceptance)
 
-This ADR is the renumbered successor of the entity-thread system-of-record ADR that RFC
-_Subject-scoped engagement — the office, the incumbency, and the attachment event_ (Notion
-`3bb937f0-3cb4-81d8-a571-ca8bcca9051c`, **Draft** 2026-08-13,
-<https://app.notion.com/p/3bb937f03cb481d8a571ca8bcca9051c>) names in its §6, _"Disposition of
-ADR-040"_, as one that should _"proceed now, narrowed"_; number 040 was taken by the scrub-gate
-ADR. The RFC is this ADR's proximate ancestor. Minsky's accepted decision records are split by
+This ADR's proximate ancestor is RFC _Subject-scoped engagement — the office, the incumbency, and
+the attachment event_ (Notion `3bb937f0-3cb4-81d8-a571-ca8bcca9051c`, **Draft** 2026-08-13,
+<https://app.notion.com/p/3bb937f03cb481d8a571ca8bcca9051c>). Its §6, _"Disposition of ADR-040"_,
+argues that the entity-thread system-of-record ADR should _"proceed now, narrowed"_; this ADR is
+that ADR, numbered 044 because 040 belongs to the scrub-gate ADR. Minsky's accepted decision records are split by
 policy between `docs/architecture/` and Notion, and in-repo searches cannot reach the second.
 
-**The RFC is a Draft, so it does not GOVERN this decision** — nothing here is retracted. What
-follows is the narrowing its §6 asks for, applied:
+**The RFC is a Draft, so it does not GOVERN this decision.** The binding table applies the
+narrowing its §6 asks for:
 
 1. **Scope of the claim.** The binding table is the system of record for the **attachment-event
    series** — which conversation was adopted, when, and why. It is NOT the system of record for

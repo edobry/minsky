@@ -1367,7 +1367,7 @@ a wire protocol; it delegates to a `DriverTransport`
 (`src/cockpit/driver-transport.ts`).
 
 **Decision record ([ADR-047](adr-047-driver-transport-interface.md),
-2026-09-02).** The one `DriverTransport`
+2026-09-02).** The Claude Code `DriverTransport`
 implementation is `ClaudeStreamJsonTransport`
 (`src/cockpit/claude-transport.ts` + `claude-transport-parsing.ts` +
 `claude-cwd-preflight.ts`) — the **genuine `claude` binary**:
@@ -1386,8 +1386,8 @@ spawned session — keyed by a spawn-time local id (used by the WS route,
 addressable before the child's `init` event can possibly arrive) with the
 harness `init` session id recorded as a secondary index once observed. The
 genuine binary stays the Claude Code driver under subscription auth; an
-Agent Client Protocol client is the planned second implementation for non-Claude
-harnesses and API-key mode (not built yet).
+Agent Client Protocol client (`AcpTransport`, `src/cockpit/acp-transport.ts`) is the second
+implementation, for non-Claude harnesses and, for Claude Code, only under API-key auth.
 A parity test (`src/cockpit/driven-session-transport-parity.test.ts`, fixture
 under `src/cockpit/__fixtures__/`) replays a recorded stream-json session
 through the post-split supervisor and diffs its WebSocket event sequence and

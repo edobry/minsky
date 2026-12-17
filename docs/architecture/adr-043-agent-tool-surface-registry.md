@@ -41,9 +41,10 @@ time; both describe the same declaration, and anything that edits or validates i
 RFC 390937f0 (Accepted 2026-07-01) already decided this belongs on identity; the two shipped
 mechanisms were built without reference to it, because the planning gate could not see a
 Notion-hosted RFC. The incoherence this produces: `.minsky/agents/reviewer/agent.ts` declares
-`mcp__github__get_file_contents`, and a driven session running that agent type has no `github`
-server unless the cockpit config provides one — a declaration naming a tool its substrate cannot
-provide, undetected.
+`mcp__github__get_file_contents`, and a driven session running that agent type had no `github`
+server until `cockpit.drivenSession.mcpServers` existed to provide one — a declaration naming a
+tool its substrate cannot provide. `scripts/check-agent-tool-provisioning.ts` (see §Immediate,
+independent of the registry) now checks for exactly this class.
 
 ### What the harness actually offers (probed, not inferred)
 
