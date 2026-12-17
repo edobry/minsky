@@ -88,9 +88,11 @@ jobs:
       # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it;
-      # `node_modules/.cache` is also excluded by path, so that boundary does not
-      # rest on step order alone.
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
       #
       # Bun's package cache (next step) is restored only on a miss. On a hit the
       # root install and both later `services/reviewer` installs need nothing from
@@ -106,7 +108,6 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
@@ -374,9 +375,11 @@ jobs:
       # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it;
-      # `node_modules/.cache` is also excluded by path, so that boundary does not
-      # rest on step order alone.
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
       #
       # Bun's package cache (next step) is restored only on a miss. On a hit the
       # root install and both later `services/reviewer` installs need nothing from
@@ -392,7 +395,6 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
@@ -571,9 +573,11 @@ jobs:
       # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it;
-      # `node_modules/.cache` is also excluded by path, so that boundary does not
-      # rest on step order alone.
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
       #
       # Bun's package cache (next step) is restored only on a miss. On a hit the
       # root install and both later `services/reviewer` installs need nothing from
@@ -589,7 +593,6 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
@@ -786,9 +789,11 @@ jobs:
       # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it;
-      # `node_modules/.cache` is also excluded by path, so that boundary does not
-      # rest on step order alone.
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
       #
       # Bun's package cache (next step) is restored only on a miss. On a hit the
       # root install and both later `services/reviewer` installs need nothing from
@@ -804,7 +809,6 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
@@ -833,6 +837,10 @@ jobs:
       # the critical path, so a cold run adds nothing to the slowest job. Its tree
       # is the same root install every leg runs. Restore steps in the other legs
       # must keep the same path list: a different list is a different cache entry.
+      - name: Drop node_modules/.cache before saving the installed tree
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        run: rm -rf node_modules/.cache
+
       - name: Save installed node_modules
         if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -842,7 +850,6 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - uses: actions/setup-node@v4
@@ -1082,9 +1089,11 @@ jobs:
       # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it;
-      # `node_modules/.cache` is also excluded by path, so that boundary does not
-      # rest on step order alone.
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
       #
       # Bun's package cache (next step) is restored only on a miss. On a hit the
       # root install and both later `services/reviewer` installs need nothing from
@@ -1100,7 +1109,6 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
