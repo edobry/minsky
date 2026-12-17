@@ -284,7 +284,7 @@ and deploys it onto the reviewer's host, so the service intermittently serves th
 application even though its declared source is correct. `GET /health` returns 200 throughout,
 because the wrong application also serves a generic healthy response; only a service-specific
 signal (e.g. `POST /retrigger` reachability, or the health body's `service` field, see the
-"Continuous monitoring" section above) tells the two states apart.
+"Continuous monitoring" section below) tells the two states apart.
 
 The sections below cover removing the standing trigger and verifying what is serving.
 
