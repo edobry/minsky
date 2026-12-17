@@ -35,7 +35,16 @@
    ask-form-lint-calibration.test.ts's justification) */
 
 import { describe, test, expect, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sharedCommandRegistry } from "../command-registry";
@@ -762,7 +771,7 @@ describe("observability.calibration-review — a fully-lost ack names the loss (
   });
 });
 
-describe("withWatermarkLock — first use in a project (mt#5288)", () => {
+describe("withWatermarkLock (mt#5288)", () => {
   test("holds the lock when the store directory does not exist yet", async () => {
     // The store lives in a project-keyed directory under the state dir, and
     // nothing creates that directory before a project's first write. The lock
@@ -780,6 +789,52 @@ describe("withWatermarkLock — first use in a project (mt#5288)", () => {
 
     expect(heldInside).toBe(true);
     // ...and it is released afterwards, not left for the staleness reaper.
+    expect(existsSync(lockPath)).toBe(false);
+    rmSync(dirname(lockPath), { recursive: true, force: true });
+  });
+
+  // The two behaviours the fix must leave alone. It narrowed "held" to EEXIST,
+  // so both are pinned here against that branch going wrong in either direction.
+  test("still waits for a lock another holder has, and takes it on release", async () => {
+    const workspace = makeWorkspace();
+    const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
+    mkdirSync(lockPath, { recursive: true }); // a live holder: fresh mtime
+
+    let released = false;
+    setTimeout(() => {
+      released = true;
+      rmSync(lockPath, { recursive: true, force: true });
+    }, 80);
+
+    // Ordering, not elapsed time: the section may only start once the holder
+    // has let go, and must then hold the lock itself.
+    const seen = await withWatermarkLock(workspace, async () => ({
+      releasedFirst: released,
+      heldInside: existsSync(lockPath),
+    }));
+
+    expect(seen).toEqual({ releasedFirst: true, heldInside: true });
+    expect(existsSync(lockPath)).toBe(false);
+    rmSync(dirname(lockPath), { recursive: true, force: true });
+  });
+
+  test("still reaps a lock whose holder looks dead", async () => {
+    const workspace = makeWorkspace();
+    const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
+    mkdirSync(lockPath, { recursive: true });
+    // Older than WATERMARK_LOCK_STALE_MS (10s): what a crashed holder leaves.
+    const longAgo = new Date(Date.now() - 60_000);
+    utimesSync(lockPath, longAgo, longAgo);
+
+    const lockMtimeInside = await withWatermarkLock(
+      workspace,
+      async () => statSync(lockPath).mtimeMs
+    );
+
+    // A lock taken just now, not the 60s-old one: it was reaped and re-created.
+    expect(Date.now() - lockMtimeInside).toBeLessThan(30_000);
+    // Released on the way out. Had the wait timed out instead, the section
+    // would have run unlocked and the stale directory would still be here.
     expect(existsSync(lockPath)).toBe(false);
     rmSync(dirname(lockPath), { recursive: true, force: true });
   });
