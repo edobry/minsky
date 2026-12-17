@@ -280,13 +280,14 @@ never COMPUTES an embedding, and it preserves the existing vector when the text 
 (it nulls the vector when the text changes), but the HNSW index is still MAINTAINED, which is where the ~3x gap between the two columns above comes from.
 
 **What mis-costing it causes.** Sizing a chunk against Postgres's ~65535 bind-parameter ceiling (a
-limit this write never approaches) rather than against time fails on large sessions. A writer using
-a fixed 500-row chunk, the benchmark's largest input and not the current default, issues a 500-row
-statement that exceeds the timeout for any session with at least 500 turns; 49 sessions were in that
-population when measured. Without retry such a chunk writes nothing and — because a failed chunk
-correctly suppresses the orphan DELETE — the session silently keeps its stale rows while reporting
-an ordinary success. The current writer sizes chunks against time (`DEFAULT_TURN_CHUNK_SIZE`, 100
-rows) and splits and retries a chunk that times out.
+limit this write never approaches) rather than against time is what the measurement above argues
+against. In the measured case (embeddings present) a 500-row statement failed at 31.2s against the
+30s timeout; no 500-row result exists for sessions without embeddings. An earlier writer using a
+fixed 500-row chunk with no retry would, for a session whose chunk timed out, write nothing for that
+chunk; because a failed chunk correctly suppresses the orphan DELETE, that session kept its stale
+rows, and at the time it was reported as an ordinary success (49 sessions had at least 500 turns
+when measured). The current writer sizes chunks against time (`DEFAULT_TURN_CHUNK_SIZE`, 100 rows),
+splits and retries a chunk that times out, and counts a chunk that still fails in `erroredChunks`.
 
 **Consequence for future work.** Treat extraction as cheap in DEPENDENCIES and expensive in
 DATABASE WRITES. Anything that re-materializes turn rows in bulk (a corpus sweep, a re-extraction
