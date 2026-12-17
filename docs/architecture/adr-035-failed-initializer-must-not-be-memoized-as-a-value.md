@@ -11,12 +11,11 @@ past persistence. Continues the direction of [ADR-018](adr-018-domain-persistenc
 
 ## Context
 
-Three unrelated Minsky subsystems failed within one working day, all triggered by the same transient
-`getaddrinfo ENOTFOUND` resolver blip, all with the same outcome: a process that came up, stayed up,
-served a degraded surface for its entire lifetime, and recovered only on restart.
+Three unrelated Minsky subsystems share one failure class. A transient `getaddrinfo ENOTFOUND`
+resolver blip at startup leaves a process that comes up, stays up, serves a degraded surface for
+its entire lifetime, and recovers only on restart.
 
-An audit of them reached an explicit **one-class** verdict. The class is _not_ the one the
-originating report named ("nothing retries"). Retry is downstream. The defining property is:
+The class is _not_ "nothing retries" — retry is downstream. The defining property is:
 
 > A composition root converts an initialization **failure** into a substitute **value**, and its own
 > memoizer then cannot distinguish that value from a success.

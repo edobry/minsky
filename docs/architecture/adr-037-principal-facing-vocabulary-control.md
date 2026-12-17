@@ -14,8 +14,8 @@ not.** Ship a glossary of principal-facing terms, a `PreToolUse` guard that bloc
 introducing an undefined term into an always-loaded artifact, and a log-only post-hoc detector on
 the closed set of already-catalogued terms.
 
-- The family's first non-prose, non-post-hoc fix. Prose fixes shipped for every earlier
-  recurrence and the class recurred; the one enforcement-tier fix is structurally post-hoc.
+- The family's first non-prose, non-post-hoc fix. Prose fixes did not contain the
+  class; the one enforcement-tier fix is structurally post-hoc.
 - Costs a check on the always-loaded rule set only — a few dozen files, edited a few times a day.
   Not a per-turn cost.
 - Fails toward false positives an author can fix in one line, never toward silent misses. This is
@@ -31,18 +31,17 @@ embed.
 
 ## Context
 
-The principal stopped an agent's report to ask what "scroll" and "R2/R3" meant, and whether the
-agent had invented them. Both were agent-coined, both were undefined, and "R" is used in two
-incompatible senses in-repo — `guard-feedback-authoring.mdc:51` calls `R2`/`R3` "round labels" (a
-PR review round) while every incident memory means recurrence number. The agent's defence — that
-the term was in a rule file — established when it was coined, not by whom. The principal: _"It was
-you. You're the only one that writes things in here."_
+Agent-coined terms enter the always-loaded corpus undefined, then read to every later agent as
+sanctioned vocabulary. Two are measured. "scroll" ("Push into scroll") is present at
+`.minsky/rules/communication-contract.mdc:28`, `CLAUDE.md:180`, and `AGENTS.md:1007` — three
+compiled surfaces — as a two-word table cell, defined nowhere. "R2"/"R3" is used in two
+incompatible senses in-repo: `guard-feedback-authoring.mdc:51` calls them "round labels" (a PR
+review round) while every incident memory means recurrence number. A term being present in a rule
+file establishes when it was coined, not by whom; the corpus is agent-authored, so a coined term
+there carries no independent warrant.
 
-"Push into scroll" is present at `.minsky/rules/communication-contract.mdc:28`, `CLAUDE.md:180`,
-and `AGENTS.md:1007` — three compiled surfaces — as a two-word table cell, defined nowhere.
-
-This is a recurrence of the `family:principal-altitude` class (mem#664). Each earlier recurrence
-got a surface-specific fix, and all of those fixes are shipped. The family's one enforcement-tier
+This is an instance of the `family:principal-altitude` class (mem#664). Earlier members of the
+class each got a surface-specific fix. The family's one enforcement-tier
 fix is the wall-of-text detector, which mem#664 records as structurally unable to prevent this
 class: it measures at turn end and reports in the next turn's context.
 

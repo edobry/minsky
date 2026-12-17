@@ -37,9 +37,10 @@ Line 2196, Stop section:
 > such as read-aloud or notification hooks, use this field rather than reading `transcript_path`:
 > the transcript file isn't guaranteed to include the final message at Stop time on all versions.
 
-Six prior fixes in this area corrected, in order: boundary lines, skill-body boundaries,
-synthetic-interrupt exclusion, stale-turn dedup, elision, and window anchoring. Five of the six
-corrected _how the turn window is computed from a file the vendor documents as possibly-stale_.
+The turn-window computation has had six failure modes, each since fixed: boundary lines,
+skill-body boundaries, synthetic-interrupt exclusion, stale-turn dedup, elision, and window
+anchoring. Five of the six are failures of
+_how the turn window is computed from a file the vendor documents as possibly-stale_.
 The recurrence, not any single bug, is the argument that the substrate needed deciding rather than
 the arithmetic needing another patch.
 
@@ -106,12 +107,12 @@ different question and is answered under `## The principal-facing axis`.
 "Detect the just-completed turn" is not atomic. It is four separable sub-operations, and framing
 the problem as "which event?" conflated them:
 
-| Sub-operation                        | Best source                             | Where it goes                                                                                       |
-| ------------------------------------ | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| (1) locate the turn window           | transcript boundaries                   | **`Stop`** — the tail needs no second bounding prompt; this is where all six prior fixes were spent |
-| (2) capture the final assistant TEXT | `last_assistant_message`                | **`Stop`** — handed over directly; the vendor's actual recommendation                               |
-| (3) read the turn's TOOL CALLS       | transcript only — no alternative exists | **`UserPromptSubmit`** — strictly more flush time                                                   |
-| (4) inject guidance                  | `hookSpecificOutput.additionalContext`  | **`UserPromptSubmit`** — unchanged; preserves today's attention model                               |
+| Sub-operation                        | Best source                             | Where it goes                                                                                          |
+| ------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| (1) locate the turn window           | transcript boundaries                   | **`Stop`** — the tail needs no second bounding prompt; this is where the six failure modes above arose |
+| (2) capture the final assistant TEXT | `last_assistant_message`                | **`Stop`** — handed over directly; the vendor's actual recommendation                                  |
+| (3) read the turn's TOOL CALLS       | transcript only — no alternative exists | **`UserPromptSubmit`** — strictly more flush time                                                      |
+| (4) inject guidance                  | `hookSpecificOutput.additionalContext`  | **`UserPromptSubmit`** — unchanged; preserves today's attention model                                  |
 
 Concretely: a new `Stop`-side **recorder** persists the just-completed turn's stable boundary key
 (the opening prompt line's `uuid`/`timestamp`) together with `last_assistant_message`. At the next
@@ -138,7 +139,7 @@ fail to improve one.
 
 **(a) Keep detect-and-inject at `UserPromptSubmit` on the lag-tolerant `resolveCompletedTurn`
 resolver.** The status quo plus the lag-tolerant resolver. Cost: the anchor is still _inferred_
-from prompt boundaries every turn, which is the exact computation six prior fixes were spent
+from prompt boundaries every turn, which is the exact computation behind the six failure modes above,
 correcting. The resolver made the inference lag-tolerant; it did not remove the inference.
 Rejected as insufficient, but retained as this decision's **fallback path**, which is why it is not
 really "rejected" so much as demoted. _Final turn of a conversation:_ not scanned by any
@@ -222,7 +223,7 @@ gate fires then.
 
 ## Consequences
 
-**Positive.** Removes the inference that six of seven fixes in this area were spent correcting: the
+**Positive.** Removes the inference behind most of the failure modes above: the
 turn boundary becomes _recorded_ rather than _re-derived_. Gives the final assistant text the
 vendor-recommended source for free. Preserves the maximum-flush read for the ten tool-inspecting
 detectors, and preserves the principal's attention model exactly. Degrades to today's behavior

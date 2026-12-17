@@ -616,10 +616,8 @@ and auth postures to save one process baseline.
 
 ## Amendment (2026-08-11)
 
-Three corrections to the original reasoning, identified by an independent review and verified
-against primary sources. They do not change the architecture — the design decided above is
-unchanged and shipped. They keep the durable record accurate so a future reader inherits correct
-reasoning rather than re-deriving it.
+Three points of reasoning that qualify the sections above. They do not change the architecture —
+the design decided above is unchanged and shipped.
 
 ### 1. The MCP 2026-07-28 statelessness revision — absent from the original record, and it cuts both ways
 
@@ -777,7 +775,7 @@ subsystem that surfaced them:
    a real call site justifies otherwise.
 2. **A single in-flight POST carries an explicit 600 s bound** (`REQUEST_TIMEOUT_MS`),
    sized above the measured 150–315 s `session_commit` band so it cannot kill a working
-   call. Previously such a request rode an undocumented runtime default. The timeout is
+   call. The bound is explicit, not an undocumented runtime default. The timeout is
    classified ahead of the connection-refused classifier, which treats every network
    throw as retryable and would otherwise report an accepted-then-unanswered request as
    "daemon unreachable" — the opposite diagnosis.

@@ -242,8 +242,7 @@ latency — which is what makes this safe to ship one consumer at a time.
   written to serve, and Question 1 records why that consumer needs no shim.
 - **ADR-014 (cockpit-daemon lifecycle) — considered, does not govern.** ask#7583 moved ownership
   off the cockpit daemon. Supervision of the MCP daemon is ADR-014's model as generalized to N
-  daemons (that generalization has not landed yet), and this ADR consumes that rather than
-  restating it.
+  daemons (ADR-038 §Question 3), and this ADR consumes that rather than restating it.
 
 ## Consequences
 

@@ -1,6 +1,6 @@
 # ADR-033: Install channel for the Minsky CLI
 
-**Status:** Accepted (the principal answered "(a) npm/bun global package", 2026-08-03)
+**Status:** Accepted (ask#6804 answered "(a) npm/bun global package" by the principal, 2026-08-03T21:52Z)
 **Date:** 2026-08-03
 
 > **Package name: `@edobry/minsky`, not `minsky`.**
@@ -34,7 +34,7 @@ Consequences, one line each:
 
 - A user installs with `bun add -g @edobry/minsky` (Bun is a stated prerequisite); `minsky init` then provisions working hooks — verified by the cold-start smoke this ADR ships with.
 - The scoped package name `@edobry/minsky` is the channel's name; the unscoped `minsky` is not obtainable (see the package-name note above).
-- Publishing requires npm account provisioning and a versioning source — the conventional-commit version-bump automation is the intended version supplier for the publish step (not handled yet; the bump is manual).
+- Publishing requires npm account/token provisioning and a versioning source — the conventional-commit version-bump automation becomes the version supplier for the publish step (the bump is manual today).
 - The compiled binaries `release.yml` already publishes carry NO runtime assets (no migrations, no hook sources) and would fail loudly on first `init` or `persistence migrate`; they are demoted to "experimental artifact" until an embedding design exists.
 - The cockpit web SPA is shipped in the package as `dist/cockpit-web` (see the asset inventory below).
 

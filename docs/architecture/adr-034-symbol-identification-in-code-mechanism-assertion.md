@@ -18,29 +18,26 @@ token names a code mechanism at all. `isPlausibleSymbol`
 snake_case, backticked, path-like — minus a list of shapes that look like symbols but are not.
 (Named, not line-anchored: a line number in a durable record drifts.)
 
-That exclusion list has been extended five times, each round closing a class observed in
-calibration data:
+That exclusion list closes classes observed in calibration data. It currently excludes:
 
-| Round | Excluded                                                                |
-| ----- | ----------------------------------------------------------------------- |
-| 1     | generic English/tech words; bare single-segment dir refs                |
-| 2     | doc/config file extensions                                              |
-| 3     | bare hex commit ids                                                     |
-| 4     | UPPERCASE SQL/DDL keywords                                              |
-| 5     | timezones; product names; multi-segment dir paths; override boilerplate |
+- generic English/tech words; bare single-segment dir refs
+- doc/config file extensions
+- bare hex commit ids
+- UPPERCASE SQL/DDL keywords
+- timezones; product names; multi-segment dir paths; override boilerplate
 
-Every round was individually correct and evidence-backed, and the pattern is still an arms race on
+Every exclusion is individually correct and evidence-backed, and the pattern is still an arms race on
 the precision axis: the predicate can only exclude shapes someone has already watched fire.
 
 The reframe proposed is that the detector asks "does this token LOOK like a symbol?" when the
 decidable question is "is this a symbol THIS REPO DEFINES?" — replace the exclusion list with an
-allowlist keyed on real exported symbols, and every one of the five rounds becomes unnecessary
+allowlist keyed on real exported symbols, and every one of these exclusions becomes unnecessary
 without anyone having to observe the class first.
 
 **ADR-024 (detection-mechanism ladder) governs this detector family but does not reach this
 decision.** Its three rungs — regex, embedding, learned-confirm — are about matching trigger
 PHRASES: recall via paraphrase, precision via quotation-awareness. Symbol identification is a
-different axis, which is why five rounds of shape exclusions accumulated without a rung to belong
+different axis, which is why a growing list of shape exclusions accumulated without a rung to belong
 to. This ADR names that axis and decides it; it does not amend the ladder.
 
 ## Decision
@@ -84,7 +81,8 @@ extraction and its own drift. Two consequences:
    hook with an explicit per-invocation budget (`readHostCap` / `deriveBudgets`), so the index must
    be cached and invalidated. A stale index produces silent false negatives, and a detector that
    returns the same answer when it is broken as when it is healthy carries no information (mem#704;
-   several past incidents are this shape). Meanwhile a replay of the round-5 exclusions measured 7/7
+   several past incidents are this shape). Meanwhile a replay of the exclusions for timezones, product names, multi-segment dir paths and override
+   boilerplate measured 7/7
    known false positives silenced and 14/14 true positives retained — the current mechanism meets
    ADR-024's stated sufficiency bar today.
 
@@ -95,7 +93,7 @@ extraction and its own drift. Two consequences:
 - **Allowlist as a positive signal rather than a gate** — a token that IS a repo symbol fires with
   higher confidence, everything else falls back to shape-matching. Rejected as not solving the
   stated problem: the exclusion list exists precisely for the non-symbol path, so this retires none
-  of the five rounds while adding the index and its staleness.
+  of these exclusions while adding the index and its staleness.
 - **Rung 2 (embedding) for symbol identification**, by analogy to ADR-024's ladder. Rejected for
   now: the ladder's rungs address paraphrase recall, and the failure class here is precision on
   tokens whose SHAPE is unambiguous — an embedding does not tell a timezone from an identifier more
@@ -106,8 +104,8 @@ extraction and its own drift. Two consequences:
 
 ## Consequences
 
-- The five exclusion rounds STAY. They are correct under this mechanism.
-- A sixth round is a decision with a record behind it, not a reflex: whoever proposes one should
+- The exclusions STAY. They are correct under this mechanism.
+- A new exclusion is a decision with a record behind it, not a reflex: whoever proposes one should
   check it against the reopen conditions before writing another predicate.
 - Recall stays as broad as shape-matching makes it, which is what keeps claims about MCP tools, env
   vars, guard names, and third-party APIs in scope.
@@ -118,7 +116,7 @@ extraction and its own drift. Two consequences:
 
 Any ONE of:
 
-1. **Two or more further exclusion rounds** (rounds 6 and 7) within a 5-day window — the cadence
+1. **Two or more further exclusion additions** within a 5-day window — the cadence
    threshold from `decision-defaults.mdc §Thresholds`. That would show the arms race is accelerating
    rather than converging, which is the premise this ADR says is not yet true.
 2. **A measured FP rate above 10% on a classified corpus** after the current exclusions — the
@@ -149,7 +147,8 @@ has symbol == predicate (`raise / raise`, 2026-08-26T22:58Z), and it falls after
 the newest exclusion removes zero claims from either classified window and neither figure moves.
 
 **The other two conditions did NOT fire, and should not be cited.** Condition 1 (two exclusion
-rounds inside 5 days): round 6 landed 2026-08-16 — 10 days before the reopen. Condition 3 (a
+additions inside 5 days): the previous exclusion addition landed 2026-08-16 — 10 days before the
+reopen. Condition 3 (a
 repo-wide identifier index existing for another reason): the guard/calibration stream ingest ships
 stream ingest, not an identifier index, and an exact grep over `src`/`packages`/`scripts`/`.minsky`
 for `symbolIndex` / `SymbolIndex` / `identifierIndex` / `IdentifierIndex` / `buildSymbolIndex` /
@@ -275,7 +274,7 @@ The fifth option is worth flagging here because it bears directly on the Decisio
 of ADR-037 argues for judging each unfamiliar term ONCE against a reasonable-reader rubric and
 memoizing the verdict, and states that this _"retires ADR-034's convergence objection (a list
 broad enough to cover the space stops discriminating)"_ — the objection that is this ADR's own
-consequence 1 and the reason both the allowlist and a seventh stoplist round fail. That framing is
+consequence 1 and the reason both the allowlist and a further stoplist extension fail. That framing is
 ADR-037's, not this amendment's. It is the one candidate mechanism that reads a token's SENSE rather
 than its spelling, which is what the bare-word class requires, and it is closer to ADR-024's Rung 2/3
 than to another shape predicate. It was not in this ADR's original alternatives list.
@@ -298,14 +297,14 @@ than to another shape predicate. It was not in this ADR's original alternatives 
   wrapper and `buildVerificationCorpus` reads content, not symbols).
 - ADR-024 — the detection-mechanism ladder this detector family follows, whose scope does not reach
   symbol identification.
-- The five exclusion rounds are listed in `## Context`.
+- The current exclusions are listed in `## Context`.
 - `suppressionReasons` on this detector's records is what keeps its FP rate measurable at review
   cadence.
 - mem#704 — a probe that returns the same result when the system is broken is not verification; the
   reason a cached index's staleness is treated as a cost rather than an implementation detail.
 - Predicate PAIRING — the sub-operation this ADR does not reach and which the attribution measures
   at the same size as admission; the sentence-scoped filter is not built yet.
-- `isArtifactPair` — the filter shipped in the most recent exclusion round; the clause-scoped
+- `isArtifactPair` — the most recent exclusion filter; the clause-scoped
   pairing variant was measured as a negative result.
 - `scripts/measure-cma-fp-attribution.ts` — the re-runnable attribution measurement.
 - ask#10657 — the open disposition decision.
