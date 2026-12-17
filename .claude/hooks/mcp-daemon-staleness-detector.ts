@@ -33,6 +33,7 @@
 // @see src/mcp/daemon-state.ts — writes the daemon state file on startup
 // @see src/mcp/server.ts — calls writeDaemonState("minsky") in start()
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput, writeOutput, execWithPath, CANARY_MODE_ENV } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -412,8 +413,7 @@ export function decideAndUpdate(args: {
     args.trackerPathOverride ?? resolveTrackerPath(args.projectDir, args.sessionId, home);
 
   // Opt-out short-circuit.
-  const optOut = (args.env[OPT_OUT_ENV] ?? "").toLowerCase();
-  if (optOut === "1" || optOut === "true" || optOut === "yes") {
+  if (isTruthyEnvValue(args.env[OPT_OUT_ENV])) {
     return {
       injection: null,
       newTracker: null,

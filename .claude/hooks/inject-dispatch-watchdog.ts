@@ -30,8 +30,9 @@
 // @see mt#2506 .minsky/hooks/inject-prod-state.ts — sibling producer/consumer pattern
 // @see memory 08606f7c — structural-injection rule this hook instantiates
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { readInput, writeOutput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
@@ -40,18 +41,14 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 export const DISPATCH_WATCHDOG_INJECTION_OVERRIDE_ENV = "MINSKY_SKIP_DISPATCH_WATCHDOG_INJECTION";
 
 // Cache location — MUST match `src/cockpit/dispatch-watchdog.ts`
-// (DISPATCH_WATCHDOG_CACHE_FILENAME + getStateDir). That module lives in a
-// separate module graph and cannot be imported here, so the path resolution
-// is duplicated; keep the two in sync.
+// (DISPATCH_WATCHDOG_CACHE_FILENAME + state dir). That module lives in a
+// separate module graph and cannot be imported here, so the filename is
+// duplicated (keep the two in sync); the state dir comes from the shared helper.
 const DISPATCH_WATCHDOG_CACHE_FILENAME = "dispatch-watchdog-cache.json";
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
 function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
+  return getMinskyStateDirWithOverride();
 }
 
 function getDispatchWatchdogCachePath(): string {
@@ -274,9 +271,7 @@ export function formatDispatchWatchdogState(
 }
 
 function isOverrideTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(value);
 }
 
 /**

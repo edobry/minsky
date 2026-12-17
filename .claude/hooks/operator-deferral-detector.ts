@@ -60,6 +60,7 @@
 // @see mem#535 — R2/R4 incident (owned by mt#2303, pinned here as a
 //      non-duplication regression test)
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ClaudeHookInput, ToolHookInput, HookOutput } from "./types";
 import {
@@ -1203,7 +1204,7 @@ export function detectAskDeferral(
 
 function isOverridden(): boolean {
   const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /**
@@ -1756,7 +1757,7 @@ export const PERMISSION_RUNG2_NOMINATION_ENV_VAR = "MINSKY_ODD_RUNG2_NOMINATION"
 /** True when the operator has opted into this detector's Rung-2 path. */
 export function isPermissionRung2NominationEnabled(): boolean {
   const raw = process.env[PERMISSION_RUNG2_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /** This detector's nominator, or `undefined` when the operator has not opted in. */
