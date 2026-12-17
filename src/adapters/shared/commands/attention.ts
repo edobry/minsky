@@ -11,7 +11,6 @@
 
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory, defineCommand } from "../command-registry";
-import { log } from "@minsky/shared/logger";
 import { describeContainerPersistenceUnavailability } from "./persistence-unavailability";
 import { DrizzleAskRepository, type AskRepository } from "@minsky/domain/ask/repository";
 import type { AskKind } from "@minsky/domain/ask/types";
@@ -23,7 +22,7 @@ import {
   type KindRollup,
 } from "@minsky/domain/ask/accounting/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { trySqlDatabase } from "./resolve-sql-database";
 
 // ---------------------------------------------------------------------------
 // Repository factory
@@ -38,19 +37,8 @@ import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/t
 async function buildAskRepository(
   container: AppContainerInterface | undefined
 ): Promise<AskRepository | null> {
-  if (!container?.has("persistence")) return null;
-  try {
-    const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-    if (!persistenceProvider.getDatabaseConnection) return null;
-    const db = await persistenceProvider.getDatabaseConnection();
-    if (!db) return null;
-    return new DrizzleAskRepository(db);
-  } catch (err: unknown) {
-    log.warn("attention: could not initialize AskRepository", {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
+  const db = await trySqlDatabase(container, "attention: could not initialize AskRepository");
+  return db ? new DrizzleAskRepository(db) : null;
 }
 
 // ---------------------------------------------------------------------------
