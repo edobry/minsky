@@ -28,7 +28,7 @@ freshly created task has no pre-existing spec to have skipped reading.
    (only when `status == "READY"`; other transitions pass) and for `tasks_dispatch`
    (only when `taskId` is present — existing-task mode), `task` (falling back
    to `taskId`) for `session_start`. Ids are normalised (lowercase, strip `#` /
-   whitespace) so `mt#2515` / `MT#2515` / `mt2515` compare equal.
+   whitespace) so `mt#NNNN` / `MT#NNNN` / `mtNNNN` compare equal.
 2. Resolves the transcript CANDIDATE set via `resolveTranscriptCandidates` in
    `.claude/hooks/transcript.ts`: the given `transcript_path`, plus —
    when the hook input carries a non-empty `agent_id` (present only for
@@ -270,8 +270,8 @@ always just been working, so reading it would fire on the ordinary case rather
 than the recommending one.
 
 **Which spellings count, and the one measured floor.** The
-extractor matches the delimited forms `mt#3473` / `mt-3473` / `mt_3473` at any
-digit count, and the bare form `mt3473` only at **three digits or more**. The
+extractor matches the delimited forms `mt#NNNN` / `mt-NNNN` / `mt_NNNN` at any
+digit count, and the bare form `mtNNNN` only at **three digits or more**. The
 floor is measured, not chosen: across the 10,201 asks in the corpus there are
 323 bare-form matches — 308 `mt` + 4 digits, 10 `mt` + 3, 1 `md` + 3 — and **all
 four `md` + 1-digit matches are literally `md5` / `MD5`**, the hash algorithm.

@@ -340,7 +340,7 @@ Testing the whole context suppresses a genuine deferral sitting beside a reporte
 **The id is matched, never verified to exist.** Verifying would put a substrate lookup inside a
 `UserPromptSubmit` hook — latency every turn, and a DB outage would silently flip the guard back to
 firing on compliant behaviour, the exact inversion this suppression ends. What match-only concedes:
-a fabricated `ask#9999` suppresses a real deferral, which costs the fabricator alone, since this
+a fabricated `ask#NNNN` suppresses a real deferral, which costs the fabricator alone, since this
 guard injects to the agent that wrote the sentence.
 
 **Only an all-suppressed turn records a reason.** A reason string gates injection entirely, so
