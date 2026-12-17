@@ -113,10 +113,18 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     }
     const schedulerHolder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };
     const scheduler: FakeScheduler = { stop: async () => {} };
-    void wireKnowledgeScheduler(c, schedulerHolder, async () => {
-      tried("scheduler");
-      return scheduler;
-    });
+    let schedulerStarts = 0;
+    void wireKnowledgeScheduler(
+      c,
+      schedulerHolder,
+      async () => {
+        tried("scheduler");
+        return scheduler;
+      },
+      () => {
+        schedulerStarts += 1;
+      }
+    );
     await settle();
 
     // The outage outlasts the boot attempts and two container retries.
@@ -144,6 +152,7 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     expect(jobRuns.sort()).toEqual([...STARTUP_JOBS].sort());
     expect(schedulerHolder.current).toBe(scheduler);
     expect(attempts.get("scheduler")).toBe(1);
+    expect(schedulerStarts).toBe(1);
     // Wired by the recovery notification itself, not by a later tracker read.
     expect(trackerWired).toBe(true);
     expect(trackerReads).toBe(1);
@@ -173,20 +182,67 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     expect(sawTaskService).toEqual([true]);
   });
 
-  test("a recovery after shutdown began does not start the scheduler", async () => {
+  test("a recovery after shutdown began does not build or start the scheduler", async () => {
     const boot = await bootWithOutage();
     const holder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };
     let builds = 0;
-    void wireKnowledgeScheduler(boot.container, holder, async () => {
-      builds += 1;
-      return { stop: async () => {} };
-    });
+    let starts = 0;
+    void wireKnowledgeScheduler(
+      boot.container,
+      holder,
+      async () => {
+        builds += 1;
+        return { stop: async () => {} };
+      },
+      () => {
+        starts += 1;
+      }
+    );
     await settle();
     holder.closed = true;
 
     boot.recover();
     await boot.retryNow();
     expect(builds).toBe(0);
+    expect(starts).toBe(0);
+    expect(holder.current).toBeNull();
+  });
+
+  test("a shutdown that begins while the scheduler is being built leaves it unstarted", async () => {
+    const boot = await bootWithOutage();
+    const holder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };
+    let releaseBuild: () => void = () => {};
+    const buildBlocked = new Promise<void>((resolve) => {
+      releaseBuild = resolve;
+    });
+    let buildEntered = false;
+    let starts = 0;
+    void wireKnowledgeScheduler(
+      boot.container,
+      holder,
+      async () => {
+        buildEntered = true;
+        await buildBlocked;
+        return { stop: async () => {} };
+      },
+      () => {
+        starts += 1;
+      }
+    );
+    await settle();
+    expect(buildEntered).toBe(false);
+
+    boot.recover();
+    await boot.retryNow();
+    expect(buildEntered).toBe(true);
+
+    // Shutdown runs its stop step now, with nothing to stop yet.
+    holder.closed = true;
+    expect(holder.current).toBeNull();
+
+    releaseBuild();
+    await settle();
+    expect(starts).toBe(0);
     expect(holder.current).toBeNull();
   });
 });

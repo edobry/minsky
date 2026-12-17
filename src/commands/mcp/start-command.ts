@@ -30,7 +30,7 @@ import { registerSessionFileTools } from "../../adapters/mcp/session-files";
 import { registerSessionEditTools } from "../../adapters/mcp/session-edit-tools";
 import { registerKnowledgeResources } from "../../adapters/mcp/knowledge-resources";
 import { MCP_CATEGORY_ADAPTERS } from "./discovery-config";
-import { buildAndStartScheduler } from "./scheduler-wiring";
+import { buildAndStartScheduler, buildScheduler, startScheduler } from "./scheduler-wiring";
 import { assessPersistenceHealth } from "@minsky/domain/persistence/health";
 import {
   createReadinessProbe,
@@ -2246,8 +2246,11 @@ export function createStartCommand(
           NonNullable<Awaited<ReturnType<typeof buildAndStartScheduler>>>
         > = { current: null, closed: false };
         if (container) {
-          void wireKnowledgeScheduler(container, schedulerHolder, () =>
-            buildAndStartScheduler(container)
+          void wireKnowledgeScheduler(
+            container,
+            schedulerHolder,
+            () => buildScheduler(container),
+            startScheduler
           );
         } else {
           schedulerHolder.current = await buildAndStartScheduler(container);
