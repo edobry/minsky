@@ -11,7 +11,11 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { assessBuildIdentity, buildIdentityIsConfirmed } from "./build-identity";
+import {
+  assessBuildIdentity,
+  assessBuildIdentityContaining,
+  buildIdentityIsConfirmed,
+} from "./build-identity";
 import type { DeploymentRecord } from "./types";
 
 /** The two identity fields the classifier reads; the rest of the record is irrelevant to it. */
@@ -118,5 +122,41 @@ describe("buildIdentityIsConfirmed", () => {
     expect(buildIdentityIsConfirmed({ identity: "confirmed", reason: "" })).toBe(true);
     expect(buildIdentityIsConfirmed({ identity: "indeterminate", reason: "" })).toBe(false);
     expect(buildIdentityIsConfirmed({ identity: "mismatch", reason: "" })).toBe(false);
+  });
+});
+
+describe("assessBuildIdentityContaining (mt#5327)", () => {
+  const RUNNING = "b".repeat(40);
+  const EXPECTED = "a".repeat(40);
+  const record = { commitHash: RUNNING, imageDigest: null };
+
+  test("a later commit that contains the expected one is confirmed", async () => {
+    const result = await assessBuildIdentityContaining(record, EXPECTED, async () => true);
+    expect(result.identity).toBe("confirmed");
+  });
+
+  test("a commit that does not contain the expected one stays a mismatch", async () => {
+    const result = await assessBuildIdentityContaining(record, EXPECTED, async () => false);
+    expect(result.identity).toBe("mismatch");
+    expect(result.reason).toContain("does NOT contain");
+  });
+
+  test("an uncheckable containment is indeterminate, not confirmed", async () => {
+    const result = await assessBuildIdentityContaining(record, EXPECTED, async () => null);
+    expect(result.identity).toBe("indeterminate");
+  });
+
+  test("an exact match is confirmed without a containment check", async () => {
+    let checked = false;
+    const result = await assessBuildIdentityContaining(
+      { commitHash: EXPECTED, imageDigest: null },
+      EXPECTED,
+      async () => {
+        checked = true;
+        return false;
+      }
+    );
+    expect(result.identity).toBe("confirmed");
+    expect(checked).toBe(false);
   });
 });

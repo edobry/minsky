@@ -47,6 +47,7 @@ import {
   listServicesWithDeployConfig,
 } from "./deploy-surface-detector";
 import { isOverrideSet, OVERRIDE_ENV_VAR } from "./require-deploy-verification-before-merge";
+import { resolveDeploymentConfig } from "../../packages/domain/src/deployment/service-resolver";
 
 /** The MCP tool this hook reacts to. */
 const TARGET_TOOL_NAME = "mcp__minsky__session_pr_merge";
@@ -145,6 +146,30 @@ export function renderAffectedServicesLine(affectedServices: readonly string[]):
 }
 
 /**
+ * Lines for affected services whose `deploy.config.ts` declares a local target
+ * (mt#5327). Nothing deploys those on merge, so "wait for the deploy" would
+ * only ever observe the process that was already running; the reminder says
+ * that the wait answers at once and that a restart is the deploy.
+ */
+function renderLocalTargetLines(
+  affectedServices: readonly string[],
+  localRestartHints: Readonly<Record<string, string>>
+): string[] {
+  const local = affectedServices.filter((s) => localRestartHints[s] !== undefined);
+  if (local.length === 0) return [];
+  return [
+    "",
+    `**Local target(s): ${local.map((s) => `\`${s}\``).join(", ")}.** These run as a process on the`,
+    "operator's machine (`platform: local` in `deploy.config.ts`); NOTHING deploys them on",
+    "merge. The wait above answers at once: SUCCESS only if the running process started",
+    "after the merge and its commit contains the merge commit, otherwise a restart-required",
+    "error. Until then the change is merged, not live. The process is the operator's —",
+    "ask before restarting it:",
+    ...local.map((s) => `  - \`${s}\`: ${localRestartHints[s]}`),
+  ];
+}
+
+/**
  * Build the post-merge reminder for a set of touched deploy-surface files.
  *
  * `affectedServices` is the result of `findAffectedServices` over those files
@@ -153,7 +178,8 @@ export function renderAffectedServicesLine(affectedServices: readonly string[]):
  */
 export function buildDeployVerificationReminder(
   deploySurfaceFiles: string[],
-  affectedServices: readonly string[]
+  affectedServices: readonly string[],
+  localRestartHints: Readonly<Record<string, string>> = {}
 ): string {
   const fileList = deploySurfaceFiles.map((f) => `  - ${f}`).join("\n");
 
@@ -196,10 +222,13 @@ export function buildDeployVerificationReminder(
     "error, crash on start — mt#2345).",
     "",
     "**Required next action (do NOT report the task complete until this passes):**",
-    "- Run `mcp__minsky__deployment_wait-for-latest` for EACH service named above and",
-    "  confirm it returns SUCCESS. Pass `service:` explicitly — do NOT substitute a",
-    "  service you infer from which code consumes the changed file; the list above",
-    "  is what the deploy machinery attributes the files to, and the two differ.",
+    "- Run `mcp__minsky__deployment_wait-for-latest` for EACH service named above with",
+    "  `notBefore: <merge time>` and `expectCommitSha: <merge commit>`, and confirm it",
+    "  returns SUCCESS with `buildIdentity: confirmed`. Without both, an old deploy",
+    "  can answer SUCCESS (mt#3890, mt#4583). Pass `service:` explicitly —",
+    "  do NOT substitute a service you infer from which code consumes the changed file;",
+    "  the list above is what the deploy machinery attributes the files to, and the two differ.",
+    ...renderLocalTargetLines(affectedServices, localRestartHints),
     "- Confirm the runtime actually STARTED — the deploy's /health, or",
     '  `mcp__minsky__deployment_logs(..., type: "deploy")` showing the service booted.',
     '  deploy-SUCCESS is necessary but NOT sufficient; "applied" / "pulumi up exit-0"',
@@ -277,6 +306,12 @@ export interface PostMergeDeps {
    * `listServicesWithDeployConfig`.
    */
   listAvailableServices: (cwd: string) => readonly string[];
+  /**
+   * For a service whose `deploy.config.ts` declares `platform: "local"`, how to
+   * restart it; undefined otherwise (mt#5327). Pre-resolved by `main()` so the
+   * decision stays synchronous and testable.
+   */
+  localRestartHint?: (service: string) => string | undefined;
 }
 
 /**
@@ -314,10 +349,37 @@ export function decideDeployReminder(
     // is caught by `main()`'s outer try and goes silent, matching every other
     // failure mode of this informational hook.
     const { services } = findAffectedServices(railwayFiles, deps.listAvailableServices(input.cwd));
-    sections.push(buildDeployVerificationReminder(railwayFiles, services));
+    const hints: Record<string, string> = {};
+    for (const svc of services) {
+      const hint = deps.localRestartHint?.(svc);
+      if (hint !== undefined) hints[svc] = hint;
+    }
+    sections.push(buildDeployVerificationReminder(railwayFiles, services, hints));
   }
   if (trayFiles.length > 0) sections.push(buildTrayReinstallReminder(trayFiles));
   return sections.join("\n\n---\n\n");
+}
+
+/**
+ * Restart instructions for every service declaring a local target (mt#5327).
+ * A config that fails to load is skipped: the reminder then falls back to the
+ * generic wording, which still requires the merge bound and commit.
+ */
+export async function loadLocalRestartHints(cwd: string): Promise<Record<string, string>> {
+  const hints: Record<string, string> = {};
+  for (const service of listServicesWithDeployConfig(cwd)) {
+    try {
+      const { config } = await resolveDeploymentConfig(service, cwd);
+      if (config.platform === "local") {
+        hints[service] =
+          `restart with \`${config.local.startCommand}\` from \`${config.local.workingDirectory}\`` +
+          " after updating that checkout";
+      }
+    } catch {
+      // intentional-swallow: an unloadable config only loses the local wording; see above.
+    }
+  }
+  return hints;
 }
 
 async function main(): Promise<void> {
@@ -352,10 +414,13 @@ async function main(): Promise<void> {
     );
   }
 
+  const localHints =
+    input.tool_name === TARGET_TOOL_NAME ? await loadLocalRestartHints(input.cwd) : {};
   const deps: PostMergeDeps = {
     deriveRepo: deriveRepoFromGit,
     fetchPrFiles: (repo, prNumber) => makeProdPrDeps(input.cwd).fetchPrFiles(repo, prNumber),
     listAvailableServices: (cwd) => listServicesWithDeployConfig(cwd),
+    localRestartHint: (service) => localHints[service],
   };
 
   let reminder: string | null = null;
