@@ -34,13 +34,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { resolveAdapter, resolveDeploymentConfig } from "@minsky/domain/deployment";
+import { UUID_RE } from "@minsky/shared/constants";
 
 /** The service whose deploy config this smoke test verifies. */
 const SERVICE = "cockpit";
 
 const RAILWAY_CONFIG = join(homedir(), ".railway", "config.json");
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function main(): Promise<number> {
   // --- Layer 1: static config check (always runs) -------------------------

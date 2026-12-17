@@ -5,7 +5,7 @@
  * `$` is a legal JS/TS identifier character and would otherwise act as an
  * end-anchor, silently changing what the pattern matches (PR #3454 R1).
  *
- * Consolidates six byte-identical file-local copies (mt#5229). Dependency-free
+ * Consolidates eleven byte-identical file-local copies (mt#5233). Dependency-free
  * so hooks (cold-start sensitive) and separately-deployed services can import
  * it via the `@minsky/shared/escape-regexp` subpath.
  */

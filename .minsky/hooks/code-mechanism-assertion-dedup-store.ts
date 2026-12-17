@@ -46,8 +46,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 
 /**
  * Minimum time between two injected (non-suppressed) surfacings of the SAME
@@ -62,13 +62,7 @@ import { join } from "node:path";
 export const CLAIM_DEDUP_COOLDOWN_MS = 60 * 60 * 1000;
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || join(process.env["HOME"] || homedir(), ".local/state");
-  return join(xdgStateHome, "minsky");
-}
+const getStateDir = getMinskyStateDirWithOverride;
 
 function defaultStoreDir(): string {
   return join(getStateDir(), "code-mechanism-assertion-dedup");

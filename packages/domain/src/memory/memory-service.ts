@@ -34,10 +34,8 @@ import {
 } from "drizzle-orm";
 import type { EmbeddingService } from "../ai/embeddings/types";
 import type { VectorStorage } from "../storage/vector/types";
-import {
-  memoriesTable,
-  PROJECT_AGNOSTIC_MEMORY_SCOPES,
-} from "../storage/schemas/memory-embeddings";
+import { memoriesTable } from "../storage/schemas/memory-embeddings";
+import { scopedToProject } from "./project-scope-condition";
 import {
   collectUnresolvedRefs,
   combineStaleness,
@@ -64,23 +62,6 @@ import type { ListTruncationMetadata } from "../utils/list-pagination";
  * 2.30% of records carry a dated measurement, so this is not reached in practice today.
  */
 const MAX_MEASUREMENT_LOOKUPS_PER_PAGE = 25;
-
-/**
- * The WHERE fragment for "scoped to one project" (mt#4530).
- *
- * Matches memories belonging to `projectScope` PLUS memories whose scope says they are not
- * bound to any project. `project_id = <uuid>` alone is not that predicate: it excludes every
- * `user` and `cross_project` memory, because those are stored with a NULL `project_id` by
- * design. Filtering them out is the opposite of what the scope values mean.
- *
- * Both read paths (`list` and the search post-filter) share this so they cannot drift.
- */
-function scopedToProject(projectScope: string) {
-  return or(
-    eq(memoriesTable.projectId, projectScope),
-    inArray(memoriesTable.scope, PROJECT_AGNOSTIC_MEMORY_SCOPES)
-  );
-}
 
 /**
  * Shared WHERE-condition builder for `list()` and `count()` (mt#4761).

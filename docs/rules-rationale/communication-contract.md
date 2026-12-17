@@ -188,6 +188,22 @@ check above, it has no false-positive class to measure, because an optionless `d
 renders zero response buttons by construction. The ladder exists to accumulate evidence about a
 HEURISTIC's precision; a check whose precision is structural has nothing to accumulate.
 
+### How the rule's transport instructions changed
+
+Moved here from the rule (mt#5267) so the rule states only the current instruction.
+
+- **`forceImmediate` (retired by mt#4427).** The rule used to say to pass `forceImmediate: true`
+  alongside the marker, because the flag controlled whether an ask waited for the next service
+  window before landing in the inbox. The router's suspend branches were retired with the
+  service-window runtime (mt#4410, mt#4421, mt#4427), so no ask waits and the flag is a stored
+  no-op.
+- **The marker routes (mt#3851).** The rule used to warn that marking a non-operator-routed ask was
+  inert. That described a defect: `severity: "incident"` set a flag the router read to skip its
+  policy phase and then ignored when picking a target, so five of the seven kinds
+  (`capability.escalate`, `stuck.unblock`, `information.retrieve`, `coordination.notify`,
+  `quality.review`) went to a subagent, retriever, peer or reviewer and reached no human. The
+  router now forces `operator` + inbox for every kind carrying the marker.
+
 ### Cross-references
 
 mt#3433 (originating incident) · mem#779 (incident memory + interim discipline) · mt#3436 (this
@@ -349,6 +365,23 @@ original filing said the detector fired and three more over-budget turns followe
 shows one fire, and the three turns after it measured 110, 5 and 152 words at the final block — the
 reminder was COMPLIED WITH, narrowly, while total turn prose rose. mem#664's R7 entry carries the
 correction.
+
+### Widened to questions about the agent's own decisions (mt#5267, 2026-12-16)
+
+The section's trigger was "the subject is your own communication". On 2026-12-16 (mt#5249 /
+PR #3823) the principal asked "who decided that? why did you do that?" about a default the agent
+had shipped, and later "why mention smee?". Those messages arrived mid-turn, beside tool results.
+The agent kept editing and replied with status lines ("Smee line removed") until the principal
+wrote "i asked you a question". The questions were about a DECISION, not about communication, so
+the shipped trigger did not match; the mid-turn delivery made them easy to treat as background.
+
+The rule now covers both: a direct question about something the agent did or decided is answered
+in prose before any state-changing tool call, and a mid-turn message carries the same weight as a
+turn-opening one. "Why X?" is explicitly not "undo X", because the incident's other failure was
+reacting to a question with an edit. Recorded in mem#1396.
+
+Tier stays prose: whether a reply answers a question is a reading judgment, not statically
+decidable, and no detector can test it. Revisit on recurrence.
 
 ### Cross-references
 

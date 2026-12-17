@@ -70,6 +70,7 @@ import {
   type BulkRetagPreview,
   type BulkDeletePreview,
 } from "../lib/memory-mutations";
+import { relativeTime } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Payload shapes (mirror the `memories-list` / `memories-search` widgets —
@@ -228,19 +229,6 @@ export function formatMemoryDisplayName(name: string, tags: string[]): string {
 // Relative time + absolute ISO title
 // ---------------------------------------------------------------------------
 
-function relativeTime(date: Date | string): string {
-  const d = date instanceof Date ? date : new Date(date);
-  const diffMs = Date.now() - d.getTime();
-  if (isNaN(diffMs)) return "—";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
-
 function absoluteIso(date: Date | string): string {
   const d = date instanceof Date ? date : new Date(date);
   return isNaN(d.getTime()) ? "" : d.toISOString();
@@ -369,7 +357,12 @@ interface SortColumn {
 const SORT_COLUMNS: SortColumn[] = [
   { key: "shortId", label: "ID", className: "w-16 flex-shrink-0" },
   { key: "name", label: "Name", className: "flex-1 min-w-0" },
-  { key: "accessCount", label: "Accesses", className: "w-20 flex-shrink-0 hidden md:block", align: "right" },
+  {
+    key: "accessCount",
+    label: "Accesses",
+    className: "w-20 flex-shrink-0 hidden md:block",
+    align: "right",
+  },
   { key: "created", label: "Created", className: "w-24 flex-shrink-0", align: "right" },
 ];
 
@@ -722,7 +715,11 @@ function BulkRetagDialog({
               {mutation.isPending ? "Applying…" : `Apply to ${ids.length}`}
             </Button>
           ) : (
-            <Button size="sm" disabled={mutation.isPending || tags.length === 0} onClick={runPreview}>
+            <Button
+              size="sm"
+              disabled={mutation.isPending || tags.length === 0}
+              onClick={runPreview}
+            >
               {mutation.isPending ? "Loading…" : "Preview"}
             </Button>
           )}
@@ -794,11 +791,21 @@ function BulkDeleteDialog({
             Cancel
           </Button>
           {preview ? (
-            <Button size="sm" variant="destructive" disabled={mutation.isPending} onClick={runExecute}>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={mutation.isPending}
+              onClick={runExecute}
+            >
               {mutation.isPending ? "Deleting…" : `Delete ${ids.length}`}
             </Button>
           ) : (
-            <Button size="sm" variant="destructive" disabled={mutation.isPending} onClick={runPreview}>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={mutation.isPending}
+              onClick={runPreview}
+            >
               {mutation.isPending ? "Loading…" : "Preview"}
             </Button>
           )}
@@ -808,13 +815,7 @@ function BulkDeleteDialog({
   );
 }
 
-function BulkActionsBar({
-  selectedIds,
-  onClear,
-}: {
-  selectedIds: string[];
-  onClear: () => void;
-}) {
+function BulkActionsBar({ selectedIds, onClear }: { selectedIds: string[]; onClear: () => void }) {
   const [dialog, setDialog] = useState<"retag" | "delete" | null>(null);
 
   return (
@@ -1286,14 +1287,13 @@ function MemoriesListInner({
         </div>
       )}
       {selectedIds.size > 0 && (
-        <BulkActionsBar
-          selectedIds={[...selectedIds]}
-          onClear={() => setSelectedIds(new Set())}
-        />
+        <BulkActionsBar selectedIds={[...selectedIds]} onClear={() => setSelectedIds(new Set())} />
       )}
       {controls.pageItems.length === 0 ? (
         <p className="text-xs text-muted-foreground text-center py-8 px-4">
-          {isSearching ? `No memories match "${urlState.filters.q}".` : "No memories match the current filters."}
+          {isSearching
+            ? `No memories match "${urlState.filters.q}".`
+            : "No memories match the current filters."}
         </p>
       ) : (
         <div className="overflow-x-auto -mx-6 px-6">
@@ -1302,7 +1302,8 @@ function MemoriesListInner({
             sortDir={controls.sortDir}
             onSort={controls.setSort}
             allOnPageSelected={
-              controls.pageItems.length > 0 && controls.pageItems.every((r) => selectedIds.has(r.id))
+              controls.pageItems.length > 0 &&
+              controls.pageItems.every((r) => selectedIds.has(r.id))
             }
             onToggleAll={(checked) => {
               setSelectedIds((prev) => {
@@ -1362,7 +1363,11 @@ interface MemoriesListProps {
   title?: string;
 }
 
-export function MemoriesList({ onRowClick, variant = "card", title = "Memories" }: MemoriesListProps) {
+export function MemoriesList({
+  onRowClick,
+  variant = "card",
+  title = "Memories",
+}: MemoriesListProps) {
   const { selectedSlug, queryParam: projectParam } = useProject();
   const navigate = useNavigate();
   const navigateToMemory = (id: string) => {

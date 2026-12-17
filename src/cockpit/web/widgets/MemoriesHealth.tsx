@@ -3,15 +3,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 
-interface MemoriesHealthPayload {
-  provider: string;
-  status: "healthy" | "degraded" | "exhausted";
-  degradedReason: string | null;
-  fallbackActive: boolean;
-  fallbackProvider: string | null;
-  errorCountLastHour: number;
-  lastErrorAt: string | null;
-}
+import type { MemoriesHealthPayload } from "../../widgets/memories-health";
 
 function statusDotColor(status: MemoriesHealthPayload["status"]): string {
   switch (status) {
