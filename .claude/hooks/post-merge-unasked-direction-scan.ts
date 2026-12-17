@@ -22,7 +22,7 @@
 //
 // @see mt#1543 — this task (Surface 4 specifics)
 // @see mt#1574 — shared Detector core (consumes signalToAskIntent)
-// @see docs/research/mt1035-system3-detector.md §Surface 4
+// @see https://app.notion.com/p/439937f03cb4811f899ae1cee79e9265 §Surface 4
 // @see .claude/hooks/post-merge-pull.ts — sibling hook on the same matcher
 // @see mt#3046 — the missing domain bootstrap that made `loadTranscript` below
 //      always return null (found by the lint rule this task ships)

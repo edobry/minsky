@@ -508,7 +508,7 @@ Each `minsky mcp proxy` invocation manages one child process.
   cause-classification cousins: mt#1576 (disconnect-after-subagent-dispatch pattern)
   and mt#1689 (stdout-pollution-into-stdio, cause class 5); see
   `.minsky/rules/mcp-disconnect-cadence.mdc` for detail.
-- **`docs/mcp-signaling-spike-findings.md`** — mt#1315 spike: empirical survey of
+- [MCP signaling spike findings](https://app.notion.com/p/439937f03cb481629fa3f047294af205) (archived in Notion) — spike: empirical survey of
   signaling surfaces and why none of them provided a clean solution without the
   supervisor-below approach.
 - **`src/mcp/stdio-proxy/proxy.ts`** — `MinskyStdioProxy` class: core supervisor
