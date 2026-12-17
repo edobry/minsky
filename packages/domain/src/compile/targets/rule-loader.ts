@@ -43,23 +43,16 @@ import type { Rule } from "../../rules/types";
 import { ruleDefinitionSchema } from "../../definitions/schemas";
 import type { RuleDefinition } from "../../definitions/types";
 import { discoverRuleSources, extractRuleDefinitionFromMdc } from "../rule-sources";
-import { log } from "../../utils/logger";
+import { defaultSkipLog, type DynamicImportFn, type SkipLogFn } from "../shared-seams";
 import type { MinskyCompileFsDeps } from "../types";
 
-/** Injectable dynamic import — overridden in tests (mirrors cursor-rules-ts.ts). */
-export type DynamicImportFn = (path: string) => Promise<unknown>;
+/**
+ * The rule-consuming targets (`claude-md`, `agents-md`, `claude-rules`) import
+ * these seam types from here, next to `loadAdaptedRules`, which takes them.
+ */
+export type { DynamicImportFn, SkipLogFn };
 
 const realDynamicImport: DynamicImportFn = (path: string) => import(path);
-
-/**
- * Injectable skip-warning sink — overridden in tests. A skipped rule (broken
- * import, invalid definition, name mismatch, unparseable/invalid `.mdc`, or
- * an ambiguous `both` source) is NOT swallowed silently (mt#2182 policy,
- * carried forward from `cursor-rules-ts.ts`).
- */
-export type SkipLogFn = (message: string) => void;
-
-const defaultSkipLog: SkipLogFn = (message: string) => log.warn(message);
 
 /**
  * Adapt a discovered `RuleDefinition` into a legacy-`Rule`-shaped object.

@@ -24,7 +24,7 @@ import * as jsYaml from "js-yaml";
 import { ruleDefinitionSchema } from "../../definitions/schemas";
 import type { RuleDefinition } from "../../definitions/types";
 import { discoverRuleSources, extractRuleDefinitionFromMdc } from "../rule-sources";
-import { log } from "../../utils/logger";
+import { defaultSkipLog, type DynamicImportFn, type SkipLogFn } from "../shared-seams";
 import type {
   MinskyCompileTarget,
   MinskyCompileResult,
@@ -36,21 +36,7 @@ import type {
 import { GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import { createSkipRecorder } from "./skip-recorder";
 
-/** Injectable dynamic import — overridden in tests. */
-export type DynamicImportFn = (path: string) => Promise<unknown>;
-
 const realDynamicImport: DynamicImportFn = (path: string) => import(path);
-
-/**
- * Injectable skip-warning sink — overridden in tests. Production default logs
- * via the shared logger; a skipped rule (broken import, invalid definition,
- * name mismatch, unparseable/invalid `.mdc`, or an ambiguous `both` source) is
- * NOT swallowed silently (mt#2182). Injected rather than spying on `log` to
- * sidestep cross-package module-identity issues with the singleton logger.
- */
-export type SkipLogFn = (message: string) => void;
-
-const defaultSkipLog: SkipLogFn = (message: string) => log.warn(message);
 
 /**
  * Root output directory for compiled cursor rules.
