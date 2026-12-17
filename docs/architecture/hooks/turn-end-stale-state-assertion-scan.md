@@ -128,13 +128,14 @@ mechanisms leave a gap between them, and this class closes it.
 
 ### Originating incident (2026-08-20)
 
-A turn-end report tells the principal that an ask is "Still yours" with "a real unanswered
-question." The scan does not fire, correctly: `refs_status` returned `suspended` that same
-turn. The ask's own title read _"RESOLVED — reviewer restored…"_ and its question opened
-**_"RESOLVED. No action needed from you."_** The principal catches it by reading the ask.
+The failure mode: a turn-end report tells the principal that an ask is "still yours" with "a real
+unanswered question", while the ask's own title and question text declare it resolved (for example
+a title starting _"RESOLVED — …"_ and a question opening **_"RESOLVED. No action needed from
+you."_**). The state check does not help, because the live status (`suspended`) was re-derived and
+reported accurately.
 
-Note what was NOT the failure: the state was re-derived live and reported accurately. What went
-unverified was the prior session's _characterization_ of that state, inherited from a handoff.
+What goes unverified is the prior session's _characterization_ of that state, inherited from a
+handoff.
 A status call cannot falsify a judgment about what a state MEANS.
 
 ### The predicate

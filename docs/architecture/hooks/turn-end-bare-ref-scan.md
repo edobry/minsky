@@ -55,15 +55,18 @@ phrases after the map shipped named ids the map already held.
 
 The `bare-short-id` check is MESSAGE-scoped: `linkedShortIds` is
 collected across every occurrence before deciding, so linking the first mention
-and writing the rest bare does not flag. What it keys on is the LABEL — the
-short id has to sit inside `[mem#NNNN](minsky://memory/<uuid>)`.
+and writing the rest bare does not flag. Two paths establish that a short id is already linked:
 
-`collectLinkLabelRanges`'s doc comment says why that is the only key available:
-an `ask#N` target is a UUID with no trace of `N` in it, so position is the only
-thing tying the two together. That holds given only the message text, and stops
-holding once the short id can be RESOLVED.
+1. **Label match.** The short id sits inside the link label, as in
+   `[mem#NNNN](minsky://memory/<uuid>)`. Given only the message text this is the only available
+   key: an `ask#N` target is a UUID with no trace of `N` in it, so position is the only thing tying
+   the two together (`collectLinkLabelRanges`).
+2. **Transcript binding.** When the short id can be RESOLVED to a UUID, a link elsewhere in the
+   message to that same UUID counts as linking it, whatever its label says
+   (`collectShortIdBindings` reads the bindings from the transcript, then
+   `partitionAuthorLinkedShortIds` splits the findings into flagged and author-linked).
 
-The gap it leaves is the `/handoff` skill's own closing line, which puts a prose
+The label check alone would miss the `/handoff` skill's own closing line, which puts a prose
 title in the label and the short id in a trailing parenthetical:
 
 ```
@@ -71,7 +74,7 @@ Handoff recorded: [interception taxonomy + thin-hooks RFC](minsky://memory/76413
 ```
 
 The link and the flagged ref name the same entity, one clause apart, and the
-label check cannot see it. That message is fully compliant with
+label check cannot see it; the transcript binding can. That message is fully compliant with
 `cockpit-deeplinks.mdc` — the floor is "link the first mention of an entity in
 every message where it appears," the ceiling is "one per entity per message is
 plenty" — so the advisory would be asking for a link that is already there.

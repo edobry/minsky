@@ -134,8 +134,8 @@ measurement only.
 
 ## Origin
 
-A planning output that led with a four-part premise audit and a 14-row criterion table drew the
-principal's response "This is too much information." The discipline-layer fix is
+The failure mode: a planning output that leads with a multi-part premise audit and a long
+criterion table is more information than the principal can act on. The discipline-layer rule is
 `user-preferences.mdc §Plain-language first` plus the Tier-1 contract; this detector is the
 measurement layer for that discipline, exactly as `silent-stretch-detector` is for the heartbeat
 rule.

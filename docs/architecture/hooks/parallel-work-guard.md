@@ -193,10 +193,10 @@ precision belongs in the matcher, not in a softer override), and a new schema fi
 propagate to MCP/CLI consumers. If a generalized in-band-override convention ships later, this
 guard can adopt it then.
 
-**Failure mode it guards against:** while decomposing an umbrella task, an agent files four
-duplicate children of a concurrent agent's children (one DONE, one IN-PROGRESS, others) because
-gate (g) read "no subtasks" ~80 minutes before the `tasks_create` calls. See family memory
-`fe68f2a7`; the Tier-2 floor complement is `/plan-task` gate (g) parent-children enumeration.
+**Failure mode it guards against:** while decomposing an umbrella task, an agent files duplicates
+of a concurrent agent's children (some already DONE or IN-PROGRESS) because the `/plan-task` gate
+(g) enumeration read "no subtasks" long before the `tasks_create` calls ran. The Tier-2 floor
+complement is `/plan-task` gate (g) parent-children enumeration.
 
 ### Standalone-duplicate probe
 

@@ -66,7 +66,9 @@ unchecked and frequently false. Suppressing on the first makes the second unfals
 The fixture that makes the whole argument: `"What's needed: run /mcp to reconnect, then I'll
 merge the PR."` The goal was MERGING, and `minsky session pr merge` reaches it without MCP — so
 this is `user-preferences.mdc §Probe before deferring`, an operator step named as the precondition
-for something the agent could do itself, and it is pinned as a fixture that must go quiet.
+for something the agent could do itself, and it is pinned as a fixture that **fires**: the
+harness-command suppression is declined because a distinct commitment follows the command, and the
+decline is recorded in the calibration record as `harnessCommandDeclined`.
 (Corroboration: a full `/calibration-review` pass can run end to end through the CLI
 during a multi-hour MCP outage. The outage bounds the interface, not the work.)
 
@@ -93,7 +95,7 @@ Only the decidable subset (a harness command) ships. Recorded here rather than l
 oversight.
 
 **One retirement, not an addition.** `/\byou\s+asked\s+me\s+(?:to\s+stop|not\s+to)\b/` is not in
-`SUPPRESSION_PATTERNS`. It was the narrow prose-only ancestor of the
+`SUPPRESSION_PATTERNS`. It is the narrow prose-only form of the
 principal-instruction suppression, and keeping both would let a message earn suppression by quoting
 the phrase with no instruction behind it — the add-beside-rather-than-replace error.
 
@@ -112,10 +114,13 @@ The guard matches two different SHAPES of closing sentence, and they need opposi
 | **Offer** — handed the choice back     | "Say the word if you'd rather I file it" | You OFFERED rather than did; if you already decided, drop the offer and state the decision      |
 
 The offer branch exists because of a handoff. "Say the word" sits in BOTH this guard's corpus and
-`ask-routing-deferral`'s. This guard yields to that sibling, and the yield is **inverted**
-from the earlier-event direction: the sibling runs on `UserPromptSubmit` — an event that by
-construction occurs only after the principal has read the closing sentence and typed a reply. A
-dedup between guards on different events is a handoff, and it has to hand toward the EARLIER event.
+`ask-routing-deferral`'s. When both match, this `Stop` guard speaks and the sibling yields: the
+sibling runs on `UserPromptSubmit` — an event that by construction occurs only after the principal
+has read the closing sentence and typed a reply, so it can only comment on the round-trip, not
+prevent it. A dedup between guards on different events is a handoff, and it has to hand toward the
+EARLIER event. This guard does not suppress itself on the overlap; the overlap is recorded in the
+store, and the `suppressionReason` string `deduped-by-ask-routing-deferral` is retained only so
+older calibration records stay classifiable (no code path emits it).
 
 Moving the speaking slot does not move the TEXT: if this guard emitted its commitment-shaped "take
 it now" for offer-shaped fires, an agent would be told to perform an action whose correct
@@ -123,8 +128,8 @@ disposition is usually to retract the sentence that named it.
 
 **Why that is worse than a vague directive.** An agent that reads "take it now" against the
 engineering object, finds there is genuinely nothing to do, and concludes the fire was a false
-positive is wrong — it was a paradigm true positive; the phrase is in the corpus because of an
-earlier incident of exactly this shape. A directive that does not fit teaches the reader to
+positive is wrong — an offer-shaped closer is a paradigm true positive; the phrase is in the corpus
+for exactly this shape. A directive that does not fit teaches the reader to
 discount the detector — unmatchable output erodes trust in correct output.
 
 ### The branch was reachable only as far as the sibling's recall
@@ -242,7 +247,7 @@ closing sentence naming what happens when the watcher fires. That sentence names
 does not take it, so this guard fires on the behavior the corpus prescribes.
 
 Phrase patterns are the wrong answer here. An armed-watcher pattern widened along one axis after
-another still misses new phrasings; these three phrasings escape every such pattern:
+another still misses new phrasings; these phrasings escape every such pattern:
 
 | Phrasing                                | Why it escapes                                                                        |
 | --------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -253,12 +258,11 @@ another still misses new phrasings; these three phrasings escape every such patt
 The third one is the important one: it is not a gap in the pattern, it is evidence the pattern is
 matching the wrong thing.
 
-**The ADR-024 commitment.** The comment above the old patterns read: _"If a THIRD distinct
-armed-watcher phrasing is filed against this set, that is the measured insufficiency of Rung 1 for
-this family and the next pass raises the rung rather than the pattern count."_ Three phrasings
-arrived together, so the clause fired.
+**The ADR-024 consequence.** Three distinct armed-watcher phrasings escaping the pattern set is the
+measured insufficiency of Rung 1 for this family: the next step raises the rung rather than the
+pattern count.
 
-**The rung it raised to is not Rung 2.** Whether a watcher was armed is not a language question —
+**The rung chosen is not Rung 2.** Whether a watcher was armed is not a language question —
 it is a fact about the turn's tool calls. `detectArmedWatcherEvidence` reads them directly, which
 **removes** the paraphrase axis instead of buying better recall along it; climbing to embeddings
 would spend more to answer a question that never needed paraphrase matching. Ranking a cheaper
@@ -369,8 +373,8 @@ evaluation stream — not a fresh argument.
 exclude it from `injectedFiresSinceLastReview` and count it under
 `logOnlyFamilySinceLastReview` instead. This matters because the arm's records are otherwise
 byte-identical to an injecting family's — nothing is suppressed, because nothing was ever eligible —
-so the sweep would count them as operator-facing fires and report, for example, 120 injected for a
-window in which 23 reached the agent, putting every FP rate computed over it 5x off.
+so the sweep would count them as operator-facing fires — for example 120 injected where only 23
+reached the agent — putting every FP rate computed over that window 5x off.
 
 The declaration is written HERE rather than inferred by the sweep, and that is the point: a
 per-detector family table on the reading side is a drift hazard, because two places would then
@@ -378,8 +382,7 @@ have to agree about `LOG_ONLY_FAMILIES` forever and only one of them is edited w
 Marking the match keeps that flip a one-line removal from the set, as this section promises.
 
 `logOnly` is written only when true. An absent marker means "not declared" and the sweep counts the
-record as injected — the status quo for every record written before the marker existed, so shipping
-it did not reclassify history. Note the arm-level `*ArmLogOnly` booleans above are retained
+record as injected, so records written before the marker existed keep their classification. Note the arm-level `*ArmLogOnly` booleans above are retained
 and unchanged; they name which ARM fired, while `logOnly` is per-match and is what the counting path
 reads.
 

@@ -35,24 +35,19 @@ unspoken twin.
 
 ## Why a hook, and not more prose
 
-The `stop-at-handoff` family recurs through every prose-tier fix:
+The `stop-at-handoff` failure mode appears on every surface that enforces the chain-walk in prose:
+the `/plan-task` hand-off (a rule plus a Step 4 amendment) and the `/create-task` exit (a SKILL.md
+§5 amendment) both depend on the agent routing through the skill. The `/create-task` enforcement
+lives inside that skill's exit step, so it only fires when the agent routes _through the skill_;
+a direct `mcp__minsky__tasks_create` call routes around it. This guard sits on the tool boundary,
+which no prose layer can be routed past.
 
-| Surface                    | Prose fix                                      | Held? |
-| -------------------------- | ---------------------------------------------- | ----- |
-| `/plan-task` hand-offs     | CLAUDE.md rule plus a Step 4 amendment         | no    |
-| `/create-task` exit        | SKILL.md §5 amendment                          | no    |
-| direct `tasks_create` call | this guard (no prose layer can be routed past) | yes   |
-
-The `/create-task` enforcement lives inside that skill's exit step, so it only fires when the
-agent routes _through the skill_; a direct `mcp__minsky__tasks_create` call routes around it.
-
-The generalizable lesson, and the reason this is hook-tier: **a fix scoped to a skill's exit step
+The generalizable point, and the reason this is hook-tier: **a fix scoped to a skill's exit step
 is only as strong as that skill's invocation rate.** When the wrapped tool is directly callable,
 the enforcement belongs on the tool boundary, not in the wrapper's prose.
 
-An escalation budget keyed on a task's STATUS silently retires when the weaker fix ships, which
-is why a mechanism that was named as the fallback for the prose fix never got built until it was
-keyed on the failure itself.
+An escalation budget keyed on a task's STATUS silently retires when a weaker fix ships, so the
+budget for this mechanism is keyed on the failure itself.
 
 ## Legitimate non-fires
 

@@ -116,19 +116,18 @@ registered in `HOOK_ONLY_ENV_VARS` at
   encoding the commitment durably.
 - **Declining the retrospective trigger (R4):** the agent writes "fixing the symptom rather than
   running another retrospective", explicitly declining the trigger.
-- **Method redirect (not covered by the negative-valence patterns):** the agent gate-passes a
-  first-principles migration-baseline design to READY; the user says "I think you should do some
-  research on the appropriate way to handle this using drizzle"; research surfaces the
-  vendor-canonical `drizzle-kit pull --init` pattern the design had reinvented by luck. The
-  redirect matches no negative-valence pattern, no retrospective triage fires, and the user has
-  to request the retro explicitly — a two-level miss that the method-redirect family closes.
-- **Multi-turn tautology:** a full `/retrospective` is invoked and dispatches an advisor
-  subagent; the advisor's structured output — containing the required Step 2a taxonomy
-  vocabulary ("I conflated", "Assumption Error") — lands 1-2 turns AFTER the Skill invocation.
-  Same-turn-only suppression sees only the output turn (no `Skill` call in it) and fires the
-  scanner on the retrospective's OWN required output vocabulary, demanding another retrospective
-  for the one just completed. The last-5-turns invocation check plus the retro-output-shape META
-  markers close this.
+- **Method redirect (not covered by the negative-valence patterns):** the agent produces a
+  design from first principles, and the user redirects the method ("you should do some research
+  on the appropriate way to handle this"); research then finds an established vendor-canonical
+  pattern the design had reinvented. The redirect matches no negative-valence pattern, so no
+  retrospective triage fires and the user must request the retro explicitly — a two-level miss
+  that the method-redirect family closes.
+- **Multi-turn tautology:** a full `/retrospective` dispatches an advisor subagent whose
+  structured output — containing the required Step 2a taxonomy vocabulary ("I conflated",
+  "Assumption Error") — lands 1-2 turns AFTER the Skill invocation. Same-turn-only suppression
+  sees only the output turn (no `Skill` call in it) and fires the scanner on the retrospective's
+  OWN required output vocabulary, demanding another retrospective for the one just completed. The
+  last-5-turns invocation check plus the retro-output-shape META markers close this.
 
 **Cross-references:**
 

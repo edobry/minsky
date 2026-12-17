@@ -133,16 +133,15 @@ patterns.
 
 ### Originating incident (2026-08-16)
 
-An agent enumerating the `mcp` subcommand set runs `bun src/cli.ts mcp --help | head -15` and
-`minsky mcp --help | head -12`. Because Commander wraps long descriptions, a dozen lines hold far
-fewer than a dozen commands, and `proxy` and `shim` fall below the cut. The agent concludes
-neither is registered and begins drafting that into a task spec as evidence that a config
-migration rewrites user entries to a command that does not exist — a serious claim about a
-feature's safety, resting entirely on lines a `head` removed. The untruncated run
+The failure mode: an agent enumerating a CLI's subcommand set pipes `--help` through `head -N`.
+Because Commander wraps long descriptions, N lines hold far fewer than N commands, so later
+commands fall below the cut. The agent concludes they are not registered and writes that into a
+task spec as evidence for a serious claim about a feature's safety, resting entirely on lines a
+`head` removed. The untruncated listing
 (`sed -n '/Commands:/,$p' | grep -E '^\s+[a-z]' | awk '{print $1}' | sort -u`) falsifies it in one
 call.
 
-The failure belongs to the `family:assertion-without-verification` family.
+This is an instance of the assertion-without-verification family.
 
 ### Why bare `-h` is excluded
 

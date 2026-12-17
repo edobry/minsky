@@ -22,9 +22,9 @@ escalated the ask's transport.
 
 ## Why it is LIVE rather than calibration-first
 
-Deliberately not calibration-first. The family had already spent a prose fix — the
-severity-transport-binding rule text — and that fix failed with the rule's own wording verbatim
-in the agent's context. A log-only third tier would have stopped nothing. It still writes its
+Deliberately not calibration-first. The prose fix for this family — the
+severity-transport-binding rule text — does not hold even with the rule's own wording verbatim
+in the agent's context, so a log-only tier would stop nothing. It still writes its
 calibration record, so the false-positive rate stays measurable even though the detector
 injects.
 
