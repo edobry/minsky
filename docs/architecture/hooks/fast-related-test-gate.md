@@ -86,9 +86,8 @@ lint-staged) — `bun test` has no native equivalent, so this gate builds one.
 moderately-central domain file): 16 related test files found (sibling +
 transitive importers via the graph walk), 166 tests run, ~3.1s wall time —
 well under the 60–90s bypass-risk threshold this gate targets. A narrower
-single-sibling-test case was measured at ~1.0s on an earlier implementation that had no
-reverse-dependency graph walk; that figure is a sibling-only baseline excluding graph-walk
-cost, and was not re-measured for the current gate.
+single-sibling-test case is ~1.0s; that figure is a sibling-only baseline excluding graph-walk
+cost, not a timing of the current end-to-end gate.
 
 ## Override mechanism
 
@@ -119,7 +118,9 @@ env-var-to-config dot-path parser skips it at boot (per the
   **Over-inclusion is NOT free.** It costs passability, not just a little
   extra local runtime: at BFS depth 6 a `packages/domain/src/transcripts/*`
   change pulled in the whole cockpit server suite — 32 files / 445 tests / 80s
-  against a 60s budget — and a gate that cannot finish blocks the commit.
+  against a 60s budget — which exhausts the partition budget and defers local validation to
+  pre-push/CI (a watchdog timeout does not block the commit; a wrapper hang past the 150s backstop,
+  or a truncated run without a timeout, does fail closed).
 
 - **Bounded BFS depth (default 3).** Measured related-test counts by depth:
   `turn-writer.ts` 1/4/13/16/32/32 and `agent-transcript-ingest-service.ts`

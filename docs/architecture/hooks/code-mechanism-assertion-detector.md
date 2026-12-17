@@ -94,21 +94,21 @@ guard is the available precision lever if that evidence emerges.
 
 **Calibration posture:** the detector logs every match to
 `.minsky/code-mechanism-assertion-calibration.jsonl`, and injects a reminder when
-`INJECTION_ENABLED = true` (the current value). Live injection depends on the file-name and hex-id
-false-positive classes above staying closed: measured at ~15-20% false positives, concentrated
-entirely in those classes, before they were closed. The calibration log is written on every match whether or not the
-injection was suppressed; it is the audit trail for false-positive review.
+`INJECTION_ENABLED = true` (the current value). Whether a match injects is controlled by
+`INJECTION_ENABLED` and the suppression checks below. The measured false-positive rate, ~15-20%
+concentrated entirely in the file-name and hex-id classes above, is calibration evidence for those
+exclusions. The calibration log is written on every match whether or not the injection was
+suppressed; it is the audit trail for false-positive review.
 
-One proposed tune — suppressing records with `hadSameTurnRead: true` at the claim level — was
-rejected because it rests on a misreading of the field's semantics (the logged claims are
-definitionally unbacked; the flag is a turn-level aggregate). A regression test pins the
-claim-level exclusion semantics instead. The injection-layer suppression below is a separate,
-later gate and does not contradict this.
+Claim-level semantics: `hadSameTurnRead` is a turn-level aggregate, and the logged `claims` are
+definitionally unbacked, so records are NOT suppressed at the claim level on that flag; a regression
+test pins the claim-level exclusion semantics. The injection-layer same-turn-read suppression below
+is a separate gate applied only when deciding whether to show `additionalContext`.
 
 ## Four injection-layer tuning legs
 
-A calibration review found the detector live-injecting at ~70-80% false positives (118+ lifetime
-fires at review time). Four fixes, ALL at the INJECTION layer — none change
+Calibration measured the detector live-injecting at ~70-80% false positives (118+ lifetime fires at
+measurement time). Four controls, ALL at the INJECTION layer — none change
 `detectCodeMechanismAssertion`'s core claim-detection contract (the `claims` array,
 `hadSameTurnRead`, and `backedClaimCount` semantics are byte-for-byte unchanged):
 

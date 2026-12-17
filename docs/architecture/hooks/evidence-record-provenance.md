@@ -55,10 +55,10 @@ shared with the `duplicate-check-search-provenance` sibling (which consumes its 
 ### Why the negative-control rule is the odd one
 
 Symmetry would give it the execution-evidence rule, and that rule cannot see the originating
-failure. That session ran `bun test` five times before the commit, so "did a test run?" is
-discharged. "Did any test FAIL?" is also discharged — one had, a genuine bug in an unrelated
-dialog. What discriminates is the SUBJECT: no failing run naming this record's own subject preceded
-the commit.
+failure mode. A session can run `bun test` five times before the commit, so "did a test run?" is
+discharged, and an unrelated red result discharges "did any test FAIL?" as well. What discriminates
+is the SUBJECT: five runs and an unrelated failure cannot discharge a negative control about a
+different subject; a failing run naming this record's own subject must precede the commit.
 
 Two joins, either of which discharges:
 

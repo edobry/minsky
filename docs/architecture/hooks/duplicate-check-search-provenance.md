@@ -25,8 +25,9 @@ searches that never ran, while existing tasks already own the work (including a 
 another actor on the same table).
 
 `duplicate-signature-scan` catches such a record only when the fabricated provenance happens to
-coincide with wrong verdicts. When it does not, no duplicate is filed, nothing downstream is wrong,
-and a false statement about process stays in the record.
+coincide with wrong verdicts detectable through shared signature tokens. A fabricated search can
+pass the signature scan even when the record's verdicts happen to be right, leaving a false
+statement about process in the record.
 
 ## Why this member of its family is mechanizable
 

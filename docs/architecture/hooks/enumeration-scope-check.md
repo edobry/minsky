@@ -122,26 +122,26 @@ Each was found by measuring, and each is pinned by a test.
 
 ## Three more defects, found by review rather than by replay
 
-The replay measured the guard against real transcripts; it could not tell that the RECOGNIZER's
-vocabulary was wrong, because a wrong recognizer produces a plausible number. All three were
-over-credits, and an over-credit here is a false `clean` — the direction that costs this guard its
-purpose.
+Replay measures the guard against real transcripts but cannot tell that the RECOGNIZER's vocabulary
+is wrong, because a wrong recognizer produces a plausible number. The recognizer's rules therefore
+state their reasons directly. Each error mode over-credits, and an over-credit here is a false
+`clean` — the direction that costs this guard its purpose.
 
-1. **`ls` was treated as a search.** `ls docs/` credited `docs` as swept. The constant's own
-   docblock says "commands that SEARCH, as opposed to ones that merely name a path", and `ls` sat in
-   the list contradicting it. It is not in the list.
-2. **A path-scoped search read as a whole-tree sweep.** A test for "does this segment name a path"
-   that requires a `/` makes `rg foo src` — an ordinary directory operand without a trailing slash —
-   look pathless, take the tree-defaulting branch, and credit every prescribable directory including
-   `docs`. The recognizer instead does operand PARSING: tokenize the segment, drop flags, resolve the
-   command's operand role (pattern-first for `grep`/`rg`/`fd`, path-first for `find`), and take what
+1. **`ls` does not count as a search.** `ls docs/` names a path without searching it, so crediting
+   it would mark `docs` as swept. The recognizer's constant lists commands that SEARCH, as opposed
+   to ones that merely name a path, and `ls` is not in it.
+2. **Operand roles determine path scope.** Deciding "does this segment name a path" by requiring a
+   `/` makes `rg foo src` — an ordinary directory operand without a trailing slash — look pathless,
+   so it would take the tree-defaulting branch and credit every prescribable directory including
+   `docs`. The recognizer instead tokenizes the segment, drops flags, resolves the command's
+   operand role (pattern-first for `grep`/`rg`/`fd`, path-first for `find`), and takes what
    remains. Whole-tree is decided by operand COUNT rather than by punctuation.
-3. **Path-level edits were invisible.** `EDIT_TOOL_NAMES` covering write/edit/search-replace only
-   would make renaming or moving a serialized contract return `declined` — a silent gap in a trigger
-   whose whole premise is "what did this session change?". `session_move_file` and
-   `session_rename_file` are read, both ends of a move.
+3. **Move and rename calls contribute both paths.** `EDIT_TOOL_NAMES` covering write/edit/
+   search-replace only would make renaming or moving a serialized contract return `declined`, a
+   silent gap in a trigger whose whole premise is "what did this session change?".
+   `session_move_file` and `session_rename_file` are read, both ends of a move.
 
-Resolving operand ROLE fixes a fourth over-credit for free: a bare `docs` inside a PATTERN
+Resolving operand ROLE also prevents a fourth over-credit: a bare `docs` inside a PATTERN
 (`rg "docs" src/`) cannot credit `docs`, because only operands after the pattern are paths.
 
 ## A subtree is not its directory

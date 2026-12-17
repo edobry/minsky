@@ -177,8 +177,8 @@ written for the shared session at directive time with a 30-minute default TTL. A
 `resolveSessionIdFromInput` resolves the same session for every one of its tool calls;
 `decideDispatchIntentGate` has no dependency on which specific `agent_id` made the call, only on the
 target session. The fork's FIRST `session_commit`/`session_edit_file`/etc. call is DENIED as long as
-it lands inside the TTL window, so a runaway fork is cut off immediately rather than after a long
-run.
+it lands inside the TTL window. The gate denies each matching write; it does not terminate the fork,
+so a runaway fork's write attempts surface to the orchestrator as denials rather than succeeding.
 
 **Bound of the 30-minute TTL:** a write attempted after the declaration has expired is not denied.
 That is not a reason to call the mitigation ineffective; it is itself a signal: a bounded read-only
