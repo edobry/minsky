@@ -214,65 +214,6 @@ export function getProjectConfiguration(workingDir?: string): {
 export const validateProjectConfigFile = validateConfigFile;
 
 /**
- * Create a project configuration file with default content
- */
-export function createProjectConfigFile(
-  projectRoot: string,
-  config: PartialConfiguration,
-  format: "json" | "yaml" = "yaml"
-): string {
-  const fileName = format === "json" ? "minsky.config.json" : "minsky.config.yaml";
-  const filePath = join(projectRoot, fileName);
-
-  let _content: string;
-
-  if (format === "json") {
-    _content = JSON.stringify(config, null, 2);
-  } else {
-    // Convert to YAML (simple implementation)
-    _content = `# Minsky Project Configuration
-# This file is committed to version control and shared across the team
-
-${objectToYaml(config)}`;
-  }
-
-  return filePath;
-}
-
-/**
- * Simple object to YAML converter (basic implementation)
- */
-function objectToYaml(obj: Record<string, unknown>, indent: number = 0): string {
-  const spaces = " ".repeat(indent);
-  let result = "";
-
-  for (const [key, value] of Object.entries(obj)) {
-    if (value === undefined || value === null) {
-      continue;
-    }
-
-    if (typeof value === "object" && !Array.isArray(value)) {
-      result += `${spaces}${key}:\n`;
-      result += objectToYaml(value as Record<string, unknown>, indent + 2);
-    } else if (Array.isArray(value)) {
-      result += `${spaces}${key}:\n`;
-      for (const item of value) {
-        if (typeof item === "object") {
-          result += `${spaces}  - `;
-          result += objectToYaml(item as Record<string, unknown>, indent + 4).replace(/^\s+/, "");
-        } else {
-          result += `${spaces}  - ${JSON.stringify(item)}\n`;
-        }
-      }
-    } else {
-      result += `${spaces}${key}: ${JSON.stringify(value)}\n`;
-    }
-  }
-
-  return result;
-}
-
-/**
  * Configuration source metadata
  */
 export const projectSourceMetadata = {
