@@ -102,7 +102,7 @@ extraction. Two caveats a later reader needs:
 
 - **The window slides.** It is the 40 MOST RECENT transcripts, and a measuring session is itself
   one of them and still growing, so repeated sweeps read different counts (for example 354 / 73 / 18
-  on a re-run minutes after the first sweep). Compare rates, not counts, and re-measure before
+  versus 341 / 70 / 16 over the same configuration). Compare rates, not counts, and re-measure before
   concluding anything moved.
 - **PR extraction is scoped to the collision paragraph, and the sweep with that scoping (371 / 74 /
   15, a 20.3% rate) has NOT been hand-classified.** A rate difference on a sliding window does not

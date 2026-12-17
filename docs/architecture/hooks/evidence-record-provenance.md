@@ -121,10 +121,11 @@ Every join above runs over `failingControlRuns()` — the set `judgeClaims()` pa
 quoted-output, subject, count-pair and bare-identifier predicates. It contains failing test-runner
 invocations (a command that is a test-runner call whose output carries a runner's failure marker),
 failing harness invocations, failing typecheck invocations, and paired log reads, as the following
-sections describe. The miss counts below are the runner-only baseline: a control run any other way
-could not enter the runner-only set, so its record fired whatever it pasted or named. Measured at 3
-of 96 (3.1%) on the artifact side; re-measured over 21 days of parent and subagent writes, judged against the writer's
-own prefix, it was not one class:
+sections describe. A control run any other way could not enter a runner-only set, so its record fired whatever it
+pasted or named. Two separate measurements describe that gap. Artifact side: 3 of 96 records
+(3.1%) were controls run outside a test runner. Separately, a 21-day replay of parent and subagent
+writes, judged against the writer's own prefix, broke the recognizer's misses into the following
+shapes (this table is its own breakdown, not another measure of the 96-record population):
 
 | shape                                                                                                            | claims | disposition                                                                                                                 |
 | ---------------------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------- |

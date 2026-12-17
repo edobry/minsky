@@ -115,13 +115,12 @@ The four controls below all act at the INJECTION layer; none changes
 the injecting detector without these controls showed ~70-80% false positives (118+ lifetime fires
 at measurement time).
 
-1. **Same-turn-read suppression.** 7 of 14 recent calibration records carried
-   `hadSameTurnRead: true` (a DIFFERENT symbol in the same turn was backed,
-   per the turn-level aggregate semantics) and still injected.
-   `run()`/`main()` suppress `additionalContext` whenever
+1. **Same-turn-read suppression.** `hadSameTurnRead: true` means a DIFFERENT symbol in the same
+   turn was backed (turn-level aggregate semantics). `run()`/`main()` suppress `additionalContext` whenever
    `hadSameTurnRead` is true, logging the reason `"same-turn-read"`. This gate is separate from
    what counts as a logged `claim`: it applies only at the point of deciding whether to show
-   `additionalContext`.
+   `additionalContext`. Calibration rationale: in a 14-record sample taken without this gate, 7
+   records carried `hadSameTurnRead: true` and would have injected.
 2. **Symbol plausibility.** Generic English/tech-term words (`since`,
    `description`, `macOS`, `CommonJS`) and bare directory references
    (`target/`) were extracted as "symbols" because `BACKTICK_SYMBOL_RE`
@@ -468,8 +467,8 @@ ADR-024 governs this decision, and the obvious fix is the one it exists to preve
   rate", which the measurement above supplies (4 of 4 fixtures `MISS-AT-MATCHER`, each with a passing
   positive control).
 
-The Rung-2 precondition — that most nominations degrade to `timeout` — was measured and does NOT
-hold at current conditions: 6 of the last 200 `retrospective-trigger` nomination attempts degraded
+The Rung-2 precondition — that nominations degrade to `timeout` (an earlier baseline measured 85%
+of nominations degrading) — does NOT hold at current conditions: 6 of the last 200 `retrospective-trigger` nomination attempts degraded
 (3%), with 193 of 200 producing a non-empty `nominated_families`.
 
 ### Shape
