@@ -19,6 +19,7 @@ import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
 import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
 import { log } from "@minsky/shared/logger";
 import { type SessionCommandDependencies, type LazySessionDeps } from "./types";
+import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
 import { sessionPrCreateCommandParams } from "./session-parameters";
 import { sessionPrCreate } from "@minsky/domain/session/commands/pr-subcommands";
 import type { SessionPrCreateDependencies } from "@minsky/domain/session/commands/pr-create-subcommand";
@@ -322,31 +323,8 @@ export async function executeSessionPrCreate(
   await validateNoPrExists(deps, params);
 
   try {
-    let workingDirectory = process.cwd();
+    const workingDirectory = await resolveMcpWorkingDirectory(deps, params, context);
     const interfaceType = context.interface as "cli" | "mcp";
-
-    if (interfaceType === "mcp") {
-      let sessionId = params.sessionId;
-      if (!sessionId && params.task) {
-        const { resolveSessionContextWithFeedback } = await import(
-          "@minsky/domain/session/session-context-resolver"
-        );
-        const resolvedContext = await resolveSessionContextWithFeedback({
-          task: params.task,
-          repo: params.repo,
-          sessionProvider: deps.sessionProvider,
-          allowAutoDetection: false,
-        });
-        sessionId = resolvedContext.sessionId;
-      }
-
-      if (sessionId) {
-        const sessionRecord = await deps.sessionProvider.getSession(sessionId);
-        if (sessionRecord) {
-          workingDirectory = await deps.sessionProvider.getRepoPath(sessionRecord);
-        }
-      }
-    }
 
     let finalTitle: string = params.title;
     if (params.type) {
