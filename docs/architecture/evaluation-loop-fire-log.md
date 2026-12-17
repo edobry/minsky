@@ -357,8 +357,10 @@ invocation is the only pre-merge verification route for such a change.
 **Coverage contract.** Every one of the ~10 hooks above is a standalone `settings.json`
 entry, not a `GUARD_REGISTRY` entry sharing the dispatcher's fire-log call site, so each
 records through the shared `makeRecordAndExit` factory. A merge gate that never appears in
-`fire-log.jsonl` over a window containing merges is therefore a wiring defect to investigate,
-not an expected exclusion.
+`fire-log.jsonl` over a window in which it was invoked is therefore a recording defect to
+investigate, not an expected exclusion. Confirm the hook actually ran in that window first
+(for example in the transcript evidence below): a gate that never fired legitimately leaves no
+entry.
 
 **Baseline measurement (taken before the merge-gate hooks were instrumented).**
 `fire-log.jsonl` contained **zero**
