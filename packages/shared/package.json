@@ -42,6 +42,7 @@
     "./app-grant-request": "./src/app-grant-request.ts",
     "./memory-tag-namespaces": "./src/memory-tag-namespaces.ts",
     "./env-flag": "./src/env-flag.ts",
+    "./sync-file-lock": "./src/sync-file-lock.ts",
     "./is-object": "./src/is-object.ts",
     "./truncate-with-marker": "./src/truncate-with-marker.ts"
   }

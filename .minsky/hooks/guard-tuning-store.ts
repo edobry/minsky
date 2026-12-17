@@ -28,8 +28,8 @@
 // An explicit `MINSKY_*` env var always wins over a tuned value — see
 // `readTunedThreshold` in `types.ts` for the chain and its rationale.
 //
-// Self-containment (per `.claude/hooks/SPEC.md`): imports ONLY `node:fs`,
-// `node:path`, and `@minsky/shared/paths` (state-dir resolution).
+// Imports are `node:fs`, `node:path`, and two node-stdlib-only `@minsky/shared`
+// modules: `paths` (state-dir resolution) and `sync-file-lock` (the store lock).
 //
 // @see mt#3581 — this module's task
 // @see docs/architecture/adr-032-guard-threshold-tuning-loop.md §D1 — the bounds
@@ -38,6 +38,11 @@
 import * as fs from "fs";
 import * as path from "path";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import {
+  defaultSyncFileLockDeps,
+  withSyncFileLock,
+  type SyncFileLockDeps,
+} from "@minsky/shared/sync-file-lock";
 
 const GUARD_TUNING_STORE_FILENAME = "guard-tuning.json";
 
@@ -103,66 +108,25 @@ const realFs: GuardTuningStoreFsDeps = {
  * makes the race unlikely rather than impossible; "unlikely" is not a property
  * a threshold's audit trail should rest on.
  *
- * Same exclusive-create lock shape as `ask-grant-store.ts` and
- * `dispatch-intent-store.ts` — `wx` create as the mutex, bounded retries, and a
- * staleness escape so a process killed mid-write cannot wedge the store forever.
- *
- * This is now the THIRD copy of that shape in this tree. Extracting it into one
- * shared module is tracked at mt#3651 rather than done here: refactoring two
- * modules that are not otherwise part of this change would put unrelated blast
- * radius into a PR under review.
+ * The mutex is `withSyncFileLock` from `@minsky/shared/sync-file-lock` — the
+ * one exclusive-create lock `ask-grant-store.ts`, `dispatch-intent-store.ts` and
+ * `dispatch-intent-writer.ts` also use. Only the retry count is passed here: this
+ * store keeps its historical 20 attempts where the shared default is 40.
  */
-const LOCK_SUFFIX = ".lock";
 const LOCK_RETRIES = 20;
-const LOCK_RETRY_DELAY_MS = 25;
-const LOCK_STALE_MS = 10_000;
 
-export interface GuardTuningLockDeps {
-  /** Create the lock file exclusively; false when it already exists. */
-  tryExclusiveCreate: (path: string, contents: string) => boolean;
-  unlinkSync: (path: string) => void;
-  /** Age of an existing lock in ms, or null when it cannot be read. */
-  lockAgeMs: (path: string) => number | null;
-  sleepMs: (ms: number) => void;
-}
-
-const defaultLockDeps: GuardTuningLockDeps = {
-  tryExclusiveCreate: (p, contents) => {
-    try {
-      fs.writeFileSync(p, contents, { flag: "wx" });
-      return true;
-    } catch {
-      return false;
-    }
-  },
-  unlinkSync: (p) => {
-    try {
-      fs.unlinkSync(p);
-    } catch {
-      // intentional-swallow: releasing a lock that is already gone is success.
-    }
-  },
-  lockAgeMs: (p) => {
-    try {
-      return Date.now() - fs.statSync(p).mtimeMs;
-    } catch {
-      return null;
-    }
-  },
-  sleepMs: (ms) => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  },
-};
+export type GuardTuningLockDeps = SyncFileLockDeps;
 
 /**
  * Ensure the store's directory exists (PR #2577 R2).
  *
  * Must run BEFORE the lock is acquired, not inside the critical section: the
  * lock file lives at `${storePath}.lock`, in that same directory, so on a fresh
- * machine the exclusive create fails with ENOENT, `tryExclusiveCreate` reports
- * "already held", and the loop burns every retry before throwing "could not
- * acquire". The error names the lock, so the symptom points nowhere near the
- * cause — and it fires on the FIRST tune on any new install.
+ * machine the exclusive create fails with ENOENT — and it fires on the FIRST
+ * tune on any new install. (Before mt#3651 this store's lock reported every
+ * failure as "already held", burned every retry, and threw a "could not
+ * acquire" error that pointed nowhere near the cause; the shared lock now
+ * rethrows anything but EEXIST, so a regression here surfaces as the raw ENOENT.)
  *
  * The in-memory fs fake in the tests does not model directories, which is
  * exactly why this survived a green suite; the reviewer caught it and a real
@@ -176,25 +140,14 @@ function ensureStoreDir(storePath: string, fsDeps: GuardTuningStoreFsDeps): void
 export function withGuardTuningStoreLock<T>(
   storePath: string,
   fn: () => T,
-  lockDeps: GuardTuningLockDeps = defaultLockDeps
+  lockDeps: GuardTuningLockDeps = defaultSyncFileLockDeps
 ): T {
-  const lockPath = `${storePath}${LOCK_SUFFIX}`;
-  for (let attempt = 0; attempt < LOCK_RETRIES; attempt++) {
-    if (lockDeps.tryExclusiveCreate(lockPath, `${process.pid} ${new Date().toISOString()}`)) {
-      try {
-        return fn();
-      } finally {
-        lockDeps.unlinkSync(lockPath);
-      }
-    }
-    const age = lockDeps.lockAgeMs(lockPath);
-    if (age !== null && age > LOCK_STALE_MS) {
-      lockDeps.unlinkSync(lockPath);
-      continue;
-    }
-    lockDeps.sleepMs(LOCK_RETRY_DELAY_MS);
-  }
-  throw new Error(`could not acquire guard-tuning store lock at ${lockPath}`);
+  return withSyncFileLock(
+    storePath,
+    fn,
+    { label: "guard-tuning store", retries: LOCK_RETRIES },
+    lockDeps
+  );
 }
 
 /**
