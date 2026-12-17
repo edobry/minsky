@@ -225,6 +225,52 @@ export abstract class BaseTaskCommand<
   }
 
   /**
+   * Resolve the raw postgres connection from the persistence provider in the
+   * container, for commands that run hand-written SQL.
+   *
+   * Returns `{ sql }` on success, or `{ earlyReturn }` carrying the already
+   * formatted failure result the caller should return as-is (no container,
+   * provider without SQL capability, or no connection obtained).
+   */
+  protected async resolveRawSql(
+    ctx: CommandExecutionContext,
+    isJson: boolean
+  ): Promise<{ sql: import("postgres").Sql } | { earlyReturn: unknown }> {
+    if (!ctx.container?.has("persistence")) {
+      return {
+        earlyReturn: this.formatResult(
+          { success: false, message: "Persistence not initialized (no container)" },
+          isJson
+        ),
+      };
+    }
+
+    const provider = ctx.container.get(
+      "persistence"
+    ) as import("@minsky/domain/persistence/types").PersistenceProvider;
+    if (!provider.capabilities.sql) {
+      return {
+        earlyReturn: this.formatResult(
+          { success: false, message: "SQL not supported by current provider" },
+          isJson
+        ),
+      };
+    }
+
+    const sql = await provider.getRawSqlConnection?.();
+    if (!sql) {
+      return {
+        earlyReturn: this.formatResult(
+          { success: false, message: "Could not obtain SQL connection" },
+          isJson
+        ),
+      };
+    }
+
+    return { sql: sql as import("postgres").Sql };
+  }
+
+  /**
    * Create success result
    */
   protected createSuccessResult(
