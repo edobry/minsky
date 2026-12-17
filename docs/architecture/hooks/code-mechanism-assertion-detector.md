@@ -463,11 +463,10 @@ ADR-024 governs this decision, and the obvious fix is the one it exists to preve
   positive control).
 
 Rung 2 depends on the nominator completing rather than degrading to `timeout`, so the degradation
-rate is a measured concern. Calibration samples disagree on it: an earlier baseline sample measured
-85% of nominations degrading, while a later sample of the last 200 `retrospective-trigger`
-nomination attempts found 6 degraded (3%), with 193 of 200 producing a non-empty
-`nominated_families`. The later sample matches current conditions, so degradation does not block
-Rung 2; both are sample figures, not live rates.
+rate is a measured concern, and it is sample-dependent. A re-measurement over the last 200
+`retrospective-trigger` nomination attempts found 6 degraded (3%), with 193 of 200 producing a
+non-empty `nominated_families`; that re-measurement superseded an earlier baseline sample in which
+85% of nominations degraded. Neither is a live rate: re-measure before relying on either.
 
 ### Shape
 
