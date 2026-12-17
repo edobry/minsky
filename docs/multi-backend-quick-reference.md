@@ -6,10 +6,10 @@
 
 ## Task ID Formats
 
-| Format    | Example  | Description                       |
-| --------- | -------- | --------------------------------- |
-| Qualified | `mt#123` | Minsky database backend, task 123 |
-| Qualified | `gh#456` | GitHub Issues backend, issue 456  |
+| Format    | Example   | Description                       |
+| --------- | --------- | --------------------------------- |
+| Qualified | `mt#NNNN` | Minsky database backend, task 123 |
+| Qualified | `gh#456`  | GitHub Issues backend, issue 456  |
 
 ## Common Commands
 
@@ -17,7 +17,7 @@
 
 ```bash
 # Get task
-minsky tasks get mt#123              # Minsky backend
+minsky tasks get mt#NNNN              # Minsky backend
 minsky tasks get gh#456              # GitHub backend
 
 # Create task
@@ -30,7 +30,7 @@ minsky tasks list --all-backends     # All backends
 minsky tasks list --backend gh       # GitHub backend
 
 # Update task status
-minsky tasks status mt#123 IN-PROGRESS
+minsky tasks status mt#NNNN IN-PROGRESS
 minsky tasks status gh#456 DONE
 ```
 
@@ -38,7 +38,7 @@ minsky tasks status gh#456 DONE
 
 ```bash
 # Start session
-minsky session start --task mt#123   # Minsky backend task
+minsky session start --task mt#NNNN   # Minsky backend task
 minsky session start --task gh#456   # GitHub backend issue
 
 # List sessions
@@ -76,10 +76,10 @@ GitHub-issues task backend is disabled. Set tasks.githubBackend.enabled=true in 
 
 ### Backend Prefixes
 
-| Backend       | Prefix | Example  | Status              |
-| ------------- | ------ | -------- | ------------------- |
-| Minsky DB     | `mt`   | `mt#123` | Enabled (default)   |
-| GitHub Issues | `gh`   | `gh#456` | Disabled by default |
+| Backend       | Prefix | Example   | Status              |
+| ------------- | ------ | --------- | ------------------- |
+| Minsky DB     | `mt`   | `mt#NNNN` | Enabled (default)   |
+| GitHub Issues | `gh`   | `gh#456`  | Disabled by default |
 
 ## Troubleshooting
 
@@ -100,7 +100,7 @@ minsky config validate               # Check configuration
 minsky config validate
 
 # Task resolution
-minsky tasks get mt#123 --debug
+minsky tasks get mt#NNNN --debug
 
 # Session validation
 minsky session validate
@@ -112,7 +112,7 @@ minsky session validate
 
 ```bash
 # Explicit qualified IDs
-minsky tasks get mt#123
+minsky tasks get mt#NNNN
 minsky session start --task gh#456
 ```
 
@@ -137,9 +137,9 @@ minsky session start --task $(minsky tasks list --status IN-PROGRESS | head -1 |
 
 ```bash
 # Status update
-minsky tasks status mt#123 IN-REVIEW --notes "Ready for review"
+minsky tasks status mt#NNNN IN-REVIEW --notes "Ready for review"
 ```
 
 ---
 
-**Tip**: Use qualified IDs (`mt#123`, `gh#456`) for clarity in documentation and commit messages.
+**Tip**: Use qualified IDs (`mt#NNNN`, `gh#456`) for clarity in documentation and commit messages.

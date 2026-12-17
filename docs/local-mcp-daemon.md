@@ -27,7 +27,7 @@ The entry stays `type: "stdio"`. Only what gets spawned changes, which is why th
 Identity. Claude Code puts the conversation UUID in the environment of the server process it
 spawns, and Minsky stamps it onto every tool call (ADR-006 Layer 3) — that is what presence claims,
 dispatch attribution, and attention accounting key on. Over plain HTTP there is no per-conversation
-process and therefore no such environment: mt#3808 verified that **no per-conversation identifier
+process and therefore no such environment: it has been verified that **no per-conversation identifier
 reaches the server by any route** — not headers, not `initialize` params, not `_meta`. The shim is
 the per-conversation process that still has the environment, so it can stamp the identity the
 daemon cannot otherwise learn.
@@ -74,7 +74,7 @@ An entry that is neither proxy nor shim form (a bare `mcp start`, say) is report
 
 `mcp shim` is routed by the `minsky` bin wrapper, not by the CLI: `scripts/cli-entry.ts` intercepts
 it from argv and loads a separate, deliberately thin build artifact, never entering the full CLI
-(mt#3812 — the shim's memory floor is the whole point of the shared-daemon topology). So only an
+(the shim's memory floor is the whole point of the shared-daemon topology). So only an
 invocation that goes _through_ that wrapper can run the shim:
 
 | Entry's `command`           | Can run `mcp shim`? |
@@ -125,8 +125,8 @@ contract:
   is a hard stop, never a fallback to another port.
 - **Adopt-or-fail on conflict.** If something already holds the port, the daemon probes `/health`
   and adopts it only when the body asserts `service: "minsky-mcp"`. A 200 alone is not enough —
-  every Minsky service answers `/health` the same way, and mt#3142 is the incident where that
-  mattered.
+  every Minsky service answers `/health` the same way, so a different Minsky service on the port
+  would also answer 200.
 - **Readiness, separately from liveness.** `/health` carries a `ready` boolean alongside `status`.
   They answer different questions and both are load-bearing: `status` (and the status code) says the
   process booted; `ready` says it can serve DB-backed work. See §Liveness is not readiness.
@@ -140,31 +140,31 @@ contract:
 `minsky setup local-http --execute` starts the daemon itself if nothing is already serving, so a
 migrated config is never left pointing at nothing.
 
-### The response shape is pinned (mt#4322)
+### The response shape is pinned
 
 `/health`'s body is a checked-in contract: `contract/mcp-health-shape.json`, asserted by
 `src/mcp/health-payload.test.ts` against the same builder the route calls. Renaming or removing a
 field fails a test rather than surfacing later as a downstream misread. The fields:
 
-| field         | meaning                                                                                                                                    |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `status`      | `"ok"` / `"unhealthy"` — liveness, matching the status code                                                                                |
-| `ready`       | can it serve DB-backed work? See §Liveness is not readiness — **not** the same question                                                    |
-| `service`     | `"minsky-mcp"` — the identity assertion below                                                                                              |
-| `server`      | `"Minsky MCP Server"`, retained for older diagnostics that read it                                                                         |
-| `transport`   | `"http"` (this route exists only on the HTTP transport)                                                                                    |
-| `persistence` | `{ mode, reason? }` — `connected` / `unconfigured` / `unavailable`                                                                         |
-| `timestamp`   | ISO, when the response was built                                                                                                           |
-| `db`          | `"ok"` / `"degraded"` — live pool reachability. Present ONLY when `persistence.mode` is `connected`                                        |
-| `dbCheck`     | `{ checkedAt, durationMs }` — when the probe behind `db` settled, and how long it took. Same condition as `db`                             |
-| `dbRetry`     | `{ saturationRetries, staleConnectionRetries, retriesExhausted, lastRetryAt }` — connection-retry outcomes since boot (mt#4562). See below |
+| field         | meaning                                                                                                                          |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `status`      | `"ok"` / `"unhealthy"` — liveness, matching the status code                                                                      |
+| `ready`       | can it serve DB-backed work? See §Liveness is not readiness — **not** the same question                                          |
+| `service`     | `"minsky-mcp"` — the identity assertion below                                                                                    |
+| `server`      | `"Minsky MCP Server"`, retained for older diagnostics that read it                                                               |
+| `transport`   | `"http"` (this route exists only on the HTTP transport)                                                                          |
+| `persistence` | `{ mode, reason? }` — `connected` / `unconfigured` / `unavailable`                                                               |
+| `timestamp`   | ISO, when the response was built                                                                                                 |
+| `db`          | `"ok"` / `"degraded"` — live pool reachability. Present ONLY when `persistence.mode` is `connected`                              |
+| `dbCheck`     | `{ checkedAt, durationMs }` — when the probe behind `db` settled, and how long it took. Same condition as `db`                   |
+| `dbRetry`     | `{ saturationRetries, staleConnectionRetries, retriesExhausted, lastRetryAt }` — connection-retry outcomes since boot. See below |
 
 `db` and `dbCheck` are a machine-readable rendering of the same probe that decides `ready` — nothing
 they say is absent from `ready` + `persistence.reason`, but `reason` is prose and the consumer
 that needs it is the tray's supervisor in a 5s poll loop. `db` uses the cockpit's own key name on
 purpose: the tray's DB-degraded policy is cockpit-only for exactly one stated reason — _"only the
 cockpit's `/api/health` publishes a `db` field"_ — so matching the key is what lets one policy
-read both daemons (mt#4472 owns doing that).
+read both daemons (the tray does not read the MCP daemon's `db` yet).
 
 **One trap, because the obvious reading is wrong.** `dbCheck.checkedAt` **advances on every
 poll**, including when a previous probe has still not settled — the probe stamps it on all four
@@ -172,8 +172,7 @@ of its outcome branches. So a stale `checkedAt` is _not_ a wedge signal. To dete
 `persistence.reason` (which names how long the outstanding round-trip has been waiting) or
 `dbCheck.durationMs`.
 
-**`dbRetry` answers a different question from everything above it, and its zeros are a trap
-(mt#4562).** Every other field here describes the daemon's state _now_; these are monotonic
+**`dbRetry` answers a different question from everything above it, and its zeros are a trap.** Every other field here describes the daemon's state _now_; these are monotonic
 counters of connection retries that already happened, so they are emitted unconditionally —
 including on an `unconfigured` or `unavailable` body, deliberately, because that history is
 exactly what an operator diagnosing those states wants.
@@ -181,28 +180,26 @@ exactly what an operator diagnosing those states wants.
 `withPgPoolRetry` absorbs transient connection failures, and it has two classes with **opposite
 expected rates**:
 
-- `saturationRetries` — pool-exhaustion rejections. **Near-zero BY DESIGN.** mt#3497 established
-  from vendor docs that the transaction pooler production runs on caps at the pooler's client
+- `saturationRetries` — pool-exhaustion rejections. **Near-zero BY DESIGN.** Per the vendor docs, the transaction pooler production runs on caps at the pooler's client
   limit (600 on this tier), and Minsky runs a handful of processes, so exhaustion is structurally
   near-unreachable. **A zero here is the expected steady state forever — not a health claim, and
   not a symptom.**
-- `staleConnectionRetries` — dropped/closed connections. The class production actually hits
-  (mt#3092, mem#597).
+- `staleConnectionRetries` — dropped/closed connections. The class production actually hits.
 - `retriesExhausted` — **the alarm.** The retry budget ran out and the error reached the caller,
   i.e. retry tried and could not. A fault in either class, and the only field here safe to read
   on its own.
 
 So do not infer a fault from a low retry rate: a "the rate dropped to zero" rule over a
 normally-zero signal cannot fail — it emits the same answer whether the mechanism is healthy or
-dead (mem#704). The post-deploy monitor's check (d) reads `retriesExhausted` and treats an
+dead. The post-deploy monitor's check (d) reads `retriesExhausted` and treats an
 all-zero payload as _untested_ rather than healthy. The cockpit's `/api/health` carries the same
 field plus a `dbRecycle` sibling; see `docs/architecture/cockpit.md` §DB recovery-mechanism
 counters for the pair.
 
 **Assert `service`, not just the status code.** Every Minsky service is built from the same
 monorepo, so a misconfigured build can put a DIFFERENT application on this port and it answers 200
-exactly like the right one — mt#3142 is the incident where the MCP server served the reviewer's host
-for about an hour while every reviewer route 404'd, with the status check green throughout. A probe
+exactly like the right one — for example, the MCP server serving the reviewer's host
+while every reviewer route 404s, with the status check green throughout. A probe
 that cannot fail carries no information.
 
 ```bash
@@ -226,10 +223,10 @@ that depends on it, which is why `ready` exists as a separate field.
 
 ### Reading and restarting the daemon without the tray
 
-Until mt#4466 the only start/stop/restart affordance was the cockpit tray's GUI menu, so a wedged
-daemon was operator-only to recover: a human at a Mac menu bar. On 2026-08-23 that cost about fifty
-minutes, during which every DB-backed MCP tool timed out for every conversation on the machine while
-`/health` answered 200 throughout (mem#1120 R2). Two commands close that gap.
+The cockpit tray's GUI menu also offers start/stop/restart, but a wedged daemon recovered only
+from there is operator-only: a human at a Mac menu bar, while every DB-backed MCP tool times out
+for every conversation on the machine and `/health` answers 200 throughout. Two commands cover
+that case from a shell.
 
 ```bash
 minsky mcp status            # state, pid, port, uptime, readiness, and a remedy line
@@ -238,8 +235,7 @@ minsky mcp restart --execute # sends SIGTERM; the tray respawns it
 ```
 
 Both are also MCP tools (`mcp_status`, `mcp_restart`) — but reach for the **CLI** when MCP calls are
-what is failing, since it opens its own connection and does not traverse the shim. That is the same
-reason the CLI was the control that diagnosed the incident: it served the identical read in 1.19s
+what is failing, since it opens its own connection and does not traverse the shim. In a measured wedge the CLI served the identical read in 1.19s
 while the MCP path hung past 120s.
 
 `minsky mcp status` exits non-zero when the daemon is not serving, so it scripts. It reads `ready`
@@ -249,7 +245,7 @@ reader to derive the two-process topology from scratch.
 
 `restart` is preview-by-default because the daemon is shared: every conversation on the machine
 loses its transport session at once. ADR-038 §Question 6 accepted that cost on a measurement — six
-concurrent clients recovered in 8–14ms once the daemon was back (mt#3811) — and the shim retries
+concurrent clients recovered in 8–14ms once the daemon was back — and the shim retries
 connection-refused for 15s, covering the ~5.1s cold start. What is NOT covered is a call already
 accepted and in flight; those fail and are not retried. The preview prints all of this.
 
@@ -259,13 +255,13 @@ boot, and this daemon can live 20+ hours, which is a long window for pid reuse.
 
 ### Decision record: why there is a restart command, and why there is no zero-downtime handover
 
-Recorded here rather than only in mt#4466's task spec, because it corrects a premise in an Accepted
-RFC and a future reader of this repo needs to find that.
+This corrects a premise in an Accepted RFC, so it is recorded here where a reader of this repo
+will find it.
 
 **ADR-038 §Question 6 — MATCH.** It already ACCEPTED shared fate for the restart path, calling it
 "measured and cheap": all N conversations lose their transport session at once, recovery is
-per-client and lazy, and mt#3811 measured six concurrent clients recovering in **8–14ms** with zero
-surfaced failures. `minsky mcp restart` does not change those semantics — it surfaces them, and its
+per-client and lazy, and six concurrent clients recovered in **8–14ms** with zero
+surfaced failures when measured. `minsky mcp restart` does not change those semantics — it surfaces them, and its
 preview quotes the measurement rather than warning vaguely. The one exposure ADR-038 named for
 Phase 2, the ~5.1s cold-start window, is discharged: the shim retries connection-refused for 15s
 (`RETRY_WINDOW_MS`). What is still lost is a call already ACCEPTED and in flight; the preview says
@@ -275,11 +271,10 @@ so.
 `~/.local/state/minsky/local-mcp.json` exists so that "`minsky` commands and the tray can find a
 daemon they did not spawn". These are the first `minsky` commands to use it that way.
 
-**"RFC: Thin hooks" §Answerer recovery (Accepted 2026-08-11) — PARTIALLY IMPLEMENTED, across three
-tasks.** The RFC requires that persistent degradation "surface in the daemon's health semantics
-**and** trigger a supervisor restart". The first half shipped in mt#4471 (`ready` is now an observed
-round trip, not a static capability read); the second half is mt#4472, in the Rust tray. mt#4466 —
-this command surface — is neither half: it is the manual path for when neither has fired yet.
+**"RFC: Thin hooks" §Answerer recovery (Accepted 2026-08-11) — PARTIALLY IMPLEMENTED.** The RFC requires that persistent degradation "surface in the daemon's health semantics
+**and** trigger a supervisor restart". The first half is implemented (`ready` is an observed
+round trip, not a static capability read); the second half, in the Rust tray, is not handled yet.
+This command surface is neither half: it is the manual path for when neither has fired yet.
 
 **ADR-041 — considered, does not govern (Proposed, gateway unimplemented), corroborates.** Its
 §Question 3 warns that queueing "converts a fast local failure into a slow one". That is why the
@@ -287,25 +282,22 @@ readiness probe is bounded and why this command is not on the daemon's own reque
 
 #### Restart cadence, measured — and the correction that matters more than the number
 
-Measured 2026-08-23 from `~/.local/state/minsky/mcp-disconnect-log.json` (23,859 records) plus `ps`
+Measured from `~/.local/state/minsky/mcp-disconnect-log.json` (23,859 records) plus `ps`
 and the discovery file.
 
-- **The aggregate `process_start` count is NOT this daemon's restart count.** 51 starts on
-  2026-08-23, spread across five hours — exactly ONE of which was the shared daemon. The rest are
+- **The aggregate `process_start` count is NOT this daemon's restart count.** On one measured day,
+  51 starts spread across five hours included exactly ONE of the shared daemon. The rest are
   per-invocation stdio server processes (hooks, subagents, tests). Under ADR-038 a conversation runs
   `minsky mcp shim`, which is a CLIENT and writes no `process_start`.
-- **Quiet-regime lifetimes are long:** one instance ran **20h45m** (pid 57792, 2026-08-22T21:35Z
-  through the next afternoon); its successor ran ~4h. Every `staleness_exit` in the preceding week
-  carries an uptime of **10–44 hours**.
-- **Active-development lifetimes are minutes.** While mt#4466's own branch was merging to `src/`,
-  the daemon staleness-exited and respawned roughly every **4–8 minutes** (observed 22:34:45Z,
-  22:46:48Z, with a manual restart between).
+- **Quiet-regime lifetimes are long:** one instance ran **20h45m**; its successor ran ~4h. Every
+  `staleness_exit` in the preceding week carries an uptime of **10–44 hours**.
+- **Active-development lifetimes are minutes.** While a branch was merging to `src/`, the daemon
+  staleness-exited and respawned roughly every **4–8 minutes**.
 
-**So the cadence is BIMODAL, and the first draft of this census got it wrong by pooling the two
-regimes and reporting the quiet one.** The Thin-hooks RFC's §Host contract builds its trilemma on
+**So the cadence is BIMODAL, and pooling the two regimes and reporting the quiet one misdescribes
+it.** The Thin-hooks RFC's §Host contract builds its trilemma on
 "~100 restarts/day"; that figure does not describe a quiet day — a daemon cannot reach 20h45m under
-it — but it may be about right for a day of active `src/` merging, which is plausibly the day it was
-written from.
+it — but it may be about right for a day of active `src/` merging.
 
 **Consequence for option 4 (zero-downtime restart choreography: start-new → handover → drain-old),
 which the RFC marks "unpriced" and assigns to daemon-lifecycle work.** Its benefit is a direct
@@ -323,35 +315,32 @@ mode where two daemons are briefly live and contend for the same pool.
 **Recommendation: do not build option 4 on the quiet-regime numbers alone, and do not treat this as
 settled.** Before the RFC's host-contract ask goes to the principal, bucket `process_start` by hour
 across a week and report the two regimes SEPARATELY. A pooled statistic describes neither. That
-measurement is the precondition the ask was waiting on, and it is still owed.
+measurement is not done yet.
 
-The gap that produced it (mt#4297): a tray-supervised daemon ran for 31 hours serving `/health` 200
-with the right `service` identity and no database at all. Nothing was wrong with the endpoint — it
-was answering the question it was asked. Every DB-backed tool call against that daemon would have
+The gap that `ready` closes: a tray-supervised daemon can run for 31 hours serving `/health` 200
+with the right `service` identity and no database at all. Nothing is wrong with the endpoint — it
+is answering the question it was asked. Every DB-backed tool call against that daemon would have
 failed at call time, while the connection itself looked healthy, because tool registration does not
 need the database. Triage from a green connection points everywhere except the daemon.
 
-**`minsky setup local-http --execute` now refuses to migrate onto a not-ready daemon**, before it
+**`minsky setup local-http --execute` refuses to migrate onto a not-ready daemon**, before it
 writes anything. That is the check that must fail loudly, rather than the operator discovering it
 when conversations start failing. A daemon built before `ready` existed is judged on
 `persistence.mode` instead, so an older daemon is classified correctly rather than refused outright.
 
-**"Before it writes anything" is an ordering guarantee, not a statement of intent (mt#4337).** The
+**"Before it writes anything" is an ordering guarantee, not a statement of intent.** The
 daemon step runs first and the config write is the last thing `--execute` does, so every refusal —
 not-ready, foreign, or spawned-but-never-healthy — leaves `.mcp.json` and its backup directory
-untouched. From mt#4297 until mt#4337 this paragraph was **false**: the check sat below the write,
-so a refusal rewrote the entry to the shim, left a timestamped backup beside it, and then told the
-operator "Nothing has been written." Nothing detected it, because the only test of that path
-exercised `ensureDaemonRunning` in isolation, where there is no config to observe.
-`setup-local-http.test.ts` now asserts the config bytes are unchanged after each refusal — the
-assertion that would have caught it. Asserting on the message text alone passes either way.
+untouched. `setup-local-http.test.ts` asserts the config bytes are unchanged after each refusal;
+asserting on the message text alone would pass either way, and a test of `ensureDaemonRunning` in
+isolation has no config to observe.
 
 ### Which repo the daemon binds
 
 The spawned daemon is passed `--repo` for the project whose entry was migrated, and the command
 prints the exact spawn line so the choice is visible rather than implicit. A machine-wide daemon
-serving several projects is a live design question owned by mt#3814 and mt#2430, not by this
-command.
+serving several projects is a live design question that this
+command does not settle.
 
 ## Troubleshooting
 

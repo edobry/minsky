@@ -26,18 +26,16 @@ The level variable is `LOGLEVEL`, with no underscore. The config system addition
 its own environment directly — deliberately, to avoid a circular import — and that read looks only
 at `LOGLEVEL`. Setting `LOG_LEVEL` alone therefore does not change the shared logger's level.
 
-### Mode is not auto-detected (mt#2464)
+### Mode is not auto-detected
 
 **The mode does not vary by TTY.** Unset, `MINSKY_LOG_MODE` resolves to `HUMAN` everywhere —
 terminal, pipe, container, CI alike. Set it to `STRUCTURED` to get JSON on stdout.
 
-This paragraph used to claim the opposite, and the gap was load-bearing: `STRUCTURED` is what puts
-domain logs on stdout, so anyone reasoning about a deployed service from these docs concluded that
-its `log.info` output was already going somewhere. It was not. `infra/index.ts` carries the
-workaround that resulted — a hand-set `MINSKY_LOG_MODE: "STRUCTURED"` on `minsky-ops` alone, added
-when that service came up silent.
+This matters because `STRUCTURED` is what puts domain logs on stdout: a deployed service that
+does not set it does not send its `log.info` output to stdout. `infra/index.ts` therefore
+hand-sets `MINSKY_LOG_MODE: "STRUCTURED"` on `minsky-ops` alone.
 
-Auto-detection was not added because `STRUCTURED` writes to **stdout**, which two consumers already
+Auto-detection is not done because `STRUCTURED` writes to **stdout**, which two consumers already
 own: a piped CLI payload, and the MCP stdio transport's JSON-RPC stream. Flipping the mode by TTY
 would corrupt both. What varies by terminal instead is the diagnostic sink below, which writes to
 stderr and collides with neither.
@@ -72,9 +70,9 @@ Railway reads) is the option to reach for when per-line severity matters more th
 Note also Railway's 500 log-lines-per-second-per-replica limit: a service that emits a large burst
 can have lines dropped.
 
-Before mt#2464 the second row also dropped the line, which meant a deployed service wrote its boot
-diagnostics nowhere at all. The symptom looked like a platform ingest problem (a Railway deploy log
-containing nothing but `Starting Container`); the cause was that nothing was ever written.
+Dropping the line in the second row too would mean a deployed service wrote its boot
+diagnostics nowhere at all. The symptom would look like a platform ingest problem (a Railway deploy log
+containing nothing but `Starting Container`) when the cause was that nothing was ever written.
 
 The test is on stderr rather than stdout on purpose. Under `minsky ... | jq`, stdout is a pipe but
 the operator is still watching stderr — keying on stdout would start printing boot chatter at a
@@ -205,11 +203,11 @@ This ensures that debug logs don't clutter terminal output but are available whe
 The cockpit daemon persists logs under `~/.local/state/minsky/logs/`; every
 family is size-bounded:
 
-| File(s)                                                  | Writer                                                             | Rotation                                                                                                 |
-| -------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `cockpit-daemon.log` (+`1..4`)                           | winston File transport (`src/cockpit/daemon-file-log.ts`, mt#2894) | built-in `maxsize`/`maxFiles`: 20 MB x 5                                                                 |
-| `cockpit-stdout.log` / `cockpit-stderr.log` (+`.1`/`.2`) | supervisor stdio redirect (tray `open_log()` / launchd plist)      | in-daemon copytruncate sweep (`src/cockpit/stdio-log-rotation.ts`, mt#3298): 50 MB cap, 2 retained, 60 s |
-| `cockpit-build.log`                                      | tray web-bundle build watcher                                      | none (small; revisit if it grows)                                                                        |
+| File(s)                                                  | Writer                                                        | Rotation                                                                                        |
+| -------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `cockpit-daemon.log` (+`1..4`)                           | winston File transport (`src/cockpit/daemon-file-log.ts`)     | built-in `maxsize`/`maxFiles`: 20 MB x 5                                                        |
+| `cockpit-stdout.log` / `cockpit-stderr.log` (+`.1`/`.2`) | supervisor stdio redirect (tray `open_log()` / launchd plist) | in-daemon copytruncate sweep (`src/cockpit/stdio-log-rotation.ts`): 50 MB cap, 2 retained, 60 s |
+| `cockpit-build.log`                                      | tray web-bundle build watcher                                 | none (small; revisit if it grows)                                                               |
 
 Mechanism detail and the rotation-policy rationale live in
 `docs/architecture/cockpit.md` (search "Stdio-redirect log rotation").

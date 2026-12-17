@@ -1,27 +1,26 @@
 # Memory-staleness annotation
 
-**Status:** shipped — trigger 1 (mt#1709), trigger 2 (mt#4452), trigger 3 (mt#4743) ·
-**Surfaces:** `memory_search` (mt#1709) and `memory_get` (mt#4743) ·
+**Status:** shipped — trigger 1 (tracking-task retirement), trigger 2 (measurement decay), trigger 3 (task-state assertions) ·
+**Surfaces:** `memory_search` and `memory_get` ·
 **Source:** `packages/domain/src/memory/staleness.ts`
 
 A memory that documents a workaround usually names the task that will retire it — _"Budget:
-retire when mt#1700 ships"_, _"Tracking task: mt#1700"_, _"this bridge holds until mt#1700
-lands"_. Until this shipped, that clause was inert prose. Nothing fired when the task landed,
-so the record kept surfacing in `memory_search` with a prescription that had already been
-superseded, and readers applied it.
+retire when mt#NNNN ships"_, _"Tracking task: mt#NNNN"_, _"this bridge holds until mt#NNNN
+lands"_. Without this feature, that clause is inert prose: nothing fires when the task lands,
+so the record keeps surfacing in `memory_search` with a prescription that has already been
+superseded, and readers apply it.
 
 This annotates the record at read time with the observed delta: the tracking task the
 memory itself names has reached a completed status. It does not edit, retire, or rank the
 record.
 
-## Which reads are annotated (mt#4743)
+## Which reads are annotated
 
-**Both `memory_search` and `memory_get`.** mt#1709 shipped with one call site, inside
-`search()`, and `get()` returned the row unannotated for its whole life. That was the wrong
+**Both `memory_search` and `memory_get`.** Annotating only inside `search()` would be the wrong
 half: an agent reaches a memory **by id** when something already told it which memory matters —
-a handoff naming `mem#367`, a spec cross-reference, a family root cited by a prior task — so the
-fetch-by-id reads are the load-bearing ones, and the speculative search reads were the only ones
-getting the banner.
+a handoff naming `mem#NNNN`, a spec cross-reference, a family root cited by a prior task — so the
+fetch-by-id reads are the load-bearing ones, and the speculative search reads should not be the
+only ones getting the banner.
 
 `MemoryService.getWithStaleness` routes through the **same** `annotateStaleness` pass, on a
 one-element result list, rather than reimplementing it. Parity is therefore structural: a fourth
@@ -34,7 +33,7 @@ that want the row, not a verdict about it.
 Only an affirmative finding renders anything:
 
 ```
-⚠️ POSSIBLY OBSOLETE — this memory's tracking task completed (mt#1700 is DONE). The
+⚠️ POSSIBLY OBSOLETE — this memory's tracking task completed (mt#NNNN is DONE). The
 structural fix it was written to bridge may already have shipped; verify before acting on
 its prescription.
 ```
@@ -51,11 +50,10 @@ Two sources, in priority order.
 
 **2. Retirement-clause patterns over the body**, used when the association is absent.
 
-The association is **empty across the live corpus today**: the backfill
-(`scripts/backfill-memory-associations.ts`, mt#2071, closed DONE 2026-05-24) was one of the two
-dead scripts mt#3178 repaired in July — it crashed before its first query for its whole
-post-closeout life, and has not been re-run. mt#4448 owns fixing that. Until it lands the text
-scan carries everything, and source (1) takes over for free afterwards.
+The association is **empty for records written before the write path derived it**: the backfill
+(`scripts/backfill-memory-associations.ts`) crashes before its first query and has not been
+re-run. Not handled yet: repairing that script. Until it is repaired the text scan carries those
+records, and source (1) takes over for free afterwards.
 
 Consequence worth stating plainly: **an absent `tracksTask` key means "not backfilled", never
 "no tracking task exists"**, so a record whose association map lacks the key falls THROUGH to
@@ -69,11 +67,11 @@ Patterns come in two families.
 
 | Form                                   | Example                             |
 | -------------------------------------- | ----------------------------------- |
-| `retire when/once/after mt#N`          | `Budget: retire when mt#1700 ships` |
-| `tracking task[:] mt#N`                | `Tracking task: mt#1700`            |
-| `tracking: mt#N` (colon required)      | `Tracking: mt#1700`                 |
-| `bridge … until mt#N`                  | `bridge until mt#1700 ships`        |
-| `superseded/subsumed/replaced by mt#N` | `Superseded by mt#1700`             |
+| `retire when/once/after mt#N`          | `Budget: retire when mt#NNNN ships` |
+| `tracking task[:] mt#N`                | `Tracking task: mt#NNNN`            |
+| `tracking: mt#N` (colon required)      | `Tracking: mt#NNNN`                 |
+| `bridge … until mt#N`                  | `bridge until mt#NNNN ships`        |
+| `superseded/subsumed/replaced by mt#N` | `Superseded by mt#NNNN`             |
 
 **Conditional** — `until` / `once` / `when mt#N ships|lands|completes|merges|is done`. These
 require a **retirement anchor** (`retire`, `budget`, `bridge`, `interim`, `temporary`,
@@ -89,15 +87,15 @@ anchor does not fire:
 
 ```
 This entry is a bridge, and it
-remains in force until mt#1001 lands.     <- no anchor on this line -> silent
+remains in force until mt#NNNN lands.     <- no anchor on this line -> silent
 ```
 
-Widening across lines would re-admit exactly mem#96's shape, where a neighbouring bullet
+Widening across lines would re-admit the shape where a neighbouring bullet
 supplies the anchor:
 
 ```
 - This entry is a bridge for something else entirely.
-- Subtask E: push transport, scheduled for when mt#1001 lands
+- Subtask E: push transport, scheduled for when mt#NNNN lands
 ```
 
 Both directions are pinned by tests (`anchor scanning is line-bounded`), so a future widening
@@ -108,63 +106,63 @@ consults the anchor — self-anchoring forms like `Tracking task: mt#N` are unaf
 position.
 
 A **bare `mt#NNNN` mention never fires.** Memories cite tasks constantly for ordinary
-cross-reference, and 500+ tasks reached DONE in the 22 days to 2026-08-22 — a general task-id
+cross-reference, and 500+ tasks reached DONE in a 22-day window — a general task-id
 match would flag most of the corpus.
 
 ### Why the anchor requirement exists
 
-It was not designed in; it was measured. The first cut treated the conditional forms as
-self-anchoring and fired on **194 of 1206** live memories (16.09%). Spot-checking the output
-found **mem#96** ("Cockpit v0 task cluster") flagged because a subtask bullet read:
+It was measured, not designed in. Treating the conditional forms as
+self-anchoring fires on **194 of 1206** live memories (16.09%). Spot-checking the output
+found a task-cluster memory flagged because a subtask bullet read:
 
-> `**mt#1148** — Subtask E: push transport (polling v0 → SSE migration when mt#1001 lands)`
+> `**mt#NNNN** — Subtask E: push transport (polling v0 → SSE migration when mt#NNNN lands)`
 
 That sentence schedules other work. It says nothing about whether the memory containing it is
 still true — and no amount of care reading the pattern list would have surfaced that, because
 the grammar is identical to the genuine form.
 
-After the anchor requirement: **131 of 1206 (10.86%)**. mem#96, mem#19 and mem#102 all stopped
+With the anchor requirement: **131 of 1206 (10.86%)**, and the task-cluster memories stop
 firing.
 
-### The quotation prefilter, and the second defect it closed (mt#4454)
+### The quotation prefilter, and the second defect it closed
 
 The anchor requirement fixed the first precision defect and left a second one it could not see: a
 clause the record **quotes** rather than declares. The grammar is identical, so — exactly as with
-mem#96 — no reading of the pattern list could have surfaced it. Two live instances:
+the task-cluster case above — no reading of the pattern list could surface it. Two live shapes:
 
-| Record       | Matched text                       | Context                                                                            |
-| ------------ | ---------------------------------- | ---------------------------------------------------------------------------------- |
-| **mem#484**  | `retire when mt#2056 ships`        | a **prose quotation** of a DIFFERENT memory's budget, inside an incident narrative |
-| **mem#1340** | `` `Retire when mt#1541 ships.` `` | a **code span** — the record's own documented discrimination-control fixture       |
+| Record shape  | Matched text                       | Context                                                                            |
+| ------------- | ---------------------------------- | ---------------------------------------------------------------------------------- |
+| **Prose**     | `retire when mt#NNNN ships`        | a **prose quotation** of a DIFFERENT memory's budget, inside an incident narrative |
+| **Code span** | `` `Retire when mt#NNNN ships.` `` | a **code span** — the record's own documented discrimination-control fixture       |
 
 So the text scan now matches the **residual** after ADR-024 Rung 1 elision
 (`packages/domain/src/text/prose-elision.ts`): markdown code spans / fenced blocks / blockquote
-lines, then prose-quoted spans. Both halves are load-bearing — mem#484 survives markdown elision
-untouched, mem#1340 needs it.
+lines, then prose-quoted spans. Both halves are load-bearing — the prose quotation survives markdown
+elision untouched, and the code span needs it.
 
-Measured over the live corpus (1343 memories, 2026-08-30), comparing the text path before and
-after: **10 records stopped producing a ref, 0 gained one.** All 10 were producing a _stale_
-banner, and the three `Temporary mechanism budget` records kept their genuine `mt#1034` clause
-while losing only the backticked `tracking task: mt#1503` **example** — which is what a
-one-sided fix would have destroyed.
+Measured over the live corpus (1343 memories), comparing the text path with and
+without the prefilter: **10 records stop producing a ref, 0 gain one.** All 10 were producing a
+_stale_ banner, and the three `Temporary mechanism budget` records keep their genuine clause
+while losing only the backticked `tracking task: mt#NNNN` **example** — which is what a
+one-sided fix would destroy.
 
-**The corpus-wide fire rate did not move (149 of 1343, 11.09%), and that is not the fix failing.**
-Since mt#4448 the write path derives `associations.tracksTask` from the same extractor, and
+**The corpus-wide fire rate does not move (149 of 1343, 11.09%), and that is not the fix failing.**
+The write path derives `associations.tracksTask` from the same extractor, and
 `extractTrackingTaskRefs` checks the association FIRST — so all 10 records already carry a minted
-association and keep rendering stale from it. This fix stops NEW false associations at the source;
-repairing the already-minted ones is **mt#4765**.
+association and keep rendering stale from it. The prefilter stops NEW false associations at the
+source; repairing the already-minted ones is not handled yet.
 
 **Known false negative, accepted deliberately.** ADR-024's half (b) is _"prose-quoted spans **and
 explicit discussion-framing**"_, and only the first ships. A record quoting its OWN budget —
-mem#1237's _`("retires when mt#4525 and mt#4295 land …")`_ — is elided too, because nothing yet
-distinguishes whose clause is being quoted. Two of the ten (mem#1237, mem#361) are this shape. The
+_`("retires when mt#NNNN and mt#NNNN land …")`_ — is elided too, because nothing yet
+distinguishes whose clause is being quoted. Two of the ten are this shape. The
 trade is a record that goes un-annotated against records that were being annotated wrongly; if
 self-quotation proves commoner than 2-in-10, that is the evidence for building the framing half,
 not for widening the patterns.
 
 ### Why it does not reuse `bridge-memory-retirement.ts`'s patterns
 
-`.minsky/hooks/bridge-memory-retirement.ts` (mt#2062) solves what looks like the same problem
+`.minsky/hooks/bridge-memory-retirement.ts` solves what looks like the same problem
 and its `isBridgeCandidate()` is deliberately **loose** — the bare word "bridge" anywhere, or
 any mention of the task id. Copying it here would be wrong, because the two run in opposite
 directions with opposite error budgets:
@@ -192,22 +190,21 @@ Both `current` and `unresolved` render **nothing**. That is the silence contract
 that emits on every result trains readers to skip it. `unresolved` stays distinguishable in the
 structured field for anyone who asks; it just does not shout.
 
-A record declaring no retirement clause at all gets **no `staleness` field**, which is still the
-common case. The **87%** figure this sentence carried was measured before triggers 2 and 3
-existed and is superseded: re-measured 2026-08-30 over 1,339 live records, **333 (24.9%)** now
+A record declaring no retirement clause at all gets **no `staleness` field**, which is the
+common case: measured over 1,339 live records, **333 (24.9%)**
 declare something any trigger can key on — an association, a retirement clause, or a task-state
-assertion — and **75.1%** still declare nothing and cost no lookup.
+assertion — and **75.1%** declare nothing and cost no lookup.
 
-## Trigger 3 — task-state assertions (mt#4743)
+## Trigger 3 — task-state assertions
 
 Triggers 1 and 2 both detect a memory declaring **its own** expiry. The most common thing a
 long-lived family root actually contains is neither: a statement about **another task's** state.
 Lineage sections are made of them, and they rot silently — the sentence was true when written and
 nothing re-derives it.
 
-Originating incident: `/plan-task mt#1873` fetched mem#367 by id, carried its description of
-Surface 4 as _"still blind"_ into a spec as current fact, and the analyzer had shipped twelve days
-earlier. Neither shipped trigger could see it.
+The failure this targets: a task-planning pass fetches a family root by id, carries its
+description of a surface as _"still blind"_ into a spec as current fact, when the analyzer for it
+had shipped twelve days earlier. Neither of the other triggers can see that.
 
 ### The pattern set is one form, and the reason is checkability
 
@@ -220,14 +217,14 @@ Measured over the live corpus (1,339 records):
 | `mt#N remains …`                            | 9 (0.7%)   | no       |
 
 The split is **not** by frequency. The parenthetical names a status TOKEN, so the claim can be
-compared against the task record and a mismatch is a fact. _"mt#4196 is still blind"_ names no
+compared against the task record and a mismatch is a fact. _"mt#NNNN is still blind"_ names no
 status; deciding whether it is now false means reading what "blind" meant, which is a judgment no
 comparison can make. Shipping only the checkable form keeps this trigger's precision a property of
 the mechanism rather than of a heuristic needing calibration.
 
 The closing paren is deliberately **not** required, because the corpus routinely qualifies the
-status inside the same parenthetical — `mt#4141 (DONE 2026-08-14, PR #2998)`,
-`mt#2052 (PLANNING, stalled ~83 days)`. Anchoring on `)` would miss both, and an annotated status
+status inside the same parenthetical — `mt#NNNN (DONE 2026-08-14, PR #NNNN)`,
+`mt#NNNN (PLANNING, stalled ~83 days)`. Anchoring on `)` would miss both, and an annotated status
 is if anything more likely to be stale than a bare one.
 
 ### What it is worth
@@ -239,13 +236,14 @@ failed to resolve. Roughly a third of the explicit status claims in this corpus 
 ### Two deliberate non-behaviors
 
 1. **It never touches `extractTrackingTaskRefs`.** That function has a second consumer:
-   `memory.create` derives `associations.tracksTask` from it (mt#4448), and the read path then
+   `memory.create` derives `associations.tracksTask` from it, and the read path then
    takes the association fast path without re-scanning text — so a false match there is minted
-   once into structured data and is immune to every later fix (mt#4765). Trigger 3 is a sibling of
+   once into structured data and is immune to every later fix (re-deriving already-minted
+   associations is not handled yet). Trigger 3 is a sibling of
    trigger 2's `annotateMeasurementDecay`: read-path only, so its worst case is a transient
    advisory a reader dismisses.
-2. **Promotion to `stale` requires the terminal subset.** A lineage bullet reading `mt#X (TODO)`
-   when mt#X is now IN-PROGRESS is dated and says nothing about whether the record's prescription
+2. **Promotion to `stale` requires the terminal subset.** A lineage bullet reading `mt#NNNN (TODO)`
+   when that task is now IN-PROGRESS is dated and says nothing about whether the record's prescription
    holds; promoting on it would flag a third of the corpus's family roots as obsolete. So
    promotion needs a drifted assertion whose task went terminal — 47 of the 53, nearly all the
    signal without the tail carrying almost none. Non-promoting drift is recorded in
@@ -253,7 +251,7 @@ failed to resolve. Roughly a third of the explicit status claims in this corpus 
 
 Trigger 3's refs union into trigger 1's existing lookup, so it adds **no** query.
 
-**Quotation prefilter: WIRED (mt#4785).** All three triggers now match on the ADR-024 Rung 1
+**Quotation prefilter: WIRED.** All three triggers now match on the ADR-024 Rung 1
 residual — but triggers 2 and 3 take it DIFFERENTLY, and the difference is measured rather than
 stylistic.
 
@@ -261,30 +259,28 @@ stylistic.
 removes a claim only when the claim itself is quoted. Measured over 1354 memories: 194 carry an
 assertion and exactly **4 lose one**, all four genuine false positives —
 
-| Record   | What it was quoting                                                          |
-| -------- | ---------------------------------------------------------------------------- |
-| mem#367  | a **superseded version of its own bullet** ("this bullet previously read …") |
-| mem#1218 | a **guard's stdout**, inside its code fence                                  |
-| mem#1091 | **another spec's stale claim, quoted in order to correct it**                |
-| mem#1080 | a `>` **blockquote** listing filed tune tasks                                |
+| What it was quoting                                                          |
+| ---------------------------------------------------------------------------- |
+| a **superseded version of its own bullet** ("this bullet previously read …") |
+| a **guard's stdout**, inside its code fence                                  |
+| **another spec's stale claim, quoted in order to correct it**                |
+| a `>` **blockquote** listing filed tune tasks                                |
 
-mem#1091 is the sharpest: the sentence exists to say the claim was wrong, and the un-elided
-detector flagged the record for containing the claim it was correcting.
+The third is the sharpest: the sentence exists to say the claim was wrong, and the un-elided
+detector flags the record for containing the claim it was correcting.
 
 **Trigger 2 takes it as a SPLIT — gate on elided, cited subjects from raw.** Its
 `CITED_PATH_PATTERN` and `CITED_TABLE_PATTERN` require literal backticks, because a cited subject
 is backticked precisely BECAUSE it is a symbol. Measured: whole-haystack elision fixes the gate on
-**1** record (mem#1105, which quotes its own `## MEASURED 2026-08-19` heading) and strips the cited
+**1** record (one that quotes its own `## MEASURED <date>` heading) and strips the cited
 subsystems from **55** of the 60 measurement-carrying records. Since `subsystems` feeds the
 intervening-change lookup, that is the input the verdict is computed from, not decoration — naive
-composition fails trigger 2's own originating-incident replay test (mem#773 × mt#4345). Same-length
-elision filler (`ELISION_FILL`, mt#4792) is what makes reading raw at an elided offset legal.
+composition fails trigger 2's own originating-incident replay test (a measured-numbers record against the later task that invalidated them). Same-length
+elision filler (`ELISION_FILL`) is what makes reading raw at an elided offset legal.
 
-**Trigger 3 now has a reported rate for the first time.** `scripts/verify-memory-staleness.ts`
-imported trigger 2's extractor and never trigger 3's — and trigger 3 was never exported from the
-`packages/domain/src/memory` barrel at all, so nothing outside `memory-service.ts` could reach it.
-Both are fixed here; the script's third section reports 194 carrying an assertion, 75 drifted, 63
-firing (4.65%).
+**Trigger 3 has a reported rate.** `scripts/verify-memory-staleness.ts` imports trigger 3's
+extractor from the `packages/domain/src/memory` barrel; the script's third section reports 194
+carrying an assertion, 75 drifted, 63 firing (4.65%).
 
 **`unresolved` also emits a structured warning.** A memory naming a task id the task graph
 cannot account for is worth knowing about even though it must never block or annotate the
@@ -309,13 +305,13 @@ the annotation already fired.
     completedTasks: { taskId: string; status: string }[],
     unresolvedTasks: string[],
     note?: string,   // present only when outcome === "stale"
-    measurement?: MeasurementDecay,   // trigger 2 (mt#4452)
-    taskStateDrift?: TaskStateDrift,  // trigger 3 (mt#4743)
+    measurement?: MeasurementDecay,   // trigger 2
+    taskStateDrift?: TaskStateDrift,  // trigger 3
   }
 }
 ```
 
-### `memory_get`'s shape is ADDITIVE (mt#4743)
+### `memory_get`'s shape is ADDITIVE
 
 The domain method returns `MemoryReadResult` — `{ record, staleness? }`, the same `staleness`
 type with no `score`, because a fetch-by-id has no query to be relevant to.
@@ -345,9 +341,9 @@ itself cannot go stale.
 | ---------------------------------------------------- | -------------------------------------------------------------------- |
 | `packages/domain/src/memory/staleness.ts`            | pure detection core (no I/O)                                         |
 | `packages/domain/src/memory/task-status-lookup.ts`   | batched status query — the only piece touching a DB                  |
-| `packages/domain/src/memory/task-state-assertion.ts` | trigger 3's pure detection core (mt#4743)                            |
+| `packages/domain/src/memory/task-state-assertion.ts` | trigger 3's pure detection core                                      |
 | `MemoryService.search()`                             | annotation pass; unions refs across the page, one lookup per search  |
-| `MemoryService.getWithStaleness()`                   | the fetch-by-id surface (mt#4743); same pass, one-element list       |
+| `MemoryService.getWithStaleness()`                   | the fetch-by-id surface; same pass, one-element list                 |
 | `src/adapters/shared/commands/memory/index.ts`       | injects the production lookup; spreads `staleness` into `memory.get` |
 | `.minsky/hooks/memory-search.ts`                     | **carries the note into injected agent context**                     |
 
@@ -364,7 +360,7 @@ records most likely to have gone stale.
   `src/cockpit/widgets/memories-*.ts`) — unaffected; the field is optional and additive. Not
   rendered in v1: the annotation is written for an agent about to apply a prescription, and
   surfacing it in the browsing UI is its own design question. A natural follow-on, not a gap.
-- **`src/mcp/middleware/memory-enrichment.ts`** — the mt#1588 spike, opt-in and default-off.
+- **`src/mcp/middleware/memory-enrichment.ts`** — the middleware spike, opt-in and default-off.
   Unaffected.
 
 ## Verifying it
@@ -382,19 +378,19 @@ correctness. Re-run it after any pattern change; the ceiling is the regression g
 
 ## Not covered
 
-- **Dated-measurement staleness** — **now covered, as trigger 2 (mt#4452)**. See
+- **Dated-measurement staleness** — covered by trigger 2. See
   `## Trigger 2 — measurement decay` below.
-- **Figure-level attribution.** v1 annotates the RECORD. mem#773 is the counter-example: its
-  turn-table numbers were invalidated by mt#4345 while its blob numbers were untouched, so
+- **Figure-level attribution.** v1 annotates the RECORD. A record whose turn-table numbers were
+  invalidated by a later task while its blob numbers were untouched is the counter-example, so
   decaying the whole record would have been as wrong as decaying none of it. Attributing decay
   to individual figures needs a per-claim provenance the schema does not carry — a stated
   narrowing, not an oversight.
 - **Cross-project task references.** `mt#NNNN` only.
 - **Auto-retirement.** This annotates; it never deletes, edits, or supersedes. The write-side
-  counterpart is `.minsky/hooks/bridge-memory-retirement.ts` (mt#2062), which prompts at
-  task-DONE time; offline bulk consolidation is memory Phase 2 (mt#279).
+  counterpart is `.minsky/hooks/bridge-memory-retirement.ts`, which prompts at
+  task-DONE time; offline bulk consolidation is memory Phase 2.
 
-## Trigger 2 — measurement decay (mt#4452)
+## Trigger 2 — measurement decay
 
 Trigger 1 keys on a clause the author WROTE. Trigger 2 keys on what they could not have
 written, because they could not know which future task would invalidate their numbers: a
@@ -423,10 +419,10 @@ that is this project's budget window, and roughly 23 tasks complete per day here
 **A specificity requirement on non-path subsystem tokens** (14 chars). `task_specs` appears in
 a large share of specs; matching on it means the subsystem is not what selected the tasks.
 
-Without them the first live run fired on **38 of 39** candidates — including a baseline
+Without them a live run fires on **38 of 39** candidates — including a baseline
 recorded ONE DAY before the run — with the same few task ids recurring as "intervening" across
-unrelated memories. With them: **27 of 37, 2.22% of the corpus.** mem#773 still fires at 54
-days; the day-old baselines do not.
+unrelated memories. With them: **27 of 37, 2.22% of the corpus.** A 54-day-old measurement still
+fires; day-old baselines do not.
 
 ### The known weakness, stated plainly
 
@@ -434,11 +430,11 @@ The intervening-task signal rests on `tasks.updatedAt`, which the schema bumps o
 mutation rather than on completion. A task finished in June but reparented last week satisfies
 `updatedAt >= since` for a measurement taken in August. The two bounds above limit how wrong
 that can look; they do not fix it. A real fix needs a completion timestamp the `tasks` table
-does not carry. This is the same defect mt#4420 documents for `task_specs.updated_at`.
+does not carry. `task_specs.updated_at` has the same defect.
 
 ### Reading the annotation
 
-A measurement-decay verdict is `stale` with EMPTY tracking-task fields — mem#773's shape. It
+A measurement-decay verdict is `stale` with EMPTY tracking-task fields. It
 can also **promote** a trigger-1 `current` verdict: an open tracking task says nothing about
 whether the record's numbers still hold. When both fire, both notes render.
 
@@ -454,8 +450,7 @@ gain their own lifecycle.
 
 ## See also
 
-- ADR-012 — the `associations` design this extends · mt#4448 — populating it
-- mt#2062 / `.minsky/hooks/bridge-memory-retirement.ts` — the write-side half
-- mt#2826 / `spec-freshness.ts` — the sibling drift check this borrows its three-valued contract from
-- mt#3170 — the same detection shape applied to task specs
-- mem#484 — the retirement decision rule a reader should apply once this fires
+- ADR-012 — the `associations` design this extends
+- `.minsky/hooks/bridge-memory-retirement.ts` — the write-side half
+- `spec-freshness.ts` — the sibling drift check this borrows its three-valued contract from
+- The same detection shape is applied to task specs.
