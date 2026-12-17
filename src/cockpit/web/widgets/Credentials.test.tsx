@@ -228,9 +228,7 @@ describe("Credentials widget", () => {
       expect(screen.queryByText("Loading...")).toBeNull();
     });
 
-    const addBtn = (await screen.findByLabelText(
-      "Validate and save token"
-    )) as HTMLButtonElement;
+    const addBtn = (await screen.findByLabelText("Validate and save token")) as HTMLButtonElement;
     expect(addBtn.disabled).toBe(true);
   });
 

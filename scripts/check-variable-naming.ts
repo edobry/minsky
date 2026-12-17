@@ -12,7 +12,7 @@ interface VariableNamingIssue {
   code: string;
 }
 
-function getAllTsFiles(dir: string): string[] {
+export function getAllTsFiles(dir: string): string[] {
   const files: string[] = [];
 
   function traverse(currentDir: string) {

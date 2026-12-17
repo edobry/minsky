@@ -8,15 +8,15 @@
 export * from "./RepositoryBackend";
 export * from "./approval-types";
 
-// Import RepositoryStatus and RepositoryBackendType from legacy-types (previously from ../repository)
-import type { RepositoryStatus } from "./legacy-types";
+// Import shared types and RepositoryBackendType from legacy-types (previously from ../repository)
+import type { RepositoryStatus, ValidationResult, CloneResult, BranchResult } from "./legacy-types";
 import { RepositoryBackendType } from "./legacy-types";
 
 import type { ApprovalInfo, ApprovalStatus } from "./approval-types";
 import type { SessionProviderInterface } from "../session/types";
 import type { ChecksResult } from "./github-pr-checks";
-// Re-export RepositoryStatus
-export type { RepositoryStatus };
+// Re-export types declared in legacy-types
+export type { RepositoryStatus, ValidationResult, CloneResult, BranchResult };
 
 // Re-export check types so consumers don't need to import from github-pr-checks directly
 export type { ChecksResult, CheckRunResult } from "./github-pr-checks";
@@ -50,15 +50,6 @@ export type {
   UpdateLabelParams,
   ListLabelsOptions,
 } from "./github-labels";
-
-// Define ValidationResult with compatibility for both interfaces
-export interface ValidationResult {
-  valid: boolean;
-  issues?: string[];
-  success?: boolean;
-  message?: string;
-  error?: Error;
-}
 
 // Define RepoStatus as extending RepositoryStatus for backward compatibility
 export interface RepoStatus extends RepositoryStatus {
@@ -154,36 +145,6 @@ export interface RepositoryBackendConfig {
      */
     useApi?: boolean;
   };
-}
-
-/**
- * Repository clone result
- */
-export interface CloneResult {
-  /**
-   * Working directory where the repository was cloned
-   */
-  workdir: string;
-
-  /**
-   * Session identifier
-   */
-  session: string;
-}
-
-/**
- * Repository branch result
- */
-export interface BranchResult {
-  /**
-   * Working directory where the branch was created
-   */
-  workdir: string;
-
-  /**
-   * Branch name
-   */
-  branch: string;
 }
 
 /**

@@ -19,12 +19,7 @@ import { Link } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
 import { formatDatedRange } from "../lib/conversation-timeline";
-import {
-  listShares,
-  revokeShare,
-  sharesQueryKey,
-  type ShareSummary,
-} from "../lib/shares-client";
+import { listShares, revokeShare, sharesQueryKey, type ShareSummary } from "../lib/shares-client";
 
 /**
  * Dated, not just a clock time. "Last opened 13:54" reads as "minutes ago" and

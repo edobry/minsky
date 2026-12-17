@@ -115,10 +115,10 @@ function mockFetches(conversationId: string, opts: { overviewLabel?: string } = 
     const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
     if (pathname === "/api/cockpit/context-inspector/snapshot") {
       return Promise.resolve(
-        new Response(
-          JSON.stringify({ agentSessionId: conversationId, blocks: [] }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
+        new Response(JSON.stringify({ agentSessionId: conversationId, blocks: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
       );
     }
     if (
@@ -159,10 +159,12 @@ describe("ConversationPage — unresolvable id tab hygiene (mt#2769)", () => {
     const conversationId = "mt2769-not-found-test";
     localStorage.removeItem("cockpit.tabs.v1");
     globalThis.fetch = mock(() =>
-      Promise.resolve(new Response(JSON.stringify({ error: { code: "session_not_found" } }), {
-        status: 404,
-        headers: { "Content-Type": "application/json" },
-      }))
+      Promise.resolve(
+        new Response(JSON.stringify({ error: { code: "session_not_found" } }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
     ) as unknown as typeof globalThis.fetch;
 
     const queryClient = createTestQueryClient();

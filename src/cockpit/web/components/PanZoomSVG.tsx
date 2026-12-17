@@ -194,7 +194,12 @@ function clamp(value: number, lo: number, hi: number): number {
  * matched to the container aspect (cH/cW) so that with preserveAspectRatio="none"
  * there is no distortion. Vertically centered within the board.
  */
-function fitViewBox(boardWidth: number, boardHeight: number, containerWidth: number, containerHeight: number): ViewBox {
+function fitViewBox(
+  boardWidth: number,
+  boardHeight: number,
+  containerWidth: number,
+  containerHeight: number
+): ViewBox {
   const aspect = containerHeight / containerWidth;
   const w = boardWidth;
   const h = w * aspect;
@@ -530,7 +535,8 @@ export function PanZoomSVG({
       // — see `growingBoundsTargetRef`'s doc above), not always the
       // full-board fit — otherwise this tick fights the growing-bounds
       // effect over `viewBox` every 200ms.
-      const fit = growingBoundsTargetRef.current ?? fitViewBox(boardWidth, boardHeight, width, height);
+      const fit =
+        growingBoundsTargetRef.current ?? fitViewBox(boardWidth, boardHeight, width, height);
       const elapsed = Date.now() - ambientStartRef.current;
       const amp = ambientDrift.amplitudePx;
       const period = ambientDrift.periodMs;
@@ -561,7 +567,13 @@ export function PanZoomSVG({
     };
     const id = setInterval(tick, 200);
     return () => clearInterval(id);
-  }, [ambientDrift?.enabled, ambientDrift?.amplitudePx, ambientDrift?.periodMs, boardWidth, boardHeight]);
+  }, [
+    ambientDrift?.enabled,
+    ambientDrift?.amplitudePx,
+    ambientDrift?.periodMs,
+    boardWidth,
+    boardHeight,
+  ]);
 
   // -------------------------------------------------------------------------
   // Camera-follow / growing-bounding-box auto-fit (mt#3231 SC 5): eases the
@@ -823,7 +835,10 @@ export function PanZoomSVG({
     [boardWidth, boardHeight]
   );
 
-  const zoomCenter = useCallback((factor: number) => zoomByFraction(factor, 0.5, 0.5), [zoomByFraction]);
+  const zoomCenter = useCallback(
+    (factor: number) => zoomByFraction(factor, 0.5, 0.5),
+    [zoomByFraction]
+  );
 
   // -------------------------------------------------------------------------
   // Wheel zoom — attached once; reads live state via fractions (no stale closure).
@@ -849,7 +864,12 @@ export function PanZoomSVG({
   // Pointer drag (pan) — reads the live viewBox via the ref (deps-free callbacks).
   // -------------------------------------------------------------------------
 
-  const dragRef = useRef<{ startX: number; startY: number; startVBX: number; startVBY: number } | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    startVBX: number;
+    startVBY: number;
+  } | null>(null);
 
   const handlePointerDown = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return; // primary button / single touch only
@@ -864,41 +884,44 @@ export function PanZoomSVG({
     userInteractedRef.current = true;
   }, []);
 
-  const handlePointerMove = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
-    // Snapshot the gesture, don't re-read the ref inside the updater below.
-    //
-    // A `setViewBox` updater is not guaranteed to run during this handler:
-    // React may batch it and invoke it later, by which point `handlePointerUp`
-    // may already have set `dragRef.current = null` — and the non-null
-    // assertion this replaces then threw, unmounting the whole film behind
-    // "Widget session-page crashed: Cannot read properties of null (reading
-    // 'startVBX')". Observed on the live page while screenshotting a
-    // fast synthetic drag; a human drag rarely delivers moves close enough
-    // together to lose the race, which is why it survived since mt#2380.
-    // Reading the ref ONCE, here, removes both the race and the assertion.
-    const gesture = dragRef.current;
-    if (!gesture) return;
-    const el = svgRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const vb = viewBoxRef.current;
-    const dx = ((e.clientX - gesture.startX) / rect.width) * vb.w;
-    const dy = ((e.clientY - gesture.startY) / rect.height) * vb.h;
-    // Content-clamped (mt#3792 SC1) — see `clampViewBoxToContent`. Applied to
-    // every intermediate position, not as a correction after pointerup, so
-    // the drag itself stops at the boundary instead of snapping back from
-    // wherever it was released.
-    setViewBox((cur) =>
-      clampViewBoxToContent(
-        {
-          ...cur,
-          x: gesture.startVBX - dx,
-          y: gesture.startVBY - dy,
-        },
-        cameraContentBounds(boardWidth, boardHeight, boundsRef.current)
-      )
-    );
-  }, [boardWidth, boardHeight]);
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      // Snapshot the gesture, don't re-read the ref inside the updater below.
+      //
+      // A `setViewBox` updater is not guaranteed to run during this handler:
+      // React may batch it and invoke it later, by which point `handlePointerUp`
+      // may already have set `dragRef.current = null` — and the non-null
+      // assertion this replaces then threw, unmounting the whole film behind
+      // "Widget session-page crashed: Cannot read properties of null (reading
+      // 'startVBX')". Observed on the live page while screenshotting a
+      // fast synthetic drag; a human drag rarely delivers moves close enough
+      // together to lose the race, which is why it survived since mt#2380.
+      // Reading the ref ONCE, here, removes both the race and the assertion.
+      const gesture = dragRef.current;
+      if (!gesture) return;
+      const el = svgRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const vb = viewBoxRef.current;
+      const dx = ((e.clientX - gesture.startX) / rect.width) * vb.w;
+      const dy = ((e.clientY - gesture.startY) / rect.height) * vb.h;
+      // Content-clamped (mt#3792 SC1) — see `clampViewBoxToContent`. Applied to
+      // every intermediate position, not as a correction after pointerup, so
+      // the drag itself stops at the boundary instead of snapping back from
+      // wherever it was released.
+      setViewBox((cur) =>
+        clampViewBoxToContent(
+          {
+            ...cur,
+            x: gesture.startVBX - dx,
+            y: gesture.startVBY - dy,
+          },
+          cameraContentBounds(boardWidth, boardHeight, boundsRef.current)
+        )
+      );
+    },
+    [boardWidth, boardHeight]
+  );
 
   const handlePointerUp = useCallback(() => {
     dragRef.current = null;
@@ -972,7 +995,11 @@ export function PanZoomSVG({
       data-ambient-drift={ambientDrift?.enabled ? "true" : undefined}
     >
       {/* Zoom controls — docked top-right, keyboard-focusable */}
-      <div className="absolute top-2 right-2 z-10 flex flex-col gap-1" role="group" aria-label="Zoom controls">
+      <div
+        className="absolute top-2 right-2 z-10 flex flex-col gap-1"
+        role="group"
+        aria-label="Zoom controls"
+      >
         <button
           type="button"
           onClick={handleZoomIn}

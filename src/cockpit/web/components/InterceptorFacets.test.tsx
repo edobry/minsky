@@ -141,7 +141,9 @@ describe("matchesFacets — family filtering computes over axis 2 (AT2)", () => 
     // An entity with no authored role matches no role facet — it must not fall
     // into an arbitrary bucket.
     expect(matchesFacets(unclassifiedEntry(), { ...NO_FACETS, role: "judge" })).toBe(false);
-    expect(matchesFacets(unclassifiedEntry(), { ...NO_FACETS, role: "infrastructure" })).toBe(false);
+    expect(matchesFacets(unclassifiedEntry(), { ...NO_FACETS, role: "infrastructure" })).toBe(
+      false
+    );
   });
 
   test("facets combine conjunctively", () => {

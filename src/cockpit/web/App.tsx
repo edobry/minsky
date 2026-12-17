@@ -48,7 +48,9 @@ const WorkstreamsPage = lazy(() =>
 const WorkPackagesPage = lazy(() =>
   import("./pages/WorkPackagesPage").then((m) => ({ default: m.WorkPackagesPage }))
 );
-const DigestPage = lazy(() => import("./pages/DigestPage").then((m) => ({ default: m.DigestPage })));
+const DigestPage = lazy(() =>
+  import("./pages/DigestPage").then((m) => ({ default: m.DigestPage }))
+);
 const ProposalsPage = lazy(() =>
   import("./pages/ProposalsPage").then((m) => ({ default: m.ProposalsPage }))
 );
@@ -108,7 +110,6 @@ const SharedLinksPage = lazy(() =>
 );
 // Session film (mt#3184, watchable-world Phase 1) — route name is a working
 // label; naming is principal-reserved per the RFC.
-
 
 /**
  * Legacy `/session/:id` deep-link redirect (mt#2769).
@@ -200,7 +201,12 @@ const PAGE_ROUTE_WIDGET_IDS = new Set([
 // NEVER appear in APP_LEVEL_PAGE_PROP_WIDGET_IDS. Workstreams in particular
 // is param-aware (altitude-keyed query cache, mt#2385); app-level param-less
 // polling would duplicate its fetches and bypass the keyed cache.
-const SELF_FETCHING_PAGE_WIDGET_IDS = ["agents", "context-inspector", "task-list", "workstreams"] as const;
+const SELF_FETCHING_PAGE_WIDGET_IDS = [
+  "agents",
+  "context-inspector",
+  "task-list",
+  "workstreams",
+] as const;
 
 // Drift guards (mt#2294, mt#2385) — fail fast in dev rather than silently
 // regress load or caching:

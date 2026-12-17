@@ -38,8 +38,7 @@ import { MetaItem } from "../components/MetaItem";
 import type { ConversationOverviewPayload, WorkspaceOverviewFields } from "./RunDetail";
 
 const LINK_CLASS = "text-primary hover:underline";
-const CHIP_CLASS =
-  "rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-primary hover:underline";
+const CHIP_CLASS = "rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-primary hover:underline";
 
 // ---------------------------------------------------------------------------
 // Workspace link + duration
@@ -65,7 +64,9 @@ function WorkspaceAndDuration({
           </Link>
         </MetaItem>
       )}
-      {durationMs !== null && <MetaItem label="Duration">{formatDurationShort(durationMs)}</MetaItem>}
+      {durationMs !== null && (
+        <MetaItem label="Duration">{formatDurationShort(durationMs)}</MetaItem>
+      )}
     </dl>
   );
 }
@@ -125,7 +126,9 @@ function ConversationActivity({ agentSessionId }: { agentSessionId: Conversation
 
   const stats = computeConversationStats(query.data.blocks);
   const snippet = stats.lastAssistantMessageSnippet ?? stats.firstUserPromptSnippet;
-  const snippetLabel = stats.lastAssistantMessageSnippet ? "Last assistant message" : "First user prompt";
+  const snippetLabel = stats.lastAssistantMessageSnippet
+    ? "Last assistant message"
+    : "First user prompt";
 
   if (stats.toolCallCount === 0 && !snippet) return null;
 
@@ -133,7 +136,9 @@ function ConversationActivity({ agentSessionId }: { agentSessionId: Conversation
     <div className="flex flex-col gap-3">
       {stats.toolCallCount > 0 && (
         <section aria-label="Tool activity">
-          <h3 className="text-xs text-muted-foreground uppercase tracking-wide mb-1">Tool activity</h3>
+          <h3 className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
+            Tool activity
+          </h3>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
             <span>
               {stats.toolCallCount} tool call{stats.toolCallCount === 1 ? "" : "s"}
@@ -161,7 +166,9 @@ function ConversationActivity({ agentSessionId }: { agentSessionId: Conversation
       )}
       {snippet && (
         <section aria-label={snippetLabel}>
-          <h3 className="text-xs text-muted-foreground uppercase tracking-wide mb-1">{snippetLabel}</h3>
+          <h3 className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
+            {snippetLabel}
+          </h3>
           <p className="text-sm text-muted-foreground whitespace-pre-wrap">{snippet}</p>
         </section>
       )}
