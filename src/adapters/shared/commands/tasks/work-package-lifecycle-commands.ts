@@ -30,7 +30,7 @@
 
 import { z } from "zod";
 import { defineCommand, CommandCategory } from "../../command-registry";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { requireTaskSqlDb } from "./require-task-sql-db";
 import { ValidationError } from "@minsky/domain/errors/index";
 import {
   CLAIM_STALE_MS,
@@ -47,20 +47,12 @@ import { UUID_RE } from "@minsky/shared/constants";
  */
 export const SESSION_END_REASONS_KEEPING_CLAIMS = ["clear", "resume"] as const;
 
-async function getDb(getPersistenceProvider: () => unknown) {
-  const provider = getPersistenceProvider() as SqlCapablePersistenceProvider | undefined;
-  if (!provider?.getDatabaseConnection) {
-    throw new ValidationError(
-      "Work-package lifecycle commands require the SQL persistence provider, which is not available."
-    );
-  }
-  const db = await provider.getDatabaseConnection();
-  if (!db) {
-    throw new ValidationError(
-      "Could not obtain a database connection for the work-package lifecycle command."
-    );
-  }
-  return db;
+function getDb(getPersistenceProvider: () => unknown) {
+  return requireTaskSqlDb(getPersistenceProvider, {
+    unavailable:
+      "Work-package lifecycle commands require the SQL persistence provider, which is not available.",
+    noConnection: "Could not obtain a database connection for the work-package lifecycle command.",
+  });
 }
 
 // ---------------------------------------------------------------------------
