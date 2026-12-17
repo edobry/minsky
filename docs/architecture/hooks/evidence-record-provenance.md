@@ -287,7 +287,7 @@ claim is `fresh`; the 9 true records in the sample keep their exact stale set.
 `scripts/replay-evidence-provenance.ts` reads the `cwd` off the call's own transcript line so a
 replay is bounded the way the live guard was, and prints the roots it used.
 
-#### What counts as CLAIMING a kind (PR #3165 R1)
+#### What counts as CLAIMING a kind
 
 Recognizing claims by bare tool nouns — `tsc`, `eslint`, `prettier` — plus a bare `errorCount`
 matches ordinary prose, which is the opposite of the conservative contract above, and `errorCount`

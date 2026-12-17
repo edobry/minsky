@@ -20,7 +20,7 @@ Every Supabase project on Micro Compute and above has a dedicated PgBouncer runn
 
 Compute upgrade is NOT required; Micro is sufficient.
 
-## CRITICAL: IPv4 reachability gap (verified 2026-04-28, switch ABORTED)
+## CRITICAL: IPv4 reachability gap (switch ABORTED)
 
 Verification was time-bound (2026-04-28) and region-specific (this project is in `us-west-2`; Railway service runs in the linked region per its Railway config). Re-evaluate before purchasing the IPv4 add-on if either the Supabase project region or the Railway service region change. The dedicated PgBouncer endpoint `db.{ref}.supabase.co` resolves only to an **IPv6 address**. Empirical verification 2026-04-28 — both attempted switches FAILED:
 

@@ -14,7 +14,7 @@ The capture watermark must sit **below** the ceiling or it could never fire; a m
 that puts it at or above the ceiling refuses to arm and logs an error rather than burning a timer
 to produce nothing.
 
-## What these numbers MEASURE changed on 2026-08-13
+## What these numbers measure
 
 Both thresholds are expressed in MB, but **the quantity they are compared against is not
 `process.memoryUsage.rss()`**, so a number chosen against RSS does not mean the same thing here.

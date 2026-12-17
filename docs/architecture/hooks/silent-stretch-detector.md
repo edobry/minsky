@@ -37,7 +37,7 @@ tool-only stretches`) — a rule requiring the agent to narrate progress at
    often the discipline layer is actually followed, to eventually enable an
    automated reminder.
 
-## Cadence (pinned at planning, 2026-07-15)
+## Cadence
 
 A silent stretch is flagged when EITHER threshold is crossed, whichever
 comes first:

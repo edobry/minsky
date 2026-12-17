@@ -131,7 +131,7 @@ Truncating an enumeration manufactures an absence, and the absence is what the n
 on. So the arm keys on the first stage carrying `--help`, independent of the mutating-command
 patterns.
 
-### Originating incident (2026-08-16)
+### Originating incident
 
 The failure mode: an agent enumerating a CLI's subcommand set pipes `--help` through `head -N`.
 Because Commander wraps long descriptions, N lines hold far fewer than N commands, so later

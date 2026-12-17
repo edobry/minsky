@@ -313,7 +313,7 @@ application state. These are out of scope for this inventory entirely (not
    deferred to phase 2. Recording them as `unregistered`
    here is the honest classification, not a residual defect.
 
-## H. AT1 evidence — sweep output (2026-08-12)
+## H. AT1 evidence — sweep output
 
 Two pieces of evidence: the existing sweep-coverage check (scoped to
 `.minsky/*-calibration.jsonl`), and an in-session script reusing
@@ -388,7 +388,7 @@ unwalked-task -> turn-end-unwalked-task-scan
 build-claim-injection
 ```
 
-### H.3 — full on-disk `.minsky/*.jsonl` listing (33 files, 2026-08-12)
+### H.3 — full on-disk `.minsky/*.jsonl` listing (33 files)
 
 Two runs, because the count MOVED mid-session. The spec's baseline run (before
 the negative-existence-claim detector's first live fire minted its two files):
@@ -439,7 +439,7 @@ covers 40 distinct stream files, satisfying AT2's "at least the 33 streams
 observed 2026-08-12" floor with the 2 mid-session additions and the 5 adjacent
 streams also present.
 
-## I. 27 streams added to the manifest (2026-08-31)
+## I. 27 streams added to the manifest
 
 §A and §B above list the streams of the 2026-08-12 snapshot; this section carries
 the streams added since, so the doc still lists every row the manifest holds.
