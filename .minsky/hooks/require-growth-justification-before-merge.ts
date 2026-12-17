@@ -123,7 +123,7 @@ export interface PerRuleViolation {
  *
  * The id segment is `[^/]+`, NOT `.+` (PR #2652 R1). The rules directory is
  * read by a NON-RECURSIVE `readdir` filtered on `.endsWith(".mdc")`
- * (`packages/domain/src/rules/operations/file-operations.ts`), so a nested
+ * (`packages/domain/src/rules/rule-service.ts`, `listRules`), so a nested
  * `.minsky/rules/sub/foo.mdc` is never loaded as a rule and can never appear in
  * `perRuleViolations`. A greedy capture would mint an id (`sub/foo`) that
  * matches no violation, so the PR would silently escape being billed for a real
