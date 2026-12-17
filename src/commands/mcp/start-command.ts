@@ -37,7 +37,8 @@ import {
   type ReadinessProbe,
   type ReadinessResult,
 } from "@minsky/domain/persistence/readiness-probe";
-import { buildMcpHealthResponse } from "../../mcp/health-payload";
+import { buildMcpHealthResponse, type McpRuntimeIdentity } from "../../mcp/health-payload";
+import { defaultLoadedBuildCommitDeps, resolveLoadedBuildCommit } from "../../mcp/source-freshness";
 import { resolveDeeplinkBridge } from "../../mcp/deeplink-bridge";
 import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
@@ -711,6 +712,17 @@ async function startHttpServer(
     }
   }
 
+  // mt#5336: read once, here at boot. A later checkout must not change what
+  // `/health` reports, because the running code does not change with it.
+  // `commit` is the LOADED build's commit (the launcher's build stamp for a
+  // bundle), never just the checkout's HEAD, which can name a merge a stale
+  // bundle does not contain. Unknown is omitted, not guessed.
+  const runtimeIdentity: McpRuntimeIdentity = {
+    commit: resolveLoadedBuildCommit(import.meta.dir, defaultLoadedBuildCommitDeps),
+    // `timeOrigin` is the process start in epoch ms, not this route's registration.
+    startedAt: new Date(performance.timeOrigin).toISOString(),
+  };
+
   app.get("/health", async (_req, res) => {
     // `container.get()` is synchronous by design: `AppServices["persistence"]`
     // is typed as a plain `BasePersistenceProvider`, not a Promise. All async
@@ -749,7 +761,8 @@ async function startHttpServer(
       persistenceHealth,
       new Date().toISOString(),
       readiness,
-      getPgRetryCounters()
+      getPgRetryCounters(),
+      runtimeIdentity
     );
     res.status(health.statusCode).json(health.body);
   });

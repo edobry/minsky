@@ -43,6 +43,12 @@ detector distinguishes assertions from mentions:
   deploy-assertion phrase ("deployed at", "serves at", ...), not from
   arbitrary prose mentions.
 
+**Hosts that are never domains.** `localhost`, single-label names, and IPv4
+literals (`127.0.0.1`, a LAN address) are not checked: none of them is a
+registrable domain, so "do we control this zone?" has no answer to give. A
+local deploy target such as the MCP daemon's `http://127.0.0.1:48765/health`
+therefore passes without an allowlist entry.
+
 **Allowlist (`infra/controlled-domains.json`):** apex domains (`apexes`,
 any sub-host passes — used for platform domains like `railway.app`,
 `github.io`, `ghcr.io` where our sub-host is provisioned to our account) and

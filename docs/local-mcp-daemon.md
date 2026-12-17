@@ -146,18 +146,26 @@ migrated config is never left pointing at nothing.
 `src/mcp/health-payload.test.ts` against the same builder the route calls. Renaming or removing a
 field fails a test rather than surfacing later as a downstream misread. The fields:
 
-| field         | meaning                                                                                                                          |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `status`      | `"ok"` / `"unhealthy"` — liveness, matching the status code                                                                      |
-| `ready`       | can it serve DB-backed work? See §Liveness is not readiness — **not** the same question                                          |
-| `service`     | `"minsky-mcp"` — the identity assertion below                                                                                    |
-| `server`      | `"Minsky MCP Server"`, retained for older diagnostics that read it                                                               |
-| `transport`   | `"http"` (this route exists only on the HTTP transport)                                                                          |
-| `persistence` | `{ mode, reason? }` — `connected` / `unconfigured` / `unavailable`                                                               |
-| `timestamp`   | ISO, when the response was built                                                                                                 |
-| `db`          | `"ok"` / `"degraded"` — live pool reachability. Present ONLY when `persistence.mode` is `connected`                              |
-| `dbCheck`     | `{ checkedAt, durationMs }` — when the probe behind `db` settled, and how long it took. Same condition as `db`                   |
-| `dbRetry`     | `{ saturationRetries, staleConnectionRetries, retriesExhausted, lastRetryAt }` — connection-retry outcomes since boot. See below |
+| field         | meaning                                                                                                                                             |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`      | `"ok"` / `"unhealthy"` — liveness, matching the status code                                                                                         |
+| `ready`       | can it serve DB-backed work? See §Liveness is not readiness — **not** the same question                                                             |
+| `service`     | `"minsky-mcp"` — the identity assertion below                                                                                                       |
+| `server`      | `"Minsky MCP Server"`, retained for older diagnostics that read it                                                                                  |
+| `transport`   | `"http"` (this route exists only on the HTTP transport)                                                                                             |
+| `persistence` | `{ mode, reason? }` — `connected` / `unconfigured` / `unavailable`                                                                                  |
+| `timestamp`   | ISO, when the response was built                                                                                                                    |
+| `db`          | `"ok"` / `"degraded"` — live pool reachability. Present ONLY when `persistence.mode` is `connected`                                                 |
+| `dbCheck`     | `{ checkedAt, durationMs }` — when the probe behind `db` settled, and how long it took. Same condition as `db`                                      |
+| `dbRetry`     | `{ saturationRetries, staleConnectionRetries, retriesExhausted, lastRetryAt }` — connection-retry outcomes since boot. See below                    |
+| `startedAt`   | ISO, when this process started                                                                                                                      |
+| `commit`      | commit the running build was made from: the bundle's build stamp, or the checkout HEAD for a source run; omitted when unknown. Not the current HEAD |
+
+`startedAt` and `commit` are what deploy verification reads: `services/minsky-mcp/deploy.config.ts`
+targets this endpoint, and `deployment_wait-for-latest` counts a merge live when the daemon started
+after it from a commit that contains it. `commit` lags the checkout's HEAD after a merge that touched
+no server source, because the daemon restarts only when a source root changed. That lag is
+correct: the code it serves did not change.
 
 `db` and `dbCheck` are a machine-readable rendering of the same probe that decides `ready` — nothing
 they say is absent from `ready` + `persistence.reason`, but `reason` is prose and the consumer
@@ -191,8 +199,11 @@ expected rates**:
 
 So do not infer a fault from a low retry rate: a "the rate dropped to zero" rule over a
 normally-zero signal cannot fail — it emits the same answer whether the mechanism is healthy or
-dead. The post-deploy monitor's check (d) reads `retriesExhausted` and treats an
-all-zero payload as _untested_ rather than healthy. The cockpit's `/api/health` carries the same
+dead. The scheduled post-deploy monitor cannot read these counters for the daemon:
+it runs on a GitHub runner and the daemon's `/health` is loopback-only, so it reports the daemon
+as unobserved. Read them from this machine with `curl http://127.0.0.1:48765/health`; for the
+services the monitor can reach, its check (d) reads `retriesExhausted` and treats an all-zero
+payload as _untested_ rather than healthy. The cockpit's `/api/health` carries the same
 field plus a `dbRecycle` sibling; see `docs/architecture/cockpit.md` §DB recovery-mechanism
 counters for the pair.
 

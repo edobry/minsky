@@ -18,7 +18,17 @@ import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe
 // custom/no-real-fs-in-tests rule stays satisfied without an exception).
 // Mirrors src/cockpit/health-contract.test.ts.
 import healthShapeFixtureJson from "../../contract/mcp-health-shape.json";
-import { buildMcpHealthResponse, MCP_HEALTH_SERVICE } from "./health-payload";
+import {
+  buildMcpHealthResponse,
+  MCP_HEALTH_SERVICE,
+  type McpRuntimeIdentity,
+} from "./health-payload";
+
+/** What the production route passes: the process's boot-time identity (mt#5336). */
+const IDENTITY: McpRuntimeIdentity = {
+  commit: "30a23ef217b986466c942a11543817d3be2e4f56",
+  startedAt: "2026-08-22T00:50:00.000Z",
+};
 
 interface HealthContract {
   fields: Record<string, string>;
@@ -280,7 +290,7 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
     // counters supplied. The contract's key set describes what a deployed
     // daemon emits, so a fixture that omits an argument production always
     // passes would be asserting a body no one ever receives.
-    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS)
+    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS, IDENTITY)
       .body as unknown as Record<string, unknown>;
 
     for (const [field, declaredType] of Object.entries(contract.conditionalFields)) {
@@ -294,7 +304,7 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
 
   test("the emitted key set is base + conditional, in both directions", () => {
     const contract = loadContract();
-    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS)
+    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS, IDENTITY)
       .body as unknown as Record<string, unknown>;
     const expected = [
       ...Object.keys(contract.fields),
@@ -349,5 +359,31 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
       const { body } = buildMcpHealthResponse(CONNECTED, NOW, probe);
       expect(["ok", "degraded"]).toContain(body.db);
     }
+  });
+});
+
+describe("MCP /health runtime identity (mt#5336)", () => {
+  test("reports the boot-time commit and start time it was given", () => {
+    const { body } = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, IDENTITY);
+    expect(body.commit).toBe(IDENTITY.commit ?? "");
+    expect(body.startedAt).toBe(IDENTITY.startedAt);
+  });
+
+  test("omits `commit` when git could not answer at boot, keeps `startedAt`", () => {
+    const body = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, {
+      commit: null,
+      startedAt: IDENTITY.startedAt,
+    }).body as unknown as Record<string, unknown>;
+    expect("commit" in body).toBe(false);
+    expect(body.startedAt).toBe(IDENTITY.startedAt);
+  });
+
+  test("a caller that supplies no identity gets neither field", () => {
+    const body = buildMcpHealthResponse(UNCONFIGURED, NOW).body as unknown as Record<
+      string,
+      unknown
+    >;
+    expect("commit" in body).toBe(false);
+    expect("startedAt" in body).toBe(false);
   });
 });
