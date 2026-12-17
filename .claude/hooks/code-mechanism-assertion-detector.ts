@@ -137,6 +137,7 @@ import type {
 } from "../../packages/domain/src/detectors/embedding-nomination";
 import { resolveNominationDeps } from "../../packages/domain/src/detectors/embedding-nomination-factory";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 // ---------------------------------------------------------------------------
 // Calibration gate — v1 is log-only, no injection
@@ -2054,7 +2055,7 @@ export const SYMBOL_FREE_SKIP_ENV_VAR = "MINSKY_SKIP_SYMBOL_FREE_CLAIMS";
 /** True when the operator has turned the symbol-free cohort off. */
 export function isSymbolFreeCohortDisabled(): boolean {
   const raw = process.env[SYMBOL_FREE_SKIP_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /** The exemplar sets a nomination pass should score this turn. */
@@ -2081,7 +2082,7 @@ export const RUNG2_NOMINATION_ENV_VAR = "MINSKY_CMA_RUNG2_NOMINATION";
 /** True when the operator has opted into the Rung-2 nomination path. */
 export function isRung2NominationEnabled(): boolean {
   const raw = process.env[RUNG2_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /**

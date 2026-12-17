@@ -206,9 +206,13 @@ export function PublishConversationDialog({
                 do its own. Found by looking at the rendered dialog.
               */}
               {exposureUnavailable ? (
-                <p className="text-xs text-destructive" role="alert" data-testid="share-no-exposure">
-                  Could not read this conversation, so there is nothing to show you about what
-                  would become public. Publishing is disabled until it loads.
+                <p
+                  className="text-xs text-destructive"
+                  role="alert"
+                  data-testid="share-no-exposure"
+                >
+                  Could not read this conversation, so there is nothing to show you about what would
+                  become public. Publishing is disabled until it loads.
                 </p>
               ) : null}
 

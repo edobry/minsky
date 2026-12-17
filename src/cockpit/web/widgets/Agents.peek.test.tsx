@@ -189,9 +189,7 @@ describe("Agents row expansion (mt#2912)", () => {
     // Collapsing the row tears the peek (and its WS connection) down again —
     // expanding it back open doesn't leak a second stale connection.
     fireEvent.click(screen.getByLabelText("Collapse drive view"));
-    await waitFor(() =>
-      expect(screen.queryByLabelText("Message to this session")).toBeNull()
-    );
+    await waitFor(() => expect(screen.queryByLabelText("Message to this session")).toBeNull());
   });
 
   test("a row with neither subagents nor a driven binding renders no expand affordance", async () => {

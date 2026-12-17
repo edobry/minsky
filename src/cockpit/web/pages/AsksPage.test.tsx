@@ -17,11 +17,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AsksPage, GroupSubjectBadge } from "./AsksPage";
 import type { AskItem } from "../widgets/AskDetail";
 import { ProjectProvider } from "../lib/project-context";
-import {
-  MINSKY_PROJECT,
-  PEEZOMBIE_PROJECT,
-  stubProjectsRoute,
-} from "../lib/test-support/projects";
+import { MINSKY_PROJECT, PEEZOMBIE_PROJECT, stubProjectsRoute } from "../lib/test-support/projects";
 
 const originalFetch = global.fetch;
 
@@ -284,9 +280,7 @@ describe("AsksPage resolved view (mt#4092)", () => {
     // the home page would start showing closed asks as things that need the
     // principal — the exact signal degradation this task must not cause, and
     // one no assertion about THIS page would catch.
-    const shared = queryClient.getQueryData(["asks", null]) as
-      | { asks: AskItem[] }
-      | undefined;
+    const shared = queryClient.getQueryData(["asks", null]) as { asks: AskItem[] } | undefined;
     expect(shared?.asks.map((a) => a.id)).toEqual([pending.id]);
   });
 

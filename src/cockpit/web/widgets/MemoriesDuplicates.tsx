@@ -98,9 +98,7 @@ export function MemoriesDuplicates() {
   }
 
   if (query.isError || query.data.state === "degraded") {
-    const reason = query.isError
-      ? query.error.message
-      : (query.data as { reason: string }).reason;
+    const reason = query.isError ? query.error.message : (query.data as { reason: string }).reason;
     return (
       <div
         role="alert"
@@ -128,15 +126,14 @@ export function MemoriesDuplicates() {
       <div className="rounded-md border border-border bg-card/60 px-2.5 py-2 text-xs">
         <p className="text-foreground">
           <span className="font-medium tabular-nums">{payload.totalRedundantRows}</span> redundant
-          records across{" "}
-          <span className="font-medium tabular-nums">{payload.totalGroups}</span> groups of
-          identical content.
+          records across <span className="font-medium tabular-nums">{payload.totalGroups}</span>{" "}
+          groups of identical content.
         </p>
         {/* Says plainly that nothing here acts, and where the deciding happens.
             Without this the read-only-ness reads as an oversight. */}
         <p className="text-muted-foreground mt-1">
-          This view only surfaces duplicates — it never deletes or supersedes one. The dedup key
-          and the cleanup belong to <span className="font-mono">mt#1619</span>, which measured a
+          This view only surfaces duplicates — it never deletes or supersedes one. The dedup key and
+          the cleanup belong to <span className="font-mono">mt#1619</span>, which measured a
           narrower population using a <span className="font-mono">(name, content)</span> key; the
           content-only key here also catches renamed copies, and the difference between the two is
           an input to that decision.

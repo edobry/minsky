@@ -57,6 +57,7 @@
 // deny is explicitly NOT in mt#3722.
 
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
 import { CANARY_MODE_ENV } from "./types";
 import type { ToolHookInput } from "./types";
@@ -433,8 +434,7 @@ export function buildSignatureWarning(result: ScanResult): string {
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_DUPLICATE_SIGNATURE_SCAN";
 
 function isOverridden(): boolean {
-  const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(process.env[OVERRIDE_ENV_VAR]);
 }
 
 /**

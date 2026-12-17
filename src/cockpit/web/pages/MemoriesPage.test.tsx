@@ -248,8 +248,8 @@ describe("MemoriesPage — facet rail multi-select (mt#4763 AT4)", () => {
     const { container, calls } = renderPage();
     await waitFor(() => expect(container.textContent).toContain("handoff"));
 
-    const handoffChip = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.textContent?.startsWith("handoff")
+    const handoffChip = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.startsWith("handoff")
     );
     expect(handoffChip).toBeTruthy();
     fireEvent.click(handoffChip as Element);
@@ -262,14 +262,16 @@ describe("MemoriesPage — facet rail multi-select (mt#4763 AT4)", () => {
       ).toBe(true);
     });
 
-    const cockpitChip = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.textContent?.startsWith("cockpit")
+    const cockpitChip = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.startsWith("cockpit")
     );
     expect(cockpitChip).toBeTruthy();
     fireEvent.click(cockpitChip as Element);
 
     await waitFor(() => {
-      const latest = [...calls].reverse().find((c) => c.startsWith("/api/widget/memories-list/data"));
+      const latest = [...calls]
+        .reverse()
+        .find((c) => c.startsWith("/api/widget/memories-list/data"));
       expect(latest).toContain("tags=handoff%2Ccockpit");
     });
   });
@@ -291,9 +293,7 @@ describe("MemoriesPage — Families view swap (mt#4763)", () => {
     await waitFor(() => {
       expect(calls.some((c) => c.startsWith("/api/widget/memories-families/data"))).toBe(true);
     });
-    await waitFor(() =>
-      expect(container.textContent).toContain("assertion-without-verification")
-    );
+    await waitFor(() => expect(container.textContent).toContain("assertion-without-verification"));
   });
 });
 

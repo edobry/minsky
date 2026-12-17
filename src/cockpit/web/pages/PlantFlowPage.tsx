@@ -98,8 +98,11 @@ import { PlantLegend } from "./plant-flow/PlantLegend";
 
 function PlantFlowCanvas() {
   const { data: readyCount, isLoading: readyLoading } = useReadyCount();
-  const { data: openAskCount, isLoading: openAskLoading, isError: openAskError } =
-    useOpenAskCount();
+  const {
+    data: openAskCount,
+    isLoading: openAskLoading,
+    isError: openAskError,
+  } = useOpenAskCount();
   const {
     data: backlogCounts,
     isLoading: backlogLoading,
@@ -121,7 +124,10 @@ function PlantFlowCanvas() {
   // replay-only vocabulary (honest-motion law).
   // -------------------------------------------------------------------------
   const [mode, setMode] = useState<PlantMode>("live");
-  const { data: eventRows, refetch: refetchLiveEvents } = useSystemEvents(undefined, mode === "live");
+  const { data: eventRows, refetch: refetchLiveEvents } = useSystemEvents(
+    undefined,
+    mode === "live"
+  );
   const engineRef = useRef(createGestureEngineState());
   const [activeGestures, setActiveGestures] = useState<{
     edgeDots: Record<string, { until: number; colorVar: string }>;
@@ -168,7 +174,9 @@ function PlantFlowCanvas() {
       gestureExpiryTimersRef.current.delete(timer);
       const now = Date.now();
       setActiveGestures((prev) => ({
-        edgeDots: Object.fromEntries(Object.entries(prev.edgeDots).filter(([, v]) => v.until > now)),
+        edgeDots: Object.fromEntries(
+          Object.entries(prev.edgeDots).filter(([, v]) => v.until > now)
+        ),
         edgeFlashes: Object.fromEntries(
           Object.entries(prev.edgeFlashes).filter(([, v]) => v.until > now)
         ),
@@ -195,7 +203,11 @@ function PlantFlowCanvas() {
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replaySchedule, setReplaySchedule] = useState<ReplayStep[]>([]);
   const [replayPlayheadIso, setReplayPlayheadIso] = useState<string | null>(null);
-  const replayEngineRef = useRef({ elapsedMs: 0, firedCount: 0, tickAnchor: null as number | null });
+  const replayEngineRef = useRef({
+    elapsedMs: 0,
+    firedCount: 0,
+    tickAnchor: null as number | null,
+  });
 
   const { data: replayEventRows } = useReplayEvents(mode === "replay" ? replayWindow : null);
 
@@ -528,9 +540,7 @@ export function PlantFlowPage() {
     >
       {/* Header */}
       <header className="flex items-baseline gap-4 px-[18px] py-[10px] border-b border-border flex-none">
-        <h1 className="text-sm font-mono font-semibold tracking-[0.04em] m-0">
-          MINSKY · PLANT
-        </h1>
+        <h1 className="text-sm font-mono font-semibold tracking-[0.04em] m-0">MINSKY · PLANT</h1>
         <span className="text-[11px] font-mono text-muted-foreground">
           v2 · node-link canvas · READY tank live · event-driven motion · idle-honest
         </span>

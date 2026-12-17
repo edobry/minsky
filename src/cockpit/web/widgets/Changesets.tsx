@@ -120,9 +120,7 @@ export function ChangesetRow({ item, onClick, showProjectBadge = false }: Change
       </span>
 
       {/* State chip */}
-      <span
-        className={`text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0 ${chip.cls}`}
-      >
+      <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0 ${chip.cls}`}>
         {chip.label}
       </span>
 

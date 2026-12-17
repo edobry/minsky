@@ -137,81 +137,81 @@ type ConversationViewCommonProps = {
 type ConversationViewProps = ConversationViewCommonProps &
   (
     | {
-      sessionId: ConversationId;
-      snapshot?: undefined;
-      className?: string;
-      /**
-       * Minsky workspace sessionId (WorkspaceId). When provided, `ConversationFetcher`
-       * opens the `GET /api/agents/:id/live-tail` SSE channel and appends new turns
-       * in real time alongside the DB snapshot. The id-spaces are distinct — this must
-       * NOT be the same string as `sessionId` (which is the harness agentSessionId).
-       *
-       * This is the pluggable live stream-source seam (mt#2232 Rung 1).
-       * Mutually exclusive with `liveByConversationId` — when both are set,
-       * this workspace-keyed channel takes precedence.
-       */
-      workspaceSessionId?: WorkspaceId;
-      /**
-       * Opt in to the conversation-keyed live-tail channel (mt#2749): when
-       * `true` (and `workspaceSessionId` is NOT set), `ConversationFetcher`
-       * opens `GET /api/conversation/:sessionId/live-tail` directly off
-       * `sessionId` — no workspace/cwd bridge required. Used by the
-       * conversation surface (`ConversationPage`, keyed by agentSessionId
-       * alone) where no workspace context exists at all.
-       */
-      liveByConversationId?: boolean;
-      drivenSessionId?: undefined;
-      drivenBlocks?: undefined;
-      /**
-       * Called once when the snapshot fetch resolves to a genuine "no
-       * transcript" 404 (mt#2769) — NOT for `wrong_id_space`, which has its
-       * own inline fail-loud surface and is a routing mistake, not an
-       * invalid entity. Lets a URL-routed host (e.g. `ConversationPage`)
-       * prune its own tab-strip entry for an unresolvable id.
-       */
-      onNotFound?: () => void;
-    }
-  | {
-      snapshot: SessionContextSnapshot;
-      sessionId?: undefined;
-      workspaceSessionId?: never;
-      liveByConversationId?: never;
-      onNotFound?: never;
-      className?: string;
-      drivenSessionId?: undefined;
-      drivenBlocks?: undefined;
-    }
-  | {
-      /**
-       * Driven-session id (mt#2751 Rung 2B — the `DrivenSessionRecord.localId`
-       * a `useDrivenSession` caller is connected to). Opt-in driven-source
-       * variant mirroring `liveByConversationId`'s shape: pass a distinct id +
-       * its accumulated blocks rather than a DB-fetched `sessionId`/`snapshot`.
-       * Unlike the other two variants, ConversationView does NOT own the data
-       * connection here — the caller's own `useDrivenSession(drivenSessionId)`
-       * call is the single source of truth (so composer/status UI siblings
-       * outside this component can share the same WebSocket), and its
-       * `blocks` are passed straight through as `drivenBlocks`.
-       */
-      drivenSessionId: string;
-      /** The `blocks` array from the caller's `useDrivenSession` hook. */
-      drivenBlocks: SessionContextSnapshotBlock[];
-      /**
-       * One-line record header (mt#4935, ADR-047 §Consequences) — the
-       * caller's `useDrivenSession(drivenSessionId).harnessKind`/`.authMode`,
-       * passed straight through (same "caller owns the data, this component
-       * only renders" contract as `drivenBlocks` above). Omitted or `null`
-       * renders no header line rather than a placeholder — the registry read
-       * that supplies these is best-effort and may not have resolved yet.
-       */
-      harnessKind?: string | null;
-      authMode?: string | null;
-      sessionId?: undefined;
-      snapshot?: undefined;
-      workspaceSessionId?: never;
-      liveByConversationId?: never;
-      className?: string;
-    }
+        sessionId: ConversationId;
+        snapshot?: undefined;
+        className?: string;
+        /**
+         * Minsky workspace sessionId (WorkspaceId). When provided, `ConversationFetcher`
+         * opens the `GET /api/agents/:id/live-tail` SSE channel and appends new turns
+         * in real time alongside the DB snapshot. The id-spaces are distinct — this must
+         * NOT be the same string as `sessionId` (which is the harness agentSessionId).
+         *
+         * This is the pluggable live stream-source seam (mt#2232 Rung 1).
+         * Mutually exclusive with `liveByConversationId` — when both are set,
+         * this workspace-keyed channel takes precedence.
+         */
+        workspaceSessionId?: WorkspaceId;
+        /**
+         * Opt in to the conversation-keyed live-tail channel (mt#2749): when
+         * `true` (and `workspaceSessionId` is NOT set), `ConversationFetcher`
+         * opens `GET /api/conversation/:sessionId/live-tail` directly off
+         * `sessionId` — no workspace/cwd bridge required. Used by the
+         * conversation surface (`ConversationPage`, keyed by agentSessionId
+         * alone) where no workspace context exists at all.
+         */
+        liveByConversationId?: boolean;
+        drivenSessionId?: undefined;
+        drivenBlocks?: undefined;
+        /**
+         * Called once when the snapshot fetch resolves to a genuine "no
+         * transcript" 404 (mt#2769) — NOT for `wrong_id_space`, which has its
+         * own inline fail-loud surface and is a routing mistake, not an
+         * invalid entity. Lets a URL-routed host (e.g. `ConversationPage`)
+         * prune its own tab-strip entry for an unresolvable id.
+         */
+        onNotFound?: () => void;
+      }
+    | {
+        snapshot: SessionContextSnapshot;
+        sessionId?: undefined;
+        workspaceSessionId?: never;
+        liveByConversationId?: never;
+        onNotFound?: never;
+        className?: string;
+        drivenSessionId?: undefined;
+        drivenBlocks?: undefined;
+      }
+    | {
+        /**
+         * Driven-session id (mt#2751 Rung 2B — the `DrivenSessionRecord.localId`
+         * a `useDrivenSession` caller is connected to). Opt-in driven-source
+         * variant mirroring `liveByConversationId`'s shape: pass a distinct id +
+         * its accumulated blocks rather than a DB-fetched `sessionId`/`snapshot`.
+         * Unlike the other two variants, ConversationView does NOT own the data
+         * connection here — the caller's own `useDrivenSession(drivenSessionId)`
+         * call is the single source of truth (so composer/status UI siblings
+         * outside this component can share the same WebSocket), and its
+         * `blocks` are passed straight through as `drivenBlocks`.
+         */
+        drivenSessionId: string;
+        /** The `blocks` array from the caller's `useDrivenSession` hook. */
+        drivenBlocks: SessionContextSnapshotBlock[];
+        /**
+         * One-line record header (mt#4935, ADR-047 §Consequences) — the
+         * caller's `useDrivenSession(drivenSessionId).harnessKind`/`.authMode`,
+         * passed straight through (same "caller owns the data, this component
+         * only renders" contract as `drivenBlocks` above). Omitted or `null`
+         * renders no header line rather than a placeholder — the registry read
+         * that supplies these is best-effort and may not have resolved yet.
+         */
+        harnessKind?: string | null;
+        authMode?: string | null;
+        sessionId?: undefined;
+        snapshot?: undefined;
+        workspaceSessionId?: never;
+        liveByConversationId?: never;
+        className?: string;
+      }
   );
 
 // ── Snapshot fetch — shared with ContextBlockView via lib/conversation-snapshot ──
@@ -1174,7 +1174,11 @@ function ConversationFetcher({
     }
     return (
       <>
-        <ErrorState prefix="Failed to load conversation" error={query.error} className={className} />
+        <ErrorState
+          prefix="Failed to load conversation"
+          error={query.error}
+          className={className}
+        />
         <ThreadFooter tail={tail} />
       </>
     );

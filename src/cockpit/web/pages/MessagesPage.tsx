@@ -174,7 +174,10 @@ function CorrelationBadge({
     );
   }
   return (
-    <span className="text-[10px] text-muted-foreground" data-testid="messages-correlation-unmatched">
+    <span
+      className="text-[10px] text-muted-foreground"
+      data-testid="messages-correlation-unmatched"
+    >
       {/* Never "undelivered" or "lost" — see the module docblock. */}
       {direction === "sent" ? "no delivery record found" : "no matching send found"}
     </span>
@@ -197,9 +200,7 @@ export function MessageRow({ entry }: { entry: PeerMessageFeedEntry }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs mb-1">
-        <span className="text-muted-foreground">
-          {entry.direction === "sent" ? "from" : "in"}
-        </span>
+        <span className="text-muted-foreground">{entry.direction === "sent" ? "from" : "in"}</span>
         <EntityRef type="conversation" id={entry.agentSessionId} />
         {entry.direction === "sent" && entry.recipient !== null ? (
           <>
@@ -307,10 +308,7 @@ export function MessagesPage() {
       {data !== undefined ? <CoverageNotice coverage={data.coverage} /> : null}
 
       {data?.status === "no-data" ? (
-        <div
-          className="rounded-md border border-border bg-card p-4"
-          data-testid="messages-empty"
-        >
+        <div className="rounded-md border border-border bg-card p-4" data-testid="messages-empty">
           <div className="text-sm font-medium text-foreground mb-1">
             No cross-session messages in this project
           </div>

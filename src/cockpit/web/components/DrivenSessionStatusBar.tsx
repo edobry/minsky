@@ -59,10 +59,13 @@ function statusLabel(status: DrivenSessionStatus): string {
   return TRANSPORT_LABEL[status];
 }
 
-function formatResultSummary(summary: DrivenSessionResultSummary | null | undefined): string | null {
+function formatResultSummary(
+  summary: DrivenSessionResultSummary | null | undefined
+): string | null {
   if (!summary) return null;
   const parts: string[] = [];
-  if (typeof summary.durationMs === "number") parts.push(`${(summary.durationMs / 1000).toFixed(1)}s`);
+  if (typeof summary.durationMs === "number")
+    parts.push(`${(summary.durationMs / 1000).toFixed(1)}s`);
   if (typeof summary.totalCostUsd === "number") parts.push(`$${summary.totalCostUsd.toFixed(4)}`);
   if (typeof summary.numTurns === "number") {
     parts.push(`${summary.numTurns} turn${summary.numTurns === 1 ? "" : "s"}`);
@@ -108,7 +111,9 @@ export function DrivenSessionStatusBar({
       {status === "unrecoverable" && (
         <span className="text-muted-foreground">· {NOT_RESUMABLE_NOTE}</span>
       )}
-      {status === "exited" && summaryText && <span className="text-muted-foreground">{summaryText}</span>}
+      {status === "exited" && summaryText && (
+        <span className="text-muted-foreground">{summaryText}</span>
+      )}
       {(status === "crashed" || status === "unrecoverable") && errorMessage && (
         <span className="text-destructive">{errorMessage}</span>
       )}

@@ -97,16 +97,17 @@ jobs:
       # see might have changed: bun.lock (a plugin or transitive version), the
       # config, and both ignore files. The trailing run id makes it a rolling
       # cache — `restore-keys` picks the newest entry for this config, and this
-      # run then saves its own.
+      # run then saves its own. The tsx prefix starts a fresh cache for the
+      # expanded file set without invalidating it on every component edit.
       #
       # Restored AFTER `bun install` so the install cannot disturb node_modules/.cache.
       - name: Cache Prettier results
         uses: actions/cache@v4
         with:
           path: node_modules/.cache/prettier
-          key: prettier-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-${{ github.run_id }}
+          key: prettier-tsx-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-${{ github.run_id }}
           restore-keys: |
-            prettier-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-
+            prettier-tsx-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-
 
       # mt#5285: without this step the cache above is restored and then matches
       # NOTHING. Observed on run 49946747376: "Cache restored from key …" followed
@@ -129,7 +130,7 @@ jobs:
       # control swapped quotes inside a comment, which Prettier does not
       # normalize, and so could not have failed — the import-line one can.)
       #
-      # Scoped to the tracked files of the four extensions `format:check` globs,
+      # Scoped to the tracked files matching the `format:check` glob,
       # and placed immediately before it. Nothing later in this job reads mtimes:
       # ESLint runs uncached, tsgo runs non-incremental, and the invariants read
       # `git ls-files`.
@@ -142,7 +143,7 @@ jobs:
         # `git ls-files` would otherwise be masked by xargs' own status.
         run: |
           set -o pipefail
-          git ls-files -z -- '*.ts' '*.js' '*.json' '*.md' | xargs -0 touch -d '2000-01-01T00:00:00Z'
+          git ls-files -z -- '*.ts' '*.tsx' '*.js' '*.json' '*.md' | xargs -0 touch -d '2000-01-01T00:00:00Z'
 
       - name: Check formatting
         run: bun run format:check
@@ -159,13 +160,13 @@ jobs:
       # ignores `build/` and the rule fixtures) and every .json/.md.
       #
       # If the rule is ever enabled for a file `format:check` does not glob
-      # (it is `**/*.ts` + `**/*.js` today; .tsx is formatted by neither), widen
+      # (the rule covers `**/*.ts` and `**/*.js` today), widen
       # `format:check` in the same change or drop this flag.
       - name: Lint (strict — fails on any warning)
         # Block scalar on purpose: the rule argument contains `: `, which ends a
         # plain YAML scalar.
         run: |
-          bun run lint:strict --rule 'prettier/prettier: off'
+          bun run lint:strict --concurrency 4 --rule 'prettier/prettier: off'
 
       # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
       # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since

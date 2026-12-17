@@ -44,7 +44,10 @@ function ev(overrides: Partial<SemanticEvent> = {}): SemanticEvent {
   };
 }
 
-function renderRibbon(events: SemanticEvent[], overrides: Partial<Parameters<typeof SessionFilmRibbon>[0]> = {}) {
+function renderRibbon(
+  events: SemanticEvent[],
+  overrides: Partial<Parameters<typeof SessionFilmRibbon>[0]> = {}
+) {
   stubEntityLabelFetch();
   const rows = groupEventsIntoBatchRows(events);
   const chapters = deriveChapters(events, rows);
@@ -235,9 +238,7 @@ describe("SessionFilmRibbon — actor-change marker (mt#3226 SC 2 / AT 2)", () =
     renderRibbon(events);
     const changedRow = screen.getByTestId("session-film-row-1");
     expect(changedRow.getAttribute("data-actor-change")).toBe("true");
-    expect(
-      changedRow.querySelector('[data-testid="session-film-actor-marker"]')
-    ).not.toBeNull();
+    expect(changedRow.querySelector('[data-testid="session-film-actor-marker"]')).not.toBeNull();
     const unchangedRow = screen.getByTestId("session-film-row-0");
     expect(unchangedRow.getAttribute("data-actor-change")).toBeNull();
   });
@@ -360,8 +361,19 @@ describe("SessionFilmRibbon — mt#3795: an absent field never claims the event 
 
   test("a batch member with no outcome reads 'unresolved' in the member list too", () => {
     const events: SemanticEvent[] = [
-      ev({ batchId: "b1", verb: "execute", target: { realm: "shell", id: "shell:ls" }, outcome: undefined, tEnd: undefined }),
-      ev({ batchId: "b1", verb: "execute", target: { realm: "shell", id: "shell:pwd" }, outcome: "ok" }),
+      ev({
+        batchId: "b1",
+        verb: "execute",
+        target: { realm: "shell", id: "shell:ls" },
+        outcome: undefined,
+        tEnd: undefined,
+      }),
+      ev({
+        batchId: "b1",
+        verb: "execute",
+        target: { realm: "shell", id: "shell:pwd" },
+        outcome: "ok",
+      }),
     ];
     renderRibbon(events);
     fireEvent.click(screen.getByTestId("session-film-row-0"));
@@ -467,7 +479,11 @@ describe("SessionFilmRibbon — start/end-of-session affordance (mt#3258 SC 1, m
 describe("SessionFilmRibbon — unknown-target fallback never leaks 'unknown:' (mt#3258 SC 3)", () => {
   test("a target that fell through the adapter's total fallback renders a clean muted label, never the literal 'unknown:' prefix", () => {
     const events: SemanticEvent[] = [
-      ev({ batchId: "b1", target: { realm: "unknown", id: "unknown:SomeNewTool" }, unmapped: true }),
+      ev({
+        batchId: "b1",
+        target: { realm: "unknown", id: "unknown:SomeNewTool" },
+        unmapped: true,
+      }),
     ];
     renderRibbon(events);
     const row = screen.getByTestId("session-film-row-0");
@@ -506,7 +522,10 @@ describe("SessionFilmRibbon — expanded row real content (mt#3262 SC 2 / SC 3 /
         } as unknown as Response;
       }
       // Entity-label / any other fetch degrades harmlessly (mirrors stubEntityLabelFetch).
-      return { ok: false, json: async () => ({ state: "degraded", reason: "not mocked" }) } as unknown as Response;
+      return {
+        ok: false,
+        json: async () => ({ state: "degraded", reason: "not mocked" }),
+      } as unknown as Response;
     }) as unknown as typeof fetch;
   }
 

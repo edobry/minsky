@@ -86,8 +86,16 @@ export function S4FutureNode(props: NodeProps<Node<S4FutureNodeData>>) {
   const fill = backlogTotal !== undefined ? Math.min(1, backlogTotal / BACKLOG_TANK_MAX) : 0;
   const fillPct = Math.round(fill * 100);
 
-  const planningLabel = backlogLoading ? "…" : backlogError || planningCount === undefined ? "—" : String(planningCount);
-  const todoLabel = backlogLoading ? "…" : backlogError || todoCount === undefined ? "—" : String(todoCount);
+  const planningLabel = backlogLoading
+    ? "…"
+    : backlogError || planningCount === undefined
+      ? "—"
+      : String(planningCount);
+  const todoLabel = backlogLoading
+    ? "…"
+    : backlogError || todoCount === undefined
+      ? "—"
+      : String(todoCount);
 
   // Deploy chip: reuses the mcp-server-status widget's already-computed
   // deploy.status (no new endpoint — mt#2590 constraint 2). null means the
@@ -205,14 +213,20 @@ export function S3ManagementNode(props: NodeProps<Node<S3ManagementNodeData>>) {
           sublabel={`alarm ${mcpThreshold}/24h`}
           needleFraction={gaugeFraction(mcpDisconnectCount ?? null, mcpThreshold)}
           setpointFraction={GAUGE_SETPOINT_FRACTION}
-          valueLabel={mcpDisconnectCount === null || mcpDisconnectCount === undefined ? "—" : String(mcpDisconnectCount)}
+          valueLabel={
+            mcpDisconnectCount === null || mcpDisconnectCount === undefined
+              ? "—"
+              : String(mcpDisconnectCount)
+          }
         />
         <MiniGaugeArc
           label="dispatch"
           sublabel={`alarm ${dispThreshold}/sess`}
           needleFraction={gaugeFraction(dispatchCount ?? null, dispThreshold)}
           setpointFraction={GAUGE_SETPOINT_FRACTION}
-          valueLabel={dispatchCount === null || dispatchCount === undefined ? "—" : String(dispatchCount)}
+          valueLabel={
+            dispatchCount === null || dispatchCount === undefined ? "—" : String(dispatchCount)
+          }
         />
         {/* attention_report has no HTTP surface today (mt#2590 documented
             gap) — honest flat placeholder rather than a faked reading. */}
@@ -229,7 +243,13 @@ export function S3ManagementNode(props: NodeProps<Node<S3ManagementNodeData>>) {
         {/* The 3★ scan sweep — one of the two canon-allowed idle animations
             (memory 8d3d4f06). CSS-driven (not SVG SMIL) so the global
             prefers-reduced-motion rule in index.css gates it. */}
-        <svg width="28" height="8" viewBox="0 0 28 8" aria-hidden="true" data-testid="vsm-scan-sweep">
+        <svg
+          width="28"
+          height="8"
+          viewBox="0 0 28 8"
+          aria-hidden="true"
+          data-testid="vsm-scan-sweep"
+        >
           <line
             x1="1"
             y1="4"

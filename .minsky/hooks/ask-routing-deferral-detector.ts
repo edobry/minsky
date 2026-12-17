@@ -35,6 +35,7 @@
 //      is unchanged.
 
 import { readInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -308,7 +309,7 @@ export const RUNG2_NOMINATION_ENV_VAR = "MINSKY_ARD_RUNG2_NOMINATION";
 /** True when the operator has opted into the Rung-2 nomination path. */
 export function isRung2NominationEnabled(): boolean {
   const raw = process.env[RUNG2_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /** Outcome of scoring ONE match context against the settled-decision exemplars. */
@@ -629,7 +630,7 @@ export const ACTIONABLES_NOMINATION_ENV_VAR = "MINSKY_ARD_ACTIONABLES_NOMINATION
 /** True when the operator has opted into the actionables-decision path. */
 export function isActionablesNominationEnabled(): boolean {
   const raw = process.env[ACTIONABLES_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /** Build the real-wired actionables-decision nominator. */

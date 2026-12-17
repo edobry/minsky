@@ -74,9 +74,9 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { getMinskyStateDir } from "@minsky/shared/paths";
+import { getMinskyStateDir, getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import {
   calibrationReviewStorePath,
   WATERMARK_STORE_FILENAME,
@@ -442,27 +442,15 @@ export type AskLookup =
  */
 export const ASK_STATE_STALENESS_MS = 30 * 60 * 1000;
 
-// Cache location — MUST match `src/cockpit/ask-state-cache.ts`
-// (ASK_STATE_CACHE_FILENAME + getStateDir). That module lives in a separate module graph and
-// cannot be imported here, so the path resolution is duplicated; keep the two in sync. This
-// mirrors `inject-prod-state.ts`, which carries the same duplication for the same reason.
+// Cache location — MUST match `src/cockpit/ask-state-cache.ts` (ASK_STATE_CACHE_FILENAME +
+// state-dir resolution). The state dir comes from the shared `getMinskyStateDirWithOverride`
+// (MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky), the same resolution
+// the producer uses. The filename is duplicated because that module lives in a separate module
+// graph and cannot be imported here; keep the two in sync. This mirrors `inject-prod-state.ts`.
 const ASK_STATE_CACHE_FILENAME = "ask-state-cache.json";
 
-/** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-function getStateDir(): string {
-  // MUST match the producer's path EXACTLY. cockpit getStateDir() (src/cockpit/lifecycle.ts)
-  // = MINSKY_STATE_DIR override, else getMinskyStateDir() from packages/shared/src/paths.ts =
-  //   join(XDG_STATE_HOME || join(process.env.HOME || homedir(), ".local/state"), "minsky").
-  // Note the `process.env.HOME || homedir()` precedence (paths.ts uses HOME first).
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || join(process.env["HOME"] || homedir(), ".local/state");
-  return join(xdgStateHome, "minsky");
-}
-
 export function getAskStateCachePath(): string {
-  return join(getStateDir(), ASK_STATE_CACHE_FILENAME);
+  return join(getMinskyStateDirWithOverride(), ASK_STATE_CACHE_FILENAME);
 }
 
 /** One resolved ask in the on-disk snapshot (mirrors `src/cockpit/ask-state-cache.ts`). */
@@ -731,9 +719,7 @@ function writeLastWarnedStore(path: string, store: LastWarnedStore): void {
 }
 
 function isOverrideTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(value);
 }
 
 // ---------------------------------------------------------------------------

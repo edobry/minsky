@@ -78,8 +78,8 @@ export function PlantLegend() {
             </div>
           </div>
           <div className="text-[8px] text-muted-foreground/70 leading-snug">
-            idle-honest: gestures fire only on real system events; breath and a
-            pending ask are the only ambient cues. READY is live; — = placeholder.
+            idle-honest: gestures fire only on real system events; breath and a pending ask are the
+            only ambient cues. READY is live; — = placeholder.
           </div>
         </div>
       )}

@@ -34,13 +34,7 @@ import {
   TRIAGE_DEGRADED_LABEL,
   type ProjectTriageResult,
 } from "../hooks/useProjectTriageSummaries";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "./ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 /**
  * Non-empty on purpose (mt#3347): Radix spells "no value" as `""`, so an item

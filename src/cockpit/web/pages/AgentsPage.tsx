@@ -22,10 +22,7 @@ import { Link } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { Agents } from "../widgets/Agents";
 import { useStartDrivenSession } from "../hooks/useStartDrivenSession";
-import {
-  NEW_CONVERSATION_DESCRIPTION,
-  NEW_CONVERSATION_LABEL,
-} from "../lib/new-conversation";
+import { NEW_CONVERSATION_DESCRIPTION, NEW_CONVERSATION_LABEL } from "../lib/new-conversation";
 
 function NewConversationPageButton() {
   const start = useStartDrivenSession();
