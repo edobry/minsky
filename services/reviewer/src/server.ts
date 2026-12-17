@@ -43,6 +43,7 @@ import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout
 import { getDb, type ReviewerDb } from "./db/client";
 import { applyMigrations } from "./db/migrate";
 import {
+  REVIEW_TRIGGER_ACTIONS,
   recoverPendingReviews,
   loadBootRecoveryConfig,
   createGithubPullRequestLookup,
@@ -957,17 +958,11 @@ export function createApp(
     }
   }
 
-  webhooks.on("pull_request.opened", async ({ id, payload }) => {
-    await handlePullRequestEvent(payload as PullRequestPayload, id);
-  });
-
-  webhooks.on("pull_request.synchronize", async ({ id, payload }) => {
-    await handlePullRequestEvent(payload as PullRequestPayload, id);
-  });
-
-  webhooks.on("pull_request.reopened", async ({ id, payload }) => {
-    await handlePullRequestEvent(payload as PullRequestPayload, id);
-  });
+  for (const action of REVIEW_TRIGGER_ACTIONS) {
+    webhooks.on(`pull_request.${action}`, async ({ id, payload }) => {
+      await handlePullRequestEvent(payload as PullRequestPayload, id);
+    });
+  }
 
   /**
    * Handle issue_comment.created events for /review comment commands (mt#2127).

@@ -501,11 +501,18 @@ async function recover(
 }
 
 describe("isReviewTriggerEvent", () => {
-  test("only opened, synchronize and reopened start a review", () => {
-    for (const action of ["opened", "synchronize", "reopened"]) {
+  test("recognizes review triggers and excludes unrelated pull request actions", () => {
+    for (const action of ["opened", "synchronize", "reopened", "ready_for_review"]) {
       expect(isReviewTriggerEvent(prRow(1, action))).toBe(true);
     }
-    for (const action of ["labeled", "edited", "closed", "assigned", undefined]) {
+    for (const action of [
+      "labeled",
+      "edited",
+      "closed",
+      "assigned",
+      "converted_to_draft",
+      undefined,
+    ]) {
       expect(isReviewTriggerEvent(prRow(1, action))).toBe(false);
     }
   });

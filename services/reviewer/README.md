@@ -5,7 +5,7 @@ Standalone Railway-deployed webhook service that posts adversarial PR reviews as
 ## Architecture
 
 ```
-GitHub PR opened / synchronized
+GitHub PR opened / synchronized / reopened / marked ready for review
     ↓ webhook (signed)
 Railway-hosted service (stateless, this package)
     ├─ Verify webhook signature (X-Hub-Signature-256)
@@ -401,7 +401,7 @@ Error and skip reasons are sanitized before posting to the PR. Only recognized s
 
 ### Draft PRs
 
-Draft PRs are skipped at all entry points — webhook handler, `/review` comment command, and `/retrigger` endpoint. No status comment is created for draft PRs.
+Draft PRs are skipped at all entry points — webhook handler, `/review` comment command, and `/retrigger` endpoint. No status comment is created for draft PRs. Marking a draft ready for review triggers a review of its current commit without requiring another push.
 
 ## In-flight marker: the current acquisition contract
 

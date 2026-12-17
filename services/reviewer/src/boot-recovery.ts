@@ -67,9 +67,8 @@
  *
  * ## Scope
  *
- * Recovery covers `pull_request` webhook events only (opened / synchronize /
- * reopened — the events `handlePullRequestEvent` in server.ts dispatches to
- * `startDetachedReview`). Deliveries with any other action are recorded too and
+ * Recovery covers the same `pull_request` actions as the live webhook handler.
+ * Deliveries with any other action are recorded too and
  * have no review to recover; they are marked `skipped`. A review-triggering
  * delivery is also skipped when the pull request is closed, when its head has
  * moved, or when that head has been reviewed since the delivery arrived. `issue_comment` (/review, /resolve) command
@@ -144,7 +143,12 @@ export function loadBootRecoveryConfig(): BootRecoveryConfig {
  * Every `pull_request` delivery is recorded, whatever its action; a `labeled`, `edited`
  * or `closed` delivery never had a review to interrupt.
  */
-const REVIEW_TRIGGER_ACTIONS: ReadonlySet<string> = new Set(["opened", "synchronize", "reopened"]);
+export const REVIEW_TRIGGER_ACTIONS = [
+  "opened",
+  "synchronize",
+  "reopened",
+  "ready_for_review",
+] as const;
 
 /** The stored event's `action`, or undefined when the body carries none. */
 export function eventAction(row: WebhookEventRecord): string | undefined {
@@ -154,7 +158,7 @@ export function eventAction(row: WebhookEventRecord): string | undefined {
 
 export function isReviewTriggerEvent(row: WebhookEventRecord): boolean {
   const action = eventAction(row);
-  return action !== undefined && REVIEW_TRIGGER_ACTIONS.has(action);
+  return REVIEW_TRIGGER_ACTIONS.some((trigger) => trigger === action);
 }
 
 /** Minimal shape read out of a persisted pull_request webhook body. */

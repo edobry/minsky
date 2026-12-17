@@ -57,11 +57,13 @@ const STUB_REVIEW_RESULT: ReviewResult = {
   tier: 3,
 };
 
-/** Build a minimal pull_request.opened payload. */
-function buildPRPayload(overrides: Partial<{ draft: boolean; prNumber: number }> = {}): string {
-  const { draft = false, prNumber = 42 } = overrides;
+/** Build a minimal pull_request payload. */
+function buildPRPayload(
+  overrides: Partial<{ action: string; draft: boolean; prNumber: number }> = {}
+): string {
+  const { action = "opened", draft = false, prNumber = 42 } = overrides;
   return JSON.stringify({
-    action: "opened",
+    action,
     pull_request: {
       number: prNumber,
       user: { login: "author" },
@@ -212,6 +214,25 @@ describe("webhook handler", () => {
 
     // Wait for the review to have been kicked off (resolveReview will be called)
     await reviewStarted;
+  });
+
+  test("reviews the existing head exactly once when a draft becomes ready without a push", async () => {
+    const reviews: Array<{ pr: number; sha?: string }> = [];
+    const { server: reviewer } = createApp(
+      BASE_CONFIG,
+      async (_cfg, _owner, _repo, pr, _author, _id, sha) => {
+        reviews.push({ pr, sha });
+        return STUB_REVIEW_RESULT;
+      }
+    );
+    try {
+      const url = `http://localhost:${reviewer.port}`;
+      const response = await sendWebhook(url, buildPRPayload({ action: "ready_for_review" }));
+      expect(response.status).toBe(200);
+      expect(reviews).toEqual([{ pr: 42, sha: "abc123" }]);
+    } finally {
+      reviewer.stop(true);
+    }
   });
 
   test("responds 400 when signature header is absent", async () => {
