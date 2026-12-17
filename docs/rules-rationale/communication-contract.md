@@ -1,6 +1,6 @@
 # Principal Communication Contract — extended rationale
 
-> Extracted from `.minsky/rules/communication-contract.mdc` (mt#3052 corpus trim). The compiled
+> Extracted from `.minsky/rules/communication-contract.mdc` (corpus trim). The compiled
 > rule corpus carries only the per-turn directive; this file holds the worked example, incident
 > recurrence history, and full deferred-scope rationale. Nothing here changes agent behavior —
 > the directive text in the rule is the complete behavioral contract.
@@ -33,8 +33,8 @@ run Opus. Dispatch context outranks model tier — the dispatcher sets the regis
 the dispatch prompt (see `subagent-routing.mdc` for the consuming side of this contract).
 
 **Temporary-mechanism budget.** Model tier is _asserted_ trust — fixed the moment a model is
-picked — not _accrued_ trust (a track record). The accrued-trust successor is `mt#2838`.
-Escalation budget: **2 wrong-register incidents within 14 days** escalates `mt#2838`'s priority (a
+picked — not _accrued_ trust (a track record). The accrued-trust successor (a track-record register input) is not built yet.
+Escalation budget: **2 wrong-register incidents within 14 days** escalates the priority of building it (a
 wrong-register incident = the principal manually re-registers a conversation because the default
 hid something needed or buried the signal in noise).
 
@@ -73,55 +73,50 @@ warrants reporting.
 
 ## Worked example: the 2026-07-08 originating incident
 
-Origin: `mt#2713` §Originating signal (the principal's multi-screen-report pushback this shape
-derives from; ids below are illustrative). "**What happened:** Two PRs merged
-([PR #1](minsky://changeset/1), [PR #2](minsky://changeset/2)); umbrella [mt#100](minsky://task/mt%23100) closed. **What you
+Origin: the principal's multi-screen-report pushback this shape
+derives from; ids below are illustrative. "**What happened:** Two PRs merged
+([PR #1](minsky://changeset/1), [PR #2](minsky://changeset/2)); umbrella [mt#NNNN](minsky://task/mt%23NNNN) closed. **What you
 need to know:** one judgment call — bypass-merged under a documented escape valve; no other
 exceptions. **What's next:** nothing pending." A partial turn folds status into "what happened"
 instead of a fourth heading.
 
 ## Decision artifacts lead with the decision — recurrence history
 
-Stated surface-generally on purpose: this family recurred four times in 14 days (2026-07-08 chat
-reports, 07-15 planning-gate output, 07-21 and 07-22 RFCs), each time on a surface whose own fix
-did not exist yet, because the norm had only ever been written per-surface. A new surface is
-covered by this clause the first time, not the second. Enforcement lives in the authoring skills
+Stated surface-generally on purpose: the failure arises on every surface that obtains a decision —
+chat reports, planning-gate output, RFCs — and a norm written per-surface leaves each new surface
+uncovered until it fails there first. A new surface is covered by this clause the first time. Enforcement lives in the authoring skills
 (`/draft-rfc` step 7, `/draft-adr` step 5, `engineering-writing §Decision artifacts lead with the
 decision` — which otherwise silently overrides this rule, being the more specific writing advice).
 
 ## Scope — full rationale
 
-This rule ships the Tier-1 turn-report contract, channel model, and (as of `mt#2867`, RFC Phase 2)
+This rule ships the Tier-1 turn-report contract, channel model, and (RFC Phase 2)
 the altitude register's default-derivation, override, continuity, and severity mechanics. It
 deliberately does **not** ship:
 
 - **Persisted per-conversation/task register state** (a session-record field or a cockpit
   control — file only if rule-tier proves insufficient; see the rule's `§Altitude register
 §Override`).
-- **Trust-accrual register input** (successor to the model-tier proxy, `mt#2838`).
-- **A Tier-2 digest** (RFC Phase 3, owned by `mt#2869`, depends on mt#2713, ambient-cockpit push
-  discipline with a pull-only-widget fallback).
-- **A calibration-first enforcement detector** (wall-of-text/shape-violation, Phase 3, owned by
-  `mt#2870`, depends on mt#2713 — per the ADR-024 ladder this rule is the cheapest-sufficient
+- **Trust-accrual register input** (successor to the model-tier proxy).
+- **A Tier-2 digest** (RFC Phase 3, a separate deliverable that depends on the Tier-1 contract:
+  ambient-cockpit push discipline with a pull-only-widget fallback).
+- **A calibration-first enforcement detector** (wall-of-text/shape-violation, Phase 3, a separate
+  deliverable that depends on the Tier-1 contract — per the ADR-024 ladder this rule is the cheapest-sufficient
   rung; the detector graduates only on calibration evidence).
 
 ## Severity transport binding (mt#3436)
 
 ### The incident
 
-2026-07-31, roughly 02:30–06:28Z: the reviewer bot's OpenAI credits were exhausted, so every
-review 429'd on "no credits remaining" — a remediation only the operator could perform (an
-OpenAI-billing top-up). The agent diagnosed the failure from logs, filed the incident record
-(mt#3433), created an ask (`cb89ecf1` / ask#6575) with the billing link and clear options, and
-reported the incident at full severity in chat per `§Severity pierces the register` above. Then
-it stopped. The ask ran on DEFAULT routing — `serviceStrategy: deadline-bound`,
-`transport: inbox`, suspended into the ask-hours window (as the record read at the time; mt#4427
-later established that the router's verdict never changed where an inbox-bound ask landed, and
-retired the suspend branches) — and no page went out. The operator
-found it roughly four hours later in chat scroll and said: "you should have messaged me on
-Telegram and really tried to get my attention." `mcp__minsky__principal_notify` — described in
-its own tool text as "send the principal a message on their configured channel (Telegram)" — sat
-unused in the tool list the entire time. Full incident writeup: mem#779.
+The reviewer bot's OpenAI credits are exhausted, so every review 429s on "no credits remaining" —
+a remediation only the operator can perform (an OpenAI-billing top-up). The agent diagnoses the
+failure from logs, files the incident record, creates an ask with the billing link and clear
+options, and reports the incident at full severity in chat per `§Severity pierces the register`
+above. Then it stops. The ask runs on DEFAULT routing and no page goes out, so the operator finds it
+hours later in chat scroll and says: "you should have messaged me on Telegram and really tried to
+get my attention." `mcp__minsky__principal_notify` — described in its own tool text as "send the
+principal a message on their configured channel (Telegram)" — sits unused in the tool list the
+entire time.
 
 ### Three root causes (mem#779)
 
@@ -131,14 +126,14 @@ unused in the tool list the entire time. Full incident writeup: mem#779.
    `user-preferences.mdc §Probe before deferring` names for tooling generally.
 2. **Severity informed the REPORT, not the ROUTING.** `§Severity pierces the register` correctly
    pierced the altitude register — the chat report was full-detail — but altitude and transport
-   are different axes, and `forceImmediate` was never set on the ask.
+   are different axes, and nothing on the ask escalated its transport.
 3. **No structural binding existed.** Nothing in the rule corpus, the ask router, or form-lint
    connected "production incident / operator-only remediation" to a transport requirement; the
    severity-trigger list governed reporting depth only.
 
 ### The ask-carries-decision / notify-carries-attention split
 
-Two Minsky primitives serve genuinely different jobs, and the incident happened because they were
+Two Minsky primitives serve genuinely different jobs, and the failure happens when they are
 treated as substitutes for each other:
 
 - **The ask (`asks_create`) carries the DECISION.** It is durable, structured, and queryable —
@@ -154,50 +149,50 @@ inbox/scroll. For a severity-triggered, operator-only blocker, both are required
 `principal_notify` page pointing at it (closes the discovery gap for a principal who has stepped
 away).
 
-**Both halves of that prescription have since been superseded, and the rule text reflects it.**
-mt#3595 folded the page into `severity: "incident"` on the ask itself (one notification, no
-separate `principal_notify` call). mt#4427 then retired the router's suspend branches — no ask is
-held for a window any more, so `forceImmediate` is a stored no-op and the rule no longer instructs
+**Both halves of that prescription are superseded, and the rule text reflects it.**
+The page is folded into `severity: "incident"` on the ask itself (one notification, no
+separate `principal_notify` call). The router's suspend branches are retired — no ask is
+held for a window, so `forceImmediate` is a stored no-op and the rule no longer instructs
 agents to pass it. The `missing-force-immediate` form-lint check (below) keeps its trigger for
-calibration continuity but its message now names `severity` as the whole instruction.
+calibration continuity but its message names `severity` as the whole instruction.
 
 ### Dedupe carve-out
 
 The page is redundant, and should be skipped, when the principal is ALREADY actively responding
-in the same conversation. The page exists for the walked-away case — exactly the shape of the
-originating incident, a multi-hour overnight gap — not for a principal who is already present and
+in the same conversation. The page exists for the walked-away case — exactly the shape of a
+multi-hour overnight gap — not for a principal who is already present and
 engaged; paging them mid-exchange adds noise without adding attention.
 
 ### Mechanical backstop (mt#3436)
 
 A rule amendment alone is advisory — nothing stops a future turn from repeating the incident. The
-`asks.create` form-lint (`packages/domain/src/ask/form-lint.ts`, the mt#3326 seam) adds a sixth,
+`asks.create` form-lint (`packages/domain/src/ask/form-lint.ts`, the form-lint seam) adds a sixth,
 calibration-first check: `missing-force-immediate` fires when `kind` is `authorization.approve` or
 `stuck.unblock`, the question matches incident vocabulary
 (`outage|down|credits|failing|production|incident|429`, case-insensitive), and `forceImmediate` is
-not set. Unlike the five mt#3326 checks, this one is deliberately **advisory-only** — it is
+not set. Unlike the five original checks, this one is deliberately **advisory-only** — it is
 excluded from `validateFormLintNotViolated`'s hard-reject boundary and only warns (recorded to
 `.minsky/ask-form-lint-calibration.jsonl`) — because it has no calibration evidence yet that
 authors ignore it. It graduates to blocking only if that evidence accumulates, per the same
-calibration-first ladder the five mt#3326 checks themselves went through before they escalated.
+calibration-first ladder the five original checks themselves went through before they escalated.
 
-That ladder is the default, not a requirement. mt#3477 later added a SEVENTH check
+That ladder is the default, not a requirement. A SEVENTH check
 (`missing-decision-options` — a `direction.decide` created with an absent or empty `options`
-array) directly to the blocking set, without a calibration term: unlike the vocabulary-matching
+array) sits directly in the blocking set, without a calibration term: unlike the vocabulary-matching
 check above, it has no false-positive class to measure, because an optionless `direction.decide`
 renders zero response buttons by construction. The ladder exists to accumulate evidence about a
 HEURISTIC's precision; a check whose precision is structural has nothing to accumulate.
 
 ### How the rule's transport instructions changed
 
-Moved here from the rule (mt#5267) so the rule states only the current instruction.
+Held here rather than in the rule, so the rule states only the current instruction.
 
-- **`forceImmediate` (retired by mt#4427).** The rule used to say to pass `forceImmediate: true`
+- **`forceImmediate` (retired).** The rule used to say to pass `forceImmediate: true`
   alongside the marker, because the flag controlled whether an ask waited for the next service
   window before landing in the inbox. The router's suspend branches were retired with the
-  service-window runtime (mt#4410, mt#4421, mt#4427), so no ask waits and the flag is a stored
+  service-window runtime, so no ask waits and the flag is a stored
   no-op.
-- **The marker routes (mt#3851).** The rule used to warn that marking a non-operator-routed ask was
+- **The marker routes.** The rule used to warn that marking a non-operator-routed ask was
   inert. That described a defect: `severity: "incident"` set a flag the router read to skip its
   policy phase and then ignored when picking a target, so five of the seven kinds
   (`capability.escalate`, `stuck.unblock`, `information.retrieve`, `coordination.notify`,
@@ -206,26 +201,23 @@ Moved here from the rule (mt#5267) so the rule states only the current instructi
 
 ### Cross-references
 
-mt#3433 (originating incident) · mem#779 (incident memory + interim discipline) · mt#3436 (this
-structural fix: rule + form-lint backstop) · mt#1596 / mt#2719 (service-side alert-sink — the
-sibling mechanism for SERVICE-detected incidents; this section covers the AGENT-detected path) ·
-`humility.mdc §Escalation packaging` (the ask's FORM discipline; this section adds the TRANSPORT
-half) · `packages/domain/src/ask/form-lint.ts` (the mechanical backstop's
-`missing-force-immediate` check) · mt#3326 (the form-lint hard-reject precedent this check
-deliberately does NOT join).
+The originating incident record and memory (incident memory + interim discipline) · the structural
+fix (rule + form-lint backstop) · the service-side alert-sink (the sibling mechanism for
+SERVICE-detected incidents; this section covers the AGENT-detected path) · `humility.mdc
+§Escalation packaging` (the ask's FORM discipline; this section adds the TRANSPORT half) ·
+`packages/domain/src/ask/form-lint.ts` (the mechanical backstop's `missing-force-immediate` check) ·
+the form-lint hard-reject precedent this check deliberately does NOT join.
 
 ## Register of delivery (mt#3287)
 
 The Tier-1 contract specifies what a report contains and where detail lives; this section
-specifies how it reads. Origin: 2026-07-28 incident (conversation `415e072e`) — turn-end reports
-rendered routine task-tracker edits as drama; the principal's read: "a weird, Claude-specific
-stylistic AI voice … conspiratorial, almost … This isn't engineering writing." Third recurrence
-of the AI-voice family: 2026-06-24 (session `aa262f89`: cadence uniformity, reveal-signposting,
-faux-profound closers) and 2026-07-17 (session `fd888bf7`: contrastive reframes,
-metronome/aphorism cadence — "mimics insight without providing any") both diagnosed the same
-disease, but every fix landed on the ARTIFACT surface (`engineering-writing`'s AI-voice-tells
-checklist; mt#2899's structural-tier upgrade to it), which chat never loads. This section is the
-chat-surface register spec; mt#2899 remains the artifact-surface sibling.
+specifies how it reads. The failure it prevents: turn-end reports that render routine task-tracker
+edits as drama; the principal's read: "a weird, Claude-specific stylistic AI voice … conspiratorial,
+almost … This isn't engineering writing." The AI-voice family also includes cadence uniformity,
+reveal-signposting, faux-profound closers, contrastive reframes, and metronome/aphorism cadence
+("mimics insight without providing any"). Fixes to the family land on the ARTIFACT surface
+(`engineering-writing`'s AI-voice-tells checklist, with its structural-tier upgrade), which chat
+never loads. This section is the chat-surface register spec; the artifact checklist is its sibling.
 
 ### The structural-tier tells
 
@@ -250,47 +242,47 @@ fix decouples them: surfacing a call is one flat declarative sentence carrying i
 
 ### Worked pair (from the originating incident)
 
-Flagged: "**One judgment call worth your attention:** mt#3138 states that re-kinding to
+Flagged: "**One judgment call worth your attention:** mt#NNNN states that re-kinding to
 `umbrella` is _not_ a safe workaround … I did it anyway. It was safe here for a specific
 checkable reason …" — a reveal arc plus an attention bid wrapped around a rule-compliant edit.
 
-Accepted rewrite (same content, flat): "mt#3138 warns re-kinding can strand a task (mt#3137).
+Accepted rewrite (same content, flat): "mt#NNNN warns re-kinding can strand a task (mt#MMMM).
 That risk didn't apply here: PLANNING is legal in both state machines, and the successful
 transition afterward confirmed it."
 
 ### Escalation budget
 
 Per `work-completion §Temporary mechanism budget`: 2+ principal flags of dramatic register
-within 14 days of this amendment landing means rule-tier is insufficient — escalate to a
-log-only detector in the wall-of-text calibration-first pattern (mt#3112 is the structural
-template; candidate heuristics: bolded lead-in density per report, punch-fragment count,
+within 14 days means rule-tier is insufficient — escalate to a
+log-only detector in the wall-of-text calibration-first pattern (the wall-of-text detector is the
+structural template; candidate heuristics: bolded lead-in density per report, punch-fragment count,
 known closer-phrase list). Do not build the detector before that threshold trips.
 
 ### Growth accounting (mt#3287, 2026-07-28)
 
 This section exists in docs (not the rule) precisely to keep the always-loaded rule small.
-Measured at amendment time: source rule `communication-contract.mdc` 7,927 → 9,203 bytes
+The register amendment grew the source rule `communication-contract.mdc` 7,927 → 9,203 bytes
 (+1,276); compiled `CLAUDE.md` 80,832 → 82,294 bytes (+1,462) — under the 2,000-byte
 growth-justification gate threshold (`hook-files.mdc`), and far under the compile budget the
-mt#3052/mt#3087 trims restored (CLAUDE.md had previously run ~137-141KB). Tier justification:
+corpus trims restored (before the trims CLAUDE.md ran ~137-141KB). Tier justification:
 the amendment revises an existing `alwaysApply` rule in place, and turn-report composition is
-per-turn discipline (mt#2874/mt#1876 admission criterion).
+per-turn discipline (the rule-admission criterion).
 
 ## Generation-time enforcement for scope-boundary answers (mt#3985)
 
 ### The decision: prose, not a detector
 
-R6 of `family:principal-altitude` (mem#664) landed on ordinary conversational answering — the
-agent re-argued a dependency's substance instead of stating what the thread needed and stopping.
-The family's only enforcement-tier fix is the wall-of-text detector (mt#2870/mt#3112), and it is
-Stop-time: it measures the PRIOR turn from the NEXT turn's context. It fired accurately elsewhere
-in the R6 session and was irrelevant to the violation itself — a Stop-time signal cannot prevent
+The failure (`family:principal-altitude`) is ordinary conversational answering — the
+agent re-argues a dependency's substance instead of stating what the thread needed and stopping.
+The family's only enforcement-tier fix is the wall-of-text detector, and it is
+Stop-time: it measures the PRIOR turn from the NEXT turn's context. In the session that exposed this failure it fired accurately on other turns and was irrelevant to
+this one — a Stop-time signal cannot prevent
 a generation-time failure by construction, not by gap.
 
 No generation-time mechanism fits. The violation has no checkable surface property: not length
 (the reply that re-argued hook latency was not egregiously long), not a keyword list (there is no
 fixed vocabulary for "substance owned elsewhere" — it differs every time), not a template
-mismatch (this was a plain answer, not a mis-filled report). Distinguishing "context this thread
+mismatch (it is a plain answer, not a mis-filled report). Distinguishing "context this thread
 actually needs" from "a dependency's substance that belongs to another owner" requires knowing
 the current thread's scope and who owns the adjacent concern — a judgment call about
 conversational boundaries, not a property of the text. This is a deliberate prose-tier choice per
@@ -300,18 +292,17 @@ more mechanical tier was found to fall back to.
 
 ### What would change the decision
 
-A third recurrence inside `mt#2838`'s wrong-register budget (2 incidents / 14 days) is evidence
+Recurrence within the wrong-register budget (2 incidents / 14 days) is evidence
 the rule text alone is insufficient — not evidence a detector is now findable, since the reason
 none fits (a judgment call, not a surface property) does not change with recurrence count. The
 next escalation, if warranted, is generation-time steering (e.g. a mid-turn nudge), not another
-post-hoc scan — untried, not recommended here, and out of this task's scope to build
-speculatively.
+post-hoc scan — untried, not recommended here, and not built speculatively.
 
 ## A message about how you are communicating (mt#4531)
 
 Rule: `communication-contract.mdc §A message about how you are communicating authorizes nothing`.
 
-**The incident (R7, mem#664, 2026-08-24).** After the principal wrote _"you need to be way more
+**The failure this prevents.** After the principal wrote _"you need to be way more
 concise. This is way too much information. I cannot process all of this. We already have
 communication style guidelines don't we? Why are you talking this way?"_, the agent acknowledged in
 two sentences, invoked a skill and resumed tool work. The principal's next message: _"Okay, no, I
@@ -320,7 +311,7 @@ corroborates it exactly — that turn carried 38 + 5 words of prose and 10 tool 
 
 **Why the pull is strong here specifically.** The complaint interrupts work that feels urgent, and
 it arrives with no explicit stop instruction, so "acknowledge and continue" reads as efficient.
-Aggravating in R7: the `ask-routing-deferral` detector had fired on the agent's prior question, so
+Aggravating: the `ask-routing-deferral` detector had fired on the agent's prior question, so
 at the exact moment the principal wanted fewer words and no action, a live advisory was pushing
 toward action. Two advisories pulled opposite ways and the wrong one won. That is what the
 precedence half of the rule settles.
@@ -331,26 +322,24 @@ obvious place — the conflicting pull originates there — and it is the wrong 
 `registry-prompt-scan-guards.ts` records that number as an exact measurement of the saturated
 render, states that raising it again is not the fix (trimming the prose is), and notes that raising
 it cascades into `MERGED_CONTEXT_BUDGET_CHARS`. The same comment warns off redesigning that payload
-while mt#4201 / mt#3932 / mt#4175 are in flight on what makes the detector FIRE. And the rule is
+while work on what makes the detector FIRE is in flight. And the rule is
 always-loaded, so it is already in context whenever the detector fires — a second copy would cost
 ~142 chars per fire plus a budget cascade to say something the reader already has. The pointer
 lives in `hook-observers.mdc`'s entry for the detector and at its `buildReminder` call site.
 
 ### Revisited after R7 (mt#4531, 2026-08-25): the prose choice stands, and one premise above is now wrong
 
-R7 arrived thirteen days after this decision shipped, and the task that filed it claimed the
-recurrence falsified "deliberately prose, not a default." **It does not.** R7 is a different
-surface — a turn-end report that ran long, not a scope-boundary answer — so it is not a test of the
-decision recorded here, which is scoped to "substance owned elsewhere." Read the paragraphs above
-as still current on their own subject.
+A turn-end report that runs long is a different surface from a scope-boundary answer, so it is
+not a test of the decision recorded above, which is scoped to "substance owned elsewhere"; the
+prose choice stands. Read the paragraphs above as current on their own subject.
 
-**What R7 does correct is a factual premise stated above**: _"The family's only enforcement-tier
-fix is the wall-of-text detector … and it fired accurately elsewhere in the R6 session."_ The
-accuracy claim was inherited rather than checked. Replaying the R7 session showed the detector
-measuring only the FINAL assistant block of a turn, so a 597-word wall sitting in the FIRST block
-of an 854-word turn measured as 110 words and produced no fire at all. It was not a Stop-time
-signal arriving too late; on that turn it was a signal that could not see the thing it was built to
-see. mt#4531 fixed the measured unit (largest block, chosen by replaying 2574 turns).
+**One premise above is corrected**: _"The family's only enforcement-tier fix is the wall-of-text
+detector … and it fired accurately elsewhere in the R6 session."_ The accuracy claim was inherited
+rather than checked. The detector measured only the FINAL assistant block of a turn, so a 597-word
+wall sitting in the FIRST block of an 854-word turn measured as 110 words and produced no fire at
+all. It was not a Stop-time signal arriving too late; on that turn it was a signal that could not
+see the thing it was built to see. The measured unit is now the largest block (chosen by replaying
+2574 turns).
 
 **Two consequences for this section's reasoning, in opposite directions.** The Stop-time limit it
 names is real and unchanged — a post-hoc scan still cannot prevent a generation-time failure. But
@@ -360,35 +349,35 @@ measurement defect is exactly the kind of thing a "no mechanism fits" conclusion
 against before it is recorded. The prose tier stands here; the lesson is that the SURVEY behind a
 tier decision deserves the same verification as the decision.
 
-**Also corrected: R7 is not evidence that an advisory carries no weight at generation time.** The
-original filing said the detector fired and three more over-budget turns followed. The transcript
-shows one fire, and the three turns after it measured 110, 5 and 152 words at the final block — the
-reminder was COMPLIED WITH, narrowly, while total turn prose rose. mem#664's R7 entry carries the
-correction.
+**Also corrected: a long-report recurrence is not evidence that an advisory carries no weight at
+generation time.** An early reading said the detector fired and three more over-budget turns
+followed. The transcript shows one fire, and the three turns after it measured 110, 5 and 152 words
+at the final block — the reminder was COMPLIED WITH, narrowly, while total turn prose rose.
 
 ### Widened to questions about the agent's own decisions (mt#5267, 2026-12-16)
 
-The section's trigger was "the subject is your own communication". On 2026-12-16 (mt#5249 /
-PR #3823) the principal asked "who decided that? why did you do that?" about a default the agent
-had shipped, and later "why mention smee?". Those messages arrived mid-turn, beside tool results.
-The agent kept editing and replied with status lines ("Smee line removed") until the principal
-wrote "i asked you a question". The questions were about a DECISION, not about communication, so
-the shipped trigger did not match; the mid-turn delivery made them easy to treat as background.
+The section's trigger is "the subject is your own communication", and the failure is wider. The
+principal asks "who decided that? why did you do that?" about a default the agent shipped, and
+later "why mention smee?". Those messages arrive mid-turn, beside tool results. The agent keeps
+editing and replies with status lines ("Smee line removed") until the principal writes "i asked you
+a question". The questions are about a DECISION, not about communication, so a
+communication-only trigger does not match; the mid-turn delivery makes them easy to treat as
+background.
 
-The rule now covers both: a direct question about something the agent did or decided is answered
-in prose before any state-changing tool call, and a mid-turn message carries the same weight as a
-turn-opening one. "Why X?" is explicitly not "undo X", because the incident's other failure was
-reacting to a question with an edit. Recorded in mem#1396.
+The rule therefore covers both: a direct question about something the agent did or decided is
+answered in prose before any state-changing tool call, and a mid-turn message carries the same
+weight as a turn-opening one. "Why X?" is explicitly not "undo X", because the failure's other half
+is reacting to a question with an edit.
 
 Tier stays prose: whether a reply answers a question is a reading judgment, not statically
 decidable, and no detector can test it. Revisit on recurrence.
 
 ### Cross-references
 
-mem#664 (family root, R1–R7) · mt#2870/mt#3112 (the one enforcement-tier fix that exists, and its
-Stop-time limit) · mt#4531 (the R7 measurement fix; ADR-031 amendment) · mt#4540 (the
-depth-request override R7 also implicates) · mt#2838 (wrong-register escalation budget) ·
-`/retrospective` step 4 (tier selection discipline).
+The principal-altitude family root memory · the wall-of-text detector (the one enforcement-tier
+fix that exists, and its Stop-time limit) · the largest-block measurement fix and the ADR-031
+amendment · the depth-request override the recurrence also implicates · the wrong-register
+escalation budget · `/retrospective` step 4 (tier selection discipline).
 
 ## The terminal actionables block (mt#4443)
 
@@ -408,25 +397,25 @@ report could be judged against in opposite directions.
 
 ### Engaging mem#664 — the six failed prose fixes
 
-mem#664 records `family:principal-altitude`'s R1 through R6, all DONE, all of which failed to
+The family memory records six prior fixes for `family:principal-altitude`, all of which failed to
 contain principal-facing information landing at the wrong altitude. Its own diagnosis for WHY
 prose fixes kept failing is explicit: _"the family kept spawning new surfaces because the norm was
 never stated surface-generally"_ — recurrences moved to gate output, RFC bodies, closeout reports,
 and ordinary conversational answering, surfaces none of the six fixes named.
 
-The mt#4443 spec's defense for shipping a seventh prose change is a granularity claim: the six
+The defense for shipping a seventh prose change is a granularity claim: the six
 failed fixes required running discipline across an entire report (plain-language-first
 throughout, avoid narrative tells throughout, stay under a word budget throughout) — many small
 decisions, each cheap to skip under pressure — while the terminal block is one compositional
 decision, made once, at the natural pause of turn-end.
 
 **Checking the claim against the record rather than accepting it:** the family's very first fix,
-mt#2713 (R1), was ALSO a compositional, turn-end structural change — the three-part BLUF ordering
-— and the family still produced five further recurrences afterward, including one (R4,
-2026-07-22) on the SAME surface (a chat turn-end report) about one week later. On inspection,
-though, R4(a)'s specific defect was a word-budget overrun and label-led framing — axes that
-mt#2801 and mt#3287 fixed LATER, not the three-part ordering mt#2713 shipped — so R4 is not
-literally "the same fix decaying on its own terms." mem#664's own causal account (surface
+the Tier-1 contract, was ALSO a compositional, turn-end structural change — the three-part BLUF
+ordering — and the family still produced five further failures afterward, including one on the
+SAME surface (a chat turn-end report) about a week later. On inspection, though, that failure's
+specific defect was a word-budget overrun and label-led framing — axes that the
+plain-language-first and register-of-delivery fixes address, not the three-part ordering — so it is
+not literally "the same fix decaying on its own terms." The family memory's own causal account (surface
 enumeration, not utterance granularity) is the stronger explanation for why the family recurred,
 and it does not obviously predict that a compositional fix is safer than a running one.
 
@@ -435,7 +424,7 @@ sufficient by this record.** It is plausible — a single decision at a natural 
 ask than continuous vigilance — but the corpus has not yet tested that specific shape and failed,
 so absence-of-failure is not evidence of success either. This is why the rule text does not claim
 the argument settles anything: the escalation threshold (2 reports of buried actionables in 14
-days → record it on mt#4439 as evidence) is the actual check, not the granularity argument. Ship
+days → record it as evidence on the composition-layer design) is the actual check, not the granularity argument. Ship
 this as what it is — a cheap, falsifiable, interim measure — not as a fix the corpus has reason to
 expect will hold.
 
@@ -445,7 +434,7 @@ Despite the above, shipping is still the right call, for reasons independent of 
 argument:
 
 1. **The cost of being wrong is low and bounded.** If the block decays like its predecessors, the
-   escalation threshold catches it within two incidents and routes the finding to mt#4439 — the
+   escalation threshold catches it within two incidents and routes the finding to the composition-layer
    design already in flight — rather than spawning an eighth ad hoc prose patch.
 2. **It costs two rule edits and is trivially reversible.** Unlike the six prior fixes, this one is
    explicitly labelled interim in its own text, so a future editor is not misled into treating it
@@ -455,8 +444,8 @@ argument:
 
 ### Cross-references
 
-mem#664 (`family:principal-altitude`, R1–R6, all fixes DONE) · mt#4439 (the composition-layer RFC
-this is the interim of) · mt#4442 (the umbrella workstream) · `work-completion.mdc §Temporary
+The principal-altitude family root memory (six prior fixes) · the composition-layer RFC this is
+the interim of · `work-completion.mdc §Temporary
 mechanism budget` (the escalation-threshold discipline this follows).
 
 ## The composition layer — register/volume vs channel/sort (mt#4439)
@@ -468,24 +457,24 @@ it, so that a later reader cannot collapse the two and "fix" a sorting complaint
 register down.
 
 Full design: **RFC: The composition layer — a delivery boundary for the agent↔principal channel**
-(Notion `3c6937f0-3cb4-81dc-95d0-d6cdf59dfaee`), Draft 2026-08-24. Task record: mt#4439.
+(Notion `3c6937f0-3cb4-81dc-95d0-d6cdf59dfaee`), Draft.
 
 ### The two axes, stated so they cannot be conflated
 
-- **Register / volume (SHIPPED, mt#2867).** How much is said. A verbose report and a terse report
+- **Register / volume (SHIPPED).** How much is said. A verbose report and a terse report
   differ on this axis.
 - **Channel / sort (THIS, open).** Whether an utterance is working-noise or composed delivery. A
   verbose composed report and a terse composed report are BOTH composed; a wall of
   thinking-while-working is composed at NEITHER volume.
 
-**The one-sentence test** (an acceptance criterion of mt#4439): turning the register down makes the
-stream shorter without making it sorted — which is why the register shipping in July did not
-prevent the complaint that arrived on 2026-08-22.
+**The one-sentence test** (an acceptance criterion of the composition-layer design): turning the
+register down makes the stream shorter without making it sorted — which is why a volume register
+does not prevent a sorting complaint.
 
 ### The principal's brief, verbatim — including the correction
 
-The task was first filed on the diagnosis _"he reads to the end, so put actionables at the end."_
-**He corrected that himself, the same day**, and the correction is preserved here because inheriting
+A tempting diagnosis is _"he reads to the end, so put actionables at the end."_
+**The principal corrected that himself**, and the correction is preserved here because inheriting
 the original framing would re-derive the wrong fix:
 
 > _"The fact that I read to the end is a consequence. It's a contingent consequence of the way that
@@ -542,7 +531,7 @@ transferable content is the coaching, not the label.
 The middle row is speech-shaped and addressed (so not CoT) and unsorted and uncomposed (so not
 delivery). **It enters the delivery channel because that is the only channel it can reach.**
 
-mt#4441's survey recut this by **value half-life** rather than audience, which exposes a fourth
+The CSCW / agent-framework survey recut this by **value half-life** rather than audience, which exposes a fourth
 class the audience cut leaves homeless: **durable content emitted mid-work** ("the prod config was
 already broken") — not narration, because it does not expire; not composed delivery, because nobody
 packaged it. Under half-life it defines composition's job: **composition is the act of sweeping the
@@ -557,19 +546,19 @@ discharges the brief.
 
 ### Cross-references
 
-mt#4439 (the design) · mt#4441 (the CSCW / agent-framework survey that corrected it) · mt#4443
-(§The terminal actionables block — the interim this retires) · mt#4026 (surface declaration, a
-prerequisite for the two-renderer split) · mt#2531 (fatigued compressor) · mt#4444 (Suchman's
-double-edge, principal-reserved) · mem#903 (the 2026-08-08 narration-theatre correction).
+The composition-layer design · the CSCW / agent-framework survey that corrected it · §The terminal
+actionables block (the interim this retires) · surface declaration (a prerequisite for the
+two-renderer split) · the fatigued compressor · Suchman's double-edge (principal-reserved) · the
+narration-theatre correction.
 
 ## Cross-references
 
-`user-preferences.mdc §Plain-language first` (mt#2801) · `§Progress heartbeats` (mt#2824) ·
+`user-preferences.mdc §Plain-language first` · `§Progress heartbeats` ·
 `cockpit-deeplinks.mdc` · `humility.mdc §Escalation packaging` · `decision-defaults.mdc` ·
 `subagent-routing.mdc §Escalation to Opus` (dispatch-context register carve-out; sets the register
-on the consuming side) · `mt#1034` / `docs/architecture/adr-008-attention-allocation-subsystem.md`
-· `mt#2713` (Tier-1 contract, this rule's origin) · `mt#2867` (altitude register) ·
-`mt#2838` (trust-accrual successor to model tier) · `mt#2869` (Tier-2 digest) · `mt#2870`
-(enforcement detector) · `mt#2258` (umbrella) · `mt#3287` (register of delivery) · `mt#2899`
-(artifact-surface sibling, `engineering-writing` skill) · `mt#3436` (severity transport binding) ·
-`mt#3433` (originating incident) · `mem#779` (incident memory).
+on the consuming side) · the Ask subsystem
+(`docs/architecture/adr-008-attention-allocation-subsystem.md`) · the Tier-1 contract (this rule's
+origin) · the altitude register · the trust-accrual successor to model tier · the Tier-2 digest ·
+the enforcement detector · the principal-attention-scarcity umbrella · the register of delivery ·
+the artifact-surface sibling (`engineering-writing` skill) · the severity transport binding · the
+originating incident and its memory.

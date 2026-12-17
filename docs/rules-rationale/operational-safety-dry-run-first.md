@@ -1,20 +1,19 @@
 # Operational Safety: Dry-Run First — extended rationale
 
-> Extracted from `.minsky/rules/operational-safety-dry-run-first.mdc` (mt#3087 corpus trim,
-> Phase 4). The compiled rule corpus carries the requirements, the >10-record threshold, and the
-> dry-run scope-match STOP rule verbatim; this file holds the originating incident and the fuller
-> primitive mechanics. Nothing here changes agent behavior — the directive text in the rule is
+> Extracted from `.minsky/rules/operational-safety-dry-run-first.mdc` (corpus trim). The
+> compiled rule corpus carries the requirements, the >10-record threshold, and the dry-run
+> scope-match STOP rule verbatim; this file holds the motivating failure and the fuller primitive
+> mechanics. Nothing here changes agent behavior — the directive text in the rule is
 > the complete behavioral contract.
 
 ## Dry-run scope-match check — originating incident
 
-**Originating incident (2026-07-13):** the kind backfill (`scripts/migrate-task-kinds.ts
---execute`) ran inline with no task wrapper; no gate fired; the governing RFC (Task
-classification axes, Notion `363937f0`) had explicitly rejected the heuristic approach —
-recorded in both Notion and memory `59d8b62d`, surfaced in-session, unconsulted — and the
-dry-run's 136 proposed changes against an approved "~15" was not treated as a stop signal. Cost:
-5 wrong demotions hand-reverted, a 116-task remediation cycle, and an operator authorization
-round-trip (ask `f63a49d2`).
+**The failure this prevents:** a kind backfill (`scripts/migrate-task-kinds.ts --execute`) run
+inline with no task wrapper, so no gate fired; the governing RFC (Task classification axes) had
+explicitly rejected the heuristic approach, recorded in both Notion and memory, but that record
+was never consulted; and the dry-run's 136 proposed changes against an approved "~15" was not
+treated as a stop signal. The cost: 5 wrong demotions hand-reverted, a 116-task remediation
+cycle, and an operator authorization round-trip.
 
 ## Sanctioned primitives — full mechanics
 
@@ -32,8 +31,8 @@ round-trip (ask `f63a49d2`).
   hand-rolled versions contained real bugs: numeric-vs-lexical `comm` sort, a jq context-binding
   error).
 
-  Accepted ref forms: task ids (`mt#123`, and any other backend prefix — the task-backend registry
-  is open-ended); PR numbers (`123`, `#123`, `PR #123`); and the three ADR-029 uuid-keyed entities
+  Accepted ref forms: task ids (`mt#NNNN`, and any other backend prefix — the task-backend registry
+  is open-ended); PR numbers (`NNNN`, `#NNNN`, `PR #NNNN`); and the three ADR-029 uuid-keyed entities
   — asks, memories, and workspaces — by **either** their `ask#N` / `mem#N` / `ws#N` short id **or**
   their uuid. A bare uuid is not attributable by shape (all three families use uuids), so it is
   looked up in each store in turn and reported as the kind that actually held it; one that no store
@@ -41,17 +40,16 @@ round-trip (ask `f63a49d2`).
   unparseable is reported as `kind: "unknown"` **with an explicit `error`** — deliberately
   distinguishable from a well-formed ref that simply does not exist, which carries no error.
 
-  Until mt#3354 (2026-07-30) the short-id forms silently failed: `ask#6448` / `mem#775` / `ws#1`
-  all match the backend-qualified-task-id shape, so they were looked up in the task id-space and
-  returned a bare `found: false` — the same value an absent ref produces. Any audit or handoff that
-  fed this tool a mixed ref list read "does not exist" where the truth was "cannot parse". If you
-  find prose that routes asks or memories AROUND this tool by hand, it predates that fix.
+  The short-id forms are parsed as their own ref kinds. A parser that treated `ask#NNNN` /
+  `mem#NNNN` / `ws#N` as backend-qualified task ids would look them up in the task id-space and
+  return a bare `found: false` — the same value an absent ref produces — so a mixed ref list would
+  read "does not exist" where the truth was "cannot parse". Prose that routes asks or memories
+  AROUND this tool by hand is stale.
 
-mt#2823's approved-Ask bridge binds its grants to the same dry-run token, so an operator-approved
+The approved-Ask bridge binds its grants to the same dry-run token, so an operator-approved
 bulk mutation authorizes exactly the approved change set and nothing else.
 
 ## Cross-references
 
-mt#2785 (bulk-mutation task wrapper + dry-run scope-match check) · mt#2819 (sanctioned
-primitives) · mt#2823 (approved-Ask ↔ harness-permission bridge) · `decision-defaults.mdc
-§Thresholds`.
+The bulk-mutation task wrapper and dry-run scope-match check · the sanctioned primitives · the
+approved-Ask ↔ harness-permission bridge · `decision-defaults.mdc §Thresholds`.

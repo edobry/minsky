@@ -37,19 +37,18 @@ Minsky resolves settings by looking in the following places, in order of precede
 
 ## SessionDB Configuration
 
-Minsky's SessionDB persistence is configured at both repository and user levels. **Postgres is the only supported backend**; SQLite was removed (mt#2339, mt#2329). Configuration uses YAML (`persistence.*`) — the TOML/`[sessiondb]` examples in the (deprecated) migration guide are legacy.
+Minsky's SessionDB persistence is configured at both repository and user levels. **Postgres is the only supported backend**; SQLite is not supported. Configuration uses YAML (`persistence.*`) — the TOML/`[sessiondb]` examples in the (deprecated) migration guide are legacy.
 
 ### Available Backends
 
-> **Update (2026-06-08, removal completed 2026-06-08):** A Postgres connection is required.
-> SQLite support has been removed entirely (see [ADR-018](architecture/adr-018-domain-persistence-pattern.md)
-> and tasks mt#2339/mt#2329); it was unused and already broken for the modern code paths.
-> `PersistenceConfig.backend` is now a `"postgres"` literal type — `sqlite` is not a valid value
-> at the type level, not just deprecated in practice. If a zero-dependency offline/local option is
-> ever wanted, the future vehicle is **PGlite** (embedded Postgres — task mt#434), not SQLite.
+> A Postgres connection is required. SQLite support has been removed entirely (see
+> [ADR-018](architecture/adr-018-domain-persistence-pattern.md)); it was unused and already broken for
+> the modern code paths. `PersistenceConfig.backend` is a `"postgres"` literal type — `sqlite` is not
+> a valid value at the type level, not just deprecated in practice. If a zero-dependency offline/local
+> option is ever wanted, the intended vehicle is **PGlite** (embedded Postgres), not SQLite.
 
 - **`postgres`**: PostgreSQL database (required, and the only supported value) — e.g. hosted Supabase, or a local `docker run postgres`.
-- ~~`sqlite`~~: **Removed** (mt#2339). No longer a valid `backend` value; was previously the local default.
+- ~~`sqlite`~~: **Removed**. Not a valid `backend` value.
 
 ### Repository-Level SessionDB Configuration
 
@@ -90,7 +89,7 @@ persistence:
 SessionDB backends can also be configured via environment variables:
 
 ```bash
-# Backend selection (Postgres is required; SQLite removed — mt#2339)
+# Backend selection (Postgres is required; SQLite is not supported)
 export MINSKY_PERSISTENCE_BACKEND=postgres
 
 # PostgreSQL configuration (canonical env var)

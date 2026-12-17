@@ -26,11 +26,11 @@ The pre-commit hooks run in a specific sequence, with each layer serving a disti
                       │ ✅ Formatting successful
 ┌─────────────────────▼───────────────────────────────────────┐
 │           2. 🧪 Fast checks only — NOT the full suite       │
-│  • The full unit suite is NOT run in pre-commit (mt#2716)   │
+│  • The full unit suite is NOT run in pre-commit             │
 │  • ~8300 tests ≈ 4.3 min: the "slow hook → --no-verify →    │
-│    worse than no hook" anti-pattern; it also never worked    │
-│    (old 120s timeout < honest suite; bun truncated it)      │
-│  • Full suite now runs in pre-push + CI (see §2 below)      │
+│    worse than no hook" anti-pattern; it would also false-  │
+│    pass (120s timeout < honest suite; bun truncates it)     │
+│  • Full suite runs in pre-push + CI (see §2 below)          │
 └─────────────────────┬───────────────────────────────────────┘
                       │ ✅ Fast checks passing
 ┌─────────────────────▼───────────────────────────────────────┐
@@ -86,16 +86,16 @@ bun run format        # Apply Prettier fixes
 bun run format:all    # Apply Prettier fixes, then ESLint fixes
 ```
 
-#### 2. Test tiering — the full suite runs at pre-push + CI, not pre-commit (mt#2716)
+#### 2. Test tiering — the full suite runs at pre-push + CI, not pre-commit
 
 **Purpose**: Catch failing tests before code is shared, without taxing every commit.
 
 The full unit suite (~8300 tests, ~4.3 min) is deliberately NOT run in pre-commit.
 Running it on every commit is the well-documented "slow hook → developers
-`--no-verify` it → worse than no hook" anti-pattern; the old pre-commit full-suite
-step also never actually worked (its 120s `execAsync` timeout was shorter than the
-honest suite, and `bun test` 1.2.21 silently truncated it — exit 0, no completion
-summary — so it false-passed; see `docs/testing-patterns.md` and mt#2665). The suite
+`--no-verify` it → worse than no hook" anti-pattern; a pre-commit full-suite
+step would also false-pass (a 120s `execAsync` timeout is shorter than the
+honest suite, and `bun test` 1.2.21 silently truncates it — exit 0, no completion
+summary; see `docs/testing-patterns.md`). The suite
 is placed by cost, following common practice for large suites:
 
 - **Pre-commit** — fast static checks (format, type check, ESLint, secret scan,
@@ -107,7 +107,7 @@ is placed by cost, following common practice for large suites:
   run can never pass. Escape hatch: `MINSKY_SKIP_PREPUSH_TESTS=1` (CI stays the
   authoritative gate and cannot be skipped this way).
 
-  **Change-scoped since mt#3562.** The main suite is selected with bun's
+  **Change-scoped.** The main suite is selected with bun's
   `--changed=<merge-base with origin/main>` rather than run whole, so a push costs time
   proportional to its diff. Selection is graph-derived — bun walks the import graph and
   picks every test file transitively depending on a changed file, not just
@@ -352,7 +352,7 @@ bun run prettier --check "**/*.{ts,tsx,js,json,md}"
 
 #### Test Failures
 
-**Symptom**: Pre-push (or CI) fails at the test step (mt#2716: the full suite runs at pre-push, not pre-commit)
+**Symptom**: Pre-push (or CI) fails at the test step (the full suite runs at pre-push, not pre-commit)
 
 **Common Causes**:
 
@@ -421,7 +421,7 @@ gitleaks protect --staged --source .
 
 The pre-commit hooks are optimized for fast execution:
 
-- **Full unit suite deferred**: pre-commit runs no full unit suite (mt#2716); it lives at pre-push + CI
+- **Full unit suite deferred**: pre-commit runs no full unit suite; it lives at pre-push + CI
 - **Incremental linting**: Only staged files are linted
 - **Fast static checks**: type-check + lint + repo-integrity guards, not the ~4.3-min suite
 - **Smart caching**: Leverages Bun's caching capabilities
@@ -433,7 +433,7 @@ The pre-commit hooks are optimized for fast execution:
 - ESLint validation: a few seconds
 - ESLint rule tests: < 1 second
 - Secret scanning: < 1 second
-- Full unit suite: NOT run here — see pre-push (mt#2716)
+- Full unit suite: NOT run here — see pre-push
 
 **Total pre-commit time**: seconds, not minutes (the full suite no longer runs at commit time)
 

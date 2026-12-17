@@ -1,15 +1,15 @@
 # Context bandwidth: what a long session actually costs
 
-Measured 2026-08-26 over 662 local session transcripts and 683 subagent transcripts for this
+Measured over 662 local session transcripts and 683 subagent transcripts for this
 project. Everything below is reproducible:
 
 ```bash
 bun scripts/measure-context-bandwidth.ts --project ~/.claude/projects/-Users-edobry-Projects-minsky
 ```
 
-Origin: mt#3842. The quota-burn cluster (mem#762, mt#3345, mt#3346) measures context
-re-transmission in **tokens**; this adds the second denominator, **bytes on the wire**, and then
-corrects two things the task assumed.
+Quota-burn measurements track context re-transmission in **tokens**; this document adds the
+second denominator, **bytes on the wire**, and corrects two common assumptions: the cost of a
+long-session read, and the shape of the session-length curve.
 
 ## The mechanism
 
@@ -20,7 +20,7 @@ that crossed the wire, and a transcript is a bandwidth record as much as a spend
 
 One trap governs every measurement here: Claude Code writes **one JSONL line per content block**,
 so a single API response spans several lines sharing one `message.id`. Counting lines over-counts
-requests — measured at 2.27x on this repo's largest transcript, against mem#762's 2.36x. Group by
+requests — measured at 2.27x on this repo's largest transcript, against 2.36x in the token-based quota-burn decomposition. Group by
 `message.id`.
 
 ## The re-upload tail
@@ -40,7 +40,7 @@ Measured distribution of N over 662 sessions:
 **Worked example.** A 100 KB whole-file read, taken early in a median session, is re-uploaded 233
 times — **22.8 MB** for one `Read`. At p90 it is 38.4 MB; in the longest observed session, 100 MB.
 
-mt#3842's spec used "a 100 KB read early in a 600-request session costs ~59 MB". The arithmetic is
+A common figure is "a 100 KB read early in a 600-request session costs ~59 MB". The arithmetic is
 right and the session is atypical: 600 requests sits between p90 and max. **22.8 MB at the median
 is the number to reason with**; 59 MB is a tail case.
 
@@ -63,7 +63,7 @@ controllable:
 
 ## The session-length curve — the quadratic claim is wrong
 
-mt#3842's third criterion asserted that "upload cost scales with the square of session length."
+A common assumption is that "upload cost scales with the square of session length."
 **It does not.** Measured over the same 662 sessions:
 
 | bin (requests) | sessions | mean requests | mean upload (Mtok) | mean tokens/request |
@@ -101,8 +101,7 @@ which is already past the knee. This is not a rare-case optimization.
 
 ## The subagent lever — confirmed, and large
 
-mt#3842's second criterion asked whether subagent dispatch is a bandwidth lever, to be confirmed or
-refuted by measurement. **Confirmed.** Across 683 subagent transcripts and 39,600 subagent requests:
+Subagent dispatch is a bandwidth lever, confirmed by measurement. Across 683 subagent transcripts and 39,600 subagent requests:
 
 | quantity                | value                |
 | ----------------------- | -------------------- |
@@ -126,8 +125,8 @@ Two honest bounds on the figure:
 - Token↔byte conversion uses ~4 B/token to put both sides in one unit. The ratio is large enough
   that the approximation does not affect the conclusion.
 
-This has a quality argument beside the bandwidth one, and they point the same way: mem#584 frames a
-fresh dispatch as a fresh **attention** budget, so delegating detail-heavy work protects
+This has a quality argument beside the bandwidth one, and they point the same way: a
+fresh dispatch is a fresh **attention** budget, so delegating detail-heavy work protects
 detail-attention in the parent as well as its bandwidth.
 
 ## Where context actually comes from
@@ -155,27 +154,25 @@ Put that through the tail formula: one screenshot read early in a median 234-req
 Read images late, and never re-read one.
 
 **`memory_search` is the outlier among text-returning Minsky tools: 24.4 KB per call**, an order of
-magnitude above its siblings, on only 902 calls. It is also a tool mt#4418's bounding sweep never
-saw, and its spec says why — that sweep measured only calls the harness BACKGROUNDED past 120s,
-which over-represents slow tools and cannot see fast ones. `memory_search` is fast and enormous. A
-concrete instance of the blind spot mt#4418 recorded as a bound on its own measurement, and worth
-its own pass.
+magnitude above its siblings, on only 902 calls. It is also a tool the MCP result-bounding sweep never
+saw: that sweep measured only calls the harness BACKGROUNDED past 120s,
+which over-represents slow tools and cannot see fast ones. `memory_search` is fast and enormous, a
+concrete instance of the blind spot that sweep recorded as a bound on its own measurement, and
+worth its own pass.
 
-> **This table was wrong in the first version of this document, and the correction is instructive.**
-> The measurement summed only `text` blocks, so every image counted as zero: the total read 273.8 MB
-> instead of 384.6 MB, and `Read` ranked seventh at 5.2% rather than first at 23.9%. A measurement
-> that silently drops its densest payload class understates its own denominator and every share
-> computed from it — including, in the first draft, the share the RTK verdict below rests on. Caught
-> by `minsky-reviewer[bot]` on PR #3397, not by me.
+> **Count every block type.** Summing only `text` blocks counts every image as zero: the total
+> would read 273.8 MB instead of 384.6 MB, and `Read` would rank seventh at 5.2% rather than first at
+> 23.9%. A measurement that silently drops its densest payload class understates its own denominator
+> and every share computed from it, including the share the RTK verdict below rests on.
 
 ## Verdicts on the two external mitigations
 
-mt#3842's fourth criterion requires an explicit recommend/reject with a stated basis.
+Each mitigation gets an explicit recommend/reject with a stated basis.
 
 ### RTK — **reject for now**, on measured share
 
 RTK is a PreToolUse interceptor that filters CLI output before it reaches the model (Apache-2.0,
-actively maintained; note the install-path collision recorded in the spec — the bare `rtk` crate
+actively maintained; note the install-path collision: the bare `rtk` crate
 name belongs to an unrelated project).
 
 The basis is the table above rather than the vendor's compression ratio. **Shell output is 16.0% of
@@ -185,14 +182,10 @@ shell-scoped filter can reach, before any question of how well it filters. Even 
 an ongoing per-task verification cost that RTK's own guidance discloses ("a tunable filter, not a
 firewall"; "verify impact on every significant task").
 
-That share is **lower** than the 22.5% this document first reported, and the reason is the
-image-counting defect noted above: fixing it enlarged the denominator without touching the shell
-numerator. The verdict does not turn on the correction — it was reject at 22.5% and is reject by a
-wider margin at 16.0% — but the direction is worth stating plainly, because a measurement error
-that happens to strengthen your own conclusion is exactly the kind you stop looking for.
+The verdict does not turn on the image-counting correction above: it would be reject even at a 22.5% shell share (the figure an image-blind count would give), and is reject by a wider margin at 16.0%.
 
 The two levers measured in this document — the ~150-request compaction threshold and subagent
-containment — act on the whole context rather than on 22.5% of one component, cost nothing, and
+containment — act on the whole context rather than on 16.0% of one component, cost nothing, and
 carry no third-party dependency. Adopt those first. Revisit RTK if shell output's share rises
 materially, which the script above will show.
 
@@ -233,7 +226,4 @@ measurement here should use bytes per completed task as the denominator.
 
 ## Cross-references
 
-`scripts/measure-context-bandwidth.ts` (the instrument) · mem#762 (quota-burn decomposition and the
-measurement trap) · mem#584 (agent attention as the second resource) · mt#3345 (the always-loaded
-floor) · mt#3346 (request count) · mt#4418 (MCP result bounding, and the backgrounded-only bound
-this document instantiates) · `subagent-routing.mdc §Bandwidth`.
+`scripts/measure-context-bandwidth.ts` (the instrument) · `subagent-routing.mdc §Bandwidth`.

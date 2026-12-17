@@ -1,9 +1,8 @@
 # The principal channel — talking to the swarm from a phone
 
 **Status:** merged and wired into the cockpit daemon; outbound live-verified,
-inbound pending a live round-trip. Tasks: mt#3228 (the channel), mt#3230 (the
-config switch). Program: mt#2230 (harness-host observe→drive ladder), of which
-this is the first Rung-3 (mt#2238) surface.
+inbound pending a live round-trip. It is part of the harness-host observe→drive
+ladder, and is the first Rung-3 surface (remote interface, local execution).
 
 ## What it is
 
@@ -16,7 +15,7 @@ A two-way Telegram channel between the principal and the Minsky swarm.
 
 ## Why the poller runs locally
 
-mt#2238 frames the general problem: drive a local agent from a remote surface,
+The general problem is to drive a local agent from a remote surface,
 which normally needs an authenticated inbound cloud→local control channel — an
 RCE-adjacent surface with a threat model as a success criterion.
 
@@ -51,9 +50,9 @@ restate context every time.
 The acks below tell you a message was picked up. They cannot tell you the
 channel is **alive** — every one of them is set by the poller, so if the poller
 never started, none of them fire and an unanswered message looks exactly like an
-agent with nothing to say. That is not hypothetical: on 2026-08-03 a transient
-DNS failure against the Pulumi backend stopped the channel from starting **five
-times**, and each was noticed only when a message went unanswered (mt#3608).
+agent with nothing to say. That is not hypothetical: a transient
+DNS failure against the Pulumi backend can stop the channel from starting, repeatedly,
+and each failure is noticed only when a message goes unanswered.
 
 `GET /api/health` therefore reports the channel's own state:
 
@@ -91,33 +90,27 @@ together, so reaching `running` means one exists. The optionality covers a statu
 seeded WITHOUT a poller, which only the test-only setter does. Read an absent
 `dedupe` as "not reported", never as `durable`.
 
-Two rows were wrong before mt#4183 and are corrected rather than carried forward:
+Two rows of the state table are easy to misread:
 
-- **`failed` never carried `attempts`.** mt#3689 removed it: there it was always
-  the literal `1` and counted nothing, since that failure happens once, after
+- **`failed` carries no `attempts`.** It would always be
+  the literal `1` and count nothing, since that failure happens once, after
   credentials have already resolved — so one field was carrying two meanings
   across two fault classes. `state` already separates them.
-- **`failed` is no longer reachable from a credential-read failure.** mt#3683
-  removed that path's retry ceiling, so a failing read keeps retrying instead of
-  settling here. The row's old wording ("could not be read after retries")
-  described behaviour that no longer exists.
+- **`failed` is not reachable from a credential-read failure.** That path has no
+  retry ceiling, so a failing read keeps retrying instead of settling here.
 
-`retrying`'s row was incomplete in the other direction — it omitted
-`nextAttemptAt`, which is the field that actually discriminates "still working
-the problem" from "stuck".
+`retrying` carries `nextAttemptAt`, which is the field that actually
+discriminates "still working the problem" from "stuck".
 
-**`running` used to be a latch, and this section used to say so wrongly.** Until
-mt#4183 the sentence above read "reports the channel's own state, **independent
-of the poller**" — which was false when written. `running` was assigned once, at
-the moment the poller was launched, and no code path ever wrote it again. It
-therefore reported the state the channel reached at STARTUP, not its state now.
-On 2026-08-16 the poll loop parked on an unsettled await and this field said
-`running` for ~44 hours while Telegram held undelivered updates and the daemon
-had zero connections to `api.telegram.org`.
+**`running` is not a latch.** A status assigned once, at the moment the poller
+is launched, and never written again would report the state the channel reached
+at STARTUP, not its state now: if the poll loop parked on an unsettled await, the
+field would say `running` indefinitely while Telegram held undelivered updates
+and the daemon had zero connections to `api.telegram.org`.
 
-What makes it true now is that `running` and `stalled` are **projected on read**
+What prevents that is that `running` and `stalled` are **projected on read**
 rather than stored: `lastProgressAt` comes from the poll loop's own progress
-reports into the sweep-liveness registry (mt#4185 registers the poller as
+reports into the sweep-liveness registry (the poller is registered as
 `principal-channel poll`; see `GET /api/sweeps`), and `stalled` is computed when
 that stamp — or, before the first one lands, `since` — is older than the
 registry's own stall threshold. There is no write site for `stalled`, which is
@@ -131,7 +124,7 @@ days" call for different responses, and only the number distinguishes them.
 
 `running` says the loop is TURNING. It does not say the loop can still recognise
 a message it already answered, and those two come apart exactly when Postgres is
-unreachable (mt#4252). The channel's dedupe is durable — the idempotency token is
+unreachable. The channel's dedupe is durable — the idempotency token is
 looked up in the append-only event log — so when the database is unreachable the
 check is unreachable with it. `dedupe` is the field that separates the two:
 
@@ -162,15 +155,13 @@ empties the fallback, and Telegram may re-serve anything still unconfirmed.
 **`retrying` and `unconfigured` are deliberately different states.** The first
 means the credentials probably exist but could not be READ — a fault, usually
 transient, and retrying is the right response. The second means they were never
-set — an operator has to act. Before mt#3608 both reported the same
-"not configured" message, which reads as an operator oversight and is why five
-faults in one day went unexamined.
+set — an operator has to act. Reporting both as "not configured" would read as an
+operator oversight and leave transient faults unexamined.
 
-This contrast used to name `failed` rather than `retrying`, and that stopped
-being true at mt#3683: an unreadable credential no longer exhausts into
-`failed`, it keeps retrying. `failed` now means something narrower and later —
-construction of the poller or session driver threw AFTER credentials had already
-resolved — so it is not the counterpart to `unconfigured` any more.
+An unreadable credential does not exhaust into `failed`; it keeps retrying.
+`failed` means something narrower and later — construction of the poller or
+session driver threw AFTER credentials had already resolved — so it is not the
+counterpart to `unconfigured`.
 
 The tray does not parse this field (it reads only `db` and
 `processStartedAtMs`), so it is for operators and the cockpit UI.
@@ -211,8 +202,8 @@ Two things worth knowing about how it settles:
   that streamed. That final answer never overwrites what is already in the chat:
   if it continues the last message it is added to it, if you have already seen it
   nothing happens, and if it is something new — a timeout notice, say — it
-  arrives as its own message. (Until mt#3711 it DID overwrite, which is why a
-  reply could visibly shrink back down the moment the turn finished.)
+  arrives as its own message. (Overwriting would make a reply visibly shrink back
+  down the moment the turn finished.)
 - **Streaming can never cost you the reply.** If editing fails partway, the
   complete answer is sent as a fresh message rather than left half-drawn — you
   may see some text twice, which is the deliberate trade. A half-written reply
@@ -319,11 +310,11 @@ minsky config set principalChannel.enabled true
 Then restart the cockpit daemon. That is the whole switch — it works regardless
 of how the daemon was launched, and it survives a reboot.
 
-That last part is why it is config rather than an environment variable
-(mt#3230). The cockpit-tray app spawns the daemon inheriting the **macOS GUI
+That last part is why it is config rather than an environment variable:
+the cockpit-tray app spawns the daemon inheriting the **macOS GUI
 session environment** (`supervisor.rs`'s `spawn_daemon` overrides only `PATH`),
-which your shell is not part of — so a shell `export` never reached it, and the
-`launchctl setenv` workaround did not survive a reboot.
+which your shell is not part of — so a shell `export` never reaches it, and a
+`launchctl setenv` workaround does not survive a reboot.
 
 | Setting                           | Effect                                                                                      |
 | --------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -379,8 +370,8 @@ channel is only as safe as the Telegram account that drives it.**
   recorded afterwards as `principal.message_failed` — so the log says both what
   the channel was asked to do and whether it worked. Stored message text is
   bounded (`MAX_STORED_TEXT`), since these rows are never deleted.
-- **Permission mode.** `bypassPermissions` — **affirmed by the principal on
-  2026-07-26 (ask#6164), not inherited.** It matches every other driven session
+- **Permission mode.** `bypassPermissions` — **affirmed by the principal, not
+  inherited.** It matches every other driven session
   the cockpit spawns, and the alternative is largely inert: in headless `-p`
   mode a permission prompt has nowhere to go, so `default` leaves the session
   able to answer questions but not act.
@@ -423,9 +414,9 @@ makes that harmless rather than a replay of a day's instructions.
 
 ## Related
 
-- mt#2238 — Rung 3, remote interface / local execution (this is its first surface)
-- mt#2237 / mt#2750 / mt#3038 — the driven-session host this consumes
-- mt#3095 — conversation-keyed identity; steering an _arbitrary_ live
-  conversation from the phone waits on it
-- mt#3227 — the sibling mobile surface (watch + poke, rather than converse)
-- mt#1409 — async messaging transports for Asks (this task's parent)
+- Rung 3, remote interface / local execution (this is its first surface)
+- The driven-session host this consumes
+- Conversation-keyed identity: steering an _arbitrary_ live conversation from
+  the phone is not handled yet and waits on it
+- The sibling mobile surface (watch + poke, rather than converse)
+- Async messaging transports for Asks (the parent of this work)

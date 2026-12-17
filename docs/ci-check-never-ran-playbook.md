@@ -8,9 +8,8 @@ signal from **"review didn't post"** (the reviewer-bot webhook-miss class — se
 both can co-occur. Treat them independently; the recovery for one does not necessarily fix the
 other.
 
-Originating incident: `mt#2800` — 2026-07-14, branch `task/mt-2751` (PR #1898). Two consecutive
-pushes (`118e7fc0f`, `7541fd041`) produced zero Actions runs after the prior push
-(`5ba8c32e8`, 00:25Z) got full CI. See `## Root cause` below for the investigation.
+Typical presentation: two consecutive pushes to a branch produce zero Actions runs, after an
+earlier push to the same branch got full CI. See `## Root cause` below for how to diagnose it.
 
 ## 1. Discriminate before you recover
 
@@ -28,8 +27,8 @@ APPROVE, so don't fire one speculatively).
    `pull_request`-triggered workflows at all — this looks identical to a webhook miss (zero
    `check_runs`) but the fix is completely different (`session_update` to bring the branch current,
    not any of the nudges below). Empty-commit nudges do **nothing** for this case and each one
-   burns a reviewer-approval cycle for no benefit. See memory `6262934f` (the discriminator) and
-   `mt#2312` (the structural gate fix that added this distinction to the merge-gate hook itself).
+   burns a reviewer-approval cycle for no benefit. The merge-gate hook itself makes
+   this distinction.
 3. **Only once `mergeable_state` is `clean` (or `blocked` solely on the missing check) AND
    check-runs for the current HEAD are genuinely empty** do you have the "check never ran" class
    this playbook covers.
@@ -49,26 +48,22 @@ around.
   records, which is a useful tell: **zero runs is a different symptom from a cancelled run**).
 - **A genuine GitHub-side incident.** Check https://www.githubstatus.com/ — but query the actual
   incident **history/API**, not just the current homepage banner (the banner only reflects status
-  _now_, not status at the time you're investigating). Two concrete data points from this task's
-  research: the 2026-07-14 window relevant to the originating incident (~00:17–00:50Z) had **no**
-  overlapping incident (GitHub's only incident that day was a Codespaces-scoped degradation from
-  08:21–09:56 UTC, seven-plus hours later and a different service). By contrast, a **confirmed**
-  incident _did_ occur two days later — 2026-07-16, "Degraded REST API Availability"
-  (~22:00–23:50Z+) — which produced HTTP 503 "Unicorn" pages on `gh`-CLI check-run/PR reads and
-  blocked three independent agents' merge attempts that evening (`mt#2887`, `mt#2888`, `mt#2890`,
-  `mt#2892` — a _different_ mechanism than this playbook's zero-workflow-run class, see
-  `## Related-but-distinct family` below, but useful as a concrete example of what an actual
-  confirmed incident's evidence trail looks like, for calibration).
-- **Push-authentication path (leading hypothesis for the mt#2800 incident specifically).** See
+  _now_, not status at the time you're investigating). Compare the incident's start and end times with the affected commit's push time, and check which
+  GitHub service the incident covered: an incident scoped to a different service (for example a
+  Codespaces-only degradation) or hours away from the push does not explain missing Actions runs.
+  A REST API degradation is a _different_ mechanism than this playbook's zero-workflow-run class: it
+  produces HTTP 503 "Unicorn" pages on `gh`-CLI check-run/PR reads rather than a missing dispatch
+  (see `## Related-but-distinct family` below).
+- **Push-authentication path (a hypothesis to test, not a confirmed cause).** See
   `## Root cause` below — `session_commit`'s push conditionally uses a GitHub App installation
   token, silently falling back to system-keychain credentials on any token-resolution failure, and
   keychain-credential pushes are documented (in this repo's own `push-operations.ts`) to not
   reliably trigger `pull_request` workflows.
 - **Rapid-force-push ref races.** Two force-pushes to the same ref in quick succession can cause
   GitHub to process only the later one, silently dropping the dispatch for the discarded ref
-  update. Ruled out for the originating incident: both commits were normal fast-forward pushes (no
-  `--force`), and the empty-commit wake was a deliberate, manually-triggered follow-up after
-  noticing the first miss, not a rapid double-push.
+  update. Rule it out by checking push shape: normal fast-forward pushes (no `--force`), with an
+  empty-commit wake that was a deliberate, manually-triggered follow-up after noticing a first miss
+  rather than a rapid double-push, cannot be a ref race.
 
 ## 3. Legitimate re-trigger options, in preference order
 
@@ -76,7 +71,7 @@ Only proceed here once §1's discriminator confirms a genuine "check never ran" 
 dirty/behind, not still-queued, not a real failure).
 
 1. **Re-run failed jobs (`forge_ci_run_rerun`, failed-jobs mode) — NOT applicable to this class.**
-   This mt#2775 tool re-runs failed jobs of a run that **exists**. If check-runs are genuinely
+   `forge_ci_run_rerun` re-runs failed jobs of a run that **exists**. If check-runs are genuinely
    zero, there is no run to re-run — skip straight to the options below. (Use `forge_ci_run_rerun`
    instead when the discriminator in §1 finds a run that _completed with a failure conclusion_ —
    that's the "check failed" class, not "check never ran.")
@@ -87,12 +82,11 @@ dirty/behind, not still-queued, not a real failure).
    fresh review round.
 3. **Empty-commit wake** (`session_commit` with `noFiles: true, noStage: true`) — for the genuine
    webhook-miss sub-case only (mergeable state was already clean; this isn't fixing staleness,
-   it's just nudging GitHub to re-deliver). Empirically effective roughly half the time (memory
-   `8bd30dc2`) — if it doesn't fire CI on the first try, don't loop it repeatedly; move to the next
+   it's just nudging GitHub to re-deliver). Empirically effective roughly half the time — if it doesn't fire CI on the first try, don't loop it repeatedly; move to the next
    option. Same cost as above: invalidates a standing reviewer APPROVE.
 4. **`workflow_dispatch`, where the workflow defines it — diagnostic value only, verify before
    relying on it for merge-gate purposes.** Both `ci.yml` and `bundle-boot-smoke.yml` in this repo
-   declare a `workflow_dispatch:` trigger. `ci.yml`'s own inline comment (dating to `mt#1469`) is
+   declare a `workflow_dispatch:` trigger. `ci.yml`'s own inline comment is
    explicit: a manually-dispatched run **does not satisfy GitHub branch protection's required
    status check**, because manual runs aren't `pull_request`-triggered events — branch protection
    matches on triggering context, not just check name + SHA. Confirm the workflow itself isn't
@@ -131,19 +125,19 @@ none of the above converges and a human operator has independently verified the 
 property the check would have verified (e.g., manually confirmed the bundle boots locally). They
 are **not** a first resort:
 
-- Per `feedback_verify_ci_fired_before_bypass_merge`, verify CI's actual state on the current HEAD
+- Verify CI's actual state on the current HEAD
   (using §1's discriminator) before invoking either override — the override should follow from a
   _confirmed_ "genuinely never ran / genuinely can't be verified" state, not from impatience.
 - **Never bypass a check whose true state is unverifiable** (e.g. `gh` transport itself is
   returning errors and you cannot determine whether the check would have passed or failed — this
-  is the distinct, still-open `mt#2892` gap: when `gh`'s transport is degraded, there is currently
+  is a distinct, not-yet-handled gap: when `gh`'s transport is degraded, there is currently
   no reachable mid-session override path that confirms "verified green out-of-band" rather than
   just blindly skipping the check). If you cannot determine the true state, escalate/wait rather
   than bypass blind.
 - Both env vars are launch-time-only (not settable mid-session) by design — see
   `docs/architecture/hooks/bundle-boot-smoke-gate.md` and `CLAUDE.md §Hook Files`. The ADR-028 D8
-  grant-file channel (`mt#2658`) is the pattern for a mid-session-reachable, audited override;
-  `mt#2892` (open) tracks extending that channel to this specific transport-failure gap.
+  grant-file channel is the pattern for a mid-session-reachable, audited override; extending that
+  channel to this specific transport-failure gap is not done yet.
 
 ## Related-but-distinct family
 
@@ -152,79 +146,68 @@ created). It does NOT cover:
 
 - **Reviewer-bot webhook misses** (the review never posts) — see
   `.minsky/skills/merge-coordination/skill.ts` §7a; same event-delivery-miss shape, different
-  system (the `minsky-reviewer[bot]` webhook receiver, not GitHub Actions), different mt-tracked
-  incident lineage (`mt#1110`, `mt#2777`, `mt#2799`).
+  system (the `minsky-reviewer[bot]` webhook receiver, not GitHub Actions), different failure history.
 - **`gh`-CLI transport failures reading _existing_ check-run/PR state** (HTTP 503s, rate limits,
-  mislabeled errors) during merge-gate evaluation — a 2026-07-16 GitHub REST degradation produced
-  exactly this and is tracked separately (`mt#2888`, `mt#2890`, `mt#2892`). That family is about
+  mislabeled errors) during merge-gate evaluation — a GitHub REST degradation produced
+  exactly this. That family is about
   **reading** already-created state unreliably; this playbook is about the workflow run **never
   being created** in the first place.
 
-## Root cause (mt#2800 investigation)
+## Root cause
 
-**Confirmed via direct evidence:**
+**Checks that separate the explanations:**
 
-- `forge_ci_run_list branch:task/mt-2751` returns zero runs for both `118e7fc0f` and `7541fd041`
-  across every workflow in the repo (not just one) — consistent with a genuine dispatch miss, not
-  a single misconfigured workflow.
-- `118e7fc0f` touched only `src/cockpit/web/pages/DrivenSessionPage.{tsx,test.tsx}`; `7541fd041` is
-  a true empty commit (zero file changes). Neither `ci.yml` nor `bundle-boot-smoke.yml` has a
-  `paths:` filter that could have excluded either — ruled out.
-- No `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml` — a cancellation-based
-  explanation is ruled out (and would in any case have left a `cancelled` run record, not zero
+- `forge_ci_run_list branch:<branch>` returning zero runs across every workflow in the repo (not
+  just one) is consistent with a genuine dispatch miss, not a single misconfigured workflow.
+- Neither `ci.yml` nor `bundle-boot-smoke.yml` has a `paths:` filter, so no commit — including an
+  empty commit or one touching only `src/cockpit/web/pages/` files — can be excluded by path.
+- No `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml`, so a cancellation-based
+  explanation is ruled out (and would in any case leave a `cancelled` run record, not zero
   records).
-- GitHub's incident history shows no overlap with the ~00:17–00:50Z window on 2026-07-14 (the only
-  incident that day, 08:21–09:56 UTC, was Codespaces-scoped and hours later) — ruled out.
-- Both pushes were normal fast-forwards (not force-pushed); `7541fd041` was a deliberate,
-  manually-triggered wake attempt after the first miss was already noticed, not a rapid
-  back-to-back push — a ref-race is not a plausible explanation here.
+- GitHub's incident history for the push window: no overlapping incident covering Actions rules
+  out a GitHub-side outage.
+- Push shape: normal fast-forward pushes (not force-pushed), with any empty-commit wake being a
+  deliberate follow-up after the first miss rather than a rapid back-to-back push, rule out a
+  ref race.
 
-**Leading hypothesis (grounded in code, not directly confirmed via runtime log for this specific
-instance):** `session_commit`'s push path (`packages/domain/src/session/session-commands.ts`,
+**Hypothesis to test (grounded in code, not confirmed by a runtime log):** `session_commit`'s push path (`packages/domain/src/session/session-commands.ts`,
 ~lines 383–401) conditionally resolves a GitHub App installation token via
 `tokenProvider.getToken("implementer")`, gated on `tokenProvider?.isServiceAccountConfigured()`. On
 any failure to obtain the token, it logs a `log.warn` and **silently falls back to system-keychain
-credentials** for the push. Per this repo's own `push-operations.ts` (`mt#1477` fix, lines
+credentials** for the push. Per this repo's own `push-operations.ts` (lines
 105–108): pushing with the App token "triggers `pull_request` workflows (unlike `GITHUB_TOKEN` or
 system-keychain credentials)" — i.e., the keychain-credential fallback path is documented in this
-codebase as unreliable for triggering downstream workflow dispatch. Since the two earlier pushes
-on the same branch (`76a18097` at 00:17Z, `5ba8c32e8` at 00:25Z) _did_ get full CI while these two
-later ones did not, the failure is intermittent per-push rather than a standing misconfiguration —
-consistent with the prior finding on this exact class (memory `8bd30dc2` / task `mt#1469`: "the
-trigger drop is intermittent, not 100% systematic").
+codebase as unreliable for triggering downstream workflow dispatch. If earlier pushes
+on the same branch got full CI while later ones did not, the failure is intermittent per-push rather
+than a standing misconfiguration — consistent with this class of trigger drop being intermittent,
+not 100% systematic.
 
-This hypothesis is not confirmed by a direct runtime log for the specific two pushes (the
-token-fallback warning is a `log.warn` on the MCP server process; no persisted server log from that
-session was available to this investigation). The promotion of that warning to a structured,
-queryable signal is now owned by `mt#2897`: the fallback emits a structured warning event
+Confirming it for a specific push needs that push's runtime log (the
+token-fallback warning is a `log.warn` on the MCP server process, and a persisted server log may not
+exist). The warning is also a structured,
+queryable signal: the fallback emits a structured warning event
 (`session.commit.push_credential_fallback`) and the `session_commit` result carries a
-`credentialPath` field (`app-token` / `keychain-unconfigured` / `keychain-fallback`), so a future
-recurrence can be confirmed directly from the tool result rather than inferred from code-reading.
+`credentialPath` field (`app-token` / `keychain-unconfigured` / `keychain-fallback`), so a recurrence
+can be confirmed directly from the tool result rather than inferred from code-reading.
 
-`mt#3264` closed the other half of that signal. The fallback is deliberately narrow — it fires only
+The fallback is deliberately narrow — it fires only
 on a permission-denial phrase co-occurring with a 403, so that a deliberate server-side block is
 never converted into a successful push under a different identity — and an App-token push that
-fails outside that signature used to be declined SILENTLY, which in the logs is indistinguishable
-from a fallback that never ran. That case now emits
-`session.commit.push_fallback_declined` carrying git's reason. So when diagnosing this class, the
-absence of `session.commit.push_credential_fallback` no longer means "the fallback logic did not
+fails outside that signature is not retried under another identity; it emits
+`session.commit.push_fallback_declined` carrying git's reason. Without that event a declined push
+would look in the logs like a fallback that never ran. So when diagnosing this class, the
+absence of `session.commit.push_credential_fallback` does not mean "the fallback logic did not
 run": check for the declined event too, and read its `reason`.
 
 ## Cross-references
 
-- `mt#2800` — this task (investigation + this playbook).
-- `mt#2897` — the root-cause instrumentation: loud structured fallback warning + `credentialPath`
-  in the `session_commit` result (this section's "promote to a queryable signal" follow-through).
-- `mt#1469` / `mt#1477` — prior investigation and fix for the App-token-vs-keychain push-trigger
-  class; source of the leading hypothesis above.
-- `8bd30dc2`, `6262934f`, `b7ea5048` — memories cited above (verify-CI-fired discipline, the
-  mergeable_state discriminator, and the receipts framing).
-- `mt#2312` — structural gate fix that added the `mergeable_state` discriminator to the merge-gate
-  hook itself.
-- `mt#2777` / `mt#2799` — reviewer-webhook-miss / redeploy-drain sibling family (distinct system,
-  same event-delivery-miss shape).
-- `mt#2887` / `mt#2888` / `mt#2890` / `mt#2892` — the 2026-07-16 `gh`-CLI transport-degradation
-  family (distinct mechanism: reading existing state unreliably, not failing to create it).
+- The root-cause instrumentation: a loud structured fallback warning plus `credentialPath` in the
+  `session_commit` result.
+- The merge-gate hook carries the `mergeable_state` discriminator.
+- The reviewer-webhook-miss / redeploy-drain sibling family (distinct system, same
+  event-delivery-miss shape).
+- The `gh`-CLI transport-degradation family (distinct mechanism: reading existing state unreliably,
+  not failing to create it).
 - `.claude/hooks/require-review-before-merge.ts` — the merge-gate hook; its
   `evaluateBundleBootSmokePresence` function already implements the "check absent" vs "check
   failed" vs "still running" vs "API/parse failure" distinction this playbook assumes (see
