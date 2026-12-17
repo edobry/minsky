@@ -146,9 +146,7 @@ describe("spawn badge → child conversation", () => {
 
     // Each resolved call points at ITS OWN child, and the unresolved sibling
     // contributes no link.
-    expect(new Set(hrefs)).toEqual(
-      new Set(["/conversation/child-a", "/conversation/child-c"])
-    );
+    expect(new Set(hrefs)).toEqual(new Set(["/conversation/child-a", "/conversation/child-c"]));
     expect(hrefs).not.toContain("/conversation/child-b");
   });
 });
@@ -188,9 +186,7 @@ describe("spawned-by backlink", () => {
   });
 
   test("a conversation with no spawn ancestry renders no backlink and no placeholder", () => {
-    renderCV(
-      snapshot({ blocks: [agentCallBlock(0, [{ toolUseId: "toolu_z" }])] })
-    );
+    renderCV(snapshot({ blocks: [agentCallBlock(0, [{ toolUseId: "toolu_z" }])] }));
 
     expect(screen.queryByTestId("spawn-parent-backlink")).toBeNull();
     expect(screen.queryByText(/Spawned by/)).toBeNull();

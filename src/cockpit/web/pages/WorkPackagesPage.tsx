@@ -153,8 +153,8 @@ export function WorkPackagesPage() {
       <div>
         <h1 className="text-xl font-semibold">Work packages</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Claimable bundles of tasks with an authored briefing. A package is picked up
-          deliberately — claim it, then work its member tasks.
+          Claimable bundles of tasks with an authored briefing. A package is picked up deliberately
+          — claim it, then work its member tasks.
         </p>
       </div>
 

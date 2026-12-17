@@ -216,7 +216,10 @@ function mockPlantBoardFetch(overrides: PlantBoardFetchOverrides = {}) {
 
     if (pathname === "/api/widget/basic-health/data") {
       if (overrides.basicHealthFails) return json({ error: "not found" }, 404);
-      return json({ state: "ok", payload: { uptimeSec: 10, version: "test", loadedWidgetCount: 1 } });
+      return json({
+        state: "ok",
+        payload: { uptimeSec: 10, version: "test", loadedWidgetCount: 1 },
+      });
     }
 
     if (pathname === "/api/widget/mcp-server-status/data") {

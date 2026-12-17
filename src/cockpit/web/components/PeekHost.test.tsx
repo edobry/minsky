@@ -26,9 +26,10 @@ beforeEach(() => {
   localStorage.clear();
   // Every label / detail lookup degrades safely — these tests are about the
   // peek mechanism, not about any particular entity's payload.
-  global.fetch = mock(
-    async () => ({ ok: true, json: async () => ({ state: "degraded", reason: "not mocked" }) })
-  ) as unknown as typeof fetch;
+  global.fetch = mock(async () => ({
+    ok: true,
+    json: async () => ({ state: "degraded", reason: "not mocked" }),
+  })) as unknown as typeof fetch;
 });
 
 afterEach(() => {
@@ -40,9 +41,7 @@ afterEach(() => {
 /** Surfaces the live location so tests can assert the URL contract directly. */
 function LocationProbe() {
   const location = useLocation();
-  return (
-    <output data-testid="location">{`${location.pathname}${location.search}`}</output>
-  );
+  return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
 }
 
 function renderShell(initialEntries: string[] = ["/tasks/mt%232370"]) {
@@ -547,9 +546,7 @@ describe("the peek's width is the operator's (mt#4261)", () => {
     expect(Number(divider.getAttribute("aria-valuenow"))).toBe(before + 80);
 
     fireEvent.pointerUp(window, { clientX: 620 });
-    await waitFor(() =>
-      expect(Number(divider.getAttribute("aria-valuenow"))).toBe(before + 80)
-    );
+    await waitFor(() => expect(Number(divider.getAttribute("aria-valuenow"))).toBe(before + 80));
   });
 
   test("Home CLEARS the preference rather than storing the current default", async () => {

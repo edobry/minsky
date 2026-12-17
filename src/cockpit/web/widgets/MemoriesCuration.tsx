@@ -61,13 +61,7 @@ const WORKLIST_META: Record<WorklistId, { label: string; hint: string }> = {
   superseded: { label: "Superseded", hint: "already replaced — kept for lineage" },
 };
 
-const WORKLIST_ORDER: WorklistId[] = [
-  "untagged",
-  "neverRead",
-  "cold",
-  "duplicates",
-  "superseded",
-];
+const WORKLIST_ORDER: WorklistId[] = ["untagged", "neverRead", "cold", "duplicates", "superseded"];
 
 function WorklistTile({
   id,
@@ -146,7 +140,11 @@ function GrowthPanel({ buckets }: { buckets: GrowthBucket[] }) {
           handoff / retrospective / other
         </span>
       </div>
-      <div className="flex items-end gap-1 h-20" role="img" aria-label="Memories created per week, split by cohort">
+      <div
+        className="flex items-end gap-1 h-20"
+        role="img"
+        aria-label="Memories created per week, split by cohort"
+      >
         {buckets.map((b) => {
           const pct = (n: number) => `${(n / max) * 100}%`;
           return (
@@ -220,9 +218,7 @@ export function MemoriesCuration() {
   // underneath was failing). A curation panel is exactly the surface where a
   // zero reads as good news, so it must never be the error state.
   if (query.isError || query.data.state === "degraded") {
-    const reason = query.isError
-      ? query.error.message
-      : (query.data as { reason: string }).reason;
+    const reason = query.isError ? query.error.message : (query.data as { reason: string }).reason;
     return (
       <div
         role="alert"

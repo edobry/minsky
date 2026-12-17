@@ -21,7 +21,11 @@ import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 
 const CONVERSATION_ID = "agent-ae1576839e37ecab9";
 
-function turnBlock(i: number, role: "user" | "assistant", body: string): SessionContextSnapshotBlock {
+function turnBlock(
+  i: number,
+  role: "user" | "assistant",
+  body: string
+): SessionContextSnapshotBlock {
   return {
     id: `block-${i}`,
     type: role === "user" ? "user-prompt" : "assistant-text",

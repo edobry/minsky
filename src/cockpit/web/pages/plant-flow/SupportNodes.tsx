@@ -71,10 +71,7 @@ export function AttentionSeamNode(props: NodeProps<Node<AttentionSeamNodeData>>)
             {hasPendingAsk ? "ask pending" : "no ask pending"}
           </span>
         </div>
-        <div
-          className="text-[8px] font-mono"
-          style={{ color: `oklch(${accentVar} / 0.55)` }}
-        >
+        <div className="text-[8px] font-mono" style={{ color: `oklch(${accentVar} / 0.55)` }}>
           decision ↓ unblocks
         </div>
         <div className="text-[8px] font-mono text-muted-foreground" data-testid="asks-open-count">
@@ -174,9 +171,7 @@ export function LearningLoopNode(props: NodeProps<Node<LearningLoopNodeData>>) {
               className="vsm-breath"
             />
           </svg>
-          <span className="text-[8px] font-mono text-muted-foreground">
-            memory reservoir · —
-          </span>
+          <span className="text-[8px] font-mono text-muted-foreground">memory reservoir · —</span>
         </div>
       </div>
     </OrganNodeShell>
@@ -238,7 +233,11 @@ export function InfraSupplyNode(props: NodeProps<Node<InfraSupplyNodeData>>) {
     >
       <div className="flex items-center gap-3 flex-wrap">
         {services.map((s) => (
-          <div key={s.name} className="flex items-center gap-1.5" data-testid={`infra-dot-${s.name}`}>
+          <div
+            key={s.name}
+            className="flex items-center gap-1.5"
+            data-testid={`infra-dot-${s.name}`}
+          >
             <span
               className="w-1.5 h-1.5 rounded-full"
               style={{ backgroundColor: serviceDotColor(s.health) }}

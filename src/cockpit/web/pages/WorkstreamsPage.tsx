@@ -32,9 +32,7 @@ function AltitudeToggle({
 }) {
   return (
     <div className="flex items-center gap-1" role="group" aria-label="Altitude">
-      <span className="text-eyebrow font-mono uppercase text-muted-foreground mr-1">
-        Altitude:
-      </span>
+      <span className="text-eyebrow font-mono uppercase text-muted-foreground mr-1">Altitude:</span>
       {WORKSTREAM_ALTITUDES.map((a) => (
         <button
           key={a}

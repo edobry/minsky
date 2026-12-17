@@ -127,10 +127,7 @@ const FOUND_PAYLOAD: ChangesetDetailPayload = {
 // Fetch mocks
 // ---------------------------------------------------------------------------
 
-function mockChangesetFetch(
-  id: string,
-  response: { status: number; body: unknown }
-) {
+function mockChangesetFetch(id: string, response: { status: number; body: unknown }) {
   globalThis.fetch = mock((url: string) => {
     const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
     if (pathname === `/api/changeset/${id}`) {
@@ -213,9 +210,7 @@ describe("ChangesetDetailPage — found state", () => {
     mockChangesetFetch("1234", { status: 200, body: FOUND_PAYLOAD });
     renderChangesetPage("1234");
     await waitFor(() => {
-      expect(
-        screen.getByText("feat(mt#2535): partial: add changeset detail widget")
-      ).toBeDefined();
+      expect(screen.getByText("feat(mt#2535): partial: add changeset detail widget")).toBeDefined();
     });
   });
 

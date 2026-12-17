@@ -73,7 +73,10 @@ describe("ConversationView — driven-session variant (mt#2751)", () => {
 
     rerender(
       <QueryClientProvider client={createTestQueryClient()}>
-        <ConversationView drivenSessionId="driven-grow" drivenBlocks={[assistantBlock(0, "Hello")]} />
+        <ConversationView
+          drivenSessionId="driven-grow"
+          drivenBlocks={[assistantBlock(0, "Hello")]}
+        />
       </QueryClientProvider>
     );
     expect(screen.queryByText("Hel")).toBeNull();

@@ -65,7 +65,8 @@ export function DrivenSessionCostPage() {
 
       {isError && (
         <p className="text-sm text-warn-amber" data-testid="driven-session-cost-error">
-          Failed to load driven-session cost data{error instanceof Error ? `: ${error.message}` : ""}.
+          Failed to load driven-session cost data
+          {error instanceof Error ? `: ${error.message}` : ""}.
         </p>
       )}
 
@@ -146,7 +147,10 @@ export function DrivenSessionCostPage() {
                     </td>
                     <td className="px-2.5 py-1.5">
                       {s.taskId ? (
-                        <Link to={`/tasks/${encodeURIComponent(s.taskId)}`} className="hover:underline">
+                        <Link
+                          to={`/tasks/${encodeURIComponent(s.taskId)}`}
+                          className="hover:underline"
+                        >
                           {s.taskId}
                         </Link>
                       ) : (
@@ -159,7 +163,8 @@ export function DrivenSessionCostPage() {
                       {formatTokens(s.inputTokens)} / {formatTokens(s.outputTokens)}
                     </td>
                     <td className="px-2.5 py-1.5">
-                      {formatTokens(s.cacheCreationInputTokens)} / {formatTokens(s.cacheReadInputTokens)}
+                      {formatTokens(s.cacheCreationInputTokens)} /{" "}
+                      {formatTokens(s.cacheReadInputTokens)}
                     </td>
                     <td className="px-2.5 py-1.5" title={s.lastRecordedAt}>
                       {relativeTime(s.lastRecordedAt)}

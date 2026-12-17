@@ -63,7 +63,9 @@ describe("ActivityPage EventRow — Shape 3: event.relatedTaskId (mt#3175)", () 
   });
 
   test("absent relatedTaskId renders no task link", () => {
-    global.fetch = mock(async () => ({ ok: false, json: async () => ({}) }) as Response) as unknown as typeof fetch;
+    global.fetch = mock(
+      async () => ({ ok: false, json: async () => ({}) }) as Response
+    ) as unknown as typeof fetch;
     const { container } = renderRow(baseEvent());
     expect(container.querySelector('a[href^="/tasks/"]')).toBeNull();
   });
@@ -71,7 +73,9 @@ describe("ActivityPage EventRow — Shape 3: event.relatedTaskId (mt#3175)", () 
 
 describe("ActivityPage EventRow — unknown event type fallback (mt#3240)", () => {
   test("renders a fallback row instead of crashing for an event type outside the client union", () => {
-    global.fetch = mock(async () => ({ ok: false, json: async () => ({}) }) as Response) as unknown as typeof fetch;
+    global.fetch = mock(
+      async () => ({ ok: false, json: async () => ({}) }) as Response
+    ) as unknown as typeof fetch;
 
     // Simulates a real /api/activity response carrying an event type the page
     // has no bespoke copy for. The server's system_event_type enum has 30

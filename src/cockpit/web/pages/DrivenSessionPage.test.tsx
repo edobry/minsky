@@ -135,7 +135,7 @@ describe("DrivenSessionPage (mt#2751)", () => {
     expect(screen.getByText("Connecting…")).toBeDefined();
   });
 
-  test("acceptance test 1 shape: init + streamed assistant text renders live, then sending input forwards {\"text\":...} over the channel", async () => {
+  test('acceptance test 1 shape: init + streamed assistant text renders live, then sending input forwards {"text":...} over the channel', async () => {
     renderPage("driven-page-3");
     await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
 

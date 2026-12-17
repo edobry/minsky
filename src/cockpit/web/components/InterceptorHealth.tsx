@@ -106,7 +106,10 @@ export function InterceptorStateChip({ state }: { state: InterceptorState }) {
 export function InterceptorCostFigure({ cost }: { cost: InterceptorCost | null }) {
   if (!cost) {
     return (
-      <span className="text-[9px] font-mono text-muted-foreground/70" data-testid="interceptor-cost-unmeasured">
+      <span
+        className="text-[9px] font-mono text-muted-foreground/70"
+        data-testid="interceptor-cost-unmeasured"
+      >
         no timing recorded
       </span>
     );
@@ -146,7 +149,9 @@ function AttentionCount({
       <strong className={unavailable ? "text-muted-foreground" : emphasis}>
         {unavailable ? "—" : value}
       </strong>{" "}
-      <span title={unavailable ? "The source for this count failed on the last refresh." : undefined}>
+      <span
+        title={unavailable ? "The source for this count failed on the last refresh." : undefined}
+      >
         {label}
       </span>
     </span>

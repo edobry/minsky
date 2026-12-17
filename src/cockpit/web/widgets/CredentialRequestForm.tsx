@@ -212,7 +212,10 @@ export function CredentialRequestForm({
       {validateResult && <CredentialValidationResult result={validateResult} label="Rejected" />}
 
       {submitError && (
-        <div className="rounded bg-destructive/10 px-2 py-1.5 text-xs text-destructive" role="status">
+        <div
+          className="rounded bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
+          role="status"
+        >
           {submitError}
         </div>
       )}

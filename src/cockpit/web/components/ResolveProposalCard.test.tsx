@@ -189,7 +189,7 @@ describe("ResolveProposalCard reports its own confirm (mt#4503)", () => {
         ask={askWithOptions(["Run it", "Hold off"])}
         proposal={{ optionLetter: "A" }}
         disabled={false}
-        error={new Error("resolve failed (409): Ask is in \"closed\" state")}
+        error={new Error('resolve failed (409): Ask is in "closed" state')}
         onConfirm={() => {}}
       />
     );

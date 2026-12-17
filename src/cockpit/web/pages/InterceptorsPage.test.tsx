@@ -161,7 +161,9 @@ describe("InterceptorsPage — population completeness", () => {
     });
     // Derived from the payload, not a hard-coded number: the assertion has to
     // survive the corpus growing.
-    expect(screen.getByTestId("interceptors-summary").textContent).toContain(String(entries.length));
+    expect(screen.getByTestId("interceptors-summary").textContent).toContain(
+      String(entries.length)
+    );
   });
 
   test("mounts the lifecycle spine over the same entries, with a merge gate at the merge station (mt#4011)", async () => {
@@ -179,9 +181,7 @@ describe("InterceptorsPage — population completeness", () => {
   });
 
   test("groups by stratum, and a stratum with no entries renders no heading", async () => {
-    renderPage(
-      payload({ entries: [entry({ guardName: "only-registry", stratum: "registry" })] })
-    );
+    renderPage(payload({ entries: [entry({ guardName: "only-registry", stratum: "registry" })] }));
 
     await waitFor(() => {
       expect(screen.getByTestId("interceptors-group-registry")).toBeTruthy();
@@ -256,12 +256,25 @@ describe("InterceptorsPage — health and cost (mt#4057 slice 2)", () => {
       status: "ready",
       snapshot: snapshot({
         rows: [
-          aggregateRow({ guardName: "a", canary: { state: "broken", brokenSinceAt: "2026-08-01T00:00:00Z" } }),
+          aggregateRow({
+            guardName: "a",
+            canary: { state: "broken", brokenSinceAt: "2026-08-01T00:00:00Z" },
+          }),
           aggregateRow({ guardName: "b", canary: { state: "never-verified" } }),
         ],
         calibrationReviewDue: [
-          { logName: "l1", mappedGuardName: "a", reason: "past-threshold", injectedFiresSinceLastReview: 9 },
-          { logName: "l2", mappedGuardName: "b", reason: "never-fired", injectedFiresSinceLastReview: 0 },
+          {
+            logName: "l1",
+            mappedGuardName: "a",
+            reason: "past-threshold",
+            injectedFiresSinceLastReview: 9,
+          },
+          {
+            logName: "l2",
+            mappedGuardName: "b",
+            reason: "never-fired",
+            injectedFiresSinceLastReview: 0,
+          },
         ],
       }),
     });
