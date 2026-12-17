@@ -1308,4 +1308,10 @@ export default [
       "custom/no-node-import-in-cockpit-web": ["error", COCKPIT_NODE_IMPORT_GUARD_OPTIONS],
     },
   },
+  // mt#5330 negative control, removed before merge: caps one existing,
+  // unstaged file below its length so only a full-tree lint (CI) can see it.
+  {
+    files: ["scripts/lib/strip-csi-ansi.ts"],
+    rules: { "max-lines": ["error", { max: 5 }] },
+  },
 ];
