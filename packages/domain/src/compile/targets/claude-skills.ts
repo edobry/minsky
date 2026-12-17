@@ -20,6 +20,13 @@ import { log } from "../../utils/logger";
 import { COMPILE_GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import { createSkipRecorder } from "./skip-recorder";
 import {
+  defaultSkipLog,
+  fileExists,
+  normalizeToStringArray,
+  type DynamicImportFn,
+  type SkipLogFn,
+} from "../shared-seams";
+import {
   SKILL_SOURCE_FILENAMES,
   descriptionCharsFromSkillMd,
   evaluateSkillListingBudget,
@@ -33,20 +40,7 @@ import type {
   MinskyCompileFsDeps,
 } from "../types";
 
-/** Injectable dynamic import — overridden in tests. */
-export type DynamicImportFn = (path: string) => Promise<unknown>;
-
 const realDynamicImport: DynamicImportFn = (path: string) => import(path);
-
-/**
- * Injectable skip-warning sink — overridden in tests. The production default
- * logs via the shared logger; mt#2182 requires that skipped skills are NOT
- * swallowed silently. Injected (rather than spying on `log`) to sidestep
- * cross-package module-identity issues with the singleton logger.
- */
-export type SkipLogFn = (message: string) => void;
-
-const defaultSkipLog: SkipLogFn = (message: string) => log.warn(message);
 
 /**
  * Injectable report sink for the skill-listing description budget (mt#3476) —
@@ -57,16 +51,6 @@ const defaultSkipLog: SkipLogFn = (message: string) => log.warn(message);
 export type ReportLogFn = (message: string) => void;
 
 const defaultReportLog: ReportLogFn = (message: string) => log.cli(message);
-
-/**
- * Normalize a markdown frontmatter value that may be authored as a scalar string
- * (`tags: alpha`) into a single-element array (`["alpha"]`), so authors don't hit
- * a schema-validation skip for the common singleton case. Non-string values
- * (already-arrays, etc.) pass through unchanged for the schema to validate.
- */
-function normalizeToStringArray(value: unknown): unknown {
-  return typeof value === "string" ? [value] : value;
-}
 
 /** Source file names for a skill under `.minsky/skills/<name>/`. */
 const SKILL_TS_SOURCE = "skill.ts";
@@ -139,16 +123,6 @@ type SkillSource =
   | { dirName: string; kind: "ts"; path: string }
   | { dirName: string; kind: "md"; path: string }
   | { dirName: string; kind: "both"; tsPath: string; mdPath: string };
-
-/** True iff the path exists (fs.access does not throw). */
-async function fileExists(fs: MinskyCompileFsDeps, path: string): Promise<boolean> {
-  try {
-    await fs.access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Discover skill sources under `.minsky/skills/`. A directory is a skill source

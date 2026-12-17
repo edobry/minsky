@@ -23,6 +23,7 @@ import { getErrorMessage } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { parseShortId, formatShortId } from "@minsky/domain/utils/short-id";
+import { UUID_RE } from "@minsky/shared/constants";
 
 // ---------------------------------------------------------------------------
 // Ref classification
@@ -36,7 +37,6 @@ export interface ClassifiedRef {
   id: string;
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // "PR #123" / "pr#123" / "pr 123" — checked BEFORE the generic task pattern so
 // the "pr" prefix is never misread as a task backend prefix.
 const PR_PREFIX_RE = /^pr\s*#?\s*(\d+)$/i;

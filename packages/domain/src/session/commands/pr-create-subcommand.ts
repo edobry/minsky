@@ -5,9 +5,9 @@
 import type { PullRequestInfo } from "../session-db";
 import { createGitService } from "../../git";
 import { sessionPr } from "./pr-command";
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
-import { ResourceNotFoundError, ValidationError } from "../../errors/index";
+import { ValidationError } from "../../errors/index";
 import type { SessionProviderInterface } from "../types";
 import type { AskRepository } from "../../ask/repository";
 import { log } from "@minsky/shared/logger";
@@ -67,18 +67,7 @@ export async function sessionPrCreate(
   // Validate draft mode requirements
   if (params.draft) {
     // Validate backend type for draft mode
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
-
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
+    const { sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     const repositoryBackend = await createRepositoryBackendFromSession(sessionRecord, sessionDB);
     if (repositoryBackend.constructor.name !== "GitHubBackend") {

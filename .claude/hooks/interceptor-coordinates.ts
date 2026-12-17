@@ -992,6 +992,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["compile-check", structuralGate],
   ["completion-manifest-regen", regenStep],
   ["deploy-domain-check", structuralGate],
+  ["doc-task-id-check", structuralGate],
   ["dockerfile-bun-build-regen", regenStep],
   ["dockerfile-workspace-copy-regen", regenStep],
   ["duplicate-generated-content-check", structuralGate],

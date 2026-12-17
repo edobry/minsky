@@ -43,7 +43,7 @@ This is the **Layer 2 (declared)** path of the ADR-006 three-layer agent identit
 Set `_meta["io.minsky/agent_id"]` when your caller:
 
 - Is a script or automation that knows its own run ID
-- Is a Minsky-dispatched subagent (the dispatch command will set this automatically once mt#441 ships)
+- Is a Minsky-dispatched subagent (the dispatch command does not set this automatically)
 - Is a remote trigger that carries a stable run identifier
 - Is any harness that wants its activity to be attributable in session records
 
@@ -51,7 +51,7 @@ You do **not** need to set it for interactive Claude Code usage — the Layer 3 
 
 ### Examples
 
-**Minsky-dispatched subagent (task `mt#456`, dispatched by `com.anthropic.claude-code:proc:a1b2c3d4`):**
+**Minsky-dispatched subagent (task `mt#<id>`, dispatched by `com.anthropic.claude-code:proc:a1b2c3d4`):**
 
 ```json
 {
@@ -119,11 +119,11 @@ When adding a new shared command:
 
 - **Keep the `json` name for the boolean formatting flag.** The bridge recognizes it by name + schema shape, not by metadata.
 - **Don't name a non-formatting parameter `json`.** If a command legitimately needs a parameter called `json` (e.g., a JSON payload string), pick a namespaced key — `jsonPayload`, `jsonBody`. The bridge's boolean-compatibility probe will skip a non-boolean `json`, but avoid the name collision regardless; it's confusing for readers and puts the bridge's sanity check on the hot path.
-- **Return structured data from the JSON branch of `formatResult()`.** The text branch exists for CLI use; MCP will never take it. Collapsing structured data into a `message` string in the JSON branch is the bug mt#1174 fixed — don't reintroduce it.
+- **Return structured data from the JSON branch of `formatResult()`.** The text branch exists for CLI use; MCP will never take it. Collapsing structured data into a `message` string in the JSON branch discards the structured payload from every MCP caller.
 
 ### Why this exists
 
-mt#1174 fixed a silent data-loss bug: MCP-exposed `tasks_get` (and every other command whose result carried a `message` field) was returning only the confirmation string `"Task mt#XXXX retrieved"` and discarding the structured payload. Root cause was a two-layer bridge issue — `ctx.format` driven by a stringly-typed value that never appeared (`args?.json === "true"`, compared against a schema field that had been stripped upstream), and `params.json` defaulting to `false`. The fix hardcoded `ctx.format = "json"` and added the `params.json = true` injection described above. Inline comments in `shared-command-integration.ts` cover the probe semantics in detail.
+Without these two bridge behaviors, an MCP-exposed `tasks_get` (and every other command whose result carries a `message` field) would return only the confirmation string `"Task mt#<id> retrieved"` and discard the structured payload. The bridge therefore hardcodes `ctx.format = "json"` rather than deriving it from a stringly-typed value (`args?.json === "true"` would be compared against a schema field that has been stripped upstream and never match), and it injects `params.json = true` because `params.json` otherwise defaults to `false`. Inline comments in `shared-command-integration.ts` cover the probe semantics in detail.
 
 ## References
 

@@ -80,6 +80,7 @@ import { scrubText } from "../../packages/domain/src/transcripts/credential-scru
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import { flagKey, readFlagged, turnKeyFor } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 // ---------------------------------------------------------------------------
 // Public API: exported constants
@@ -556,7 +557,7 @@ export const RUNG3_DISABLE_ENV_VAR = "MINSKY_DISABLE_RUNG3_CONFIRM";
 
 function isEnvFlagSet(name: string): boolean {
   const value = process.env[name];
-  return value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes";
+  return isTruthyEnvValue(value);
 }
 
 function isNominationDisabled(): boolean {

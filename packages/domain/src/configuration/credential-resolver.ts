@@ -9,8 +9,7 @@ import { get } from "./index";
 import type { AIConfig } from "./schemas/ai";
 import type { GitHubConfig } from "./schemas/github";
 import { existsSync, readFileSync } from "fs";
-import { homedir } from "os";
-import { join } from "path";
+import { expandTilde } from "@minsky/shared/paths";
 import { consumeAndReportInvalidationNotice } from "../credentials/invalidations";
 
 export type CredentialSource = "env" | "file" | "keychain" | "manual";
@@ -158,7 +157,7 @@ export class DefaultCredentialResolver implements CredentialResolver {
       return undefined;
     }
 
-    const resolvedPath = this.resolveFilePath(filePath);
+    const resolvedPath = expandTilde(filePath);
 
     if (!existsSync(resolvedPath)) {
       return undefined;
@@ -170,15 +169,5 @@ export class DefaultCredentialResolver implements CredentialResolver {
     } catch (error) {
       return undefined;
     }
-  }
-
-  /**
-   * Resolve file path with home directory expansion
-   */
-  private resolveFilePath(filePath: string): string {
-    if (filePath.startsWith("~/")) {
-      return join(homedir(), filePath.slice(2));
-    }
-    return filePath;
   }
 }

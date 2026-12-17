@@ -19,7 +19,7 @@
  * @see mt#1342 — the task that introduced this primitive.
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
 import { MinskyError, ResourceNotFoundError, ValidationError } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
@@ -92,18 +92,7 @@ export async function sessionPrReviewThreadResolve(
   }
 
   // Resolve session
-  const resolvedContext = await resolveSessionContextWithFeedback({
-    sessionId: params.sessionId,
-    task: params.task,
-    repo: params.repo,
-    sessionProvider: sessionDB,
-    allowAutoDetection: true,
-  });
-
-  const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-  if (!sessionRecord) {
-    throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-  }
+  const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
   // Only GitHub-backed sessions are supported — thread resolution is GraphQL-only
   if (sessionRecord.backendType !== "github") {

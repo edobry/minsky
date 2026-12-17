@@ -41,25 +41,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
-
-// ---------------------------------------------------------------------------
-// Relative-time helper
-// ---------------------------------------------------------------------------
-
-function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
+import { formatRelative } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Delayed busy affordance
@@ -140,7 +122,11 @@ function AddCredentialForm() {
     }
   }, [providers, selectedProvider]);
 
-  const validateMutation = useMutation<CredentialCheckResult, Error, { provider: string; token: string }>({
+  const validateMutation = useMutation<
+    CredentialCheckResult,
+    Error,
+    { provider: string; token: string }
+  >({
     mutationFn: ({ provider, token: t }) => validateCredential(provider, t),
     onSuccess: (result) => {
       setValidateResult(result);
@@ -275,10 +261,7 @@ function AddCredentialForm() {
         </div>
 
         <div className="flex flex-col gap-1.5 flex-1">
-          <label
-            htmlFor="cred-token-input"
-            className="text-xs font-medium text-muted-foreground"
-          >
+          <label htmlFor="cred-token-input" className="text-xs font-medium text-muted-foreground">
             Token
           </label>
           <input
@@ -385,7 +368,9 @@ function AddCredentialForm() {
             role="alert"
             aria-live="assertive"
           >
-            <span className="flex-shrink-0 font-mono select-none" aria-hidden="true">{"✗"}</span>
+            <span className="flex-shrink-0 font-mono select-none" aria-hidden="true">
+              {"✗"}
+            </span>
             <span>{validateError}</span>
           </div>
         )}
@@ -448,9 +433,7 @@ function CredentialRow({
       <span
         className={cn(
           "text-xs px-2 py-0.5 rounded flex-shrink-0",
-          listing.configured
-            ? "bg-primary/10 text-primary"
-            : "bg-muted text-muted-foreground"
+          listing.configured ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
         )}
       >
         {listing.configured ? "Configured" : "Not configured"}
@@ -554,10 +537,7 @@ export function CredentialsManager() {
               key={listing.provider}
               listing={listing}
               onRemove={() => removeMutation.mutate(listing.provider)}
-              isRemoving={
-                removeMutation.isPending &&
-                removeMutation.variables === listing.provider
-              }
+              isRemoving={removeMutation.isPending && removeMutation.variables === listing.provider}
             />
           ))}
         </div>
@@ -637,7 +617,10 @@ interface CredentialsSummaryProps {
   title?: string;
 }
 
-export function CredentialsSummary({ variant = "card", title = "Credentials" }: CredentialsSummaryProps) {
+export function CredentialsSummary({
+  variant = "card",
+  title = "Credentials",
+}: CredentialsSummaryProps) {
   const query = useQuery<CredentialListing[], Error>({
     queryKey: ["credentials"],
     queryFn: fetchCredentials,
