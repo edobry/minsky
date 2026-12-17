@@ -22,6 +22,7 @@ import {
 } from "@minsky/domain/compile/size-budget-report";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { resolveMemoryLoadingMode, buildSizeBudgetOverride } from "./cli-options";
+import { renderCompileRunNotices } from "./render-run-notices";
 import { buildSessionDirResolver, resolveValidateWorkspace } from "../validate";
 
 // Session routing (mt#4394), on the same contract as `validate_typecheck` /
@@ -186,31 +187,8 @@ export function registerCompileCommands(
         // classifyCompileCheckError encodes: a stale target's budget is not
         // evaluated (its dry-run content may not reflect what a regenerate
         // would produce).
-        // mt#4986 SC2: a monolithic output left alone because it is the user's
-        // own file. Rendered at the TOP level, before the per-target lines,
-        // because the target it concerns may never have run — a foreign file is
-        // gated out of the probe, so there is no per-target line to hang this
-        // off. Same reasoning as `skipReasons` for the sink: `log.warn` is
-        // discarded by a one-shot command, so the reason has to come back on
-        // the result and be printed here or the operator sees nothing.
-        for (const skipped of result.skippedForeignOutputs ?? []) {
-          log.cli(`[compile] ${skipped.reason}`);
-        }
-        // mt#5065: a replacement the operator asked for with --overwrite is
-        // still a destruction of someone's file, so it is named, not silent.
-        for (const replaced of result.foreignOverwritten ?? []) {
-          log.cli(
-            `[compile] Overwrote ${replaced} — it carried no generation banner (--overwrite).`
-          );
-        }
-
-        // mt#573 SC5, the run-level selection report. Top-level for the same
-        // reason as the block above: it belongs to the run, not to any one
-        // target, and on a single-target invocation `result.targets` is
-        // undefined so the per-target loop below never executes.
-        for (const reason of result.skipReasons ?? []) {
-          log.cli(`[compile] ${reason}`);
-        }
+        // Run-level notices, before the per-target lines (see render-run-notices.ts).
+        renderCompileRunNotices(result);
 
         if (result.targets && result.targets.length > 0) {
           const staleTargets: string[] = [];
