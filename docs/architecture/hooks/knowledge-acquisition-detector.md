@@ -152,9 +152,9 @@ than the count axis.
 Injection (a future `buildInjectionReminder` reminder) activates only after a
 `/calibration-review` pass on the accumulated log shows an acceptable false-positive rate — per
 the detector ladder. The registry entry declares `reviewByDays: 14` — deliberately
-tighter than the 30-day default, since research-tool calls are routine (unlike a rare compound
-merge+claim trigger), so the count/diversity leg should bind first; the time leg here is a
-backstop.
+tighter than the 30 days used by a rare compound merge+claim detector, since research-tool calls
+are routine (unlike that rare trigger), so the count/diversity leg should bind first; the time leg
+here is a backstop.
 
 ## Liveness proof
 

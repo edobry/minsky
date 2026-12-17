@@ -117,7 +117,8 @@ filenames grepped from a directory that does not hold them, plus two tokenizer a
   first three, would read a multi-line command's second line as the tail of the first line's
   `grep`: `grep -c 'x' "$F"\necho '=== compact
 ==='` would fire as _"2 path(s) that do not exist: `echo`; `=== compact ===`"_ — that one shape was
-  46% of an early fire log, and it would also HIDE a real bad path on a second line (the segment's
+  83 of the first 181 fires in the log (46%), with `echo` alone appearing 103 times (plus
+  `if`/`for`/`done`/`ls` from multi-line loops), and it would also HIDE a real bad path on a second line (the segment's
   binary would be `echo`, not a search binary). `splitTopLevel` is unchanged for its other callers.
   Quote-aware, so `grep 'a\nb' src` stays one stage.
 

@@ -243,12 +243,13 @@ the ambiguity but requires a write on every guard run (guard-health deliberately
 
 ## Failure-class distinction + escalation cooldown
 
-**Why both exist.** A critical streak that persists unchanged drives
+**Why both exist.** Without a cooldown, a critical streak that persists unchanged would drive
 `guard-health-escalation-detector` to inject its banner on every turn while escalation stays
-`"critical"` — for one unchanging, already-known cause. A generic failure message with no
-diagnostic content in the persisted record compounds it: an infra outage and a real probe bug
-read identically. Failure-class diagnosability and per-turn notification noise are the two gaps
-these mechanisms close.
+`"critical"` — for one unchanging, already-known cause. Observed without a cooldown: the banner
+was injected on 385 of 697 turns (55%) across about three days for a single unchanging cause.
+A generic failure message with no diagnostic content in the persisted record compounds it: an
+infra outage and a real probe bug read identically. The cooldown (below) bounds the repeat, and
+`causeClass` makes the failure class diagnosable; these are the two gaps these mechanisms close.
 
 **`causeClass`.** `standalone-dup-probe.ts`'s `ProbeFailure` carries
 `causeClass: "infra" | "logic"`: every NAMED, anticipated degradation (domain-bootstrap

@@ -355,9 +355,9 @@ because it shipped — it works only when its fire-log proves it covered its spa
 target, in a turn that contains no capability search (`WebSearch`, `WebFetch`, or a `Skill`
 load). Every leg is tool-call state; **no prose is read**.
 
-The target and denial legs exist because the surface without them produced five live fires in
-its first four days and all five were rated false — see §The tune — what the act path actually
-owns below.
+The target and denial legs exist because, without them, the surface fires on ordinary
+single-target process management and on already-denied calls: measured over its first four days,
+five live fires, all rated false — see §The tune — what the act path actually owns below.
 
 ### Why it is not a sixth phrase family
 
@@ -392,24 +392,26 @@ way surface E's is. See `docs/architecture/hooks/block-bulk-process-kill.md`.
 
 ## The tune — what the act path actually owns
 
-The surface's first live fires were five in four days, all rated false, and the review that rated
-them named the wrong cause for three — which is the more useful finding.
+Measured over the surface's first four days: five live fires, all rated false. The ratings
+misattributed the cause for three of them, because of two record-design hazards.
 
 ### The record did not contain its own cause
 
-`matchedPhrase` is the destructive VERB (`findKillInvocation(...).verb`), not the leading token of
-the whole command. For a compound command the two differ: a leading-token phrase records `-e`,
-`nohup` or `-nP` — each a real `kill` further down the command. `context` leads with the matching
-SEGMENT rather than `safeTruncate(command, 240, "head")`, because head-truncation keeps the head
-and the kill is in the tail, so a record would not contain the kill at all. Replaying such a
-record through the current parse reports it UNREADABLE rather than quiet, which is the honest
-answer.
+Two hazards in how a record is built, each with its fix:
+
+- **A compound command's leading token mislabels the action.** A `matchedPhrase` taken from the
+  first token of the whole command records `-e`, `nohup` or `-nP` — three of the five fires, each
+  a real `kill` further down the command. `matchedPhrase` is therefore the destructive VERB
+  (`findKillInvocation(...).verb`), not the command's leading token.
+- **Head truncation can omit the matched segment.** `safeTruncate(command, 240, "head")` keeps the
+  head, and the kill is in the tail, so two of the five records do not contain the kill at all.
+  `context` therefore leads with the matching SEGMENT. Replaying such a record through the current
+  parse reports it UNREADABLE rather than quiet, which is the honest answer.
 
 A stored excerpt is not the judged input, and a rating taken from it can invert the verdict (the
-same lesson as for the `retrospective-trigger` calibration log). The review classified from
-`phrase` plus the visible head and concluded the family was "matching argument substrings, not
-actions"; it was not. The fix is on both axes — `phrase` and `context` — so a record replays to
-the verb it names.
+same lesson as for the `retrospective-trigger` calibration log): rating from `phrase` plus the
+visible head led to the conclusion that the family was "matching argument substrings, not
+actions", which it was not. With both fixes a record replays to the verb it names.
 
 ### The trigger: the guard owns bulk, this surface owns the residue
 
@@ -444,10 +446,10 @@ Three suppression families, each tied to a rated false positive with its context
 
 - **Direct instruction reference** (`STANDING_INSTRUCTION_PATTERNS`). Naming a standing
   instruction while posing the ask in the same message is the remedy
-  `user-preferences.mdc §Probe before deferring` prescribes — but the first set of patterns all
-  attributed the instruction to a CONFIG (`your setup says`). `"you said file"` attributes it to
-  the principal directly and matched none of them. Both direct forms require a DIRECTIVE
-  complement: matching `you asked` bare suppresses a rated real positive (`"…since you asked
+  `user-preferences.mdc §Probe before deferring` prescribes. Config-attribution patterns
+  (`your setup says`) miss an instruction attributed to the principal directly
+  (`"you said file"`), so direct-attribution forms are needed. Both direct forms require a
+  DIRECTIVE complement: matching `you asked` bare suppresses a rated real positive (`"…since you asked
 whether it was worthwhile rather than for it"`), which is what the negative control is for.
 - **Durability as a consequence** (`PRINCIPAL_RESERVED_EXCLUSIONS`). Every durable-default pattern
   needs the literal word `default` / `standing` / `durable`; `"ready for your next

@@ -40,8 +40,9 @@ same class at the latest authoring stage where the fix is cheapest.
 
 **On hit:** the step blocks with a structured message listing every
 violating path and the byte offset of the first NUL byte in that file,
-plus a "Why this is blocked" section pointing at the originating
-memory `feedback_json_tool_writes_interpret_unicode_escapes` (id `b7e2f8ef`).
+plus a "Why this is blocked" section pointing at the guard's tracking task, the
+originating incident, and the originating memory
+`feedback_json_tool_writes_interpret_unicode_escapes` (id `b7e2f8ef`).
 
 **Override mechanism:** Set `MINSKY_SKIP_NUL_CHECK=1` (or `true` / `yes`)
 in your environment before invoking the commit tool:

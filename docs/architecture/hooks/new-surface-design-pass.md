@@ -25,17 +25,16 @@ reading it as answering.
 
 ## The incident
 
-A cockpit side peek ships having:
+The failure mode is a PR that satisfies the artifact-presence check while the judgment is absent.
+A render-path change can carry two browser screenshots of the running surface, evidence that the
+branch was served and the right build asserted via `/api/health` identity, a step-by-step
+reproduce recipe in the PR body, and even a real visual defect caught that way (a pane titled
+with 36 characters of raw UUID) — and still ship with zero padding, page-scale typography in a
+~416px column, and a card border plus a second scrollbar nested inside the pane's own scroller.
 
-- produced two browser screenshots of the running surface,
-- served the branch and asserted `/api/health` identity so the right build was under test,
-- written a step-by-step reproduce recipe into the PR body,
-- and caught a real visual defect that way (a pane titled with 36 characters of raw UUID).
-
-The gate is satisfied: `applicable: true`, `hasArtifact: true`, no warning emitted. The pane still
-ships with zero padding, page-scale typography in a ~416px column, and a card border plus a second
-scrollbar nested inside the pane's own scroller. The principal reports it on sight: _"its p
-obviously bad, for instance, there's no padding."_
+Replayed against such a PR's real 12,562-byte body and real file list, the gate returns
+`applicable: true`, `hasArtifact: true`, no warning emitted: the verdict is satisfied while the
+principal's reaction on sight is _"its p obviously bad, for instance, there's no padding."_
 
 ### Why the artifact was produced and the judgment was not
 

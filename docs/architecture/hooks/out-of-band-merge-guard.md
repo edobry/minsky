@@ -22,7 +22,7 @@ that class at the merge surface.
    `post-merge config`, `serviceInstanceUpdate` (standalone), `Railway config change`,
    `rootDirectory`, `dockerfilePath` (pair-required). `out-of-band` is a PAIR_PARTNER but not a
    trigger (see Pair-requirement section below).
-   Each phrase is either a literal substring of the original incident's PR body or a
+   Each phrase is either a literal coordination instruction ("post-merge config") or a
    Railway/GraphQL identifier with near-zero benign use.
 4. On match, blocks with a structured message naming each matched phrase, a short surrounding
    excerpt for context, and the override mechanism.
@@ -78,8 +78,8 @@ but is NOT itself a trigger — it doesn't fire alone on architectural prose.
 False-positive classes the pair-requirement suppresses: docs referencing Railway field names
 (bare-prose mentions of `rootDirectory` etc. with no partner in the paragraph), synthesizer-shipping
 descriptions, and architectural prose such as "out-of-band consumers (smoke scripts, unit tests)"
-describing module callers. The true positive still fires via `serviceInstanceUpdate` in bare
-prose.
+describing module callers. A bare-prose `serviceInstanceUpdate` is sufficient on its own to fire,
+because it is a Railway/GraphQL mutation name with no benign use in a PR body.
 
 **Known limitation:** historical-incident descriptions that put both a pair-required
 phrase AND a partner in the same paragraph (e.g., "task mt#NNNN PR #NNNN (rootDirectory
@@ -112,7 +112,7 @@ the GraphQL mutation post-merge, leaving the deploy in a half-shipped state.
 **Relationship to `/plan-task` gate criterion (h):** that criterion is the planning-time
 complement — it catches contract-propagation gaps at task-planning time. This hook is the
 merge-time complement; both fire independently. The planning gate has a coverage hole when a
-task doesn't go through `/plan-task` (a task planned by the main agent bypasses it).
+task doesn't go through `/plan-task`.
 This hook catches the class at the actual decision point regardless of the planning path.
 
 ## Task-id resolution

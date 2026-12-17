@@ -150,9 +150,9 @@ have this problem — exactly one guard (`check-guessed-session-path`, `timeoutM
 registered there — but future `PreToolUse` family migrations (ADR-028 Phase 5) onto that
 SAME entry need this same sum-sizing check applied before adding guards, not after.
 
-**Pilot migration.** `check-guessed-session-path` (see its own section) was
-migrated onto the dispatcher IN PLACE — its command entry within the `Bash|mcp__minsky__
-session_exec` `PreToolUse` block was replaced 1:1 with `dispatch-pretooluse.ts`, at the same
+**Pilot migration.** `check-guessed-session-path` (see its own section) runs on the dispatcher
+IN PLACE — its command entry within the `Bash|mcp__minsky__
+session_exec` `PreToolUse` block is `dispatch-pretooluse.ts`, at the guard's original
 array position, alongside its not-yet-migrated siblings (`block-subagent-bypass-merge`,
 `require-checks-on-bypass-merge`, `block-git-gh-cli`, `block-out-of-band-merge`) — per the
 ordering rule above. Its own section's "Hook file" / behavioral documentation is unaffected
@@ -162,8 +162,8 @@ is identical; only the process-dispatch mechanism differs.
 **Phase 2a family migration.** The six UserPromptSubmit guidance detectors
 (`substrate-bypass-detector`, `retrospective-trigger-scanner`, `pre-narration-detector`,
 `causal-premise-detector`, `code-mechanism-assertion-detector`,
-`ask-routing-deferral-detector`) run on `dispatch-userpromptsubmit.ts` as a GROUP — the
-first whole-event-family migration after the pilot's single-guard slice. Each guard's `run()`
+`ask-routing-deferral-detector`) run on `dispatch-userpromptsubmit.ts` as a GROUP — a
+whole-event family, in contrast to the pilot's single-guard slice. Each guard's `run()`
 mirrors its `main()`'s orchestration (override check, transcript-turn extraction, pure
 detection, calibration/reminder construction) but reads `ctx.transcriptLines` — resolved ONCE
 by the dispatcher's D6 shared context — instead of re-parsing `input.transcript_path` itself;
@@ -245,10 +245,9 @@ regenerate every output; `grep` the new section into `CLAUDE.md` specifically, a
 `inject-dispatch-watchdog`, `memory-search`, `skill-staleness-detector`,
 `mcp-daemon-staleness-detector`, `calibration-review-cadence-detector` — run on
 `dispatch-userpromptsubmit.ts`, completing the `UserPromptSubmit` event (14 -> 1 spawn). Nine
-standalone entries remained after Phase 2a, not seven as the ADR's "auto-session-title through
-mcp-daemon-staleness-detector" span implied (`inject-dispatch-watchdog.ts` was added to the
-codebase after the ADR text was written). Migrating all nine — not just seven — is required for
-the acceptance condition ("ONE UserPromptSubmit process spawn... where 14 existed pre-ADR") to
+standalone entries remain after Phase 2a, which is more than the seven the ADR's
+"auto-session-title through mcp-daemon-staleness-detector" span names. Migrating all nine — not
+just seven — is required for the acceptance condition ("ONE UserPromptSubmit process spawn... where 14 existed pre-ADR") to
 hold literally.
 
 - **`auto-session-title`'s scalar output required a framework extension.** Every other
@@ -349,7 +348,7 @@ ENTRIES are written in per-family modules, and `registry.ts` composes them with 
 One export name is narrower than its contents: `PR_CREATE_GUARDS` also holds a guard registering
 on `session_commit` and `session_pr_edit`. That is recorded in the module's own header; renaming
 implies moving the file and deleting its stale generated mirror, which is not worth the churn for a
-naming nicety. Rename it when that family's boundary next moves.
+naming nicety, so the name stays until that family's boundary moves.
 
 One entry stays inline in `registry.ts`: `calibration-review-cadence-detector`, whose position
 IS its contract — it must remain the array's LAST element. Filing it in a module named for a
@@ -357,18 +356,17 @@ one-member family would be a one-entry-module pattern, and would put the invaria
 reader of the array cannot see it.
 
 **A family is the SEAM its guards fire on, not one tool name.** `registry-pr-create-guards.ts`
-records this in its own header: it was created for two `session_pr_create` guards, then took a
-third registering on three write-path tools. Its export kept the narrower name. When you add a
-guard, pick the family whose seam matches what the guard is watching for; if none does, add a
+records this in its own header: it holds guards registering on three write-path tools
+(`session_pr_create`, `session_commit`, `session_pr_edit`), though its export carries the narrower
+name. When you add a guard, pick the family whose seam matches what the guard is watching for; if none does, add a
 module rather than widening a family past its header.
 
 ### Adding a guard
 
 Add the entry to the family module, not to `registry.ts` — the file needs no edit at all unless
 you are introducing a new family, which costs it one import and one spread. This is the point of
-the split: with all entries inline, `registry.ts` sat at 1479 counted lines against a 1500
-`max-lines` ERROR ceiling, and guard authors kept hitting the wall and extracting the one family
-that was blocking them. It is now a small fraction of that.
+the split: with all entries inline, `registry.ts` was at 1479 counted lines against a 1500
+`max-lines` ERROR ceiling, so a new guard risked tripping it. It is now a small fraction of that.
 
 No current figure is quoted here on purpose: `bunx eslint .minsky/hooks/registry.ts` is the check,
 and the count moves every few merges.
