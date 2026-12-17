@@ -501,18 +501,12 @@ bun scripts/migrate-task-kinds.ts --verbose
 
 ## Reclassification of originating incidents
 
-Tasks classified as `kind: "umbrella"` (status recorded at reclassification):
-
-| Title                                         | Status               |
-| --------------------------------------------- | -------------------- |
-| Cockpit bundle umbrella                       | COMPLETED (now DONE) |
-| Task graph reorganization                     | CLOSED               |
-| (three children of Task graph reorganization) | CLOSED               |
-| Cockpit v0                                    | PLANNING             |
-
-The Cockpit bundle umbrella's transition to its success terminal proved the umbrella
-terminal-state path end-to-end; legacy `COMPLETED` rows were migrated to `DONE`
-(`0055_collapse_completed_to_done`).
+Umbrella classification covers epics and tracking tasks that aggregate children without a PR of
+their own (for example a cockpit bundle umbrella and a task-graph reorganization epic), and also
+hand-classified leaf tasks that are children of such epics. Hand-set umbrella classifications are
+preserved by the backfill's promote-only guard above. An umbrella reaches its success terminal
+`DONE` through the umbrella path (`IN-PROGRESS → DONE`, guarded by the Parent-DONE guard); legacy
+`COMPLETED` rows were migrated to `DONE` (`0055_collapse_completed_to_done`).
 
 ---
 
