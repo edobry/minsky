@@ -1,6 +1,6 @@
 # CI workflows
 
-Relocated from the top-level README (mt#3828) — reference for the repository's GitHub Actions gates.
+Reference for the repository's GitHub Actions gates.
 
 | Workflow             | Trigger              | Purpose                                                                                                                                                                                  |
 | -------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

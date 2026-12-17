@@ -32,6 +32,27 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# mt#5346: SHA-256 of the ripgrep .deb the CI legs may install from the Actions
+# cache. It is the `SHA256` field apt reads from the Ubuntu archive's signed
+# package index, so the trust root is still apt's own signature check; the cache
+# only saves a download. A restored file that does not match is never installed,
+# and only a file matching it is ever saved, so a cache entry cannot carry
+# anything else. The cache key includes the ISO week, so the first run of each
+# week takes the apt path and compares apt's current SHA256 with this pin: once
+# Ubuntu ships a new ripgrep build, that run warns that the pin is stale, nothing
+# is cached, and every leg installs from apt (as before this cache) until this is
+# updated from the "ripgrep .deb: ... apt index SHA256=" line it prints. A cached
+# build is therefore at most about a week older than what apt would install.
+#
+# Pinned file: ripgrep_15.1.0-1ubuntu1_amd64v3.deb, read on 2026-12-17 from both
+# runner images then in rotation (20261129.15.1, 20261214.36.1), whose apt index
+# and downloaded file agreed. `amd64v3` is Ubuntu's build for x86-64-v3 CPUs,
+# which apt picks when the runner's CPU supports it; a runner without that
+# support may restore this build and be unable to run it, which is why the
+# install step runs `rg --version` before accepting the cached copy.
+env:
+  RG_DEB_SHA256: "32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569"
+
 jobs:
   # ── Layout (mt#5285) ───────────────────────────────────────────────────────
   # Until mt#5285 this file had ONE serial `build` job: format, lint, six
@@ -493,14 +514,96 @@ jobs:
       # could never have run. Observed on this PR's own CI: a degraded mirror took
       # the step to 2m53s, so the margin is not hypothetical.) It is a true backstop
       # — it only fires if a process escapes its inner `timeout`.
+      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
+      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
+      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
+      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # The ISO week is part of the key so the cached .deb is rechecked against
+      # Ubuntu's current package at least weekly: the first run of each week
+      # misses, takes the apt path, and saves only if apt still serves the
+      # pinned file (see RG_DEB_SHA256).
+      - name: ripgrep cache week
+        id: rg-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached ripgrep package
+        id: rg-deb
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
+
       - name: Install ripgrep (required by session.grep_search)
+        id: rg-install
         timeout-minutes: 12
+        env:
+          RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
         run: |
-          for i in 1 2 3; do
-            if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
-            if [ "$i" = 3 ]; then exit 1; fi
-            echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
-          done
+          set -euo pipefail
+          deb="$HOME/rg-deb/ripgrep.deb"
+          source=""
+          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
+            actual=$(sha256sum "$deb" | cut -d' ' -f1)
+            if [ "$actual" != "$RG_DEB_SHA256" ]; then
+              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
+            elif sudo timeout 90 dpkg -i "$deb"; then
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
+            else
+              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
+            fi
+          fi
+          if [ -z "$source" ]; then
+            for i in 1 2 3; do
+              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+              if [ "$i" = 3 ]; then exit 1; fi
+              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+            done
+            source="apt"
+            # Offer the file apt just verified to the cache, but only if it is the
+            # pinned one: a cache entry can then only ever hold the pinned file.
+            # Best-effort: ripgrep is already installed, so a failure here skips
+            # the save and must not fail the step. Called from an `if`, where
+            # `set -e` does not apply, so each command checks its own result.
+            stage_for_cache() {
+              local index_sha downloaded file_sha
+              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
+              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
+              if [ -z "$downloaded" ]; then
+                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
+                return 0
+              fi
+              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
+              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
+              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
+                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
+                return 0
+              fi
+              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
+                mkdir -p "$HOME/rg-deb" || return 1
+                cp "$downloaded" "$deb" || return 1
+                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
+              fi
+            }
+            if ! stage_for_cache; then
+              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
+            fi
+          fi
+          echo "ripgrep installed from: $source"
+          rg --version
+
+      - name: Save ripgrep package
+        if: steps.rg-install.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
       # mt#2665: `bun test` 1.2.21 can silently truncate a large
       # multi-directory/many-file invocation — exiting 0 with NO completion
@@ -667,14 +770,96 @@ jobs:
       # bound-and-retry note and the 12-minute backstop arithmetic. Kept identical
       # to that step on purpose. Installed here as well because the suites below
       # ran on a runner that had it before mt#5285 split the job.
+      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
+      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
+      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
+      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # The ISO week is part of the key so the cached .deb is rechecked against
+      # Ubuntu's current package at least weekly: the first run of each week
+      # misses, takes the apt path, and saves only if apt still serves the
+      # pinned file (see RG_DEB_SHA256).
+      - name: ripgrep cache week
+        id: rg-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached ripgrep package
+        id: rg-deb
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
+
       - name: Install ripgrep (required by session.grep_search)
+        id: rg-install
         timeout-minutes: 12
+        env:
+          RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
         run: |
-          for i in 1 2 3; do
-            if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
-            if [ "$i" = 3 ]; then exit 1; fi
-            echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
-          done
+          set -euo pipefail
+          deb="$HOME/rg-deb/ripgrep.deb"
+          source=""
+          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
+            actual=$(sha256sum "$deb" | cut -d' ' -f1)
+            if [ "$actual" != "$RG_DEB_SHA256" ]; then
+              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
+            elif sudo timeout 90 dpkg -i "$deb"; then
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
+            else
+              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
+            fi
+          fi
+          if [ -z "$source" ]; then
+            for i in 1 2 3; do
+              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+              if [ "$i" = 3 ]; then exit 1; fi
+              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+            done
+            source="apt"
+            # Offer the file apt just verified to the cache, but only if it is the
+            # pinned one: a cache entry can then only ever hold the pinned file.
+            # Best-effort: ripgrep is already installed, so a failure here skips
+            # the save and must not fail the step. Called from an `if`, where
+            # `set -e` does not apply, so each command checks its own result.
+            stage_for_cache() {
+              local index_sha downloaded file_sha
+              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
+              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
+              if [ -z "$downloaded" ]; then
+                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
+                return 0
+              fi
+              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
+              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
+              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
+                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
+                return 0
+              fi
+              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
+                mkdir -p "$HOME/rg-deb" || return 1
+                cp "$downloaded" "$deb" || return 1
+                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
+              fi
+            }
+            if ! stage_for_cache; then
+              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
+            fi
+          fi
+          echo "ripgrep installed from: $source"
+          rg --version
+
+      - name: Save ripgrep package
+        if: steps.rg-install.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
       # Run the reviewer unit suite (mt#2367). It lives in
       # services/reviewer/src/*.test.ts and ran nowhere else in CI before this
@@ -1187,14 +1372,96 @@ jobs:
       # the identical step in the `test-unit` job above for rationale, including the
       # mt#4300 bound-and-retry note and the 12-minute backstop arithmetic. Kept
       # identical to that step on purpose.
+      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
+      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
+      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
+      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # The ISO week is part of the key so the cached .deb is rechecked against
+      # Ubuntu's current package at least weekly: the first run of each week
+      # misses, takes the apt path, and saves only if apt still serves the
+      # pinned file (see RG_DEB_SHA256).
+      - name: ripgrep cache week
+        id: rg-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached ripgrep package
+        id: rg-deb
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
+
       - name: Install ripgrep (required by session.grep_search)
+        id: rg-install
         timeout-minutes: 12
+        env:
+          RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
         run: |
-          for i in 1 2 3; do
-            if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
-            if [ "$i" = 3 ]; then exit 1; fi
-            echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
-          done
+          set -euo pipefail
+          deb="$HOME/rg-deb/ripgrep.deb"
+          source=""
+          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
+            actual=$(sha256sum "$deb" | cut -d' ' -f1)
+            if [ "$actual" != "$RG_DEB_SHA256" ]; then
+              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
+            elif sudo timeout 90 dpkg -i "$deb"; then
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
+            else
+              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
+            fi
+          fi
+          if [ -z "$source" ]; then
+            for i in 1 2 3; do
+              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+              if [ "$i" = 3 ]; then exit 1; fi
+              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+            done
+            source="apt"
+            # Offer the file apt just verified to the cache, but only if it is the
+            # pinned one: a cache entry can then only ever hold the pinned file.
+            # Best-effort: ripgrep is already installed, so a failure here skips
+            # the save and must not fail the step. Called from an `if`, where
+            # `set -e` does not apply, so each command checks its own result.
+            stage_for_cache() {
+              local index_sha downloaded file_sha
+              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
+              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
+              if [ -z "$downloaded" ]; then
+                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
+                return 0
+              fi
+              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
+              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
+              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
+                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
+                return 0
+              fi
+              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
+                mkdir -p "$HOME/rg-deb" || return 1
+                cp "$downloaded" "$deb" || return 1
+                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
+              fi
+            }
+            if ! stage_for_cache; then
+              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
+            fi
+          fi
+          echo "ripgrep installed from: $source"
+          rg --version
+
+      - name: Save ripgrep package
+        if: steps.rg-install.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
       # mt#5296: same sharded runner as `test-unit`'s `Test` step (see the note
       # there). TZ is inherited by every shard process from the job env.

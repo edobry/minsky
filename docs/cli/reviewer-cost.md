@@ -35,27 +35,27 @@ Most of it is self-describing. Three things are not:
 **The `Excluded / flagged rows` block is the part that decides whether your number means anything.**
 
 - `iteration_index = 0` — pre-model skip paths (routing-skip, concurrent-inflight). They carry no
-  token data and including them skews every split (mem#800). Excluded from every statistic, counted
+  token data and including them skews every split. Excluded from every statistic, counted
   here so the exclusion is visible rather than silent.
 - `null input_tokens` — a review that started and recorded no token data. Excluded. **See the
   diagnostic below; a non-zero count here is often the most interesting number on the screen.**
-- `null cached_tokens` — a real defect (mt#3665: chunked reviews recorded no cached count, and
-  `computeCostUsd` priced a null as 0% cached, inflating those rows ~4x). Fixed, but historical rows
+- `null cached_tokens` — a real defect: chunked reviews once recorded no cached count, and
+  `computeCostUsd` priced a null as 0% cached, inflating those rows ~4x. Historical rows with a null
   remain. These are **included** in totals and flagged, because a window spanning the fix is not
   comparable to one that does not. A non-zero count means: do not quote a delta from this window.
 
 **The at-cap bucket uses `>= 10` rounds, not `= 10`.** It answers "spent every round available to
-it." mt#3526's table buckets by _exact_ round count, and rows exist with 11–36 rounds (chunked
-reviews append across calls), so **this command's at-cap share will not reproduce mt#3526's figure**
-and is not supposed to. Over 2026-08-18..25 this reports 39.6% of calls / 58.5% of spend against
-35.1% / 47.0% for an exact-`= 10` query on the same rows.
+it." A query that buckets by _exact_ round count (`= 10`) will not reproduce it: rows exist with 11–36 rounds (chunked
+reviews append across calls), so **this command's at-cap share will not match an exact-`= 10` figure**
+and is not supposed to. Example, over one week of production rows: this command reports 39.6% of calls /
+58.5% of spend at cap, against 35.1% / 47.0% for an exact-`= 10` query on the same rows.
 
 **`Per active day` divides by days with at least one call**, not by calendar days in the window. A
 window spanning a quiet weekend does not dilute the rate.
 
 ## Diagnostic: telling "the reviewer is idle" from "the reviewer is broken"
 
-Discovered 2026-08-25, and it is the reason the `null input_tokens` counter is surfaced.
+This is the reason the `null input_tokens` counter is surfaced.
 
 When reviews stop appearing, health checks are not enough — the service can be up, `inflightCount: 0`,
 retriggers accepted, CI green, and still produce nothing. Run this command over the silent window:
@@ -65,13 +65,13 @@ retriggers accepted, CI green, and still produce nothing. Run this command over 
   _no tokens_. That is the fingerprint of the model call failing, and it is visible from the table
   without reading a single log line.
 
-On 2026-08-25 that read `0 priced calls / 27 null-token rows`, which resolved to
-`429 You have no credits remaining` (`credit_balance_exhausted`) in the reviewer's deploy logs. The
-occurrence is logged on mt#1697; mt#4600 turns it into an alert so the next one pages instead of
-waiting to be noticed.
+A window reading `0 priced calls` with a non-zero null-token count (for example `0 priced calls / 27 null-token rows`)
+warrants checking the reviewer's deploy logs for `429 You have no credits remaining`
+(`credit_balance_exhausted`); the fingerprint alone does not establish that cause. Not
+handled yet: no alert pages on a depleted balance, so it is noticed only when someone runs this
+command or the pipeline has already stopped.
 
 ## See also
 
-- **mt#3526** — the round-cap diagnosis this measures.
-- **mt#3659** — the production watch that consumes these numbers.
-- **mem#800** — reusable query shapes and the `iteration_index = 0` warning.
+- This command measures the reviewer's round-cap behavior, and a production watch consumes the same numbers.
+- Reusable query shapes and the `iteration_index = 0` warning are stored in a memory; search memories for "review_timing" to find them.

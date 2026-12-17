@@ -128,7 +128,7 @@ version: 1
 tasks:
   backend: "github-issues"
 
-# Persistence Configuration (Postgres is the only supported backend — mt#2339)
+# Persistence Configuration (Postgres is the only supported backend)
 persistence:
   backend: "postgres"
   postgres:

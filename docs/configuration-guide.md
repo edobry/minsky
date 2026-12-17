@@ -2,7 +2,7 @@
 
 ## Overview
 
-Minsky's configuration system resolves storage backends, session databases, AI providers, and credentials through a strict precedence chain — CLI args → env vars → user config → repo config → defaults. Every value is validated at load; type errors fail loud at boot. Unknown top-level keys are stripped and warned at ERROR level but do not crash the process (mt#2161) — this makes the config file resilient to multi-version writers (cockpit, CLI, MCP servers at different code versions). This guide walks the precedence order, the validation layer, the migration paths, and the operational defaults.
+Minsky's configuration system resolves storage backends, session databases, AI providers, and credentials through a strict precedence chain — CLI args → env vars → user config → repo config → defaults. Every value is validated at load; type errors fail loud at boot. Unknown top-level keys are stripped and warned at ERROR level but do not crash the process — this makes the config file resilient to multi-version writers (cockpit, CLI, MCP servers at different code versions). This guide walks the precedence order, the validation layer, the migration paths, and the operational defaults.
 
 ## Configuration Precedence Order
 
@@ -20,7 +20,7 @@ minsky session start --sessiondb-backend=sqlite
 ```bash
 export MINSKY_PERSISTENCE_BACKEND=postgres
 export MINSKY_PERSISTENCE_POSTGRES_URL="postgresql://user:pass@localhost/minsky"
-export MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT=2  # postgres-js connect_timeout, SECONDS (1-300; default 10). Hook-shelled minsky CLI calls inject 2 for fail-fast during slow-DB windows (mt#2982)
+export MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT=2  # postgres-js connect_timeout, SECONDS (1-300; default 10). Hook-shelled minsky CLI calls inject 2 for fail-fast during slow-DB windows
 export MINSKY_AI_DEFAULT_PROVIDER=openai
 export MINSKY_WORKSPACE_MAIN_PATH="/absolute/path/to/main/workspace"  # NEW
 export MINSKY_SUPABASE_ACCESS_TOKEN="sbp_..."  # Supabase Management API PAT (see docs/supabase-alerts.md)
@@ -218,13 +218,13 @@ minsky credentials request-status --request-id <id>
 
 Returns one of:
 
-| Status          | Meaning                                                           | What the agent should do                     |
-| --------------- | ----------------------------------------------------------------- | -------------------------------------------- |
-| `pending`       | Still waiting on the principal                                    | Keep waiting                                 |
-| `satisfied`     | The credential is present; carries the provider's validation line | Proceed                                      |
-| `declined`      | The principal refused                                             | **Do not re-ask**                            |
-| `unanswered`    | Cancelled or expired without an answer                            | Re-file if still needed                      |
-| `policy-closed` | Auto-resolved by ask policy; the principal never saw it           | Escalate — no credential is coming (mt#3233) |
+| Status          | Meaning                                                           | What the agent should do           |
+| --------------- | ----------------------------------------------------------------- | ---------------------------------- |
+| `pending`       | Still waiting on the principal                                    | Keep waiting                       |
+| `satisfied`     | The credential is present; carries the provider's validation line | Proceed                            |
+| `declined`      | The principal refused                                             | **Do not re-ask**                  |
+| `unanswered`    | Cancelled or expired without an answer                            | Re-file if still needed            |
+| `policy-closed` | Auto-resolved by ask policy; the principal never saw it           | Escalate — no credential is coming |
 
 `declined` and `policy-closed` are deliberately distinct: one is a decision, the other is a request
 that never reached a human. Treating the second as a refusal reports a choice the principal never made.
@@ -242,7 +242,7 @@ see [Postgres Persistence Configuration](./persistence-configuration.md).
 ## Reviewer Configuration
 
 The `reviewer.retrigger` command re-triggers a review on a PR's current HEAD by calling the
-minsky-reviewer webhook service's `POST /retrigger` endpoint (mt#2269). As of mt#2346 it
+minsky-reviewer webhook service's `POST /retrigger` endpoint. It
 authenticates with the **Minsky MCP auth token** (`mcp.auth.token` ← `MINSKY_MCP_AUTH_TOKEN`)
 — the operator->service credential you already hold for the hosted Minsky MCP endpoint, which
 the reviewer service also has — **not** the webhook HMAC secret. Operators therefore never
@@ -262,7 +262,7 @@ reviewer:
   url: "https://minsky-reviewer-webhook-production.up.railway.app"
 ```
 
-> **The `mcp` section is split across two files by scope (mt#4699).** The block above shows only
+> **The `mcp` section is split across two files by scope.** The block above shows only
 > the project-scoped half. `mcp.auth.token` is a credential for the hosted endpoint and is the same
 > for everyone working on the project, so it belongs in `.minsky/config.yaml` (or user config).
 > **`mcp.transport`, `mcp.port` and `mcp.host` are machine scope and live in the gitignored
@@ -274,12 +274,12 @@ reviewer:
 > `minsky init` writes the local half for you via `minsky setup`; hand-editing is not expected.
 > Two caveats if you do: the config loader layers `config.local.yaml` over `config.yaml`, so a
 > value set there IS what `getConfiguration()` resolves — but a later `minsky setup` run rewrites
-> the file, so a hand-set transport does not survive one. A project initialized before mt#4699
+> the file, so a hand-set transport does not survive one. A project initialized before the split
 > still has these keys in its committed `config.yaml`, and `setup` continues to honour them from
 > there, so nothing needs migrating.
 >
-> **`workspace.harness` and `workspace.harnessSource` live in the same local file (mt#5153).** > `harness` is the MCP client the project was set up for (`claude-code`, `cursor`, …); it gates
-> which compiled rule outputs a bare `minsky compile` writes (mt#4866). `harnessSource` says how
+> **`workspace.harness` and `workspace.harnessSource` live in the same local file.** > `harness` is the MCP client the project was set up for (`claude-code`, `cursor`, …); it gates
+> which compiled rule outputs a bare `minsky compile` writes. `harnessSource` says how
 > that value was chosen: `flag` (an explicit `--client`, or an answer at the prompt), `env` (the
 > CLI process's own harness environment, e.g. `CLAUDECODE=1`), `mcp-client` (the identity of the
 > MCP client that ran `init`/`setup` — over the shared daemon the process environment is the
@@ -293,21 +293,20 @@ reviewer:
 - `reviewer.url` — optional; when unset, falls back to the hosted reviewer URL. Environment
   override: `MINSKY_REVIEWER_URL` → `reviewer.url`.
 - **`minsky config doctor` surfaces a warning when `mcp.auth.token` is absent, and
-  `minsky config doctor --fix` provisions it automatically** (mt#2660 detection; mt#2679
+  `minsky config doctor --fix` provisions it automatically** (detection plus a
   turnkey fix). The fix reads `MINSKY_MCP_AUTH_TOKEN` from
   `~/.config/minsky/railway-secrets.json` (the deploy synthesizer's secret store, which
   already holds it on any machine set up for deploys) and writes `mcp.auth.token` through the
   standard config writer — no hand-editing, and the secret value is never printed. Long-lived
-  processes cache config at boot (mt#1427), so reconnect the MCP server (`/mcp`) after fixing.
-- **GitHub-auth fallback (mt#2679):** when `mcp.auth.token` is absent but `github.token` is
+  processes cache config at boot, so reconnect the MCP server (`/mcp`) after fixing.
+- **GitHub-auth fallback:** when `mcp.auth.token` is absent but `github.token` is
   configured, `reviewer.retrigger` does not error — it posts a `/review` comment on the PR via
   the GitHub credential (the reviewer service treats a first-line `/review` comment from an
-  OWNER/MEMBER/COLLABORATOR author as a retrigger command, mt#2127). The result names the path
+  OWNER/MEMBER/COLLABORATOR author as a retrigger command). The result names the path
   used (`direct` vs `review-comment`); the fallback is asynchronous and applies to open PRs
   only. Only when BOTH credentials are absent does the command error, naming both remediation
   paths.
-- `reviewer.webhookSecret` (`MINSKY_REVIEWER_WEBHOOK_SECRET`) — **deprecated for retrigger
-  (mt#2346)**; no longer read by the command. The config key + env mapping are retained only
+- `reviewer.webhookSecret` (`MINSKY_REVIEWER_WEBHOOK_SECRET`) — **deprecated for retrigger**; no longer read by the command. The config key + env mapping are retained only
   so a lingering value still parses safely at boot. The reviewer service reads its webhook
   secret from its own loader, not this config path.
 - Per the precedence order above, environment variables override the config-file values.
@@ -320,7 +319,7 @@ reviewer:
 Everything above is **operator→service** configuration: what you set locally to talk to the
 reviewer. The reviewer service's own environment — `REVIEWER_PROVIDER`, `REVIEWER_MODEL`, the
 network-call timeouts, the behavioural feature flags, and `REVIEWER_EXPERIMENT_MODEL` (the
-per-PR model A/B, mt#4569) — is documented in **`services/reviewer/README.md`**, and is set on
+per-PR model A/B) — is documented in **`services/reviewer/README.md`**, and is set on
 the deployed service rather than in `~/.config/minsky/config.yaml`.
 
 Deliberately a pointer and not a copy: none of those variables are listed here today, so
@@ -330,8 +329,8 @@ whether an absent variable is undocumented or nonexistent.
 ## Cockpit Configuration
 
 The cockpit daemon binds to loopback (`127.0.0.1`) and enforces a Host-header allowlist as a
-DNS-rebinding defense (mt#2538): only the standard loopback aliases and the `--host` bind value
-(if you opted into one) are accepted by default. `cockpit.allowedHosts` (mt#3641) adds
+DNS-rebinding defense: only the standard loopback aliases and the `--host` bind value
+(if you opted into one) are accepted by default. `cockpit.allowedHosts` adds
 operator-configured extra Host names ON TOP of that default — an allowlist ADDITION, never a
 bypass — so the daemon can accept requests forwarded through `tailscale serve` under the node's
 Tailscale MagicDNS name while staying bound to loopback (Tailscale's own recommended posture).
@@ -347,7 +346,7 @@ cockpit:
     - "my-node.tail1234.ts.net"
 ```
 
-- `cockpit.port` (mt#3988) — optional, defaults to `3737`. Environment override:
+- `cockpit.port` — optional, defaults to `3737`. Environment override:
   `MINSKY_COCKPIT_PORT`. An explicit `--port` on `cockpit start` / `status` / `install` outranks
   both.
 
@@ -367,11 +366,10 @@ cockpit:
   an EXPLICIT port match, and a URL at a scheme's default port carries no explicit port — so at 80
   or 443 the check matches nothing and cockpit links open in the OS browser instead of in the app.
   Matching the implicit default instead would widen a security check to admit any portless
-  `http://localhost/…`, so the tray deliberately fails closed here (PR #2882 R1). This is not a
+  `http://localhost/…`, so the tray deliberately fails closed here. This is not a
   practical restriction: the daemon serves plain HTTP on loopback, and binding 80 needs root.
 
-- `cockpit.allowedHosts` — optional, defaults to `[]` (no extra hosts; the pre-mt#3641
-  loopback-only behavior). Environment override: `MINSKY_COCKPIT_ALLOWED_HOSTS` → comma-separated
+- `cockpit.allowedHosts` — optional, defaults to `[]` (no extra hosts; loopback-only behavior). Environment override: `MINSKY_COCKPIT_ALLOWED_HOSTS` → comma-separated
   list, e.g. `MINSKY_COCKPIT_ALLOWED_HOSTS=my-node.tail1234.ts.net`.
 - A request whose `Host` matches an entry here is also, by construction, treated as arriving
   off-box: the plain-HTTP cookie bootstrap is withheld for it regardless of the daemon's own bind
@@ -384,7 +382,7 @@ cockpit:
 `deployment_status` / `deployment_wait-for-latest` / `deployment_logs` accept an optional
 `service` argument (matching `services/<name>/deploy.config.ts`). When a project declares
 more than one service and `service` is omitted, set a default so the tools don't need it on
-every call (mt#2821):
+every call:
 
 ```yaml
 deployment:
@@ -401,8 +399,6 @@ deployment:
   [Deployment Platforms](./deployment-platforms.md#service-resolution).
 
 ## Observability (Braintrust)
-
-Relocated from the top-level README (mt#3828).
 
 To use Braintrust for LLM observability, both an API key and a project name are required.
 The project name has **no default** — it must be set explicitly so traces do not silently

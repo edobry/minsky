@@ -1,11 +1,10 @@
 # Postgres Persistence Configuration
 
-This document covers the runtime behavior of the Postgres persistence backend introduced in
-mt#1193: connection pool sizing, connection-exhaustion retry policy, and MCP graceful shutdown.
+This document covers the runtime behavior of the Postgres persistence backend: connection pool sizing, connection-exhaustion retry policy, and MCP graceful shutdown.
 For migrating between backends, see [SessionDB Migration Guide](./sessiondb-migration-guide.md).
 For common Postgres errors, see [SessionDB Troubleshooting Guide](./sessiondb-troubleshooting.md).
 
-## Server prerequisite: pgvector (mt#5016)
+## Server prerequisite: pgvector
 
 **The Postgres server must have the `pgvector` extension available, or Minsky's migrations
 cannot be applied to it.** This is a hard prerequisite of the schema, not a feature flag: six
@@ -45,13 +44,13 @@ catalog result). It exists to improve a message, so refusing to migrate on a que
 not ask would add a new failure mode in exchange for nothing; `CREATE EXTENSION` remains the
 backstop. This is deliberately the opposite of its sibling
 `vector-capability-probe.ts`, which throws on an inconclusive read because there the collapse
-silently downgraded a provider that was then memoized for the process lifetime (mt#3833).
+silently downgraded a provider that was then memoized for the process lifetime.
 
-## Behavior When Initialization Fails at Boot (mt#3636)
+## Behavior When Initialization Fails at Boot
 
 If a Postgres connection string is configured but `initialize()` fails at startup — DNS failure,
 unreachable host, bad credentials, a migration error — the process **still boots**, so `/health`
-and non-DB commands keep working (mt#2349). DI substitutes `UnconfiguredPersistenceProvider`, whose
+and non-DB commands keep working. DI substitutes `UnconfiguredPersistenceProvider`, whose
 capability flags are all `false` and whose every DB accessor throws.
 
 ### The data plane fails closed
@@ -61,10 +60,10 @@ empty result is byte-identical to the truthful answer for an empty database, so 
 tell "the database is unreachable" from "there is nothing there":
 
 - `tasks_*` reads (`list` / `get` / `status get`) raise `TaskBackendUnavailableError` naming the
-  backend, the degraded state, and the underlying initialization error. Before mt#3636 they
-  answered `{"tasks": [], "total": 0}` and "not found" with exit 0.
+  backend, the degraded state, and the underlying initialization error. They never
+  answer `{"tasks": [], "total": 0}` or "not found" with exit 0.
 - `session_*` raises via the DI container's boot-deferral path.
-- `memory_*` and `asks_*` raise, and (mt#3636) their messages now also carry the boot reason rather
+- `memory_*` and `asks_*` raise, and their messages also carry the boot reason rather
   than a bare "not SQL-capable".
 
 ### The diagnostic plane stays available
@@ -82,10 +81,10 @@ minsky config list           # answers normally
 Both raise; the messages are deliberately distinguishable, because the capability flags are
 all-false in both cases and give the operator nothing to act on:
 
-| State                                                      | Message says                                                            | Response                                                                                         |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Configured, init failed (`configuredButUnavailable: true`) | "Postgres IS configured, but initialization failed at boot: `<reason>`" | Fix connectivity, then **restart** — a failed provider is not currently re-initialized (mt#3635) |
-| Not configured (`configuredButUnavailable: false`)         | "Persistence is not configured: `<reason>`"                             | Set `persistence.postgres.connectionString` or `MINSKY_PERSISTENCE_POSTGRES_URL`                 |
+| State                                                      | Message says                                                            | Response                                                                                                                         |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Configured, init failed (`configuredButUnavailable: true`) | "Postgres IS configured, but initialization failed at boot: `<reason>`" | Fix connectivity; no restart is needed — a later DB-backed call re-initializes the provider (see _Boot-time init failure_ below) |
+| Not configured (`configuredButUnavailable: false`)         | "Persistence is not configured: `<reason>`"                             | Set `persistence.postgres.connectionString` or `MINSKY_PERSISTENCE_POSTGRES_URL`                                                 |
 
 The distinction is rendered once by `describePersistenceUnavailability()` in
 `packages/domain/src/persistence/unconfigured-provider.ts`. Per ADR-018 (quoted in ADR-027), the
@@ -105,14 +104,13 @@ hardcoded** (`DEFAULT_POSTGRES_MAX_CONNECTIONS`). It currently evaluates to **25
 Minsky runs as many concurrent processes — every Claude Code conversation runs its own MCP process,
 plus the Railway-hosted MCP server, the reviewer service, and the cockpit menu-bar app — all sharing
 one Supabase/Supavisor pooler. What that pooler rations is **client connections**, and that budget is
-finite and tier-dependent — not the "practical ceiling in the thousands" this document asserted until
-mt#4308:
+finite and tier-dependent — not a "practical ceiling in the thousands":
 
-| Input                             | Value | Where it comes from                                                                                                                                                                                                                                               |
-| --------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POOLER_CLIENT_BUDGET`            | 600   | Supabase's published compute table. `max_connections = 120` measured 2026-08-24 pins the tier to Medium, whose pooler ceiling is 600 clients                                                                                                                      |
-| `POOL_BUDGET_FRACTION`            | 0.5   | the remainder is left for hosted services, ephemeral probes, and burst                                                                                                                                                                                            |
-| `ASSUMED_CONCURRENT_POOL_HOLDERS` | 12    | provisioned headroom, NOT the current reading — 2026-08-24 measured **2** holders across 59 processes (was 8 across 70-84 on 2026-08-18, before ADR-038 consolidated the fleet). See the constant's comment for why the value does not track the measurement down |
+| Input                             | Value | Where it comes from                                                                                                                                                                                                                                                                                                        |
+| --------------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POOLER_CLIENT_BUDGET`            | 600   | Supabase's published compute table. `max_connections = 120` pins the tier to Medium, whose pooler ceiling is 600 clients                                                                                                                                                                                                   |
+| `POOL_BUDGET_FRACTION`            | 0.5   | the remainder is left for hosted services, ephemeral probes, and burst                                                                                                                                                                                                                                                     |
+| `ASSUMED_CONCURRENT_POOL_HOLDERS` | 12    | provisioned headroom, NOT the current reading — the last recorded measurement found **2** holders across 59 processes (an earlier one found 8 across 70-84, before ADR-038 consolidated the fleet) — re-measure before relying on either. See the constant's comment for why the value does not track the measurement down |
 
 `floor(600 × 0.5 / 12) = 25`, subject to a floor of 4 (`MIN_DERIVED_POOL_SIZE`) that preserves the
 fan-out width the default exists to buy.
@@ -126,37 +124,31 @@ select current_setting('max_connections')
 
 against the configured connection string, then look the result up in
 [Supabase's compute-and-disk table](https://supabase.com/docs/guides/platform/compute-and-disk)
-(Nano/Micro 60 → 200, Small 90 → 400, Medium 120 → 600, Large 160 → 800). This row has been wrong
-twice, both times by being copied rather than measured — see the history below.
+(Nano/Micro 60 → 200, Small 90 → 400, Medium 120 → 600, Large 160 → 800). This row goes wrong by being copied rather than measured — see below.
 
-**History, because the previous version of this section was wrong in a way worth naming.** mt#1193
-set the default to **3** to keep the fleet under the session-mode pooler's hard 15-slot ceiling.
-After the 2026-04-24 migration to the **transaction-mode** pooler (`:6543`), this document (and the
-code comment it mirrored) claimed that ceiling was "effectively gone (practical ceiling in the
-thousands)", so the value "no longer rations a scarce global budget" and could be sized purely for
-per-process fan-out. mt#2224 raised it to **15** on that basis.
+**Why the default is derived, and why the inputs are re-measured.** A session-mode pooler
+(`:5432`) has a hard 15-slot ceiling, which forces a tiny per-process pool. The transaction-mode
+pooler (`:6543`) removes that ceiling but does not make the budget unbounded: the tier's client
+ceiling is **200 client connections** at Nano/Micro (`max_connections = 60`) and **600** at Medium
+(`max_connections = 120`). At 200, **fourteen** processes running a pool of 15 saturate the pooler.
+A claim that the transaction-mode ceiling is "effectively gone (practical ceiling in the
+thousands)" is wrong: it came from an agent-authored memory, not from the vendor, and was never
+measured. Sizing the default for per-process fan-out alone was correct for the fleet it was
+measured against, but nothing re-examined it as the fleet grew by an order of magnitude, because
+the assumption lived in prose rather than in code. Deriving the value is what makes it
+re-checkable: if the tier, the fleet, or the share changes, change the corresponding input and the
+default follows.
 
-That ceiling was never measured — it came from an agent-authored memory, not from the vendor.
-mt#4308 measured it: **200 client connections** (`max_connections = 60`, Nano/Micro), at which
-**fourteen** processes running a pool of 15 saturate the pooler. mt#2224's reasoning was correct for
-the fleet it measured; nothing re-examined it when the fleet grew by an order of magnitude, because
-the assumption lived in prose rather than in code. Deriving the value is what makes it re-checkable —
-if the tier, the fleet, or the share changes, change the corresponding input and the default follows.
-
-**Then the tier changed, and the derived value did not follow, because nothing re-ran the
-measurement (mt#4360).** The project was upgraded to Medium (`max_connections = 120` → a 600-client
-ceiling) sometime after 2026-08-19, and both 200 and the pool default of 8 it produced stayed put
-until 2026-08-24. Note the difference from the failure above it: the "thousands" claim was never
-true, while 200 was correct when written and simply outlived its measurement. **A derived constant
-converts a wrong number into a stale one; it does not make it self-updating**, so the value is only
-as fresh as the last time somebody ran the query. That is why the re-check command sits beside the
-table above and beside the constant in `postgres-provider.ts`, rather than the reading being quoted
-from one place to another — the 2026-08-24 recurrence happened by a stale reading being copied
-forward into a new document as if it were current.
+**A derived constant converts a wrong number into a stale one; it does not make it
+self-updating.** When the project moves to a larger tier, both the budget input and the pool
+default it produced stay put until somebody re-runs the measurement. The value is only as fresh as
+the last time somebody ran the query. That is why the re-check command sits beside the table above
+and beside the constant in `postgres-provider.ts`, rather than the reading being quoted from one
+place to another: a stale reading copied forward into a new document reads as current.
 
 The per-process limit still sizes query **fan-out concurrency** (how many parallel queries one
 process issues without client-side queueing); the derivation just bounds it by what the pooler can
-actually serve. See mt#4308.
+actually serve.
 
 > **If you switch back to the session-mode pooler (`:5432`, 15-slot hard ceiling)** — only needed
 > when session-scoped state like prepared statements, `LISTEN`, or advisory locks is required —
@@ -208,10 +200,8 @@ the one set on the provider via the config key or env var described above.
 When Supavisor, PgBouncer, or Postgres itself rejects a new connection because the pool is full,
 Minsky retries the operation automatically rather than failing immediately.
 
-Under the current **transaction-mode** pooler (`:6543`) this rejection is unlikely, but **not for the
-reason this section used to give.** It claimed a "practical ceiling in the thousands" — the same
-unmeasured figure corrected at the top of this document (it originated in an agent-authored memory,
-not with the vendor). The real reason is that the tier's client ceiling is **600** and the fleet's
+Under the current **transaction-mode** pooler (`:6543`) this rejection is unlikely, but **not because the ceiling is "in the
+thousands"** — that figure is unmeasured (see the top of this document). The real reason is that the tier's client ceiling is **600** and the fleet's
 measured demand is far below it: 2 pool holders at a derived default of 25 is ~50 connections, under
 10% of the budget.
 
@@ -267,10 +257,10 @@ For example:
 If you see `[retry 2/3]` in your logs, the third attempt is the final one. If that attempt also
 fails, the error is propagated to the caller.
 
-### Counters — read these instead of grepping the log (mt#4562)
+### Counters — read these instead of grepping the log
 
-The log line above was the ONLY record of a retry until mt#4562, which is why "is the retry
-mechanism still firing?" could not be answered without a log grep. `withPgPoolRetry` now keeps
+The log line above is not the only record of a retry; a log-only record could not answer "is the
+retry mechanism still firing?" without a log grep. `withPgPoolRetry` keeps
 outcome counters, exported as `getPgRetryCounters()` and published as `dbRetry` on both the
 cockpit's `/api/health` and minsky-mcp's `/health`:
 
@@ -283,15 +273,15 @@ They are split by the same two classes the log line's `pg pool saturation` /
 `pg stale connection` label already distinguished, because the classes have **opposite expected
 rates**:
 
-- `saturationRetries` is **near-zero by design** — mt#3497 established that exhaustion on the
+- `saturationRetries` is **near-zero by design** — exhaustion on the
   transaction pooler needs far more concurrent clients than this fleet produces, so a zero is the
   expected steady state rather than a health claim.
-- `staleConnectionRetries` is the class production actually hits (mt#3092, mem#597).
+- `staleConnectionRetries` is the class production actually hits.
 - `retriesExhausted` is **the alarm** — the budget ran out and the error reached the caller. It is
   the only field safe to read on its own, and it is what the post-deploy monitor keys on.
 
 Do not build a "retry rate dropped to zero" alert on these. Over a normally-zero signal such a
-rule cannot fail: it emits the same answer whether the mechanism is healthy or dead (mem#704).
+rule cannot fail: it emits the same answer whether the mechanism is healthy or dead.
 
 To investigate persistent pool saturation:
 
@@ -303,7 +293,7 @@ To investigate persistent pool saturation:
    ```
 
    That gives connections per pid. A pid holding more than the derived default is itself the
-   finding — it means something opened more than one pool (see mt#4515).
+   finding — it means something opened more than one pool.
 
 2. **Read the pool size in force, rather than assuming the default applies** — a config or env
    override may be in play: `debug_systemInfo` reports `poolerSaturation.limit`, which is the
@@ -311,25 +301,27 @@ To investigate persistent pool saturation:
 
 3. **Check the pooler's client ceiling** with the query and table at the top of this document
    (`select current_setting('max_connections')`) — do not carry a remembered figure into the
-   arithmetic; that is how this document was wrong twice.
+   arithmetic; that is how a stale figure gets copied forward.
 
 4. Then consider reducing `maxConnections` per process or restarting idle MCP servers.
 
-## In-process admission bound (mt#2773, extended mt#4473)
+<a id="in-process-admission-bound-mt2773-extended-mt4473"></a>
+
+## In-process admission bound
 
 Separate from the retry policy above, which handles a pooler that REFUSES a connection. This bounds
 what happens when the process's OWN pool is full.
 
 `postgres` (postgres.js) has no checkout timeout — with all `max` connections busy, a new query is
 either pipelined behind a running one or pushed onto an untimed queue, and in both cases it waits
-without bound. That is the mechanism behind the 2026-08-23 incident, where eight concurrent
-long-running MCP calls hung every subsequent DB-backed call for ~45 minutes with no error and no log
+without bound. That is the mechanism by which eight concurrent
+long-running MCP calls can hang every subsequent DB-backed call for ~45 minutes with no error and no log
 line. Minsky therefore admits queries above the driver, in
 `packages/domain/src/persistence/raw-sql-pooler-guard.ts`.
 
 **What is bounded.** In-flight queries are capped at the pool's own `max`, and callers beyond the
 cap wait in an in-process FIFO for at most `POOL_ADMISSION_DEADLINE_MS` (30s) before being refused.
-Since mt#4473 this covers **drizzle traffic as well as `.unsafe()`** — drizzle's postgres-js driver
+This covers **drizzle traffic as well as `.unsafe()`** — drizzle's postgres-js driver
 issues every query through `client.unsafe()`, and the drizzle client is built over the same guarded
 instance, so both share one counter. `sql.begin()` transactions still bypass it.
 
@@ -343,8 +335,7 @@ instance, so both share one counter. `sql.begin()` transactions still bypass it.
 | `refused` / `lastRefusedAt`     | **Read these first.** A caller waited the full admission deadline and got nothing. This is the outage shape, not a load level. |
 | `guardCount`                    | Should be `1`. Above 1 means something re-wrapped the client and the other fields understate demand.                           |
 
-Before mt#4473 these counters observed `.unsafe()` only, so a pool exhausted by drizzle traffic read
-all zeros. A zero reading is now meaningful for both paths (still not for `sql.begin()`).
+A zero reading is meaningful for both the `.unsafe()` and drizzle paths (still not for `sql.begin()`). A counter that observed `.unsafe()` only would read all zeros for a pool exhausted by drizzle traffic.
 
 ### `EPOOLADMISSIONTIMEOUT` / `PoolAdmissionTimeoutError`
 
@@ -361,7 +352,7 @@ minsky mcp restart --execute     # clears it; the tray respawns the daemon
 Refusal is deliberately preferred over an unbounded wait: a bounded failure naming its cause is
 recoverable in seconds, and the unbounded one cost 45 minutes. A refusal under ORDINARY load would
 be a regression, not expected behaviour — `refused` climbing during normal use means the pool is
-undersized for real demand, which is a different question (mt#4360).
+undersized for real demand, which is a different question.
 
 ### Checking the bound on a live system
 
@@ -374,7 +365,7 @@ configured — which is also why CI does not run it (CI has no live pool to satu
 bun scripts/verify-drizzle-pooler-bound.ts
 ```
 
-## Socket Inactivity Bound (mt#3592)
+## Socket Inactivity Bound
 
 Every pooled connection carries a bound on how long its socket may sit with **no bytes moving in
 either direction** before it is destroyed. Without it, a single half-open connection removes a pool
@@ -387,7 +378,7 @@ A connection dropped at the network level without the client being notified leav
 query promise **never settled** — no error, no rejection, nothing to catch or retry
 ([porsager/postgres#1089](https://github.com/porsager/postgres/issues/1089)). `keep_alive` does not
 detect this; #1089 says so explicitly, and it is the obvious-looking wrong fix. Observed on the
-cockpit daemon three times on 2026-08-03 alone, each cleared only by a manual restart.
+cockpit daemon repeatedly, each time cleared only by a manual restart.
 
 Destroying the socket converts "never settles" into a rejection: postgres-js errors the in-flight
 query on close (`connection.js:453`), which releases the pool slot and gives the layers above a real
@@ -406,7 +397,7 @@ bound would restore the unbounded hang.
 
 By **sampling the socket's byte counters** on an interval — not with `socket.setTimeout`, whose
 meaning is runtime-specific. Node refreshes that timer on socket activity; **Bun 1.2.21 does not.**
-Measured 2026-08-03: a socket receiving data every 40 ms with `setTimeout(200, …)` armed fired its
+Measured: a socket receiving data every 40 ms with `setTimeout(200, …)` armed fired its
 timeout at 202 ms. Building on it would have severed every healthy pooled connection one
 `idle_timeout` after it opened, mid-query. Detection therefore lands in
 `[bound, bound + bound/4]`, with the sampling interval floored at 250 ms.
@@ -427,7 +418,7 @@ wrapping the socket in `tls.connect()` (`connection.js:290`), and it is unverifi
 counters this check samples still move once traffic runs through the wrapping TLS socket — a check
 that read a busy connection as idle would sever it, which is worse than having no bound. Minsky does
 not take this path today: no `ssl` option is passed and no `sslmode` appears in the connection
-string, so `ssl` is postgres-js's `false` default. **mt#3603** owns bounding the TLS path.
+string, so `ssl` is postgres-js's `false` default. Bounding the TLS path is not handled yet.
 
 **Multi-host failover.** Supplying a custom socket factory means postgres-js skips the branch that
 rotates `hostIndex` across `options.host`, so the first host/port pair is used. Minsky points at a
@@ -443,9 +434,9 @@ if (options.socket) return ssl ? secure() : connected();
 ```
 
 Supplying a `socket` factory makes postgres-js **skip its own `socket.connect()` entirely** — it
-assumes the returned socket is already connecting or connected. The first attempt at this fix
-(mt#3092) returned an unconnected `new net.Socket()`; every write then failed with `Socket is
-closed`, in every Minsky process that talks to Postgres, and it had to be reverted. The factory does
+assumes the returned socket is already connecting or connected. A factory that
+returns an unconnected `new net.Socket()` makes every write fail with `Socket is
+closed`, in every Minsky process that talks to Postgres. The factory does
 not await the connection — Node and Bun both buffer writes issued on a connecting socket — which
 matches upstream #1089's own snippet.
 
@@ -498,7 +489,7 @@ harness that exercises `withPgPoolRetry` against a **real** Supavisor pool, vali
 path encounters genuine `XX000 "max clients reached"` errors (not synthetic ones produced by unit
 tests).
 
-Four acceptance tests are covered (mt#1205):
+Four acceptance tests are covered:
 
 Every test saturates the pool and then releases it ~300ms in so the consumer under test can
 succeed on a retry — but the two groups saturate it differently. Tests 1-2 hold `poolSize`
@@ -518,9 +509,9 @@ held connections are their entire saturation mechanism.
 Tests 3 and 4 open a SINGLE consumer rather than racing many, so they are the two that depend on
 the ceiling being fully consumed. Both call `assertSaturated()` first — one more connection must
 be REFUSED — and log the denominator they achieved (`held 10/13, further connection refused
-(code=53300)`). Read that line before trusting a pass: until mt#4347 these two held exactly
-`poolSize`, which left free slots on the testcontainer target, and test 4 failed its elapsed-time
-guard for 119 days while test 3 reported green having exercised no retry at all.
+(code=53300)`). Read that line before trusting a pass: holding exactly
+`poolSize` leaves free slots on the testcontainer target, so test 4 would fail its elapsed-time
+guard while test 3 reported green having exercised no retry at all.
 
 ### Provisioning a Supabase Preview Branch
 
@@ -573,39 +564,37 @@ An always-on saturation branch costs roughly $10/mo. For CI usage where the bran
 destroyed per run, the cost is negligible (a few cents per month at typical nightly cadence).
 Delete the branch via the dashboard or `mcp__supabase__delete_branch` when no longer needed.
 
-## Local Raw-Postgres Saturation Harness (mt#1365)
+## Local Raw-Postgres Saturation Harness
 
 `tests/integration/postgres-pool-saturation.testcontainer.integration.test.ts` provides the
 **durable contract test** for the pool-saturation retry path: a single Postgres container
 (`pgvector/pgvector:pg16`) started with `max_connections = 10`, managed by Testcontainers, with
-the same `runSaturationSuite` helper from mt#1364 driving the four acceptance tests against the
+the same `runSaturationSuite` helper as the Supabase harness driving the four acceptance tests against the
 container's connection string. Tests 1-2 hold 8 long-lived clients and race 13 more against that
 ceiling of 10; tests 3-4 hold 13 — establishing the 10 the server will give and discarding the
 overflow — and then open a single consumer. Either way the demand placed on the server exceeds its
 ceiling, which is what makes saturation guaranteed without the harness having to know that ceiling,
 so a background worker taking a slot cannot change the outcome.
 
-This corrects a claim that stood here from 2026-04-28 to mt#4347: "holds 8 long-lived clients to
-consume the ceiling." Holding 8 does not consume a ceiling of 10, and the constants only agreed
-until mt#1365's final review-response commit raised `max_connections` from 5 to 10 without
-raising `POOL_SIZE` past 8. Note that `superuser_reserved_connections` was never a hazard for this
-harness in the first place — it reserves slots FOR superusers, and the harness connects as
-`postgres`.
+Holding 8 long-lived clients does not consume a ceiling of 10, so the harness is built so that
+demand exceeds the ceiling rather than relying on a held count that happens to match it. Note that
+`superuser_reserved_connections` is not a hazard for this harness — it reserves slots FOR
+superusers, and the harness connects as `postgres`.
 
 ### Why this exists alongside the Supabase harness
 
 `isPgPoolExhaustionError` matches three pooler error shapes:
 
-| Shape                               | Source                                         | End-to-end coverage                         |
-| ----------------------------------- | ---------------------------------------------- | ------------------------------------------- |
-| `SQLSTATE 53300`                    | Raw Postgres (any deployment)                  | **THIS file** (mt#1365 — durable)           |
-| `XX000 "max clients reached"`       | Supavisor (currently fronts our prod Postgres) | mt#1364 (Supabase branch — vendor-specific) |
-| `"sorry, too many clients already"` | PgBouncer                                      | Unit tests only (not in our prod path)      |
+| Shape                               | Source                                         | End-to-end coverage                       |
+| ----------------------------------- | ---------------------------------------------- | ----------------------------------------- |
+| `SQLSTATE 53300`                    | Raw Postgres (any deployment)                  | **THIS file** (durable)                   |
+| `XX000 "max clients reached"`       | Supavisor (currently fronts our prod Postgres) | Supabase branch harness (vendor-specific) |
+| `"sorry, too many clients already"` | PgBouncer                                      | Unit tests only (not in our prod path)    |
 
 The Supabase harness always has Supavisor in front, so it never produces the bare `53300` shape.
 This harness is the only place we exercise that path against a real driver. It also stays valid
 regardless of which managed Postgres host Minsky uses — `53300` is a stable Postgres protocol
-error, not a vendor-specific message. If/when Minsky migrates off Supabase, mt#1364 should be
+error, not a vendor-specific message. If/when Minsky migrates off Supabase, the Supabase harness should be
 retired or repointed at the new pooler; this file stays put.
 
 ### Requirements
@@ -631,7 +620,7 @@ RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1 \
 
 ### Two-level gate
 
-Unlike `mt#1364`'s Supabase wrapper (one env var), this test sits behind **two** env vars:
+Unlike the Supabase harness wrapper (one env var), this test sits behind **two** env vars:
 `RUN_INTEGRATION_TESTS=1` AND `RUN_TESTCONTAINER_TESTS=1`. Both must be set for the file to
 register any tests; otherwise it produces zero tests and zero failures.
 
@@ -666,7 +655,7 @@ indefinitely**: both the default `Wait.forListeningPorts()` and the implicit log
 (`/.*Started.*/`) use Docker socket polling or stream reading that never fires a completion
 callback under Bun's runtime.
 
-**Resolution (implemented in mt#1463):** The test uses a no-op `WaitStrategy` that resolves
+**Resolution:** The test uses a no-op `WaitStrategy` that resolves
 immediately, bypassing all testcontainers readiness machinery. After `start()` returns, the test
 performs its own SQL-level readiness probe using postgres-js: it attempts `SELECT 1` in a
 500 ms retry loop with a 60-second deadline. This is the canonical Postgres readiness check and
@@ -682,23 +671,25 @@ there is no strong reason to revert.
 
 | Scenario                                                 | Harness                           |
 | -------------------------------------------------------- | --------------------------------- |
-| CI on every commit (no Supabase credentials)             | mt#1365 (Testcontainers)          |
-| Authoritative production-shape verification              | mt#1364 (Supabase preview branch) |
-| Catch raw-Postgres `53300` regressions                   | mt#1365                           |
-| Catch Supavisor `XX000` regressions                      | mt#1364                           |
-| Quick local iteration on the saturation tests themselves | mt#1365 (no provisioning step)    |
-| Verify against the actual production pooler              | mt#1364                           |
+| CI on every commit (no Supabase credentials)             | Local harness (Testcontainers)    |
+| Authoritative production-shape verification              | Supabase harness (preview branch) |
+| Catch raw-Postgres `53300` regressions                   | Local harness                     |
+| Catch Supavisor `XX000` regressions                      | Supabase harness                  |
+| Quick local iteration on the saturation tests themselves | Local harness (no provisioning)   |
+| Verify against the actual production pooler              | Supabase harness                  |
 
 Both harnesses share the same `runSaturationSuite` helper, so adding a new acceptance test
 covers both backends with one change. Convergent results across both is the strongest signal
 that the retry path behaves correctly.
 
-## Migration Safety: Unmerged-Migration Guard (mt#2277)
+<a id="migration-safety-unmerged-migration-guard-mt2277"></a>
+
+## Migration Safety: Unmerged-Migration Guard
 
 `minsky persistence migrate --execute` will **refuse to apply a pending migration to a
 shared production database if that migration's `.sql` file is not present on `origin/main`**.
 
-This prevents the mt#2229 failure class: a feature-branch-only migration is applied to the
+This prevents a known failure class: a feature-branch-only migration is applied to the
 shared prod DB, the branch is then closed without merging, and the database and the repo
 diverge (the applied migration has no record on `main`).
 
@@ -728,14 +719,16 @@ MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1 minsky persistence migrate --execute
 ```
 
 The override env-var name is registered in `HOOK_ONLY_ENV_VARS`
-(`packages/domain/src/configuration/sources/environment.ts`, per mt#1788) and exported as the
+(`packages/domain/src/configuration/sources/environment.ts`) and exported as the
 constant `UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV` so the guard, tests, and this doc cannot drift.
 
-**Complement:** the immutable-migration _pre-commit_ guard (mt#2268) blocks _editing_ an
+**Complement:** the immutable-migration _pre-commit_ guard blocks _editing_ an
 already-applied migration file; this guard blocks _applying_ an unmerged one. Together they
-retire the mt#2229 / mt#2250 migration-drift class.
+close the migration-drift class.
 
-## Migration Folder Resolution (bundle-aware, mt#2369)
+<a id="migration-folder-resolution-bundle-aware-mt2369"></a>
+
+## Migration Folder Resolution (bundle-aware)
 
 `minsky persistence migrate` resolves its Postgres migrations folder via
 `resolvePgMigrationsFolder()` in
@@ -747,7 +740,7 @@ candidates in order and returns the first one whose `meta/_journal.json` exists:
 | a   | `import.meta.dir/../storage/migrations/pg`        | Source-tree (dev): this file is at `packages/domain/src/persistence/`, one level up is `src/storage/migrations/pg`                                                           |
 | b-1 | `import.meta.dir/storage/migrations/pg`           | Primary bundled-dist probe: `import.meta.dir` is the directory containing `dist/minsky.js`; migrations are copied there as `dist/storage/migrations/pg`                      |
 | b-2 | `dirname(process.argv[1])/storage/migrations/pg`  | Secondary bundled-dist probe: `process.argv[1]` is the invoked script path (e.g. `/usr/local/bin/minsky.js`); useful when `import.meta.dir` differs from the binary location |
-| c   | `<cwd>/packages/domain/src/storage/migrations/pg` | Legacy fallback: preserves pre-mt#2369 behaviour for `bun run src/cli.ts` from the repo root                                                                                 |
+| c   | `<cwd>/packages/domain/src/storage/migrations/pg` | Legacy fallback: preserves the original source-tree behaviour for `bun run src/cli.ts` from the repo root                                                                    |
 
 **Why `process.argv[1]`, not `process.argv[0]` or `process.execPath`.**
 `process.argv[0]` and `process.execPath` both point to the Bun runtime binary (e.g.
@@ -768,8 +761,6 @@ migrations. A successful run conclusively proves the bundled binary resolves its
 from an arbitrary working directory.
 
 ### Pending-migration detection (per-migration hash, not row count)
-
-Relocated from the top-level README (mt#3828).
 
 `persistence migrate` (both `--dry-run` and `--execute`) reports which local migrations
 are **pending** — not yet recorded as applied — by comparing each local `.sql` file's
@@ -800,15 +791,15 @@ be silently skipped by drizzle (permanently shadowed), or the reverse. Every CLI
 of pending migrations is labeled accordingly; treat it as "these files' hashes are not
 recorded as applied," not as an exact forecast of `migrate()`'s next run.
 
-## Cockpit daemon: unhandled-rejection dispositions (gh#1761, mt#4100)
+## Cockpit daemon: unhandled-rejection dispositions
 
 When a DB-layer error reaches the cockpit daemon's `unhandledRejection` handler, the
 daemon degrades gracefully or survives in place instead of crashing.
 
-### The three dispositions (mt#4100)
+### The three dispositions
 
 `classifyUnhandledRejection(reason)` returns one of three, over **two distinct code
-spaces** — conflating them is what mt#4100 was, so the docblock names which is which:
+spaces** — conflating them is an easy mistake, so the docblock names which is which:
 
 | Disposition | What reaches it                                                                                                                                                                                                                                                                                                     | Response                                                                   |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
@@ -826,7 +817,7 @@ or did just this statement fail?_
 
 1. `markDbDegraded()` resets the shared-persistence singleton so the next
    `getSharedPersistenceService()` call retries from scratch, and bumps the
-   persistence epoch every cached consumer keys on (mt#3638).
+   persistence epoch every cached consumer keys on.
 2. `startDbRetryBackoff()` starts a background loop that retries
    `getSharedPersistenceService()` every 30 s (default;
    `DEFAULT_DB_RETRY_INTERVAL_MS`). On success the loop cancels its pending timer
@@ -844,12 +835,12 @@ bugs, etc.) still trigger the exit path.
 
 ### Why this matters
 
-Before gh#1761 the handler called `process.exit(1)` for all unhandled rejections,
-including DB circuit-breaker events. Combined with `KeepAlive` in the launchd plist,
-this produced the 49,650-restart incident: the daemon crashed on every circuit-breaker
-trip, launchd restarted it immediately (ThrottleInterval: 5), the new process
-re-triggered the circuit breaker, and the loop continued until launchd's throttle
-threshold was hit (~9 s later).
+A handler that called `process.exit(1)` for all unhandled rejections,
+including DB circuit-breaker events, combined with `KeepAlive` in the launchd plist,
+produces a restart storm (one such incident reached 49,650 restarts): the daemon crashes on every circuit-breaker
+trip, launchd restarts it immediately (ThrottleInterval: 5), the new process
+re-triggers the circuit breaker, and the loop continues until launchd's throttle
+threshold is hit (~9 s later).
 
 ### Configuration
 
@@ -872,11 +863,10 @@ threshold was hit (~9 s later).
 | `src/commands/cockpit/start-command.ts` | `classifyUnhandledRejection`, `createUnhandledRejectionHandler`                       |
 | `src/cockpit/server.ts`                 | `/api/health` endpoint (`db: getDbStatus()`)                                          |
 
-## Boot-time init failure: re-initialization on use (mt#3635)
+## Boot-time init failure: re-initialization on use
 
 Applies to every process built on the DI container — the MCP server and the CLI.
-(The cockpit daemon has its own singleton and its own recovery path, documented above and in
-mt#3638; this section is not about that one.)
+(The cockpit daemon has its own singleton and its own recovery path, documented above; this section is not about that one.)
 
 ### What happens when initialization fails at boot
 
@@ -885,14 +875,14 @@ configured but `initialize()` fails — an unreachable host, bad credentials, a 
 returns `UnconfiguredPersistenceProvider` instead of throwing, so the process still starts and
 `/health`, `config_*`, and `persistence_check` keep answering.
 
-That substitute is now **enrolled for re-initialization**. On a later `container.get("persistence")`
+That substitute is **enrolled for re-initialization**. On a later `container.get("persistence")`
 the container re-runs the factory in the background; if it succeeds, the real provider replaces the
 substitute AND every service registered after it is rebuilt, because services capture the provider
 at their own construction time and would otherwise keep serving the degraded one. No process
 restart or `/mcp` reconnect is required.
 
-Before mt#3635 nothing retried: a transient failure at boot — the originating case was a ~20-second
-DNS blip — left the process degraded for its entire lifetime. Per ADR-035, that is the class the
+Without the retry, a transient failure at boot — for example a ~20-second
+DNS blip — would leave the process degraded for its entire lifetime. Per ADR-035, that is the class the
 rule "a composition root must not register a substitute value for a failed initialization without
 also registering the retry" exists to close.
 
@@ -928,7 +918,7 @@ timed to the first `memory_search` call that succeeds; that was about 15 s after
 receives none does not retry, and the call that arrives just after the gate opens may still be
 served the degraded provider.
 
-This is a **cross-call re-initialization** and is distinct from `withPgPoolRetry` (mt#1193, the
+This is a **cross-call re-initialization** and is distinct from `withPgPoolRetry` (the
 3-attempt / 150 ms / 2 s-cap schedule documented above), which is a **within-call** retry for pool
 saturation on an already-initialized client. They compose: a re-init attempt runs a full
 `PersistenceService.initialize()`, which uses `withPgPoolRetry` internally.
@@ -945,7 +935,7 @@ Both `persistence_check` and the persistence block of `/health` report the last 
   that no restart is needed.
 
 The distinction is the point: the first state calls for a restart, the second for fixing the
-database, and before mt#3635 the two produced identical output.
+database, so the two must not produce identical output.
 
 ### Verifying it
 
