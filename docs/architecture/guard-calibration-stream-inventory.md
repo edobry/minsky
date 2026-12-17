@@ -416,9 +416,8 @@ or §C above — no stream absent from the inventory (AT1).
 
 **This is a dated snapshot, deliberately not rewritten as streams are added.**
 The command output above is a measurement taken on 2026-08-12; editing the
-recorded numbers in place would turn an observation into an assertion. `causal-premise-evaluations.jsonl`
-was added after the snapshot, so the live counts are one higher on
-both the total and the `*-evaluations.jsonl` line. §A–§C list the streams of that snapshot, with paths updated to their
+recorded numbers in place would turn an observation into an assertion. Streams have been added since the snapshot (see §I and the manifest in
+`packages/domain/src/guard-events/stream-sources.ts`), so these counts are not live totals. §A–§C list the streams of that snapshot, with paths updated to their
 current state-dir locations, and §I lists the streams added since. The commands above scan
 the repo-rooted `.minsky/` directory as it was when measured and do not find streams that now
 live in the state dir; for live counts, enumerate `<state dir>/projects/<key>/*-calibration.jsonl`,

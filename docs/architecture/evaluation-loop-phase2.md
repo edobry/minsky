@@ -286,7 +286,7 @@ signals (auto-affirm vs. outlier, and why) are stable across that drift.
 
 ### The routed ask (durable id)
 
-The review files one `direction.decide` ask — the 22 auto-affirmed guards in one summary line, plus two
+The first review's operator filed one `direction.decide` ask (the review script prints the panel and optionally appends the fire-log record; it does not file the ask) — the 22 auto-affirmed guards in one summary line, plus two
 outlier groups (the canary-missing pre-commit-scope gap; `causal-premise-detector`'s
 recurrence-since-done) each with flip/tune/retire/affirm options. The ask's id is not
 reproduced here; identify it among the `direction.decide` asks returned by

@@ -294,15 +294,15 @@ fetch`, an actual `git merge` on the blocked+clean-tree auto-merge path,
   - `check-prompt-watermark.ts` — narrow trigger (`Agent` dispatches only).
 
   A fifth standalone guard, the policy-coverage detector, no longer exists: its
-  hook, module, and canary are deleted, so it is not a gap. Its canary reasoning
-  generalizes to any decision-function guard. An exclusion that a canary "would be
-  structurally brittle (depends on live corpus content)" holds only if the canary
-  loads the live corpus. Injecting a synthetic two-entry `PolicyCorpus` straight into
-  `decideCoverage` — one entry that speaks to the action, one that does not,
-  asserting both directions — exercises the real decision function with no
-  dependence on what `CLAUDE.md` happens to say today. The early-exit branches
-  live in a hook ENTRYPOINT, which a canary deliberately does not cover; the
-  entrypoint's own wiring is pinned by a spawn-based test instead.
+  hook, module, and canary are deleted, so it is not a gap. Its design lesson
+  generalizes to any decision-function guard. A canary can inject a synthetic
+  corpus straight into the decision function — one entry that speaks to the action,
+  one that does not, asserting both directions — which exercises the real decision
+  function with no dependence on live corpus content; an exclusion claiming a canary
+  "would be structurally brittle (depends on live corpus content)" holds only if the
+  canary loads the live corpus. Early-exit branches in a hook ENTRYPOINT are not
+  covered by such a canary, so entrypoint wiring needs its own test (for example a
+  spawn-based one).
 
   A detector with neither a canary nor a live receipt has NEITHER half of the
   two-part coverage story. When the coverage-receipt gate below flags it, nothing
@@ -314,10 +314,8 @@ fetch`, an actual `git merge` on the blocked+clean-tree auto-merge path,
 
 ## Merge-gate fire-log absence — classification, closed
 
-**Status: CLOSED.** The merge-gate hooks were absent from the fire log by a
-deliberate Phase-1/Phase-2 scope boundary (not a silent dependency failure); the
-Phase-3 build-out closed the gap. Every
-one of the ~10 standalone `session_pr_merge` PreToolUse hooks (`require-execution-evidence-
+**Status: CLOSED.** Every one of the ~10 standalone `session_pr_merge` PreToolUse hooks
+(`require-execution-evidence-
 before-merge.ts`, `require-deploy-verification-before-merge.ts`,
 `require-growth-justification-before-merge.ts`, `block-out-of-band-merge.ts`,
 `block-subagent-bypass-merge.ts`, `require-checks-on-bypass-merge.ts`,
@@ -325,9 +323,9 @@ before-merge.ts`, `require-deploy-verification-before-merge.ts`,
 `dispatch-intent-write-gate.ts`, `block-nested-fork-dispatch.ts`) calls the shared
 `makeRecordAndExit` factory (`.minsky/hooks/merge-gate-fire-log.ts`) at every exit point —
 mirroring the per-hook `recordAndExit` closure convention `block-git-gh-cli.ts` /
-`check-branch-fresh.ts` / `check-task-spec-read.ts` established for non-merge-gate
-standalone guards. No gate's actual allow/deny decision logic changed — the
-instrumentation is purely additive recording.
+`check-branch-fresh.ts` / `check-task-spec-read.ts` use for non-merge-gate
+standalone guards. The recording is purely additive: no gate's allow/deny decision logic
+depends on it.
 
 **Verification.** `.minsky/hooks/merge-gate-fire-log.test.ts` unit-tests the shared
 factory against an in-memory fs (allow/deny/warn, override-field passthrough, fail-safe-on-
@@ -362,32 +360,32 @@ records through the shared `makeRecordAndExit` factory. A merge gate that never 
 `fire-log.jsonl` over a window containing merges is therefore a wiring defect to investigate,
 not an expected exclusion.
 
-**Pre-build-out baseline (a measurement, not the current state).** Before the build-out, `fire-log.jsonl` contained **zero**
+**Baseline measurement (taken before the merge-gate hooks were instrumented).**
+`fire-log.jsonl` contained **zero**
 `guardName` entries for any merge-gate hook and **zero**
-`toolName: mcp__minsky__session_pr_merge` entries anywhere across 50,248 lines spanning the
+`toolName: mcp__minsky__session_pr_merge` entries across 50,248 lines spanning the
 file's entire available 7-day window — despite confirmed real merges in that window.
 `guard-health-log.jsonl` was checked as an alternate source and found
-unrelated (14 lines, all `standalone-duplicate-matcher` check-skip events). **This baseline
-captures the gap, not the current state**; a re-run of the same query over a window containing
-merges after the instrumented hooks landed should show non-zero merge-gate entries.
+unrelated (14 lines, all `standalone-duplicate-matcher` check-skip events). This is a
+measurement of the gap, not of current state; a re-run of the same query over a window
+containing merges after the instrumented hooks landed should show non-zero merge-gate entries.
 
-**Alternative evidence source for merge-gate activity (pre-instrumentation history).**
-Grepping all ~10 merge-gate hook source files for
-their own calibration/audit writes found exactly ONE purpose-built log:
-`require-execution-evidence-before-merge.ts`'s AT-cross-reference sub-check writes
-the `execution-evidence-at-coverage` stream (under `<state dir>/projects/<key>/`, through the
-shared helper).
-For the remaining ~9 gates, no
-purpose-built log existed before the build-out — the only trace of a fire was the PreToolUse
-call's `permissionDecisionReason` / `additionalContext` string, surfacing solely in the calling
-agent's own conversation transcript. These are the two concrete alternative sources for
-merge-gate activity that predates the instrumentation:
+**Evidence sources for merge-gate activity, and their limits.** `fire-log.jsonl` is the
+structured source for allow/warn/deny decisions across the full gate family. Beyond it:
+
+- `require-execution-evidence-before-merge.ts`'s AT-cross-reference sub-check writes its own
+  `execution-evidence-at-coverage` calibration stream (under `<state dir>/projects/<key>/`,
+  through the shared helper). It is the only purpose-built per-gate log among the ~10 gates,
+  and it records that one sub-check, not the gate's decisions.
+- Every other gate's denial or context text is also present in the PreToolUse call's
+  `permissionDecisionReason` / `additionalContext` string, which surfaces in the calling
+  agent's own conversation transcript. Two ways to read it:
 
 1. **Ingested transcripts** — `mcp__minsky__transcripts_search-text` over `agent_transcripts`
    (populated by the `SessionEnd` transcript-ingest hook), searching for each gate's
    characteristic denial substring (e.g. `"Merge blocked: PR adds"` for the execution-evidence
    file-pattern floor, `"Deploy verification:"` for the deploy-verification gate). Coarse (text
-   search, not structured counts) but works with no code changes.
+   search, not structured counts) but needs no code.
 2. **Merge-commit bodies** — for bypass-merge events specifically, the canonical audit-trail
    signature (`"Bot self-approval bypass per feedback_self_authored_pr_merge_constraints"`) is
    written directly into the merge-commit message by both bypass paths
@@ -395,8 +393,7 @@ merge-gate activity that predates the instrumentation:
    `git log --grep` over merged commits is a durable, structured-enough source for that one
    event class.
 
-Neither source covers routine `allow` decisions across the full gate family;
-`fire-log.jsonl` is now the structured source for that data.
+Neither secondary source covers routine `allow` decisions across the full gate family.
 
 ## Phase-1 GATE result
 
