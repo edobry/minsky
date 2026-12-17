@@ -48,7 +48,7 @@ concurrency:
 # support may restore this build and be unable to run it, which is why the
 # install step runs `rg --version` before accepting the cached copy.
 env:
-  RG_DEB_SHA256: "32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569"
+  RG_DEB_SHA256: "0000000000000000000000000000000000000000000000000000000000000000" # mt#5346 NEGATIVE CONTROL, reverted next commit
 
 jobs:
   # ── Layout (mt#5285) ───────────────────────────────────────────────────────
@@ -520,7 +520,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/rg-deb
-          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569
 
       - name: Install ripgrep (required by session.grep_search)
         id: rg-install
@@ -579,7 +579,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/rg-deb
-          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569
 
       # mt#2665: `bun test` 1.2.21 can silently truncate a large
       # multi-directory/many-file invocation — exiting 0 with NO completion
@@ -755,7 +755,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/rg-deb
-          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569
 
       - name: Install ripgrep (required by session.grep_search)
         id: rg-install
@@ -814,7 +814,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/rg-deb
-          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569
 
       # Run the reviewer unit suite (mt#2367). It lives in
       # services/reviewer/src/*.test.ts and ran nowhere else in CI before this
@@ -1336,7 +1336,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/rg-deb
-          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569
 
       - name: Install ripgrep (required by session.grep_search)
         id: rg-install
@@ -1395,7 +1395,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/rg-deb
-          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569
 
       # mt#5296: same sharded runner as `test-unit`'s `Test` step (see the note
       # there). TZ is inherited by every shard process from the job env.
