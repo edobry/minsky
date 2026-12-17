@@ -164,11 +164,18 @@ export async function setTaskStatusFromParams(
     const validParams = taskStatusSetParamsSchema.parse(paramsWithQualifiedId);
 
     // Use DI-provided taskService when available
-    const taskService = await resolveTaskService(deps, {
-      session: validParams.session,
-      repo: validParams.repo,
-      backend: validParams.backend,
-    });
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: true,
+        repoPathOverride: true,
+      }
+    );
 
     // Verify the task exists before setting status and get old status for commit message
     const task = await taskService.getTask(validParams.taskId);
@@ -298,11 +305,18 @@ export async function updateTaskFromParams(
     const qualifiedTaskId = normalizeTaskIdInput(params.taskId);
 
     // Use DI-provided taskService when available
-    const taskService = await resolveTaskService(deps, {
-      session: params.session,
-      repo: params.repo,
-      backend: params.backend,
-    });
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: params.session,
+        repo: params.repo,
+        backend: params.backend,
+      },
+      {
+        mainWorkspacePath: true,
+        repoPathOverride: true,
+      }
+    );
 
     // No upfront `taskService.getTask` existence check here (mt#3190 R1):
     // this function previously had one and this file's facade counterpart
@@ -388,11 +402,18 @@ export async function createTaskFromParams(
     const validParams = taskCreateParamsSchema.parse(params);
 
     // Use DI-provided taskService when available
-    const taskService = await resolveTaskService(deps, {
-      session: validParams.session,
-      repo: validParams.repo,
-      backend: validParams.backend,
-    });
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: false,
+        repoPathOverride: true,
+      }
+    );
 
     // Validate kind against the workflow registry when provided. Invalid kinds are
     // rejected up front rather than allowed to silently default at the backend layer
@@ -442,11 +463,18 @@ export async function createTaskFromTitleAndSpec(
   const validParams = taskCreateFromTitleAndSpecParamsSchema.parse(params);
 
   // Use DI-provided taskService when available
-  const taskService = await resolveTaskService(deps, {
-    session: validParams.session,
-    repo: validParams.repo,
-    backend: validParams.backend,
-  });
+  const taskService = await resolveTaskService(
+    deps,
+    {
+      session: validParams.session,
+      repo: validParams.repo,
+      backend: validParams.backend,
+    },
+    {
+      mainWorkspacePath: true,
+      repoPathOverride: true,
+    }
+  );
 
   // Validate kind against the workflow registry when provided.
   assertKnownKind(validParams.kind);
@@ -500,11 +528,18 @@ export async function deleteTaskFromParams(
     const validParams = taskDeleteParamsSchema.parse(paramsWithQualifiedId);
 
     // Use DI-provided taskService when available
-    const taskService = await resolveTaskService(deps, {
-      session: validParams.session,
-      repo: validParams.repo,
-      backend: validParams.backend,
-    });
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: false,
+        repoPathOverride: true,
+      }
+    );
 
     // Get the task first to verify it exists and get details for commit message
     const task = await taskService.getTask(validParams.taskId);

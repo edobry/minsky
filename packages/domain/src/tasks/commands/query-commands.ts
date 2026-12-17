@@ -85,11 +85,18 @@ export async function listTasksFromParams(
     assertKnownKind(validParams.kind);
 
     // Use DI-provided taskService when available
-    const taskService = await resolveTaskService(deps, {
-      session: validParams.session,
-      repo: validParams.repo,
-      backend: validParams.backend,
-    });
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: true,
+        repoPathOverride: false,
+      }
+    );
 
     // Resolve project scope (ADR-021, mt#2416; ported from the former tasks.ts-only
     // duplicate — mt#2783; routed through the shared read-scope helper by mt#5155 so
@@ -267,11 +274,18 @@ export async function getTaskStatusFromParams(
     const validParams = taskStatusGetParamsSchema.parse(paramsWithQualifiedId);
 
     // Use DI-provided taskService when available
-    const taskService = await resolveTaskService(deps, {
-      session: validParams.session,
-      repo: validParams.repo,
-      backend: validParams.backend,
-    });
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: true,
+        repoPathOverride: true,
+      }
+    );
 
     // Get the task
     const task = await taskService.getTask(validParams.taskId);
@@ -322,11 +336,18 @@ export async function getTaskSpecContentFromParams(
     const taskId = taskIdString;
 
     // Use DI-provided taskService when available
-    const taskService = await resolveTaskService(deps, {
-      session: validParams.session,
-      repo: validParams.repo,
-      backend: validParams.backend,
-    });
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: false,
+        repoPathOverride: true,
+      }
+    );
 
     // Delegate to service which reads spec content from the backend
     const result = await taskService.getTaskSpecContent(taskId, validParams.section);

@@ -92,34 +92,44 @@ export interface TaskServiceResolutionDeps {
 }
 
 /**
+ * Which workspace-path overrides a call site has always honored. A command's
+ * `deps` type may be widened by callers, so the helper must not infer these from
+ * the object it receives: a site that never consulted an override must keep
+ * ignoring it, and a flag set to `false` means the field is never read.
+ */
+export interface TaskServiceResolutionOverrides {
+  /** Consult `deps.resolveMainWorkspacePath` before the repo resolver. */
+  mainWorkspacePath: boolean;
+  /** Use `deps.resolveRepoPath` in place of the built-in `resolveRepoPath`. */
+  repoPathOverride: boolean;
+}
+
+/**
  * Resolve the task service a command should use.
  *
- * Precedence: an injected `deps.taskService` wins. Otherwise the workspace path
- * is `deps.resolveMainWorkspacePath()` when that returns a value, else
- * `(deps.resolveRepoPath ?? resolveRepoPath)({ session, repo })`. The service is
+ * Precedence: an injected `deps.taskService` wins. Otherwise the workspace path is
+ * `deps.resolveMainWorkspacePath()` when `honor.mainWorkspacePath` is set and it
+ * returns a value, else `(deps.resolveRepoPath || resolveRepoPath)({ session, repo })`
+ * (the injected resolver only when `honor.repoPathOverride` is set). The service is
  * then built by `deps.createConfiguredTaskService` when injected, or by the real
  * `createConfiguredTaskService` with the (required) persistence provider.
- *
- * `createDefault` is the production factory; it is a parameter only so tests can
- * observe the default branch without constructing a real task service.
  */
 export async function resolveTaskService(
   deps: TaskServiceResolutionDeps | undefined,
   params: { session?: string; repo?: string; backend?: string },
-  createDefault: typeof createConfiguredTaskService = createConfiguredTaskService
+  honor: TaskServiceResolutionOverrides
 ): Promise<TaskServiceInterface> {
   if (deps?.taskService) return deps.taskService;
 
+  const mainPath = honor.mainWorkspacePath ? await deps?.resolveMainWorkspacePath?.() : undefined;
+  const repoResolver =
+    (honor.repoPathOverride ? deps?.resolveRepoPath : undefined) || resolveRepoPath;
   const workspacePath =
-    (await deps?.resolveMainWorkspacePath?.()) ??
-    (await (deps?.resolveRepoPath || resolveRepoPath)({
-      session: params.session,
-      repo: params.repo,
-    }));
+    mainPath ?? (await repoResolver({ session: params.session, repo: params.repo }));
 
   return deps?.createConfiguredTaskService
     ? await deps.createConfiguredTaskService({ workspacePath, backend: params.backend })
-    : await createDefault({
+    : await createConfiguredTaskService({
         workspacePath,
         backend: params.backend,
         persistenceProvider: requirePersistence(deps?.persistenceProvider),
