@@ -211,6 +211,13 @@ The middle row is separate from the first so that a caller reading the exit code
 performed check from a skipped one: a cockpit that answers `/api/health` correctly but past its
 budget (for example one served from a session worktree) is `INCOMPLETE` with exit 2, not a skip.
 
+"Nothing is listening" means two connection attempts in a row were refused. A refused first
+attempt is not enough on its own: a listener that resets a connection the moment it accepts it can
+also surface as a refusal under load. So a refusal is followed by a second attempt, and if that one
+answers, resets, or times out instead, the result is `INCOMPLETE` (exit 2), with both attempts named
+and no claim of a budget overrun when nothing timed out. Two lost races in a row still read as
+`SKIP`; that residual is documented on `isDefinitelyAbsent` in `lib/verify-preflight.ts`.
+
 Overrides: `MINSKY_COCKPIT_URL` (default `http://127.0.0.1:3737`), `MINSKY_CDP_URL` (default
 `http://127.0.0.1:9222`), and the preflight budgets `MINSKY_VERIFY_REACH_TIMEOUT_MS` (3000),
 `MINSKY_VERIFY_HEALTH_TIMEOUT_MS` (5000), `MINSKY_VERIFY_SLOW_CONFIRM_TIMEOUT_MS` (30000). Raising
