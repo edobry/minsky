@@ -218,3 +218,25 @@ export async function assessBuildIdentityContaining(
       "Update the checkout and restart the process.",
   };
 }
+
+/**
+ * The build-identity check a deploy target's platform calls for (mt#5336).
+ *
+ * A `local` target runs whatever its checkout held at start-up, so a running
+ * commit that CONTAINS the expected one is that change deployed
+ * ({@link assessBuildIdentityContaining}). A hosting platform deploys one
+ * commit per deployment, so anything but that commit is another change's
+ * deployment ({@link assessBuildIdentity}). Every caller that verifies a
+ * deployment goes through here, so the MCP tool and `scripts/verify-deploy.ts`
+ * cannot reach different verdicts on the same record.
+ */
+export async function assessBuildIdentityForPlatform(
+  platform: string,
+  record: Pick<DeploymentRecord, "commitHash" | "imageDigest">,
+  expectCommitSha: string | undefined,
+  contains: CommitContainmentCheck
+): Promise<BuildIdentityAssessment> {
+  return platform === "local"
+    ? assessBuildIdentityContaining(record, expectCommitSha, contains)
+    : assessBuildIdentity(record, expectCommitSha);
+}

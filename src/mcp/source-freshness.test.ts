@@ -11,6 +11,8 @@ import { describe, expect, test } from "bun:test";
 
 import {
   getSourceFreshness,
+  resolveLoadedBuildCommit,
+  type LoadedBuildCommitDeps,
   LOADED_COMMIT_ENV,
   RUN_MODE_ENV,
   PACKAGE_ROOT_ENV,
@@ -152,5 +154,52 @@ describe("getSourceFreshness (mt#2335)", () => {
     );
     expect(r.loadedCommit).toBeNull();
     expect(r.bundleFresh).toBeNull();
+  });
+});
+
+describe("resolveLoadedBuildCommit (mt#5336)", () => {
+  const STALE_BUNDLE_SHA = "1111111111111111111111111111111111111111";
+  const NEW_HEAD_SHA = "2222222222222222222222222222222222222222";
+
+  function deps(
+    env: Record<string, string>,
+    files: Record<string, string> = {}
+  ): LoadedBuildCommitDeps {
+    return {
+      readEnv: (name) => env[name],
+      readFile: (path) => files[path] ?? null,
+      gitRevParseHead: () => NEW_HEAD_SHA,
+    };
+  }
+
+  test("stale bundle after a merge: reports the bundle's build stamp, not the new HEAD", () => {
+    const resolved = resolveLoadedBuildCommit(
+      "/repo/dist",
+      deps({ [RUN_MODE_ENV]: "bundle", [LOADED_COMMIT_ENV]: STALE_BUNDLE_SHA })
+    );
+    expect(resolved).toBe(STALE_BUNDLE_SHA);
+  });
+
+  test("an unstamped launcher bundle is unknown, not HEAD", () => {
+    expect(
+      resolveLoadedBuildCommit(
+        "/repo/dist",
+        deps({ [RUN_MODE_ENV]: "bundle", [LOADED_COMMIT_ENV]: "" })
+      )
+    ).toBeNull();
+  });
+
+  test("a bundle started without the launcher reads its own build stamp", () => {
+    expect(
+      resolveLoadedBuildCommit(
+        "/repo/dist",
+        deps({}, { "/repo/dist/.build-stamp": STALE_BUNDLE_SHA })
+      )
+    ).toBe(STALE_BUNDLE_SHA);
+    expect(resolveLoadedBuildCommit("/repo/dist", deps({}))).toBeNull();
+  });
+
+  test("a direct source launch reports the checkout's HEAD, which is what it loaded", () => {
+    expect(resolveLoadedBuildCommit("/repo/src/commands/mcp", deps({}))).toBe(NEW_HEAD_SHA);
   });
 });

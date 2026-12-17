@@ -14,6 +14,7 @@ import { describe, test, expect } from "bun:test";
 import {
   assessBuildIdentity,
   assessBuildIdentityContaining,
+  assessBuildIdentityForPlatform,
   buildIdentityIsConfirmed,
 } from "./build-identity";
 import type { DeploymentRecord } from "./types";
@@ -158,5 +159,30 @@ describe("assessBuildIdentityContaining (mt#5327)", () => {
     );
     expect(result.identity).toBe("confirmed");
     expect(checked).toBe(false);
+  });
+});
+
+describe("assessBuildIdentityForPlatform (mt#5336)", () => {
+  const containsMerge = async (ancestor: string, descendant: string) =>
+    ancestor === MERGE_SHA && descendant === NEIGHBOUR_SHA;
+
+  test("local: a running descendant of the merge is confirmed", async () => {
+    const verdict = await assessBuildIdentityForPlatform(
+      "local",
+      rec(NEIGHBOUR_SHA),
+      MERGE_SHA,
+      containsMerge
+    );
+    expect(verdict.identity).toBe("confirmed");
+  });
+
+  test("railway: the same record is another change's deployment", async () => {
+    const verdict = await assessBuildIdentityForPlatform(
+      "railway",
+      rec(NEIGHBOUR_SHA),
+      MERGE_SHA,
+      containsMerge
+    );
+    expect(verdict.identity).toBe("mismatch");
   });
 });

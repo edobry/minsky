@@ -33,6 +33,13 @@ describe("normalizeHost", () => {
     expect(normalizeHost("config")).toBeNull();
     expect(normalizeHost("")).toBeNull();
   });
+
+  test("rejects IPv4 literals, which are addresses rather than ownable domains", () => {
+    expect(normalizeHost("http://127.0.0.1:48765/health")).toBeNull();
+    expect(normalizeHost("192.168.1.20")).toBeNull();
+    // A hostname that merely contains digits is still a domain.
+    expect(normalizeHost("api2.example.com")).toBe("api2.example.com");
+  });
 });
 
 describe("toApex", () => {

@@ -632,13 +632,20 @@ automatically on the next run.
 
 **Current monitored services** (from `services/*/deploy.config.ts`):
 
-| Service      | `railway.serviceId` (provisioned?) | `healthUrl`                                                        |
-| ------------ | ---------------------------------- | ------------------------------------------------------------------ |
-| `minsky-mcp` | yes                                | `https://minsky-mcp-production.up.railway.app/health`              |
-| `reviewer`   | yes                                | `https://minsky-reviewer-webhook-production.up.railway.app/health` |
-| `cockpit`    | yes                                | `https://cockpit-preview-production.up.railway.app/api/health`     |
-| `site`       | yes                                | `https://minsky-site-production.up.railway.app/health`             |
-| `minsky-ops` | yes (`f6e3f285-…`)                 | `https://minsky-ops-production.up.railway.app/health`              |
+| Service      | `railway.serviceId` (provisioned?) | `healthUrl`                                                    |
+| ------------ | ---------------------------------- | -------------------------------------------------------------- |
+| `minsky-mcp` | dormant (platform `local`)         | `http://127.0.0.1:48765/health` — loopback-only, not probed    |
+| `reviewer`   | dormant (platform `local`)         | the operator's tunnel host (see its `deploy.config.ts`)        |
+| `cockpit`    | yes                                | `https://cockpit-preview-production.up.railway.app/api/health` |
+| `site`       | yes                                | `https://minsky-site-production.up.railway.app/health`         |
+| `minsky-ops` | yes (`f6e3f285-…`)                 | `https://minsky-ops-production.up.railway.app/health`          |
+
+`minsky-mcp` and `reviewer` now run on the operator's machine (platform `local`), so this
+Railway guidance is dormant for both; their Railway blocks are kept but unread. Verify them with
+`deployment_wait-for-latest`, which reads their `/health` locally — see
+[deployment-platforms.md](deployment-platforms.md). The MCP daemon's health URL is
+loopback-only, so this monitor (which runs on a GitHub runner) skips it rather than probing the
+runner's own loopback; only a check run on the operator's machine can reach it.
 
 **Alerts:**
 
