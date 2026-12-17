@@ -23,6 +23,29 @@
  * REAL startup path of the REAL binary, which is the only thing that can catch
  * the guard being present but unreached.
  *
+ * **The pipe is closed at spawn, before the server has written anything (mt#4886).**
+ * Its startup always writes to stdout, so the first of those writes raises EPIPE
+ * and the guard exits with code 0. An earlier version closed the pipe only once
+ * the server was serving, then waited for its next stdout write. Nothing after
+ * startup writes to stdout (measured: zero stdout writes in the 30s after
+ * readiness, while five went to stderr), so the test passed only when the close
+ * landed inside the last few milliseconds of the startup burst. On a loaded
+ * runner it missed and waited out the full bound on a healthy, quiet process.
+ * The general failure mode: **an assertion that waits on an event the test does
+ * not cause can time out on a correct system**, and a timeout there is
+ * indistinguishable from the bug it guards against.
+ *
+ * Closing at spawn also checks something the earlier version did not: that the
+ * guard is installed before the server's FIRST stdout write.
+ *
+ * Attribution, measured before this design was adopted: with the guard
+ * disabled, the same spawn with stdout closed did not exit and was killed at
+ * the bound; with it enabled it exited 0 in 0.5-0.7s. A startup error that
+ * prints to stderr and exits (`--port 0`'s validation error) exits 1, so the
+ * exit-code assertion rejects it. The second test runs the same command with
+ * stdout being read and requires the server to stay up, which is what rules
+ * out a server that exits 0 on every startup.
+ *
  * It is inherently one-sided: it can assert the fixed behavior, and it cannot
  * reproduce the runaway on a fixed tree. The pre-fix measurement is recorded in
  * the PR body and in the task spec as the negative control — deliberately NOT
@@ -38,9 +61,13 @@ import { join } from "path";
 import { readProcessMemory } from "@minsky/shared/process-memory";
 
 /**
- * Generous: it covers `bun` booting the CLI and reaching its first stdout write,
- * on a cold or loaded machine. The fixed behavior is an immediate exit once that
- * write happens, so a run near this bound means something is wrong, not slow.
+ * Covers `bun` booting the CLI up to its first stdout write, on a cold or
+ * loaded machine; measured locally at 0.5-0.7s. The exit follows that write
+ * immediately, and the test causes the write by closing the pipe before it, so
+ * a run near this bound means the guard did not fire, not that the runner was
+ * slow. (Under the earlier design this sentence was false: the bound also
+ * absorbed waiting for a write nothing was obliged to make. See the top of
+ * this file.)
  */
 const EXIT_BOUND_MS = 45_000;
 
@@ -149,7 +176,8 @@ async function startServingServer(): Promise<ChildProcess> {
   throw lastError ?? new Error("startServingServer: exhausted attempts");
 }
 
-async function spawnAndAwaitReady(): Promise<ChildProcess> {
+/** Spawn `mcp start --http` with three pipes, the shape both tests share. */
+function spawnServer(): ChildProcess {
   const runDir = mkdtempSync(join(tmpdir(), "mt3885-"));
   tempDirs.push(runDir);
 
@@ -171,6 +199,11 @@ async function spawnAndAwaitReady(): Promise<ChildProcess> {
     }
   );
   spawned.push(child);
+  return child;
+}
+
+async function spawnAndAwaitReady(): Promise<ChildProcess> {
+  const child = spawnServer();
 
   let output = "";
   const collect = (chunk: Buffer | string) => {
@@ -208,19 +241,22 @@ describe("mt#3885 — a closed stdout pipe ends the process instead of wedging i
   test(
     "the server exits when its stdout read end is closed",
     async () => {
-      // Confirmed serving BEFORE the pipe is closed, so a failure to bind
-      // cannot be mistaken for the exit under test.
-      const child = await startServingServer();
+      // Close the read end before the server has written anything. Its first
+      // startup write then raises EPIPE, which is what a dead parent does to its
+      // child, and what the pre-commit watchdog does when it SIGKILLs a runner
+      // that spawned servers with three pipes. No readiness wait: the exit comes
+      // before the server binds, so the port race does not apply here.
+      const child = spawnServer();
+      child.stdout?.destroy();
       const pid = child.pid;
       expect(pid).toBeDefined();
 
-      // Now close the read end. The next stdout write raises EPIPE — which is
-      // what a dead parent does to its child, and what the pre-commit watchdog
-      // does when it SIGKILLs a runner that spawned servers with three pipes.
-      child.stdout?.destroy();
-
       const startedAt = Date.now();
       let grewToBytes = 0;
+      const exit: { code: number | null; signal: NodeJS.Signals | null } = {
+        code: null,
+        signal: null,
+      };
 
       const exited = await new Promise<boolean>((resolve) => {
         // Watch the footprint while waiting, and kill the moment it runs away.
@@ -254,7 +290,9 @@ describe("mt#3885 — a closed stdout pipe ends the process instead of wedging i
           }
           resolve(false);
         }, EXIT_BOUND_MS);
-        child.once("exit", () => {
+        child.once("exit", (code, signal) => {
+          exit.code = code;
+          exit.signal = signal;
           clearInterval(watch);
           clearTimeout(timer);
           resolve(true);
@@ -266,6 +304,10 @@ describe("mt#3885 — a closed stdout pipe ends the process instead of wedging i
       // else kills it, growing the whole time.
       expect(grewToBytes).toBe(0);
       expect(exited).toBe(true);
+      // Code 0 is the guard's (`exitOnBrokenPipe` exits 0). A startup error such
+      // as `--port 0`'s validation failure exits 1, and a crash on an uncaught
+      // EPIPE, which is what a guard installed too late produces, is non-zero.
+      expect(exit).toEqual({ code: 0, signal: null });
       expect(isAlive(pid as number)).toBe(false);
       expect(Date.now() - startedAt).toBeLessThanOrEqual(EXIT_BOUND_MS);
     },
