@@ -31,23 +31,29 @@ describe("resolveSessionByIdOrTask", () => {
     expect(calls.getSessionByTaskId).toEqual([]);
   });
 
-  test("resolves by task ID when no session is given", async () => {
+  test("resolves by task ID when no session is given, then reads the full record by session ID", async () => {
     const record = { sessionId: "sess-for-mt#1" };
-    const { sessionDB } = makeSessionDB({ "sess-for-mt#1": record }, ["mt#1"]);
+    const { sessionDB, calls } = makeSessionDB({ "sess-for-mt#1": record }, ["mt#1"]);
 
     const result = await resolveSessionByIdOrTask({ task: "mt#1" }, sessionDB);
 
     expect(result.sessionId).toBe("sess-for-mt#1");
     expect(result.sessionRecord).toBe(record as SessionRecord);
+    expect(calls.getSessionByTaskId).toEqual(["mt#1"]);
+    // The record returned is the one from the second read, keyed by the resolved session ID.
+    expect(calls.getSession).toEqual(["sess-for-mt#1"]);
   });
 
   test("throws ResourceNotFoundError when no session exists for the task", async () => {
-    const { sessionDB } = makeSessionDB({});
+    const { sessionDB, calls } = makeSessionDB({});
 
     const error = await resolveSessionByIdOrTask({ task: "mt#9" }, sessionDB).catch((e) => e);
 
     expect(error).toBeInstanceOf(ResourceNotFoundError);
     expect(error.message).toContain("No session found for task mt#9");
+    expect(error.resourceType).toBe("session");
+    expect(error.resourceId).toBe("mt#9");
+    expect(calls.getSession).toEqual([]);
   });
 
   test("throws ValidationError when neither session nor task is given", async () => {
@@ -66,5 +72,7 @@ describe("resolveSessionByIdOrTask", () => {
 
     expect(error).toBeInstanceOf(ResourceNotFoundError);
     expect(error.message).toContain('Session "missing" not found');
+    expect(error.resourceType).toBe("session");
+    expect(error.resourceId).toBe("missing");
   });
 });
