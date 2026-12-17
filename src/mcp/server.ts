@@ -1929,6 +1929,17 @@ export class MinskyMCPServer {
   }
 
   /**
+   * Set the memory bundle appended to the `instructions` of every SDK Server
+   * created from now on (mt#5325). Used when the bundle could not be composed
+   * at boot because persistence was down; HTTP sessions opened after recovery
+   * get it. A stdio server built in the constructor keeps what it was given,
+   * since its handshake has already happened.
+   */
+  setInstructionsBundle(bundle: string): void {
+    this.instructionsBundle = bundle;
+  }
+
+  /**
    * Set the wake-pending service + session resolver used by the mt#1661 v0
    * wake-enrichment middleware. Optional — when unset, the middleware is a
    * no-op. Called from the MCP start command after the persistence provider
