@@ -1,8 +1,8 @@
 # Subagent Merge Capability Guard
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Full narration, cross-references, and worked examples for this hook/guard, which the compiled
+> rule corpus (`.minsky/rules/hook-files.mdc`) carries only as a terse index entry. This file is
+> the durable detail.
 
 A `PreToolUse` hook on `mcp__minsky__session_pr_merge` denies the call when
 the hook-input `agent_id` is present (a subagent invocation) AND no valid,
@@ -13,15 +13,14 @@ orchestrator.
 
 **Hook file:** `.claude/hooks/block-subagent-merge-without-grant.ts`. Shared
 grant-store module: `.claude/hooks/merge-grant-store.ts`. Both are compiled
-from `.minsky/hooks/` canonical sources per the mt#2304 hooks-compile
+from `.minsky/hooks/` canonical sources by the hooks-compile
 pipeline (`bun run src/cli.ts compile --target claude-hooks`).
 
-**Why this exists.** Prior to this guard, `session_pr_merge` had NO subagent
-gate at all — only the raw `gh api PUT` bypass path was gated
+**Why this exists.** `session_pr_merge` would otherwise have NO subagent
+gate at all — only the raw `gh api PUT` bypass path is gated
 (`block-subagent-bypass-merge.ts`). Instruction-tier compliance ("do NOT
-merge the PR" in the dispatch prompt) was the only control, and it failed 2
-of 6 times during the mt#2607 burndown (mt#2612 PR #1792, mt#2615 PR #1795 —
-both merged by subagents despite explicit no-merge instructions; both
+merge the PR" in the dispatch prompt) is the only other control, and it fails: in a burndown of
+six dispatches, two subagents merged their PRs despite explicit no-merge instructions (both
 outcomes happened to be sound, but the mechanism that would have prevented
 an unsound one did not exist).
 
@@ -67,7 +66,7 @@ An orchestrator (main agent, or a parent coordinating a burndown-style wave
 of subagent dispatches) runs it BEFORE the subagent's merge attempt:
 
 ```bash
-bun scripts/grant-subagent-merge.ts --task mt#2651 --ttl-minutes 30 \
+bun scripts/grant-subagent-merge.ts --task mt#NNNN --ttl-minutes 30 \
   [--agent-scope any] [--issued-by "<note>"] [--reason "<note>"]
 ```
 
@@ -101,7 +100,7 @@ independently verified safe.
 **Env-var registration:** `MINSKY_SKIP_MERGE_GRANT_CHECK` is registered in
 `HOOK_ONLY_ENV_VARS` at
 `packages/domain/src/configuration/sources/environment.ts` per the
-`custom/no-unregistered-minsky-env-var` ESLint rule (mt#1788). The override
+`custom/no-unregistered-minsky-env-var` ESLint rule. The override
 env-var name's source of truth lives in the hook file as the exported
 constant `MERGE_GRANT_OVERRIDE_ENV`. The issuance script
 (`scripts/grant-subagent-merge.ts`) has no override — deciding to run it IS
@@ -121,22 +120,17 @@ the authorization; auditability comes from the grant record's
   whose branch doesn't follow the `task/mt-<id>` convention resolves to an
   unmatchable (and therefore denied) task id — this is intentional
   default-deny behavior, not a bug.
-- No dispatcher/registry integration yet — ADR-028's D1-D4 guard-dispatcher
-  consolidation (mt#2650) had not landed as of this guard's authoring, so it
-  ships as a standalone `.claude/settings.json` registration per the ADR's
-  explicit Migration Plan Phase 3 ("Independent; can start immediately").
-  When mt#2650 lands, this guard is a migration candidate for Phase 5.
+- No dispatcher/registry integration yet — this guard is registered as a standalone
+  `.claude/settings.json` entry rather than on the ADR-028 guard dispatcher, per the ADR's
+  explicit Migration Plan Phase 3 ("Independent; can start immediately"). It is a migration
+  candidate for Phase 5.
 
 **Cross-references:**
 
-- mt#2651 — this guard's tracking task
 - ADR-028
   (`docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md`) §D5 —
-  the design decision this guard implements
-- mt#2618 — parent umbrella; mt#2650 — the D1-D4 dispatcher/registry
-  consolidation (future migration target)
-- mt#2612 PR #1792, mt#2615 PR #1795 — originating incidents (subagent
-  merges despite explicit no-merge instructions)
+  the design decision this guard implements; its D1-D4 guard-dispatcher/registry consolidation
+  is the future migration target.
 - `.claude/hooks/block-subagent-bypass-merge.ts` — structural template (the
   ADR explicitly calls this guard "structurally identical in shape")
 - `.claude/hooks/merge-grant-store.ts` — shared grant schema + matching
@@ -146,9 +140,10 @@ the authorization; auditability comes from the grant record's
   convention this guard mirrors
 - `.claude/hooks/inject-prod-state.ts` — state-dir resolution convention
   this guard mirrors
-- mt#1788 — ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration
+- The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` form the
+  env-var registration contract.
 
-## Task-id resolution (mt#3355)
+## Task-id resolution
 
 This gate resolves its task id through the shared `merge-gate-task-resolution.ts` module, which
 prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather

@@ -1,4 +1,4 @@
-# Hosted vs. local MCP server capabilities (mt#1601)
+# Hosted vs. local MCP server capabilities
 
 Minsky runs the same MCP tool surface in two deployment shapes that do **not**
 have the same capabilities. An agent that loses its local server and reaches for
@@ -42,8 +42,7 @@ create, mutate, or run anything inside a local session workspace.
   (`session_read_file`, `session_write_file`, `session_search_replace`,
   `session_move_file`, etc.). On hosted these currently fail with a filesystem
   `ENOENT` (the workspace doesn't exist) rather than the documented capability
-  error — extending the documented error to that path is a tracked fast-follow
-  (mt#1601).
+  error — extending the documented error to that path is not handled yet.
 
 **Hosted-OK** (DB- or GitHub-API-served reads; no workspace access):
 
@@ -76,21 +75,21 @@ clean "use the local server" message.
 
 ## Why not just install `git` on hosted?
 
-Considered and rejected (mt#1601). Installing `git` (and `bun`/`gh`) into the hosted
+Considered and rejected. Installing `git` (and `bun`/`gh`) into the hosted
 image would contradict the deliberate bundling architecture that removed the runtime
 `git` dependency, and hosted has no local-disk session model to clone _into_ in the
 first place — session storage is local-filesystem by design (out of scope:
-migrating session storage off the local filesystem, see the mt#1601 spec). The
+migrating session storage off the local filesystem). The
 documented-error path is the correct fix for the capability gap.
 
-## A third boundary: MCP protocol capabilities across the shim (mt#4450)
+## A third boundary: MCP protocol capabilities across the shim
 
 Everything above is about MINSKY's capabilities — which of our commands a server will
 run. There is a second, independent capability axis: the **MCP protocol's own**
 client-capability negotiation, declared in the `initialize` handshake. The two are
 unrelated mechanisms and fail in different places, so they are documented separately.
 
-Since the `.mcp.json` flip to `minsky mcp shim` (ADR-038, 2026-08-20), a local
+With `.mcp.json` pointing at `minsky mcp shim` (ADR-038), a local
 connection is not client-to-server — it is client → shim → daemon. **The shim is
 one-directional**: it reads a line from stdin, POSTs it, and writes the responses back.
 It opens no GET/SSE stream and holds no correlation table, and it reads the response
@@ -100,8 +99,8 @@ until that stream closes — which cannot happen until the request is answered.
 
 The consequence, if the declaration is forwarded verbatim: the daemon believes the
 client can service a request that structurally cannot arrive, and the call hangs. That
-is not hypothetical — it is what mt#4450 diagnosed, where every `direction.decide` ask
-routed to the MCP elicitation transport and blocked the calling agent for minutes.
+is not hypothetical — every `direction.decide` ask was routed to the MCP elicitation
+transport and blocked the calling agent for minutes.
 
 So `src/mcp/shim/capabilities.ts` **removes `elicitation` from the declared set as the
 `initialize` frame crosses the shim.** The principle is that a capability declaration
@@ -126,30 +125,24 @@ through to the static kind→transport binding, so `direction.decide` goes to th
 operator inbox. That is Shape B's specified fallback ("async or host-doesn't-support-it
 → write to the Inbox queue"), not a degradation of it.
 
-Related, and not fixed by the above but **fixed since, by mt#4451** (2026-08-23):
-`MCPClientCapabilityRegistry` answered for the whole daemon process rather than for the
-calling connection, so one connected elicitation-capable client influenced routing for
-asks filed by others. Capabilities are now resolved per CallTool request from the
-connection that made the call (`SingleConnectionCapabilityRegistry`); the fleet-wide
-class survives as `MCPConnectionTracker`, renamed so it cannot be reached by a caller
-expecting caller scope.
+A related fix is independent of the narrowing above: capabilities are resolved per CallTool
+request from the connection that made the call (`SingleConnectionCapabilityRegistry`), rather than
+from a registry that answers for the whole daemon process. Without that, one connected
+elicitation-capable client would influence routing for asks filed by others. The fleet-wide class
+survives as `MCPConnectionTracker`, named so it cannot be reached by a caller expecting caller
+scope.
 
-Worth keeping the pair in view: the shim narrowing above and mt#4451 are two independent
-fixes for one symptom. The narrowing stops THIS client advertising a capability its
-transport cannot carry; mt#4451 stops ANOTHER client's advertisement deciding this
-caller's route. Either alone leaves the deadlock reachable — which is what the 2026-08-23
-measurement showed, with the narrowing already merged and `direction.decide` still
-hanging ~330s.
+Keep the pair in view: the shim narrowing and per-connection resolution are two independent fixes
+for one symptom. The narrowing stops THIS client advertising a capability its transport cannot
+carry; per-connection resolution stops ANOTHER client's advertisement deciding this caller's route.
+Either alone leaves the deadlock reachable — with only the narrowing in place, `direction.decide`
+still hung ~330s.
 
 ## Cross-references
 
-- mt#1601 — this capability-gap task
-- mt#4450 / mt#4451 — the MCP-protocol capability axis above
 - `docs/architecture/adr-038-local-shared-mcp-daemon-architecture.md` — the shim topology
 - `src/mcp/shim/capabilities.ts` — the narrowing, with its admission test
-- mt#1389 — the local-MCP disconnect investigation whose hosted-fallback attempts
-  surfaced this gap (its Acceptance Test 3 is mt#1601's documented-error criterion)
 - `docs/architecture/bundling.md` — the bundling that removed runtime `git`
-- `docs/architecture/stdio-proxy.md` — the stdio respawn proxy (mt#1714) that fixed
-  the disconnect class motivating the hosted fallback
+- `docs/architecture/stdio-proxy.md` — the stdio respawn proxy that fixed the disconnect class
+  motivating the hosted fallback
 - `packages/domain/src/configuration/guard.ts` — the guard implementation

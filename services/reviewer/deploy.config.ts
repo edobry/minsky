@@ -3,12 +3,18 @@
  *
  * # Current target: local (since 2026-12-15, mt#5248 / mt#5327)
  *
- * The live reviewer runs on the principal's Mac, started by
- * `scripts/local-start.ts` and published through Tailscale Funnel; the GitHub
- * App's webhook points at that Funnel host. A merged reviewer change is live
- * only once that process is restarted from a checkout containing it —
- * `deployment_wait-for-latest` reports exactly that for a `local` target. See
- * the README's "Local development" section for the full setup.
+ * The live reviewer runs on the principal's Mac, as the launchd job
+ * `local.minsky.reviewer`. The job runs `scripts/local-start.ts` from this
+ * directory, and launchd restarts it whenever the process exits. The reviewer is
+ * published through Tailscale Funnel, and the GitHub App's webhook points at that
+ * Funnel host. A merged reviewer change is live only once that process restarts
+ * from a checkout containing it; `deployment_wait-for-latest` reports exactly that
+ * for a `local` target.
+ *
+ * `startCommand` is therefore the launchd restart, not `local-start.ts`. Starting a
+ * second copy by hand while the job is loaded collides with launchd's own restart
+ * on port 3000. See the README's "Local development" section for the full setup,
+ * including how to recreate the job, which does not survive a reboot or logout.
  *
  * The Railway block below is kept, unread, and the health URL is chosen by
  * platform, so moving back is a change of `PLATFORM` alone (plus re-enabling
@@ -51,7 +57,7 @@ export default defineDeployment({
   platform: PLATFORM,
   healthUrl: HEALTH_URLS[PLATFORM],
   local: {
-    startCommand: "bun scripts/local-start.ts",
+    startCommand: "launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer",
     workingDirectory: "services/reviewer",
     port: 3000,
     publicUrl: LOCAL_PUBLIC_URL,

@@ -372,7 +372,7 @@ async function discoverServices(repoRoot: string): Promise<ServiceDef[]> {
         platform: "local",
         restartHint:
           startCommand && workingDirectory
-            ? `restart it with \`${startCommand}\` from \`${workingDirectory}\` on the machine that runs it`
+            ? `on the machine that runs it, restart it with \`${startCommand}\` (to pick up new code, first update the checkout that holds \`${workingDirectory}\`)`
             : "restart the local process",
       });
       continue;

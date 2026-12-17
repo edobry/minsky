@@ -17,7 +17,7 @@ be confused, and three of the four are irreversible in a way the fourth is not.
 
 The first two are non-terminal and repeatable; the last two are terminal and are not.
 
-## `asks_repair` — graph and routing fields (mt#4305)
+## `asks_repair` — graph and routing fields
 
 ```bash
 minsky tools asks repair <id> [--parent-task-id <mt#N>] [--repair-routing-target] [--editor <id>]
@@ -42,8 +42,8 @@ rather than a widening of the surface a producer may rewrite.
   that walks the graph from the parent side (`listByParentTask`, the cockpit task page, the sweeps)
   would simply never see the ask again.
 - A **terminal** target task is **allowed**. Moving an ask onto a task that has since closed is a
-  legitimate correction of the historical record, and since mt#3215 the stale-suspended sweep no
-  longer closes asks on parent-terminal for the class where that used to matter.
+  legitimate correction of the historical record, and the stale-suspended sweep no
+  longer closes asks on parent-terminal for the class where that mattered.
 - Reparenting to the parent it already has is refused as a no-op.
 
 ### `--repair-routing-target` — fill a target the router never persisted
@@ -55,7 +55,7 @@ around the operator entirely. So:
 1. There is no parameter that can name a target.
 2. The value is re-derived by re-running the router (`policyFirstRoute` →
    `routeResultToOutcomeWrite`), so what lands is what the router itself would have chosen —
-   including the mt#3491 rule that a creator-specified `"operator"` beats the kind→target default.
+   including the rule that a creator-specified `"operator"` beats the kind→target default.
 3. An ask that **already carries** a target is refused. Filling an absent field is a repair;
    replacing a present one is a re-route, and this verb is not that.
 
@@ -66,15 +66,15 @@ or retire it instead.
 
 ### When you need it
 
-The originating case (mt#4450): an early return in the elicitation dispatch path skipped
+The originating case: an early return in the elicitation dispatch path skipped
 `persistRouteOutcome`, so suspended asks landed carrying no `routingTarget` at all. The cockpit
 inbox filters `routingTarget === "operator"` on both its list and resolve paths
 (`src/cockpit/routes/asks.ts`), so those asks were invisible AND unresolvable there — while
 remaining answerable through `asks_respond`, which accepts any suspended ask regardless of target.
 An operator could not find them; an agent that knew the id could still answer them.
 
-That root cause is fixed. This verb exists for the rows minted before the fix, and for the next
-mechanism that drops the field.
+The dispatch path now persists the outcome. This verb exists for rows written before that, and for
+the next mechanism that drops the field.
 
 ### Guarantees
 

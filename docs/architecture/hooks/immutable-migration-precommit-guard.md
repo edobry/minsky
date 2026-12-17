@@ -1,8 +1,8 @@
 # Immutable-Migration Pre-Commit Guard
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Detail extracted from `.minsky/rules/hook-files.mdc` — cross-references and worked examples
+> for this hook/guard. The compiled rule corpus carries only a terse index entry; this file is the
+> durable detail.
 
 A step in the pre-commit pipeline (`src/hooks/pre-commit.ts`,
 `runImmutableMigrationCheck`, between the migration-journal check and the
@@ -18,14 +18,12 @@ hook.
 `src/hooks/immutable-migration-detector.ts`
 (`detectImmutableMigrationViolations`).
 
-**Why this check exists.** Originating incident: mt#1641 / mt#2250
-(2026-06-02/03). Three applied migrations (`0002`, `0014`, `0015`) were **edited
-after being applied** to the prod database. Drizzle records `sha256(full .sql)`
-at apply-time and never re-checks the file against the ledger, so editing an
-applied migration makes the file-hash diverge from the recorded hash — and (under
-drizzle's timestamp high-water-mark apply logic, see memory `0c2427e5`) silently
-drifts the ledger from actual DB state. Reconciling the resulting prod drift
-required seven hand-audited prod writes. This guard catches the class at the
+**Why this check exists.** Editing an applied migration after it has been applied to the prod
+database silently drifts the ledger from actual DB state. Drizzle records `sha256(full .sql)` at
+apply-time and never re-checks the file against the ledger, so editing an applied migration makes
+the file-hash diverge from the recorded hash — and (under drizzle's timestamp high-water-mark apply
+logic) silently drifts the ledger from actual DB state. Reconciling the resulting prod drift takes
+many hand-audited prod writes (one occurrence needed seven). This guard catches the class at the
 commit, the cheapest authoring stage.
 
 **Detection.** Staged files are read via `git diff --cached --name-status
@@ -51,22 +49,22 @@ audit-log line to stdout (env value + ISO timestamp).
 
 **Env-var registration:** `MINSKY_SKIP_IMMUTABLE_MIGRATION_CHECK` is registered
 in `HOOK_ONLY_ENV_VARS` at
-`packages/domain/src/configuration/sources/environment.ts` (per mt#1788). The
+`packages/domain/src/configuration/sources/environment.ts` (per the
+`custom/no-unregistered-minsky-env-var` ESLint rule). The
 override env-var name's source of truth lives in
 `src/hooks/immutable-migration-detector.ts` as the exported constant
 `IMMUTABLE_MIGRATION_CHECK_OVERRIDE_ENV` so the hook, the test, and this rule
 cannot drift.
 
-**Relationship to the unmerged-migration guard (mt#2277):** that sibling blocks
+**Relationship to the unmerged-migration guard:** that sibling blocks
 _applying_ an unmerged migration to shared prod; this guard blocks _editing_ an
-already-applied one. Together they retire the mt#2229 / mt#2250 migration-drift
-class.
+already-applied one. Together they retire the migration-drift class.
 
 **Cross-references:**
 
-- mt#2268 — this guard's tracking task
-- mt#1641 — runtime schema-drift detector (read-only); mt#2250 — the prod-ledger
-  reconciliation; mt#2227 — runner path/journal-monotonicity fix
-- memory `0c2427e5` — drizzle's timestamp-high-water-mark apply mechanics
-- mt#1824 / mt#1984 / mt#2208 — sibling pre-commit-step guards this one mirrors
-- mt#1788 — ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration contract)
+- The runtime schema-drift detector (read-only), the prod-ledger reconciliation, and the
+  runner path/journal-monotonicity fix
+- The memory on drizzle's timestamp-high-water-mark apply mechanics
+- The sibling pre-commit-step guards this one mirrors
+- The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var
+  registration contract)

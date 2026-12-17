@@ -49,8 +49,11 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
       expects: "sessionTitle",
       // Seed the trigger file this guard's run() consumes+deletes (mirrors
       // session_start's real write path) — /tmp/claude-session-label-<sid>.json.
+      // Also clear the applied-title marker: the guard titles a conversation
+      // at most once (mt#5289), and this canary reuses a fixed session id.
       setup: async () => {
-        const { writeFileSync } = await import("node:fs");
+        const { rmSync, writeFileSync } = await import("node:fs");
+        rmSync("/tmp/claude-session-title-applied-mt2889-canary-autotitle", { force: true });
         writeFileSync(
           "/tmp/claude-session-label-mt2889-canary-autotitle.json",
           JSON.stringify({ taskId: "mt#123", title: "Test task" })

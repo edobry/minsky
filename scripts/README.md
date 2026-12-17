@@ -139,6 +139,13 @@ These scripts drive a real browser and share one preflight
 worth stating (everything below is checked at startup — an ABSENT precondition exits 0 with a
 `SKIP:` line rather than failing).
 
+The CDP plumbing itself — opening the tab, the request/response correlator, `evaluate`,
+`pollUntil`, and the focus emulation a background tab needs to avoid Chrome's throttling — lives in
+`lib/cdp-tab.ts`. `verify-peek-resize.ts`, `measure-peek-drag-frames.ts` and
+`measure-peek-drag-tracking.ts` use it; the other browser-driving scripts still carry their own
+copies, which do not get fixes made in the shared module. A new script should call `openTab`
+rather than copying a sibling's harness.
+
 **Poll in-page conditions from OUTSIDE, one `Runtime.evaluate` per attempt.** A
 `Runtime.evaluate` binds to ONE execution context, and a context belongs to ONE document — so an
 async expression that loops internally stays pinned to whichever document existed when it started.
@@ -271,10 +278,11 @@ reproducibility if the same class of drift recurs — not part of any ongoing pi
 
 Shared utilities used by scripts above.
 
-| Module                    | Description                                                                                                                                                              |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `lib/pem-utils.ts`        | PEM key parsing/formatting helpers.                                                                                                                                      |
-| `lib/verify-preflight.ts` | Shared preflight for the browser-driving `verify-*.ts` scripts: reachability, health-body read, service-identity assertion, and the ABSENT / SLOW / WRONG-SERVICE split. |
+| Module                    | Description                                                                                                                                                                               |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib/pem-utils.ts`        | PEM key parsing/formatting helpers.                                                                                                                                                       |
+| `lib/verify-preflight.ts` | Shared preflight for the browser-driving `verify-*.ts` scripts: reachability, health-body read, service-identity assertion, and the ABSENT / SLOW / WRONG-SERVICE split.                  |
+| `lib/cdp-tab.ts`          | CDP plumbing for the browser-driving scripts: `openTab` (opens, connects, enables focus emulation, closes the tab on failure), `cdp` / `cdpSend`, `evaluate`, `pollUntil`, `setViewport`. |
 
 ## supabase/
 

@@ -1,7 +1,7 @@
-# Migration-collision pre-commit guard (mt#2948)
+# Migration-collision pre-commit guard
 
 **Trigger.** Pre-commit step in `src/hooks/pre-commit.ts` (`runMigrationCollisionCheck`), a sibling
-of the immutable-migration (mt#2268) and migration-journal-consistency (mt#2087) checks.
+of the immutable-migration and migration-journal-consistency checks.
 
 **What it blocks.** A staged Drizzle migration journal
 (`packages/domain/src/storage/migrations/pg/meta/_journal.json`) that drifts from the `origin/main`
@@ -16,14 +16,14 @@ baseline in any of three ways:
    re-introducing the non-monotonic-journal disease.
 
 **Why.** Drizzle applies journal entries whose `when` exceeds the DB high-water-mark (memory
-`0c2427e5`). The 2026-07-19 ~5h production outage was caused by exactly (1): two parallel agents
-generated migration 0060, and the renumber-resolution rewrote the `when` of already-applied
-0061/0062 above the prod ledger watermark, so boot-time auto-migrate re-applied 0061 → crash. This
-guard is the collision-_prevention_ complement to mt#2560 (auto-migrate default OFF, the
+`0c2427e5`). The failure mode is exactly (1): two parallel agents generate the same migration
+number, and the renumber-resolution rewrites the `when` of already-applied migrations above the
+prod ledger watermark, so boot-time auto-migrate re-applies one and crashes (a ~5h production
+outage). This guard is the collision-_prevention_ complement to defaulting auto-migrate OFF (the
 blast-radius fix).
 
-**Delta over existing guards.** `immutable-migration-detector.ts` (mt#2268) checks `.sql` file
-CONTENT only; `migration-journal-check.ts` (mt#2086/2087) checks sql↔journal SET consistency in the
+**Delta over existing guards.** `immutable-migration-detector.ts` checks `.sql` file
+CONTENT only; `migration-journal-check.ts` checks sql↔journal SET consistency in the
 LOCAL tree only. Neither reads the `origin/main` baseline or compares `when` VALUES — which is what
 this guard adds (via `git show origin/main:<journal>`).
 
@@ -32,7 +32,7 @@ this guard adds (via `git show origin/main:<journal>`).
 pre-commit wiring reads the staged journal + the `origin/main` baseline and passes both in.
 
 **Override.** `MINSKY_SKIP_MIGRATION_COLLISION_CHECK=1` (audit-logged; registered in
-`HOOK_ONLY_ENV_VARS` at `packages/domain/src/configuration/sources/environment.ts`, mt#1788). Use
+`HOOK_ONLY_ENV_VARS` at `packages/domain/src/configuration/sources/environment.ts`). Use
 only for a rare sanctioned reconcile.
 
 **Fail posture.** Fails OPEN: skips (permits) when there is no local journal, or no `origin/main`
@@ -43,5 +43,5 @@ readable baseline.
 **Remediation the guard prints.** `git fetch origin && git rebase origin/main`, then
 `bun run db:generate:pg` — so the migration is numbered after main's latest with a fresh timestamp.
 
-**Tracking:** mt#2948. Siblings: mt#2268, mt#2087, mt#2344 (same pre-commit surface). Blast-radius
-sibling: mt#2560.
+**Siblings:** the immutable-migration, migration-journal-consistency, and related checks (same
+pre-commit surface). Blast-radius sibling: auto-migrate defaulting OFF.
