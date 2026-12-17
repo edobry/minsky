@@ -1415,6 +1415,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     },
   ],
   [
+    "doc-task-id-check",
+    {
+      description:
+        "Blocks a commit that adds a task-ID citation to a README, DEPLOY.md or docs/ file, which should describe current behavior rather than point at the task that produced it.",
+      failureClasses: ["corrupt-record"],
+      provenance: [PRECOMMIT, "src/hooks/doc-task-id-detector.ts"],
+      stratum: "precommit",
+    },
+  ],
+  [
     "deploy-domain-check",
     {
       description:

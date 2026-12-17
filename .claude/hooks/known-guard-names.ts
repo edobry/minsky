@@ -88,6 +88,7 @@ export const PRECOMMIT_STEP_NAMES: readonly string[] = [
   "completion-manifest-regen",
   "conflict-marker-check",
   "deploy-domain-check",
+  "doc-task-id-check",
   "dockerfile-bun-build-regen",
   "dockerfile-workspace-copy-regen",
   "duplicate-generated-content-check",

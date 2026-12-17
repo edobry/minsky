@@ -26,6 +26,7 @@ import { execGitWithTimeout } from "@minsky/domain/utils/git-exec";
 import { log } from "@minsky/shared/logger";
 import { MIGRATION_DIRS } from "./immutable-migration-detector";
 import { readStagedFileContent } from "./staged-file-reader";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips this check. Audit-
@@ -54,9 +55,7 @@ export interface MigrationGuardViolation {
  * override. Matches the casing rules other hook overrides use.
  */
 export function isMigrationGuardOverrideTruthy(envValue: string | undefined): boolean {
-  if (!envValue) return false;
-  const v = envValue.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(envValue);
 }
 
 // Matched against any `DROP INDEX` statement, then checked against the

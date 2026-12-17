@@ -74,6 +74,10 @@ import {
   runAdrNumberingCollisionCheck as runAdrNumberingCollisionCheckImpl,
   ADR_NUMBERING_COLLISION_CHECK_OVERRIDE_ENV,
 } from "./adr-numbering-collision-detector";
+import {
+  runDocTaskIdCheck as runDocTaskIdCheckImpl,
+  DOC_TASK_ID_CHECK_OVERRIDE_ENV,
+} from "./doc-task-id-detector";
 import { runRelatedTestsCheck } from "./related-tests-check";
 import {
   recordPreCommitFireLogEntry,
@@ -541,6 +545,16 @@ export class PreCommitHook {
         ADR_NUMBERING_COLLISION_CHECK_OVERRIDE_ENV
       );
       if (!adrNumberingCollisionResult.success) return adrNumberingCollisionResult;
+
+      // Step 3i (mt#5268): doc-task-id — a staged line ADDING a task-ID
+      // citation (mt#NNNN) to a README, DEPLOY.md or docs/ file. Reads only
+      // the added lines of the staged diff.
+      const docTaskIdResult = await this.instrumented(
+        "doc-task-id-check",
+        () => runDocTaskIdCheckImpl(this.projectRoot),
+        DOC_TASK_ID_CHECK_OVERRIDE_ENV
+      );
+      if (!docTaskIdResult.success) return docTaskIdResult;
 
       // Step 3e: Deploy-domain ownership check (mt#2208, live successor to
       // mt#2193). Verify every domain ASSERTED as a deployment target in

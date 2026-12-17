@@ -43,24 +43,14 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { validateAllowlist } from "./lib/coverage-allowlist";
+import type { AllowlistEntry, AllowlistProblem } from "./lib/coverage-allowlist";
+
+// Re-exported so this script's tests keep importing from the script.
+export { validateAllowlist };
+export type { AllowlistEntry, AllowlistProblem };
 
 // ── Allowlist ────────────────────────────────────────────────────────────────
-
-/**
- * A tree deliberately left out of every typecheck project.
- *
- * `reason` is REQUIRED and must be non-empty: the point of the allowlist is
- * that an exclusion is a recorded decision rather than an oversight, so an
- * entry that does not say WHY is itself a failure (see `validateAllowlist`).
- */
-export interface AllowlistEntry {
-  /** Repo-relative path prefix. Directory prefixes should end with `/`. */
-  readonly prefix: string;
-  /** Why this is excluded. Must be non-empty. */
-  readonly reason: string;
-  /** Task that will retire the exclusion, when it is temporary rather than permanent. */
-  readonly tracking?: string;
-}
 
 export const COVERAGE_ALLOWLIST: readonly AllowlistEntry[] = [
   {
@@ -83,31 +73,6 @@ export const COVERAGE_ALLOWLIST: readonly AllowlistEntry[] = [
 ];
 
 // ── Functional core (pure — unit-tested without spawning a compiler) ──────────
-
-export interface AllowlistProblem {
-  readonly index: number;
-  readonly prefix: string;
-  readonly problem: string;
-}
-
-/**
- * Reject allowlist entries that do not record WHY the exclusion exists.
- *
- * An entry with a blank reason is the exact thing the allowlist is meant to
- * prevent — an undocumented hole that reads as a decision.
- */
-export function validateAllowlist(entries: readonly AllowlistEntry[]): AllowlistProblem[] {
-  const problems: AllowlistProblem[] = [];
-  entries.forEach((entry, index) => {
-    if (entry.prefix.trim() === "") {
-      problems.push({ index, prefix: entry.prefix, problem: "empty prefix" });
-    }
-    if (entry.reason.trim() === "") {
-      problems.push({ index, prefix: entry.prefix, problem: "missing or empty reason" });
-    }
-  });
-  return problems;
-}
 
 export function isAllowlisted(file: string, entries: readonly AllowlistEntry[]): boolean {
   return entries.some((entry) => file === entry.prefix || file.startsWith(entry.prefix));

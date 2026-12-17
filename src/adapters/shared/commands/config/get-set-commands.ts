@@ -8,22 +8,9 @@ import { z } from "zod";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { CommandCategory, defineCommand } from "../../command-registry";
 import { createConfigWriter } from "@minsky/domain/configuration/config-writer";
-import { CommonParameters, ConfigParameters, composeParams } from "../../common-parameters";
+import { composeParams } from "../../common-parameters";
+import { configCommandParams } from "./config-command-params";
 import { parseConfigValue, maskValueForPath, getConfigProviderForWorkspace } from "./helpers";
-
-/**
- * Shared parameters for config commands (eliminates duplication)
- */
-const configCommandParams = composeParams(
-  {
-    repo: CommonParameters.repo,
-    workspace: CommonParameters.workspace,
-    json: CommonParameters.json,
-  },
-  {
-    sources: ConfigParameters.sources,
-  }
-);
 
 /**
  * Config get command

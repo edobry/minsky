@@ -38,6 +38,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { getMinskyStateDir } from "./paths";
+import { UUID_RE } from "./constants";
 
 /**
  * The filesystem operations this module needs, injectable so tests exercise
@@ -189,9 +190,6 @@ const HARNESS_PROCESS_NAMES: readonly string[] = ["claude"];
  * at most this many `ps` calls before returning null.
  */
 const MAX_ANCESTOR_HOPS = 12;
-
-/** RFC-4122 textual form, case-insensitive — the shape of a conversation id. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Read one process's parent pid and command name via `ps`.
@@ -412,6 +410,7 @@ export function writeConversationMapping(
   io: MappingIo = realMappingIo,
   startedAt: string | null = readProcessStartTime(harnessPid)
 ): boolean {
+  // UUID_RE is the RFC-4122 textual form, case-insensitive — the shape of a conversation id.
   if (!UUID_RE.test(conversationId)) return false;
 
   const successor = conversationId.toLowerCase();
