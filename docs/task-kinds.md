@@ -449,7 +449,7 @@ The script is **promote-only**: it never changes a task whose current kind is
 anything other than `"implementation"`. Only `"implementation"` (the default kind,
 and the kind every task had before kinds existed) is eligible for promotion to
 `"umbrella"`. A task already classified as `"state-ops"`, a hand-set
-`"umbrella"` on a leaf task (see the reclassification table below), or any other
+`"umbrella"` on a leaf task (see the reclassification section below), or any other
 kind is always left untouched — even when the hasChildren/hasPr heuristic above
 would, taken alone, suggest a different kind for it.
 
@@ -460,7 +460,7 @@ reclassified outside its signal:
   bare heuristic computes `"implementation"` for them — a demotion of a manual
   `state-ops` classification.
 - Hand-classified `umbrella` leaf tasks (children of the task-graph reorganization epic;
-  see the reclassification table below). They have no children of their own either, so
+  see the reclassification section below). They have no children of their own either, so
   the bare heuristic also computes `"implementation"` for them — a demotion of a manual
   `umbrella` classification.
 
@@ -501,8 +501,8 @@ bun scripts/migrate-task-kinds.ts --verbose
 
 ## Reclassification of originating incidents
 
-The Cockpit bundle umbrella, the Task graph reorganization epic and its three children, and
-Cockpit v0 are classified as `kind: "umbrella"`. The Cockpit bundle umbrella's transition to its success terminal proved the umbrella
+After the system shipped, the Cockpit bundle umbrella, the Task graph reorganization epic and
+its three children, and Cockpit v0 were reclassified as `kind: "umbrella"`. The Cockpit bundle umbrella's transition to its success terminal proved the umbrella
 terminal-state path end-to-end; legacy `COMPLETED` rows were migrated to `DONE`
 (`0055_collapse_completed_to_done`).
 
