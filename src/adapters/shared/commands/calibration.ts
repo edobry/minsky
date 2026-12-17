@@ -24,6 +24,7 @@
  * @see src/domain/calibration/calibration-sweep.ts — pure logic
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import { z } from "zod";
 import {
   sharedCommandRegistry,
@@ -375,7 +376,6 @@ const resolveActorId = resolveCallerActorId;
 async function withWatermarkLock<T>(workspacePath: string, critical: () => Promise<T>): Promise<T> {
   const { mkdir, rm, stat } = await import("node:fs/promises");
   const lockPath = await calibrationReviewStore(workspacePath, WATERMARK_LOCK_FILENAME);
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const deadline = Date.now() + WATERMARK_LOCK_MAX_WAIT_MS;
   let held = false;

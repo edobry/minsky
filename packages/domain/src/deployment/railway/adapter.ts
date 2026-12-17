@@ -10,6 +10,7 @@
  * Tracking task: mt#1730.
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import { injectable } from "tsyringe";
 
 import { log } from "@minsky/shared/logger";
@@ -439,10 +440,6 @@ export class RailwayDeploymentAdapter implements DeploymentPlatformAdapter {
     const nodes = await fetchDeployments(this.config.serviceId, RESTART_FETCH_LIMIT, token);
     return deriveRestartCount(nodes, windowHours, Date.now());
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**

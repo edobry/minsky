@@ -30,6 +30,7 @@
  * in production. Before mt#2265, asks never advanced past `detected`.
  */
 
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { ResourceNotFoundError, MinskyError, getErrorMessage } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import type { Ask, AskState } from "./types";
@@ -155,8 +156,7 @@ export async function askWaitForResponse(
 ): Promise<AskWaitForResponseResult> {
   const { repo } = deps;
   const now = deps.now ?? (() => Date.now());
-  const sleep =
-    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep ?? defaultSleep;
 
   if (!params.id || params.id.trim() === "") {
     throw new MinskyError("asks.wait-for-response: id is required and must not be empty");
