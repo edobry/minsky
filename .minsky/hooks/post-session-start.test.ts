@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { selectSessionLabel, sessionLabelPath } from "./auto-session-title";
 import {
   labelSkipReason,
+  parseTaskTitleLookup,
   sessionLabelLine,
   toolUseInSubagentTranscript,
 } from "./post-session-start";
@@ -121,4 +122,58 @@ describe("post-session-start CLI", () => {
     expect(stderr).toContain("skipped: subagent session_start");
     expect(existsSync(sessionLabelPath(sid))).toBe(false);
   });
+});
+
+describe("parseTaskTitleLookup (mt#5347)", () => {
+  test("a non-zero exit is a failure carrying the exit code and the first stderr line", () => {
+    expect(parseTaskTitleLookup(1, "", "Task mt#9 not found\nmore")).toEqual({
+      ok: false,
+      reason: "exit 1: Task mt#9 not found",
+    });
+  });
+
+  test("empty, unparseable or title-less output is a failure", () => {
+    expect(parseTaskTitleLookup(0, "  ", "")).toEqual({ ok: false, reason: "empty output" });
+    expect(parseTaskTitleLookup(0, "not json", "")).toEqual({
+      ok: false,
+      reason: "unparseable output",
+    });
+    expect(parseTaskTitleLookup(0, JSON.stringify({ task: { title: "" } }), "")).toEqual({
+      ok: false,
+      reason: "no title in output",
+    });
+  });
+
+  test("a parsed title is returned", () => {
+    expect(parseTaskTitleLookup(0, JSON.stringify({ task: { title: "Real title" } }), "")).toEqual({
+      ok: true,
+      title: "Real title",
+    });
+  });
+});
+
+describe("post-session-start CLI — failed title lookup (mt#5347)", () => {
+  test("AT1: a lookup for a task that does not exist writes no label and names the failure", async () => {
+    const sid = `mt5347-test-${randomUUID()}`;
+    usedIds.push(sid);
+    const proc = Bun.spawn(["bun", join(import.meta.dir, "post-session-start.ts")], {
+      stdin: new Blob([
+        JSON.stringify({
+          session_id: sid,
+          hook_event_name: "PostToolUse",
+          tool_name: "mcp__minsky__session_start",
+          tool_input: { task: "mt#99999999" },
+        }),
+      ]),
+      env: { ...process.env, CLAUDE_AGENT_ID: "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const exitCode = await proc.exited;
+    const stderr = await new Response(proc.stderr).text();
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toContain("title lookup for mt#99999999 failed");
+    expect(existsSync(sessionLabelPath(sid))).toBe(false);
+  }, 30000);
 });

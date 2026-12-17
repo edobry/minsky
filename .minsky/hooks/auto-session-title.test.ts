@@ -5,6 +5,8 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 
 import {
   consumeSessionTitle,
+  hasDeliberateTitle,
+  readTranscriptTitleState,
   selectSessionLabel,
   sessionLabelPath,
   titleAppliedMarkerPath,
@@ -137,5 +139,93 @@ describe("consumeSessionTitle — failure and interleaving paths", () => {
     // where the marker then discards it.
     expect(readFileSync(paths.label, "utf8")).toContain("mt#200");
     expect(consumeSessionTitle(sid, paths)).toBeNull();
+  });
+});
+
+describe("existing conversation title (mt#5347)", () => {
+  const titleRecord = (t: string) => JSON.stringify({ type: "custom-title", customTitle: t });
+  const promptRecord = (p: string, isMeta = false) =>
+    JSON.stringify({ type: "user", ...(isMeta ? { isMeta: true } : {}), message: { content: p } });
+
+  function transcriptFile(sid: string, lines: string[]): string {
+    const path = `/tmp/mt5347-transcript-${sid}.jsonl`;
+    writeFileSync(path, `${lines.join("\n")}\n`);
+    transcriptFiles.push(path);
+    return path;
+  }
+  const transcriptFiles: string[] = [];
+  afterEach(() => {
+    for (const f of transcriptFiles.splice(0)) rmSync(f, { force: true });
+  });
+
+  test("readTranscriptTitleState takes the LAST title and the first non-meta prompt", () => {
+    const state = readTranscriptTitleState(
+      [
+        promptRecord("<local-command-caveat>…", true),
+        promptRecord("do mt#1 please"),
+        titleRecord("do mt#1"),
+        promptRecord("second prompt"),
+        titleRecord("Renamed"),
+      ].join("\n")
+    );
+    expect(state).toEqual({ currentTitle: "Renamed", firstPrompt: "do mt#1 please" });
+  });
+
+  test("hasDeliberateTitle: the app's first-prompt placeholder is replaceable, anything else is kept", () => {
+    expect(hasDeliberateTitle({ currentTitle: null, firstPrompt: "x" })).toBe(false);
+    expect(hasDeliberateTitle({ currentTitle: "do mt#1", firstPrompt: "do mt#1 please" })).toBe(
+      false
+    );
+    expect(hasDeliberateTitle({ currentTitle: "Renamed by hand", firstPrompt: "do mt#1" })).toBe(
+      true
+    );
+    expect(hasDeliberateTitle({ currentTitle: "mt#5 — Task", firstPrompt: "mt#5" })).toBe(true);
+  });
+
+  test("AT2: a deliberate existing title is kept and the label is consumed", () => {
+    const sid = freshSessionId();
+    writeFileSync(sessionLabelPath(sid), line("mt#100", "Own task"));
+    const transcript = transcriptFile(sid, [
+      promptRecord("do mt#1"),
+      titleRecord("Renamed by hand"),
+    ]);
+
+    expect(
+      consumeSessionTitle(sid, {
+        label: sessionLabelPath(sid),
+        marker: titleAppliedMarkerPath(sid),
+        transcript,
+      })
+    ).toBeNull();
+    expect(existsSync(sessionLabelPath(sid))).toBe(false);
+  });
+
+  test("AT3: the app's placeholder title is replaced by the relay title", () => {
+    const sid = freshSessionId();
+    writeFileSync(sessionLabelPath(sid), line("mt#100", "Own task"));
+    const transcript = transcriptFile(sid, [
+      promptRecord("do mt#1 please"),
+      titleRecord("do mt#1"),
+    ]);
+
+    expect(
+      consumeSessionTitle(sid, {
+        label: sessionLabelPath(sid),
+        marker: titleAppliedMarkerPath(sid),
+        transcript,
+      })
+    ).toBe(OWN_TASK_TITLE);
+  });
+
+  test("AT4: an absent transcript does not block titling", () => {
+    const sid = freshSessionId();
+    writeFileSync(sessionLabelPath(sid), line("mt#100", "Own task"));
+    expect(
+      consumeSessionTitle(sid, {
+        label: sessionLabelPath(sid),
+        marker: titleAppliedMarkerPath(sid),
+        transcript: `/tmp/mt5347-no-such-transcript-${sid}.jsonl`,
+      })
+    ).toBe(OWN_TASK_TITLE);
   });
 });
