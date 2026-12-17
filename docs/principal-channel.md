@@ -310,8 +310,8 @@ minsky config set principalChannel.enabled true
 Then restart the cockpit daemon. That is the whole switch — it works regardless
 of how the daemon was launched, and it survives a reboot.
 
-That last part is why it is config rather than an environment variable
-The cockpit-tray app spawns the daemon inheriting the **macOS GUI
+That last part is why it is config rather than an environment variable:
+the cockpit-tray app spawns the daemon inheriting the **macOS GUI
 session environment** (`supervisor.rs`'s `spawn_daemon` overrides only `PATH`),
 which your shell is not part of — so a shell `export` never reaches it, and a
 `launchctl setenv` workaround does not survive a reboot.

@@ -275,8 +275,8 @@ per-turn discipline (the rule-admission criterion).
 The failure (`family:principal-altitude`) is ordinary conversational answering — the
 agent re-argues a dependency's substance instead of stating what the thread needed and stopping.
 The family's only enforcement-tier fix is the wall-of-text detector, and it is
-Stop-time: it measures the PRIOR turn from the NEXT turn's context. It fires accurately on
-report-shaped violations and is irrelevant to this one — a Stop-time signal cannot prevent
+Stop-time: it measures the PRIOR turn from the NEXT turn's context. In the session that exposed this failure it fired accurately on other turns and was irrelevant to
+this one — a Stop-time signal cannot prevent
 a generation-time failure by construction, not by gap.
 
 No generation-time mechanism fits. The violation has no checkable surface property: not length

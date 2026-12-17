@@ -106,11 +106,11 @@ plus the Railway-hosted MCP server, the reviewer service, and the cockpit menu-b
 one Supabase/Supavisor pooler. What that pooler rations is **client connections**, and that budget is
 finite and tier-dependent — not a "practical ceiling in the thousands":
 
-| Input                             | Value | Where it comes from                                                                                                                                                                                                                                  |
-| --------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POOLER_CLIENT_BUDGET`            | 600   | Supabase's published compute table. `max_connections = 120` pins the tier to Medium, whose pooler ceiling is 600 clients                                                                                                                             |
-| `POOL_BUDGET_FRACTION`            | 0.5   | the remainder is left for hosted services, ephemeral probes, and burst                                                                                                                                                                               |
-| `ASSUMED_CONCURRENT_POOL_HOLDERS` | 12    | provisioned headroom, NOT the current reading — the fleet measures **2** holders across 59 processes (it was 8 across 70-84 before ADR-038 consolidated the fleet). See the constant's comment for why the value does not track the measurement down |
+| Input                             | Value | Where it comes from                                                                                                                                                                                                                                                                                                        |
+| --------------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POOLER_CLIENT_BUDGET`            | 600   | Supabase's published compute table. `max_connections = 120` pins the tier to Medium, whose pooler ceiling is 600 clients                                                                                                                                                                                                   |
+| `POOL_BUDGET_FRACTION`            | 0.5   | the remainder is left for hosted services, ephemeral probes, and burst                                                                                                                                                                                                                                                     |
+| `ASSUMED_CONCURRENT_POOL_HOLDERS` | 12    | provisioned headroom, NOT the current reading — the last recorded measurement found **2** holders across 59 processes (an earlier one found 8 across 70-84, before ADR-038 consolidated the fleet) — re-measure before relying on either. See the constant's comment for why the value does not track the measurement down |
 
 `floor(600 × 0.5 / 12) = 25`, subject to a floor of 4 (`MIN_DERIVED_POOL_SIZE`) that preserves the
 fan-out width the default exists to buy.
@@ -305,7 +305,9 @@ To investigate persistent pool saturation:
 
 4. Then consider reducing `maxConnections` per process or restarting idle MCP servers.
 
-## In-process admission bound (mt#2773, extended mt#4473)
+<a id="in-process-admission-bound-mt2773-extended-mt4473"></a>
+
+## In-process admission bound
 
 Separate from the retry policy above, which handles a pooler that REFUSES a connection. This bounds
 what happens when the process's OWN pool is full.
@@ -680,7 +682,9 @@ Both harnesses share the same `runSaturationSuite` helper, so adding a new accep
 covers both backends with one change. Convergent results across both is the strongest signal
 that the retry path behaves correctly.
 
-## Migration Safety: Unmerged-Migration Guard (mt#2277)
+<a id="migration-safety-unmerged-migration-guard-mt2277"></a>
+
+## Migration Safety: Unmerged-Migration Guard
 
 `minsky persistence migrate --execute` will **refuse to apply a pending migration to a
 shared production database if that migration's `.sql` file is not present on `origin/main`**.
@@ -722,7 +726,9 @@ constant `UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV` so the guard, tests, and this d
 already-applied migration file; this guard blocks _applying_ an unmerged one. Together they
 close the migration-drift class.
 
-## Migration Folder Resolution (bundle-aware, mt#2369)
+<a id="migration-folder-resolution-bundle-aware-mt2369"></a>
+
+## Migration Folder Resolution (bundle-aware)
 
 `minsky persistence migrate` resolves its Postgres migrations folder via
 `resolvePgMigrationsFolder()` in
