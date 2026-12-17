@@ -14,11 +14,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchWidgetData } from "../lib/widget-client";
 
-export interface S3GaugesPayload {
-  mcpDisconnects: { eligibleCount24h: number | null; threshold: number };
-  subagentDispatches: { partialUncommittedCount: number | null; threshold: number };
-  attention: { value: null };
-}
+import type { S3GaugesPayload } from "../../widgets/s3-gauges";
 
 async function fetchS3Gauges(): Promise<S3GaugesPayload> {
   const data = await fetchWidgetData("s3-gauges");

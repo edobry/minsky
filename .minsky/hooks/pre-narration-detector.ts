@@ -50,18 +50,17 @@ import {
   extractToolUseNames,
   findToolCallsWithResults,
   findToolUseInputs,
-  isRealUserPrompt,
+  windowSlice,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
-// mt#3864 class 6: the local `elideMarkdownContexts` below covers fences, code
-// spans and blockquotes but NOT double-quoted prose — which is the one shape
-// class 6 needs (a bolded markdown link quoting a memory body). Composed onto
-// the local pass rather than swapping wholesale to `elideQuotedAndCodeContexts`:
-// elision.ts's own header scopes that consolidation to mt#2263 / the ADR-024
-// ladder, and replacing tested markdown behavior here is a larger, unmeasured
-// change than this task's evidence supports.
-import { elideDoubleQuotedSpans } from "./elision";
+// mt#3864 class 6: `elideMarkdownContexts` covers fences, code spans and
+// blockquotes but NOT double-quoted prose — which is the one shape class 6 needs
+// (a bolded markdown link quoting a memory body). Composed with
+// `elideDoubleQuotedSpans` rather than swapping wholesale to
+// `elideQuotedAndCodeContexts`: replacing tested markdown behavior here is a
+// larger, unmeasured change than this task's evidence supports.
+import { elideDoubleQuotedSpans, elideMarkdownContexts } from "./elision";
 import {
   captureFields,
   extractMatchContext,
@@ -523,21 +522,10 @@ export interface PreNarrationDetection {
 }
 
 /**
- * Elide markdown contexts that carry quoted text rather than the agent's own
- * assertions (inline code spans, fenced code blocks, blockquotes). Replaces
- * matched content with same-length whitespace to preserve character positions.
- * This avoids firing on quoted tool output the agent pasted (e.g. "200 OK"
- * inside a code fence).
+ * The markdown-elision implementation moved to the shared `./elision` module and
+ * is re-exported here, so this detector's public API and tests are unchanged.
  */
-export function elideMarkdownContexts(text: string): string {
-  let result = text;
-  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
-    " ".repeat(m.length)
-  );
-  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
-  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
-  return result;
-}
+export { elideMarkdownContexts };
 
 // ---------------------------------------------------------------------------
 // Match context capture (mt#3198)
@@ -565,32 +553,6 @@ export const MATCHED_PHRASE_MAX_CHARS = 200;
 // ---------------------------------------------------------------------------
 // Detection (pure, exported for testing)
 // ---------------------------------------------------------------------------
-
-/**
- * Collect tool_use names appearing in the trailing window of the transcript:
- * the last `windowTurns` turns (segments delimited by real user prompts),
- * INCLUDING the current turn. Walks backwards counting real-user-prompt
- * boundaries and extracts tool_use names from everything after the cutoff.
- *
- * Used for cross-turn suppression (mt#2671): a claim whose backing tool call
- * ran in a recent prior turn is a legitimate back-reference, not
- * pre-narration.
- */
-export function windowSlice(lines: TranscriptLine[], windowTurns: number): TranscriptLine[] {
-  let boundaries = 0;
-  let start = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (line !== undefined && isRealUserPrompt(line)) {
-      boundaries++;
-      if (boundaries >= windowTurns) {
-        start = i;
-        break;
-      }
-    }
-  }
-  return lines.slice(start);
-}
 
 /**
  * Tool names as observed, PLUS each one's bare suffix (mt#4498).
