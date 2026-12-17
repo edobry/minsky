@@ -72,7 +72,46 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -320,7 +359,46 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -479,7 +557,46 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -656,7 +773,46 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -672,6 +828,29 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
+
+      # mt#5315: the ONE leg that saves the installed tree, on a miss, immediately
+      # after the install so the entry is exactly what `bun install` produced. Only
+      # one leg saves because building the archive costs 3.5-6.6s and GitHub keeps
+      # the first save of a key and refuses the rest: when every leg saved, four of
+      # five paid that cost for a refused save. This leg is the shortest and never
+      # the critical path, so a cold run adds nothing to the slowest job. Its tree
+      # is the same root install every leg runs. Restore steps in the other legs
+      # must keep the same path list: a different list is a different cache entry.
+      - name: Drop node_modules/.cache before saving the installed tree
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        run: rm -rf node_modules/.cache
+
+      - name: Save installed node_modules
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - uses: actions/setup-node@v4
         with:
@@ -894,7 +1073,46 @@ jobs:
         with:
           bun-version: "1.4.2"
 
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
