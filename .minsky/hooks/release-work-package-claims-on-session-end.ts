@@ -48,6 +48,7 @@ import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { readInput } from "./types";
+import { resolveStateDir } from "./session-end-common";
 import type { ClaudeHookInput } from "./types";
 import { truncateWithMarker } from "@minsky/shared/truncate-with-marker";
 
@@ -168,13 +169,6 @@ export function runReleaseClaimsOnSessionEnd(
 }
 
 // ── Real dependency wiring ──────────────────────────────────────────────────
-
-function resolveStateDir(env: Record<string, string | undefined>): string {
-  const stateDir = env.MINSKY_STATE_DIR;
-  return stateDir && stateDir.trim().length > 0
-    ? stateDir
-    : join(homedir(), ".local", "state", "minsky");
-}
 
 function realRunCommand(cmd: string[], opts: { timeoutMs: number }): CommandResult {
   // Same PATH augmentation as the sibling SessionEnd hooks: `minsky` lives in

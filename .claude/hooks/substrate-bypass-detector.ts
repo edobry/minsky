@@ -778,10 +778,7 @@ export function buildReminder(surfaces: MatchedSurface[]): string {
  */
 export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -892,10 +889,7 @@ export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome 
 export async function main(): Promise<void> {
   // Check override env var first
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {

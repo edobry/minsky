@@ -467,14 +467,24 @@ avoid:
 To check a file is genuinely order-independent, force randomization on regardless of the config:
 `bun test --randomize --seed=$i <file>` across a range of seeds.
 
-## mt#2990: opt-in parallel-sharded test runner (`bun run test:sharded`)
+## Parallel-sharded test runner (`bun run test:sharded`)
 
 The main suite (`bun run test` / `scripts/run-tests-main.ts`) runs strictly sequentially in
 one `bun test` process (~130s wall-clock for ~655 files, per mt#2933/mt#2981's measurements).
-`scripts/run-tests-main-sharded.ts` is an ADDITIVE, OPT-IN alternative that splits the same
-file set across N concurrently-spawned `bun test` processes and reports one aggregated
-pass/fail result — **not** a replacement for `bun run test`, `.husky/pre-push`, or
-`src/hooks/pre-commit.ts`, all of which are unchanged and still use the sequential path.
+`scripts/run-tests-main-sharded.ts` splits the same file set across N concurrently-spawned
+`bun test` processes and reports one aggregated pass/fail result.
+
+**Where each runner is used.** CI's `test-unit` and `test-forced-tz` jobs run
+`bun run test:sharded`. `bun run test`, `.husky/pre-push` and
+`src/hooks/pre-commit.ts` are unchanged and still use the sequential path.
+
+**CI assignment is fixed by the file list.** CI restores no duration cache, so every file
+has "no history" there and the runner falls back to round-robin over the sorted file list.
+Which files share a process therefore changes only when a test file is added, removed or
+renamed — not from run to run. A failure that appears in CI and not under `bun run test`
+locally is most likely a test that depends on which files ran before it in the same process:
+reproduce it with `TEST_SHARD_COUNT=4 bun run test:sharded` after deleting
+`scripts/test-duration-cache.json`, which gives the same grouping CI's 4-core runners use.
 
 ### Usage
 

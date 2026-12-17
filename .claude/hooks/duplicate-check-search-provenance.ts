@@ -45,6 +45,7 @@
 // @see .minsky/hooks/duplicate-signature-scan.ts — the verdict-correctness gate
 // @see mem#966 — the incident and the general rule
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -210,11 +211,7 @@ export function run(
   deps: RunDeps = {}
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[duplicate-check-search-provenance] OVERRIDE: ack=${overrideVal} session=${

@@ -27,6 +27,7 @@
 // @see .claude/hooks/block-git-gh-cli.ts — PreToolUse deny-class template
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1/D2
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { existsSync } from "node:fs";
 import { readInput } from "./types";
 import type { ToolHookInput, HookOutput } from "./types";
@@ -147,10 +148,7 @@ export function findMissingInToolInput(
  */
 export function run(input: ToolHookInput, _ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -174,10 +172,7 @@ export function run(input: ToolHookInput, _ctx: DispatchContext): GuardOutcome |
 if (import.meta.main) {
   try {
     const overrideVal = process.env[OVERRIDE_ENV_VAR];
-    const isOverride =
-      overrideVal === "1" ||
-      overrideVal?.toLowerCase() === "true" ||
-      overrideVal?.toLowerCase() === "yes";
+    const isOverride = isTruthyEnvValue(overrideVal);
 
     const input = await readInput<ToolHookInput>();
 
