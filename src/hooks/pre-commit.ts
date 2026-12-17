@@ -2835,8 +2835,8 @@ export function extractPerRuleViolationIds(stdout: string): string[] {
  * A rule source file, captured to its rule id (PR #2652 R1).
  *
  * The id segment is `[^/]+`, NOT `.+`: the rules directory is read by a
- * NON-RECURSIVE `readdir` filtered on `.endsWith(".mdc")`
- * (`packages/domain/src/rules/rule-service.ts`, `listRules`), so a nested
+ * NON-RECURSIVE `readdir` (the compiler reader `compile --check` uses:
+ * `packages/domain/src/compile/rule-sources.ts`, `discoverRuleSourcesUnfiltered`), so a nested
  * `.minsky/rules/sub/foo.mdc` is never loaded as a rule and can never appear in
  * `perRuleViolations`. Treating it as one would invent an id (`sub/foo`) that
  * matches no violation — silently failing to bill a real offender, or billing
