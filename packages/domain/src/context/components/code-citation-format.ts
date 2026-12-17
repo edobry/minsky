@@ -40,10 +40,4 @@ Code chunks that you receive (via tool calls or from user) may include inline li
       },
     };
   },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const inputs = await this.gatherInputs(input);
-    return this.render(inputs, input);
-  },
 };

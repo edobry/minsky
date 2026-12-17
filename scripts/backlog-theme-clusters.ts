@@ -25,6 +25,7 @@ import "reflect-metadata";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { and, eq, notInArray, ne } from "drizzle-orm";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { parseTags } from "@minsky/domain/tasks/parse-tags-column";
 
 import type {
   ThemeClusterItem,
@@ -78,17 +79,6 @@ async function bootstrapDb(): Promise<PostgresJsDatabase | null> {
     typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
   if (!isSqlCapable(persistence)) return null;
   return persistence.getDatabaseConnection();
-}
-
-function parseTags(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === "string") : [];
-  } catch {
-    // intentional-swallow: a malformed tags column is treated as untagged; the row still clusters.
-    return [];
-  }
 }
 
 async function main(): Promise<void> {

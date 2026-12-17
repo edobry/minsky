@@ -12,6 +12,7 @@
  *    naming the file, instead of being replaced by something we invented.
  */
 
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { spawn } from "child_process";
 import path from "path";
 import {
@@ -364,9 +365,6 @@ function defaultSpawnDetached(argv: string[]): void {
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.unref();
 }
-
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface EnsureDaemonResult {
   /** True when this call spawned the daemon; false when one was already up. */

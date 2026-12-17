@@ -11,20 +11,59 @@ on:
   # explicitly; without it, this dispatches against `main`. mt#1469.
   workflow_dispatch:
 
+# mt#5285: cancel a run that a newer push to the same PR has superseded. Until
+# this block existed, every push ran its full battery to completion — measured
+# 2026-12-16: `task/mt-5281` pushed 4 times in 9 minutes and all 4 runs finished,
+# and two bursts of ~20 PR branches pushed in the same minute (17:19Z, 20:14Z)
+# stretched CI from its uncontended 7-10 min to 15-33 min of mostly queueing.
+#
+# Only the HEAD of a PR can be merged or reviewed, so a superseded run's result
+# is consumed by nothing. Runs on `main` are NEVER cancelled: the group falls
+# back to the commit SHA for non-PR events, so each main push is alone in its
+# group, and `cancel-in-progress` is false for every event but `pull_request`
+# (main-watch.yml reads those conclusions). `github.event_name` is in the group
+# so a manual `workflow_dispatch` on a SHA cannot queue behind that SHA's push run.
+#
+# Cancellation only frees the runner if no step insists on running anyway, which
+# is why the step conditions below are `!cancelled()` and not `always()`:
+# `always()` is true on a cancelled run too, so every such step would still
+# execute after the cancel. The two are identical on a run that is not cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build:
+  # ── Layout (mt#5285) ───────────────────────────────────────────────────────
+  # Until mt#5285 this file had ONE serial `build` job: format, lint, six
+  # typechecks, two invariants and seven test suites back to back, 9m29s on run
+  # 49940453046 (2026-12-17). None of those groups consumes another's output, so
+  # they now run as three parallel legs (first split run, 49945580717: 4m14s from
+  # run creation to `build` concluding, with the same 32,998 tests across 1,799
+  # files as the parent commit's serial run 49941997623):
+  #
+  #   static-checks  format, lint, typechecks, the two coverage invariants
+  #   test-unit      the main unit suite (the long pole)
+  #   test-suites    reviewer, src/mcp, hooks, cockpit components, eslint-rules,
+  #                  the interceptor audit, the bundle build
+  #
+  # `build` survives as the LAST job and is the branch-protection required check
+  # (see the note on `workflow_dispatch` above): it succeeds only when all three
+  # legs did. Nothing that ran per-PR before stops running — steps moved between
+  # jobs, none was dropped — and each leg is still one runner doing its steps in
+  # the order they had before.
+  #
+  # Independence was checked, not assumed: `test-forced-tz` below has always run
+  # `bun run test` and `bun run test:hooks` on a runner that never ran format,
+  # lint, any typecheck or the reviewer install, which is the same starting
+  # state `test-unit` now has.
+  static-checks:
     runs-on: ubuntu-latest
-    # mt#4300: without this, GitHub's 6-hour default applies, and a hung network
-    # step holds a REQUIRED check `in_progress` — indistinguishable from a slow
-    # build at the check-list level — for up to 6 hours. Measured healthy run
-    # 2026-08-19: 9m28s (run 32284790015).
-    #
-    # Sizing rule for every job cap in this file (PR #3164 R1): observed healthy
-    # duration + the LARGEST single step-level cap in the job. A job cap tighter
-    # than that fires before the step cap does, which loses the whole benefit of
-    # the step caps — the job-level error says only "job timed out" while the step
-    # cap names the step that hung. Here: 9.5 + 15 = 24.5, so 30.
-    timeout-minutes: 30
+    # mt#4300 sizing rule (observed healthy duration + the LARGEST single
+    # step-level cap in the job; see the note that used to head the serial job,
+    # kept on `test-unit` below). Measured healthy run 2026-12-17, COLD Prettier
+    # cache (the slow case): 4m04s (run 49945580717). Largest step cap is 15 (bun
+    # install), so 4 + 15 = 19 -> 20.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -46,6 +85,210 @@ jobs:
       # budget alone. No per-attempt `timeout` here — `bun install` is resumable and
       # cache-warm, so killing it mid-fetch is worse than letting it finish; the
       # step-level backstop is the right granularity for this one.
+      - name: Install dependencies
+        timeout-minutes: 15
+        run: bun install --frozen-lockfile --no-progress
+
+      # mt#5285: Prettier's own result cache, restored across runs. `format:check`
+      # passes `--cache --cache-strategy content`. Measured locally 2026-12-16:
+      # 36s cold, 4s warm, same exit status.
+      #
+      # The key discards the cache whenever something Prettier's own key cannot
+      # see might have changed: bun.lock (a plugin or transitive version), the
+      # config, and both ignore files. The trailing run id makes it a rolling
+      # cache — `restore-keys` picks the newest entry for this config, and this
+      # run then saves its own.
+      #
+      # Restored AFTER `bun install` so the install cannot disturb node_modules/.cache.
+      - name: Cache Prettier results
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/prettier
+          key: prettier-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-${{ github.run_id }}
+          restore-keys: |
+            prettier-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-
+
+      # mt#5285: without this step the cache above is restored and then matches
+      # NOTHING. Observed on run 49946747376: "Cache restored from key …" followed
+      # by an 87.8s `format:check`, the same as a cold run.
+      #
+      # Cause, read from the installed source and not from the docs: Prettier
+      # 3.5.3's bundled file-entry-cache marks an entry changed when
+      #   mtime differs  OR  size differs  OR  (content strategy) hash differs
+      # (node_modules/prettier/internal/cli.mjs, `getFileDescriptor`). So
+      # `--cache-strategy content` ADDS the hash to the mtime comparison rather
+      # than replacing it, and a fresh checkout gives every file a new mtime.
+      # Reproduced locally: re-`touch`ing the tracked files between two runs took
+      # the warm run from 4s back to 36s.
+      #
+      # Pinning mtime to a constant leaves `size OR hash` as the whole test, which
+      # is what "content strategy" is supposed to mean. It cannot hide a change:
+      # the hash is still compared. Negative control, run locally with a warm
+      # cache: an import line's quotes swapped (same byte size) and the file's
+      # mtime re-pinned still failed `format:check`. (A first attempt at that
+      # control swapped quotes inside a comment, which Prettier does not
+      # normalize, and so could not have failed — the import-line one can.)
+      #
+      # Scoped to the tracked files of the four extensions `format:check` globs,
+      # and placed immediately before it. Nothing later in this job reads mtimes:
+      # ESLint runs uncached, tsgo runs non-incremental, and the invariants read
+      # `git ls-files`.
+      #
+      # Retire this step when the pinned Prettier stops comparing mtime under the
+      # content strategy: a run with this step removed whose `format:check` is
+      # still fast on a restored cache is the evidence.
+      - name: Pin mtimes so the Prettier cache can match on a fresh checkout
+        # pipefail: GitHub's default shell is `bash -e` without it, so a failed
+        # `git ls-files` would otherwise be masked by xargs' own status.
+        run: |
+          set -o pipefail
+          git ls-files -z -- '*.ts' '*.js' '*.json' '*.md' | xargs -0 touch -d '2000-01-01T00:00:00Z'
+
+      - name: Check formatting
+        run: bun run format:check
+
+      # mt#5285: `prettier/prettier` is switched off for THIS invocation only. It
+      # stays on in eslint.config.js for editors, `bun run lint`, `lint:fix` and
+      # lint-staged. Here it was a second full Prettier pass: a local
+      # `TIMING=30 eslint .` attributed 80.9% of rule time to it (56s -> 24s
+      # without), and `Check formatting` above has just run Prettier over a
+      # strict superset of the same files — enumerated 2026-12-16, not read off
+      # the globs: 4,289 tracked .ts/.js files have the rule applied and are not
+      # skipped by .prettierignore; all 4,289 are among the 4,779 files
+      # `format:check` processed, plus 19 .ts/.js files only it covers (ESLint
+      # ignores `build/` and the rule fixtures) and every .json/.md.
+      #
+      # If the rule is ever enabled for a file `format:check` does not glob
+      # (it is `**/*.ts` + `**/*.js` today; .tsx is formatted by neither), widen
+      # `format:check` in the same change or drop this flag.
+      - name: Lint (strict — fails on any warning)
+        # Block scalar on purpose: the rule argument contains `: `, which ends a
+        # plain YAML scalar.
+        run: |
+          bun run lint:strict --rule 'prettier/prettier: off'
+
+      # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
+      # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
+      # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`
+      # transpiles it without type-checking.
+      # mt#3476: the injected skill listing is charged against a shared cumulative
+      # budget, and going over it silently drops descriptions — a skill listed
+      # name-only cannot be routed to. Fails on an OWNED description over the cap or
+      # on the listing total; vendored descriptions are reported, not gated (their
+      # text is upstream-owned and reverts on refetch, per ADR-015).
+      - name: Skill listing description budget
+        run: bun run skills:budget:check
+
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Type check (hooks)
+        run: bun run typecheck:hooks
+
+      - name: Type check (scripts)
+        run: bun run typecheck:scripts
+
+      # mt#3102: `packages/**` test files were in NO tsconfig program — the root
+      # `include` omits `packages`, and package SOURCE only entered a program via
+      # import reachability from `src/` (which never reaches a test file, nor a
+      # source file exported only through a barrel). A compile-time assertion
+      # written there was therefore inert. `if: !cancelled()` mirrors the reviewer
+      # steps so the gate holds regardless of earlier-step failures.
+      - name: Type check (packages)
+        if: ${{ !cancelled() }}
+        run: bun run typecheck:packages
+
+      # mt#3780: the steps above each run ONE project; nothing asserted the set
+      # of projects is COMPLETE. Four trees had been found checked-by-nothing
+      # (mt#3082/mt#3088, mt#2900, mt#3498, mt#3102), three of them only because
+      # someone hand-ran a negative control. This step fails when a tracked
+      # .ts/.tsx file is claimed by no project CI runs and is not explicitly
+      # allowlisted with a reason.
+      - name: Typecheck coverage invariant
+        if: ${{ !cancelled() }}
+        run: bun run check:typecheck-coverage
+
+      # mt#3935: the sibling invariant for EXECUTION. A test file can be
+      # committed, reviewed and merged while running in no suite at all — four
+      # such holes were found before this step, every one of them by a person
+      # who happened to look rather than by any mechanism. This step fails when
+      # a tracked *.test.ts/.tsx file is executed by no PR-gating suite and is
+      # not allowlisted with a reason and an owning task.
+      - name: Test-reachability invariant
+        if: ${{ !cancelled() }}
+        run: bun run check:test-reachability
+
+      # Run reviewer typecheck even if earlier steps fail so AT-1/AT-2
+      # ("step always runs regardless of which paths changed or which
+      # earlier checks fail") hold structurally, not just by step ordering.
+      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
+      # `bun install` steps — retry without a bound left it on the job budget alone.
+      - name: Type check (services/reviewer)
+        timeout-minutes: 15
+        if: ${{ !cancelled() }}
+        working-directory: services/reviewer
+        run: |
+          bun install --frozen-lockfile --no-progress
+          bun run typecheck
+
+      # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
+      # no CI step, so five .ts files (astro.config, the Bun static server and
+      # its logger, the og-cover tool) were checked by nothing. `astro check`
+      # rather than `tsgo -p` because Astro's docs are explicit that `tsc`
+      # "ignores .astro files entirely" while `astro check` checks both .astro
+      # and .ts (https://docs.astro.build/en/guides/typescript/); it also runs
+      # its own content sync, so no separate `astro sync` step is needed.
+      # No install step: services/site is a root workspace, so the root
+      # `bun install` above already hoisted its deps.
+      - name: Type check (services/site)
+        if: ${{ !cancelled() }}
+        working-directory: services/site
+        run: bun run typecheck
+
+      # Reviewer-image module-resolution smoke (mt#2453): replicates the
+      # reviewer Dockerfile's COPY set in a temp dir and fails if any relative
+      # import reachable from the boot entry points escapes into root src/
+      # (the class that crashed bootDomainContainer in deploy 8128911c).
+      # Needs only bun + the checkout (~2s); no install, env vars, or DB.
+      - name: Smoke (reviewer image module resolution)
+        if: ${{ !cancelled() }}
+        run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
+
+  # The main unit suite, alone on its runner because it is the long pole: 204s
+  # of run 49940453046's 569s. mt#4300: without a cap, GitHub's 6-hour default
+  # applies, and a hung network step holds a REQUIRED check `in_progress` —
+  # indistinguishable from a slow build at the check-list level — for up to 6
+  # hours.
+  #
+  # Sizing rule for every job cap in this file (PR #3164 R1): observed healthy
+  # duration + the LARGEST single step-level cap in the job. A job cap tighter
+  # than that fires before the step cap does, which loses the whole benefit of
+  # the step caps — the job-level error says only "job timed out" while the step
+  # cap names the step that hung. Measured healthy run 2026-12-17: 3m57s (run
+  # 49945580717). Largest step cap is 15 (bun install), so 4 + 15 = 19 -> 25, the
+  # same figure `test-forced-tz` carries for the same shape of job.
+  test-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # Setup steps are kept identical to `static-checks` above on purpose; see
+      # the mt#4300 notes there for why `bun install` carries a step-level bound
+      # and no per-attempt timeout.
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      - name: Cache Bun install (shared root + services/reviewer)
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
@@ -87,115 +330,6 @@ jobs:
             if [ "$i" = 3 ]; then exit 1; fi
             echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
           done
-
-      - name: Check formatting
-        run: bun run format:check
-
-      - name: Lint (strict — fails on any warning)
-        run: bun run lint:strict
-
-      # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
-      # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
-      # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`
-      # transpiles it without type-checking.
-      # mt#3476: the injected skill listing is charged against a shared cumulative
-      # budget, and going over it silently drops descriptions — a skill listed
-      # name-only cannot be routed to. Fails on an OWNED description over the cap or
-      # on the listing total; vendored descriptions are reported, not gated (their
-      # text is upstream-owned and reverts on refetch, per ADR-015).
-      - name: Skill listing description budget
-        run: bun run skills:budget:check
-
-      - name: Type check
-        run: bun run typecheck
-
-      - name: Type check (hooks)
-        run: bun run typecheck:hooks
-
-      - name: Type check (scripts)
-        run: bun run typecheck:scripts
-
-      # mt#3102: `packages/**` test files were in NO tsconfig program — the root
-      # `include` omits `packages`, and package SOURCE only entered a program via
-      # import reachability from `src/` (which never reaches a test file, nor a
-      # source file exported only through a barrel). A compile-time assertion
-      # written there was therefore inert. `if: always()` mirrors the reviewer
-      # steps so the gate holds regardless of earlier-step failures.
-      - name: Type check (packages)
-        if: ${{ always() }}
-        run: bun run typecheck:packages
-
-      # mt#3780: the steps above each run ONE project; nothing asserted the set
-      # of projects is COMPLETE. Four trees had been found checked-by-nothing
-      # (mt#3082/mt#3088, mt#2900, mt#3498, mt#3102), three of them only because
-      # someone hand-ran a negative control. This step fails when a tracked
-      # .ts/.tsx file is claimed by no project CI runs and is not explicitly
-      # allowlisted with a reason.
-      - name: Typecheck coverage invariant
-        if: ${{ always() }}
-        run: bun run check:typecheck-coverage
-
-      # mt#3935: the sibling invariant for EXECUTION. A test file can be
-      # committed, reviewed and merged while running in no suite at all — four
-      # such holes were found before this step, every one of them by a person
-      # who happened to look rather than by any mechanism. This step fails when
-      # a tracked *.test.ts/.tsx file is executed by no PR-gating suite and is
-      # not allowlisted with a reason and an owning task.
-      - name: Test-reachability invariant
-        if: ${{ always() }}
-        run: bun run check:test-reachability
-
-      # Run reviewer typecheck even if earlier steps fail so AT-1/AT-2
-      # ("step always runs regardless of which paths changed or which
-      # earlier checks fail") hold structurally, not just by step ordering.
-      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
-      # `bun install` steps — retry without a bound left it on the job budget alone.
-      - name: Type check (services/reviewer)
-        timeout-minutes: 15
-        if: ${{ always() }}
-        working-directory: services/reviewer
-        run: |
-          bun install --frozen-lockfile --no-progress
-          bun run typecheck
-
-      # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
-      # no CI step, so five .ts files (astro.config, the Bun static server and
-      # its logger, the og-cover tool) were checked by nothing. `astro check`
-      # rather than `tsgo -p` because Astro's docs are explicit that `tsc`
-      # "ignores .astro files entirely" while `astro check` checks both .astro
-      # and .ts (https://docs.astro.build/en/guides/typescript/); it also runs
-      # its own content sync, so no separate `astro sync` step is needed.
-      # No install step: services/site is a root workspace, so the root
-      # `bun install` above already hoisted its deps.
-      - name: Type check (services/site)
-        if: ${{ always() }}
-        working-directory: services/site
-        run: bun run typecheck
-
-      # Run the reviewer unit suite (mt#2367). It lives in
-      # services/reviewer/src/*.test.ts and ran nowhere else in CI before this
-      # step existed — only the reviewer typecheck ran, so reviewer test
-      # regressions merged undetected (mt#2346 / mt#2350 each shipped 4 red
-      # /retrigger tests). if: always() + a self-contained install mirror the
-      # reviewer typecheck step so the gate holds regardless of step ordering
-      # or earlier-step failures.
-      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
-      # `bun install` steps.
-      - name: Test (services/reviewer)
-        timeout-minutes: 15
-        if: ${{ always() }}
-        run: |
-          bun install --cwd services/reviewer --frozen-lockfile --no-progress
-          bun run test:reviewer
-
-      # Reviewer-image module-resolution smoke (mt#2453): replicates the
-      # reviewer Dockerfile's COPY set in a temp dir and fails if any relative
-      # import reachable from the boot entry points escapes into root src/
-      # (the class that crashed bootDomainContainer in deploy 8128911c).
-      # Needs only bun + the checkout (~2s); no install, env vars, or DB.
-      - name: Smoke (reviewer image module resolution)
-        if: ${{ always() }}
-        run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
 
       # mt#2665: `bun test` 1.2.21 can silently truncate a large
       # multi-directory/many-file invocation — exiting 0 with NO completion
@@ -268,6 +402,67 @@ jobs:
 
           exit "$TEST_EXIT"
 
+  # Every other per-PR test suite, plus the interceptor audit and the bundle
+  # build. Step order is unchanged from the serial job: the reviewer suite
+  # (which does the services/reviewer install) still comes first.
+  # mt#4300 sizing rule, see `test-unit`. Measured healthy run 2026-12-17:
+  # 1m34s (run 49945580717); largest step cap 15, so 2 + 15 = 17 -> 20.
+  test-suites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Setup steps are kept identical to `static-checks` above on purpose; see
+      # the mt#4300 notes there for why `bun install` carries a step-level bound
+      # and no per-attempt timeout.
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      - name: Cache Bun install (shared root + services/reviewer)
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
+      - name: Install dependencies
+        timeout-minutes: 15
+        run: bun install --frozen-lockfile --no-progress
+
+      # ripgrep is a runtime dependency of session.grep_search (mt#3163); see the
+      # identical step in `test-unit` for the rationale, including the mt#4300
+      # bound-and-retry note and the 12-minute backstop arithmetic. Kept identical
+      # to that step on purpose. Installed here as well because the suites below
+      # ran on a runner that had it before mt#5285 split the job.
+      - name: Install ripgrep (required by session.grep_search)
+        timeout-minutes: 12
+        run: |
+          for i in 1 2 3; do
+            if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+            if [ "$i" = 3 ]; then exit 1; fi
+            echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+          done
+
+      # Run the reviewer unit suite (mt#2367). It lives in
+      # services/reviewer/src/*.test.ts and ran nowhere else in CI before this
+      # step existed — only the reviewer typecheck ran, so reviewer test
+      # regressions merged undetected (mt#2346 / mt#2350 each shipped 4 red
+      # /retrigger tests). if: !cancelled() + a self-contained install mirror the
+      # reviewer typecheck step so the gate holds regardless of step ordering
+      # or earlier-step failures.
+      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
+      # `bun install` steps.
+      - name: Test (services/reviewer)
+        timeout-minutes: 15
+        if: ${{ !cancelled() }}
+        run: |
+          bun install --cwd services/reviewer --frozen-lockfile --no-progress
+          bun run test:reviewer
+
       # mt#2665: src/mcp/**.test.ts is excluded from the "Test" step above
       # (see the comment there) because bun test 1.2.21 silently truncates
       # when several of these real-MCP-subprocess files run together --
@@ -277,16 +472,16 @@ jobs:
       # mt#2665 investigation was healthy at n=1) and applies the same
       # completion-summary hardening per file internally.
       - name: Test (src/mcp, isolated per file)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run test:mcp-isolated
 
       # mt#2608: the guard system (.claude/hooks/*.test.ts, ~39 files) had no
       # CI wiring at all before this step existed — hook regressions merged
-      # undetected. if: always() mirrors the other independent test gates
+      # undetected. if: !cancelled() mirrors the other independent test gates
       # above (services/reviewer, eslint-rules) so this always runs
       # regardless of earlier-step outcome.
       - name: Test (.claude/hooks)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run test:hooks
 
       # mt#2608: src/cockpit/web (33 files) is excluded from the default
@@ -299,11 +494,11 @@ jobs:
       # see the `test:components` script (package.json) and the docblock
       # atop tests/dom-setup.ts for why it stays isolated to this one path.
       - name: Test (cockpit components)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run test:components
 
       - name: Test (ESLint rules)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run test:eslint-rules
 
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
@@ -322,13 +517,52 @@ jobs:
       # them into CI would have turned this PR red on `claim-provenance-scan`,
       # a guard name from unrelated in-flight work.
       #
-      # if: always() matches the other independent gates above.
+      # if: !cancelled() matches the other independent gates above.
       - name: Audit (interceptor settings coverage)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run audit:interceptors
 
       - name: Build
         run: bun build src/cli.ts --outdir dist --target bun
+
+  # The required check (mt#5285). Branch protection requires a check named
+  # `build`; this job keeps that name and that meaning — "everything the serial
+  # job ran has passed" — now that the work is spread over three legs.
+  #
+  # `if: always()` is load-bearing and is NOT the step-level `always()` the
+  # concurrency note above warns about. Without it, a failed or cancelled leg
+  # makes GitHub SKIP this job, and a skipped required check does not block a
+  # merge. With it the job always runs and fails closed: any leg whose result is
+  # not exactly `success` — failure, cancelled, skipped — fails `build`, and so
+  # does an empty `needs` (a leg list someone emptied would otherwise pass
+  # vacuously). It reads `toJSON(needs)` so a leg added to `needs` is enforced
+  # without touching the script.
+  #
+  # No checkout and no network: the only way this job hangs is a stuck runner,
+  # so the cap is a plain backstop rather than the sizing rule's sum.
+  build:
+    runs-on: ubuntu-latest
+    needs: [static-checks, test-unit, test-suites]
+    if: ${{ always() }}
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI leg to have succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          LEGS=$(echo "$NEEDS_JSON" | jq 'length')
+          NOT_OK=$(echo "$NEEDS_JSON" | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")')
+          if [ "$LEGS" -lt 1 ]; then
+            echo "::error::build has no legs to check — refusing to pass vacuously (mt#5285)."
+            exit 1
+          fi
+          if [ -n "$NOT_OK" ]; then
+            echo "::error::CI leg(s) did not succeed: $NOT_OK"
+            exit 1
+          fi
+          echo "All $LEGS legs succeeded."
 
   # Infra typecheck leg (mt#3817). `infra/index.ts` is the Pulumi program and was
   # checked by nothing: infra ships a tsconfig but declares no `typecheck` script
@@ -349,7 +583,7 @@ jobs:
   # could not see.
   typecheck-infra:
     runs-on: ubuntu-latest
-    # mt#4300: see the `build` job's note, including the sizing rule. Measured
+    # mt#4300: see the `test-unit` job's note, including the sizing rule. Measured
     # healthy run 2026-08-19: 49s (run 32284790015). This job carries THREE bounded
     # network steps (bun install, Pulumi CLI, provider SDK), the largest capped at
     # 15, so 1 + 15 = 16 → 25. Raised from 15 in PR #3164 R1: at 15 the job cap
@@ -583,7 +817,7 @@ jobs:
   # critical path.
   test-forced-tz:
     runs-on: ubuntu-latest
-    # mt#4300: see the `build` job's note, including the sizing rule. This job
+    # mt#4300: see the `test-unit` job's note, including the sizing rule. This job
     # carries the SECOND copy of the ripgrep install, so it can hang exactly the
     # same way. Measured healthy run 2026-08-19: 3m58s (run 32284790015). Largest
     # step cap here is 15 (bun install), so 4 + 15 = 19 → 25. Raised from 20 in
@@ -617,7 +851,7 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see
-      # the identical step in the `build` job above for rationale, including the
+      # the identical step in the `test-unit` job above for rationale, including the
       # mt#4300 bound-and-retry note and the 12-minute backstop arithmetic. Kept
       # identical to that step on purpose.
       - name: Install ripgrep (required by session.grep_search)

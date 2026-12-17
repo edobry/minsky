@@ -35,14 +35,28 @@
    ask-form-lint-calibration.test.ts's justification) */
 
 import { describe, test, expect, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sharedCommandRegistry } from "../command-registry";
-import { registerCalibrationCommands, resolveCalibrationStatePath } from "./calibration";
+import {
+  registerCalibrationCommands,
+  resolveCalibrationStatePath,
+  withWatermarkLock,
+} from "./calibration";
 import {
   calibrationReviewStorePath,
   WATERMARK_STORE_FILENAME,
+  WATERMARK_LOCK_FILENAME,
   CLAIM_STORE_FILENAME,
 } from "@minsky/shared/calibration-review-store-paths";
 import {
@@ -754,6 +768,75 @@ describe("observability.calibration-review — a fully-lost ack names the loss (
 
     expect(acked.watermarkAdvanced).toBe(true);
     expect(acked.ackedByAnotherPass).toEqual([]);
+  });
+});
+
+describe("withWatermarkLock (mt#5288)", () => {
+  test("holds the lock when the store directory does not exist yet", async () => {
+    // The store lives in a project-keyed directory under the state dir, and
+    // nothing creates that directory before a project's first write. The lock
+    // is a non-recursive mkdir inside it, so with the parent absent it could
+    // never be taken: the acquire loop spun for its full 5s wait and then ran
+    // the critical section unlocked. Asserted on the lock itself rather than on
+    // elapsed time, so the test cannot pass by being fast for another reason.
+    const workspace = makeWorkspace();
+    const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
+    // Precondition: this really is the absent-parent case. A fixture that had
+    // already created the directory would pass with or without the fix.
+    expect(existsSync(dirname(lockPath))).toBe(false);
+
+    const heldInside = await withWatermarkLock(workspace, async () => existsSync(lockPath));
+
+    expect(heldInside).toBe(true);
+    // ...and it is released afterwards, not left for the staleness reaper.
+    expect(existsSync(lockPath)).toBe(false);
+    rmSync(dirname(lockPath), { recursive: true, force: true });
+  });
+
+  // The two behaviours the fix must leave alone. It narrowed "held" to EEXIST,
+  // so both are pinned here against that branch going wrong in either direction.
+  test("still waits for a lock another holder has, and takes it on release", async () => {
+    const workspace = makeWorkspace();
+    const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
+    mkdirSync(lockPath, { recursive: true }); // a live holder: fresh mtime
+
+    let released = false;
+    setTimeout(() => {
+      released = true;
+      rmSync(lockPath, { recursive: true, force: true });
+    }, 80);
+
+    // Ordering, not elapsed time: the section may only start once the holder
+    // has let go, and must then hold the lock itself.
+    const seen = await withWatermarkLock(workspace, async () => ({
+      releasedFirst: released,
+      heldInside: existsSync(lockPath),
+    }));
+
+    expect(seen).toEqual({ releasedFirst: true, heldInside: true });
+    expect(existsSync(lockPath)).toBe(false);
+    rmSync(dirname(lockPath), { recursive: true, force: true });
+  });
+
+  test("still reaps a lock whose holder looks dead", async () => {
+    const workspace = makeWorkspace();
+    const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
+    mkdirSync(lockPath, { recursive: true });
+    // Older than WATERMARK_LOCK_STALE_MS (10s): what a crashed holder leaves.
+    const longAgo = new Date(Date.now() - 60_000);
+    utimesSync(lockPath, longAgo, longAgo);
+
+    const lockMtimeInside = await withWatermarkLock(
+      workspace,
+      async () => statSync(lockPath).mtimeMs
+    );
+
+    // A lock taken just now, not the 60s-old one: it was reaped and re-created.
+    expect(Date.now() - lockMtimeInside).toBeLessThan(30_000);
+    // Released on the way out. Had the wait timed out instead, the section
+    // would have run unlocked and the stale directory would still be here.
+    expect(existsSync(lockPath)).toBe(false);
+    rmSync(dirname(lockPath), { recursive: true, force: true });
   });
 });
 

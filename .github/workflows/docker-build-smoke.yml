@@ -32,6 +32,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
+# `main` (and scheduled / manual runs) are never cancelled. Same block and same
+# reasoning as ci.yml — see the note there.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   docker-build-smoke:
     name: docker-build-smoke (${{ matrix.dockerfile }})
@@ -46,9 +53,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The wrapper builds the committed Dockerfile unchanged; it only tells
+      # BuildKit to fetch the digest-pinned bun base from the GHCR mirror
+      # instead of Docker Hub (same digest, so the same content; mt#5281).
+      # The mirror package is public, so this job needs no registry login and
+      # no package permission. Only mirror-ci-images.yml, from main, writes it.
       - name: Build image (no run) — ${{ matrix.dockerfile }}
         run: |
-          docker build \
-            --file "${{ matrix.dockerfile }}" \
+          scripts/ci/docker-build-with-mirrored-base.sh "${{ matrix.dockerfile }}" \
             --tag docker-build-smoke:${{ strategy.job-index }} \
             .
