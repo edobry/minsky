@@ -26,7 +26,7 @@
 //      title template literals in this file.
 import { readInput, writeOutput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
 export interface SessionLabel {
@@ -80,36 +80,63 @@ function removeQuietly(path: string): void {
   }
 }
 
+export interface SessionTitlePaths {
+  label: string;
+  marker: string;
+  /** Test seam: runs after the label is claimed and before it is read. */
+  onClaimed?: () => void;
+}
+
+function defaultPaths(sessionId: string): SessionTitlePaths {
+  return { label: sessionLabelPath(sessionId), marker: titleAppliedMarkerPath(sessionId) };
+}
+
 /**
  * Consume this conversation's label file and return the title to apply, or
  * null. Shared by the dispatcher entry point and the CLI entrypoint.
+ *
+ * The label is RENAMED to a private path before it is read, so a
+ * `session_start` appending concurrently either lands in the batch read here
+ * or creates a fresh file for the next prompt — never into a file deleted
+ * unread. The marker is created exclusively (`wx`) and a title is returned only
+ * when this call created it, so a marker that cannot be written yields no title
+ * rather than a title with no at-most-once record behind it.
  */
-export function consumeSessionTitle(sessionId: string): string | null {
-  const labelFile = sessionLabelPath(sessionId);
-  if (!existsSync(labelFile)) return null;
+export function consumeSessionTitle(
+  sessionId: string,
+  paths: SessionTitlePaths = defaultPaths(sessionId)
+): string | null {
+  if (!existsSync(paths.label)) return null;
+
+  const claimed = `${paths.label}.consuming-${process.pid}`;
+  try {
+    renameSync(paths.label, claimed);
+  } catch {
+    // intentional-swallow: another consumer claimed it first, or it vanished
+    return null;
+  }
+  paths.onClaimed?.();
 
   let contents: string;
   try {
-    contents = readFileSync(labelFile, "utf8");
+    contents = readFileSync(claimed, "utf8");
   } catch {
-    removeQuietly(labelFile);
+    removeQuietly(claimed);
     return null;
   }
-  // Consumed whether or not it produces a title, so a discarded label cannot
-  // resurface on a later prompt.
-  removeQuietly(labelFile);
+  removeQuietly(claimed);
 
-  const markerFile = titleAppliedMarkerPath(sessionId);
-  if (existsSync(markerFile)) return null;
+  if (existsSync(paths.marker)) return null;
 
   const label = selectSessionLabel(contents);
   if (!label) return null;
   const { taskId, title } = label;
 
   try {
-    writeFileSync(markerFile, `${taskId}\n`, "utf8");
+    writeFileSync(paths.marker, `${taskId}\n`, { encoding: "utf8", flag: "wx" });
   } catch {
-    // intentional-swallow: without the marker a later label may retitle once more, which is the pre-mt#5289 behaviour, not a failure
+    // intentional-swallow: EEXIST means a concurrent consumer titled first; any other error means the at-most-once record cannot be kept, so no title
+    return null;
   }
 
   return `${taskId} — ${title}`;

@@ -1,11 +1,16 @@
 /* eslint-disable custom/no-real-fs-in-tests -- AT1 runs the real hook as a subprocess and asserts on the /tmp label path it would write; the test uses a fresh random session id and removes the file */
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { selectSessionLabel, sessionLabelPath } from "./auto-session-title";
-import { labelSkipReason, sessionLabelLine } from "./post-session-start";
+import {
+  labelSkipReason,
+  sessionLabelLine,
+  toolUseInSubagentTranscript,
+} from "./post-session-start";
 
 const usedIds: string[] = [];
 
@@ -13,13 +18,70 @@ afterEach(() => {
   for (const id of usedIds.splice(0)) rmSync(sessionLabelPath(id), { force: true });
 });
 
+const tmpDirs: string[] = [];
+afterEach(() => {
+  for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** A parent transcript path plus a subagent transcript containing `toolUseId`. */
+function transcriptFixture(toolUseId: string): { parent: string; subagentFile: string } {
+  const dir = mkdtempSync(join(tmpdir(), "mt5289-transcripts-"));
+  tmpDirs.push(dir);
+  const parent = join(dir, "conv.jsonl");
+  writeFileSync(parent, "");
+  mkdirSync(join(dir, "conv", "subagents"), { recursive: true });
+  const subagentFile = join(dir, "conv", "subagents", "agent-abc.jsonl");
+  writeFileSync(
+    subagentFile,
+    `${JSON.stringify({ message: { content: [{ type: "tool_use", id: toolUseId }] } })}\n`
+  );
+  return { parent, subagentFile };
+}
+
 describe("labelSkipReason", () => {
-  test("a subagent payload (agent_id present) is skipped", () => {
-    expect(labelSkipReason({ agent_id: "agent-abc" })).toContain("agent-abc");
+  const noEnv = {};
+
+  test("a payload carrying agent_id is skipped", () => {
+    expect(labelSkipReason({ agent_id: "agent-abc" }, noEnv)).toContain("agent-abc");
   });
 
-  test("a main-conversation payload is not skipped", () => {
-    expect(labelSkipReason({})).toBeNull();
+  test("CLAUDE_AGENT_ID in the environment is skipped even with no payload agent_id", () => {
+    expect(labelSkipReason({}, { CLAUDE_AGENT_ID: "agent-env" })).toContain("agent-env");
+  });
+
+  test("a subagent transcript_path is skipped", () => {
+    expect(
+      labelSkipReason({ transcript_path: "/p/conv/subagents/agent-x.jsonl" }, noEnv)
+    ).toContain("subagent transcript");
+  });
+
+  test("a tool_use_id found in a recent subagent transcript is skipped, with no agent_id anywhere", () => {
+    const { parent } = transcriptFixture("toolu_sub_1");
+    expect(
+      labelSkipReason({ transcript_path: parent, tool_use_id: "toolu_sub_1" }, noEnv)
+    ).toContain("toolu_sub_1");
+  });
+
+  test("the conversation's own call (tool_use_id in no subagent transcript) is not skipped", () => {
+    const { parent } = transcriptFixture("toolu_sub_1");
+    expect(
+      labelSkipReason({ transcript_path: parent, tool_use_id: "toolu_own_9" }, noEnv)
+    ).toBeNull();
+    expect(labelSkipReason({}, noEnv)).toBeNull();
+  });
+});
+
+describe("toolUseInSubagentTranscript", () => {
+  test("a subagent transcript older than the recency window is not evidence", () => {
+    const { parent, subagentFile } = transcriptFixture("toolu_old");
+    const now = Date.now();
+    const old = new Date(now - 60 * 60 * 1000);
+    utimesSync(subagentFile, old, old);
+    expect(toolUseInSubagentTranscript(parent, "toolu_old", now)).toBe(false);
+  });
+
+  test("no subagents directory answers false", () => {
+    expect(toolUseInSubagentTranscript("/nonexistent/conv.jsonl", "toolu_x")).toBe(false);
   });
 });
 
