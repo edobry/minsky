@@ -1,14 +1,13 @@
 # Branch Freshness Guard
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Extracted from `.minsky/rules/hook-files.mdc` — full narration, cross-references, and worked
+> examples for this hook/guard. The compiled rule corpus carries only a terse index entry; this
+> file is the durable detail.
 
 A PreToolUse hook on `mcp__minsky__session_commit`, `mcp__minsky__session_pr_create`, and
 `mcp__minsky__session_pr_edit` blocks the call when `origin/main` has commits not reachable
-from the session's branch. This is the structural fix (mt#1483) for the "branch-behind-main
-during reviewer iteration" pattern that recurred four times across mt#1190, mt#1262, mt#1384,
-and related tasks.
+from the session's branch. It is the structural guard against the "branch-behind-main
+during reviewer iteration" pattern, which recurred across several tasks.
 
 **Hook file:** `.claude/hooks/check-branch-fresh.ts`
 
@@ -17,7 +16,7 @@ and related tasks.
 1. Detects the current HEAD branch from `input.cwd`.
 2. Checks whether `origin/<branch>` exists — if not (fresh branch, not yet pushed), allows silently.
 3. Compares `origin/<branch>..origin/main`. If main has no new commits, allows silently.
-4. **(mt#3484)** If main IS ahead, asks the question that actually matters: do those commits
+4. If main IS ahead, asks the question that actually matters: do those commits
    touch anything this branch touches? `computeDiffOverlap` intersects `mainRef...branchRef`
    (this branch's own diff) plus the working tree against `branchRef...mainRef` (main's new
    changes). No intersection → **allow**, with a non-silent line saying the branch is behind
@@ -27,7 +26,7 @@ and related tasks.
 
 **On block:** review the named overlapping files for a sibling fix that subsumes this work,
 then `session_update` (or `git_push` — see "Two states, opposite remedies" below) and retry.
-As of mt#2815 a clean tree whose merge applies without conflicts is handled inline (see
+A clean tree whose merge applies without conflicts is handled inline (see
 "Clean-tree auto-merge" below).
 
 **Override mechanism:** Set `MINSKY_SKIP_FRESHNESS=1` in your environment before invoking
@@ -40,15 +39,13 @@ MINSKY_SKIP_FRESHNESS=1 minsky session commit ...
 The override is **logged to session stdout** (tool name, ISO timestamp) for audit.
 Use only when you have already reviewed main's new commits and confirmed no overlap.
 
-**Clean-tree auto-merge (mt#2815):**
+**Clean-tree auto-merge:**
 
 Before denying a blocked call, the hook attempts an inline `git merge --no-edit <mainRef>`
 when the working tree is fully clean (no staged or unstaged changes — checked via
-`git status --porcelain`). This closes the most common case observed in production: origin/main
-advances by a handful of commits from sibling-PR work on disjoint files while an agent is
-mid-task, and the resulting block is resolved by a plain `session_update` with zero actual
-conflicts (mt#2815's investigation: 7+ such cycles across 3 conversations in one week, all
-confirmed clean).
+`git status --porcelain`). This handles the most common production case: origin/main
+advances by a handful of commits from sibling-PR work while an agent is mid-task, and the
+resulting block is resolved by a plain `session_update` with zero actual conflicts.
 
 - **On a clean merge** (`git merge` exits 0): the merge commit is kept, the tool call is
   ALLOWED to proceed, and an audit line reports
@@ -60,11 +57,11 @@ conflicts) — proceeding without a manual session_update round-trip.` The merge
 - **On a conflicting merge** (non-zero exit): the merge is immediately aborted
   (`git merge --abort`) and the hook falls back to the standard denial, with an added note
   that an auto-merge was attempted and hit conflicts (listing the conflicted files when
-  available). The denial the agent sees is otherwise byte-for-byte the pre-mt#2815 path — no
+  available). The denial the agent sees is otherwise the plain block path — no
   silent conflict resolution, ever.
 - **Not attempted** when the working tree is dirty, the overall hook budget is already
   exhausted, or the freshness comparison never fully ran (missing `branchRef`/`mainRef`).
-  In each of these cases behavior is completely unchanged from the pre-mt#2815 hook.
+  In each of these cases the hook behaves as if auto-merge did not exist.
 
 **Why a dirty tree is out of scope, and why "clean tree" does not itself imply "no
 conflicts":** `session_commit` calls are usually dirty by construction (there is something to
@@ -79,8 +76,9 @@ clean tree is sufficient.
 **Protective property (regression-tested in `check-branch-fresh.test.ts`):** a failed merge
 attempt is always aborted before the hook returns, so no `MERGE_HEAD` is ever left behind for
 the _next_ hook invocation to misinterpret as an operator-driven mid-merge (which would
-silently allow past a still-stale, still-unresolved branch — see the mt#1739 carve-out
-above). Covered by a real-git integration test with a genuine line-level conflict.
+silently allow past a still-stale, still-unresolved branch — see the merge-in-progress
+behavior under "Behavioral Contract" below). Covered by a real-git integration test with a
+genuine line-level conflict.
 
 **Behavioral Contract:**
 
@@ -94,7 +92,7 @@ above). Covered by a real-git integration test with a genuine line-level conflic
   - detached HEAD (no current branch to compare against)
   - undetectable default branch (no `origin/main` or `origin/master` to compare to)
 - **Allows with audit-line on stdout** when a **merge / rebase / cherry-pick is in
-  progress** (mt#1739). Detected by `fs.existsSync` on five git transient-operation
+  progress**. Detected by `fs.existsSync` on five git transient-operation
   markers under the **resolved** git directory: `MERGE_HEAD`, `REBASE_HEAD`,
   `rebase-merge/`, `rebase-apply/`, or `CHERRY_PICK_HEAD`. The resolution step
   honours git's `.git`-as-file indirection (`gitdir: <path>` redirect used by
@@ -119,7 +117,7 @@ above). Covered by a real-git integration test with a genuine line-level conflic
   list because they signal something operationally interesting (the hook ran but
   couldn't complete its check).
 
-**Budget derivation (mt#1546):**
+**Budget derivation:**
 
 The hook's three timer constants (`OVERALL_BUDGET_MS`, `FETCH_TIMEOUT_MS`,
 `GIT_TIMEOUT_MS`) derive at entrypoint time (before `hookStart` capture)
@@ -137,10 +135,8 @@ Three named ratios encode the design choices:
 - `GIT_TIMEOUT_RATIO = 0.17` — each local git probe gets ~1/6 of budget.
 
 At the current 15-second host cap the derived values are 9000 / 4950 /
-1530 ms (overall / fetch / git). The `4950` and `1530` differ slightly
-from the legacy hardcoded `5000` and `1500` ms — within ±10%, which the
-test fixtures explicitly verify. The deviation is intentional: it is the
-cost of removing the magic-number coupling between cap and constants.
+1530 ms (overall / fetch / git). The ratios are a deliberate approximation:
+the cost of removing the magic-number coupling between cap and constants.
 
 Each derived value is also clamped to a minimum of 100 ms
 (`MIN_DERIVED_BUDGET_MS`) so pathologically small caps cannot zero-out a
@@ -150,38 +146,34 @@ If `.claude/settings.json` cannot be read, parsed, or contains no matching
 entry, the hook falls back to the 15-second default and emits a one-line
 warning through the operator-warning channel. The shared
 `readHostCap(hookFilename, projectDir?, options?)` helper in
-`.claude/hooks/types.ts` exposes this pattern for reuse by future hooks
+`.claude/hooks/types.ts` exposes this pattern for reuse by other hooks
 with the same constraint. The `events` option (default
 `["PreToolUse"]`) scopes the matcher walk to a specific lifecycle event.
 The walker performs exact-or-suffix path-segment matching against the
 hook's basename — case-sensitive, separator-normalised so Windows-style
 backslash paths in settings.json work cross-platform.
 
-## Diff-overlap predicate (mt#3484)
+## Diff-overlap predicate
 
-Until mt#3484 the guard blocked on **ahead-count**: `origin/<branch>..origin/main` being
-non-empty. That is a proxy for the question the guard's own rationale states — "sibling PRs
-that merged may have already fixed the same bug, making the current work redundant or
-conflicting" — and under concurrent-agent load the proxy fires constantly while the underlying
+The guard blocks on **diff overlap**, not on **ahead-count** (`origin/<branch>..origin/main`
+being non-empty). Ahead-count is a proxy for the question the guard's own rationale states —
+"sibling PRs that merged may have already fixed the same bug, making the current work redundant
+or conflicting" — and under concurrent-agent load the proxy fires constantly while the underlying
 risk stays rare.
 
-**The measurement that forced the change (2026-07-31, mt#3484).** The prescribed remedy cycle
-took ~205s end-to-end (`session_update` 114–115s plus `git_push` 91–92s, both pushes hitting
-their 90s bound). Over the same window main advanced every ~2.6 min on average — 12 PRs merged
-between 19:36:57Z and 20:08:21Z, with sub-minute clusters. The precondition was re-invalidated
-faster than its own remedy could satisfy it: **seven consecutive `session_commit` denials in
-fifteen minutes** in one conversation, six more concurrently in another. Guard deny counts were
-rising with fleet size (3 on 07-26 → 23 on 07-31) against flat allow volume. Not one of the
-seven blocking batches touched a file the blocked PR's diff touched.
+**Why the proxy does not work.** The prescribed remedy cycle takes ~205s end-to-end
+(`session_update` 114–115s plus `git_push` 91–92s, both pushes hitting their 90s bound). Main
+advances every ~2.6 min on average under load, with sub-minute clusters. The precondition is
+re-invalidated faster than its own remedy can satisfy it, producing runs of consecutive
+`session_commit` denials, none of which touched a file the blocked PR's diff touched.
 
 A second-order effect made it worse: each `session_update` writes a
 `Merge remote-tracking branch 'origin/main' into task/mt-XXXX` commit that lands on main with
-the PR, inflating every other agent's ahead-count. 16 of the 45 commits listed across that
-incident's block messages (~36%) were other branches' merge-from-main commits. Complying with
-the guard generated the load the guard measured.
+the PR, inflating every other agent's ahead-count. Complying with the guard generated the load
+the guard measured.
 
 **What did NOT change.** GitHub's `requiresStrictStatusChecks` ("Require branches to be up to
-date before merging") is enabled on `main` and stays enabled. This guard was always an
+date before merging") is enabled on `main` and stays enabled. This guard is an
 _additional_, strictly earlier copy of that requirement, applied on every commit rather than
 once per merge. Only the copy narrows; the merge-time guarantee is untouched.
 
@@ -189,8 +181,8 @@ once per merge. Only the copy narrows; the merge-time guarantee is untouched.
 `git` exit) is NOT "no overlap" — it forces `overlaps: true` with `undetermined` naming the
 failed probe, and the block message says so. An empty array is distinct: it means the probe ran
 and found nothing. Conflating the two would make every no-op diff fail closed; conflating them
-the other way would let a broken probe read as a pass, which is the failure mem#704 names.
-Budget exhaustion likewise falls back to the pre-mt#3484 ahead-count block rather than allowing.
+the other way would let a broken probe read as a pass. Budget exhaustion likewise falls back to
+the ahead-count block rather than allowing.
 
 **Working tree is included on the branch side.** At `session_commit` time the edit about to be
 committed is not in any committed range yet, but it is exactly the content at risk. Rename
@@ -198,8 +190,8 @@ entries in `git status --porcelain` (`R  old -> new`) contribute the destination
 
 ### Two states, opposite remedies
 
-When `origin/main` is ahead of `origin/<branch>` there are two situations, and the old message
-conflated them:
+When `origin/main` is ahead of `origin/<branch>` there are two situations, and the block message
+distinguishes them:
 
 | State                                  | What happened                   | Remedy           |
 | -------------------------------------- | ------------------------------- | ---------------- |
@@ -210,8 +202,8 @@ conflated them:
 `skipped: "No update needed - session is current or ahead"`
 (`packages/domain/src/git/conflict-detection.ts`) and returns via `finalize()` **before** its
 push step (`session-update-operations.ts`), so `origin/<branch>` never advances and the guard
-blocks again — indefinitely. mt#2815's own auto-merge CREATES state (a), because it merges
-local-only and never pushes.
+blocks again — indefinitely. The clean-tree auto-merge itself CREATES state (a), because it
+merges local-only and never pushes.
 
 The agent cannot distinguish these from any tool it has: `git_status` against a session
 workspace returns `upstream: null, ahead: null, behind: null`. `localBranchContainsMain` runs
@@ -219,17 +211,16 @@ workspace returns `upstream: null, ahead: null, behind: null`. `localBranchConta
 yes, exit 1 is no, and any **other** exit is a real failure returning `null` — rendering the
 generic guidance rather than confidently asserting the wrong remedy.
 
-### Effect on the mt#2815 auto-merge
+### Effect on the clean-tree auto-merge
 
-The clean-tree auto-merge now runs only when the guard has **positive overlap knowledge** —
+The clean-tree auto-merge runs only when the guard has **positive overlap knowledge** —
 `shouldAttemptAutoMerge` requires `overlap.overlaps === true`, which covers a real file overlap and
 the `undetermined` probe (a clean merge resolves either). It deliberately does **not** run on the
 budget-exhausted deny, where `overlap` is `undefined`: auto-merge WRITES to the branch, and
 mutating a branch about which nothing was established is precisely what "narrowed scope" excludes.
 That predicate is an exported function rather than an entrypoint conditional so it is testable —
-"when do we mutate the branch?" should not live only in unreachable `import.meta.main` code
-(PR #2536 R1). Its original justification — resolving disjoint-file staleness inline — is
-obsolete: those cases no longer block at all, which is strictly better than resolving them by
-mutating the branch. What remains is a genuinely useful narrower slot: the files overlap, but
+"when do we mutate the branch?" should not live only in unreachable `import.meta.main` code.
+Disjoint-file staleness no longer blocks at all, which is strictly better than resolving it by
+mutating the branch. What remains is a narrower slot: the files overlap, but
 git merges them cleanly, so absorb main and proceed. The protective property is unchanged — a
 conflicting merge is aborted and the call denied.
