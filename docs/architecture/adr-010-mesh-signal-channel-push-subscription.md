@@ -17,7 +17,7 @@ pull, and latency is bounded below by the polling interval.
 
 ### The decisions to make
 
-The mesh signal channel (parent: mt#773 mesh roadmap; investigation: mt#1001)
+The mesh signal channel
 needs three concrete choices to unblock downstream consumers:
 
 1. **Intra-host substrate** — what carries events between processes on the
@@ -32,14 +32,14 @@ needs three concrete choices to unblock downstream consumers:
 ### What already exists
 
 The substrate is partially in place. The attention-window primitive
-(mt#1411 / mt#1489) emits `pg_notify` on dedicated channels today
+emits `pg_notify` on dedicated channels today
 (`minsky.attention_window_opened`, `minsky.attention_window_closed`) via
 `createPostgresWindowNotifier` (`packages/domain/src/ask/attention-windows/notify.ts`).
 The MCP HTTP server already handles SSE GET streams for tool-call responses
 (the `handleHttpGet` path in `src/mcp/server.ts`). The persistence layer exposes
 `getRawSqlConnection()` on `SqlCapablePersistenceProvider` as the supported
 path for raw-SQL operations including `pg_notify`. Identity is unified by
-mt#1078's `agent_id` reverse-domain format (`{kind}:{scope}:{id}`).
+the `agent_id` reverse-domain format (ADR-006) (`{kind}:{scope}:{id}`).
 
 What is missing is the LISTEN-side wiring (subscribers), an SSE-broker
 shape for the external surface, an event taxonomy beyond the two attention
@@ -52,17 +52,17 @@ re-architecting the substrate.
   problem. Postgres LISTEN/NOTIFY (default per the `§Datastores` policy in
   `decision-defaults.mdc`) covers the same workload without introducing a new
   infrastructure layer.
-- **AG-UI protocol** (mt#697 evaluation, DONE). Survey concluded AG-UI is
+- **AG-UI protocol** (evaluated). Survey concluded AG-UI is
   agent-to-UI 1:1 streaming; the mesh needs pub/sub across concurrent
   sessions — different abstraction. AG-UI is adopted for Layer 2 HITL
   interrupts and the Locus cockpit view layer, not for mesh signals.
-- **Matrix homeserver** (mt#1454, research-only sibling). Adopting Matrix as
+- **Matrix homeserver** (a research-only sibling evaluation). Adopting Matrix as
   a mesh substrate constitutes a second store and crosses the §Datastores
-  policy bar; mt#1454 makes the contrary case if one exists. Until that
-  verdict, this ADR proceeds with the §Datastores default. If mt#1454 flips
+  policy bar; the evaluation makes the contrary case if one exists. This ADR
+  proceeds with the §Datastores default. If that evaluation flips
   the substrate choice for any subset of mesh signals, a superseding ADR
   replaces this one for that subset.
-- **Streamable HTTP MCP** (mt#703, CLOSED). The MCP transport already
+- **Streamable HTTP MCP.** The MCP transport already
   underpins agent ↔ Minsky calls; reusing it for mesh signal subscription
   is possible but couples mesh delivery to MCP session lifetime. SSE on a
   separate endpoint is independent of MCP session state.
@@ -135,14 +135,14 @@ not a WebSocket server.
 - Subscription is by channel/topic, not by query or predicate. Subscribers
   filter at the consumer side after delivery. This keeps the substrate
   semantics matched to Postgres NOTIFY's wire shape.
-- Every event payload carries `agentId` (per mt#1078) and `at` (ISO-8601)
+- Every event payload carries `agentId` (per ADR-006) and `at` (ISO-8601)
   at minimum; event-class-specific fields layer on top.
 - Four canonical event-type payloads are defined as the initial taxonomy:
 
 ```typescript
 // Channel: minsky.session.started
 interface SessionStartedPayload {
-  agentId: AgentId; // {kind}:{scope}:{id}, per mt#1078
+  agentId: AgentId; // {kind}:{scope}:{id}, per ADR-006
   sessionId: string;
   parentSessionId?: string; // when subagent
   capabilities?: string[]; // optional tool-surface enumeration
@@ -188,9 +188,9 @@ SSE broker know the type of each channel's payload for safe deserialization.
 
 ### Easier
 
-- Downstream consumers (mt#1148 SSE transport Stage 2, mt#1147 deferred
-  items, future mesh subscribers) can now ship against a named substrate
-  with concrete event payloads. The previously-deferred cockpit items
+- Downstream consumers (the cockpit SSE transport, the Attention widget's
+  deferred items, future mesh subscribers) can ship against a named substrate
+  with concrete event payloads. The cockpit items awaiting this decision
   (Postgres NOTIFY LISTEN wiring, Defer button, non-null `activeWindowKey`)
   have a clear implementation path.
 - New event classes follow the existing `createPostgresWindowNotifier`
@@ -217,15 +217,15 @@ SSE broker know the type of each channel's payload for safe deserialization.
 
 ### Follow-up tasks
 
-Filed as children of mt#1001 on ADR acceptance:
+Filed as children of the mesh signal channel investigation on ADR acceptance:
 
 1. **LISTEN-side subscriber library** — `PostgresChannelListener` with
    dedicated direct connection, automatic reconnect, channel multiplexing,
    typed listener registration. Foundational for every other follow-up.
 2. **Cockpit SSE broker** — cockpit server holds the LISTEN connection,
    forwards Postgres NOTIFY payloads to connected SSE clients with topic
-   filtering. Closes mt#1147's deferred-items gate and unblocks mt#1148
-   Stage 2.
+   filtering. Closes the Attention widget's deferred-items gate and unblocks
+   the cockpit SSE transport's second stage.
 3. **Event taxonomy expansion** — add the four canonical channels in this
    ADR (`minsky.session.started`, `minsky.session.scope_changed`,
    `minsky.task.status_changed`, `minsky.task.blocking`) as concrete
@@ -233,13 +233,13 @@ Filed as children of mt#1001 on ADR acceptance:
 4. **Cross-host transport investigation** — deferred research; opens when
    multi-machine coordination becomes a need.
 
-### Provisional-then-amend with mt#1454
+### Provisional-then-amend with the Matrix evaluation
 
-mt#1454 (Matrix-rooms substrate evaluation) is the contrary-case
+The Matrix-rooms substrate evaluation is the contrary-case
 investigation per the §Datastores policy bar. If it concludes Matrix should
 replace Postgres LISTEN/NOTIFY for any subset of mesh signals, a superseding
 ADR replaces this one for that subset, citing this ADR's number under
-`Supersedes ADR-010`. This ADR does not gate on mt#1454; the default
+`Supersedes ADR-010`. This ADR does not gate on that evaluation; the default
 substrate ships immediately so downstream consumers unblock.
 
 ## Cross-references
@@ -251,11 +251,11 @@ substrate ships immediately so downstream consumers unblock.
   [ADR-009](adr-009-in-band-review-semantics.md) (in-band review semantics —
   sibling decision producing structural review events that may join this
   channel).
-- Related tasks: mt#1001 (this ADR's task); mt#1148 (cockpit push transport,
-  Stage 2 consumer); mt#1147 (Attention widget, deferred-items consumer);
-  mt#1411 / mt#1489 (existing NOTIFY emit infrastructure); mt#1454 (Matrix
-  substrate evaluation, contrary-case sibling); mt#1078 (agent identity);
-  mt#773 (mesh roadmap, parent).
+- Related work: the mesh signal channel investigation (this ADR's origin);
+  the cockpit push transport (Stage 2 consumer); the Attention widget
+  (deferred-items consumer); the existing NOTIFY emit infrastructure
+  (attention windows); the Matrix substrate evaluation (contrary-case
+  sibling); agent identity (ADR-006); the mesh roadmap (parent).
 - Memory entries: `df19d9e1-f628-4a0f-a199-d6ae2502afb8`
   (Postgres-via-Supabase default datastore — policy precedent);
   `c66505b6-680c-4a41-8ef0-c71ec2a24a07` (reconciliation over replication —
@@ -263,5 +263,4 @@ substrate ships immediately so downstream consumers unblock.
   observability infrastructure — substrate of session liveness this builds
   on); `63fbc195-fc1f-4e0e-be41-f109c3b169de` (Supabase Remote Database —
   pool-budget context for the subscriber-direct-connection constraint).
-- mt#697 input embedded in mt#1001 spec's "Input from mt#697" section.
 - Mesh RFC (Notion): `33a937f0-3cb4-814f-8603-ff6faa52ec6b`.

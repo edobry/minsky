@@ -4,7 +4,7 @@
 
 **ACCEPTED** - Implemented 2025-01-10
 
-> **Addendum (2026-07-07, ADR-027):** the capability-detection axis described below
+> **Addendum (ADR-027):** the capability-detection axis described below
 > (`PostgresPersistenceProvider` vs `PostgresVectorPersistenceProvider`) is **intra-Postgres**
 > — both subclasses wrap the same PostgreSQL connection and differ only in whether `pgvector`
 > is installed. This ADR never specified a second storage engine. For the backend-count
@@ -12,7 +12,7 @@
 > [ADR-018](adr-018-domain-persistence-pattern.md) §"SQLite consequence (explicit)" and
 > [ADR-027](adr-027-postgres-only-persistence-confirmed.md).
 
-> **Addendum (2026-08-03, ADR-035):** the "graceful degradation" constraint below, and
+> **Addendum (ADR-035):** the "graceful degradation" constraint below, and
 > §Architecture Invariants item 5 ("Commands own fallback strategies"), assign degradation to the
 > **command** layer. A composition root that catches an initialization failure and substitutes one
 > placeholder provider for every consumer at once is a layer transposition of that constraint, not
@@ -21,7 +21,7 @@
 > [ADR-035](adr-035-failed-initializer-must-not-be-memoized-as-a-value.md) for the rule that a
 > failed initializer must not be memoized as a value, and for why it generalizes past persistence.
 
-> **Addendum (2026-09-09, mt#5037): pgvector is a PREREQUISITE, not a runtime capability axis.**
+> **Addendum: pgvector is a PREREQUISITE, not a runtime capability axis.**
 > Three statements below are superseded — `## Context`'s constraint _"PostgreSQL may or may not have
 > pgvector extension available"_, the `### Capability Detection Challenge` framing of that
 > availability as _"a runtime constraint that must be handled gracefully across different deployment
@@ -29,7 +29,7 @@
 > (with pgvector)"_. **Postgres WITH pgvector is the supported deployment; a Postgres without it is
 > not a supported target.**
 >
-> **Evidence, measured rather than asserted (mt#5016).** The schema declares `vector(1536)` columns
+> **Evidence, measured rather than asserted.** The schema declares `vector(1536)` columns
 > in six tables plus six HNSW indexes, and the fresh-DB bootstrap snapshot's first statement is
 > `CREATE EXTENSION IF NOT EXISTS vector`. Run against a stock `postgres:17`, migration fails with
 > SQLSTATE `0A000`, exit 1, and zero tables written — before any provider is constructed. So the
@@ -43,7 +43,7 @@
 > the requirement, where it previously produced a silently reduced-capability provider. Deleting the
 > probe outright would have asserted a capability nothing checked, since
 > `PostgresVectorPersistenceProvider.initialize()` skips its own re-probe precisely when the factory
-> reports one already ran (mt#2973). mt#3833's inconclusive-probe distinction is retained and matters
+> reports one already ran. The inconclusive-probe distinction is retained and matters
 > MORE under a hard requirement, not less: "absent" and "could not tell" now both fail, so
 > conflating them would misreport the cause.
 >
@@ -51,7 +51,7 @@
 > extension is still detectable — that is what the assertion catches. It is not a supported
 > deployment shape; it is a failure mode with a clear message.
 >
-> **Decision provenance:** the principal, via ask#11882 (`direction.decide`, 2026-09-09), choosing
+> **Decision provenance:** the principal, via ask#11882 (`direction.decide`), choosing
 > "Require pgvector" with its cost stated and accepted — this closes off "runs on any Postgres",
 > which matters if a customer's managed Postgres lacks the extension. That exposure is known and
 > accepted, not overlooked.
@@ -342,4 +342,4 @@ If runtime capability changes become needed (unlikely for CLI), consider capabil
 
 ---
 
-_This ADR documents the persistence provider architecture decision made during the sessiondb deprecation work (task mt#528) and incorporates insights from architectural consultation with experienced colleagues._
+_This ADR documents the persistence provider architecture decision made during the sessiondb deprecation work and incorporates insights from architectural consultation with experienced colleagues._

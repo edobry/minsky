@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — 2026-04-22. First consumer: mt#1063 (AI criterion evaluation and synthesis for the agent-readiness assessment system — subtask of mt#321).
+Proposed. First consumer: AI criterion evaluation and synthesis for the agent-readiness assessment system.
 
 ## Context
 
@@ -12,13 +12,13 @@ Minsky is designed to run in multiple execution contexts, and those contexts pla
 
 **Embedded in an agent harness.** A user invokes Minsky via an MCP tool call from Claude Code, Cursor, or another AI-capable host. The harness is already an AI agent. It has its own model access, its own context, and a conversation history Minsky cannot see. Having Minsky make its own API call inside this context is wasteful (paying for cognition twice) and uncoordinated (Minsky's output reflects none of the harness's context).
 
-**Skill or plugin distribution.** With the skills architecture (mt#800) compiling `.minsky/` to Claude Code skills, Cursor rules, and AGENTS.md, Minsky capabilities can be delivered as behavioral artifacts executed entirely by the host agent. In this mode there may be no Minsky runtime process at all — just compiled prompts and structured instructions the harness interprets.
+**Skill or plugin distribution.** With the skills architecture compiling `.minsky/` to Claude Code skills, Cursor rules, and AGENTS.md, Minsky capabilities can be delivered as behavioral artifacts executed entirely by the host agent. In this mode there may be no Minsky runtime process at all — just compiled prompts and structured instructions the harness interprets.
 
 The progressive adoption model treats standalone as a possible _later_ mode, not a prerequisite. A user trying Minsky at T0 (assessment as a plugin) must not need an API key configured. The thesis is that Minsky's job is _structured cognition_, and structured cognition can be done by borrowing the harness's model access, by using Minsky's own, or — for deterministic portions — by neither.
 
-Delegating cognitive work to a surrounding agent is not new in Minsky. `session_generate_prompt` does exactly this for subagent dispatch: Minsky generates a prompt the host agent executes, rather than dispatching itself. mt#915 formalizes a dual-path `generate_prompt` with lean payloads for native harnesses and full prompts for standalone mode. What is missing is a general abstraction for cognitive work — criterion evaluation, narrative synthesis, semantic judgment — that honors all execution modes uniformly.
+Delegating cognitive work to a surrounding agent is not new in Minsky. `session_generate_prompt` does exactly this for subagent dispatch: Minsky generates a prompt the host agent executes, rather than dispatching itself. The dual-path `generate_prompt` formalizes this, with lean payloads for native harnesses and full prompts for standalone mode. What is missing is a general abstraction for cognitive work — criterion evaluation, narrative synthesis, semantic judgment — that honors all execution modes uniformly.
 
-Without this abstraction, every new AI-using feature will re-invent dual-mode branching inline, producing drift; or (more likely) features will hard-code direct-only execution and silently break the embedded-mode contract. The agent-readiness assessment in mt#321 is the first feature that would be user-facing in all three contexts and cannot ship without a principled answer.
+Without this abstraction, every new AI-using feature will re-invent dual-mode branching inline, producing drift; or (more likely) features will hard-code direct-only execution and silently break the embedded-mode contract. The agent-readiness assessment is the first feature that would be user-facing in all three contexts and cannot ship without a principled answer.
 
 ## Decision
 
@@ -34,7 +34,7 @@ Three modes are supported, selected at runtime via execution context:
 
 Mode resolution happens once per command invocation at the composition root. Features consume a resolved `CognitionProvider` and do not themselves decide the mode.
 
-`AICompletionService` becomes an implementation detail of `DirectCognitionProvider`. After this ADR lands, feature code never imports `AICompletionService` directly. Existing AI-using features continue to work through retrofitting (tracked separately, mt#1058) but new features must use `CognitionProvider`.
+`AICompletionService` becomes an implementation detail of `DirectCognitionProvider`. After this ADR lands, feature code never imports `AICompletionService` directly. Existing AI-using features continue to work through retrofitting (a separate retrofit umbrella) but new features must use `CognitionProvider`.
 
 ## Interface Sketch
 
@@ -46,7 +46,7 @@ interface CognitionTask<T> {
   systemPrompt: string;
   userPrompt: string;
   evidence: Record<string, unknown>; // structured input the prompt references
-  schema: ZodType<T>; // Zod is the established schema lib for this codebase (see mt#321 / mt#1063 consumers); alternative libs can be swapped behind a narrower Schema<T> adapter at implementation time if needed
+  schema: ZodType<T>; // Zod is the established schema lib for this codebase; alternative libs can be swapped behind a narrower Schema<T> adapter at implementation time if needed
   model?: ModelHint; // advisory, not prescriptive
 }
 
@@ -75,7 +75,7 @@ interface CognitionProvider {
 }
 ```
 
-Features handle the three result kinds explicitly. Illustrative for mt#1063 (agent-readiness assessment):
+Features handle the three result kinds explicitly. Illustrative for the agent-readiness assessment:
 
 ```typescript
 const result = await cognition.performBatch(criterionTasks);
@@ -110,7 +110,7 @@ function resolveCognitionMode(ctx: CognitionResolutionContext): CognitionMode {
 
 `CognitionResolutionContext` includes the command invocation kind (CLI, MCP, skill), an explicit override (`--cognition-mode=...`), and access to the harness-detection layer at `packages/domain/src/runtime/harness-detection.ts`.
 
-The pseudocode above describes the _target_ resolution once all phases land. Before Phase 5 (see Implementation Plan), MCP invocations continue to default to **direct** so that existing AI-using features are not forced into delegated mode before the retrofit (mt#1058) completes. The Phase 5 change flips the MCP default to delegated, matching the pseudocode. CLI invocations default to direct throughout. Tests inject the provider explicitly.
+The pseudocode above describes the _target_ resolution once all phases land. Before Phase 5 (see Implementation Plan), MCP invocations continue to default to **direct** so that existing AI-using features are not forced into delegated mode before the retrofit completes. The Phase 5 change flips the MCP default to delegated, matching the pseudocode. CLI invocations default to direct throughout. Tests inject the provider explicitly.
 
 ## Consequences
 
@@ -127,7 +127,7 @@ The pseudocode above describes the _target_ resolution once all phases land. Bef
 
 - **Another abstraction layer.** Every AI-using feature now routes through `CognitionProvider`. Readers must learn one more interface.
 - **Delegated mode has different external UX.** Features that complete synchronously in direct mode return a bundle in delegated mode; the command's contract is mode-dependent. Callers must handle both kinds.
-- **Retrofit debt.** Existing AI-using features (task embeddings, code review, task decomposition) use `AICompletionService` directly. They will need migration. Tracked separately as mt#1058; not a blocker.
+- **Retrofit debt.** Existing AI-using features (task embeddings, code review, task decomposition) use `AICompletionService` directly. They will need migration. Tracked as a separate retrofit umbrella; not a blocker.
 - **Streaming semantics differ.** Direct mode can stream partial results; delegated mode typically does not stream (harness-dependent — some MCP hosts support progressive tool outputs, others do not). Features relying on streaming in direct mode should be prepared to render a static output when delegated.
 
 ### Neutral / Follow-ups
@@ -146,28 +146,28 @@ The pseudocode above describes the _target_ resolution once all phases land. Bef
 
 **Hardcoded branching per feature.** Rejected. Produces drift, duplication, inconsistent mode semantics. Violates capability-based provider conventions established in ADR-002 and ADR-003.
 
-**External policy service (Cerbos/Captain Hook pattern) as the abstraction.** Rejected. Those are the right pattern for enforcement (mt#762 tracks that concern), not cognition. Cognition is about producing judgments and narratives, not evaluating compliance against predefined rules. Different problem shape.
+**External policy service (Cerbos/Captain Hook pattern) as the abstraction.** Rejected. Those are the right pattern for enforcement (a separate agent-agnostic enforcement research thread covers that concern), not cognition. Cognition is about producing judgments and narratives, not evaluating compliance against predefined rules. Different problem shape.
 
 **Extend `AICompletionService` with a mode flag.** Rejected. Conflates infrastructure (raw LLM access) with domain orchestration (cognitive tasks). Leaves feature code depending on an infrastructure abstraction, obscuring the layer boundary. Keep `AICompletionService` at the right level and layer `CognitionProvider` above it.
 
 ## Relationship to Existing Work
 
-- **mt#800 skills architecture, mt#915 dual-path `generate_prompt`.** The delegated execution pattern is already partly built for subagent dispatch. This ADR generalizes it to all cognitive work. `CognitionBundle` and the skills-architecture prompt payloads should converge on a single shape; the implementation task will unify them.
+- **Skills architecture and dual-path `generate_prompt`.** The delegated execution pattern is already partly built for subagent dispatch. This ADR generalizes it to all cognitive work. `CognitionBundle` and the skills-architecture prompt payloads should converge on a single shape; the implementation task will unify them.
 - **ADR-002 (capability-based persistence).** Same pattern family: a first-class domain provider with multiple runtime implementations selected at the composition root. `CognitionProvider` inherits the conventions — composition-root resolution, no direct imports in feature code, test-friendly stubs.
-- **mt#321 agent-readiness assessment.** First feature-level consumer. mt#1063 (subtask of mt#321) depends on `CognitionProvider` existing; it does not build the abstraction itself.
-- **`AICompletionService`.** Becomes the infrastructure backing `DirectCognitionProvider`. Feature code no longer imports it after this ADR. No breaking changes to the service; existing callers continue to work pending retrofit (mt#1058).
+- **Agent-readiness assessment.** First feature-level consumer. Its AI criterion-evaluation work depends on `CognitionProvider` existing; it does not build the abstraction itself.
+- **`AICompletionService`.** Becomes the infrastructure backing `DirectCognitionProvider`. Feature code no longer imports it after this ADR. No breaking changes to the service; existing callers continue to work pending retrofit.
 - **`docs/theory-of-operation.md` (VSM).** Maps conceptually to System 4 (environmental intelligence): the cognitive capacity the system draws on to interpret evidence and synthesize responses. Gives System 4 a concrete infrastructure organ.
-- **Progressive adoption model (mt#1059).** `CognitionProvider` delegated mode is the mechanism that makes T0 zero-setup possible. The adoption-model task documents the ladder; this ADR documents one of its structural enablers.
+- **Progressive adoption model.** `CognitionProvider` delegated mode is the mechanism that makes T0 zero-setup possible. The adoption-model task documents the ladder; this ADR documents one of its structural enablers.
 
 ## Implementation Plan
 
-1. **Phase 1 — Abstraction.** This task (mt#1057): define `packages/domain/src/cognition/` with the interfaces above. Implement `DirectCognitionProvider` wrapping `AICompletionService`. Implement `DelegatedCognitionProvider` producing `CognitionBundle` outputs. Implement `DegradedCognitionProvider`. Mode resolution via composition-root wiring. Stub provider for tests.
+1. **Phase 1 — Abstraction.** This ADR's implementation: define `packages/domain/src/cognition/` with the interfaces above. Implement `DirectCognitionProvider` wrapping `AICompletionService`. Implement `DelegatedCognitionProvider` producing `CognitionBundle` outputs. Implement `DegradedCognitionProvider`. Mode resolution via composition-root wiring. Stub provider for tests.
 
-2. **Phase 2 — First consumer.** mt#1063 (subtask of mt#321) consumes the abstraction for criterion evaluation and synthesis. Validates interface shape under real use before any generalization.
+2. **Phase 2 — First consumer.** The agent-readiness assessment's AI criterion evaluation consumes the abstraction for criterion evaluation and synthesis. Validates interface shape under real use before any generalization.
 
-3. **Phase 3 — Unification with mt#915.** Coordinate with skills architecture: ensure `session_generate_prompt` and delegated-cognition bundles share a consistent payload shape. Likely yields a common `PromptBundle` type.
+3. **Phase 3 — Unification with dual-path `generate_prompt`.** Coordinate with skills architecture: ensure `session_generate_prompt` and delegated-cognition bundles share a consistent payload shape. Likely yields a common `PromptBundle` type.
 
-4. **Phase 4 — Retrofit umbrella (mt#1058).** Migration of existing AI-using features (embeddings, semantic search, code review, task decomposition) from direct `AICompletionService` use to `CognitionProvider`. One sub-task per feature.
+4. **Phase 4 — Retrofit umbrella.** Migration of existing AI-using features (embeddings, semantic search, code review, task decomposition) from direct `AICompletionService` use to `CognitionProvider`. One sub-task per feature.
 
 5. **Phase 5 — MCP default.** Once the abstraction is stable, MCP tool handlers default to delegated mode unless a tool explicitly opts into direct. This is the largest behavioral change and is sequenced last so Minsky's own CLI validates the abstraction first.
 
@@ -188,9 +188,8 @@ The pseudocode above describes the _target_ resolution once all phases land. Bef
 - [`packages/domain/src/ai/types.ts`](../../packages/domain/src/ai/types.ts) — existing `AICompletionService` interface
 - [`packages/domain/src/runtime/harness-detection.ts`](../../packages/domain/src/runtime/harness-detection.ts) — existing mode-detection helpers
 - [`docs/theory-of-operation.md`](../theory-of-operation.md) §System 4 — VSM framing
-- mt#321 — agent-readiness assessment (first consumer)
-- mt#800 / mt#915 — skills architecture with dual-path prompt generation
-- mt#762 — agent-agnostic enforcement research (separate pattern, not this ADR)
-- mt#1057 — this task (implementation)
-- mt#1058 — retrofit umbrella
-- mt#1059 — progressive adoption model (upstream design input)
+- Agent-readiness assessment (first consumer)
+- Skills architecture with dual-path prompt generation
+- Agent-agnostic enforcement research (separate pattern, not this ADR)
+- Retrofit umbrella for existing AI-using features
+- Progressive adoption model (upstream design input)
