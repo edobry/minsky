@@ -4,11 +4,15 @@
 //
 // A detector that regex-matches natural-language trigger phrases must not
 // fire on text the assistant is DESCRIBING rather than asserting — quoted
-// rule text, pasted tool output, calibration-log excerpts. These helpers
-// blank such contexts with a SAME-LENGTH, NON-MATCHING filler: same length so
-// character offsets are preserved for downstream excerpt slicing, non-matching
-// so a caller's own `\s+` cannot run through the hole and match text that was
-// never adjacent.
+// rule text, pasted tool output, calibration-log excerpts. The helpers built
+// on `blankSameLength` blank such contexts with a SAME-LENGTH, NON-MATCHING
+// filler: same length so character offsets are preserved for downstream
+// excerpt slicing, non-matching so a caller's own `\s+` cannot run through the
+// hole and match text that was never adjacent.
+//
+// Exception: `elideMarkdownContexts` fills with plain SPACES, so a caller's
+// `\s+` CAN span its output. That is the filler its three detectors already
+// ran with; changing it would change what they match.
 //
 // The filler is imported, not restated (mt#4793). This module is consumed by
 // 12 hooks and is the widest-reach elision surface in the tree; when mt#4792
@@ -23,10 +27,9 @@
 //
 // History: `elideQuotedContexts` moved here verbatim from
 // `ask-routing-deferral-detector.ts` (mt#2471), which re-exports it for API
-// stability. `pre-narration-detector.ts` still carries its own sibling
-// implementation (`elideMarkdownContexts`); consolidating it onto this
-// module belongs to the scanner-family unification thread (mt#2263 /
-// ADR-024 ladder), not mt#2672.
+// stability. `elideMarkdownContexts` (below) is the shared copy of what three
+// detectors (`causal-premise`, `pre-narration`, `build-claim-injection`) each
+// carried identically; each re-exports it under its established name.
 
 import { blankSameLength } from "../../packages/domain/src/text/prose-elision";
 
@@ -48,6 +51,34 @@ export function elideQuotedContexts(text: string): string {
   // Blockquote lines.
   out = out.replace(/(^|\n)[ \t]{0,3}>+[^\n]*/g, (m) => blankSameLength(m));
   return out;
+}
+
+/**
+ * Elide markdown contexts that carry quoted text rather than the agent's own
+ * assertions (fenced code blocks, inline code spans, blockquotes) by replacing
+ * them with same-length whitespace, preserving character positions for
+ * accurate snippet extraction. Avoids firing on quoted tool output the agent
+ * pasted (e.g. "200 OK" inside a code fence).
+ *
+ * Unlike `elideQuotedContexts` above, this variant matches inline code spans
+ * with a variable backtick run length and fills with plain spaces. The two
+ * differ in which spans they match, so they are not interchangeable.
+ */
+export function elideMarkdownContexts(text: string): string {
+  let result = text;
+
+  // Fenced code blocks (``` or ~~~ fences, 3+ markers)
+  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
+    " ".repeat(m.length)
+  );
+
+  // Inline code spans (variable backtick run length)
+  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
+
+  // Blockquote lines (up to 3 leading spaces + one or more > markers)
+  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
+
+  return result;
 }
 
 /**
