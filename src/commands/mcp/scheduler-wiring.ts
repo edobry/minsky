@@ -27,14 +27,30 @@ export async function buildAndStartScheduler(
   container?: AppContainerInterface
 ): Promise<KnowledgeSyncScheduler | null> {
   const scheduler = await buildScheduler(container);
-  if (scheduler) startScheduler(scheduler);
-  return scheduler;
+  if (scheduler && startScheduler(scheduler)) return scheduler;
+  return null;
 }
 
-/** Start a scheduler from {@link buildScheduler} and log it. */
-export function startScheduler(scheduler: KnowledgeSyncScheduler): void {
-  scheduler.start();
+/**
+ * Start a scheduler from {@link buildScheduler}. Best-effort, like the build:
+ * `start()` can throw (a valid cron with no match inside the lookahead window),
+ * possibly after some sources were already scheduled, so a failure stops the
+ * instance to clear those timers and returns false.
+ */
+export function startScheduler(scheduler: Pick<KnowledgeSyncScheduler, "start" | "stop">): boolean {
+  try {
+    scheduler.start();
+  } catch (err) {
+    log.warn(`[scheduler] Failed to start knowledge sync scheduler: ${getErrorMessage(err)}`);
+    scheduler.stop().catch((stopErr: unknown) => {
+      log.warn(
+        `[scheduler] Failed to stop partially started scheduler: ${getErrorMessage(stopErr)}`
+      );
+    });
+    return false;
+  }
   log.cli("[scheduler] Knowledge sync scheduler started");
+  return true;
 }
 
 /**

@@ -128,20 +128,20 @@ export interface SchedulerHolder<S extends { stop(): Promise<void> }> {
  * process lifetime. `build` returns the scheduler unstarted; `closed` is read
  * after the build and immediately before `start`, with no await between them
  * and publishing to the holder, so a shutdown that begins at any point during
- * the build leaves no started scheduler without an owner.
+ * the build leaves no started scheduler without an owner. `start` returns
+ * false when activation failed; the scheduler is then not published.
  */
 export function wireKnowledgeScheduler<S extends { stop(): Promise<void> }>(
   container: AppContainerInterface,
   holder: SchedulerHolder<S>,
   build: () => Promise<S | null>,
-  start: (scheduler: S) => void
+  start: (scheduler: S) => boolean
 ): Promise<BootWiringState> {
   return wireOnPersistence(container, "knowledge-scheduler", async () => {
     if (!livePersistence(container)) return false;
     if (holder.closed) return true;
     const scheduler = await build();
-    if (scheduler && !holder.closed) {
-      start(scheduler);
+    if (scheduler && !holder.closed && start(scheduler)) {
       holder.current = scheduler;
     }
     return true;

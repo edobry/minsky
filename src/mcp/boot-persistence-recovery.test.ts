@@ -123,6 +123,7 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
       },
       () => {
         schedulerStarts += 1;
+        return true;
       }
     );
     await settle();
@@ -196,6 +197,7 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
       },
       () => {
         starts += 1;
+        return true;
       }
     );
     await settle();
@@ -227,6 +229,7 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
       },
       () => {
         starts += 1;
+        return true;
       }
     );
     await settle();
@@ -244,5 +247,22 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     await settle();
     expect(starts).toBe(0);
     expect(holder.current).toBeNull();
+  });
+
+  test("a scheduler that fails to start is not published", async () => {
+    const boot = await bootWithOutage();
+    const holder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };
+    const wiring = wireKnowledgeScheduler(
+      boot.container,
+      holder,
+      async () => ({ stop: async () => {} }),
+      () => false
+    );
+    await settle();
+    boot.recover();
+    await boot.retryNow();
+    await wiring;
+    expect(holder.current).toBeNull();
+    expect(getBootWiringStates().get("knowledge-scheduler")).toBe("wired");
   });
 });
