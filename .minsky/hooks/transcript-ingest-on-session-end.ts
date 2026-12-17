@@ -61,7 +61,6 @@ import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { readInput } from "./types";
-import { resolveStateDir } from "./session-end-common";
 import type { ClaudeHookInput } from "./types";
 
 /** Skip the whole hook. Registered in HOOK_ONLY_ENV_VARS (mt#1788 rule). */
@@ -237,6 +236,13 @@ export function runTranscriptIngestOnSessionEnd(
 }
 
 // ── Real dependency wiring ──────────────────────────────────────────────────
+
+function resolveStateDir(env: Record<string, string | undefined>): string {
+  const stateDir = env.MINSKY_STATE_DIR;
+  return stateDir && stateDir.trim().length > 0
+    ? stateDir
+    : join(homedir(), ".local", "state", "minsky");
+}
 
 function realRunCommand(cmd: string[], opts: { timeoutMs: number }): CommandResult {
   // Augment PATH so `minsky` (installed at ~/.bun/bin) resolves regardless of

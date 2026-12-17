@@ -3,13 +3,14 @@
 // Source: .minsky/hooks/session-end-common.ts
 
 /**
- * Helpers shared by the SessionEnd hooks (guard-events ingest, transcript
- * ingest, work-package claim release). Not a hook itself: it registers no
+ * Helpers shared by the SessionEnd hooks (guard-events ingest and
+ * work-package claim release). Not a hook itself: it registers no
  * event and is only imported by them.
  *
- * Imports node stdlib only. transcript-ingest-on-session-end.ts is part of the
- * vendorable observability baseline, so everything it imports must stay inside
- * `.minsky/hooks/` and node stdlib (self-containment.test.ts, mt#3503).
+ * Not imported by transcript-ingest-on-session-end.ts: that hook is in the
+ * vendorable observability baseline, whose installed file list
+ * (hook-provisioning.ts) does not include this module, so it keeps its own
+ * copy of resolveStateDir.
  */
 
 import { homedir } from "node:os";
