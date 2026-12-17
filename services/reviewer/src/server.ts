@@ -37,7 +37,7 @@ import {
   startFindingsAggregationScheduler,
 } from "./findings-aggregation";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
-import { callMcp } from "./mcp-client";
+import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
 import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
 import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
@@ -251,7 +251,10 @@ export function createApp(
   ) =>
     withTimeout("reviewer.readiness", cfg.githubTimeoutMs, async (signal) =>
       readPullRequestState(await createOctokit(cfg), { owner, repo, pull_number: prNumber }, signal)
-    )
+    ),
+  // mt#2842: injected only by tests. Production leaves it undefined and the
+  // at-merge handler builds its deps from `domainServices`.
+  atMergeSyncDeps?: AtMergeSyncDeps
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -527,41 +530,6 @@ export function createApp(
   }
 
   /**
-   * MCP tool caller for the at-merge webhook handler.
-   *
-   * Thin adapter over the shared {@link callMcp} helper (mt#1821) — preserves
-   * the legacy `string | null` return shape so the at-merge handler callsites
-   * don't change. The shared helper performs the MCP initialize handshake
-   * and caches the session id; without it the server rejected every
-   * `tools/call` with `-32600 "first request must be initialize"` and the
-   * at-merge state-sync silently no-op'd.
-   *
-   * Timeout: 15s, matching the prior in-file `AbortController` + `setTimeout`
-   * implementation (per PR #1010 R1 — without a timeout, a hung MCP call
-   * kept the detached promise in `inflight` indefinitely). Passed explicitly
-   * so any future change to the helper's default does not silently regress
-   * the inflight-drain behavior on shutdown.
-   *
-   * Observability: `callMcp` emits structured `log.warn` events with the
-   * `at_merge_handler.mcp` prefix; the legacy
-   * `at_merge_handler.mcp_fetch_error` event is preserved.
-   */
-  async function callMcpToolLocal(
-    mcpUrl: string,
-    mcpToken: string,
-    toolName: string,
-    args: Record<string, unknown>
-  ): Promise<string | null> {
-    const result = await callMcp(
-      toolName,
-      args,
-      { mcpUrl, mcpToken },
-      { logPrefix: "at_merge_handler.mcp", timeoutMs: 15_000 }
-    );
-    return result.ok ? result.contentText : null;
-  }
-
-  /**
    * Schedule a review as a detached promise. Calling code returns 200
    * immediately — never await this.
    *
@@ -789,206 +757,6 @@ export function createApp(
     );
   }
 
-  /**
-   * Call the Minsky MCP to apply post-merge state sync for a task.
-   *
-   * First looks up the session by taskId, then calls
-   * session.apply_post_merge_state_sync with the session ID.
-   * Errors are non-fatal — the merge-state sweeper will catch misses.
-   */
-  async function runMergeStateSyncViaTaskId(
-    mcpUrl: string,
-    mcpToken: string,
-    taskId: string,
-    mergeSha: string | undefined,
-    mergedAt: string | undefined,
-    deliveryId: string
-  ): Promise<void> {
-    // Look up session by taskId.
-    const sessionLookupText = await callMcpToolLocal(mcpUrl, mcpToken, "session.get", {
-      task: taskId,
-    });
-
-    if (!sessionLookupText) {
-      log.warn("at_merge_handler.session_lookup_failed", {
-        event: "at_merge_handler.session_lookup_failed",
-        delivery_id: deliveryId,
-        taskId,
-        reason: "no_content",
-      });
-      return;
-    }
-
-    let sessionId: string | null = null;
-    try {
-      const parsed = JSON.parse(sessionLookupText) as {
-        success?: boolean;
-        session?: { sessionId?: string };
-        sessionId?: string;
-      };
-      sessionId = parsed.session?.sessionId ?? parsed.sessionId ?? null;
-    } catch {
-      log.warn("at_merge_handler.session_lookup_parse_error", {
-        event: "at_merge_handler.session_lookup_parse_error",
-        delivery_id: deliveryId,
-        taskId,
-      });
-      return;
-    }
-
-    if (!sessionId) {
-      log.warn("at_merge_handler.session_not_found", {
-        event: "at_merge_handler.session_not_found",
-        delivery_id: deliveryId,
-        taskId,
-      });
-      return;
-    }
-
-    // Call apply_post_merge_state_sync. The MCP command reads `params.sessionId`
-    // (not `params.session`) — passing the wrong key throws ResourceNotFoundError
-    // at runtime. PR #1010 R2 fix.
-    const syncArgs: Record<string, unknown> = {
-      sessionId,
-      trigger: "webhook",
-    };
-    if (mergeSha) syncArgs["mergeSha"] = mergeSha;
-    if (mergedAt) syncArgs["mergedAt"] = mergedAt;
-
-    // PR #1121 R1 BLOCKING #1: spec requires fix-or-retry, not observability
-    // alone. Retry the apply_post_merge_state_sync MCP call with bounded
-    // backoff when it reports partial failure. The function is idempotent, so
-    // retries are safe; success-path semantics are unchanged (no retry when
-    // the first call succeeds). Max wall-clock ~13s (1+3+9), well under
-    // Railway's webhook-response budget.
-    //
-    // The sweeper (mt#1752) still backstops within 10 min if all retries are
-    // exhausted; the in-band retry covers the immediate window so the missed
-    // sync doesn't accumulate operator-visible drift.
-    const RETRY_DELAYS_MS = [1_000, 3_000, 9_000];
-    const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
-
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const syncText = await callMcpToolLocal(
-        mcpUrl,
-        mcpToken,
-        "session.apply_post_merge_state_sync",
-        syncArgs
-      );
-
-      if (!syncText) {
-        // Tool unavailable on every attempt would be the same outcome; no
-        // point retrying. The sweeper picks this up.
-        log.warn("at_merge_handler.sync_tool_unavailable", {
-          event: "at_merge_handler.sync_tool_unavailable",
-          delivery_id: deliveryId,
-          taskId,
-          sessionId,
-          attempt,
-          message:
-            "session.apply_post_merge_state_sync returned no content. " +
-            "The merge-state sweeper will catch this.",
-        });
-        return;
-      }
-
-      // PR #1121 R1 BLOCKING #2: treat JSON parse failure as indeterminate, NOT
-      // success. The handler's decision gate is sensitive to strict JSON; a
-      // non-JSON response (or unexpected shape) must not silently emit
-      // sync_complete.
-      let parsedSync: Record<string, unknown> | null = null;
-      try {
-        parsedSync = JSON.parse(syncText) as Record<string, unknown>;
-      } catch (parseErr) {
-        const errMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
-        log.warn("at_merge_handler.sync_parse_error", {
-          event: "at_merge_handler.sync_parse_error",
-          delivery_id: deliveryId,
-          taskId,
-          sessionId,
-          attempt,
-          error: errMsg,
-          message:
-            "apply_post_merge_state_sync returned non-JSON or malformed response. " +
-            "Treating as indeterminate (not success). The merge-state sweeper will backstop.",
-        });
-        return;
-      }
-
-      // Extract partial-failure signals. Prefer the top-level `partialFailure`
-      // boolean (PR #1121); fall back to the individual error fields when
-      // older MCP responses don't yet include the boolean.
-      const sessionUpdateError =
-        typeof parsedSync.sessionUpdateError === "string"
-          ? parsedSync.sessionUpdateError
-          : undefined;
-      const taskUpdateError =
-        typeof parsedSync.taskUpdateError === "string" ? parsedSync.taskUpdateError : undefined;
-      const partialFailure =
-        parsedSync.partialFailure === true ||
-        sessionUpdateError !== undefined ||
-        taskUpdateError !== undefined;
-
-      // Also require an affirmative `success: true` for sync_complete — if the
-      // response lacks the field entirely (e.g., a schema-drift response shape),
-      // treat as indeterminate rather than implicit success.
-      const success = parsedSync.success === true;
-
-      if (!partialFailure && success) {
-        log.info("at_merge_handler.sync_complete", {
-          event: "at_merge_handler.sync_complete",
-          delivery_id: deliveryId,
-          taskId,
-          sessionId,
-          mergeSha,
-          mergedAt,
-          attempt,
-        });
-        return;
-      }
-
-      // Partial failure or missing success affirmation. Retry if attempts remain.
-      const attemptsRemaining = MAX_ATTEMPTS - 1 - attempt;
-      if (attemptsRemaining > 0) {
-        const delayMs = RETRY_DELAYS_MS[attempt] ?? 0;
-        log.warn("at_merge_handler.sync_partial_failure_retry", {
-          event: "at_merge_handler.sync_partial_failure_retry",
-          delivery_id: deliveryId,
-          taskId,
-          sessionId,
-          mergeSha,
-          mergedAt,
-          attempt,
-          attemptsRemaining,
-          delayMs,
-          sessionUpdateError,
-          taskUpdateError,
-          missingSuccess: !success,
-        });
-        await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-        continue;
-      }
-
-      // All attempts exhausted. The sweeper (mt#1752) still backstops.
-      log.error("at_merge_handler.sync_retry_exhausted", {
-        event: "at_merge_handler.sync_retry_exhausted",
-        delivery_id: deliveryId,
-        taskId,
-        sessionId,
-        mergeSha,
-        mergedAt,
-        attempts: MAX_ATTEMPTS,
-        sessionUpdateError,
-        taskUpdateError,
-        missingSuccess: !success,
-        message:
-          "apply_post_merge_state_sync reported partial failure on every retry. " +
-          "The merge-state sweeper will backstop on its next cycle (mt#1752).",
-      });
-      return;
-    }
-  }
-
   for (const action of REVIEW_TRIGGER_ACTIONS) {
     webhooks.on(`pull_request.${action}`, async ({ id, payload }) => {
       await handlePullRequestEvent(payload as PullRequestPayload, id, action);
@@ -1133,13 +901,14 @@ export function createApp(
    * Gate: only fire when pull_request.merged === true (closed-and-merged).
    * A PR closed without merge (e.g., rejected) does not trigger state sync.
    *
-   * Implementation: call the Minsky MCP session.apply_post_merge_state_sync
-   * tool via the same HTTP pattern as the PR-watch and Asks-reconcile schedulers.
-   * The MCP server owns the domain logic; this handler is a thin trigger layer.
+   * Implementation: `runAtMergeStateSync` (at-merge-sync.ts) resolves the
+   * session through the domain session provider and calls
+   * `applyPostMergeStateSync` directly — the same seam the merge-state sweeper
+   * uses. Until mt#2842 this went over HTTP to the hosted Minsky MCP server.
    *
-   * Task-lookup path: head branch `task/mt-N` → taskId → sessionId via Minsky
-   * MCP session.getByTaskId. If head branch doesn't match the task-branch
-   * pattern, we log and return without error (may be a non-Minsky PR).
+   * Task-lookup path: head branch `task/mt-N` → taskId → sessionId via
+   * `sessionProvider.getSessionByTaskId`. If head branch doesn't match the
+   * task-branch pattern, we log and return without error (may be a non-Minsky PR).
    *
    * TOCTOU analysis (§7b):
    * - Read atomicity: the payload carries merged=true already when we read it.
@@ -1199,29 +968,35 @@ export function createApp(
       return;
     }
 
-    // Call applyPostMergeStateSync via Minsky MCP (fire-and-forget, detached).
-    // The MCP path keeps the domain logic in Minsky core, not the reviewer service.
-    if (!cfg.mcpUrl || !cfg.mcpToken) {
-      log.warn("at_merge_handler.mcp_not_configured", {
-        event: "at_merge_handler.mcp_not_configured",
+    // Apply the post-merge state sync through the domain services
+    // (fire-and-forget, detached).
+    const syncDeps: AtMergeSyncDeps | undefined =
+      atMergeSyncDeps ??
+      (domainServices
+        ? {
+            sessionProvider: domainServices.sessionProvider,
+            taskService: domainServices.taskService,
+          }
+        : undefined);
+    if (!syncDeps) {
+      log.warn("at_merge_handler.domain_services_unavailable", {
+        event: "at_merge_handler.domain_services_unavailable",
         delivery_id: deliveryId,
         pr: prNumber,
         taskId,
         message:
-          "MINSKY_MCP_URL or MINSKY_MCP_AUTH_TOKEN not set — cannot call apply_post_merge_state_sync. " +
-          "The merge-state sweeper will catch this when it next runs.",
+          "The domain container did not boot, so the post-merge state sync cannot run. " +
+          "Look for domain_container_boot_failed at startup.",
       });
       return;
     }
 
-    const syncPromise: Promise<void> = runMergeStateSyncViaTaskId(
-      cfg.mcpUrl,
-      cfg.mcpToken,
+    const syncPromise: Promise<void> = runAtMergeStateSync(syncDeps, {
       taskId,
       mergeSha,
       mergedAt,
-      deliveryId
-    ).catch((err: unknown) => {
+      deliveryId,
+    }).catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
       log.error("at_merge_handler.sync_error", {
         event: "at_merge_handler.sync_error",
