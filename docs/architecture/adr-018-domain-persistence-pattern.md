@@ -22,19 +22,18 @@ has accreted 3+ divergent persistence idioms with no ADR declaring a canonical o
 
 ### Why the divergence exists (it is drift, not principled need)
 
-The `getStorage()` / `DatabaseStorage` layer was built at genesis (mt#091) to abstract
-**three** session-storage backends: JSON-file, SQLite, and Postgres. `SessionDbState = {sessions: []}`
-is the JSON-file blob shape. The JSON/file backend was later deleted (#402 "Remove JSON
-sessiondb backend entirely" + mt#714), so the portability rationale for the `DatabaseStorage`
-abstraction evaporated — yet sessions were never migrated off it. ADR-002 then introduced the
-capability-based provider, wrapped the old storage layer as the base `getStorage()` tier, and
-new domains (ask, pr-watch) adopted the modern `Drizzle*Repository + Fake` pattern. Sessions
-remain on the obsolete mt#091-era layer. mt#1610 began a `sessiondb`->`persistence` rename but
-left `session-db-adapter` and a misleading "Session provider unavailable... restart with /mcp"
-error in place.
+The `getStorage()` / `DatabaseStorage` layer exists to abstract **three** session-storage
+backends: JSON-file, SQLite, and Postgres. `SessionDbState = {sessions: []}` is the JSON-file
+blob shape. The JSON/file backend has since been deleted, so the portability rationale for the
+`DatabaseStorage` abstraction no longer holds — yet sessions were never migrated off it. ADR-002
+introduced the capability-based provider and wrapped the old storage layer as the base
+`getStorage()` tier, and new domains (ask, pr-watch) adopted the modern `Drizzle*Repository + Fake`
+pattern. Sessions remain on the older layer, with `session-db-adapter` and a misleading
+"Session provider unavailable... restart with /mcp" error still in place after a partial
+`sessiondb`->`persistence` rename.
 
 **Conclusion:** the portable `DatabaseStorage` layer guards against a backend (JSON/file) that
-was removed years ago. The divergence is drift with an obsolete historical justification.
+no longer exists. The divergence is drift with an obsolete historical justification.
 
 ### Investigation findings (2026-06-08; evidence in `## Cross-references`)
 
@@ -116,9 +115,9 @@ session island is the lone exception, not a load-bearing capability.
 consistent with Minsky already requiring hosted-service access (AI providers, the forge) and with
 `decision-defaults.mdc §Datastores`. A bare install with no Postgres connection should fail with a
 clear "configure Postgres" error, not silently fall back to a local SQLite file. The SQLite-backend
-removal is tracked in **mt#2339**. If a zero-dependency offline / single-binary local story is ever
+removal is a follow-up item (below). If a zero-dependency offline / single-binary local story is ever
 wanted, the vehicle is **PGlite** (embedded WASM Postgres — same `pg-core` dialect, pgvector-capable),
-tracked in **mt#434** — not SQLite, and not the mt#091-era `DatabaseStorage` abstraction.
+a separate follow-up — not SQLite, and not the `DatabaseStorage` abstraction.
 
 ## Consequences
 
@@ -130,39 +129,38 @@ tracked in **mt#434** — not SQLite, and not the mt#091-era `DatabaseStorage` a
 - Session tests gain a real `FakeSessionProvider` (DI fake) instead of routing through
   `DatabaseStorage` machinery.
 - The misleading `createSessionProvider` "restart with /mcp" error is removed in the same migration
-  (coordinates with mt#2323).
+  (coordinating with the forge\_\* DI work that touches the bare `createSessionProvider`).
 
 **Harder / committed:**
 
-- A Postgres connection becomes required (SQLite removed, mt#2339). In practice this removes an
-  already-dead path — SQLite was unused (prod + the principal's config + CI all run Postgres or
-  in-memory fakes) and already broken for the modern repos. The deferred offline option is PGlite
-  (mt#434), not SQLite.
+- A Postgres connection becomes required (SQLite removed). In practice this removes an
+  already-dead path — SQLite is unused (prod + the principal's config + CI all run Postgres or
+  in-memory fakes) and already broken for the modern repos. The deferred offline option is PGlite,
+  not SQLite.
 - The migration touches the hot session-CRUD path; it must preserve `SessionProviderInterface`
   behavior exactly and land behind full session-lifecycle tests (complete-alignment-before-deletion
   discipline — align + verify, then delete).
 - Transcripts remain non-conforming until their abstraction-extraction task lands; the ADR
   accepts a known, tracked exception rather than forcing a low-fidelity fake.
 
-**Follow-up tasks produced by this ADR** (filed as children of mt#2328):
+**Follow-up work produced by this ADR:**
 
-1. **mt#2329** — Migrate sessions to `DrizzleSessionRepository` + `FakeSessionProvider`; delete the
+1. Migrate sessions to `DrizzleSessionRepository` + `FakeSessionProvider`; delete the
    `DatabaseStorage` layer (~1,834 LOC); remove the misleading provider error string.
-2. **mt#2330** — Extract `DrizzleTaskRepository` behind `MinskyBackendDb` (minsky-backend internals).
-3. **mt#2331** — Introduce a `TranscriptSearchRepository` abstraction so transcripts can adopt the
+2. Extract `DrizzleTaskRepository` behind `MinskyBackendDb` (minsky-backend internals).
+3. Introduce a `TranscriptSearchRepository` abstraction so transcripts can adopt the
    pattern (owner of the transcripts exclusion).
-4. **mt#2332** — (Lower priority) Name the memory/similarity CRUD seam `*Repository` for consistency.
-5. **mt#2339** — Remove the SQLite persistence backend; require Postgres (the §SQLite-consequence
-   decision; coordinates with mt#2329 — they share `sqlite-storage.ts` + the dual `session-schema.ts`).
+4. (Lower priority) Name the memory/similarity CRUD seam `*Repository` for consistency.
+5. Remove the SQLite persistence backend; require Postgres (the §SQLite-consequence
+   decision; coordinates with item 1 — they share `sqlite-storage.ts` + the dual `session-schema.ts`).
 
 ## Cross-references
 
 - **Extends:** ADR-002 (persistence-provider architecture — the provider layer this builds on).
-- **Related tasks:** mt#2328 (this investigation + ADR); mt#434 (SQLite->PGlite, the separate
-  local-backend decision the SQLite consequence defers to); mt#2323 (forge\_\* DI / bare
-  `createSessionProvider` + misleading error string); mt#1610 (partial `sessiondb`->`persistence`
-  rename); mt#091 (genesis 3-backend storage), #402 / mt#714 (JSON backend removal),
-  mt#407 / mt#761 / mt#690 (ADR-002 integration), mt#2108 (domain-package extraction).
+- **Related work:** the SQLite->PGlite local-backend decision the SQLite consequence defers to;
+  the forge\_\* DI work (bare `createSessionProvider` + misleading error string); the partial
+  `sessiondb`->`persistence` rename; the original three-backend session storage and the JSON
+  backend removal; the ADR-002 integration work; the domain-package extraction.
 - **Memory:** `df19d9e1` (Postgres-via-Supabase default datastore — ADR-002 builds on it);
   `70b595dc` (vector/search index is derived data — informs the transcripts/vector treatment,
   ADR-013); `021b612a` (architecture patterns — "no DI fallbacks", "complete alignment before
