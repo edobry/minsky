@@ -57,11 +57,13 @@ const STUB_REVIEW_RESULT: ReviewResult = {
   tier: 3,
 };
 
-/** Build a minimal pull_request.opened payload. */
-function buildPRPayload(overrides: Partial<{ draft: boolean; prNumber: number }> = {}): string {
-  const { draft = false, prNumber = 42 } = overrides;
+/** Build a minimal pull_request payload. */
+function buildPRPayload(
+  overrides: Partial<{ action: string; draft: boolean; prNumber: number }> = {}
+): string {
+  const { action = "opened", draft = false, prNumber = 42 } = overrides;
   return JSON.stringify({
-    action: "opened",
+    action,
     pull_request: {
       number: prNumber,
       user: { login: "author" },
@@ -212,6 +214,42 @@ describe("webhook handler", () => {
 
     // Wait for the review to have been kicked off (resolveReview will be called)
     await reviewStarted;
+  });
+
+  async function deliverReadiness(draft: boolean, headSha = "abc123") {
+    const reviews: Array<{ pr: number; sha?: string }> = [];
+    const { server: reviewer } = createApp(
+      BASE_CONFIG,
+      async (_cfg, _owner, _repo, pr, _author, _id, sha) => {
+        reviews.push({ pr, sha });
+        return STUB_REVIEW_RESULT;
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ state: "open", draft, headSha })
+    );
+    try {
+      const url = `http://localhost:${reviewer.port}`;
+      const response = await sendWebhook(url, buildPRPayload({ action: "ready_for_review" }));
+      expect(response.status).toBe(200);
+      return reviews;
+    } finally {
+      reviewer.stop(true);
+    }
+  }
+
+  test("reviews the existing head exactly once when a draft becomes ready without a push", async () => {
+    expect(await deliverReadiness(false)).toEqual([{ pr: 42, sha: "abc123" }]);
+  });
+
+  test("ignores a delayed readiness event after conversion back to draft on the same head", async () => {
+    expect(await deliverReadiness(true)).toEqual([]);
+  });
+
+  test("ignores a delayed readiness event for a superseded head", async () => {
+    expect(await deliverReadiness(false, "def456")).toEqual([]);
   });
 
   test("responds 400 when signature header is absent", async () => {
@@ -585,6 +623,48 @@ describe("drain gate rejects new webhook work (mt#2799 SC#2)", () => {
 // ---------------------------------------------------------------------------
 
 describe("pre-ACK webhook persistence (mt#2799 SC#3)", () => {
+  test("leaves a signed readiness delivery recoverable when the GitHub lookup fails", async () => {
+    const outcomes: string[] = [];
+    const db = {
+      insert: () => ({
+        values: ({ outcome }: { outcome: string }) => ({
+          onConflictDoNothing: async () => outcomes.push(outcome),
+        }),
+      }),
+      update: () => ({
+        set: ({ outcome }: { outcome: string }) => ({
+          where: async () => outcomes.push(outcome),
+        }),
+      }),
+    };
+    let reviews = 0;
+    const { server } = createApp(
+      BASE_CONFIG,
+      async () => {
+        reviews++;
+        return STUB_REVIEW_RESULT;
+      },
+      db as unknown as Parameters<typeof createApp>[2],
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error("GitHub 502");
+      }
+    );
+    try {
+      const res = await sendWebhook(
+        `http://localhost:${server.port}`,
+        buildPRPayload({ action: "ready_for_review" })
+      );
+      expect(outcomes).toEqual(["received"]);
+      expect(reviews).toBe(0);
+      expect(res.status).toBe(503);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("recordWebhookReceipt is AWAITED before the 200 response returns", async () => {
     let insertSettled = false;
 
