@@ -4,7 +4,16 @@
 
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
-import { openSync, writeSync, closeSync, writeFileSync } from "fs";
+import {
+  appendFileSync,
+  closeSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeSync,
+} from "fs";
+import { join } from "path";
 import { safeTruncate } from "../../src/utils/safe-truncate";
 
 const COLORS: [number, number, number][] = [
@@ -63,8 +72,83 @@ function emitITermEscapes(taskId: string, title: string): void {
   }
 }
 
+/** A subagent transcript older than this cannot be the one that just called session_start. */
+const SUBAGENT_TRANSCRIPT_RECENCY_MS = 15 * 60 * 1000;
+
+/**
+ * Whether `toolUseId` appears in a recently-written transcript under
+ * `<transcript dir>/<session>/subagents/` — positive evidence that a subagent,
+ * not the conversation itself, made the call. Any read failure answers false,
+ * which falls back to the pre-mt#5289 behaviour (label written).
+ */
+export function toolUseInSubagentTranscript(
+  transcriptPath: string,
+  toolUseId: string,
+  nowMs: number = Date.now()
+): boolean {
+  const subagentDir = join(transcriptPath.replace(/\.jsonl$/, ""), "subagents");
+  try {
+    for (const name of readdirSync(subagentDir)) {
+      if (!name.endsWith(".jsonl")) continue;
+      const file = join(subagentDir, name);
+      if (nowMs - statSync(file).mtimeMs > SUBAGENT_TRANSCRIPT_RECENCY_MS) continue;
+      if (readFileSync(file, "utf8").includes(`"${toolUseId}"`)) return true;
+    }
+  } catch {
+    // intentional-swallow: no subagents directory (the common case) or an unreadable file means "no evidence of a subagent"
+  }
+  return false;
+}
+
+/**
+ * Why this invocation must write no session label, or null when it may.
+ *
+ * mt#5289: the label file is keyed on `session_id`, which a subagent's hook
+ * payload shares with its parent conversation, so a subagent's `session_start`
+ * would retitle the PARENT. Whether a subagent's PostToolUse payload carries
+ * `agent_id` has not been observed directly, so four independent signals are
+ * checked and any one suffices.
+ */
+export function labelSkipReason(
+  input: Pick<ToolHookInput, "agent_id" | "transcript_path" | "tool_use_id">,
+  env: Record<string, string | undefined> = process.env,
+  nowMs: number = Date.now()
+): string | null {
+  if (input.agent_id) return `subagent session_start (agent_id ${input.agent_id})`;
+  if (env.CLAUDE_AGENT_ID) return `subagent session_start (CLAUDE_AGENT_ID ${env.CLAUDE_AGENT_ID})`;
+  const transcriptPath = input.transcript_path;
+  if (!transcriptPath) return null;
+  if (transcriptPath.includes("/subagents/")) {
+    return "subagent session_start (transcript_path is a subagent transcript)";
+  }
+  if (input.tool_use_id && toolUseInSubagentTranscript(transcriptPath, input.tool_use_id, nowMs)) {
+    return `subagent session_start (tool_use_id ${input.tool_use_id} found in a subagent transcript)`;
+  }
+  return null;
+}
+
+/**
+ * One record of the label file. APPENDED, not overwritten (mt#5289): a turn
+ * that starts several workspaces leaves several records, and
+ * `auto-session-title.ts` titles the conversation only when they name a single
+ * task. The leading newline keeps a record boundary after a label written
+ * without a trailing one — the cockpit writer's single-object form.
+ */
+export function sessionLabelLine(taskId: string, title: string): string {
+  return `\n${JSON.stringify({ taskId, title })}\n`;
+}
+
 async function main(): Promise<void> {
   const input = await readInput<ToolHookInput>();
+
+  const skipReason = labelSkipReason(input);
+  if (skipReason) {
+    // Named skip, like the no-task-id skip below: a bare exit is
+    // indistinguishable from "ran fine, nothing to label". The iTerm escapes
+    // are skipped too — a subagent shares its parent's terminal tab.
+    process.stderr.write(`[post-session-start] skipped: ${skipReason} — no label emitted\n`);
+    process.exit(0);
+  }
 
   // Resolve the task id, preferring the result payload but NOT depending on it.
   //
@@ -138,7 +222,7 @@ async function main(): Promise<void> {
   // Write state file for auto-session-title hook
   const labelFile = `/tmp/claude-session-label-${sessionId}.json`;
   try {
-    writeFileSync(labelFile, JSON.stringify({ taskId, title }), "utf8");
+    appendFileSync(labelFile, sessionLabelLine(taskId, title), "utf8");
   } catch {
     // Silently ignore write errors
   }
@@ -146,4 +230,8 @@ async function main(): Promise<void> {
   process.exit(0);
 }
 
-main().catch(() => process.exit(0));
+// Entrypoint guard (mt#5289): importing this module for its exported helpers
+// must not read stdin; same gate as `auto-session-title.ts` (mt#2835).
+if (import.meta.main) {
+  main().catch(() => process.exit(0));
+}
