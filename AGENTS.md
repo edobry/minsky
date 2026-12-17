@@ -1676,7 +1676,7 @@ which is the growth the consolidation exists to stop.
   indistinguishable. In Markdown-family files an isolated marker inside a fenced block is exempt so
   docs can quote one, but a COMPLETE block fires even fenced.
   `MINSKY_SKIP_CONFLICT_MARKER_CHECK`.
-- **Doc task-ID** (mt#5268) — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`. Held out: ADRs, `docs/{rules-rationale,architecture/hooks,evidence,incidents,research,spikes}/`. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
+- **Doc task-ID** (mt#5268) — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`, with no document-type exclusions. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
 - **False `[no-deploy-impact]` claim** (mt#4397) — a COMMIT-MSG hook, not pre-commit: git gives the
   message only to `commit-msg`, which also runs AFTER the regeneration-and-re-stage steps, so the
   staged set it reads is the one that ships. Denies when the message asserts the tag and
@@ -2417,10 +2417,12 @@ Full rationale, family kinship, and origin incident: `docs/rules-rationale/work-
 
 ## Temporary mechanism budget
 
-When a memory entry, skill, doc, or comment encodes a mechanism as **"temporary," "escape hatch," "workaround," "interim,"** or **"until X ships,"** it MUST cite both:
+When a memory entry, skill, rule, spec, or code comment encodes a mechanism as **"temporary," "escape hatch," "workaround," "interim,"** or **"until X ships,"** it MUST cite both:
 
 1. A **tracking task** (the structural fix that retires the mechanism), AND
 2. An **escalation threshold** — a count, time window, or both — at which the mechanism's continued use indicates the temporary framing has failed.
+
+Reader-facing docs (READMEs, `DEPLOY.md`, `docs/**`) carry no task IDs: they state the limitation plainly ("not handled yet: …") and the task system holds the tracking link.
 
 When the threshold is exceeded, surface a reprioritization prompt (escalation packaging per `humility.mdc`) rather than continuing to apply the workaround silently. Memory describing the world is not a substitute for memory acting on it: an "escape hatch fires once a quarter" memory and an "escape hatch fires daily" memory have the same shape unless the budget is encoded.
 

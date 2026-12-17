@@ -20,34 +20,16 @@ Stateless Node service. Railway is the documented default because webhooks are f
 
 ### Live Railway settings (operator)
 
-> **Verified 2026-08-25 — step 1 DONE, step 2 UNVERIFIED. Settles with: per-step, below.**
->
-> Per `documentation-taxonomy.mdc §Operator-instruction blocks carry a verification stamp`, an
-> instruction has two truth-values and this block's differ, so read the per-step status below
-> before acting on either. Both steps' mechanisms are correct; only their status differs.
->
-> - **Step 1 (Source flip) — mechanism correct, already performed.** Do not redo it. The live
->   service deploys from an image. Settles with:
->   `railway deployment list --json --service 3913e8a4-81ab-465a-aad8-b76b5e3f66ed --environment b3ea3f5d-8560-40ea-8824-17fe3ca0b32a | jq -r '.[0].meta.image'`
->   — a non-null image means the flip is in effect. The `--environment` flag is REQUIRED:
->   without it the CLI falls back to the linked context, which may target a different
->   environment and produce a false read. This command matches the one in `infra/index.ts`'s
->   stamp character-for-character once that comment's `//` wrapping is removed, deliberately —
->   a settler that differs between two artifacts is not deterministic, which is the property
->   the convention exists to provide.
->   Corroborating: reviewer deploys correspond 1:1 with `deploy-reviewer.yml` runs and not with
->   every commit to `main`, so Railway's native repo trigger is not firing — which is what
->   step 1's own "confirm the trigger is actually gone" clause asks for.
-> - **Step 2 (`pulumi up` reconcile) — mechanism correct, status unverified.** No check has
->   established whether Pulumi state matches the live service. Settles with a TARGETED
->   `pulumi preview --target 'urn:pulumi:prod::minsky-infra::railway:index/service:Service::reviewer'`
->   — targeted, not blanket: a blanket `prod` preview proposes unrelated changes, including
->   creating a duplicate `cockpit-preview` service.
->
-> The step-1 dashboard flip is a manual setting that nothing yet checks for drift or removes.
-> If that changes, step 1's mechanism becomes false and this stamp must be rewritten. The step
-> text below describes what the mechanism requires; this stamp records STATUS beside it, not
-> instead of it.
+Two checks tell you where the live service stands:
+
+- **Source setting.** To check the live service deploys from an image, run
+  `railway deployment list --json --service 3913e8a4-81ab-465a-aad8-b76b5e3f66ed --environment b3ea3f5d-8560-40ea-8824-17fe3ca0b32a | jq -r '.[0].meta.image'`.
+  A non-null image means the flip in step 1 below is in effect. The `--environment` flag is required: without it the CLI falls back to the linked context, which may target a different environment and give a false read.
+- **Pulumi state.** To check whether Pulumi state matches the live service, run a targeted
+  `pulumi preview --target 'urn:pulumi:prod::minsky-infra::railway:index/service:Service::reviewer'`.
+  Target the service rather than previewing the whole `prod` stack: a blanket preview proposes unrelated changes, including creating a duplicate `cockpit-preview` service.
+
+The step 1 dashboard flip is a manual setting that nothing checks for drift or removes.
 
 Config-as-code declares the deploy target but does not change the live service. Two live Railway steps are manual (no live dashboard/API mutation comes from the repo):
 

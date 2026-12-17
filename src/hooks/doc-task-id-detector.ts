@@ -10,10 +10,8 @@
  * What counts as reader-facing (`isReaderFacingDocPath`):
  *  - every `README.md` and `DEPLOY.md` in the repo, and
  *  - every Markdown file under `docs/`,
- * except the categories whose purpose is to record why and when something was
- * decided: ADRs (`docs/architecture/adr-*.md`), `docs/rules-rationale/`,
- * `docs/architecture/hooks/`, `docs/evidence/`, `docs/incidents/`,
- * `docs/research/`, `docs/spikes/`. Dependency and generated
+ * with no exclusions by document type: ADRs, rationale, incident, evidence,
+ * research and spike docs are covered like any other. Dependency and generated
  * output directories are never scanned.
  *
  * The check reads only the ADDED lines of the staged diff, so it blocks a new
@@ -23,10 +21,6 @@
  *
  * A rename is read as a delete plus an add, so IDs a file carries into scope
  * (for example by moving into `docs/`) are checked too.
- *
- * The three held-out subtrees beyond the ADR/rationale/hooks/evidence set
- * (`docs/incidents/`, `docs/research/`, `docs/spikes/`) are excluded pending the
- * principal's ruling on whether history-recording docs count as reader-facing.
  *
  * Override: `MINSKY_HOOK_OVERRIDE=doc-task-id-check` (or `all`), the canonical
  * form shared with the hook dispatcher.
@@ -49,23 +43,10 @@ const SKIPPED_DIR_SEGMENTS: readonly string[] = [
   "generated",
 ];
 
-const HELD_OUT_PREFIXES: readonly string[] = [
-  "docs/rules-rationale/",
-  "docs/architecture/hooks/",
-  "docs/evidence/",
-  "docs/incidents/",
-  "docs/research/",
-  "docs/spikes/",
-];
-
-const ADR_RE = /^docs\/architecture\/adr-[^/]*\.md$/;
-
 /** True when `filePath` (repo-relative, forward slashes) is a reader-facing doc. */
 export function isReaderFacingDocPath(filePath: string): boolean {
   const segments = filePath.split("/");
   if (segments.some((s) => SKIPPED_DIR_SEGMENTS.includes(s))) return false;
-  if (HELD_OUT_PREFIXES.some((p) => filePath.startsWith(p))) return false;
-  if (ADR_RE.test(filePath)) return false;
   const base = segments[segments.length - 1] ?? "";
   if (base === "README.md" || base === "DEPLOY.md") return true;
   return filePath.startsWith("docs/") && base.endsWith(".md");

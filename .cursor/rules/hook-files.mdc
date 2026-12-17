@@ -50,7 +50,7 @@ which is the growth the consolidation exists to stop.
   indistinguishable. In Markdown-family files an isolated marker inside a fenced block is exempt so
   docs can quote one, but a COMPLETE block fires even fenced.
   `MINSKY_SKIP_CONFLICT_MARKER_CHECK`.
-- **Doc task-ID** (mt#5268) — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`. Held out: ADRs, `docs/{rules-rationale,architecture/hooks,evidence,incidents,research,spikes}/`. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
+- **Doc task-ID** (mt#5268) — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`, with no document-type exclusions. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
 - **False `[no-deploy-impact]` claim** (mt#4397) — a COMMIT-MSG hook, not pre-commit: git gives the
   message only to `commit-msg`, which also runs AFTER the regeneration-and-re-stage steps, so the
   staged set it reads is the one that ships. Denies when the message asserts the tag and

@@ -24,14 +24,14 @@ describe("isReaderFacingDocPath", () => {
     expect(isReaderFacingDocPath("docs/architecture/overview.md")).toBe(true);
   });
 
-  test("excludes the held-out decision-record categories", () => {
-    expect(isReaderFacingDocPath("docs/architecture/adr-022-terminology.md")).toBe(false);
-    expect(isReaderFacingDocPath("docs/rules-rationale/communication-contract.md")).toBe(false);
-    expect(isReaderFacingDocPath("docs/architecture/hooks/block-git-gh-cli.md")).toBe(false);
-    expect(isReaderFacingDocPath("docs/evidence/mt-4238/README.md")).toBe(false);
-    expect(isReaderFacingDocPath("docs/incidents/2026-05-20-x.md")).toBe(false);
-    expect(isReaderFacingDocPath("docs/research/mt1540-audit.md")).toBe(false);
-    expect(isReaderFacingDocPath("docs/spikes/mt3884-rust-shim/README.md")).toBe(false);
+  test("covers decision-record, incident, evidence, research and spike docs", () => {
+    expect(isReaderFacingDocPath("docs/architecture/adr-022-terminology.md")).toBe(true);
+    expect(isReaderFacingDocPath("docs/rules-rationale/communication-contract.md")).toBe(true);
+    expect(isReaderFacingDocPath("docs/architecture/hooks/block-git-gh-cli.md")).toBe(true);
+    expect(isReaderFacingDocPath("docs/evidence/mt-4238/README.md")).toBe(true);
+    expect(isReaderFacingDocPath("docs/incidents/2026-05-20-x.md")).toBe(true);
+    expect(isReaderFacingDocPath("docs/research/mt1540-audit.md")).toBe(true);
+    expect(isReaderFacingDocPath("docs/spikes/mt3884-rust-shim/README.md")).toBe(true);
   });
 
   test("excludes code, dependency and generated paths", () => {
@@ -50,7 +50,6 @@ describe("findAddedTaskIds", () => {
 
   test("does not fire on a file outside the list", () => {
     expect(findAddedTaskIds(diffFor("src/foo.ts", "// mt#1"))).toEqual([]);
-    expect(findAddedTaskIds(diffFor("docs/architecture/adr-001-x.md", "mt#1"))).toEqual([]);
   });
 
   test("ignores removed and context lines", () => {
