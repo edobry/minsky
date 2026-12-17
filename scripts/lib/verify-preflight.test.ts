@@ -514,9 +514,15 @@ describe("probeReachability (real fetch binding)", () => {
 
   it("classifies a listener that resets the socket as slow, not absent", async () => {
     // mt#4624's defect, against a REAL socket rather than an injected shape.
-    // `Bun.listen` + `terminate()` on open accepts the connection and tears it
-    // down, which is what produced the `ECONNRESET` observed in the wild — and it
-    // does so deterministically, unlike the ~1-in-5400 load-dependent original.
+    // `Bun.listen` accepts the connection and `terminate()` tears it down once
+    // the request bytes arrive, which produces the `ECONNRESET` observed in the
+    // wild on every run, unlike the ~1-in-5400 load-dependent original.
+    //
+    // The reset is in `data`, not `open`, on purpose (mt#5309): see the note on
+    // the canary's resetter below. A reset at accept can reach the client before
+    // its connect is seen to complete, and Bun then reports `ConnectionRefused`,
+    // which this probe classifies as `absent`. That case is real and is NOT
+    // covered by this test.
     //
     // Something IS listening here. Before this fix the probe reported `absent`,
     // which `verdictForReach` maps to `skip` + exit 0 — a check reported as
@@ -525,8 +531,7 @@ describe("probeReachability (real fetch binding)", () => {
       hostname: "127.0.0.1",
       port: 0,
       socket: {
-        open: (socket) => socket.terminate(),
-        data: () => {},
+        data: (socket) => socket.terminate(),
       },
     });
     try {
@@ -603,12 +608,20 @@ describe("Bun's error surface — canary for the isDefinitelyAbsent allowlist (m
   });
 
   it("emits ECONNRESET — NOT an absent code — when a listener resets the socket", async () => {
+    // The reset waits for the client's first bytes. Resetting in `open` races
+    // the client: the RST can arrive before the client's event loop has seen
+    // its own connect complete, and Bun then reports the CONNECT as failed —
+    // `ConnectionRefused`, the absent code this test exists to rule out.
+    // Measured with the reset in `open`, this test alone in its own process:
+    // 0 of 100 failed one at a time, 6 of 600 failed at 24 processes at once,
+    // and it failed `main` (run 50049342960) on a 4-core runner running four
+    // test processes. Once bytes have arrived the connect has necessarily
+    // completed, so the reset can only surface as a reset.
     const resetter = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
       socket: {
-        open: (socket) => socket.terminate(),
-        data: () => {},
+        data: (socket) => socket.terminate(),
       },
     });
     try {
