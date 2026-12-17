@@ -136,10 +136,10 @@ Implemented under the cockpit-daemon transcript-capture umbrella:
   watcher-side path, so the sweep is its ONLY mechanism. That asymmetry is a
   consequence of this ADR's decision rather than a departure from it.
 
-  A starved sweep costs the backfill freshness, not embeddings: one bounded run (2,000
-  candidates) has capacity for a median day's intake. At one point of measurement the backlog was
-  919 pending turns, with the nine prior days fully drained; that is an observation, not a
-  guarantee. A median does not bound peak intake, and a starved tick does not run at all.
+  A delayed backfill costs embedding freshness, not embeddings. One bounded run (2,000 candidates)
+  has capacity for a median day's intake; a median does not bound peak intake, and a tick that
+  never runs drains nothing. A single observation (919 pending turns, with the nine prior days
+  fully drained) is evidence of the capacity, not a guarantee of backlog size.
 
 - **The backfill is its own sweep:** the vector-only `index-embeddings` backfill has its own
   `createIntervalSweeper` registration, its own 10-minute cadence and its own 20-minute tick

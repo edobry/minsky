@@ -275,9 +275,9 @@ That is ~100ms/row with embeddings present and ~35ms/row without — so a 600-tu
 
 **Why.** The upsert changes `user_text`/`assistant_text`, so it cannot be a HOT update: each row's
 new tuple version must be inserted into every index on the table — the GIN index on the GENERATED
-`fts_text` column and, when the row already carries a vector, the HNSW index on `embedding`. The
-embedding column is never WRITTEN by extraction (the ADR's own preservation invariant), but its
-index is still MAINTAINED, which is where the ~3x gap between the two columns above comes from.
+`fts_text` column and, when the row already carries a vector, the HNSW index on `embedding`. Extraction
+never COMPUTES an embedding, and it preserves the existing vector when the text is unchanged
+(it nulls the vector when the text changes), but the HNSW index is still MAINTAINED, which is where the ~3x gap between the two columns above comes from.
 
 **What mis-costing it causes.** Sizing a chunk against Postgres's ~65535 bind-parameter ceiling (a
 limit this write never approaches) rather than against time fails on large sessions. A writer using
