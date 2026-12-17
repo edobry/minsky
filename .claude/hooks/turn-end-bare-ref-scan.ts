@@ -82,6 +82,7 @@ import { GUARD_REGISTRY, type DispatchContext, type GuardOutcome } from "./regis
 import { calibrationLogPath } from "./dispatcher";
 import { CAPTURE_SCHEMA_VERSION, captureArtifact } from "./judged-input-capture";
 import { collectShortIdBindings, extractAssistantText, extractFinalTurn } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import {
   partitionAuthorLinkedShortIds,
   scanMessage,
@@ -287,10 +288,7 @@ export async function run(
   ctx: DispatchContext
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [

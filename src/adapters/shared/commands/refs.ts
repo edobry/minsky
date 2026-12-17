@@ -21,9 +21,9 @@ import { describeContainerPersistenceUnavailability } from "./persistence-unavai
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { parseShortId, formatShortId } from "@minsky/domain/utils/short-id";
 import { UUID_RE } from "@minsky/shared/constants";
+import { trySqlDatabase } from "./resolve-sql-database";
 
 // ---------------------------------------------------------------------------
 // Ref classification
@@ -349,23 +349,6 @@ export async function resolveRefs(
 // Production resolvers
 // ---------------------------------------------------------------------------
 
-async function getDb(
-  container: AppContainerInterface | undefined
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-): Promise<any | null> {
-  if (!container?.has("persistence")) return null;
-  try {
-    const provider = container.get("persistence") as SqlCapablePersistenceProvider;
-    if (!provider.getDatabaseConnection) return null;
-    return (await provider.getDatabaseConnection()) ?? null;
-  } catch (err: unknown) {
-    log.warn("refs: could not resolve DB connection", {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
-}
-
 export function buildProductionResolvers(
   container: AppContainerInterface | undefined,
   repo: string | undefined
@@ -403,7 +386,7 @@ export function buildProductionResolvers(
         : { found: false };
     },
     async getAskState(id) {
-      const db = await getDb(container);
+      const db = await trySqlDatabase(container, "refs: could not resolve DB connection");
       if (!db) {
         throw new Error(
           `DB unavailable — ${await describeContainerPersistenceUnavailability(container, "refs")}`
@@ -424,7 +407,7 @@ export function buildProductionResolvers(
       };
     },
     async getMemoryState(id) {
-      const db = await getDb(container);
+      const db = await trySqlDatabase(container, "refs: could not resolve DB connection");
       if (!db) {
         throw new Error(
           `DB unavailable — ${await describeContainerPersistenceUnavailability(container, "refs")}`
@@ -438,7 +421,7 @@ export function buildProductionResolvers(
       return { found: true, status: memory.type, title: memory.name, uuid: memory.id };
     },
     async getWorkspaceState(id) {
-      const db = await getDb(container);
+      const db = await trySqlDatabase(container, "refs: could not resolve DB connection");
       if (!db) {
         throw new Error(
           `DB unavailable — ${await describeContainerPersistenceUnavailability(container, "refs")}`

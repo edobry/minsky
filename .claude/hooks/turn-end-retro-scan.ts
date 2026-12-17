@@ -51,6 +51,7 @@ import {
 import type { TriggerMatch } from "./retrospective-trigger-scanner";
 import { flagKey, readFlagged, turnKeyFor, writeFlagged } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Stop-event payload fields beyond the base `ClaudeHookInput` (hooks.md
@@ -145,10 +146,7 @@ export async function run(
   storeDir?: string
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
