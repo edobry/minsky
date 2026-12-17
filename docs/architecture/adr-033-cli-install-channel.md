@@ -103,7 +103,7 @@ somebody's memory.
 | **Staleness signal** | `.github/workflows/npm-staleness.yml`, daily; logic and threshold in `scripts/check-npm-staleness.ts`                |
 | **Version bump**     | manual today; automating it is not handled yet                                                                       |
 
-### The dev-suffix convention, which is what keeps this section from going stale
+### The dev-suffix convention, which is what keeps this section from going stale again
 
 main's `package.json` carries a **prerelease suffix** at all times (`0.2.1-dev.0` today). While it
 does, main can never equal a published version, so `npm view` and `package.json` cannot both read

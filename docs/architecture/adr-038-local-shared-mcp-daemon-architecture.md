@@ -2,25 +2,23 @@
 
 ## Status
 
-**Accepted** — 2026-08-06. Decided under mt#3808, the Phase-2 design step of mt#1713. Approved by
-the operator twice (ask#7151 — full build; ask#7273 — build it, measure a compiled shim first),
-and its first component has shipped and merged (mt#3812, PR #2820 — `minsky mcp shim`).
+**Accepted** — 2026-08-06. Approved by the operator twice (ask#7151 — full build; ask#7273 — build it,
+measure a compiled shim first), and its first component has shipped and merged (`minsky mcp shim`).
 
-**Update, 2026-08-09 (mt#3884):** the ~38MB shim figure below was measured against a Bun-based
-prototype; mt#3884 measured a minimal Rust equivalent of the same job at ~2.9–3.4MB — ≈12x
-smaller, confirming the ~38MB was mostly the interpreted runtime's floor rather than the shim's
-own work. The resource table and the "gives up roughly half" framing are updated below with both
-figures; the runtime recommendation to mt#3812 (stay on Bun for v1) follows the table. See
-https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §Rust shim measurement for the full method and raw
-samples.
+The ~38MB shim figure below was measured against a Bun-based prototype; a minimal Rust equivalent of
+the same job measures ~2.9–3.4MB — ≈12x smaller, confirming the ~38MB was mostly the interpreted
+runtime's floor rather than the shim's own work. The resource table and the "gives up roughly half"
+framing below carry both figures; the runtime recommendation (stay on Bun for v1) follows the table.
+See https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §Rust shim measurement for the full
+method and raw samples.
 
 ## The call
 
 **Put the shared daemon behind a thin per-conversation stdio→HTTP shim rather than pointing
 Claude Code at the daemon directly — because a direct HTTP connection carries no per-conversation
 identifier by any route, and the shim recovers it for the price of a ~38MB byte-pipe in the
-Bun/TypeScript runtime mt#3812 will actually ship (a compiled Rust equivalent measures ~3MB —
-see the 2026-08-09 update above and §Question 1's runtime recommendation for why Bun is still the
+Bun/TypeScript runtime the shim ships in (a compiled Rust equivalent measures ~3MB —
+see the Status note above and §Question 1's runtime recommendation for why Bun is still the
 call).**
 
 - Measured, not assumed: a real Claude Code 2.1.222 client sends **nothing** conversation-scoped
@@ -33,7 +31,7 @@ call).**
   ~119MB proxy+server pair. Against the ~3.4GB / ~40-pair census baseline that is roughly
   **-50%**, not the ~-95% direct-HTTP would deliver. Stated plainly because it weakens the case.
 - Two daemons, not one: the MCP daemon and the cockpit daemon stay separate processes under one
-  generalized tray supervisor. mt#2427 is **extended**, not superseded.
+  generalized tray supervisor. The tray's configurable-port supervision work is **extended**, not superseded.
 - Migration gets cheaper as a side effect: the Claude Code config change is a `command`/`args`
   swap inside the existing `type: "stdio"` block, not a transport-type change.
 
@@ -43,9 +41,9 @@ conversation, and that halving the process cost is a sufficient win to build for
 ## Context
 
 Today every Claude Code conversation runs its own `minsky mcp proxy` supervising its own
-`minsky mcp start` child (mt#1714, `docs/architecture/stdio-proxy.md`). mt#1713 proposes replacing
-that with one shared local HTTP daemon. The Phase-1 spike (mt#3766,
-https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80) retired the protocol risk: Claude Code 2.1.222
+`minsky mcp start` child (`docs/architecture/stdio-proxy.md`). The proposal replaces
+that with one shared local HTTP daemon. The Phase-1 spike
+(https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80) retired the protocol risk: Claude Code 2.1.222
 transparently reissues `InitializeRequest` on a stale session and retries the in-flight call in
 38–47ms; cold start is ~5.1s median; `unix://` URLs are rejected outright.
 
@@ -145,7 +143,7 @@ sessions were minted across two conversations. The captured sequence:
 
 A single conversation minted more than one transport session. So even the _degraded_ fallback —
 keying identity on `Mcp-Session-Id` — over-counts conversations, and it is additionally reset by
-every daemon restart (mt#3766).
+every daemon restart.
 
 **Observation E — the config-header env-expansion route resolves ambient environment, not the
 conversation.** Claude Code does expand `${VAR}` inside an HTTP MCP entry's `headers`, which
@@ -191,7 +189,7 @@ interactive path as `inferred` rather than `verified` until someone captures it.
 
 ### The measured cost of the shim
 
-Live census, 2026-08-06, `ps -Ao pid,ppid,rss,command` filtered to the two process classes:
+Live census, `ps -Ao pid,ppid,rss,command` filtered to the two process classes:
 
 | Class                                   | Count | Total RSS | Mean RSS |
 | --------------------------------------- | ----- | --------- | -------- |
@@ -209,8 +207,8 @@ calls through it. Three `ps` samples at 3s intervals:
 36.0 MB   36.0 MB   38.6 MB
 ```
 
-That is essentially the Bun runtime floor — confirmed, not just suspected, by mt#3884
-(2026-08-09): a Rust equivalent of the identical job (stdin line reader, `_meta` stamp, HTTP
+That is essentially the Bun runtime floor — confirmed, not just suspected: a Rust
+equivalent of the identical job (stdin line reader, `_meta` stamp, HTTP
 forward, stdout writer — same scope, no GET/SSE proxying either) was driven through the live
 daemon by a real `claude -p` client, with the `_meta["io.minsky/agent_id"]` stamp verified
 present at the daemon on every `tools/call`. Nine `ps` samples, ~2-3s apart, while the client held
@@ -226,16 +224,16 @@ measurement.
 
 ### Revised resource win, against the census baseline
 
-The mt#1713 baseline is **~40 pairs, ~3.4 GB**.
+The baseline is **~40 pairs, ~3.4 GB**.
 
-| Topology                             | Per-conversation cost | ~40 conversations                 | vs baseline    |
-| ------------------------------------ | --------------------- | --------------------------------- | -------------- |
-| Today (proxy + inner server)         | ~119 MB               | ~3.4 GB (baseline)                | —              |
-| Thin shim (Bun) + shared daemon      | ~38 MB                | ~1.5–1.8 GB, measured             | ≈ -48% to -50% |
-| **Thin shim (Rust) + shared daemon** | **~3.2 MB**           | **~0.385 GB, measured (mt#3884)** | **≈ -89%**     |
-| Direct HTTP + shared daemon          | 0                     | one daemon (~0.1–0.25 GB)         | ≈ -95%         |
+| Topology                             | Per-conversation cost | ~40 conversations         | vs baseline    |
+| ------------------------------------ | --------------------- | ------------------------- | -------------- |
+| Today (proxy + inner server)         | ~119 MB               | ~3.4 GB (baseline)        | —              |
+| Thin shim (Bun) + shared daemon      | ~38 MB                | ~1.5–1.8 GB, measured     | ≈ -48% to -50% |
+| **Thin shim (Rust) + shared daemon** | **~3.2 MB**           | **~0.385 GB, measured**   | **≈ -89%**     |
+| Direct HTTP + shared daemon          | 0                     | one daemon (~0.1–0.25 GB) | ≈ -95%         |
 
-**Daemon RSS at N sessions — measured by mt#3811 (2026-08-08), no longer unmeasured.** Driving
+**Daemon RSS at N sessions — measured.** Driving
 N=1/5/10 concurrent HTTP-connected clients against one daemon and sampling `ps` RSS repeatedly at
 each step found **no growth signal distinguishable from noise**: settled-window medians were
 ~110 MB (N=1), ~170 MB (N=5), ~104 MB (N=10) — non-monotonic, because at this N range `ps` RSS on
@@ -252,21 +250,21 @@ measurement does not touch that number. Full methodology, all raw samples, and t
 companion restart-recovery experiments:
 https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §N-scale measurement.
 
-Stated plainly (as of the 2026-08-06 Bun-only measurement): **choosing the shim gives up roughly
+Stated plainly, for the Bun shim: **choosing the shim gives up roughly
 half of the available win.** It is still a real win — the shim costs ~32% of today's pair, and
 ~60% of today's inner server alone — and it buys back the whole identity layer. But the ADR
 should not pretend the two options are close on resources.
 
-**Revised, with the Rust figure (mt#3884, 2026-08-09): a compiled shim gives up a few percentage
+**With the Rust figure, a compiled shim gives up a few percentage
 points, not half.** ≈-89% vs direct HTTP's ≈-95% is a 6-point gap, not a 45-point one. The
 "conversation identity costs half the win" framing above was true of the Bun prototype and is not
 true of the shim's job in general — see the runtime recommendation immediately below for whether
-that changes what mt#3812 should actually build.
+that changes what the shim should actually be built in.
 
-### Runtime recommendation to mt#3812
+### Runtime recommendation
 
 The Rust figure is real and was verified end-to-end (§ above), not inferred from the Bun number.
-It does not settle the runtime choice by itself — mt#3812 must also weigh what the RSS number
+It does not settle the runtime choice by itself — it must also weigh what the RSS number
 leaves out:
 
 - **Distribution, not just compilation.** `cockpit-tray/src-tauri/` gave this measurement a
@@ -285,9 +283,9 @@ leaves out:
   else now also have to carry — for a project explicitly run by one engineer
   (`principal-context.mdc`: "engineering time is the scarce resource").
 - **The gap is not closed, it is narrowed, and there is already a scoped follow-on feature.**
-  mt#3811 found a real cold-start-window exposure (a call landing while the daemon is down gets a
-  hard failure, not a transparent retry) and scoped its fix — retry-with-backoff — into "mt#3812's
-  shim." That logic would need writing, testing, and maintaining twice if the shim's runtime and
+  Measuring daemon restarts found a real cold-start-window exposure (a call landing while the daemon is down gets a
+  hard failure, not a transparent retry), and its fix — retry-with-backoff — is scoped into the
+  shim. That logic would need writing, testing, and maintaining twice if the shim's runtime and
   the rest of the stack diverge, or maintained only in Rust by whoever is willing to context-switch
   into it.
 - **Absolute, not just proportional, savings.** ~38MB → ~3.2MB is a large proportional win but a
@@ -297,15 +295,14 @@ leaves out:
   an obviously worthwhile trade for permanent cross-compilation/distribution/maintenance
   infrastructure on a solo-engineered product.
 
-**Recommendation: stay on Bun for mt#3812's v1 shim.** The measured ~38MB/conversation cost is
+**Recommendation: stay on Bun for the v1 shim.** The measured ~38MB/conversation cost is
 small in absolute terms (≈1.5–1.8GB total at ~40 conversations, already a ≈48–50% win over today),
 ships in the same bundle and language as the rest of the project, and needs no new distribution
 pipeline — the "command/args swap" migration path the Decision below describes stays exactly that
 simple. This is a genuinely close call, not a lopsided one, and the condition under which it
-flips is nameable — ~~if the daemon topology ever centralizes~~ **(superseded 2026-08-11, see
-`## Amendment (2026-08-11)` below: shims are client-side, one per conversation, wherever
-conversations run; daemon centralization does not concentrate their cost)**. The corrected
-trigger is **conversation-host consolidation** — a hosted fleet running many conversations on one
+flips is nameable: shims are client-side, one per conversation, wherever conversations run, so
+daemon centralization does not concentrate their cost. The trigger is **conversation-host
+consolidation**: a hosted fleet running many conversations on one
 machine, or a customer footprint complaint attributable to the shims: the per-conversation shim
 cost multiplies at a much larger N of co-located conversations, and the ~35MB/conversation
 difference stops being 1.4GB and starts being the dominant term. That is not this architecture
@@ -325,7 +322,7 @@ being built for: the alternative is not "slightly worse attribution." ADR-006 La
 **unreachable** — there is no route to it, as opposed to a route that is merely awkward — and
 every subsystem keyed on conversation-grain identity would silently fall back to the Layer-1
 ascribed `unknown:hash:<…>` form: presence claims (`tasks_claims_list`), dispatch attribution,
-the PR-author and session-creator workspace↔conversation links (mt#3101/mt#3120), attention
+the PR-author and session-creator workspace↔conversation links, attention
 accounting, and transcript↔workspace correlation. Worse, per Observation D the fallback key
 (`Mcp-Session-Id`) is not even a stable over-approximation — it churns within a conversation and
 resets on every daemon restart, so the degradation is not "coarser identity," it is _unstable_
@@ -342,7 +339,7 @@ proxy currently absorbs moves to the (single, supervised) daemon.
 **Decision: two separate daemons, one supervisor.** The MCP daemon does not merge into the
 cockpit daemon.
 
-- **Different failure domains.** The mt#1322 staleness-exit fires on a Minsky source change and
+- **Different failure domains.** The staleness-exit fires on a Minsky source change and
   is transport-agnostic — a unified process would blank the cockpit UI every time an MCP-relevant
   merge landed, and would drop all N conversations' tool surface every time a cockpit-only change
   shipped. Today those are independent; unification couples them.
@@ -354,9 +351,9 @@ cockpit daemon.
 - ADR-014's single-owner-of-port invariant is **per port**; two daemons on two ports compose with
   it without amendment.
 
-This discharges mt#2141's surviving question (unify-or-separate). mt#2141's evaluation deliverable
-is otherwise fully discharged by mt#1713's decision package plus mt#3766's findings; it is closed
-as superseded with a pointer here.
+This answers the unify-or-separate question that an earlier evaluation task left open; that
+evaluation's other deliverables are covered by the decision package plus the spike's findings, so
+it is closed as superseded with a pointer here.
 
 ---
 
@@ -369,24 +366,24 @@ Each registry entry carries: name, command + args, port, health path, expected h
 service identity, and adopt-vs-spawn policy. The MCP daemon's entry names
 `minsky mcp start --http --host 127.0.0.1 --port <port>` and asserts
 `service: "minsky-mcp"` on `/health` — a status code alone is not proof the right service
-started (mt#3148, `packages/domain/src/deployment/health-identity.ts`).
+started (`packages/domain/src/deployment/health-identity.ts`).
 
 Everything ADR-014 already decided carries over per-entry unchanged: spawn-as-managed-child,
 adopt-an-existing-listener rather than double-spawn, respawn-with-throttle, stdio→log
 redirection, teardown on Quit, single-owner-of-port.
 
-**Composition with mt#3764 (merged 2026-08-05).** HTTP-mode `mcp start` now self-terminates on a
+**Composition with the orphan self-exit.** HTTP-mode `mcp start` self-terminates on a
 ppid transition to 1 and when never connected. A tray-spawned daemon is a managed child, so its
 ppid is the tray; if the tray dies the daemon is reparented to pid 1 and self-exits rather than
-becoming the 4GB orphan that motivated mt#3764. This is the correct behavior for a supervised
+becoming the 4GB orphan that motivated that behavior. This is the correct behavior for a supervised
 local daemon and requires no change to either mechanism — but the supervisor must not
 double-count that self-exit as a crash for throttling purposes.
 
-**Relationship to mt#2427: EXTENDED, not superseded.** mt#2427 delivers a configurable port for
-the cockpit daemon and explicitly scopes multi-daemon/multi-port simultaneous supervision OUT.
-This ADR lifts that boundary and folds mt#2427's deliverable in as one field of the per-daemon
-record. mt#2427's requirement remains valid and its work is not discarded; its scope line is
-superseded by this record. If mt#2427 is still unstarted when Question 3's subtask begins, that
+**Relationship to the tray configurable-port work: EXTENDED, not superseded.** That work delivers a
+configurable port for the cockpit daemon and explicitly scopes multi-daemon/multi-port simultaneous
+supervision OUT. This ADR lifts that boundary and folds its deliverable in as one field of the
+per-daemon record. Its requirement remains valid and its work is not discarded; its scope line is
+superseded by this record. If that work is still unstarted when Question 3's subtask begins, that
 subtask absorbs it.
 
 ---
@@ -409,7 +406,7 @@ On bind failure the supervisor probes `/health` on the occupied port:
   fallback produces a running daemon nobody talks to.
 
 Unix domain sockets are ruled out: the client rejects `unix://` with
-`ERR_INVALID_ARG_VALUE: protocol must be http:, https: or s3:` (mt#3766, Experiment 3).
+`ERR_INVALID_ARG_VALUE: protocol must be http:, https: or s3:` (spike Experiment 3).
 
 ---
 
@@ -456,14 +453,14 @@ lazy, and independent: it fires on that conversation's _next_ tool call, not at 
 timing staggers it naturally — there is no thundering herd at the moment of restart. The spike
 measured **one** client recovering in 38ms/47ms.
 
-**mt#3811 (2026-08-08) measured N-client recovery: confirmed, for the case where the daemon is
+**N-client recovery is measured: confirmed, for the case where the daemon is
 already back up.** 6 concurrent clients, each with a live session, all recovered transparently in
 8–14ms with zero surfaced failures when the daemon restart completed before each client's next
 call fired — the lazy-reinit claim above holds at N=6.
 
 **The cold-start window is a real exposure, not a hypothetical one — and the recovery framing
 above needs a correction.** "A tool call issued during the restart window fails and retries, and
-the retry is the recovery path" undersells what mt#3811 observed: when a client's call actually
+the retry is the recovery path" undersells what was observed: when a client's call actually
 lands while nothing is listening (the ~5.1s median cold-start gap, as opposed to the
 already-back-up case above), the failure surfaces immediately into the model's turn — there is no
 automatic client-side retry/backoff for this failure class, unlike the stale-session case. Recovery
@@ -471,7 +468,7 @@ then depends on **agent-level** retry behavior, which is not guaranteed: in the 
 agent retried once, then stopped (its own 2-strikes-style discipline) and surfaced the failure to
 the user rather than continuing to retry. At N-way concurrency, any client whose call happens to
 land inside a restart's ~5s window will see this, not a staggered-and-silent recovery. This should
-be an explicit requirement for Phase 2 (mt#3812's shim, or the supervisor in mt#3814/mt#3815) —
+be an explicit requirement for Phase 2 (the shim, or the supervisor) —
 e.g. retry-with-backoff specifically around connection-refused — rather than assumed to come free.
 Full experiment detail: https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §N-scale measurement, Experiment 3.
 
@@ -525,27 +522,29 @@ after:   command: minsky   args: [mcp, shim, --url, http://127.0.0.1:48765/mcp]
 
 ## Question 8 — Decomposition
 
-Four implementation subtasks are filed under mt#1713, each with its own spec, implementable
-without re-deriving this ADR's reasoning:
+Four implementation subtasks are filed under the parent RFC task, each with its own spec,
+implementable without re-deriving this ADR's reasoning:
 
-| Task        | Deliverable                                                                                                                                                                                                                  | Depends on                |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| **mt#3812** | `minsky mcp shim` — the thin stdio→HTTP bridge in **Bun/TypeScript** (runtime choice settled by mt#3884, below), with the identity-injection semantics and the RSS-thinness constraint that the whole resource case rests on | —                         |
-| **mt#3814** | Daemon lifecycle: fixed port + identity-asserting conflict detection, discovery file, bearer token, local idle-reaper tuning                                                                                                 | —                         |
-| **mt#3815** | Generalize the tray supervisor from one hardcoded daemon to a registry of N; register the MCP daemon (absorbs mt#2427 if unstarted)                                                                                          | —                         |
-| **mt#3816** | `minsky setup local-http` — idempotent config swap, coexistence, one-command revert                                                                                                                                          | mt#3812, mt#3814, mt#3815 |
-| **mt#3811** | ~~Measure daemon RSS at N sessions and N-client restart recovery~~ — **DONE, 2026-08-08**: both figures are now measured and folded into §Question 1 and §Question 6 below                                                   | —                         |
-| **mt#3884** | ~~Measure a compiled (Rust) shim's footprint before mt#3812 picks a runtime~~ — **DONE, 2026-08-09**: ~2.9–3.4MB measured end-to-end vs Bun's 36.0–38.6MB; recommendation is to stay on Bun for v1 (§Question 1)             | gates mt#3812             |
+| Subtask                       | Deliverable                                                                                                                                                                                                                                        | Depends on                                  |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| **Shim**                      | `minsky mcp shim` — the thin stdio→HTTP bridge in **Bun/TypeScript** (runtime choice settled by the compiled-shim measurement, below), with the identity-injection semantics and the RSS-thinness constraint that the whole resource case rests on | —                                           |
+| **Daemon lifecycle**          | Fixed port + identity-asserting conflict detection, discovery file, bearer token, local idle-reaper tuning                                                                                                                                         | —                                           |
+| **Supervisor registry**       | Generalize the tray supervisor from one hardcoded daemon to a registry of N; register the MCP daemon (absorbs the tray configurable-port work if unstarted)                                                                                        | —                                           |
+| **`setup local-http`**        | `minsky setup local-http` — idempotent config swap, coexistence, one-command revert                                                                                                                                                                | Shim, Daemon lifecycle, Supervisor registry |
+| **Daemon measurement**        | Measure daemon RSS at N sessions and N-client restart recovery — **DONE**: both figures are measured and folded into §Question 1 and §Question 6 below                                                                                             | —                                           |
+| **Compiled-shim measurement** | Measure a compiled (Rust) shim's footprint before the runtime is picked — **DONE**: ~2.9–3.4MB measured end-to-end vs Bun's 36.0–38.6MB; recommendation is to stay on Bun for v1 (§Question 1)                                                     | gates the shim's runtime choice             |
 
-mt#3811 was not optional polish: §Question 1's resource table and §Question 6's shared-fate
-argument previously carried claims this ADR explicitly declined to make, and mt#3811 is where they
-were made — driven directly against the daemon over HTTP, since the shim (mt#3812) was not yet
-built and neither measured quantity depends on it. Both sections now carry the measured numbers.
+The daemon measurement was not optional polish: §Question 1's resource table and §Question 6's
+shared-fate argument previously carried claims this ADR explicitly declined to make, and that
+measurement is where they were made — driven directly against the daemon over HTTP, since the shim
+was not yet built and neither measured quantity depends on it. Both sections now carry the measured
+numbers.
 
-mt#3884 closes the other open question in §Question 1: whether the ~38MB shim figure was the Bun
-runtime's floor or the shim's own job. It was the runtime's floor — a compiled equivalent of the
-identical job measured ~12x smaller — but the runtime recommendation is still to build mt#3812 in
-Bun/TypeScript, not Rust, per the weighing in §Question 1's "Runtime recommendation to mt#3812."
+The compiled-shim measurement closes the other open question in §Question 1: whether the ~38MB shim
+figure was the Bun runtime's floor or the shim's own job. It was the runtime's floor — a compiled
+equivalent of the identical job measured ~12x smaller — but the runtime recommendation is still to
+build the shim in Bun/TypeScript, not Rust, per the weighing in §Question 1's "Runtime
+recommendation."
 
 ---
 
@@ -562,8 +561,8 @@ Bun/TypeScript, not Rust, per the weighing in §Question 1's "Runtime recommenda
 
 **Harder / newly committed**
 
-- ~48–50% of the available resource win is realized with the Bun shim mt#3812 will actually ship
-  (the recommended runtime, per §Question 1) — not the ≈-89% a compiled shim measured in mt#3884
+- ~48–50% of the available resource win is realized with the Bun shim that actually ships
+  (the recommended runtime, per §Question 1) — not the ≈-89% a compiled shim measured
   would reach. The choice to stay on Bun trades some of that closed gap back for staying in one
   language and needing no new binary-distribution pipeline; see §Question 1's runtime
   recommendation for the full weighing.
@@ -579,18 +578,18 @@ Bun/TypeScript, not Rust, per the weighing in §Question 1's "Runtime recommenda
 
 - The interactive (non-`sdk-cli`) Claude Code transport's header set. Shared implementation makes
   divergence unlikely; it was not captured.
-- Daemon RSS at exactly N=40 concurrent sessions (the census's actual scale). mt#3811 measured
-  N=1/5/10 directly and found no growth signal above ~90 MB of noise across that range — see
+- Daemon RSS at exactly N=40 concurrent sessions (the census's actual scale). N=1/5/10 was measured
+  directly and showed no growth signal above ~90 MB of noise across that range — see
   §Question 1 — which supports extrapolating a small daemon term to N=40, but N=40 itself was not
   directly driven.
 
-**Resolved by mt#3811 (2026-08-08)** — previously listed here as unverified:
+**Resolved by measurement** — previously listed here as unverified:
 
-- ~~N-client recovery after a daemon restart (only N=1 measured)~~ — measured at N=6. Transparent
+- N-client recovery after a daemon restart (previously only N=1 measured) — measured at N=6. Transparent
   (8–14ms, zero surfaced failures) when the daemon is already back up by the client's next call;
   a hard, model-surfaced failure with no guaranteed recovery when the call lands in the cold-start
   gap itself. See §Question 6.
-- ~~Daemon RSS at N concurrent sessions (the general shape)~~ — measured at N=1/5/10; see
+- Daemon RSS at N concurrent sessions (the general shape) — measured at N=1/5/10; see
   §Question 1.
 
 ## Alternatives rejected
@@ -613,21 +612,19 @@ identity.
 **One unified cockpit+MCP daemon.** Rejected in Question 2 — couples independent failure domains
 and auth postures to save one process baseline.
 
-**Unix domain sockets.** Ruled out upstream: the client rejects the scheme (mt#3766).
+**Unix domain sockets.** Ruled out upstream: the client rejects the scheme (see Question 4).
 
 ## Amendment (2026-08-11)
 
-This amendment records three corrections identified by an independent review dated 2026-08-10 and
-verified against primary sources by the dispatching agent (mt#3974). It does not change the
-architecture — the design decided above is unchanged and shipped (mt#3812, merged, PR #2820). It
-corrects the durable record so a future reader inherits accurate reasoning rather than re-deriving
-it.
+Three corrections to the original reasoning, identified by an independent review and verified
+against primary sources. They do not change the architecture — the design decided above is
+unchanged and shipped. They keep the durable record accurate so a future reader inherits correct
+reasoning rather than re-deriving it.
 
 ### 1. The MCP 2026-07-28 statelessness revision — absent from the original record, and it cuts both ways
 
 The MCP specification's [2026-07-28
-revision](https://modelcontextprotocol.io/specification/2026-07-28/basic/index) (read directly,
-not paraphrased) declares MCP a stateless protocol. Its `## Statelessness` section reads,
+revision](https://modelcontextprotocol.io/specification/2026-07-28/basic/index) declares MCP a stateless protocol. Its `## Statelessness` section reads,
 verbatim:
 
 > The Model Context Protocol (MCP) is a **stateless protocol**: all the information needed to
@@ -681,26 +678,22 @@ identifier) is the direction the protocol is moving toward. The premise the shim
 on (process identity ≈ conversation identity) is the direction the protocol is moving away from.
 Nothing in this ADR needs to change today — Claude Code's current sdk-cli behavior still holds,
 as measured in §Question 1 — but the day it stops holding, this should not be a surprise: the
-Follow-ups already on file (identity-reader ordering, `baggage` emission, fallback logging — see
-Context in the originating task spec, mt#3974) are exactly the mitigation for this expiring
+follow-ups already on file (identity-reader ordering, `baggage` emission, fallback logging) are
+exactly the mitigation for this expiring
 premise, not incidental hardening.
 
 ### 2. Rewrite trigger corrected
 
-§Question 1's "Runtime recommendation to mt#3812" named the rewrite trigger as daemon
-centralization. That was wrong: shims are client-side, spawned one per conversation regardless of
-what the daemon looks like, so daemon topology does not change their aggregate cost. The
-correction is now inline at that location, with the original wording left visible and marked
-superseded rather than silently rewritten — this ADR is already amended once (2026-08-09,
-above) and readers need the sequence. The actual trigger is **conversation-host consolidation** —
-a hosted fleet running many conversations on one machine, or a customer footprint complaint
-attributable to the shims. (This correction was first recorded on mt#3812's spec; this amendment
-propagates it to the durable record.)
+The rewrite trigger named in §Question 1's "Runtime recommendation" is **conversation-host
+consolidation**, not daemon centralization: shims are client-side, spawned one per conversation
+regardless of what the daemon looks like, so daemon topology does not change their aggregate cost.
+The trigger is a hosted fleet running many conversations on one machine, or a customer footprint
+complaint attributable to the shims.
 
 ### 3. The resource framing was misleading; identity + consolidation is the operative motivation
 
 With a Bun shim, the shim fleet is now measured at **~34MB per conversation on the shipped
-`minsky mcp shim` invocation** (mt#3812, merged, PR #2820 — the entry-point split), against
+`minsky mcp shim` invocation** (after the entry-point split), against
 today's 55.5MB proxy (§Question 1's live census, above). At the ADR's own ~40-conversation census
 scale, the shim fleet alone is ~1.36GB of the new topology's total footprint — roughly 85% of it,
 once the single shared daemon (measured ~84–257MB, §Question 1's N-scale table) is added. The
@@ -711,17 +704,17 @@ topology's footprint much, because the daemon was never where the mass is.
 That means "resource usage" has quietly stopped being this architecture's motivation. This was
 already true in the original record's own numbers (§Question 1: "the daemon was never the reason
 the shim topology gives up roughly half of direct HTTP's win — the shim's own ~38MB/conversation
-floor... is what accounts for that gap"). What has changed since then is that the shipped
-invocation confirms the shim's floor at the number that matters — the actual binary mt#3812 built
-and merged — rather than a standalone prototype's.
+floor... is what accounts for that gap"). The shipped
+invocation confirms the shim's floor at the number that matters — the actual binary —
+rather than a standalone prototype's.
 
 **The shipped-invocation figure is a different measurement from the standalone-prototype figures
 already in the resource table above, and the two should not be conflated:**
 
 | Figure                          | What it measures                                                                                                                         | Source                           |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| ~38MB (Bun) / ~2.9–3.4MB (Rust) | A minimal standalone prototype: no Minsky imports, no command registry, no DB — built to answer "what is the runtime floor," not shipped | §Question 1 above; mt#3884       |
-| **~34MB**                       | The real `minsky mcp shim` binary as merged and shipped, after mt#3812's entry-point split                                               | mt#3812, merged, PR #2820        |
+| ~38MB (Bun) / ~2.9–3.4MB (Rust) | A minimal standalone prototype: no Minsky imports, no command registry, no DB — built to answer "what is the runtime floor," not shipped | §Question 1 above                |
+| **~34MB**                       | The real `minsky mcp shim` binary as merged and shipped, after the entry-point split                                                     | The shipped `minsky mcp shim`    |
 | 55.5MB                          | Today's `minsky mcp proxy` — the full Minsky bundle, the process the shim replaces                                                       | §Question 1's live census, above |
 
 The shipped figure lands close to the Bun prototype's floor (~34MB vs ~38MB), which is itself
@@ -767,7 +760,7 @@ table for a server→client request, and reads the response body with a fully-bu
 cannot surface until the stream closes, and the stream cannot close until the request
 is answered — a deadlock by construction rather than a race.
 
-**mt#4450 is the incident this produced.** MCP elicitation is a server-initiated
+**The failure this produced.** MCP elicitation is a server-initiated
 request; the ask router honored the forwarded declaration; every `direction.decide` ask
 dispatched to the elicitation transport and blocked the calling agent for up to five
 minutes before failing. Two consequences beyond the stall: the ask persisted with a
@@ -798,8 +791,7 @@ this ADR chose, not of the feature that trips over it.
 
 Separately, `MCPClientCapabilityRegistry` resolved capabilities for the daemon PROCESS
 rather than for the calling connection — correct under the pre-ADR-038 one-server-per-
-conversation topology this document replaced, and wrong under consolidation. **Fixed by
-mt#4451** (2026-08-23): capabilities are now resolved per CallTool request from the
+conversation topology this document replaced, and wrong under consolidation. **Fixed:** capabilities are now resolved per CallTool request from the
 connection that made the call (`SingleConnectionCapabilityRegistry`), and the fleet-wide
 class survives as `MCPConnectionTracker` for diagnostics only. It is recorded here
 because it was a direct consequence of this ADR's decision, and the sequence is the
@@ -808,16 +800,16 @@ code that was never touched.
 
 ## References
 
-- mt#1713 — parent RFC; July 2026 decision package; 2026-08-05 process census.
+- The parent RFC — its July 2026 decision package and process census.
 - [MCP HTTP daemon spike findings](https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80) (archived in Notion) — Phase-1 spike (session-ID invalidation
   PASS, cold start ~5.1s, unix sockets rejected, OAuth auto-wire side-finding).
-- mt#3764 — HTTP-mode orphan self-exit on ppid→1; composes with tray supervision (Question 3).
-- ask#7151 — operator chose the full build (2026-08-06).
+- HTTP-mode orphan self-exit on ppid→1; composes with tray supervision (Question 3).
+- ask#7151 — operator chose the full build.
 - ADR-006 — agent identity scheme; Layer 3 is what Question 1 protects.
 - ADR-014 — tray as canonical supervisor of the cockpit daemon; Question 3 generalizes it.
 - ADR-022 — workspace / conversation / transport-session vocabulary used throughout.
-- mt#2427 — tray configurable-port supervision; **extended** by Question 3.
-- mt#2141 — closed as superseded; its surviving question is answered in Question 2.
+- Tray configurable-port supervision work — **extended** by Question 3.
+- The earlier daemon-unification evaluation — closed as superseded; its surviving question is answered in Question 2.
 - `docs/architecture/stdio-proxy.md` — the identity-injection mechanism the shim inherits.
 - `src/mcp/stdio-proxy/conversation-identity.ts` — `injectAgentIdMeta`.
 - `src/mcp/server.ts` — `httpSessions`, `MAX_HTTP_SESSIONS`, `SESSION_IDLE_TIMEOUT_MS`.
