@@ -22,9 +22,10 @@
 // short (15 min) — a grant is minted for an action about to run, not a
 // standing capability.
 //
-// Self-containment (per `.claude/hooks/SPEC.md`): imports ONLY `node:fs`,
-// `node:path`, and `@minsky/shared/paths` (state-dir resolution) — no `packages/domain` import, so the hook keeps
-// working even when the main codebase has type errors.
+// Imports: `node:fs`, `node:path`, and two node-stdlib-only `@minsky/shared`
+// modules — `paths` (state-dir resolution) and `sync-file-lock` (the store
+// lock). No `packages/domain` import, so the hook keeps working even when the
+// main codebase has type errors.
 //
 // @see mt#2823 — this module's tracking task
 // @see .minsky/hooks/guard-grant-store.ts — the D8 pattern this mirrors
@@ -33,6 +34,11 @@
 import * as fs from "fs";
 import * as path from "path";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import {
+  defaultSyncFileLockDeps,
+  withSyncFileLock,
+  type SyncFileLockDeps,
+} from "@minsky/shared/sync-file-lock";
 
 // ---------------------------------------------------------------------------
 // State-dir + store-path resolution (mirrors guard-grant-store.ts exactly)
@@ -188,53 +194,11 @@ const defaultFsDeps: AskGrantStoreFsDeps = {
 // near-simultaneous hook invocations could both match the same grant, both
 // mark it consumed, and both emit "allow" — violating the single-use
 // guarantee. Mutual exclusion via atomic exclusive-create of a sibling
-// `.lock` file (O_EXCL): the creator holds the lock; a stale lock (older
-// than LOCK_STALE_MS, e.g. a crashed holder) is reclaimed.
+// `.lock` file (O_EXCL): the creator holds the lock; a stale lock (e.g. a
+// crashed holder) is reclaimed. The mechanism lives in
+// `@minsky/shared/sync-file-lock`; this store keeps its defaults.
 
-const LOCK_SUFFIX = ".lock";
-const LOCK_STALE_MS = 10_000;
-const LOCK_RETRIES = 40;
-const LOCK_RETRY_DELAY_MS = 25;
-
-export interface AskGrantLockDeps {
-  /** Atomically create the lock file; false when it already exists. */
-  tryExclusiveCreate: (path: string, content: string) => boolean;
-  unlinkSync: (path: string) => void;
-  /** Age of the lock file in ms, or null when missing/unreadable. */
-  lockAgeMs: (path: string) => number | null;
-  sleepMs: (ms: number) => void;
-}
-
-const defaultLockDeps: AskGrantLockDeps = {
-  tryExclusiveCreate: (p: string, content: string): boolean => {
-    try {
-      const fd = fs.openSync(p, "wx");
-      fs.writeSync(fd, content);
-      fs.closeSync(fd);
-      return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EEXIST") return false;
-      throw err;
-    }
-  },
-  unlinkSync: (p: string): void => {
-    try {
-      fs.unlinkSync(p);
-    } catch {
-      // Already gone — fine.
-    }
-  },
-  lockAgeMs: (p: string): number | null => {
-    try {
-      return Date.now() - fs.statSync(p).mtimeMs;
-    } catch {
-      return null;
-    }
-  },
-  sleepMs: (ms: number): void => {
-    Bun.sleepSync(ms);
-  },
-};
+export type AskGrantLockDeps = SyncFileLockDeps;
 
 /**
  * Run `fn` holding the store's sibling lock file. Throws when the lock
@@ -244,25 +208,9 @@ const defaultLockDeps: AskGrantLockDeps = {
 export function withAskGrantStoreLock<T>(
   storePath: string,
   fn: () => T,
-  lockDeps: AskGrantLockDeps = defaultLockDeps
+  lockDeps: AskGrantLockDeps = defaultSyncFileLockDeps
 ): T {
-  const lockPath = `${storePath}${LOCK_SUFFIX}`;
-  for (let attempt = 0; attempt < LOCK_RETRIES; attempt++) {
-    if (lockDeps.tryExclusiveCreate(lockPath, `${process.pid} ${new Date().toISOString()}`)) {
-      try {
-        return fn();
-      } finally {
-        lockDeps.unlinkSync(lockPath);
-      }
-    }
-    const age = lockDeps.lockAgeMs(lockPath);
-    if (age !== null && age > LOCK_STALE_MS) {
-      lockDeps.unlinkSync(lockPath);
-      continue;
-    }
-    lockDeps.sleepMs(LOCK_RETRY_DELAY_MS);
-  }
-  throw new Error(`could not acquire ask-grant store lock at ${lockPath}`);
+  return withSyncFileLock(storePath, fn, { label: "ask-grant store" }, lockDeps);
 }
 
 // ---------------------------------------------------------------------------
@@ -364,7 +312,7 @@ export function appendAskGrant(
   grant: AskGrant,
   fsDeps: AskGrantStoreFsDeps = defaultFsDeps,
   nowMs: number = Date.now(),
-  lockDeps: AskGrantLockDeps = defaultLockDeps
+  lockDeps: AskGrantLockDeps = defaultSyncFileLockDeps
 ): void {
   fsDeps.mkdirSync(path.dirname(storePath));
 
@@ -396,7 +344,7 @@ export function consumeAskGrant(
   grant: AskGrant,
   fsDeps: AskGrantStoreFsDeps = defaultFsDeps,
   nowMs: number = Date.now(),
-  lockDeps: AskGrantLockDeps = defaultLockDeps
+  lockDeps: AskGrantLockDeps = defaultSyncFileLockDeps
 ): boolean {
   try {
     return withAskGrantStoreLock(
