@@ -83,7 +83,15 @@ jobs:
       # clean miss. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED right after the install
       # (step below), never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it.
+      # node_modules (Prettier's cache, build output) can land in it;
+      # `node_modules/.cache` is also excluded by path, so that boundary does not
+      # rest on step order alone.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
       - name: Restore installed node_modules
         id: node-modules
         uses: actions/cache/restore@v4
@@ -93,11 +101,11 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
-      # Unconditional here: this leg runs a second install for services/reviewer
-      # later, which needs Bun's package cache even when node_modules restored.
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -126,6 +134,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # mt#5285: Prettier's own result cache, restored across runs. `format:check`
@@ -370,7 +379,15 @@ jobs:
       # clean miss. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED right after the install
       # (step below), never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it.
+      # node_modules (Prettier's cache, build output) can land in it;
+      # `node_modules/.cache` is also excluded by path, so that boundary does not
+      # rest on step order alone.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
       - name: Restore installed node_modules
         id: node-modules
         uses: actions/cache/restore@v4
@@ -380,6 +397,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
@@ -407,6 +425,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a RUNTIME dependency of session.grep_search (mt#3163), which
@@ -567,7 +586,15 @@ jobs:
       # clean miss. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED right after the install
       # (step below), never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it.
+      # node_modules (Prettier's cache, build output) can land in it;
+      # `node_modules/.cache` is also excluded by path, so that boundary does not
+      # rest on step order alone.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
       - name: Restore installed node_modules
         id: node-modules
         uses: actions/cache/restore@v4
@@ -577,11 +604,11 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
-      # Unconditional here: this leg runs a second install for services/reviewer
-      # later, which needs Bun's package cache even when node_modules restored.
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -605,6 +632,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see the
@@ -783,7 +811,15 @@ jobs:
       # clean miss. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED right after the install
       # (step below), never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it.
+      # node_modules (Prettier's cache, build output) can land in it;
+      # `node_modules/.cache` is also excluded by path, so that boundary does not
+      # rest on step order alone.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
       - name: Restore installed node_modules
         id: node-modules
         uses: actions/cache/restore@v4
@@ -793,6 +829,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
@@ -825,6 +862,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       - uses: actions/setup-node@v4
@@ -1059,7 +1097,15 @@ jobs:
       # clean miss. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED right after the install
       # (step below), never at job end, so nothing a later step writes into
-      # node_modules (Prettier's cache, build output) can land in it.
+      # node_modules (Prettier's cache, build output) can land in it;
+      # `node_modules/.cache` is also excluded by path, so that boundary does not
+      # rest on step order alone.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
       - name: Restore installed node_modules
         id: node-modules
         uses: actions/cache/restore@v4
@@ -1069,6 +1115,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
@@ -1101,6 +1148,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
+            !node_modules/.cache
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see
