@@ -23,6 +23,8 @@ import {
   type DeploymentRecord,
   type DeploymentWaitResult,
   assessBuildIdentity,
+  assessBuildIdentityContaining,
+  gitCommitContains,
   type LogLine,
 } from "@minsky/domain/deployment";
 // Side-effect import registers built-in adapters with the registry.
@@ -299,7 +301,12 @@ export function registerDeploymentCommands(): void {
         // mt#4583: the status answers "did a deploy finish?"; this answers
         // "was it MINE?". Logged alongside the status so an operator reading
         // service logs sees both, not just the half that always looks fine.
-        const identity = assessBuildIdentity(result, expectCommitSha);
+        // mt#5327: a local target runs whatever the checkout held at start-up,
+        // so a LATER commit that contains the merge is the merge deployed.
+        const identity =
+          config.platform === "local"
+            ? await assessBuildIdentityContaining(result, expectCommitSha, gitCommitContains)
+            : assessBuildIdentity(result, expectCommitSha);
         log.info("deployment.wait-for-latest: complete", {
           service,
           deploymentId: result.id,

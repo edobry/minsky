@@ -18,7 +18,7 @@
 /**
  * Registered platform discriminator. Extended by new adapters as they ship.
  */
-export type PlatformName = "railway";
+export type PlatformName = "railway" | "local";
 
 /**
  * Railway build-system selector.
@@ -89,34 +89,68 @@ export interface RailwayDeploymentConfig {
 }
 
 /**
- * Discriminated union over platform-specific config blocks. Adding a new
- * platform extends this type with a new variant and a new entry in
- * `PlatformName`.
+ * A service run as a long-lived process on an operator's own machine and
+ * published through a tunnel, rather than deployed to a hosting platform.
  *
- * `healthUrl` is platform-neutral: the public HTTP URL that the post-deploy
- * health monitor probes via GET. When present and the service has a provisioned
- * serviceId, the monitor probes this URL and alerts on non-200/timeout.
- * When absent (null / undefined), the health-probe check is skipped for that
- * service. This is the single source of truth for health URLs — the monitor
- * reads this field rather than hardcoding URLs.
- *
- * Source of truth (mt#1302): this field is the canonical health-URL declaration.
- * Do not hardcode health URLs in monitor scripts; add/update them here.
+ * There is no build or release step to observe: "deployed" means the running
+ * process was started from a checkout that contains the change. Nothing
+ * restarts it on merge, so a merged change is live only after an operator
+ * reruns `startCommand`.
  */
-export type DeploymentConfig = {
-  platform: "railway";
-  railway: RailwayDeploymentConfig;
+export interface LocalDeploymentConfig {
+  /** Command that starts the service, run from `workingDirectory`. */
+  startCommand: string;
+  /** Repo-relative directory the command runs from. */
+  workingDirectory: string;
+  /** Port the process listens on locally. */
+  port: number;
+  /** Public origin the tunnel exposes (e.g. a Tailscale Funnel host). */
+  publicUrl: string;
+}
+
+/**
+ * Fields every platform variant shares.
+ *
+ * `healthUrl` is the single source of truth for a service's health URL
+ * (mt#1302): monitors and tools read it rather than hardcoding URLs. When
+ * absent, health probing is skipped for that service.
+ */
+interface DeploymentConfigBase {
   /**
    * Public HTTP URL for the health endpoint, used by the post-deploy health
-   * monitor (scripts/post-deploy-health-monitor.ts, mt#1302). Probed via GET;
-   * a 200 response is considered healthy. Null = no HTTP health check.
+   * monitor (scripts/post-deploy-health-monitor.ts, mt#1302) and, for a
+   * `local` target, by the local adapter itself. Probed via GET; a 200
+   * response is considered healthy. Null = no HTTP health check.
    *
    * Examples:
    *   "https://minsky-mcp-production.up.railway.app/health"
    *   "https://cockpit-preview-production.up.railway.app/api/health"
    */
   healthUrl?: string | null;
+}
+
+export type RailwayTargetConfig = DeploymentConfigBase & {
+  platform: "railway";
+  railway: RailwayDeploymentConfig;
 };
+
+export type LocalTargetConfig = DeploymentConfigBase & {
+  platform: "local";
+  local: LocalDeploymentConfig;
+  /**
+   * The service's Railway coordinates, kept while it runs locally so moving
+   * back is a change of `platform` alone. Nothing reads this block while
+   * `platform` is `"local"`.
+   */
+  railway?: RailwayDeploymentConfig;
+};
+
+/**
+ * Discriminated union over platform-specific config blocks. Adding a new
+ * platform extends this type with a new variant and a new entry in
+ * `PlatformName`. Narrow on `platform` before reading a platform block.
+ */
+export type DeploymentConfig = RailwayTargetConfig | LocalTargetConfig;
 
 /**
  * Factory used by `services/<svc>/deploy.config.ts` files. Pure pass-through
@@ -145,5 +179,5 @@ export function defineDeployment(config: DeploymentConfig): DeploymentConfig {
 }
 
 export function isPlatformName(value: string): value is PlatformName {
-  return value === "railway";
+  return value === "railway" || value === "local";
 }
