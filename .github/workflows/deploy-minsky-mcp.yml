@@ -100,8 +100,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Builds the committed Dockerfile unchanged; the wrapper only redirects
+      # the digest-pinned bun base to the public GHCR mirror (same digest, same
+      # content; mt#5281). No registry login is needed to read the mirror.
       - name: Build Docker image
-        run: docker build -t $IMAGE:ci .
+        run: scripts/ci/docker-build-with-mirrored-base.sh Dockerfile --load -t $IMAGE:ci .
 
       - name: Boot container and probe /health
         run: |

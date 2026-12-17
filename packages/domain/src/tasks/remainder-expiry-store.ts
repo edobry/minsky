@@ -23,6 +23,7 @@ import { getLoggableErrorSummary } from "../errors/index";
 import { ALL_PROJECTS, type ProjectScope } from "../project/scope";
 import { tasksTable, taskSpecsTable } from "../storage/schemas/task-embeddings";
 import { buildAncestorLookup } from "./pointings";
+import { parseTags } from "./parse-tags-column";
 import { listPointings, loadParentOf, type PointingRecord } from "./pointings-store";
 import {
   AUTO_EXPIRED_TAG,
@@ -59,17 +60,6 @@ export interface RemainderSweepResult {
   plan: RemainderPlan;
   /** What was actually written — empty on a dry run, and possibly smaller than the plan when a CAS guard refused. */
   applied: { parked: string[]; resurrected: string[] };
-}
-
-function parseTags(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === "string") : [];
-  } catch {
-    // intentional-swallow: a malformed tags column reads as untagged; the row is still evaluated.
-    return [];
-  }
 }
 
 function toPointing(p: PointingRecord): RemainderPointing {

@@ -57,6 +57,7 @@ import {
   type InlineAction,
 } from "../lib/ask-groups";
 import { cn } from "../lib/utils";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import {
   fetchAsksScoped,
@@ -64,8 +65,6 @@ import {
   resolveAsk,
   deferAsk,
   composeResolvePayload,
-  formatRelative,
-  formatDeadlineRemaining,
   kindStyle,
   KIND_PRIORITY,
   type AskItem,
