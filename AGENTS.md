@@ -1345,7 +1345,7 @@ answers (mt#3985)`.
 When the principal's subject is **your own communication** — too long, wrong register, "why are you
 talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
 **A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
-X?") gets an answer in prose before any state-changing tool call. "Why X?" is not "undo X": change
+X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
 only what the message also asks to change. **A message that arrives mid-turn, beside a tool
 result, carries the same weight as one that opens a turn.**
 **Any live advisory loses to the principal's words** (the deferral detectors push toward action;
