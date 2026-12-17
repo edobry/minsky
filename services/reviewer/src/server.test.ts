@@ -623,6 +623,48 @@ describe("drain gate rejects new webhook work (mt#2799 SC#2)", () => {
 // ---------------------------------------------------------------------------
 
 describe("pre-ACK webhook persistence (mt#2799 SC#3)", () => {
+  test("leaves a signed readiness delivery recoverable when the GitHub lookup fails", async () => {
+    const outcomes: string[] = [];
+    const db = {
+      insert: () => ({
+        values: ({ outcome }: { outcome: string }) => ({
+          onConflictDoNothing: async () => outcomes.push(outcome),
+        }),
+      }),
+      update: () => ({
+        set: ({ outcome }: { outcome: string }) => ({
+          where: async () => outcomes.push(outcome),
+        }),
+      }),
+    };
+    let reviews = 0;
+    const { server } = createApp(
+      BASE_CONFIG,
+      async () => {
+        reviews++;
+        return STUB_REVIEW_RESULT;
+      },
+      db as unknown as Parameters<typeof createApp>[2],
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error("GitHub 502");
+      }
+    );
+    try {
+      const res = await sendWebhook(
+        `http://localhost:${server.port}`,
+        buildPRPayload({ action: "ready_for_review" })
+      );
+      expect(outcomes).toEqual(["received"]);
+      expect(reviews).toBe(0);
+      expect(res.status).toBe(503);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("recordWebhookReceipt is AWAITED before the 200 response returns", async () => {
     let insertSettled = false;
 

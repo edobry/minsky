@@ -1615,6 +1615,13 @@ export function createApp(
             error: message,
           });
 
+          // A verified readiness delivery can fail while fetching the current
+          // draft state. Keep its receipt non-terminal for boot recovery and
+          // signal that the sender can retry without a new commit.
+          if (!isSignatureError && eventName === "pull_request" && action === READY_FOR_REVIEW) {
+            return new Response("readiness check unavailable", { status: 503 });
+          }
+
           // Persist failure outcome and surface as operator-visible alert (mt#1372).
           // A row now definitely exists at this point (persisted above, after
           // verification succeeded), so this update always has a target row.
