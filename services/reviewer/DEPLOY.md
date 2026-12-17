@@ -157,21 +157,24 @@ in the README, "Choosing the reviewer per pull request".
 
 The reviewer service hosts the post-merge state-sync recovery layer: a
 `pull_request.closed && merged=true` webhook handler plus a 10-minute sweeper
-backstop. Both paths invoke `apply_post_merge_state_sync` on the Minsky MCP
-server to transition merged PRs from IN-REVIEW → DONE (and apply the full
-session state-sync). Without these env vars no state-sync occurs — but the
-service logs explicit signals so operators can detect the misconfiguration:
-`at_merge_handler.mcp_not_configured` on each missed webhook and
-`merge_state_sweeper.missing_credentials` once at boot.
+backstop. Both paths call the Minsky domain services in-process (the domain
+container booted from the Postgres URL above) to transition merged PRs from
+IN-REVIEW → DONE and apply the full session state-sync. Neither depends on the
+Minsky MCP server being reachable. If the domain container fails to boot
+(`domain_container_boot_failed` at startup), no state-sync occurs, and the
+service logs explicit signals: `at_merge_handler.domain_services_unavailable`
+on each missed webhook and `merge_state_sweeper.missing_domain_services` once
+at boot.
 
 ```bash
-# REQUIRED for the recovery layer to function. Both must be set together.
+# REQUIRED for the adoption sweeper and for review-event emission, which still
+# call the Minsky MCP server. Not needed for the post-merge state-sync.
+# Both must be set together.
 # - MINSKY_MCP_URL: HTTPS endpoint of the Minsky MCP server (hosted form).
 # - MINSKY_MCP_AUTH_TOKEN: bearer token issued by the Minsky MCP server. Same
 #   name on both sides (server: services/minsky-mcp; client: this).
-# Without these, the webhook handler logs "at_merge_handler.mcp_not_configured"
-# and skips (silent no-op); the sweeper logs "merge_state_sweeper.missing_credentials"
-# and refuses to start. The PR will be left stranded at IN-REVIEW until manual sync.
+# Without these, the adoption sweeper logs "adoption_sweeper.missing_credentials"
+# and refuses to start.
 railway variable set MINSKY_MCP_URL=<https://your-minsky-mcp-host/mcp>
 railway variable set MINSKY_MCP_AUTH_TOKEN=<bearer-token-from-minsky-mcp>
 
@@ -186,7 +189,7 @@ railway variable set MINSKY_MCP_AUTH_TOKEN=<bearer-token-from-minsky-mcp>
 
 Verify activation after deploy: tail `railway logs --service minsky-reviewer-webhook`
 and confirm you see `{"event":"merge_state_sweeper.started", ...}` shortly after
-service start. If you see `merge_state_sweeper.missing_credentials` or
+service start. If you see `merge_state_sweeper.missing_domain_services` or
 `merge_state_sweeper.disabled` instead, the recovery layer is NOT active and
 bypass-merge PRs will not auto-sync.
 
@@ -456,5 +459,5 @@ other.
 
 **Merged PRs not auto-syncing to DONE (recovery layer silent):** if PRs merge cleanly on GitHub but their Minsky tasks stay at IN-REVIEW, the recovery layer is not active. Tail `railway logs` and check for one of two distinct causes:
 
-- **Missing MCP credentials** (most likely): the webhook path emits `at_merge_handler.mcp_not_configured` per missed delivery, and the sweeper emits `merge_state_sweeper.missing_credentials` once at boot. Fix by setting `MINSKY_MCP_URL` and `MINSKY_MCP_AUTH_TOKEN` per "Recovery layer activation" above.
+- **Domain container did not boot** (most likely): startup logs `domain_container_boot_failed`, after which the webhook path emits `at_merge_handler.domain_services_unavailable` per missed delivery and the sweeper emits `merge_state_sweeper.missing_domain_services` once at boot. The usual cause is an unset or unreachable Postgres URL; fix it per the Postgres variable above and redeploy.
 - **Explicit opt-out**: the sweeper emits `merge_state_sweeper.disabled` once at boot. This indicates an operator set `MERGE_STATE_SWEEPER_ENABLED=false`; the webhook path may still be active. Unset the variable (or set it to `true`) to re-enable the backstop.
