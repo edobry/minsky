@@ -338,7 +338,8 @@ describe("decideDeployReminder (mt#2353)", () => {
 
 describe("platform-aware reminder (mt#5327 review)", () => {
   const REVIEWER_SRC = "services/reviewer/src/server.ts";
-  const HINT = "restart with `bun scripts/local-start.ts` from `services/reviewer`";
+  const HINT =
+    "update the checkout that holds `services/reviewer`, then restart with `bun scripts/local-start.ts`";
 
   test("the primary instruction requires the merge bound and the merge commit", () => {
     const r = buildDeployVerificationReminder([INFRA_INDEX], ["minsky-mcp"]);
@@ -373,6 +374,6 @@ describe("platform-aware reminder (mt#5327 review)", () => {
 
 test("loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)", async () => {
   const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
-  expect(hints["reviewer"]).toContain("bun scripts/local-start.ts");
+  expect(hints["reviewer"]).toContain("launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer");
   expect(hints["minsky-mcp"]).toBeUndefined();
 });
