@@ -2,23 +2,21 @@
 
 Operator-facing mission-control web app for Minsky. Local-only v0 (`minsky cockpit`); web-primary, no TUI investment. Architecture is shell + widget framework — each widget is a self-contained module declaring its data dependencies, shipping independently, degrading gracefully when dependencies aren't ready.
 
-Parent task: mt#1143. Engineering bundle: mt#1768.
-
 ## Stack
 
-| Layer           | Value                                                                                                               |
-| --------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Runtime         | Bun                                                                                                                 |
-| Server          | Express (`src/cockpit/server.ts`)                                                                                   |
-| Frontend        | React + Vite + Tailwind + shadcn/ui + TanStack Query (`src/cockpit/web/`)                                           |
-| Widget contract | Custom registry (`src/cockpit/widget-registry.ts` + `types.ts`)                                                     |
-| Config          | None per-widget (registry-gated, mt#2294); future cockpit config → `cockpit` tree in `~/.config/minsky/config.yaml` |
+| Layer           | Value                                                                                                      |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| Runtime         | Bun                                                                                                        |
+| Server          | Express (`src/cockpit/server.ts`)                                                                          |
+| Frontend        | React + Vite + Tailwind + shadcn/ui + TanStack Query (`src/cockpit/web/`)                                  |
+| Widget contract | Custom registry (`src/cockpit/widget-registry.ts` + `types.ts`)                                            |
+| Config          | None per-widget (registry-gated); future cockpit config → `cockpit` tree in `~/.config/minsky/config.yaml` |
 
 Deeper engineering conventions: `src/cockpit/CLAUDE.md` (auto-loaded for any file under `src/cockpit/**`).
 
 ## Shell
 
-The app shell (mt#2397/mt#2398) is a persistent left **rail** (attention digest pinned at
+The app shell is a persistent left **rail** (attention digest pinned at
 top → workstream spine → browse entity entry points; replaces the former hamburger/NavSheet
 overlay) beside a **tabbed workspace**: list pages navigate the main pane, while entity
 details (a task at `/tasks/:id`, a conversation at `/conversation/:id`, a workspace at
@@ -26,7 +24,7 @@ details (a task at `/tasks/:id`, a conversation at `/conversation/:id`, a worksp
 working-set strip (`TabBar`, hidden when empty; state in localStorage). The ⌘K command
 palette is mounted globally.
 
-### Side peek (mt#3694)
+### Side peek
 
 Over that shell sits a **side peek**: clicking an `EntityRef` opens the entity in a pane
 above the current page rather than navigating to it (`PeekHost`, mounted in `Layout` as a
@@ -44,7 +42,7 @@ Three properties are load-bearing and easy to break:
 
   Read "nothing persisted" as scoped to the pane list, which is what the URL contract is about.
   The pane WIDTH is a separate dimension and deliberately does persist, in `localStorage` via
-  `lib/peek-width.ts` (mt#4261) — a durable preference about this screen rather than part of the
+  `lib/peek-width.ts` — a durable preference about this screen rather than part of the
   peek's address, so a copied peek link carries which entities are open and never the copier's
   window size.
 
@@ -54,7 +52,7 @@ Three properties are load-bearing and easy to break:
   literally would break the hold gesture — a shift-click lands outside the open pane, so the
   pane would close at the same moment the hold opened the next one. `lib/peek-dismiss.ts` owns
   the verdict instead, exempting every pane, every entity ref, and the assembly's own chrome
-  (mt#4143 per operator decision ask#8509; the chrome exemption is mt#4261's resize divider,
+  (per operator decision ask#8509; the chrome exemption is the resize divider,
   which is a flex sibling of the panes and so "outside" all of them). Esc remains the
   one-pane-at-a-time unwind, and the FOCUS path never dismisses — tabbing behind a pane is not
   a dismissal gesture. Non-modal also means panes do NOT trap focus (verified in
@@ -65,7 +63,7 @@ Three properties are load-bearing and easy to break:
   renders (`PeekBody`), never a compact second implementation that would drift. Types without
   a shareable body render an open-as-page affordance carrying no entity fields rather than a
   miniature stand-in; `PEEKABLE_WITH_BODY` pins the split and a test asserts the exact list
-  (mt#4069 completes it).
+  (every routable type currently has a body).
 
 The pane-list algebra and wire format are pure and separately tested (`lib/peek-codec.ts`) —
 an ordinary open replaces the last pane, a held pane survives so the next lands beside it, and
@@ -73,21 +71,21 @@ growth costs a gesture per pane, so there is no cap or eviction policy.
 
 ### Keyboard shortcuts
 
-| Chord            | Action                                                                                              |
-| ---------------- | --------------------------------------------------------------------------------------------------- |
-| `⌘K`             | Open the command palette (`CommandPalette.tsx`)                                                     |
-| `⌘⇧]` / `⌘⇧[`    | Next / previous tab in **strip** order, wrapping at both ends (mt#3469)                             |
-| `⌃Tab` / `⌃⇧Tab` | Next / previous tab in **recency** order; holding `⌃` walks a frozen order, as in VS Code (mt#3469) |
-| `⌘W`             | Close the **active** tab; inert when no entity tab is in view (mt#4059)                             |
-| `⌘⇧W`            | Close (hide) the cockpit window — where plain `⌘W` used to sit (mt#4059)                            |
+| Chord            | Action                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| `⌘K`             | Open the command palette (`CommandPalette.tsx`)                                           |
+| `⌘⇧]` / `⌘⇧[`    | Next / previous tab in **strip** order, wrapping at both ends                             |
+| `⌃Tab` / `⌃⇧Tab` | Next / previous tab in **recency** order; holding `⌃` walks a frozen order, as in VS Code |
+| `⌘W`             | Close the **active** tab; inert when no entity tab is in view                             |
+| `⌘⇧W`            | Close (hide) the cockpit window                                                           |
 
 The palette and the tab-cycling chords are suppressed while focus is in a text
 input, textarea, select, or contenteditable host. `⌘W` and `⌘⇧W` are not: they
 are macOS **menu accelerators** (Window ▸ Close Tab / Close Window), which fire
 regardless of focus and never reach the document. That is the point of the
 choice — an accelerator also renders its chord in the menu, and does not depend
-on a chorded key being delivered to the webview, which is the open question
-mt#3475 tracks for the cycling chords above. `⌘W` reaches SPA state through the
+on a chorded key being delivered to the webview, which remains an open question
+for the cycling chords above. `⌘W` reaches SPA state through the
 ADR-023 native→SPA seam: `menu.rs eval_close_active_tab` evals
 `window.__minskyCloseActiveTab`, installed by `components/TabCloseBridge.tsx`.
 
@@ -98,25 +96,24 @@ are inert by construction — no detection or feature flag is involved. Owner:
 `mruOrderedPaths`) live in `lib/tabs.tsx`. `⌘1`–`⌘9` ordinal jumps are deliberately absent:
 they need a spatially stable strip, which the working-set model does not guarantee.
 
-Two id-spaces (mt#2398/mt#2420/mt#1919 — do not conflate; vocabulary per ADR-022 stage 1,
-mt#2686): `/agents` and `/agents/:id` are keyed by the **Minsky workspace sessionId**
+Two id-spaces (do not conflate; vocabulary per ADR-022 stage 1): `/agents` and `/agents/:id` are keyed by the **Minsky workspace sessionId**
 (`SessionRecord`); `/conversations` and `/conversation/:id` are keyed by the **harness
 agentSessionId** (ingested transcript). The workspace detail page bridges the two, linking to the
 conversation at `/conversation/:agentSessionId` (served by `GET /api/agents/:id`). (`/agents` and
 `/agents/:id` keep their existing names — the Agents list/detail pair is a separate naming
 decision, out of scope for the ADR-022 rename.)
 
-### How the workspace ↔ conversation link resolves (mt#2768, mt#3529)
+### How the workspace ↔ conversation link resolves
 
 `GET /api/agents/:id` returns a `conversations[]` array of candidates, each
 `{ agentSessionId, startedAt, source }`. **`source` is the provenance discriminator** and takes
 one of two values — the union is declared once, in `src/cockpit/conversation-link-source.ts`, and
 imported by both the server route and the SPA type:
 
-| `source`           | Meaning                                                                                                                                                       |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `link-row`         | A row a writer stamped in `minsky_session_links` (`session_creator`, `pr_author`, `subagent_spawn`, `driven_spawn`, `cwd_match`). The authoritative case.     |
-| `derived-agent-id` | Derived from the workspace record's own `agentId` when NO writer stamped a row (mt#3529). Existence-checked against `agent_transcripts` before being emitted. |
+| `source`           | Meaning                                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `link-row`         | A row a writer stamped in `minsky_session_links` (`session_creator`, `pr_author`, `subagent_spawn`, `driven_spawn`, `cwd_match`). The authoritative case. |
+| `derived-agent-id` | Derived from the workspace record's own `agentId` when NO writer stamped a row. Existence-checked against `agent_transcripts` before being emitted.       |
 
 Resolution order: link rows first; the derived fallback runs **only when the link-row query
 returns empty**, so a stamped row always wins and the two can never both appear for one workspace.
@@ -132,37 +129,36 @@ be able to see it. Only ADR-006's `conv` scope yields a candidate: `unknown:hash
 `inst`, and `run` name something that is not a conversation, so those workspaces keep reporting
 an empty `conversations[]`.
 
-Note for consumers: `source` was ADDED to existing `conversations[]` elements; no field was
-removed or renamed. Clients that ignore unknown properties are unaffected. The SPA reads it via
-`ConversationCandidate` in `web/widgets/RunDetail.tsx`. `mt#2768` deleted an earlier `cwd LIKE`
+Note for consumers: `source` is an additive property of the `conversations[]` elements. Clients that ignore unknown properties are unaffected. The SPA reads it via
+`ConversationCandidate` in `web/widgets/RunDetail.tsx`. Resolution uses no `cwd LIKE`
 fallback — that was a heuristic, and nothing here reinstates one; `SessionRecord.agentId` is a
 recorded fact about the workspace, which is why it is an admissible source where cwd-matching was
 not.
 
 ## Routes
 
-| Path                       | Page                | Purpose                                                                                                                                                                                                                                                                                                                               |
-| -------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/`                        | Home                | Triage radiator (mt#2881): needs-you band (all pending asks, tier-ranked, flood-collapsing, tier-distribution health chip) + fleet liveness strip + substrate band (one calm line when healthy; anomalous subsystems expand to their full status cards); the rail is the navigation surface (nav tiles removed, mt#2398)              |
-| `/agents`                  | Agents              | Workspaces in flight — rows open the workspace detail at `/agents/:id`                                                                                                                                                                                                                                                                |
-| `/agents/:id`              | Workspace detail    | Workspace entity tab — liveness, linked task, recent commits, PR state, conversation link (mt#1919; `WorkspaceDetailPage`/`WorkspaceDetail`, renamed from `SessionDetailPage`/`SessionDetail` by mt#2686)                                                                                                                             |
-| `/conversation/:id`        | Conversation        | Conversation entity tab — readable conversation view of the transcript (mt#2374; supersedes the interim `/conversation` verification host; path renamed from `/session/:id` by mt#2686)                                                                                                                                               |
-| `/context`                 | Context             | Agent context inspector                                                                                                                                                                                                                                                                                                               |
-| `/workstreams`             | Workstreams         | Active work streams; `?altitude=` selects the slice (see Widget parameterization)                                                                                                                                                                                                                                                     |
-| `/tasks`                   | Tasks               | List + graph subpages (`/tasks/graph`, `/tasks/:id`)                                                                                                                                                                                                                                                                                  |
-| `/asks`                    | Asks                | Interactive ask management                                                                                                                                                                                                                                                                                                            |
-| `/proposals`               | Proposals           | EngProd toil-miner curation gate (mt#3331): filed `engprod-proposal` tasks grouped by mining run, with evidence + Accept (tag swap to `engprod-accepted`, mt#5130) / Reject (CLOSED) — task row + ledger verdict, atomically — see `src/cockpit/routes/engprod-proposals.ts`)                                                         |
-| `/activity`                | Activity            | Event stream                                                                                                                                                                                                                                                                                                                          |
-| `/embeddings`              | Embeddings          | Provider health + index coverage                                                                                                                                                                                                                                                                                                      |
-| `/memories`                | Memories            | Memory subsystem — browse, search, detail, health (mt#2150), plus curation worklists and a growth panel (mt#4767). Two page VIEWS swap the table out entirely: `?mem_view=families` and `?mem_view=duplicates`. Filter state lives in `mem_f_*` URL params so a view is shareable                                                     |
-| `/settings`                | Settings            | Cockpit configuration + credentials                                                                                                                                                                                                                                                                                                   |
-| `/plant`                   | Plant Board         | Whole-system VSM plant board (mt#2375+); S2 valve interlock count is derived (mt#2602)                                                                                                                                                                                                                                                |
-| `/plant/interlock-history` | (redirect)          | **Absorbed into `/interceptors` (mt#4229)** — redirects. Its install date / commit link / `retrospective.fired` correlation now render on the interceptor detail view, joined on the catalog's `sourceFile`. Two pages listed the same corpus with different memberships; the redirect is kept for bookmarks, per ADR-020's precedent |
-| `/interceptors`            | Interceptors        | The enforcement corpus: what intercepts, where on the turn, what it costs, and — since mt#4229 — when each one landed (mt#4010, mt#4056, mt#4057)                                                                                                                                                                                     |
-| `/shares`                  | Shared links        | Inventory of conversations published as public read-only links — live and revoked, with last-access time and a revoke control (mt#4024)                                                                                                                                                                                               |
-| `/s/:token`                | Shared conversation | **The only PUBLIC page.** One conversation, read-only, no account required, no cockpit chrome. Mounted as a sibling of `AuthGate`/`App` in `main.tsx`, not as a route in this table's tree (mt#4024) — see §Published conversation share links                                                                                        |
+| Path                       | Page                | Purpose                                                                                                                                                                                                                                                                                                                     |
+| -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`                        | Home                | Triage radiator: needs-you band (all pending asks, tier-ranked, flood-collapsing, tier-distribution health chip) + fleet liveness strip + substrate band (one calm line when healthy; anomalous subsystems expand to their full status cards); the rail is the navigation surface (nav tiles removed)                       |
+| `/agents`                  | Agents              | Workspaces in flight — rows open the workspace detail at `/agents/:id`                                                                                                                                                                                                                                                      |
+| `/agents/:id`              | Workspace detail    | Workspace entity tab — liveness, linked task, recent commits, PR state, conversation link (`WorkspaceDetailPage`/`WorkspaceDetail`)                                                                                                                                                                                         |
+| `/conversation/:id`        | Conversation        | Conversation entity tab — readable conversation view of the transcript                                                                                                                                                                                                                                                      |
+| `/context`                 | Context             | Agent context inspector                                                                                                                                                                                                                                                                                                     |
+| `/workstreams`             | Workstreams         | Active work streams; `?altitude=` selects the slice (see Widget parameterization)                                                                                                                                                                                                                                           |
+| `/tasks`                   | Tasks               | List + graph subpages (`/tasks/graph`, `/tasks/:id`)                                                                                                                                                                                                                                                                        |
+| `/asks`                    | Asks                | Interactive ask management                                                                                                                                                                                                                                                                                                  |
+| `/proposals`               | Proposals           | EngProd toil-miner curation gate: filed `engprod-proposal` tasks grouped by mining run, with evidence + Accept (tag swap to `engprod-accepted`) / Reject (CLOSED) — task row + ledger verdict, atomically — see `src/cockpit/routes/engprod-proposals.ts`)                                                                  |
+| `/activity`                | Activity            | Event stream                                                                                                                                                                                                                                                                                                                |
+| `/embeddings`              | Embeddings          | Provider health + index coverage                                                                                                                                                                                                                                                                                            |
+| `/memories`                | Memories            | Memory subsystem — browse, search, detail, health, plus curation worklists and a growth panel. Two page VIEWS swap the table out entirely: `?mem_view=families` and `?mem_view=duplicates`. Filter state lives in `mem_f_*` URL params so a view is shareable                                                               |
+| `/settings`                | Settings            | Cockpit configuration + credentials                                                                                                                                                                                                                                                                                         |
+| `/plant`                   | Plant Board         | Whole-system VSM plant board; S2 valve interlock count is derived                                                                                                                                                                                                                                                           |
+| `/plant/interlock-history` | (redirect)          | **Absorbed into `/interceptors`** — redirects. Its install date / commit link / `retrospective.fired` correlation now render on the interceptor detail view, joined on the catalog's `sourceFile`. Two pages listed the same corpus with different memberships; the redirect is kept for bookmarks, per ADR-020's precedent |
+| `/interceptors`            | Interceptors        | The enforcement corpus: what intercepts, where on the turn, what it costs, and when each one landed                                                                                                                                                                                                                         |
+| `/shares`                  | Shared links        | Inventory of conversations published as public read-only links — live and revoked, with last-access time and a revoke control                                                                                                                                                                                               |
+| `/s/:token`                | Shared conversation | **The only PUBLIC page.** One conversation, read-only, no account required, no cockpit chrome. Mounted as a sibling of `AuthGate`/`App` in `main.tsx`, not as a route in this table's tree — see §Published conversation share links                                                                                        |
 
-### HTTP error semantics: 503 is a database outage, 500 is a bug (mt#4125)
+### HTTP error semantics: 503 is a database outage, 500 is a bug
 
 Every cockpit API handler distinguishes the two, and callers should too:
 
@@ -172,17 +168,15 @@ Every cockpit API handler distinguishes the two, and callers should too:
 | **500** | An error in the handler itself.                                                                                                                    | Treat as a defect.                                                                          |
 
 The classification runs through `respondIfDatabaseUnavailable`
-(`src/cockpit/db-unavailable-response.ts`), which wraps `isDatabaseUnavailableError` (mt#3398).
+(`src/cockpit/db-unavailable-response.ts`), which wraps `isDatabaseUnavailableError`.
 That predicate walks the error's `cause` chain, which is load-bearing: drizzle wraps the Postgres driver
 error and carries the QUERY TEXT as the wrapper's own message, so a non-walking check sees a query
 string and concludes "application bug" for what is really an outage.
 
-**This changed in mt#4125.** Before it, the predicate had 3 adopter call sites against 42
-unconditional `status(500)` sites, so a pool exhaustion was reported to the operator as an
-application bug — mt#4086 is the worked instance (`GET /api/changesets`, Supavisor
-`EMAXCONNSESSION`). Any runbook or note written before that date describing a cockpit route as
-returning 500 on a database outage is now wrong for the outage case; 500 still means what it always
-did for handler defects.
+Every handler goes through this classification, so a pool exhaustion (for example Supavisor
+`EMAXCONNSESSION` on `GET /api/changesets`) is reported to the operator as an outage rather than
+as an application bug. A runbook or note describing a cockpit route as returning 500 on a database
+outage is wrong for the outage case; 500 means a handler defect.
 
 Callers with a generic `if (!res.ok)` path are unaffected — both statuses are non-ok and render the
 same error state. A guard test in `src/cockpit/db-unavailable-response.test.ts` asserts the whole
@@ -195,7 +189,7 @@ Each widget declares an `id` matching `WidgetModule.id` in its backend module un
 `src/cockpit/widgets/`, registered in `src/cockpit/widget-registry.ts`. **Registering a
 widget is sufficient** — its data endpoint (`/api/widget/<id>/data`) is served whenever the
 widget is in the registry. There is no per-widget enable flag and no `cockpit.json` config
-file (both removed in mt#2294); widgets auto-work on first run with no manual config edit.
+file; widgets auto-work on first run with no manual config edit.
 
 The model separates two concerns the old `enabled` flag conflated:
 
@@ -210,7 +204,7 @@ The model separates two concerns the old `enabled` flag conflated:
 Any future cockpit configuration (e.g. polling intervals) lives under a `cockpit` tree in
 the main Minsky config (`~/.config/minsky/config.yaml`), not a separate file.
 
-### Query-layer-failure vs no-data convention (mt#2758)
+### Query-layer-failure vs no-data convention
 
 `WidgetData`'s `{ state: "ok" | "degraded" }` split is all-or-nothing per widget — it signals
 that the WHOLE widget failed, not that one of several independent data sources inside an `ok`
@@ -219,10 +213,9 @@ queries, several HTTP probes) commonly degrade each source independently — a f
 `catch`es to an empty default (`[]`/`null`/`0`) so one bad source doesn't take the rest of the
 widget down. That per-source fail-open creates a structural blind spot: a source that failed
 and a source that legitimately has no data both resolve to the same empty value, so "the query
-layer is broken" and "there's genuinely nothing here yet" render identically. This is exactly
-what happened to the reviewer-bot-status widget for ~5 weeks (mt#2076/mt#2757) — every DB query
-threw `NOT_TAGGED_CALL` while the UI showed healthy-looking zeros, and nobody could tell from
-the cockpit.
+layer is broken" and "there's genuinely nothing here yet" render identically. This is the failure
+the convention guards against: every DB query throwing `NOT_TAGGED_CALL` while the UI shows
+healthy-looking zeros, with nobody able to tell from the cockpit.
 
 **Convention:** a widget with this shape adds ADDITIVE OPTIONAL fields to its own payload
 (payload is `unknown` at the `WidgetData` level, so no framework change is needed) signaling
@@ -232,7 +225,7 @@ its `db` sub-object: `queryFailureCount` counts how many of the widget's indepen
 failed to run for real (threw, rejected, or had no live connection) during the CURRENT fetch
 cycle, and `queryTotalCount` is the denominator. The counter is computed as state local to the
 fetch invocation (not module-level) — a widget that single-flights concurrent `fetch()` calls
-(reviewer-bot-status does, mt#2765) would otherwise leak or double-count the failure signal
+(reviewer-bot-status does) would otherwise leak or double-count the failure signal
 across polling cycles. A `degradedFields: string[]` naming the specific affected output fields
 is an equally valid shape when per-field granularity is more useful than a count.
 
@@ -249,14 +242,13 @@ fan-out shape should.
 
 ### Widget parameterization (slice/altitude)
 
-Widgets are slice-parameterizable (mt#2385, Constraint-2 of the mt#2373 widget-contract
-refactor): the data endpoint forwards URL query params into the widget's
+Widgets are slice-parameterizable: the data endpoint forwards URL query params into the widget's
 `fetch({ id, query })` call (`WidgetContext.query`), so the SAME widget can return
 different subsets/aggregations of its state space per request. On the frontend, params are
 passed via `fetchWidgetData(id, params)` and carried in the TanStack Query key, so two
 instances at different params cache independently — an instance is `(widgetId, params)`
 materialized at the render site. A registry-level `WidgetInstance` abstraction is
-deliberately deferred until the lens engine (mt#2372) needs declarative instance lists.
+deliberately deferred until the lens engine needs declarative instance lists.
 
 **Workstreams is the reference case.** `GET /api/widget/workstreams/data?altitude=<slice>`
 selects one of three semantic slices (unknown/absent values fall back to `full`; the
@@ -270,30 +262,30 @@ applied slice is echoed in the payload as `altitude`):
 
 The `/workstreams` page reads `?altitude=` from the URL and renders a
 Full / Rollup / Actionable toggle. Slice names are **semantic, not persona-named** —
-lenses (user-definable modes that compose and parameterize widgets) are owned by mt#2372
+lenses (user-definable modes that compose and parameterize widgets) belong to the lens engine
 and must not be hardcoded into widget vocabularies.
 
 ### Widget catalog by route
 
-| Widget ID                                                                                     | Page                            | Surface                                                                                                                                                                                                                                                                                                                                                                         |
-| --------------------------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `attention`, `agents` (data), `mcp-server-status`, `reviewer-bot-status`, `embeddings-health` | `/`                             | Home triage radiator (mt#2881) — a FIXED curated composition, not a registry-driven grid: the needs-you band reads `/api/asks`, the fleet strip reads the `agents` widget, and the substrate band reads the three health widgets (anomalous ones expand to full cards). New registry widgets no longer auto-append to home.                                                     |
-| `basic-health`, `credentials`                                                                 | `/settings`                     | Receipts (uptime/version/widgets-loaded via `BasicHealthBody`) + credentials manager — moved off home by mt#2881 (anomaly-over-inventory)                                                                                                                                                                                                                                       |
-| `task-graph`, `task-list`, `workstreams`                                                      | Dedicated pages                 | Page route only; `workstreams` self-fetches with an `altitude` param (mt#2385)                                                                                                                                                                                                                                                                                                  |
-| `memories-health`                                                                             | `/memories`                     | Page-level health indicator (sourced from `EmbeddingsHealthTracker.getInstance().getSummary()` — same data as the home-page `embeddings-health` card)                                                                                                                                                                                                                           |
-| `memories-curation`                                                                           | `/memories`                     | Curation worklists + growth panel (mt#4767). Five counts that are queue heads rather than statistics — untagged, never-read, cold, duplicates, superseded — each navigating the table to that population, plus 8 weeks of creations split handoff/retrospective/other. Aggregates only; takes a raw SQL handle rather than `MemoryService`, per the `memories-facets` precedent |
-| `memories-stats`                                                                              | registry only                   | The pre-mt#4767 stats panel: totals by type, recent count, top accessed, superseded count. **No longer rendered on `/memories`** — mt#4767 replaced it with `memories-curation` because none of its five numbers was actionable. Still registered and still fetchable for any other render context                                                                              |
-| `memories-list`                                                                               | `/memories`                     | Browseable record table. Server-driven sort/pagination/filters (mt#4761/mt#4762); filters are `MemoryListFilter` fields reached via `mem_f_*` URL params, including mt#4767's `untagged`/`neverAccessed`/`cold`+`coldDays`/`onlySuperseded`. Switches to SEARCH MODE when `q` is non-empty, in which case it queries `memories-search` and applies NO `mem_f_*` filter          |
-| `memories-facets`                                                                             | `/memories`                     | Tag facet rail (mt#4763): one `unnest(tags) + GROUP BY`, counts narrowing with the active filters, provenance namespaces collapsed by default                                                                                                                                                                                                                                   |
-| `memories-families`                                                                           | `/memories?mem_view=families`   | `family:*` rollup (mt#4763). A page VIEW that replaces the table — a family rollup is not a filtered slice of it                                                                                                                                                                                                                                                                |
-| `memories-duplicates`                                                                         | `/memories?mem_view=duplicates` | Content-hash duplicate groups (mt#4767), same view-swap shape as families. **Read-only by construction** — imports no part of the write path; mt#1619 owns the dedup key decision and the cleanup, and this links out to it                                                                                                                                                     |
-| `memories-search`                                                                             | `/memories`                     | Search consuming `memory_search`; surfaces `degraded` flag when embeddings provider is down. Since mt#4762 it is folded into the list's own toolbar rather than rendered as a standalone card                                                                                                                                                                                   |
-| `memories-detail`                                                                             | `/memories` (modal)             | Detail view: full content, associations, metadata, superseded-by chain, similar records                                                                                                                                                                                                                                                                                         |
-| `slow-topology`                                                                               | `/plant`, `/interceptors/:name` | Derived guard-hook registry + interlock history (install date, commit link, retrospective correlation); reads only the sweeper's in-process cache, never derives per-request (mt#2602). Second consumer moved from the interlock-history page to the interceptor detail view by mt#4229; the plant board's valve-inventory badge is unchanged                                   |
+| Widget ID                                                                                     | Page                            | Surface                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attention`, `agents` (data), `mcp-server-status`, `reviewer-bot-status`, `embeddings-health` | `/`                             | Home triage radiator — a FIXED curated composition, not a registry-driven grid: the needs-you band reads `/api/asks`, the fleet strip reads the `agents` widget, and the substrate band reads the three health widgets (anomalous ones expand to full cards). New registry widgets do not auto-append to home.                                                        |
+| `basic-health`, `credentials`                                                                 | `/settings`                     | Receipts (uptime/version/widgets-loaded via `BasicHealthBody`) + credentials manager — kept off home (anomaly-over-inventory)                                                                                                                                                                                                                                         |
+| `task-graph`, `task-list`, `workstreams`                                                      | Dedicated pages                 | Page route only; `workstreams` self-fetches with an `altitude` param                                                                                                                                                                                                                                                                                                  |
+| `memories-health`                                                                             | `/memories`                     | Page-level health indicator (sourced from `EmbeddingsHealthTracker.getInstance().getSummary()` — same data as the home-page `embeddings-health` card)                                                                                                                                                                                                                 |
+| `memories-curation`                                                                           | `/memories`                     | Curation worklists + growth panel. Five counts that are queue heads rather than statistics — untagged, never-read, cold, duplicates, superseded — each navigating the table to that population, plus 8 weeks of creations split handoff/retrospective/other. Aggregates only; takes a raw SQL handle rather than `MemoryService`, per the `memories-facets` precedent |
+| `memories-stats`                                                                              | registry only                   | The legacy stats panel: totals by type, recent count, top accessed, superseded count. **No longer rendered on `/memories`** — replaced by `memories-curation` because none of its five numbers was actionable. Still registered and still fetchable for any other render context                                                                                      |
+| `memories-list`                                                                               | `/memories`                     | Browseable record table. Server-driven sort/pagination/filters; filters are `MemoryListFilter` fields reached via `mem_f_*` URL params, including the curation filters `untagged`/`neverAccessed`/`cold`+`coldDays`/`onlySuperseded`. Switches to SEARCH MODE when `q` is non-empty, in which case it queries `memories-search` and applies NO `mem_f_*` filter       |
+| `memories-facets`                                                                             | `/memories`                     | Tag facet rail: one `unnest(tags) + GROUP BY`, counts narrowing with the active filters, provenance namespaces collapsed by default                                                                                                                                                                                                                                   |
+| `memories-families`                                                                           | `/memories?mem_view=families`   | `family:*` rollup. A page VIEW that replaces the table — a family rollup is not a filtered slice of it                                                                                                                                                                                                                                                                |
+| `memories-duplicates`                                                                         | `/memories?mem_view=duplicates` | Content-hash duplicate groups, same view-swap shape as families. **Read-only by construction** — imports no part of the write path; the dedup key decision and the cleanup are not handled here; this links out to them                                                                                                                                               |
+| `memories-search`                                                                             | `/memories`                     | Search consuming `memory_search`; surfaces `degraded` flag when embeddings provider is down. It is folded into the list's own toolbar rather than rendered as a standalone card                                                                                                                                                                                       |
+| `memories-detail`                                                                             | `/memories` (modal)             | Detail view: full content, associations, metadata, superseded-by chain, similar records                                                                                                                                                                                                                                                                               |
+| `slow-topology`                                                                               | `/plant`, `/interceptors/:name` | Derived guard-hook registry + interlock history (install date, commit link, retrospective correlation); reads only the sweeper's in-process cache, never derives per-request. Its second consumer is the interceptor detail view (formerly the interlock-history page); the plant board's valve-inventory badge is unchanged                                          |
 
 ### Reviewer Bot Status widget
 
-Widget ID: `reviewer-bot-status` (mt#2076). Backend: `src/cockpit/widgets/reviewer-bot-status.ts`. Frontend: `src/cockpit/web/widgets/ReviewerBotStatus.tsx`.
+Widget ID: `reviewer-bot-status`. Backend: `src/cockpit/widgets/reviewer-bot-status.ts`. Frontend: `src/cockpit/web/widgets/ReviewerBotStatus.tsx`.
 
 **What it surfaces (14 fields):**
 
@@ -325,13 +317,13 @@ Widget ID: `reviewer-bot-status` (mt#2076). Backend: `src/cockpit/widgets/review
 
 **DB access:** reads four reviewer tables directly via the shared Postgres connection (`getSharedPersistenceService`). The widget degrades gracefully — DB fields become `null` when the DB is unreachable (A1–A4 continue to be computable from the `/health` probe alone). Individual SQL query failures degrade only the affected field(s); the `db` object is still non-null when only some queries fail (e.g. `PERCENTILE_CONT` unsupported on a PG variant causes `avgLatencyMs`/`p95LatencyMs` to be null while all other fields remain populated).
 
-**Query-layer-failure signal (mt#2758):** `db.queryFailureCount` / `db.queryTotalCount` (15 queries per fetch cycle) distinguish "a query failed" from "a query legitimately returned zero rows" — both previously rendered as indistinguishable zeros. The frontend renders an `AnomalyBanner` whenever `queryFailureCount > 0` (amber for partial, `destructive` for every query in the cycle failing). See "Query-layer-failure vs no-data convention" above for the general pattern this widget is the reference implementation of.
+**Query-layer-failure signal:** `db.queryFailureCount` / `db.queryTotalCount` (15 queries per fetch cycle) distinguish "a query failed" from "a query legitimately returned zero rows" — which would otherwise render as indistinguishable zeros. The frontend renders an `AnomalyBanner` whenever `queryFailureCount > 0` (amber for partial, `destructive` for every query in the cycle failing). See "Query-layer-failure vs no-data convention" above for the general pattern this widget is the reference implementation of.
 
 **Health endpoint override:** set `MINSKY_REVIEWER_HEALTH_URL` to point at a different host. Default: `https://minsky-reviewer-webhook-production.up.railway.app/health` (the Railway public domain for the `minsky-reviewer-webhook` service).
 
 **Polling interval:** 30 s (backend) / 30 s (frontend TanStack Query `refetchInterval`).
 
-## Ask advancement sweep (mt#2265)
+## Ask advancement sweep
 
 The cockpit daemon runs the **ask advancement sweep**: one pass at boot, then
 every 60s (`startAskAdvancementSweeper` in `src/cockpit/sweepers.ts`, domain
@@ -345,22 +337,20 @@ operator surface (where it can be declined) rather than silently expired;
 the triage script likewise never bulk-expires them. Per-kind
 coverage: operator-bound asks (inbox / elicitation-fallback) land `suspended`
 and appear on `/asks`; policy-covered asks close with the citation;
-subagent/mesh/retriever asks persist as `routed` awaiting a delivery loop
-(mt#1570 family). `createAsk` itself persists its route outcome at create
+subagent/mesh/retriever asks persist as `routed` awaiting a delivery loop.
+`createAsk` itself persists its route outcome at create
 (the sweep is the recovery backstop, not the primary path). Observability:
 asks count-by-state on `debug_systemInfo` (`asks` field) — a growing
 `detected` count means the advancement path is not running.
 
-**The counts also carry an age dimension (mt#4361).** Alongside `byState`, the
+**The counts also carry an age dimension.** Alongside `byState`, the
 `asks` field reports `stallThresholdMs` (5 days, per `decision-defaults.mdc
 §Thresholds`) and `ageByState`: for each NON-TERMINAL state, the dwell time of
 the oldest ask in it (`oldestAgeMs`, measured from state ENTRY, `null` when the
 state is empty — not `0`, which means an ask that just arrived) and how many are
 past the threshold (`stalledCount`). The count alone cannot answer the question
 that matters for `routed`, which ADR-008 defines as transient: `routed: 5` reads
-identically five minutes and five weeks after those asks routed. Five undelivered
-`routed` asks sat 9–16 days and were found by a manual probe (mt#3353) with the
-count available the whole time. Deliberately a signal and NOT a sweep — an ask in
+identically five minutes and five weeks after those asks routed. Deliberately a signal and NOT a sweep — an ask in
 `routed` is one no transport ever delivered, so nobody has seen it, and retiring
 it on age would discard an unread question rather than tidy a stale one.
 
@@ -369,7 +359,7 @@ triage: `bun scripts/asks-backlog-triage.ts` (dry-run by default,
 `--execute` to expire the stale set; `direction.decide` asks are never
 bulk-expired).
 
-## Transcript watcher (mt#2320)
+## Transcript watcher
 
 The cockpit daemon runs the **transcript watcher** — the primary transcript-capture
 mechanism of ADR-017. It attaches a recursive `fs.watch` over
@@ -380,12 +370,11 @@ session's new turns through the existing idempotent
 file ingest is O(1), not a full project scan). An in-flight session therefore
 becomes FTS-searchable shortly after its turns hit disk — no session exit, no
 manual `transcripts ingest`, no MCP reboot. Existing transcripts are seeded at
-start with their tailer offset at EOF (history is owned by the boot sweep,
-mt#2051); only post-attach appends are tailed. The shared incremental-read
+start with their tailer offset at EOF (history is owned by the boot sweep); only post-attach appends are tailed. The shared incremental-read
 primitive is `JsonlTailer` (`packages/domain/src/transcripts/jsonl-tailer.ts`),
-reused by the Rung-1 live renderer (mt#2232). Ingest dedup is owned by the
+reused by the Rung-1 live renderer. Ingest dedup is owned by the
 service's timestamp high-water-mark, so a missed/dropped FS event is recovered
-by the periodic sweep backstop (mt#2321); the watcher fails open (an
+by the periodic sweep backstop; the watcher fails open (an
 unsupported recursive watch logs and no-ops).
 
 **Observability — `GET /api/health` `transcriptWatcher`.** Because the watcher
@@ -428,12 +417,11 @@ text is emitted to the daemon log surface, not the API). Adding a field here
 that could leak a path or internal detail re-opens that disclosure — keep the
 redaction when extending it.
 
-**Bounded-ingest fields (mt#4492).** The four `ingest*` fields above the session
+**Bounded-ingest fields.** The four `ingest*` fields above the session
 list exist because `ingestsTriggered` counts ingest STARTS — it is incremented
 before the ingest's first await — so a started-and-never-finished ingest reads
-identically to a quiet watcher on every other field. During a pooler wedge on
-2026-08-24 this object read `ingestsTriggered: 1` with an EMPTY live-session
-list for four hours, which is exactly what an idle watcher looks like.
+identically to a quiet watcher on every other field. A pooler wedge can leave this object reading `ingestsTriggered: 1` with an EMPTY
+live-session list, which is exactly what an idle watcher looks like.
 
 - **`oldestIngestInFlightAgeMs` is the field to read**, not `ingestsInFlight`. A
   non-zero COUNT is ordinary; a large AGE is not. It is derived at read time, so
@@ -446,12 +434,12 @@ list for four hours, which is exactly what an idle watcher looks like.
   because a deliberately-paused watcher is the same inert-but-running shape this
   object exists to make legible.
 
-The empty live-session list was not a separate symptom: until mt#4492 the
-per-path in-flight guard returned BEFORE stamping `lastEventAt`, so a path whose
-ingest hung stopped refreshing its stamp and dropped out of `activeSessions`
-entirely — the conversation looked idle because it was stuck.
+The empty live-session list is not a separate symptom: the per-path in-flight guard stamps
+`lastEventAt` before returning, so a path whose ingest hangs keeps refreshing its stamp and stays
+in `activeSessions` rather than dropping out and making the conversation look idle because it is
+stuck.
 
-**Watchdog fields (mt#2578).** The tray-app supervisor's self-health watchdog
+**Watchdog fields.** The tray-app supervisor's self-health watchdog
 (ADR-014 lifecycle extension) reads two additional top-level fields from
 `/api/health` to detect daemon restarts and sustained DB degradation:
 
@@ -464,7 +452,7 @@ entirely — the conversation looked idle because it was stuck.
 epoch-ms integer with no path or identity information; `consecutiveDegraded` is
 a small counter. Neither violates the endpoint's unauthenticated-access posture.
 
-### Two identities on one payload — `commit` and `webBundle` (mt#5034)
+### Two identities on one payload — `commit` and `webBundle`
 
 `/api/health` reports **two** provenance fields, and conflating them produces a
 false negative in the expensive direction.
@@ -474,19 +462,16 @@ false negative in the expensive direction.
 | `commit`    | the **daemon process**    | memoized at first call, by design |
 | `webBundle` | the **served web bundle** | read fresh per request, by design |
 
-They diverge because the tray's web watcher (mt#2297) rebuilds `src/cockpit/web/dist/`
+They diverge because the tray's web watcher rebuilds `src/cockpit/web/dist/`
 **without restarting the daemon**. The running process keeps serving the new
 assets while `commit` still names whatever commit the process booted from — so
-after a web-only change lands, the bundle is new and `commit` is old, and until
-mt#5034 nothing in the payload distinguished them.
+after a web-only change lands, the bundle is new and `commit` is old, which is why the payload carries both.
 
-**That is a false negative, not a cosmetic staleness.** Measured 2026-09-08
-during mt#5032's closeout: merge `15035d94e` landed at 09:00:25Z; at 09:02Z the
-endpoint reported `commit: 30d715f24` — the previous merge — while the new bundle
-was demonstrably being served. An agent running `/implement-task` §10's
-post-merge check correctly concluded the deploy had not happened. The expensive
-direction is the one that sends someone hunting a deploy failure that did not
-occur, or re-triggering one.
+**That is a false negative, not a cosmetic staleness.** After a web-only merge the endpoint keeps
+reporting the previous merge's `commit` while the new bundle is demonstrably being served, so a
+post-merge check that reads `commit` correctly-by-its-lights concludes the deploy has not happened.
+The expensive direction is the one that sends someone hunting a deploy failure that did not occur,
+or re-triggering one.
 
 **To verify a cockpit-web deploy, read `webBundle.commit`** — not `commit`, and
 not a grep of `dist/assets/*.js` for a string from the diff (the ad-hoc
@@ -513,29 +498,28 @@ restart.
 ### DB recovery-mechanism counters — `dbRecycle` and `dbRetry`
 
 `/api/health` carries the outcome counters of the two DB **recovery** mechanisms.
-They exist because both previously recorded their failures ONLY as a `log.warn`:
-the pool recycle abandoned its connections 88 times with zero clean closes and
-nobody noticed for months, and it surfaced only because an unrelated
-investigation happened to `grep` the daemon log (mt#4515). A recovery mechanism
-whose failure mode is silence needs a number, not a log line.
+They exist because a recovery mechanism that records its failures only as a `log.warn` can fail
+silently indefinitely: a pool recycle that abandons its connections on every attempt is invisible
+unless someone happens to `grep` the daemon log. A recovery mechanism whose failure mode is silence
+needs a number, not a log line.
 
-`dbRecycle` (mt#4549) — the pool RECYCLE, which replaces a wedged pool:
+`dbRecycle` — the pool RECYCLE, which replaces a wedged pool:
 
 | Field                   | Semantics                                                                                                                     |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `recycleCount`          | Recycles performed. **The denominator** — see the trap below.                                                                 |
 | `closesDrained`         | The old pool emptied inside the drain budget.                                                                                 |
-| `closesForceTerminated` | postgres-js's destroy timer fired and released the connections. **The mt#4515 fix WORKING, not a fault.**                     |
+| `closesForceTerminated` | postgres-js's destroy timer fired and released the connections. **Working as designed, not a fault.**                         |
 | `closesAbandoned`       | **The alarm.** The close never returned and the outer deadline gave up, so sockets are stranded.                              |
 | `closesFailed`          | `close()` rejected before the deadline — a real fault, but a different one, split out so the alarm counter stays trustworthy. |
 
-`dbRetry` (mt#4562) — the per-query RETRY (`withPgPoolRetry`), which absorbs
+`dbRetry` — the per-query RETRY (`withPgPoolRetry`), which absorbs
 transient connection failures:
 
 | Field                    | Semantics                                                                                                                          |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `saturationRetries`      | Retries against a pool-exhaustion rejection. **Near-zero BY DESIGN** — see the trap below.                                         |
-| `staleConnectionRetries` | Retries against a stale/closed connection. The class production actually hits (mt#3092, mem#597).                                  |
+| `staleConnectionRetries` | Retries against a stale/closed connection. The class production actually hits (mem#597).                                           |
 | `retriesExhausted`       | **The alarm.** The retry budget ran out and the error reached the caller, i.e. retry tried and could not. A fault in either class. |
 | `lastRetryAt`            | ISO timestamp of the most recent retry of either class, or `null`.                                                                 |
 
@@ -543,7 +527,7 @@ transient connection failures:
 is not a health claim.** Every one of these counters reads zero both when the
 mechanism is working perfectly and when nothing has exercised it — and for
 `saturationRetries`, zero is the _expected steady state forever_, because
-mt#3497 established that pool exhaustion on the transaction pooler production
+pool exhaustion on the transaction pooler production
 uses needs far more concurrent clients than Minsky's process count can produce.
 So:
 
@@ -564,13 +548,12 @@ evidence of recovery and auto-close the P0 its own failures opened.
 `withPgPoolRetry` runs in every process, not just the cockpit. It does NOT carry
 `dbRecycle`, which is cockpit-only module state.
 
-## Transcript sweep backstop (mt#2321)
+## Transcript sweep backstop
 
 The cockpit daemon also runs the **transcript sweep backstop** — the recovery
-layer behind the watcher (mt#2320), per ADR-017's watcher-primary +
+layer behind the watcher, per ADR-017's watcher-primary +
 sweep-backstop design. On a configurable cadence (`startTranscriptSweepBackstop`
-in `src/cockpit/transcript-sweep-backstop.ts` — lifted out of `sweepers.ts` by
-mt#4480, which is also where its test file already pointed) it runs a
+in `src/cockpit/transcript-sweep-backstop.ts`) it runs a
 full-discovery `ingestAll()` (idempotent /
 HWM-gated) followed by the vector-only semantic-embedding backfill
 (`index-embeddings`), run off the critical path and fail-open — a missing or
@@ -596,19 +579,19 @@ would read zero for cockpit-process state:
   "sessionsQuarantined": 0,
   "embedRuns": 3,
   "lastSweepAt": "2026-06-19T22:00:00.000Z",
-  // mt#4480 — see "Abandoned passes" below.
+  // see "Abandoned passes" below.
   "sweepsAborted": 0,
   "lastAbortAt": null,
   "lastProductiveSweepAt": "2026-06-19T22:00:00.000Z",
   "lastErrorAt": null,
-  // mt#4489 / mt#4524 — the embedding phase; see "Reading the embedding phase" below.
+  // the embedding phase; see "Reading the embedding phase" below.
   "embedFailures": 0,
   "embedPhase": "succeeded",
   "embedInFlightAgeMs": null,
   "embedOverdueBoundMs": 1800000,
   "lastEmbedAttemptAt": "2026-06-19T22:00:00.000Z",
   "embedNeverSucceeded": false,
-  // mt#4532 — the cross-restart journal; see "Reading acrossRestarts" below.
+  // the cross-restart journal; see "Reading acrossRestarts" below.
   "acrossRestarts": {
     "totals": {
       "started": 47,
@@ -623,7 +606,7 @@ would read zero for cockpit-process state:
     "lastOutcome": "interrupted",
     "lastEndedAt": "2026-06-19T22:00:00.000Z"
   },
-  // mt#4601 — the embedding backfill's OWN sweep, with its own journal file.
+  // the embedding backfill's OWN sweep, with its own journal file.
   "backfill": {
     "acrossRestarts": {
       "totals": {
@@ -643,25 +626,25 @@ would read zero for cockpit-process state:
 }
 ```
 
-**The two sweeps, and why they are separate (mt#4601).** Until mt#4601 the
-embedding backfill ran as "Phase 2" of the transcript sweep's tick. It now has
-its own `createIntervalSweeper` registration — visible as its own row on
-`GET /api/sweeps` — because three measured numbers made the sharing indefensible:
+**The two sweeps, and why they are separate.** The embedding backfill has its own
+`createIntervalSweeper` registration — visible as its own row on `GET /api/sweeps` — rather than
+running as a phase of the transcript sweep's tick, because three measured numbers make sharing
+indefensible:
 
-| quantity                                       | value                                                                 |
-| ---------------------------------------------- | --------------------------------------------------------------------- |
-| one batch of 20 candidates                     | **~8 s** (measured 2026-08-26 against the live DB, one provider call) |
-| a FULL backfill run at the 2,000-candidate cap | ~100 batches ≈ **~13 min**                                            |
-| a steady-state run (554 candidates, measured)  | ~28 batches ≈ **~4 min**                                              |
-| the ingest pass it queued behind               | **~12 min** over ~1,500 sessions                                      |
-| the daemon's median lifetime on a working day  | **13.4 min**                                                          |
+| quantity                                       | value                                                      |
+| ---------------------------------------------- | ---------------------------------------------------------- |
+| one batch of 20 candidates                     | **~8 s** (measured against the live DB, one provider call) |
+| a FULL backfill run at the 2,000-candidate cap | ~100 batches ≈ **~13 min**                                 |
+| a steady-state run (554 candidates, measured)  | ~28 batches ≈ **~4 min**                                   |
+| the ingest pass it queued behind               | **~12 min** over ~1,500 sessions                           |
+| the daemon's median lifetime on a working day  | **13.4 min**                                               |
 
-A run that usually takes ~4 minutes sat behind a 12-minute ingest pass inside a 13.4-minute process, and every
-one of the ingest tick's early returns (abort, ingest throw, schema-behind) bails
-before reaching it. Measured on the shipped journal immediately before the split:
+A run that usually takes ~4 minutes would sit behind a 12-minute ingest pass inside a 13.4-minute
+process, and every one of the ingest tick's early returns (abort, ingest throw, schema-behind)
+would bail before reaching it. Measured on the journal when the backfill was a phase of that tick:
 **0 of 4 ticks reached Phase 2**, two of them interrupted by a restart.
 
-**What that cost, stated accurately.** Not completeness. The real backlog when
+**What sharing cost, stated accurately.** Not completeness. The real backlog when
 this was measured was **919 turns**, with nine consecutive prior days fully
 drained — one successful run (2,000 candidates) covers a median day's intake
 (~2,200 embeddable turns), so the backfill was starved of opportunities and still
@@ -681,10 +664,10 @@ only ever considers turns with text, so rows with neither `user_text` nor
 measurement, against 919 real candidates. A bare null-count over-reports the
 backlog by 226x.
 
-**Reading `acrossRestarts` (mt#4532).** Every OTHER field above resets to zero
+**Reading `acrossRestarts`.** Every OTHER field above resets to zero
 when the process is replaced, and the tray restarts the daemon on every merge
-touching `src/cockpit/**` or `packages/**`. Measured 2026-08-25: **23 daemon
-boots in one working day, a median 13.4 minutes apart**, against a 30-minute
+touching `src/cockpit/**` or `packages/**`. Measured over a working day: **23 daemon
+boots, a median 13.4 minutes apart**, against a 30-minute
 cadence whose Phase 1 alone takes ~12 minutes — so on a working day most
 processes never conclude a tick at all, and the process-scoped counters beside
 this block are describing minutes of history, not the sweep's actual behaviour.
@@ -698,16 +681,14 @@ FIRST, and read the rest against them. Same shape either side:
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `completionRate`     | **The number.** The share of THIS sweep's ticks that ran to conclusion. `null` before any tick started; `0` means ticks ran and none finished — those are different readings and must not be conflated. |
 | `totals.interrupted` | Ticks whose process was replaced mid-flight. Reconstructed at boot, since a killed process cannot write its own terminal record.                                                                        |
-| `totals.aborted`     | A pass abandoned because the DB connection died (mt#4480). Ingest-specific in practice; the backfill has no such marker.                                                                                |
+| `totals.aborted`     | A pass abandoned because the DB connection died. Ingest-specific in practice; the backfill has no such marker.                                                                                          |
 | `totals.failed`      | The tick threw — an ingest throw, a failing backfill, or a `PersistenceService.initialize()` timeout.                                                                                                   |
-| `totals.skipped`     | The tick declined to run — schema behind (mt#3297), or no SQL-capable provider. Correct behaviour, and still not work done.                                                                             |
+| `totals.skipped`     | The tick declined to run — schema behind, or no SQL-capable provider. Correct behaviour, and still not work done.                                                                                       |
 | `inFlight`           | The tick running right now (`startedAt`, `pid`), or `null`. A non-null `inFlight` from a DEAD pid is what boot reconciles.                                                                              |
 
-**`phase`, `reachedPhase2` and the `embed-failed` outcome were retired by
-mt#4601.** They existed to say WHERE inside a two-phase tick something happened;
-once each sweep has exactly one job, the sweep's own journal answers that and a
-phase field would be a constant. A failing backfill is now plainly `failed` in
-the backfill's block.
+**There is no `phase`, `reachedPhase2` or `embed-failed` outcome.** Each sweep has exactly one
+job, so the sweep's own journal says where something happened and a phase field would be a
+constant. A failing backfill is plainly `failed` in the backfill's block.
 
 **Why a local file rather than Postgres.** `decision-defaults.mdc §Datastores`
 makes Postgres the default for state, and this deviates on purpose: two of the
@@ -719,10 +700,10 @@ use for cross-restart cockpit state.
 
 **A live foreign pid is left alone.** Boot reconcile folds an orphaned `inFlight`
 record as `interrupted` only when its pid is NOT alive. Under two concurrent
-daemons (mt#4243) the other process still owns its tick, and stealing it would
+daemons the other process still owns its tick, and stealing it would
 manufacture an interruption that never happened.
 
-**Reading the embedding phase (mt#4524).** The sweep tick has two phases, and the
+**Reading the embedding phase.** The sweep tick has two phases, and the
 counters above describe the FIRST one. `embedRuns` counts only backfills that
 CONCLUDED successfully, so on its own it cannot say whether a backfill is
 running, has never started, or has been failing — which is what `embedPhase`
@@ -736,8 +717,8 @@ is for:
 | `succeeded` / `failed` | The last attempt concluded, with that outcome.                                                                                             |
 
 `embedNeverSucceeded` means _at least one attempt has CONCLUDED without success
-and none has succeeded_ — a standing failure. It was originally derived as
-`sweepsRun > 0 && embedRuns === 0`, which also fired for the entire duration of
+and none has succeeded_ — a standing failure. It is not derived as
+`sweepsRun > 0 && embedRuns === 0`, which would also fire for the entire duration of
 every healthy first backfill, because `recordSweepCompleted` ends Phase 1 before
 Phase 2 begins. Prefer `embedInFlightAgeMs` over `embedPhase` alone when judging
 severity: in-flight is normal, a large age is not — the same posture as
@@ -754,17 +735,17 @@ Same redaction posture as the watcher: counts + ISO timestamps only — no
 absolute paths, no raw error-message strings (the unauthenticated-endpoint
 disclosure constraint).
 
-**Abandoned passes, and why `lastSweepAt` alone is not enough (mt#4480).** A pass
+**Abandoned passes, and why `lastSweepAt` alone is not enough.** A pass
 holds ONE database handle across every discovered session. When the shared pool
-is recycled mid-pass (mt#3638), postgres-js rejects every subsequent query on
+is recycled mid-pass, postgres-js rejects every subsequent query on
 that handle with `CONNECTION_ENDED`, so each remaining session fails its first
 query in microseconds and the pass reaches its end having ingested nothing.
-Measured before this shipped: five consecutive passes reporting
+Without an abandonment check, consecutive passes report
 `sessionsProcessed: 1502, sessionsErrored: 1502, totalIngested: 0` — and each
-one incremented `sweepsRun` and added 1,502 to `sessionsIngested`, so this
-payload read like a busy, healthy sweep throughout.
+one increments `sweepsRun` and adds 1,502 to `sessionsIngested`, so this
+payload reads like a busy, healthy sweep throughout.
 
-`ingestAll` now abandons a pass after 10 consecutive failures that classify as
+`ingestAll` abandons a pass after 10 consecutive failures that classify as
 INFRASTRUCTURE (`classifyConnectionFailure`; an `"unknown"` classification
 deliberately never counts, so ordinary per-session errors cannot trip it), and
 the three fields above make the outcome legible:
@@ -784,17 +765,15 @@ the three fields above make the outcome legible:
 
 Note the sweep is a BACKSTOP — its cadence is 30 minutes, so
 `lastProductiveSweepAt` is not a latency signal. Capture freshness is the
-watcher's job (`transcriptWatcher`, previous section); since mt#4480 the watcher
+watcher's job (`transcriptWatcher`, previous section); the watcher
 re-resolves its handle after a pool recycle rather than caching it for the life
 of the process.
 
-## Scheduled follow-up sweeper (mt#2322)
+## Scheduled follow-up sweeper
 
 The cockpit daemon hosts a **general recurring-job scheduler facility** whose
-first consumer is the **scheduled-follow-up** primitive — mt#2322, the
-remaining scope of parent mt#2234 after mt#2320/mt#2321/mt#2381 shipped the
-watcher, sweep backstop, and ADR-019 seam re-cut respectively. There is no
-separate scheduler abstraction to build: `createIntervalSweeper` (above) IS
+first consumer is the **scheduled-follow-up** primitive. There is no
+separate scheduler abstraction: `createIntervalSweeper` (above) IS
 the general recurring-job primitive — it is already proven general by every
 sweeper in this file (ask advancement, prod-state, topology, transcript
 backstop, dispatch watchdog, deploy.smoke), and the follow-up sweep
@@ -829,14 +808,12 @@ registrant like every other sweep in this file, so its liveness
 (lastAttemptAt/lastSuccessAt/lastErrorAt/consecutiveFailures) is already
 covered generically by the shared sweep-liveness registry on `GET /api/sweeps`
 (next section) under the name `"scheduled follow-ups"`. Those fields cover the
-SCHEDULING layer only. **As of mt#4412 this sweep also reports a DOMAIN
+SCHEDULING layer only. **This sweep also reports a DOMAIN
 outcome** — `ok` is false when a due follow-up failed to fire — so whether its
 work is succeeding is visible on `/api/sweeps` beside its scheduling fields.
-(mt#3684 added the channel and left adoption optional; mt#4412 made it
-mandatory, so "migrating each sweep onto it is separate work" no longer
-applies — every registrant now declares one.)
+Every registrant declares a domain outcome.
 
-## Unattended task-supervision sweeper (mt#4571)
+## Unattended task-supervision sweeper
 
 The sweep that makes assigning an umbrella actually start a workstream. The
 principal's ask, verbatim: _"I want to assign the umbrella so that I can be
@@ -844,17 +821,16 @@ confident that I kicked off the entire work stream … I can then leave my
 computer for a few hours and know that the 'supervisor agent' will proceed to
 walk that task tree without me having to watch."_
 
-**Almost nothing here is new.** mt#4571's planning pass checked six premises at
-source and falsified three: a runner that outlives the operator already exists
+**Almost nothing here is new.** A runner that outlives the operator already exists
 (this file's `createIntervalSweeper`), the actuator that spawns a genuine
-`claude` child already shipped (mt#2750, with mt#3038's persistence and
+`claude` child already exists (the driven-session host, with its persistence and
 restart reconciliation), and the graph reasoning already exists
 (`TaskGraphService`). What was missing was a **supervision record and a tick
 that walks it** — plus a usable completion signal, below.
 
 **The record.** `task_supervisions` (one row per supervised umbrella: explicit
 status filter, WIP limit, model, event watermark, `last_tick_at`,
-`last_advance_at`, `last_hold_reason`, and since mt#5137
+`last_advance_at`, `last_hold_reason`, and
 `last_excluded_by_class` — the children the last tick withheld on their
 autonomy class, each with the classifier's reasons) and `task_supervision_dispatches` (one
 row per child started, unique on `(supervision_id, task_id)`). A partial unique
@@ -880,7 +856,7 @@ takes no lock and does nothing):
    `tasks.orchestrate` uses — extracted so the command an operator inspects an
    umbrella with and the supervisor that dispatches from it cannot disagree
    about whether a child is blocked.
-4. **Admit on autonomy class** (mt#5137) — classify the not-yet-dispatched
+4. **Admit on autonomy class** — classify the not-yet-dispatched
    frontier with `classifyTasks` (`packages/domain/src/tasks/autonomy-class-store.ts`,
    the same classifier `tasks_available` consults) and keep only servable
    classes (`pull-only`, `contained`). A `principal-gated` or `unknown` child
@@ -904,12 +880,12 @@ takes no lock and does nothing):
 `emitTaskStatusChangedEvent`, called from the `tasks_status_set` path; a
 merge-driven DONE goes through `applyPostMergeStateSync` →
 `taskService.setTaskStatus`, which emits nothing. So a child completing the
-ordinary way produces no row at all. mt#4574 owns closing that gap and is
-deliberately NOT a dependency — `pr.merged` covers the trigger, so mt#4574 buys
-a uniform stream rather than unblocking anything.
+ordinary way produces no row at all. Not handled yet: emitting it on merge-driven DONE. Supervision
+deliberately does NOT depend on that — `pr.merged` covers the trigger, so a uniform stream would
+buy uniformity rather than unblock anything.
 
 **Thresholds, measured rather than picked** (`decision-defaults.mdc
-§Thresholds`), from one pass over `system_events` on 2026-08-25 treating a
+§Thresholds`), from one pass over `system_events` treating a
 child's window as `[min(session.started), min(pr.merged)]`:
 
 | Threshold                  | Value | Measurement                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -946,20 +922,19 @@ store, the partial unique index, the advisory lock's exclusion across two
 connections, and the full AT1 walk against a real Postgres with a seeded
 fixture DAG.
 
-## Sweep-liveness registry + meta-watchdog (mt#2894)
+## Sweep-liveness registry + meta-watchdog
 
 Every periodic sweep in this file is built on the shared `createIntervalSweeper`
-factory (`src/cockpit/sweepers.ts`). mt#2625 hardened that factory against a
+factory (`src/cockpit/sweepers.ts`). The factory is hardened against a
 single tick hanging or throwing (per-tick timeout, watchdog force-release,
-last-resort catch — see the factory's own docblock). mt#2894 closed a
-DIFFERENT failure class the per-tick hardening structurally cannot cover: the
-underlying `setInterval` handle itself getting silently dropped or wedged
-while the daemon process stays alive — evidenced by a 2026-07-16 incident
-where two independent sweeps (prod-state, dispatch-watchdog) stopped
-attempting ticks within ~5 minutes of each other with no per-tick error to
-explain it.
+last-resort catch — see the factory's own docblock). The liveness registry and
+meta-watchdog cover a DIFFERENT failure class the per-tick hardening
+structurally cannot: the underlying `setInterval` handle itself getting
+silently dropped or wedged while the daemon process stays alive — two
+independent sweeps (prod-state, dispatch-watchdog) can stop attempting ticks
+within minutes of each other with no per-tick error to explain it.
 
-**Liveness registry.** `createIntervalSweeper` now registers every sweep in
+**Liveness registry.** `createIntervalSweeper` registers every sweep in
 an in-process registry tracking `lastAttemptAt` (every time the interval
 callback fires, whether or not the tick that follows succeeds),
 `lastSuccessAt`, `lastErrorAt`, and `consecutiveFailures`. Exposed via:
@@ -981,8 +956,8 @@ GET /api/sweeps
       "consecutiveFailures": 0,
       "reinits": 0,
       "metaRestarts": 0,
-      // Domain layer (mt#3684): did the sweep's WORK succeed?
-      // DECLARATION (mt#4412) — static, set at registration. True for every
+      // Domain layer: did the sweep's WORK succeed?
+      // DECLARATION — static, set at registration. True for every
       // registrant: both registration paths oblige their sweeps to state an
       // outcome, so this is assertable the moment the registry is populated.
       "declaresDomainOutcome": true,
@@ -999,19 +974,19 @@ GET /api/sweeps
 ```
 
 **The two groups of fields answer different questions, and reading one for the
-other is what made a 13-hour outage invisible (mt#3684).** The scheduling
+other can hide an outage.** The scheduling
 fields report that the timer fired and the tick function returned. Because the
 factory's `tick` contract asks each sweep to apply its own fail-open try/catch,
-a tick that failed still RETURNS — so on 2026-08-06 this endpoint showed
-`lastSuccessAt` one minute old and `consecutiveFailures: 0` while the
-prod-state sweep had been failing every tick for 13 hours. That reading was
+a tick that failed still RETURNS — so this endpoint can show
+`lastSuccessAt` one minute old and `consecutiveFailures: 0` while a
+sweep fails every tick for hours. That reading is
 correct about scheduling and silent about the outage.
 
 A tick therefore ALSO reports its own outcome (returns `{ ok: boolean }`),
-recorded in the `*Domain*` fields. **mt#3684 made that optional and mt#4412
-made it mandatory** — `IntervalSweeperOptions.tick` returns
-`Promise<SweepTickResult>` and `void` is no longer assignable, because 15 of 17
-registrants had taken the optional default, so for 88% of them this endpoint
+recorded in the `*Domain*` fields. **The outcome is mandatory** —
+`IntervalSweeperOptions.tick` returns
+`Promise<SweepTickResult>` and `void` is not assignable; an optional outcome was
+taken as the default by 15 of 17 registrants, so for 88% of them this endpoint
 could not tell a working sweep from one whose tick caught its own error and
 returned. The self-scheduling path (`registerSelfSchedulingSweep`, below) is the
 other way into this registry and has no tick at all; its handle's
@@ -1038,14 +1013,13 @@ line each sweep draws is **"cannot do the work" (a domain failure) versus
 "nothing to do" (healthy)**: a missing dependency is the first, an empty pass is
 the second. `reinits` counts a sweep's own bounded self re-init (below);
 `metaRestarts` counts a meta-watchdog-triggered force-restart. A domain failure
-deliberately drives neither: re-init recovers a wedged tick, and mt#3682
-established that restarting the interval does nothing for a failure below the
+deliberately drives neither: re-init recovers a wedged tick, and
+restarting the interval does nothing for a failure below the
 sweep.
 
 This is a SEPARATE endpoint from `/api/health`'s per-domain sweep trackers
 (`prodStateSweep`, `transcriptSweep`, `dispatchWatchdogSweep`). Those cover 3
-of the **17** registered sweeps (measured live 2026-08-22; this said 11 before
-mt#4412 and had drifted). The other 14 — ask advancement, stale-ask close,
+of the **17** registered sweeps. The other 14 — ask advancement, stale-ask close,
 short-id map refresh, ask-state refresh, topology, deploy.smoke, scheduled
 follow-ups, conversation presence, conversation title, conversation summary,
 guard-events sweep backstop, interceptor-aggregates, stdio-log rotation, and
@@ -1055,38 +1029,34 @@ rather than being deferred to a per-sweep tracker that may not exist. Settle the
 count with
 `curl -s localhost:3737/api/sweeps | jq '.sweeps | length'`.
 
-**`/api/health` carries the AGGREGATE, and only since mt#4384.** Its `sweepLiveness`
+**`/api/health` carries the AGGREGATE.** Its `sweepLiveness`
 block reports `abandonedTicksOutstanding`, the sweeps holding those ticks,
 `registrants`, and the declaring/reporting counts — enough that a reader cannot reach
-"healthy, just hasn't finished" from a wedged sweep. Before mt#4384 this endpoint never
-read the liveness registry at all, so abandonment could not appear there **by
-construction**: the three blocks it did carry are DOMAIN trackers, and an abandoned tick
-never completes, so it produces no domain outcome for them to report. On 2026-08-21
-`prodStateSweep` read `lastSuccessAt: null, lastErrorAt: null, consecutiveFailures: 0`
-while `/api/sweeps` showed nine sweeps wedged with guards held. **Per-sweep detail still
+"healthy, just hasn't finished" from a wedged sweep. The three domain trackers it also
+carries cannot show abandonment: an abandoned tick never completes, so it produces no
+domain outcome for them to report, and `prodStateSweep` can read
+`lastSuccessAt: null, lastErrorAt: null, consecutiveFailures: 0` while `/api/sweeps`
+shows sweeps wedged with guards held. **Per-sweep detail still
 lives on `/api/sweeps`**, which the payload names in `authoritativeSurface`.
 
 ### A restarted daemon takes up to 15 minutes to look healthy
 
 **At 12 minutes it looks identically wedged, and that is the single most misleading
-reading this subsystem produces.** mt#4335's abandoned-tick hard release fires at
+reading this subsystem produces.** The abandoned-tick hard release fires at
 `DEFAULT_TICK_TIMEOUT_MS × ABANDONED_TICK_HARD_RELEASE_MULTIPLIER` = 5 min × 3 = **15
 minutes**. Until it does, a boot tick that wedged is still outstanding, so the sweep
 shows a tick open with `lastSuccessAt: null` — indistinguishable from a restart that
 accomplished nothing.
 
-Measured 2026-08-21: the boot tick was abandoned at 17:52:09, the hard release fired at
-18:07:09 **exactly**, and the next tick succeeded at 18:07:09.248Z. Someone checking at
-12 minutes concluded the restart had failed, and that reached the principal as an
-incident before being corrected.
+Measured: a boot tick abandoned at 17:52:09 had its hard release fire at 18:07:09 **exactly**, and
+the next tick succeeded at 18:07:09.248Z. A check at 12 minutes sees a restart that looks failed.
 
 **So: wait past `tickTimeoutMs × 3` before judging a restart**, and read `/api/sweeps`
 (or `/api/health`'s `sweepLiveness`) rather than a domain tracker while you wait —
 `abandonedTicksOutstanding` falling to zero is the signal that recovery actually
 happened. Two further cautions from the same family: a restart is not reliably the
 remedy at all (mem#1178 records an occurrence that self-cleared with none), and
-`minsky cockpit restart` DOES work under the tray despite an older note to the contrary
-(re-measured 2026-08-21).
+`minsky cockpit restart` DOES work under the tray under the tray.
 
 **Bounded re-init.** After `REINIT_FAILURE_THRESHOLD` (3) consecutive tick
 failures (timeout or unexpected throw — NOT a domain-level failure the
@@ -1103,7 +1073,7 @@ its own `setInterval`, since the failure class it recovers from implicates
 the shared interval-scheduling layer; sharing that primitive for the
 watchdog itself would risk it dying alongside the thing it watches.
 
-**The reach of all of this is exactly the REGISTRANT SET (mt#4185).** The
+**The reach of all of this is exactly the REGISTRANT SET.** The
 meta-watchdog iterates the liveness registry, so a loop that is not in the
 registry is not merely unrecovered — it is unobserved: absent from
 `/api/sweeps`, never scanned, never restarted. Membership is therefore the
@@ -1119,7 +1089,7 @@ the payload says which of the two `intervalMs` means). `custom/require-registere
 fails the build on a new `start*` export that runs a flag-shaped `await` loop
 through neither.
 
-**A registrant that has reported NOTHING is still evaluated (mt#4206).** Every
+**A registrant that has reported NOTHING is still evaluated.** Every
 entry carries `registeredAt`, and for a self-scheduling participant the stall
 predicate falls back to it when `lastAttemptAt` is still null — so a loop that
 parks BEFORE its first progress call is flagged rather than skipped forever. The
@@ -1129,47 +1099,43 @@ there would restart every healthy sweep at boot. `registeredAt` also makes
 "registered, never reported" a dateable reading on `/api/sweeps` instead of an
 inference from a bare null.
 
-This paragraph exists because its absence was load-bearing. Until mt#4185 the
-enumeration below listed only failure modes, so a NON-REGISTRANT loop was in
-neither the covered nor the not-covered set — outside the enumeration
-entirely, which is why repeated `Does NOT cover` audits never surfaced it
-while `startPrincipalChannelPoller` sat parked for ~44 hours (mt#4183). When
+This paragraph exists because an enumeration that lists only failure modes leaves a
+NON-REGISTRANT loop in neither the covered nor the not-covered set — outside the
+enumeration entirely, so repeated `Does NOT cover` audits never surface it (a
+parked `startPrincipalChannelPoller` can sit unobserved for hours that way). When
 writing a `Does NOT cover`, state the mechanism's MEMBERSHIP boundary, not
 only the failures it handles.
 
-**What this does NOT cover:** the daemon process dying (tray supervision,
-mt#2786, owns that) or the meta-watchdog's own `setTimeout` chain dying
+**What this does NOT cover:** the daemon process dying (tray supervision
+owns that) or the meta-watchdog's own `setTimeout` chain dying
 (total timer death) — that residual is detectable via `/api/sweeps`
 going stale plus the consumer-side staleness banners
 (`inject-prod-state.ts` / `inject-dispatch-watchdog.ts`), with recovery
 falling to tray/operator supervision. For a self-scheduling registrant it
 also does not clear a park in an await that ignores the abort signal: the
 stall is detected, logged and counted, but only the participant's own
-per-await bounds can settle it (mt#4183 owns the poller's). See mt#2894's
-spec for the full Covers/Does NOT cover enumeration, and mt#4185's for the
-self-scheduling seam's.
+per-await bounds can settle it.
 
-**Daemon rotating file log.** Investigating the 2026-07-16 incident found
-that `log.warn` — the exact call the factory above uses for every tick
-timeout/throw/watchdog event — was a silent no-op under the cockpit
+**Daemon rotating file log.** `log.warn` — the exact call the factory above uses for every tick
+timeout/throw/watchdog event — is a silent no-op under the cockpit
 daemon's default logger mode (`@minsky/shared/logger`'s HUMAN mode without
-`ENABLE_AGENT_LOGS`), so none of this observability ever reached a log file
-even where the daemon's raw stdout/stderr WAS captured (the tray supervisor
+`ENABLE_AGENT_LOGS`), so none of this observability would reach a log file
+even where the daemon's raw stdout/stderr IS captured (the tray supervisor
 and launchd both redirect it, unbounded, to
 `~/.local/state/minsky/logs/cockpit-{stdout,stderr}.log`). `src/cockpit/
 daemon-file-log.ts`'s `installDaemonFileLogging()` (called first, before any
-sweeper starts, in the `cockpit start` action handler) fixes both gaps: it
+sweeper starts, in the `cockpit start` action handler) closes both gaps: it
 forces `ENABLE_AGENT_LOGS=true` for the daemon process and attaches a
 size-bounded, rotating (winston's built-in `maxsize`/`maxFiles`) JSON+
 timestamp File transport at `~/.local/state/minsky/logs/cockpit-daemon.log`,
 independent of which of the three daemon-launch paths (tray, launchd, or a
 bare manual start) is in use.
 
-**Stdio-redirect log rotation (mt#3298).** The raw stdio capture files the
+**Stdio-redirect log rotation.** The raw stdio capture files the
 supervisors write — `~/.local/state/minsky/logs/cockpit-{stdout,stderr}.log`,
 redirected by the tray supervisor's `open_log()` and the launchd plist's
-`StandardOutPath`/`StandardErrorPath` — previously had NO rotation and
-accumulated 6.2 GB. `src/cockpit/stdio-log-rotation.ts` bounds them with an
+`StandardOutPath`/`StandardErrorPath` — have NO rotation of their own
+(unbounded, they reached 6.2 GB). `src/cockpit/stdio-log-rotation.ts` bounds them with an
 in-daemon sweep (`startStdioLogRotationSweeper`, started immediately after
 `installDaemonFileLogging()` in the `cockpit start` handler; liveness visible
 as `stdio-log rotation` on `/api/sweeps`): **50 MB cap per stream, 2 rotated
@@ -1185,28 +1151,21 @@ a previous run. The documented copytruncate race (raw stdio written between
 copy and truncate is lost) is accepted — `cockpit-daemon.log` above is the
 primary operational record.
 
-One-time reclaim record (mt#3298 SC4): on 2026-07-29, operator-authorized
-via ask#6348 ("Truncate both"), both files were truncated in place while the
-daemon ran — `cockpit-stdout.log` 4,579,567,871 B and `cockpit-stderr.log`
-1,976,335,179 B → 0 B; the logs directory went 6.2 GB → 91 MB (6,261 MB
-reclaimed) with no daemon downtime (`/api/health` verified after).
-
-## Slow-clock topology sweeper (mt#2602)
+## Slow-clock topology sweeper
 
 The cockpit daemon runs the **slow-clock topology sweeper**
 (`startTopologySweeper` in `src/cockpit/sweepers.ts`): one pass at boot, then
-hourly, mirroring `startProdStateRefreshSweeper`'s producer/consumer split
-(mt#2506). Each pass:
+hourly, mirroring `startProdStateRefreshSweeper`'s producer/consumer split. Each pass:
 
 1. Resolves the repo root (`findRepoRoot`, `web-dist.ts`) and lists
-   `.claude/hooks/` and `.minsky/hooks/` (both, deduped — the mt#2304
-   compile-pipeline migration may be pre-merge, mid-flight, or complete).
+   `.claude/hooks/` and `.minsky/hooks/` (both, deduped — hooks may live in either directory during the
+   compile-pipeline migration).
 2. Runs a single bounded, read-only `git log --reverse --diff-filter=A
 --name-only -- .claude/hooks .minsky/hooks` (10s timeout, 4MB max-buffer)
    to find each hook file's original install commit — pure derivation logic
    in `src/cockpit/topology-derivation.ts`, impure I/O in
    `src/cockpit/topology-cache.ts`.
-3. Queries `retrospective.fired` system events (mt#2537) and correlates them
+3. Queries `retrospective.fired` system events and correlates them
    to install commits by task ref (exact) or time proximity (nearest
    preceding, within 14 days).
 4. Writes the result to an in-process cache; the `slow-topology` widget's
@@ -1239,9 +1198,9 @@ Production mode (pre-built bundle):
 bun run cockpit:build && minsky cockpit start --port 3737
 ```
 
-When the daemon is run via the **cockpit tray** (the canonical supervisor, ADR-014), this `cockpit:build` step is automatic: the tray rebuilds the bundle at startup if source is newer than `dist/`, and watches `src/cockpit/web/**` for changes while running (mt#2297). Operators running through the tray never need to invoke `cockpit:build` by hand. The auto-rebuild is gated on a source checkout being present — a packaged/no-source install serves the bundle shipped with the app.
+When the daemon is run via the **cockpit tray** (the canonical supervisor, ADR-014), this `cockpit:build` step is automatic: the tray rebuilds the bundle at startup if source is newer than `dist/`, and watches `src/cockpit/web/**` for changes while running. Operators running through the tray never need to invoke `cockpit:build` by hand. The auto-rebuild is gated on a source checkout being present — a packaged/no-source install serves the bundle shipped with the app.
 
-## Bind, auth, and CSP posture (mt#2538)
+## Bind, auth, and CSP posture
 
 The daemon binds `127.0.0.1` (loopback) by default (`src/commands/cockpit/start-command.ts`).
 An explicit `--host <host>` opt-in is required to bind any other interface; doing so logs a
@@ -1251,7 +1210,7 @@ or `0.0.0.0`).
 
 **Loopback bind alone is not a sufficient auth posture.** Any local process of any user on the
 machine can reach loopback, DNS-rebinding can drive a victim browser at `localhost`, and the Rung
-2A driven-session WS channel (mt#2750) needs a token model regardless. So the daemon also enforces:
+2A driven-session WS channel needs a token model regardless. So the daemon also enforces:
 
 - **Bearer token** (`src/cockpit/auth.ts`) — a random token generated on first boot and persisted
   at `~/.local/state/minsky/cockpit-token` (mode `0600`), reused across restarts. Every
@@ -1264,7 +1223,7 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
 - **Read-only GET/SSE surfaces are exempt from the token check.** The loopback bind already
   restricts them to the local machine, and plumbing the token to every GET consumer (the tray
   Rust supervisor's `/api/health` poll, the chrome-devtools-mcp dev canary, curl operators) is
-  disproportionate at this tier. The Rung 2A WS channel (mt#2750, see below) DOES require the
+  disproportionate at this tier. The Rung 2A WS channel (see below) DOES require the
   token — it is remote command execution, not a read-only surface.
 - **Host-header allowlist** (DNS-rebinding defense) — every request's `Host` header must resolve
   to `localhost`, `127.0.0.1`, `::1`, or the configured `--host` value; anything else gets `403`.
@@ -1289,22 +1248,21 @@ Railway entrypoint passes `isPublicDeployment: true` (`CockpitServerOptions`), w
 Host-header allowlist and the bearer-token/cookie mutation-auth for that deployment — its
 incoming `Host` header is a Railway-assigned public hostname that could never satisfy the
 loopback-only allowlist. The CSP header and the no-CORS policy are additive/response-only, so
-they still apply to the Railway deployment too. The Rung 3 cloud→local relay channel (mt#2238)
+they still apply to the Railway deployment too. The Rung 3 cloud→local relay channel
 owns its own, distinct auth surface for that separate concern.
 
-### The public deployment is passkey-gated (mt#4023)
+### The public deployment is passkey-gated
 
-**`isPublicDeployment: true` does not mean "no auth."** It did until mt#4023, and the
-consequence was measured: on 2026-08-11 an unauthenticated `GET /api/tasks` against
-`cockpit-preview-production.up.railway.app` returned 500 live production tasks, and
-`/api/cockpit/session-film/sessions` returned 49 conversations. The flag still turns off the two
-loopback-shaped defenses above, but it now turns ON a WebAuthn passkey gate in their place.
+**`isPublicDeployment: true` does not mean "no auth."** Without the gate, an unauthenticated
+`GET /api/tasks` against a public deployment returns live production tasks, and
+`/api/cockpit/session-film/sessions` returns conversations. The flag turns off the two
+loopback-shaped defenses above and turns ON a WebAuthn passkey gate in their place.
 
 - **Deny by default.** `requirePasskeySession` (`src/cockpit/passkey-auth.ts`) rejects every
   request without a valid session cookie with `401`. The public-path list is CLOSED — `/api/health`,
   `/api/auth/*`, and the SPA shell plus its static assets — so a route added later is gated on
   arrival rather than by anyone remembering to add it.
-- **`/api/health` stays public**, because the Railway healthcheck and the mt#1302 post-deploy
+- **`/api/health` stays public**, because the Railway healthcheck and the post-deploy
   monitor both poll it unauthenticated.
 - **First-run enrollment is once-only.** Enrolling a passkey is permitted without a session only
   while ZERO passkeys exist; after that it requires an existing session. That is what makes the
@@ -1316,8 +1274,8 @@ loopback-shaped defenses above, but it now turns ON a WebAuthn passkey gate in t
   to a custom domain changes the rpID and therefore requires re-enrolling every passkey — a
   credential is bound to the rpID it was created under.
 - **Fail-closed.** If the auth tables are missing or the database is unreachable, the gate returns
-  `503` and keeps denying; it does not fall open. Verified by booting the deploy entrypoint before
-  migration `0094` was applied: every data route still answered `401`.
+  `503` and keeps denying; it does not fall open. Booting the deploy entrypoint before
+  migration `0094` is applied still answers `401` on every data route.
 
 **Every cockpit answers `GET /api/auth/status`**, including the local daemon, which reports
 `{ gated: false }`. That route must never be left unmounted: the SPA catch-all answers unmatched
@@ -1327,7 +1285,7 @@ which fails closed on it — leaving it unmounted locally would lock the local d
 The local (`!isPublicDeployment`) path is otherwise unchanged: no passkey middleware is mounted,
 and the Host allowlist plus bearer/cookie mutation auth apply exactly as described above.
 
-### Published conversation share links (mt#4024)
+### Published conversation share links
 
 **The one hole in deny-by-default, and it is operator-punched, one conversation at a time.**
 The point is handing a single conversation to a single person — "take a look at this" — without
@@ -1357,7 +1315,7 @@ and re-minted.
 does.** It matches credential PATTERNS. It does nothing about PII, customer data, private file
 contents, or anything else sensitive-but-unpatterned that an agent read into a transcript —
 exactly the categories ADR-025 names as the reason the transcript archive bucket must stay
-private, and the class mt#3850 records live secrets reaching transcripts through. That is why
+private, and the class through which live secrets reach transcripts. That is why
 step 1 exists and why the confirmation says so in as many words: **read the conversation before
 you publish it.**
 
@@ -1381,8 +1339,8 @@ asserting `/api/tasks` and `/api/shares` still `401` while a share is live.
 
 **Never indexed.** The server sets `X-Robots-Tag: noindex, nofollow, noarchive` on both the share
 page and its JSON, and the SPA shell carries the matching `<meta name="robots">` so it is in the
-HTML a crawler receives before any JavaScript runs. The precedent is ChatGPT's shared links turning
-up in search results in August 2025. Note the limit: `noindex` is a request that well-behaved
+HTML a crawler receives before any JavaScript runs. The precedent is other products' shared chat links turning
+up in search results. Note the limit: `noindex` is a request that well-behaved
 crawlers honor. It is not access control — the token is.
 
 **The inventory (`/shares`)** answers "what is readable by anyone with a link right now."
@@ -1399,22 +1357,20 @@ additionally needs `--cookie` from a signed-in browser, since a passkey ceremony
 headlessly; against a local daemon it reads the bearer token from
 `~/.local/state/minsky/cockpit-token` itself.
 
-## Driven-session host and WS channel (Rung 2A, mt#2750; transport split mt#4934)
+## Driven-session host and WS channel (Rung 2A)
 
 `src/cockpit/driven-session-host.ts` is the SUPERVISOR: the drive record,
-`DrivenSessionRegistry`, `driverGeneration`, restart/reconnect policy
-(mt#3038), and cost-row bookkeeping (mt#2753) — running as a managed part of
+`DrivenSessionRegistry`, `driverGeneration`, restart/reconnect policy, and cost-row bookkeeping — running as a managed part of
 the LOCAL cockpit daemon (never the Railway `isPublicDeployment` entrypoint —
 see the Bind/auth section above). It does not itself spawn a process or parse
 a wire protocol; it delegates to a `DriverTransport`
 (`src/cockpit/driver-transport.ts`).
 
 **Decision record ([ADR-047](adr-047-driver-transport-interface.md),
-2026-09-02), split carried out by mt#4934.** The one `DriverTransport`
-implementation today is `ClaudeStreamJsonTransport`
+2026-09-02).** The Claude Code `DriverTransport`
+implementation is `ClaudeStreamJsonTransport`
 (`src/cockpit/claude-transport.ts` + `claude-transport-parsing.ts` +
-`claude-cwd-preflight.ts`) — the **genuine `claude` binary**, moved out of
-the supervisor verbatim, not rewritten:
+`claude-cwd-preflight.ts`) — the **genuine `claude` binary**:
 
 ```
 claude -p --input-format stream-json --output-format stream-json \
@@ -1430,23 +1386,22 @@ spawned session — keyed by a spawn-time local id (used by the WS route,
 addressable before the child's `init` event can possibly arrive) with the
 harness `init` session id recorded as a secondary index once observed. The
 genuine binary stays the Claude Code driver under subscription auth; an
-Agent Client Protocol client is the second implementation for non-Claude
-harnesses and API-key mode (program umbrella mt#4932, sibling task mt#4936).
+Agent Client Protocol client (`AcpTransport`, `src/cockpit/acp-transport.ts`) is the second
+implementation, for non-Claude harnesses and, for Claude Code, only under API-key auth.
 A parity test (`src/cockpit/driven-session-transport-parity.test.ts`, fixture
 under `src/cockpit/__fixtures__/`) replays a recorded stream-json session
 through the post-split supervisor and diffs its WebSocket event sequence and
 persisted-row-equivalent observer calls against a pre-split capture — the
 split's behaviour-preservation evidence.
 
-**Harness-agnostic drive record (mt#4935, ADR-047 §Consequences).**
+**Harness-agnostic drive record (ADR-047 §Consequences).**
 `driven_sessions` (`packages/domain/src/storage/schemas/driven-sessions-schema.ts`,
 migration `0117`) carries four plain-`text` columns — not Postgres `ENUM`s,
 matching this table's own documented convention, since the value set is
 expected to grow as non-Claude harnesses land: `harness_kind` (`"claude-code"`
 today), `transport_id` (`DriverTransport.id`, `"claude-stream-json"` today —
 `selectDriverTransport()` in `driven-session-host.ts` dispatches on it, via a
-small factory registry rather than the single hard-coded default mt#4934
-left), `harness_conversation_id` (the harness's own conversation id — for
+small factory registry rather than a single hard-coded default), `harness_conversation_id` (the harness's own conversation id — for
 Claude Code the same value as the pre-existing `harness_session_id`
 compatibility column, which stays until the ADR-022 stage-2 rename), and
 `auth_mode` (`"subscription"` or `"api-key"`, `DriverAuthMode` in
@@ -1459,31 +1414,31 @@ three columns via a constant DB-level default applied at `ADD COLUMN` time,
 `ai.providers.anthropic.apiKey` credential (never the operator's own
 subscription login), and the route refuses `"api-key"` with no credential
 configured or `"subscription"` for any harness other than `"claude-code"`
-(the seam: mt#2237/mt#2750) before spawning anything.
+(the seam, per ADR-047) before spawning anything.
 
 Endpoints (`src/cockpit/routes/driven-sessions.ts`, mounted only when
 `!isPublicDeployment`):
 
-| Path                              | Method | Purpose                                           |
-| --------------------------------- | ------ | ------------------------------------------------- |
-| `/api/driven-session`             | POST   | Spawn a driven session; returns its local id      |
-| `/api/driven-session/:id/stop`    | POST   | Graceful stop (close stdin, SIGTERM fallback)     |
-| `/api/driven-session`             | GET    | List app-started sessions (registry snapshot)     |
-| `/api/driven-session/turn-active` | GET    | "Is any session mid-turn" signal (mt#3048, below) |
-| `/api/driven-session/:id/ws`      | WS     | Bidirectional event/input channel (below)         |
+| Path                              | Method | Purpose                                       |
+| --------------------------------- | ------ | --------------------------------------------- |
+| `/api/driven-session`             | POST   | Spawn a driven session; returns its local id  |
+| `/api/driven-session/:id/stop`    | POST   | Graceful stop (close stdin, SIGTERM fallback) |
+| `/api/driven-session`             | GET    | List app-started sessions (registry snapshot) |
+| `/api/driven-session/turn-active` | GET    | "Is any session mid-turn" signal (below)      |
+| `/api/driven-session/:id/ws`      | WS     | Bidirectional event/input channel (below)     |
 
-**Turn-active signal (mt#3048).** `GET /api/driven-session/turn-active`
+**Turn-active signal.** `GET /api/driven-session/turn-active`
 returns `{ active: boolean, activeSessionIds: string[] }` — a cheap,
 in-memory scan of the registry for any session whose LATEST observed event
 is not yet a terminal `result`/`minsky_exit` event (a record with no live
 session driver — any terminal status, or `reconnecting` — is never mid-turn). This
 is the pre-restart gate the cockpit-tray watcher's backend-source watcher
-(mt#2299, `cockpit-tray/src-tauri/src/watcher_backend.rs`) queries before a
+(`cockpit-tray/src-tauri/src/watcher_backend.rs`) queries before a
 hot-reload daemon restart: if a turn is active, the restart is deferred for
 a bounded grace period (`TURN_ACTIVE_GRACE`, 60s, polled every
 `TURN_ACTIVE_POLL_INTERVAL`, 5s) and then proceeds regardless — never
 indefinitely, since a driven session can sit idle between turns for
-hours-days. The mt#3038 resume machinery (advisory lock, `claude --resume`,
+hours-days. The resume machinery (advisory lock, `claude --resume`,
 interruption-notice injection) recovers the interrupted turn when a restart
 does land mid-stream. The query fails OPEN on any error/timeout so a broken
 or slow signal endpoint never blocks the watcher's restart.
@@ -1496,7 +1451,7 @@ request pipeline entirely, so this is a separate attach point wired from
 app. It replays the session's buffered event log on connect, streams new
 events live, and forwards client frames to the child's stdin as stream-json
 user-message turns (multi-turn — the child process stays alive across
-turns). Every upgrade is validated against the SAME mt#2538 bearer
+turns). Every upgrade is validated against the SAME bearer
 token/cookie and Host allowlist the mutation-auth middleware enforces
 (`isValidCockpitAuth`/`isHostAllowed`, shared, not reinvented) — an
 unauthenticated or disallowed-Host upgrade never completes the handshake.
@@ -1516,92 +1471,81 @@ stdio/HTTP by the child — there is no in-process loop; a `tool_use`/
 
 Out of scope for Rung 2A (deferred to later rungs): SPA rendering of the
 channel (Rung 2B), launch-from-task UX (Rung 2C), cost readout (Rung 2D),
-a raw PTY/xterm.js terminal view, and the cloud relay (Rung 3, mt#2238).
+a raw PTY/xterm.js terminal view, and the cloud relay (Rung 3).
 
 ## Daemon lifecycle and tray
 
 - `cockpit-tray/` — Tauri v2 menu bar app
-- [ADR-014](adr-014-cockpit-daemon-lifecycle-ownership.md) — daemon lifecycle ownership (tray-app supervisor; mt#2241)
-- Bundle auto-rebuild (mt#2297): the tray keeps the served production bundle fresh — a startup pre-flight rebuild (when `src/cockpit/web/**` is newer than `dist/`) plus a runtime filesystem watcher that rebuilds on source changes (excluding `dist`/`node_modules`/`.git`). A "Last build" line in the tray menu shows when the bundle last refreshed; build failures surface there (serving the prior bundle on a runtime failure, refusing to spawn when there is no bundle at all). All of it no-ops on a no-source install. See `cockpit-tray/README.md` § _Bundle auto-rebuild_.
-- Backend auto-restart (mt#2299): the **server-side** complement to the bundle rebuild. The widget registry and route table load at process start, so when backend source (`src/cockpit/server.ts`, `widget-registry.ts`, `widgets/**`, `config.ts`, `types.ts`) changes, the running daemon is stale (new widgets return `Widget not found`) until it restarts. The daemon spawns from source (`bun run src/cli.ts`), so a plain process restart picks up backend changes with no build step. The tray (a) restarts an **adopted** daemon at startup if backend source is newer than the daemon's start time (the originating 2026-06-04 8-day-stale case), and (b) watches the daemon's import closure — `src/**` plus each discovered `packages/*/src` (mt#4230, mt#5060; excluding `web/**`, which the mt#2297 rebuild path owns, and the test/fixture family) — and restarts the daemon on a debounced backend module change (`.ts`/`.mts`/`.cts`/`.json`). A "Daemon uptime" line shows how long the daemon has run + the source mtime it was started against, so operators can confirm currency at a glance; a crash-loop on restart (e.g. a syntax error) surfaces the stderr tail in the status line instead of a silent "stopped". Operators never need to manually `kill <pid>` or know that backend changes require a restart (caveat: restart/stop of an _adopted_ daemon depends on `lsof`/`ps` availability + a killable holder; otherwise the tray surfaces the conflict message rather than killing a foreign listener). All of it no-ops on a no-source install. See `cockpit-tray/README.md` § _Backend auto-restart_.
-- Out-of-process memory ceiling (mt#4105): every poll, the supervisor reads each spawned child's **swap-inclusive** memory and SIGKILLs one over 2048 MB — the same threshold `DEFAULT_MEMORY_CEILING_MB` (`src/mcp/orphan-exit.ts`) gives the in-process watcher, differing only in who runs the check. That difference is the point: mt#3886's ceiling, mt#3764's watchers and the `SIGTERM` handlers are all timers or handlers ON the loop they police, and mt#4099 measured two `mcp start` processes at 48.2 GB and 32 GB with every one of them armed and none of them running (a 3s `sample` put all 2483 main-thread samples in one unbroken JS stack, zero `kevent` process-wide). **A process that has wedged its own event loop cannot be the thing that notices.** Mechanism: `footprint -f bytes -p <pid>` on macOS and `VmRSS + VmSwap` from `/proc/<pid>/status` on Linux — the same two interfaces `packages/shared/src/process-memory.ts` reaches, and for the reason it records: `task_info(TASK_VM_INFO)` cannot read another process without `task_for_pid` (root or the debugger entitlement), so a native binding is not an option for a supervisor measuring its child. SIGKILL rather than SIGTERM because the wedged child's `SIGTERM` handler is JS that never runs. Bound: one `POLL_INTERVAL` (5s). A kill the supervisor ordered is classified `ExitClass::CeilingKill` and respawned WITHOUT counting toward the restart throttle — a SIGKILLed process reports the same exit status as any other signalled death, so the supervisor's own record is the only thing that can tell them apart. **Covers supervised children only**; the stdio-proxy population is mt#4112's, and daemons spawned directly by Claude Desktop have no Minsky supervisor at all.
-- mt#2141 — follow-up: evaluate repointing Claude Code at shared HTTP MCP
+- [ADR-014](adr-014-cockpit-daemon-lifecycle-ownership.md) — daemon lifecycle ownership (tray-app supervisor)
+- Bundle auto-rebuild: the tray keeps the served production bundle fresh — a startup pre-flight rebuild (when `src/cockpit/web/**` is newer than `dist/`) plus a runtime filesystem watcher that rebuilds on source changes (excluding `dist`/`node_modules`/`.git`). A "Last build" line in the tray menu shows when the bundle last refreshed; build failures surface there (serving the prior bundle on a runtime failure, refusing to spawn when there is no bundle at all). All of it no-ops on a no-source install. See `cockpit-tray/README.md` § _Bundle auto-rebuild_.
+- Backend auto-restart: the **server-side** complement to the bundle rebuild. The widget registry and route table load at process start, so when backend source (`src/cockpit/server.ts`, `widget-registry.ts`, `widgets/**`, `config.ts`, `types.ts`) changes, the running daemon is stale (new widgets return `Widget not found`) until it restarts. The daemon spawns from source (`bun run src/cli.ts`), so a plain process restart picks up backend changes with no build step. The tray (a) restarts an **adopted** daemon at startup if backend source is newer than the daemon's start time, and (b) watches the daemon's import closure — `src/**` plus each discovered `packages/*/src` (excluding `web/**`, which the rebuild path owns, and the test/fixture family) — and restarts the daemon on a debounced backend module change (`.ts`/`.mts`/`.cts`/`.json`). A "Daemon uptime" line shows how long the daemon has run + the source mtime it was started against, so operators can confirm currency at a glance; a crash-loop on restart (e.g. a syntax error) surfaces the stderr tail in the status line instead of a silent "stopped". Operators never need to manually `kill <pid>` or know that backend changes require a restart (caveat: restart/stop of an _adopted_ daemon depends on `lsof`/`ps` availability + a killable holder; otherwise the tray surfaces the conflict message rather than killing a foreign listener). All of it no-ops on a no-source install. See `cockpit-tray/README.md` § _Backend auto-restart_.
+- Out-of-process memory ceiling: every poll, the supervisor reads each spawned child's **swap-inclusive** memory and SIGKILLs one over 2048 MB — the same threshold `DEFAULT_MEMORY_CEILING_MB` (`src/mcp/orphan-exit.ts`) gives the in-process watcher, differing only in who runs the check. That difference is the point: the in-process ceiling, the in-process watchers and the `SIGTERM` handlers are all timers or handlers ON the loop they police, and two `mcp start` processes have been measured at 48.2 GB and 32 GB with every one of them armed and none of them running (a 3s `sample` put all 2483 main-thread samples in one unbroken JS stack, zero `kevent` process-wide). **A process that has wedged its own event loop cannot be the thing that notices.** Mechanism: `footprint -f bytes -p <pid>` on macOS and `VmRSS + VmSwap` from `/proc/<pid>/status` on Linux — the same two interfaces `packages/shared/src/process-memory.ts` reaches, and for the reason it records: `task_info(TASK_VM_INFO)` cannot read another process without `task_for_pid` (root or the debugger entitlement), so a native binding is not an option for a supervisor measuring its child. SIGKILL rather than SIGTERM because the wedged child's `SIGTERM` handler is JS that never runs. Bound: one `POLL_INTERVAL` (5s). A kill the supervisor ordered is classified `ExitClass::CeilingKill` and respawned WITHOUT counting toward the restart throttle — a SIGKILLed process reports the same exit status as any other signalled death, so the supervisor's own record is the only thing that can tell them apart. **Covers supervised children only**; the stdio-proxy population is covered separately, and daemons spawned directly by Claude Desktop have no Minsky supervisor at all.
+- Not handled yet: repointing Claude Code at the shared HTTP MCP has not been evaluated.
 
-### Port recovery: displacing a wedged incumbent (mt#4205)
+### Port recovery: displacing a wedged incumbent
 
 When `cockpit start` cannot bind, it classifies the port holder
 (`src/cockpit/port-recovery.ts`). A holder matching **this workspace's** recorded pid+port is a
 `recognized-zombie`; a holder that does not — including another workspace's cockpit — is
 `unrecognized` and is never terminated.
 
-A recognized holder used to be refused outright unless the operator passed `--force`. That was the
-wrong default: every known daemon-wedge mechanism (mt#3039 / mt#3051 / mt#3060 / mt#3682) leaves the
-process **alive and still holding the port**, so the refusal turned any wedge into an outage lasting
-until a human intervened. It fired on 2026-08-06 and again on 2026-08-16.
+A recognized holder is not refused outright: refusal would be the wrong default, because every
+known daemon-wedge mechanism leaves the process **alive and still holding the port**, so a refusal
+would turn any wedge into an outage lasting until a human intervened.
 
-The guard now probes before deciding, mirroring the predicate ADR-014's supervisor already uses
+The guard probes before deciding, mirroring the predicate ADR-014's supervisor already uses
 (`daemon_core.rs`'s `is_ours`). **Displacement requires a positive finding that nothing answered;
 every other outcome preserves the incumbent:**
 
-| Probe result at `GET /api/health`                                                 | Outcome                         |
-| --------------------------------------------------------------------------------- | ------------------------------- |
-| Answers with `service: "minsky-cockpit"` — **at any status, including 503**       | preserve                        |
-| Answers without a `service`, or with a different one                              | preserve (fail-closed, mt#3148) |
-| Nothing answers, but the holder's start time contradicts the recorded `startedAt` | preserve (recycled pid)         |
-| Nothing answers, start time corroborates                                          | **displace**, then bind         |
+| Probe result at `GET /api/health`                                                 | Outcome                 |
+| --------------------------------------------------------------------------------- | ----------------------- |
+| Answers with `service: "minsky-cockpit"` — **at any status, including 503**       | preserve                |
+| Answers without a `service`, or with a different one                              | preserve (fail-closed)  |
+| Nothing answers, but the holder's start time contradicts the recorded `startedAt` | preserve (recycled pid) |
+| Nothing answers, start time corroborates                                          | **displace**, then bind |
 
-A **503 preserves deliberately**: the daemon answers 503 while persistence is unhealthy (mt#2949)
-and mt#3638's pool-recycle self-heals it, so reading a degraded answer as absence would kill a live
+A **503 preserves deliberately**: the daemon answers 503 while persistence is unhealthy
+and the pool recycle self-heals it, so reading a degraded answer as absence would kill a live
 process for correctly reporting a problem.
 
 The probe targets the host the bind was **attempted** on, and tries both loopback families for a
 wildcard or `localhost` bind. `localhost` alone is not safe here: `findPortHolder` identifies the
-holder with `lsof -i tcp@localhost`, chosen in mt#3787 because it reaches both families, so it can
+holder with `lsof -i tcp@localhost`, chosen because it reaches both families, so it can
 name a holder that a single-family probe never reaches — and that miss reads as absence, on the
 branch that kills.
 
 `--force` remains the operator override and is now meaningful in both directions: it displaces even
 a preserving disposition. It is **not** needed to clear a silent incumbent.
 
-Every port-conflict OUTCOME emits a `cockpit.port_displaced` system event (mt#4800 widened this
-from displacements only), discriminated by the payload's `outcome` field: `"displaced"` carries the
+Every port-conflict OUTCOME emits a `cockpit.port_displaced` system event (not displacements only), discriminated by the payload's `outcome` field: `"displaced"` carries the
 displaced pid, command, port, and whether `--force` was used, and is emitted after the replacement
 binds, because the guard runs before this process has any persistence provider; `"refused"` records
 a refusal to displace (either a preserved answering incumbent or an unattributable holder) and
 `"displacement-failed"` a kill whose re-bind then failed — both emitted BEFORE the refusing exit,
 awaited with a 5s bound, since a fire-and-forget dies with the process. The refusal rows exist
-because the 2026-08-31 incident was a preserved-incumbent refusal loop that recorded nothing while
-the stale build served for 25+ minutes. It is the first daemon-lifecycle event type in that enum,
-which is why mt#4154 could not reconstruct the 2026-08-06 outage from `system_events`: every other
-type is agent-triggered, so a quiet window meant "nobody was working", not "nothing happened to the
-daemon". Authoritative payload shapes:
+because a preserved-incumbent refusal loop would otherwise record nothing while a stale build
+serves. It is the first daemon-lifecycle event type in that enum; every other
+type is agent-triggered, so a quiet window in `system_events` means "nobody was working", not
+"nothing happened to the daemon". Authoritative payload shapes:
 `packages/domain/src/storage/schemas/system-events-schema.ts`.
 
 ## Cross-references
 
 - `src/cockpit/CLAUDE.md` — design vocabulary, engineering standards, IA posture (auto-loaded)
-- mt#2538 — daemon security hardening (loopback bind default, bearer-token auth, CSP, no-CORS
+- Daemon security hardening (loopback bind default, bearer-token auth, CSP, no-CORS
   policy — see "Bind, auth, and CSP posture" above); `src/cockpit/auth.ts`, `src/cockpit/csp.ts`
-- mt#2750 — Rung 2A driven-session host + WS channel (see "Driven-session host
-  and WS channel" above); REQUIRES the bearer token this task introduces;
+- Rung 2A driven-session host + WS channel (see "Driven-session host
+  and WS channel" above); REQUIRES the bearer token;
   `src/cockpit/driven-session-host.ts`, `src/cockpit/driven-session-ws.ts`,
   `src/cockpit/routes/driven-sessions.ts`
-- mt#4934 — the `DriverTransport` split (ADR-047); `src/cockpit/driver-transport.ts`
+- The `DriverTransport` split (ADR-047); `src/cockpit/driver-transport.ts`
   (interface), `src/cockpit/claude-transport.ts` + `claude-transport-parsing.ts` +
   `claude-cwd-preflight.ts` (the Claude stream-json implementation)
-- mt#2237 — parent (Rung 2); mt#2230 — umbrella (harness-host ladder)
-- mt#2238 — Rung 3 cloud→local relay channel; owns its own distinct auth surface, out of scope here
+- Rung 3 cloud→local relay channel; owns its own distinct auth surface, out of scope here
 - Memory `Cockpit stack and design/engineering bundle` (id `0cc1304c-0de3-4e5e-8e7a-b446bc70a995`) — durable cross-cutting reference
-- mt#1143 — Cockpit v0 umbrella
-- mt#2149 — embeddings-health overview card (DONE 2026-05-27)
-- mt#2150 — Memories page (this doc's `/memories` entry)
-- mt#2147 — `EmbeddingsHealthTracker` backend (DONE 2026-05-27)
-- mt#2626 — guard-vocabulary alignment: "hook" names the Claude Code
+- Guard vocabulary: "hook" names the Claude Code
   registration mechanics only; "interlock" is the domain noun used here and in
   UI copy; "weld" survives only as a verb ("welding an interlock"). See
-  `src/cockpit/CLAUDE.md` §Vocabulary. The `/plant/weld-history` route was
-  renamed to `/plant/interlock-history` as part of this change (breaking,
-  local-only cockpit — no external consumers). mt#4229 later absorbed that route
-  into `/interceptors`; the VOCABULARY decision is untouched — "interlock" is
-  still the plant-UI noun, and the plant board's drill-down link still says
-  "interlock history". Only the destination moved.
+  `src/cockpit/CLAUDE.md` §Vocabulary. The `/plant/interlock-history` route
+  redirects into `/interceptors`; the plant board's drill-down link still says
+  "interlock history".
