@@ -33,7 +33,7 @@ import {
   type IdentityFallbackEvent,
 } from "@minsky/domain/agent-identity/resolve";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
-import { redactAgentId } from "@minsky/domain/agent-identity/format";
+import { identityFallbackLogDetail } from "./identity-fallback-log";
 
 /**
  * How many distinct Layer 1 agentIds the identity-fallback reporter remembers
@@ -2054,14 +2054,7 @@ export class MinskyMCPServer {
       this.reportedIdentityFallbacks.add(event.agentId);
     }
 
-    const detail = {
-      keysTried: event.keysTried,
-      layerThatAnswered: event.layer,
-      agentId: redactAgentId(event.agentId),
-      // Names only, never values (mt#5326).
-      metaKeys: event.metaKeys,
-      clientName: event.clientName,
-    };
+    const detail = identityFallbackLogDetail(event);
 
     if (isFirst) {
       log.warn(

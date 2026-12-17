@@ -16,7 +16,10 @@
  *
  * So: a call classified `reads` by `@minsky/shared/tool-effect` writes no claim,
  * and the creating actor's task-record edits ({@link isTaskRecordAuthoringTool})
- * within {@link CREATOR_FOLLOW_UP_WINDOW_MS} of the create write no claim. Every other call that names a task still does,
+ * within {@link CREATOR_FOLLOW_UP_WINDOW_MS} of the create write no claim, provided
+ * the actor id is conversation-scoped. An unattributed caller keeps claiming,
+ * because the server cannot tell the filer from the next conversation on the
+ * same connection. Every other call that names a task still does,
  * including an `unclassified` tool. Leaving an unknown tool claiming keeps the
  * collision probe's coverage; dropping it would hide real work on a guess.
  *
@@ -25,6 +28,7 @@
  */
 
 import { canonicalToolId, classifyTool } from "@minsky/shared/tool-effect";
+import { conversationIdFromAgentId } from "@minsky/domain/agent-identity/format";
 
 /** True when the called tool is `tasks.create`, in either spelling. */
 export function isTaskCreateTool(toolName: string): boolean {
@@ -118,6 +122,11 @@ export function decideTaskClaim(input: TaskClaimDecisionInput): TaskClaimDecisio
   const creation = input.creation;
   if (
     creation &&
+    // Equal ids prove the same filer only when they name a conversation. A
+    // Layer-1 `hash`/`proc` id is shared by every conversation on one
+    // connection (every Claude desktop Code tab), so equality there could be
+    // the receiving agent, whose claim must not be suppressed.
+    conversationIdFromAgentId(input.actorId) !== null &&
     isTaskRecordAuthoringTool(input.toolName) &&
     creation.actorId === input.actorId &&
     input.nowMs - creation.createdAtMs < CREATOR_FOLLOW_UP_WINDOW_MS

@@ -1,43 +1,52 @@
 /**
  * Server-level tests for which calls write a task presence claim (mt#5326).
  *
- * Exercises `MinskyMCPServer.writeTaskClaim` with a counting repo, so the
- * assertion is on the upsert the server actually issues, not on the policy
- * module in isolation (that is `presence-claim-policy.test.ts`).
+ * Every call goes through a real SDK client over an in-memory transport, so the
+ * create-time ledger recording, the caller's resolved identity and the claim
+ * write are all the server's own. The tools are stand-ins that return the
+ * shapes the real commands return; the assertion is on the upserts the server
+ * issues to an injected repository.
+ *
+ * Runs in its own process like every `src/mcp` suite (see CLAUDE.md §Tests).
  */
 import { describe, test, expect, mock, beforeEach } from "bun:test";
-import { setupTestMocks } from "../utils/test-utils/mocking";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import type { PresenceClaimRepository } from "@minsky/domain/presence/index";
+import { setupTestMocks } from "../utils/test-utils/mocking";
 
+const TASK = "mt#5326";
+const FILER = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000a1";
+const RECEIVER = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000b2";
 const SPEC_PATCH = "tasks_spec_patch";
-const STATUS_SET = "tasks_status_set";
-const NOW = Date.parse("2026-12-17T12:00:00Z");
-const FILER = "com.anthropic.claude-code:conv:filer";
-const OTHER = "com.anthropic.claude-code:conv:other";
 
-type WriteTaskClaim = (
-  args: Record<string, unknown>,
-  actorId: string,
-  readsPresence?: boolean,
-  toolName?: string,
-  nowMs?: number
-) => Promise<void>;
+/** Tool names the stand-ins register under, with the result each returns. */
+const STAND_IN_TOOLS: Record<string, (args: Record<string, unknown>) => unknown> = {
+  "tasks.create": () => ({ success: true, taskId: TASK, task: { id: TASK } }),
+  "tasks.spec.patch": () => ({ success: true }),
+  "tasks.get": () => ({ success: true, task: { id: TASK } }),
+  "tasks.status.get": () => ({ success: true }),
+  "tasks.spec.get": () => ({ success: true }),
+  "tasks.status.set": () => ({ success: true }),
+  "tasks.analyze": () => ({ success: true, prompt: "..." }),
+  "tasks.estimate": () => ({ success: true, prompt: "..." }),
+  "tasks.decompose": () => ({ success: true, prompt: "..." }),
+};
 
-interface ServerInternals {
-  writeTaskClaim: WriteTaskClaim;
-  taskCreationLedger: { record(subjectId: string, actorId: string, createdAtMs: number): void };
-}
-
-async function serverWithCountingRepo() {
-  const upsertMock = mock(async (_input: unknown) => ({
-    id: "test-id",
-    subjectKind: "task" as const,
-    subjectId: "mt5326",
-    actorId: OTHER,
-    claimedAt: new Date(NOW).toISOString(),
-    lastRefreshedAt: new Date(NOW).toISOString(),
-  }));
-  const fakeRepo: PresenceClaimRepository = {
+async function connectedServer() {
+  const upserts: Array<{ subjectId: string; actorId: string }> = [];
+  const upsertMock = mock(async (input: { subjectId: string; actorId: string }) => {
+    upserts.push({ subjectId: input.subjectId, actorId: input.actorId });
+    return {
+      id: "claim",
+      subjectKind: "task" as const,
+      subjectId: input.subjectId,
+      actorId: input.actorId,
+      claimedAt: new Date().toISOString(),
+      lastRefreshedAt: new Date().toISOString(),
+    };
+  });
+  const repo: PresenceClaimRepository = {
     upsertClaim: upsertMock as unknown as PresenceClaimRepository["upsertClaim"],
     listClaims: mock(async () => []),
     reapStale: mock(async () => 0),
@@ -50,58 +59,99 @@ async function serverWithCountingRepo() {
   const server = new MinskyMCPServer({
     name: "Test Server",
     version: "1.0.0",
+    transportType: "stdio",
     projectContext: { repositoryPath: "/mock/test-repo" },
   });
-  server.setPresenceClaimRepository(fakeRepo);
-  const internals = server as unknown as ServerInternals;
+  server.setPresenceClaimRepository(repo);
+  for (const [name, handler] of Object.entries(STAND_IN_TOOLS)) {
+    server.addTool({
+      name,
+      description: `stand-in for ${name}`,
+      inputSchema: { type: "object", properties: {}, additionalProperties: true },
+      handler: async (args: Record<string, unknown>) => handler(args),
+    });
+  }
+
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connectTransport(serverTransport);
+  const client = new Client({ name: "claude-code", version: "1.0.0" });
+  await client.connect(clientTransport);
+
+  /** Call a tool as `actorId` (declared), or undeclared when it is omitted. */
+  async function call(name: string, args: Record<string, unknown>, actorId?: string) {
+    await client.callTool({
+      name,
+      arguments: args,
+      ...(actorId ? { _meta: { [AGENT_ID_META_KEY]: actorId } } : {}),
+    });
+    // The claim write is fire-and-forget after the response; let it settle.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
   return {
-    upsertMock,
-    ledger: internals.taskCreationLedger,
-    write: internals.writeTaskClaim.bind(server) as WriteTaskClaim,
+    upserts,
+    call,
+    close: async () => {
+      await client.close();
+      await server.close();
+    },
   };
 }
 
-describe("presence claim writes by tool effect (mt#5326)", () => {
+describe("presence claim writes through the MCP server (mt#5326)", () => {
   beforeEach(() => {
     setupTestMocks();
   });
 
-  test.each(["tasks_get", "tasks_status_get", "tasks_spec_get"])(
-    "%s writes no claim",
-    async (toolName) => {
-      const { upsertMock, write } = await serverWithCountingRepo();
-      await write({ taskId: "mt#5326" }, OTHER, false, toolName, NOW);
-      expect(upsertMock.mock.calls.length).toBe(0);
-    }
-  );
-
-  test.each([STATUS_SET, SPEC_PATCH])("%s writes a claim", async (toolName) => {
-    const { upsertMock, write } = await serverWithCountingRepo();
-    await write({ taskId: "mt#5326" }, OTHER, false, toolName, NOW);
-    expect(upsertMock.mock.calls.length).toBe(1);
+  test.each([
+    "tasks_get",
+    "tasks_status_get",
+    "tasks_spec_get",
+    "tasks_analyze",
+    "tasks_estimate",
+    "tasks_decompose",
+  ])("%s writes no claim", async (toolName) => {
+    const { upserts, call, close } = await connectedServer();
+    await call(toolName, { taskId: TASK }, RECEIVER);
+    expect(upserts).toEqual([]);
+    await close();
   });
 
-  test("the filer's spec patch right after create writes no claim", async () => {
-    const { upsertMock, ledger, write } = await serverWithCountingRepo();
-    ledger.record("mt5326", FILER, NOW - 7_000);
-    await write({ taskId: "mt#5326" }, FILER, false, SPEC_PATCH, NOW);
-    expect(upsertMock.mock.calls.length).toBe(0);
+  test.each(["tasks_status_set", SPEC_PATCH])("%s writes a claim", async (toolName) => {
+    const { upserts, call, close } = await connectedServer();
+    await call(toolName, { taskId: TASK }, RECEIVER);
+    expect(upserts.map((u) => u.actorId)).toEqual([RECEIVER]);
+    await close();
   });
 
-  test("another actor's write on a just-created task still claims", async () => {
-    const { upsertMock, ledger, write } = await serverWithCountingRepo();
-    ledger.record("mt5326", FILER, NOW - 7_000);
-    await write({ taskId: "mt#5326" }, OTHER, false, SPEC_PATCH, NOW);
-    expect(upsertMock.mock.calls.length).toBe(1);
+  test("handoff: the filer's patch after create claims nothing; the receiver's patch claims", async () => {
+    const { upserts, call, close } = await connectedServer();
+
+    await call("tasks_create", { title: "filed for someone else" }, FILER);
+    await call(SPEC_PATCH, { taskId: TASK }, FILER);
+    expect(upserts).toEqual([]);
+
+    await call(SPEC_PATCH, { taskId: TASK }, RECEIVER);
+    expect(upserts.map((u) => u.actorId)).toEqual([RECEIVER]);
+
+    await close();
   });
 
-  test("the ledger is keyed on the normalized subject id", async () => {
-    const { upsertMock, ledger, write } = await serverWithCountingRepo();
-    const { normalizeTaskSubjectId } = await import("@minsky/domain/presence/index");
-    const subject = normalizeTaskSubjectId("mt#5326");
-    expect(subject).not.toBeNull();
-    ledger.record(subject as string, FILER, NOW - 7_000);
-    await write({ task: "5326" }, FILER, false, SPEC_PATCH, NOW);
-    expect(upsertMock.mock.calls.length).toBe(0);
+  test("the filer's patch is NOT exempt without the create having gone through the server", async () => {
+    const { upserts, call, close } = await connectedServer();
+    await call(SPEC_PATCH, { taskId: TASK }, FILER);
+    expect(upserts.map((u) => u.actorId)).toEqual([FILER]);
+    await close();
+  });
+
+  test("undeclared callers sharing one fallback id: the second caller's patch still claims", async () => {
+    // No declared identity, one connection: both calls resolve to the same
+    // Layer-1 id, the situation of two Claude desktop Code tabs.
+    const { upserts, call, close } = await connectedServer();
+    await call("tasks_create", { title: "filed" });
+    await call(SPEC_PATCH, { taskId: TASK });
+    expect(upserts).toHaveLength(1);
+    expect(upserts[0]?.actorId).not.toContain(":conv:");
+    await close();
   });
 });

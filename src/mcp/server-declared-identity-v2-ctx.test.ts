@@ -149,10 +149,15 @@ describe("declared identity is read from the SDK v2 handler context (mt#5160)", 
     });
 
     expect(fallbackEvents).toHaveLength(1);
-    expect(fallbackEvents[0]?.metaKeys).toContain("a.key");
-    expect(fallbackEvents[0]?.metaKeys).toContain("vendor/thread");
-    expect(fallbackEvents[0]?.clientName).toBe("test-client");
-    expect(JSON.stringify(fallbackEvents[0])).not.toContain("value-that-must-not-leak");
+    // Assert on the detail the server's reporter actually logs, not only the
+    // resolver event, so dropping a field in the mapping fails here.
+    const { identityFallbackLogDetail } = await import("./identity-fallback-log");
+    const detail = identityFallbackLogDetail(
+      fallbackEvents[0] as Parameters<typeof identityFallbackLogDetail>[0]
+    );
+    expect(detail.metaKeys).toEqual(["a.key", "vendor/thread"]);
+    expect(detail.clientName).toBe("test-client");
+    expect(JSON.stringify(detail)).not.toContain("value-that-must-not-leak");
 
     await close();
   });

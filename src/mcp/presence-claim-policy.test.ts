@@ -76,6 +76,20 @@ describe("decideTaskClaim", () => {
       }
     });
 
+    test("an unattributed id shared by filer and receiver keeps claiming", () => {
+      // Every Claude desktop Code tab shares one Layer-1 id, so equal ids here do
+      // not show the call came from the filer.
+      const shared = "com.anthropic.claude-desktop:hash:40781f48b7020a41";
+      expect(
+        decideTaskClaim({
+          toolName: SPEC_PATCH,
+          actorId: shared,
+          creation: { actorId: shared, createdAtMs: NOW - 7_000 },
+          nowMs: NOW,
+        })
+      ).toEqual({ write: true });
+    });
+
     test("the filer's edit once the window has passed claims", () => {
       const old = { actorId: FILER, createdAtMs: NOW - CREATOR_FOLLOW_UP_WINDOW_MS };
       expect(
