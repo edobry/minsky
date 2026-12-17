@@ -51,8 +51,10 @@
  * responses, so they get different codes:
  *
  *   - 0 `PASS:` — both assertions ran on tagged rows and held.
- *   - 1 `FAIL:` — an assertion found overlap, the rows never rendered, or the
- *     run itself broke (CDP socket, tab, or a measurement exception). A real
+ *   - 1 `FAIL:` — an assertion found overlap, the rows never rendered, a row
+ *     is missing its Created or Tags cell (the markup this script measures
+ *     changed), or the run itself broke (CDP socket, tab, or a measurement
+ *     exception). A real
  *     failure always wins: one is reported as `FAIL:` even when the other
  *     viewport could not be exercised.
  *   - 2 `INCOMPLETE:` — `EXIT_INCOMPLETE`, shared with the preflight's own
@@ -251,7 +253,22 @@ async function checkViewport(
   await sleep(500);
 
   const rows = JSON.parse(await evaluate(ws, READ_ROWS)) as RowMeasurement[];
-  const withTags = rows.filter((r) => r.hasCells && r.hasTagChips);
+
+  // Every row renders both cells, so a missing one means the page no longer
+  // has the structure this script measures. That is a failure, checked BEFORE
+  // the tag-data precondition below: filtered out first, a renamed or removed
+  // column would otherwise read as "no tagged rows" and exit 2 instead of 1.
+  const missingCells = rows.filter((r) => !r.hasCells);
+  if (missingCells.length > 0) {
+    failures.push(
+      `${label}: ${missingCells.length}/${rows.length} scanned rows have no ` +
+        `[data-col="created"] or [data-col="tags"] cell (rows ` +
+        `${missingCells.map((r) => r.index).join(", ")}) — the table markup changed`
+    );
+    return;
+  }
+
+  const withTags = rows.filter((r) => r.hasTagChips);
 
   if (withTags.length === 0) {
     incomplete.push(
