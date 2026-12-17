@@ -375,8 +375,7 @@ structured source for allow/warn/deny decisions across the full gate family. Bey
 
 - `require-execution-evidence-before-merge.ts`'s AT-cross-reference sub-check writes its own
   `execution-evidence-at-coverage` calibration stream (under `<state dir>/projects/<key>/`,
-  through the shared helper). It is the only purpose-built per-gate log among the ~10 gates,
-  and it records that one sub-check, not the gate's decisions.
+  through the shared helper). It records that one sub-check, not the gate's decisions.
 - Every other gate's denial or context text is also present in the PreToolUse call's
   `permissionDecisionReason` / `additionalContext` string, which surfaces in the calling
   agent's own conversation transcript. Two ways to read it:

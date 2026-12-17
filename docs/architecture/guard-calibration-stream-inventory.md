@@ -415,13 +415,12 @@ $ find .minsky -maxdepth 1 -name "*-evaluations.jsonl" | wc -l
 or §C above — no stream absent from the inventory (AT1).
 
 **This is a dated snapshot, deliberately not rewritten as streams are added.**
-The command output above is a measurement taken on 2026-08-12; editing the
-recorded numbers in place would turn an observation into an assertion. Streams have been added since the snapshot (see §I and the manifest in
-`packages/domain/src/guard-events/stream-sources.ts`), so these counts are not live totals. §A–§C list the streams of that snapshot, with paths updated to their
-current state-dir locations, and §I lists the streams added since. The commands above scan
-the repo-rooted `.minsky/` directory as it was when measured and do not find streams that now
-live in the state dir; for live counts, enumerate `<state dir>/projects/<key>/*-calibration.jsonl`,
-`*-evaluations.jsonl` and the flat §C/§D paths.
+The command output above is a measurement taken on 2026-08-12 against the then repo-rooted
+`.minsky/` directory; editing the recorded numbers in place would turn an observation into an
+assertion. The counts are not live totals: streams have been added since, and the streams now
+live in the state dir. For the current stream set, read the manifest in
+`packages/domain/src/guard-events/stream-sources.ts` (§I lists the 27 streams added to it
+after this snapshot) and enumerate the state-dir paths named in §A–§D.
 
 ### H.4 — state-dir stream existence + size (guard/calibration + adjacent)
 
