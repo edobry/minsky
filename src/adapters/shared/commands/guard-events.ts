@@ -26,6 +26,7 @@ import type { SharedCommandRegistry } from "../command-registry";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { requireSqlDatabase } from "./resolve-sql-database";
 
 export interface GuardEventsIngestResult {
   streamsChecked: number;
@@ -68,29 +69,7 @@ export function registerGuardEventsCommands(
       },
     },
     async execute(params, context): Promise<GuardEventsIngestResult> {
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. Ensure the container was initialized before " +
-            "running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. guard-events.ingest requires a PostgreSQL " +
-            "backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "guard-events.ingest");
 
       const { buildGuardEventsIngestDeps } = await import(
         "@minsky/domain/guard-events/ingest-runtime"
