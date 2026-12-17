@@ -2,12 +2,10 @@
 
 ## Status
 
-**ACCEPTED** — Documented 2026-06-01. Originating task: `mt#2220` (the `tasks_search`
-filter bug). Tasks live in the Minsky DB, not the filesystem — query via
-`mcp__minsky__tasks_get`. Related follow-ups: `mt#2221` (filtered-vector-search skill),
-`mt#2222` (DDIA-grounded data-engineering lens skill). Cross-references memories
+**ACCEPTED**. Cross-references memories
 `70b595dc` (derived data / dual write), `61bc8282` (shared-infra latent bugs),
-`5392795e` (defaults have domains of validity).
+`5392795e` (defaults have domains of validity). Related skills: filtered-vector-search;
+the DDIA-grounded data-engineering lens.
 
 ## Context
 
@@ -17,9 +15,9 @@ task embeddings, and a **metadata filter** that excludes `DONE`/`CLOSED` tasks (
 search_ — the central design problem in this space, with three standard strategies:
 pre-filter, post-filter, and in-filter (single-stage).
 
-### The bug that surfaced this (mt#2220)
+### The bug that surfaced this
 
-`tasks_search` silently returned only tasks with id ≲ mt#465; every more-recent task was
+`tasks_search` silently returned only the oldest tasks; every more-recent task was
 invisible, while `tasks_similar` (no filter) worked across the full corpus. Root cause,
 verified at three levels (code, SQL three-valued logic, live DB):
 
@@ -30,7 +28,7 @@ verified at three levels (code, SQL three-valued logic, live DB):
    added by migrations 0014/0015 but no writer maintained it. 1,739 of 2,102 rows had
    `status = NULL`.
 3. `NULL NOT IN ('DONE','CLOSED')` evaluates to `NULL` → treated as FALSE → the row is
-   excluded. Only ~363 rows from a one-time manual backfill (all pre-mt#465) survived, so
+   excluded. Only ~363 rows from a one-time manual backfill (all among the oldest tasks) survived, so
    the result set was frozen at that era. `degraded: false` throughout — silent.
 
 ### The deeper framing (DDIA)
@@ -68,7 +66,7 @@ to be reliable.
 **Filter at read time, in the domain layer, against the live source of truth — do not
 denormalize the mutable field into the shared index.**
 
-Concretely, `TaskSimilarityService.searchByText` now:
+Concretely, `TaskSimilarityService.searchByText`:
 
 1. Takes the same domain-filter intent (`status` / `statusExclude` / `backend`) but **does
    not** forward it to the generic vector store.
@@ -104,7 +102,7 @@ that would re-introduce the dual write.
 - Correct at any selectivity; the adaptive widen handles the 75%-excluded case and avoids
   the pgvector approximate-index post-filter recall trap.
 - Establishes the reusable pattern: future embedding domains that need to filter on a
-  mutable field do the same read-time post-filter (skill `mt#2221`).
+  mutable field do the same read-time post-filter (the filtered-vector-search skill).
 
 **Negative / costs**
 
@@ -142,4 +140,4 @@ unjustified machinery.
   "denormalize" best practice).
 - Memory `61bc8282` — shared-infra latent bugs (`getVectorStorageForDomain` column-wiring gaps).
 - Kleppmann, _Designing Data-Intensive Applications_, Ch. 11 (derived data, dual writes).
-- pgvector filtered-search recall problem and 0.8 iterative scans (per-task research, mt#2220).
+- pgvector filtered-search recall problem and 0.8 iterative scans (per the originating research).

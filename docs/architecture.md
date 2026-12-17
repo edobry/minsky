@@ -299,10 +299,10 @@ correct one. Each target applies its own section layout and frontmatter strippin
 Rule selection configuration (presets, explicitly enabled/disabled IDs) is stored in
 `.minsky/config.yaml` under the `rules` key.
 
-#### `claude-rules` target (mt#2868) — path-scoped delivery for Claude Code
+#### `claude-rules` target — path-scoped delivery for Claude Code
 
 `claude-md.ts` emits ONE monolithic `CLAUDE.md` that loads unconditionally every session —
-every rule in it counts against the always-loaded context budget (mt#1876/mt#1877/mt#2802).
+every rule in it counts against the always-loaded context budget.
 `claude-rules.ts` is the escape valve: it emits one `.claude/rules/<id>.md` file PER ELIGIBLE
 rule, each carrying `paths:` frontmatter (a YAML list of globs) that Claude Code uses to load
 the rule's content only when a matching file enters context — never at session start.
@@ -311,7 +311,7 @@ the rule's content only when a matching file enters context — never at session
 `globs` array AND `alwaysApply` is the literal boolean `false`. A `.claude/rules/*.md` file
 WITHOUT `paths:` frontmatter loads unconditionally, at the same priority as `CLAUDE.md` — so a
 rule with no globs, or with `alwaysApply: true`, is never emitted here (it stays covered by
-`claude-md.ts`'s monolithic file instead). As of 2026-07-15 this excludes the majority of the
+`claude-md.ts`'s monolithic file instead). This excludes the majority of the
 non-`alwaysApply` corpus outright: most rules describe conversational/process guidance rather
 than a file-scoped concern, and forcing a glob onto them to gain lazy-loading would either be
 semantically wrong or so broad (e.g. `**/*.ts`) that it recreates always-loading through the
@@ -533,7 +533,7 @@ Source: `packages/domain/src/repository/`
 The knowledge base subsystem lets Minsky index external documentation sources and make them
 available for semantic search. Phase 2a (shipped) covers Notion and Google Docs providers,
 cron-based sync scheduling, and a structured search response with freshness and authority ranking.
-Phase 2b (mt#1027, pending) will add clustering and conflict/redundancy detection.
+Phase 2b (not built yet) will add clustering and conflict/redundancy detection.
 
 ### Provider interface
 
@@ -661,8 +661,8 @@ interface KnowledgeSearchResponse {
     }
   >;
   authority: ChunkId[]; // chunks re-sorted by (sourceAuthority, score)
-  conflicts: ChunkConflict[]; // stub — empty until Phase 2b (mt#1027)
-  redundancies: ChunkRedundancy[]; // stub — empty until Phase 2b (mt#1027)
+  conflicts: ChunkConflict[]; // stub — always empty until Phase 2b
+  redundancies: ChunkRedundancy[]; // stub — always empty until Phase 2b
 }
 ```
 
@@ -777,5 +777,5 @@ Additional architectural context:
 - `docs/architecture/cockpit.md` — cockpit subsystem architecture: Locus distinction, VSM placement, widget contract, subsystem map
 - `docs/architecture/interface-agnostic-commands.md` — CLI/MCP command unification design
 - `docs/architecture/multi-backend-task-system-design.md` — task backend routing design
-- `docs/architecture/stdio-proxy.md` — Minsky stdio respawn proxy (supervisor-below pattern): opt-in via `minsky mcp proxy`; transparently absorbs the inner server's staleness-exit (mt#1322) and respawns the child without Claude Code observing a disconnect
+- `docs/architecture/stdio-proxy.md` — Minsky stdio respawn proxy (supervisor-below pattern): opt-in via `minsky mcp proxy`; transparently absorbs the inner server's staleness-exit and respawns the child without Claude Code observing a disconnect
 - `packages/domain/src/concepts.md` — formal definitions for Repository, Session, Workspace, and URI handling

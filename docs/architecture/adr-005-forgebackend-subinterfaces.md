@@ -109,7 +109,7 @@ The core `ReviewOperations` methods (`approve`, `getApprovalStatus`) are univers
 
 - **Slight call-site verbosity.** `backend.pr.create()` is four characters longer than `backend.createPR()` would be. This is a small cost for the structural clarity; in practice, call sites become more readable because the capability is named explicitly.
 
-- **Migration cost for existing callers.** 20 call sites had to be migrated from positional args on flat methods to options objects on sub-interface methods. This was a one-time cost absorbed in the mt#838 campaign.
+- **Migration cost for existing callers.** 20 call sites had to be migrated from positional args on flat methods to options objects on sub-interface methods. This was a one-time cost.
 
 - **Static factory ergonomics.** The static `ConflictDetectionService.smartSessionUpdate` style (instance methods invoked through static helpers) doesn't carry over cleanly to sub-interfaces. Where needed, static entry points were updated to accept optional `deps` explicitly for testability.
 
@@ -119,7 +119,7 @@ The core `ReviewOperations` methods (`approve`, `getApprovalStatus`) are univers
 
 - **Use inheritance (`GitHubBackend extends ForgeBackend extends RepositoryBackend`).** Rejected in favor of composition via sub-interface properties. Inheritance forces every forge to implement every capability; composition lets forges opt into capabilities they actually support, which maps more honestly to the reality that GitLab pipelines and GitHub Checks are not the same thing.
 
-- **Keep LOCAL/REMOTE as degraded-mode backends.** Rejected: the "prepared merge commit" simulation was overcomplicated, unused in practice, and actively blocked cleaning up the abstraction. See mt#880 for the removal rationale.
+- **Keep LOCAL/REMOTE as degraded-mode backends.** Rejected: the "prepared merge commit" simulation was overcomplicated, unused in practice, and actively blocked cleaning up the abstraction.
 
 ## Mapping to Concrete Forges
 
@@ -135,11 +135,11 @@ The `ci` and `review` abstractions intentionally smooth over the data-model diff
 
 ## Implementation PRs
 
-- **[#569](https://github.com/edobry/minsky/pull/569)** (mt#880) — Remove LOCAL/REMOTE repository backends (~5,700 lines deleted)
-- **[#582](https://github.com/edobry/minsky/pull/582)** (mt#881) — Remove dead prepared-merge-commit code from GitService
-- **[#594](https://github.com/edobry/minsky/pull/594)** (mt#882) — Introduce ForgeBackend with PR, CI, and Review sub-interfaces
-- **[#597](https://github.com/edobry/minsky/pull/597)** (mt#883) — Extend config schema for multi-forge extensibility (`gitlab`, `bitbucket` enum values and config sections)
-- **[#628](https://github.com/edobry/minsky/pull/628)** (mt#847) — Add `submitReview` to ReviewOperations for bot-identity PR reviews
+- **[#569](https://github.com/edobry/minsky/pull/569)** — Remove LOCAL/REMOTE repository backends (~5,700 lines deleted)
+- **[#582](https://github.com/edobry/minsky/pull/582)** — Remove dead prepared-merge-commit code from GitService
+- **[#594](https://github.com/edobry/minsky/pull/594)** — Introduce ForgeBackend with PR, CI, and Review sub-interfaces
+- **[#597](https://github.com/edobry/minsky/pull/597)** — Extend config schema for multi-forge extensibility (`gitlab`, `bitbucket` enum values and config sections)
+- **[#628](https://github.com/edobry/minsky/pull/628)** — Add `submitReview` to ReviewOperations for bot-identity PR reviews
 
 ## References
 
@@ -147,4 +147,4 @@ The `ci` and `review` abstractions intentionally smooth over the data-model diff
 - [docs/architecture.md §8](../architecture.md) — current architecture overview
 - `packages/domain/src/repository/index.ts` — interface definitions
 - `packages/domain/src/repository/github.ts` — GitHub implementation
-- `packages/domain/src/repository/github-pr-review.ts` — submitReview implementation (mt#847)
+- `packages/domain/src/repository/github-pr-review.ts` — submitReview implementation
