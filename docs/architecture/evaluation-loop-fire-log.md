@@ -376,23 +376,22 @@ structured source for allow/warn/deny decisions across the full gate family. Bey
 - `require-execution-evidence-before-merge.ts`'s AT-cross-reference sub-check writes its own
   `execution-evidence-at-coverage` calibration stream (under `<state dir>/projects/<key>/`,
   through the shared helper). It records that one sub-check, not the gate's decisions.
-- Every other gate's denial or context text is also present in the PreToolUse call's
-  `permissionDecisionReason` / `additionalContext` string, which surfaces in the calling
-  agent's own conversation transcript. Two ways to read it:
+- **Ingested transcripts.** Every gate's denial or context text, including the
+  execution-evidence gate's, is present in the PreToolUse call's `permissionDecisionReason` /
+  `additionalContext` string, which surfaces in the calling agent's own conversation
+  transcript. `mcp__minsky__transcripts_search-text` over `agent_transcripts` (populated by the
+  `SessionEnd` transcript-ingest hook) can search for each gate's characteristic denial
+  substring (e.g. `"Merge blocked: PR adds"` for the execution-evidence file-pattern floor,
+  `"Deploy verification:"` for the deploy-verification gate). Coarse (text search, not
+  structured counts) but needs no code.
+- **Merge-commit bodies.** For bypass-merge events only, the canonical audit-trail signature
+  (`"Bot self-approval bypass per feedback_self_authored_pr_merge_constraints"`) is written
+  directly into the merge-commit message by both bypass paths
+  (`block-subagent-bypass-merge.ts` / `require-checks-on-bypass-merge.ts`'s callers), so
+  `git log --grep` over merged commits is a durable, structured-enough source for that one
+  event class.
 
-1. **Ingested transcripts** — `mcp__minsky__transcripts_search-text` over `agent_transcripts`
-   (populated by the `SessionEnd` transcript-ingest hook), searching for each gate's
-   characteristic denial substring (e.g. `"Merge blocked: PR adds"` for the execution-evidence
-   file-pattern floor, `"Deploy verification:"` for the deploy-verification gate). Coarse (text
-   search, not structured counts) but needs no code.
-2. **Merge-commit bodies** — for bypass-merge events specifically, the canonical audit-trail
-   signature (`"Bot self-approval bypass per feedback_self_authored_pr_merge_constraints"`) is
-   written directly into the merge-commit message by both bypass paths
-   (`block-subagent-bypass-merge.ts` / `require-checks-on-bypass-merge.ts`'s callers), so
-   `git log --grep` over merged commits is a durable, structured-enough source for that one
-   event class.
-
-Neither secondary source covers routine `allow` decisions across the full gate family.
+Neither the transcript nor the merge-commit source covers routine `allow` decisions across the full gate family.
 
 ## Phase-1 GATE result
 
