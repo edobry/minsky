@@ -54,6 +54,7 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 import { extractChangedOutputLabels, MAX_LABELS } from "./output-label-tokens";
 import type { ChangedOutputLabel } from "./output-label-tokens";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Overall sweep deadline.
@@ -370,7 +371,7 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_STALE_SIGNAL_SWEEP";
 
 function isOverridden(): boolean {
   const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /**

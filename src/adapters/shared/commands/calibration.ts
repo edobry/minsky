@@ -24,6 +24,7 @@
  * @see src/domain/calibration/calibration-sweep.ts — pure logic
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import { z } from "zod";
 import {
   sharedCommandRegistry,
@@ -371,11 +372,31 @@ const resolveActorId = resolveCallerActorId;
  * away a pass's classification work over a stale directory. The section holds
  * the lock for two file ops, never for the multi-second sweep, so contention is
  * brief by construction.
+ *
+ * Exported for direct testing (mt#5288): whether the section actually ran under
+ * the lock is not observable through the command's result.
  */
-async function withWatermarkLock<T>(workspacePath: string, critical: () => Promise<T>): Promise<T> {
+export async function withWatermarkLock<T>(
+  workspacePath: string,
+  critical: () => Promise<T>
+): Promise<T> {
   const { mkdir, rm, stat } = await import("node:fs/promises");
+  const { dirname } = await import("node:path");
   const lockPath = await calibrationReviewStore(workspacePath, WATERMARK_LOCK_FILENAME);
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // The lock's parent is the project-keyed store directory, which nothing has
+  // created before a project's first write (mt#5288). Without it the
+  // non-recursive mkdir below fails ENOENT on every attempt, the stat fails the
+  // same way, and the loop takes the "vanished, retry immediately" branch until
+  // the deadline — a full `WATERMARK_LOCK_MAX_WAIT_MS` busy-spin that ends with
+  // the critical section running UNLOCKED. Measured: 5.1s for one uncontended
+  // ack in a fresh workspace. Best-effort: if the parent cannot be created, the
+  // loop's own non-contention exit below handles it.
+  await mkdir(dirname(lockPath), { recursive: true }).catch(() => {
+    // intentional-swallow: the acquire loop below sees the same failure on its
+    // own mkdir and proceeds unlocked at once, which is the documented degraded
+    // mode; the critical section's write reports the real error.
+  });
 
   const deadline = Date.now() + WATERMARK_LOCK_MAX_WAIT_MS;
   let held = false;
@@ -384,7 +405,11 @@ async function withWatermarkLock<T>(workspacePath: string, critical: () => Promi
       await mkdir(lockPath, { recursive: false });
       held = true;
       break;
-    } catch {
+    } catch (error) {
+      // Only EEXIST means "held by someone". Any other failure (missing or
+      // unwritable parent, read-only filesystem) is one that waiting cannot
+      // change, so proceed unlocked now instead of spinning to the deadline.
+      if ((error as NodeJS.ErrnoException | null)?.code !== "EEXIST") break;
       // Held by someone. Reap it if the holder looks dead, then retry.
       try {
         const info = await stat(lockPath);

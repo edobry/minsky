@@ -14,7 +14,17 @@
  *
  * Not carried between rounds: the model's reasoning items. Function calls are replayed by
  * `call_id` only, so each round reasons afresh.
+ *
+ * Cache affinity: per the Codex CLI source (`openai/codex`, `codex-rs/core/src/client.rs`),
+ * the ChatGPT backend derives prompt-cache affinity from a `session-id` request header and
+ * may return an `x-codex-turn-state` token for sticky routing within a turn. Each client is
+ * one session, as Codex does it: it sends its own id as both `session-id` and
+ * `prompt_cache_key`, replacing the caller's shared key, and once a response carries a
+ * turn-state token it replays that token on every later request. Why caching was low
+ * without these is not established; that sending them raised the cached share was measured
+ * (see the reviewer README).
  */
+import { randomUUID } from "node:crypto";
 import type OpenAI from "openai";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import {
@@ -311,7 +321,17 @@ export interface ResponsesClientOptions {
   onRetry?: (info: ResponsesRetryInfo) => void;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
+  /** This client's session id. Defaults to a random UUID. */
+  sessionId?: string;
+  /**
+   * Called once, after the first successful response, with whether that response carried
+   * a turn-state token. A token arriving on a later response is still captured.
+   */
+  onFirstResponse?: (info: { turnStateReceived: boolean }) => void;
 }
+
+const SESSION_ID_HEADER = "session-id";
+const TURN_STATE_HEADER = "x-codex-turn-state";
 
 type SendOutcome =
   | { kind: "response"; status: number; ok: boolean; headers: Headers; text: string }
@@ -336,6 +356,16 @@ export function createResponsesChatClient(
 ): ReviewerChatClient {
   const maxRetries = options.maxRetries ?? SDK_DEFAULT_MAX_RETRIES;
   const sleep = options.sleep ?? defaultSleep;
+  const sessionId = options.sessionId ?? randomUUID();
+  let turnState: string | null = null;
+  let firstResponseSeen = false;
+
+  function noteResponse(headers: Headers): void {
+    if (turnState === null) turnState = headers.get(TURN_STATE_HEADER);
+    if (firstResponseSeen) return;
+    firstResponseSeen = true;
+    options.onFirstResponse?.({ turnStateReceived: turnState !== null });
+  }
 
   async function send(
     body: ResponsesRequestBody,
@@ -345,7 +375,12 @@ export function createResponsesChatClient(
     try {
       const response = await fetchImpl(`${OPENAI_SUBSCRIPTION_API_BASE}/responses`, {
         method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          [SESSION_ID_HEADER]: sessionId,
+          ...(turnState === null ? {} : { [TURN_STATE_HEADER]: turnState }),
+        },
         body: JSON.stringify(body),
         signal,
       });
@@ -367,7 +402,7 @@ export function createResponsesChatClient(
     chat: {
       completions: {
         async create(params, requestOptions) {
-          const body = toResponsesRequest(params);
+          const body = { ...toResponsesRequest(params), prompt_cache_key: sessionId };
           const signal = requestOptions?.signal;
           let token = await tokens.getAccessToken();
           let refreshed = false;
@@ -381,6 +416,7 @@ export function createResponsesChatClient(
             }
 
             if (outcome.kind === "response" && outcome.ok) {
+              noteResponse(outcome.headers);
               return foldResponsesStream(parseSseEvents(outcome.text), params.model);
             }
             if (outcome.kind === "response") {

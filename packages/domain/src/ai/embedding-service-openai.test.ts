@@ -4,6 +4,8 @@ import { isRetryableAIError, isRequestTimeoutError } from "./request-resilience"
 import { RateLimitError } from "./enhanced-error-types";
 import { IntelligentRetryService } from "./intelligent-retry-service";
 import { EmbeddingsHealthTracker } from "./embeddings-health-tracker";
+import { embeddingTokenBudget, setEmbeddingTokenizerForTest } from "./embeddings/truncate-input";
+import type { TokenizerService } from "./tokenizer-service";
 
 // mt#2980: injected in place of the module's shared retry service for tests
 // that actually exercise the retry loop, following the
@@ -63,6 +65,7 @@ function mockFetchAlways(
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setEmbeddingTokenizerForTest(null);
 });
 
 describe("OpenAIEmbeddingService error formatting", () => {
@@ -76,9 +79,15 @@ describe("OpenAIEmbeddingService error formatting", () => {
       },
     });
 
+    // The input is short on purpose (mt#5288). This test is about how a 400
+    // is FORMATTED, and the response is mocked, so the input's size changes
+    // nothing it asserts. It used to send 200,000 characters, which since
+    // mt#4212 are run through the real tokenizer before the request: ~24s on
+    // CI for no added assertion. The oversized-input path has its own test
+    // below, and `embeddings/truncate-input.test.ts` covers the real tokenizer.
     let err: unknown = null;
     try {
-      await svc.generateEmbedding("x".repeat(200000));
+      await svc.generateEmbedding("any input");
     } catch (e) {
       err = e;
     }
@@ -88,6 +97,48 @@ describe("OpenAIEmbeddingService error formatting", () => {
     expect(msg).toContain("Embedding request failed: 400 Bad Request");
     expect(msg).toContain("content_policy_violation");
     expect(msg).toContain("Input too long for model");
+  });
+});
+
+describe("OpenAIEmbeddingService input bounding (mt#4212 wiring)", () => {
+  it("sends an oversized input truncated to the model's token budget", async () => {
+    // One token per character, so the budget is an exact character count and
+    // the assertion is exact. Same stand-in as `truncate-input.test.ts`.
+    const charTokenizer: Pick<TokenizerService, "tokenize" | "detokenize"> = {
+      async tokenize(text: string) {
+        return Array.from(text, (c) => c.codePointAt(0) ?? 0);
+      },
+      async detokenize(tokenIds: number[]) {
+        return tokenIds.map((c) => String.fromCodePoint(c)).join("");
+      },
+    };
+    setEmbeddingTokenizerForTest(charTokenizer as TokenizerService);
+
+    const sentInputs: string[][] = [];
+    // @ts-expect-error -- assigning mock to globalThis.fetch for test isolation
+    globalThis.fetch = async (_url: unknown, init?: { body?: string }) => {
+      sentInputs.push((JSON.parse(init?.body ?? "{}") as { input: string[] }).input);
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: new Headers(),
+        async json() {
+          return { data: [{ embedding: [0.1, 0.2] }] };
+        },
+        async text() {
+          return '{"data":[{"embedding":[0.1,0.2]}]}';
+        },
+      } as Response;
+    };
+
+    const budget = embeddingTokenBudget(TEST_MODEL);
+    const embedding = await createService().generateEmbedding("x".repeat(budget + 5_000));
+
+    expect(embedding).toEqual([0.1, 0.2]);
+    expect(sentInputs).toHaveLength(1);
+    expect(sentInputs[0]).toHaveLength(1);
+    expect(sentInputs[0]?.[0]?.length).toBe(budget);
   });
 });
 

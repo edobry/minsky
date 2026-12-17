@@ -29,6 +29,7 @@ import type { SharedCommandRegistry, CommandExecutionContext } from "../command-
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { requireSqlDatabase } from "./resolve-sql-database";
 import { ARTIFACT_TYPES } from "@minsky/domain/provenance/types";
 import type { ArtifactType } from "@minsky/domain/provenance/types";
 
@@ -69,29 +70,7 @@ export function registerProvenanceCommands(
       const { artifactId, artifactType } = params;
 
       try {
-        const persistenceProvider = (() => {
-          if (context.container?.has("persistence")) {
-            return context.container.get(
-              "persistence"
-            ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-          }
-          return null;
-        })();
-
-        if (!persistenceProvider) {
-          throw new Error(
-            "DI container missing 'persistence'. " +
-              "Ensure the container was initialized before running this command."
-          );
-        }
-
-        const db = await persistenceProvider.getDatabaseConnection();
-        if (!db) {
-          throw new Error(
-            "getDatabaseConnection() returned null. " +
-              "provenance.get requires a PostgreSQL backend with Drizzle ORM."
-          );
-        }
+        const db = await requireSqlDatabase(context, "provenance.get");
 
         const { ProvenanceService } = await import("@minsky/domain/provenance/provenance-service");
         const provenanceService = new ProvenanceService(

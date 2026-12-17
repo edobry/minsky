@@ -39,7 +39,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 - [**MCP Server**](../CONTRIBUTING.md#running-the-mcp-server) — How to start and inspect the MCP server locally
 - [**MCP Migration Guide**](./mcp-migration-guide.md) — Notes on MCP method/parameter migrations
 - [**MCP Schema Composition Guide**](./mcp-schema-composition-guide.md) — Schema patterns for MCP tools
-- [**MCP Signaling Spike Findings**](./mcp-signaling-spike-findings.md) — Findings from the mt#1315 signaling spike
+- [**MCP Signaling Spike Findings**](./mcp-signaling-spike-findings.md) — Findings from the MCP signaling spike
 
 ### Git Workflows
 
@@ -129,7 +129,7 @@ set. `minsky rules config` shows what is currently selected.
 
 - **Task Backends**: `minsky`, `github-issues`
 - **Repository Backends**: `local`, `remote`, `github`
-- **Session Storage Backends**: `postgres` only — SQLite was removed (mt#2339; see [ADR-018](./architecture/adr-018-domain-persistence-pattern.md))
+- **Session Storage Backends**: `postgres` only; SQLite is not supported (see [ADR-018](./architecture/adr-018-domain-persistence-pattern.md))
 
 ### Key File Locations
 
@@ -147,5 +147,3 @@ When updating documentation:
 - Update cross-references when moving content; broken links are surfaced by the stale-reference checklist.
 - Prefer linking from this index over duplicating content in multiple places.
 - Per-machine, ephemeral, or task-specific documentation does not belong here — that lives in tasks (DB), PRs (GitHub), or memories.
-
-For per-cluster cleanup history, see PRs filed under mt#1319 / mt#1360.
