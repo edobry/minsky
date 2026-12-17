@@ -30,9 +30,7 @@ export type KnownKind = (typeof KNOWN_KINDS)[keyof typeof KNOWN_KINDS];
 const CLIENT_INFO_NAME_TO_KIND: Record<string, KnownKind> = {
   // Claude Code — empirically confirmed from live capture (mt#953)
   "claude-code": KNOWN_KINDS.CLAUDE_CODE,
-  // Claude desktop app's own MCP connection — observed in its mcp-server log
-  // (mt#5326). Distinct kind because one connection serves every Code-tab
-  // conversation in the app, so its calls carry no conversation identity.
+  // Claude desktop app, Chat tab — observed in its mcp-server log (mt#5326).
   "claude-ai": KNOWN_KINDS.CLAUDE_DESKTOP,
   // OpenAI Codex — from OpenAI docs
   "codex-tui": KNOWN_KINDS.CODEX,
@@ -44,17 +42,15 @@ const CLIENT_INFO_NAME_TO_KIND: Record<string, KnownKind> = {
 };
 
 /**
- * Normalize a clientInfo.name to a reverse-domain kind string.
- *
- * Returns the known kind if recognized, otherwise "unknown".
- * The "unknown" fallback ensures a valid agentId is always produced
- * even for harnesses not yet in the normalization table.
+ * Prefix of the `clientInfo.name` the Claude desktop app uses for MCP servers
+ * declared in its own config when it routes Code-tab tool calls through them
+ * (`local-agent-mode-<server name>`; observed as `local-agent-mode-minsky` in
+ * the daemon's Layer-1 fallback log, mt#5331). The app runs one such
+ * connection per server for all Code-tab conversations and sends no
+ * per-conversation `_meta` key, so these calls cannot be told apart by
+ * conversation (upstream ask: mt#5341).
  */
-export function normalizeClientInfoNameToKind(clientInfoName: string | undefined): KnownKind {
-  if (!clientInfoName) return KNOWN_KINDS.UNKNOWN;
-  const normalized = clientInfoName.trim().toLowerCase();
-  return CLIENT_INFO_NAME_TO_KIND[normalized] ?? KNOWN_KINDS.UNKNOWN;
-}
+const CLAUDE_DESKTOP_LOCAL_AGENT_PREFIX = "local-agent-mode-";
 
 /**
  * Validate that a string is a valid kind value.
@@ -70,4 +66,20 @@ export function isValidKind(kind: string): boolean {
   if (!kind || kind.length === 0) return false;
   // Must not contain format delimiters or whitespace
   return /^[^\s:@]+$/.test(kind);
+}
+
+/**
+ * Normalize a clientInfo.name to a reverse-domain kind string.
+ *
+ * Returns the known kind if recognized, otherwise "unknown".
+ * The "unknown" fallback ensures a valid agentId is always produced
+ * even for harnesses not yet in the normalization table.
+ */
+export function normalizeClientInfoNameToKind(clientInfoName: string | undefined): KnownKind {
+  if (!clientInfoName) return KNOWN_KINDS.UNKNOWN;
+  const normalized = clientInfoName.trim().toLowerCase();
+  const exact = CLIENT_INFO_NAME_TO_KIND[normalized];
+  if (exact) return exact;
+  if (normalized.startsWith(CLAUDE_DESKTOP_LOCAL_AGENT_PREFIX)) return KNOWN_KINDS.CLAUDE_DESKTOP;
+  return KNOWN_KINDS.UNKNOWN;
 }
