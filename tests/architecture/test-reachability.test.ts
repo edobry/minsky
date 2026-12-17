@@ -289,6 +289,18 @@ describe("classifyCondition", () => {
     expect(classifyCondition("success()")).toBe("runs-on-pr");
   });
 
+  test("`!cancelled()` runs on a PR; other negated status functions do not get the pass (mt#5285)", () => {
+    // ci.yml's step conditions since mt#5285. Treating it as "conditional"
+    // would un-credit every suite behind such a step and fail the invariant.
+    expect(classifyCondition("${{ !cancelled() }}")).toBe("runs-on-pr");
+    expect(classifyCondition("!cancelled()")).toBe("runs-on-pr");
+
+    // The acceptance is exact, not a `!…()` pattern: `!failure()` is false
+    // exactly when an earlier step failed, so it does not guarantee a run.
+    expect(classifyCondition("${{ !failure() }}")).toBe("conditional");
+    expect(classifyCondition("!cancelled() && needs.x.outputs.y == 'true'")).toBe("conditional");
+  });
+
   test("`event_name != 'schedule'` is TRUE on a pull_request", () => {
     expect(classifyCondition("github.event_name != 'schedule'")).toBe("runs-on-pr");
   });

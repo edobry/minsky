@@ -47,6 +47,7 @@ import type { TranscriptLine } from "./transcript";
 import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { escapeRegExp } from "@minsky/shared/escape-regexp";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 // ---------------------------------------------------------------------------
 // Public API: exported constants and detection result type
@@ -615,8 +616,7 @@ export function elideMarkdownContexts(text: string): string {
 
 /** True when the operator-instruction calibration surface is skipped via env (mt#2303). */
 function isOperatorInstructionSkipped(): boolean {
-  const v = process.env[OPERATOR_INSTRUCTION_SKIP_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(process.env[OPERATOR_INSTRUCTION_SKIP_ENV_VAR]);
 }
 
 /**

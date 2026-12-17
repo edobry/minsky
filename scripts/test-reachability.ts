@@ -614,7 +614,13 @@ export function classifyCondition(raw: string | undefined): ConditionVerdict {
     .trim()
     .toLowerCase();
   if (expr === "") return "runs-on-pr";
-  if (expr === "always()" || expr === "success()") return "runs-on-pr";
+  // `!cancelled()` (mt#5285) is what ci.yml's steps use in place of `always()`:
+  // identical on any run that is not cancelled, and a cancelled run gates
+  // nothing. It is the ONLY negated status function accepted here — `!failure()`
+  // and friends fall through to "conditional" like any other undecided guard.
+  if (expr === "always()" || expr === "success()" || expr === "!cancelled()") {
+    return "runs-on-pr";
+  }
 
   // `github.event_name != 'schedule'` is TRUE on a pull_request, so a job
   // carrying it is unconditional for our purposes.

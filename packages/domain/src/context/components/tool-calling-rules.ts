@@ -52,10 +52,4 @@ You have tools at your disposal to solve the coding task. Follow these rules reg
       },
     };
   },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const inputs = await this.gatherInputs(input);
-    return this.render(inputs, input);
-  },
 };

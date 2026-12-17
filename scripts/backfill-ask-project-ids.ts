@@ -42,11 +42,15 @@
 // the documented `bun scripts/...` invocation throws "tsyringe requires a reflect polyfill"
 // (mt#2768).
 import "reflect-metadata";
+import { parseIntFlag } from "./lib/backfill-common";
 import { sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { ASK_STATE_VALUES } from "@minsky/domain/storage/schemas/ask-schema";
+
+// Re-exported: this script's tests import it from here.
+export { parseIntFlag };
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -139,21 +143,6 @@ export function checkScopeMatch(
     ok: true,
     message: `matched ${matched} rows, within ${factor}x of baseline ${baseline}.`,
   };
-}
-
-/**
- * Parse an integer-valued flag. Throws rather than silently ignoring a malformed value: a typo'd
- * `--limit` that quietly became "no limit" would turn a bounded run into a full-population one.
- */
-export function parseIntFlag(argv: string[], flag: string, minimum: number): number | null {
-  const index = argv.indexOf(flag);
-  if (index === -1) return null;
-  const raw = argv[index + 1];
-  const parsed = Number.parseInt(raw ?? "", 10);
-  if (!Number.isFinite(parsed) || parsed < minimum) {
-    throw new Error(`${flag} expects an integer >= ${minimum}, got: ${raw ?? "(missing)"}`);
-  }
-  return parsed;
 }
 
 // ---------------------------------------------------------------------------

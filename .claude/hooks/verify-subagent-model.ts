@@ -68,6 +68,7 @@ export const GUARD_NAME = "verify-subagent-model";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /** Override env var: set to "1"/"true"/"yes" to suppress the check and its log entirely. */
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_SUBAGENT_MODEL_CHECK";
@@ -105,10 +106,7 @@ export const ALIAS_PREFIXES: Readonly<Record<string, string>> = {
 
 /** True when the override env var is set to a recognized truthy value. */
 export function isOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[OVERRIDE_ENV_VAR];
-  if (typeof value !== "string") return false;
-  const normalized = value.toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
+  return isTruthyEnvValue(env[OVERRIDE_ENV_VAR]);
 }
 
 /**

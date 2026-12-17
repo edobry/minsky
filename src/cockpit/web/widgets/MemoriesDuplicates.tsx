@@ -22,15 +22,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useProject } from "../lib/project-context";
 import { relativeTime } from "../lib/format";
 
-interface DuplicateMember {
-  id: string;
-  shortId: string | null;
-  name: string;
-  type: string;
-  createdAt: string;
-  lastAccessedAt: string | null;
-  accessCount: number;
-}
+import type { DuplicateMember } from "../../widgets/memories-duplicates";
 
 interface DuplicateGroup {
   contentHash: string;
