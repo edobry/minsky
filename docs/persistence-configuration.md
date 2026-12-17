@@ -903,12 +903,30 @@ also registering the retry" exists to close.
 | Trigger               | a `get()` of the affected key                |
 | Minimum interval      | 10 s (`RETRY_MIN_INTERVAL_MS`)               |
 | Backoff               | doubles per failed attempt, reset on success |
-| Ceiling               | 5 min (`RETRY_MAX_INTERVAL_MS`)              |
+| Ceiling               | 20 s (`RETRY_MAX_INTERVAL_MS`)               |
 | Concurrency           | at most one attempt in flight per key        |
 | During `initialize()` | suppressed                                   |
 
 Attempts are usage-gated, so there is no fixed attempt cap: a process that stops calling stops
 retrying. The 10 s floor is what prevents a busy process from re-attempting once per call.
+
+`PersistenceService.getProviderWithRetry` runs a second gate on the same schedule (with ±20%
+jitter), and the persistence key passes through both. How long a process that booted without its
+database takes to serve it again has two parts:
+
+- **Backoff delay** — how long the gates hold off a new attempt after the database is back.
+  `packages/domain/src/composition/persistence-recovery-bound.test.ts` measures this through the
+  real container and `PersistenceService`: at most 20 s, including after an outage long enough for
+  both gates to reach the ceiling. It assumes one DB-backed call per second and an initialization
+  that completes as soon as it is attempted.
+- **Initialization time** — the attempt itself: connecting, plus running migrations when
+  `MINSKY_AUTO_MIGRATE` is opted in. This adds to the delay above.
+
+End to end, `bun scripts/verify-persistence-reboot-recovery.ts --daemon` (against a database you
+name explicitly) measures a real daemon whose database port is closed at boot and opened later,
+timed to the first `memory_search` call that succeeds; that was about 15 s after the port opened. Retries are driven by calls, so a process that
+receives none does not retry, and the call that arrives just after the gate opens may still be
+served the degraded provider.
 
 This is a **cross-call re-initialization** and is distinct from `withPgPoolRetry` (mt#1193, the
 3-attempt / 150 ms / 2 s-cap schedule documented above), which is a **within-call** retry for pool
