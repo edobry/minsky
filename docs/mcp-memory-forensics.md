@@ -25,16 +25,17 @@ Both thresholds are expressed in MB, but **the quantity they are compared agains
 | Sees swap?              | **No** — RSS FALLS as a process is swapped out                   | Yes                                            |
 | Sees shared file pages? | Yes — counts mapped binaries the kernel does not charge the task | No                                             |
 
-**Why it is not RSS.** RSS moves the wrong way under exactly the condition these guards exist for. On
-2026-08-13 an orphaned `mcp start --http` process measured ~900 MB RSS while holding **48.2 GB** of
+**Why it is not RSS.** RSS moves the wrong way under exactly the condition these guards exist for. An
+orphaned `mcp start --http` process has measured ~900 MB RSS while holding **48.2 GB** of
 `phys_footprint`, and sailed under a 2048 MB ceiling that was armed the whole time. This is not
-only a pathological-case problem: sampling 11 live MCP processes the same day, two read 44–56 MB
+only a pathological-case problem: sampling 11 live MCP processes, two read 44–56 MB
 RSS against 215–384 MB footprints.
 
 **What this means if you have tuned these.** A value you chose against RSS is not equivalent. The
 measured idle band is **210–413 MB** in these units (macOS, 11 MCP processes + cockpit),
 against a 427–644 MB band when measured as RSS. Both defaults were derived against the footprint
-band — 2048 sits ~5x above the band top (~4.5x above the RSS band top).
+band — 2048 sits ~5x above the footprint band top (2048 / 413 MB); against the RSS band top
+(644 MB) it would be ~3.2x.
 
 **Linux is unmeasured.** The band above is macOS only. The hosted Railway surface is Linux;
 whether to arm the ceiling there and at what number is not decided, and the macOS band is not
@@ -49,7 +50,7 @@ gate is not telling you the daemon is healthy, it is telling you it cannot see.
 ## Why they are separate
 
 The self-terminate is the machine's protection against a whole-machine kernel panic (five in four
-days, 2026-08-05 → 08-08). It must not be able to fail, or be delayed,
+days when it occurred). It must not be able to fail, or be delayed,
 because a diagnostic did. So the capture runs on its own timer and every failure inside it is
 swallowed into a log line — asserted by a test, not merely intended.
 
@@ -62,7 +63,7 @@ ${MINSKY_STATE_DIR:-~/.local/state/minsky}/memory-captures/
 ```
 
 The role is slugified into the filename (`mcp-start-stdio`, `cockpit-start`) so the process class
-is readable without opening the file — the one question the 2026-08-08 panic stackshot could not
+is readable without opening the file — the one question a macOS panic stackshot could not
 answer, because macOS panic records carry `procname` but no argv.
 
 ## Matching a capture to a breach log line
@@ -158,7 +159,7 @@ bun scripts/verify-memory-capture.ts --at3    # measure snapshot cost in this ru
 ## When the proxy enforces the ceiling instead of the server
 
 Both mechanisms above run INSIDE the process they measure, on a `setInterval`. A process that has
-wedged its own event loop runs neither — which is what the 2026-08-13 specimens did, reaching
+wedged its own event loop runs neither — which is what wedged specimens have done, reaching
 48.2 GB and 32 GB with everything armed and nothing firing.
 
 So `minsky mcp proxy` polls its own child's swap-inclusive memory and, on a breach, kills and

@@ -50,10 +50,10 @@ Two sources, in priority order.
 
 **2. Retirement-clause patterns over the body**, used when the association is absent.
 
-The association is **empty for records written before the write path derived it**: the backfill
-(`scripts/backfill-memory-associations.ts`) crashes before its first query and has not been
-re-run. Not handled yet: repairing that script. Until it is repaired the text scan carries those
-records, and source (1) takes over for free afterwards.
+The association is **absent on records written before the write path derived it and not yet
+covered by the backfill** (`scripts/backfill-memory-associations.ts`, idempotent, dry-run by
+default). Until a record has an association, the text scan carries it, and source (1) takes over
+for free afterwards.
 
 Consequence worth stating plainly: **an absent `tracksTask` key means "not backfilled", never
 "no tracking task exists"**, so a record whose association map lacks the key falls THROUGH to
@@ -379,7 +379,7 @@ correctness. Re-run it after any pattern change; the ceiling is the regression g
 ## Not covered
 
 - **Dated-measurement staleness** — covered by trigger 2. See
-  `## Trigger 2 — measurement decay` below.
+  [Trigger 2 — measurement decay](#trigger-2--measurement-decay) below.
 - **Figure-level attribution.** v1 annotates the RECORD. A record whose turn-table numbers were
   invalidated by a later task while its blob numbers were untouched is the counter-example, so
   decaying the whole record would have been as wrong as decaying none of it. Attributing decay
