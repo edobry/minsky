@@ -53,7 +53,7 @@ the real cause in `parseError`, so a dead judge is indistinguishable from one th
 
 The bias is **directional, not random**: on the 2-member panel the fallback `VALID` pulls the
 aggregate toward `VALID` through `aggregateVerdicts`' plurality rule. Repairing a contaminated
-row therefore moves its aggregate AWAY from `VALID`, never toward it.
+row can therefore only move its aggregate away from `VALID`, never toward it.
 
 Repair (needs judge-provider credentials; env-first, Minsky-config fallback):
 
