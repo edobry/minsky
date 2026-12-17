@@ -120,11 +120,11 @@ What differs from API-key mode:
   random id as the `session-id` header and as `prompt_cache_key`, and once a response returns an
   `x-codex-turn-state` token, every later request of that call replays it. (In API-key mode the
   cache key is shared by all reviews instead.) The first response of each call logs
-  `openai.subscription_session` with whether it carried a token. Sending these raised the cached
-  share of input tokens on the plan. Measured on local reviews on 2026-12-16, before the change
-  and in the first half hour after it (5 reviews per model after, so treat the after-figures as
-  early): `gpt-6.2-sol` 8.1% of input cached (66 reviews) to 59.0%; `gpt-6.1-terra` 56.7%
-  (54 reviews) to 80.0%. Why caching was low without them is not established.
+  `openai.subscription_session` with whether it carried a token. Sending these raises the cached
+  share of input tokens on the plan. Measured on local reviews, without and with them (the
+  with-figures rest on 5 reviews per model, so treat them as early): `gpt-6.2-sol` 8.1% of input
+  cached (66 reviews) to 59.0%; `gpt-6.1-terra` 56.7% (54 reviews) to 80.0%. Why caching is low
+  without them is not established.
 - `review_timing.cost_usd` is null: a plan run has no per-token price. Token counts are recorded.
 - The plan has a usage limit shared with other ChatGPT use. When it is exhausted the review fails
   with `SubscriptionUsageLimitError`; it is not retried, because waiting does not restore the

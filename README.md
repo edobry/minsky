@@ -40,10 +40,10 @@ Isolated workspaces that prevent conflicts and enable parallel work:
 
 ```bash
 # Start an isolated session for a task
-minsky session start --task mt#123
+minsky session start --task mt#NNNN
 
 # Work in the isolated environment
-cd $(minsky session dir mt#123)
+cd $(minsky session dir mt#NNNN)
 
 # Create a PR when ready
 minsky session pr create --title "Fix critical bug" --type fix
@@ -226,10 +226,10 @@ strings are masked in all output.
 minsky tasks create --title "Add user authentication"
 
 # Start a session
-minsky session start --task mt#1
+minsky session start --task mt#NNNN
 
 # Work in the isolated environment
-cd $(minsky session dir mt#1)
+cd $(minsky session dir mt#NNNN)
 
 # Make changes, then create a PR
 minsky session pr create --title "feat: Add user authentication"
@@ -261,7 +261,7 @@ Value completion (`--status <TAB>` → enum values) is automatic for any option 
 
 To uninstall, run `minsky completions uninstall`. For manual install (bypassing the interactive prompt), `minsky completions bash`, `minsky completions zsh`, or `minsky completions fish` emit the raw completion script to stdout — pipe it into the appropriate shell config.
 
-Dynamic value completion (`tasks get <TAB>` → live task IDs queried from the DB at TAB time) is tracked separately as mt#1894. Windows and PowerShell are not supported.
+Dynamic value completion (`tasks get <TAB>` → live task IDs queried from the DB at TAB time) is not supported, and neither are Windows and PowerShell.
 
 ## Design philosophy
 
