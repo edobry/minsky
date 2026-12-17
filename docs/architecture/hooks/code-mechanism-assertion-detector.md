@@ -314,15 +314,12 @@ widening question.
 
 #### Where the tool-input case went, and why it was not implemented here
 
-The backing corpus carries `tool_result` bodies and read-class inputs. A tool's declared PARAMETER
-(for example `expectedHeadSha`) lives in the tool INPUT, which the corpus does not collect, so a
-claim about a parameter is not backed by the call that used it.
-
-Not handled yet: widening the corpus to tool inputs. The argument that separates the candidate
-sources: a tool input and a branch diff are MACHINE-RECORDED, so admitting them cannot be gamed by
-an agent asserting confidently, while the agent's own prose can be. The first two are therefore
-safe to widen toward and the third is not; the widening belongs to the corpus-construction work,
-not to this detector's predicate patterns.
+The baseline corpus carried only `tool_result` bodies and read-class inputs. A tool's declared
+PARAMETER (for example `expectedHeadSha`) lives in the tool INPUT, which that baseline did not
+collect, so a claim about a parameter went unbacked. That gap is closed by the same-turn tool call
+record described in the next section, which admits the tool name and parameter keys of calls the
+turn actually made. The detector's predicate patterns are not the place to widen backing; backing
+sources are decided by corpus construction.
 
 ### Round 6 — the URL-query-parameter exclusion
 
@@ -465,11 +462,12 @@ ADR-024 governs this decision, and the obvious fix is the one it exists to preve
   rate", which the measurement above supplies (4 of 4 fixtures `MISS-AT-MATCHER`, each with a passing
   positive control).
 
-The Rung-2 precondition is that nominations degrade to `timeout`. Calibration samples disagree on
-it: an earlier baseline sample measured 85% of nominations degrading, while a later sample of the
-last 200 `retrospective-trigger` nomination attempts found 6 degraded (3%), with 193 of 200
-producing a non-empty `nominated_families`. The later sample is the one matching current
-conditions, so the precondition is treated as not holding; both are sample figures, not live rates.
+Rung 2 depends on the nominator completing rather than degrading to `timeout`, so the degradation
+rate is a measured concern. Calibration samples disagree on it: an earlier baseline sample measured
+85% of nominations degrading, while a later sample of the last 200 `retrospective-trigger`
+nomination attempts found 6 degraded (3%), with 193 of 200 producing a non-empty
+`nominated_families`. The later sample matches current conditions, so degradation does not block
+Rung 2; both are sample figures, not live rates.
 
 ### Shape
 
