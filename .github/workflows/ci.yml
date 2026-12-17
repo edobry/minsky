@@ -37,7 +37,9 @@ jobs:
   # Until mt#5285 this file had ONE serial `build` job: format, lint, six
   # typechecks, two invariants and seven test suites back to back, 9m29s on run
   # 49940453046 (2026-12-17). None of those groups consumes another's output, so
-  # they now run as three parallel legs:
+  # they now run as three parallel legs (first split run, 49945580717: 4m14s from
+  # run creation to `build` concluding, with the same 32,998 tests across 1,799
+  # files as the parent commit's serial run 49941997623):
   #
   #   static-checks  format, lint, typechecks, the two coverage invariants
   #   test-unit      the main unit suite (the long pole)
@@ -58,8 +60,8 @@ jobs:
     runs-on: ubuntu-latest
     # mt#4300 sizing rule (observed healthy duration + the LARGEST single
     # step-level cap in the job; see the note that used to head the serial job,
-    # kept on `test-unit` below). Derived from the serial job's own step timings on
-    # run 49940453046, cold Prettier cache: ~4 min. Largest step cap is 15 (bun
+    # kept on `test-unit` below). Measured healthy run 2026-12-17, COLD Prettier
+    # cache (the slow case): 4m04s (run 49945580717). Largest step cap is 15 (bun
     # install), so 4 + 15 = 19 -> 20.
     timeout-minutes: 20
     steps:
@@ -229,9 +231,9 @@ jobs:
   # duration + the LARGEST single step-level cap in the job. A job cap tighter
   # than that fires before the step cap does, which loses the whole benefit of
   # the step caps — the job-level error says only "job timed out" while the step
-  # cap names the step that hung. Here: setup 41s + the 204s suite on run
-  # 49940453046 = ~4 min, largest step cap 15 (bun install), so 4 + 15 = 19 -> 25,
-  # the same figure `test-forced-tz` carries for the same shape of job.
+  # cap names the step that hung. Measured healthy run 2026-12-17: 3m57s (run
+  # 49945580717). Largest step cap is 15 (bun install), so 4 + 15 = 19 -> 25, the
+  # same figure `test-forced-tz` carries for the same shape of job.
   test-unit:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -370,8 +372,8 @@ jobs:
   # Every other per-PR test suite, plus the interceptor audit and the bundle
   # build. Step order is unchanged from the serial job: the reviewer suite
   # (which does the services/reviewer install) still comes first.
-  # mt#4300 sizing rule, see `test-unit`. The moved steps summed to ~2 min
-  # with setup on run 49940453046; largest step cap 15, so 2 + 15 = 17 -> 20.
+  # mt#4300 sizing rule, see `test-unit`. Measured healthy run 2026-12-17:
+  # 1m34s (run 49945580717); largest step cap 15, so 2 + 15 = 17 -> 20.
   test-suites:
     runs-on: ubuntu-latest
     timeout-minutes: 20
