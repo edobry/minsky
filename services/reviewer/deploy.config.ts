@@ -10,9 +10,9 @@
  * `deployment_wait-for-latest` reports exactly that for a `local` target. See
  * the README's "Local development" section for the full setup.
  *
- * The Railway block below is kept, unread, so that moving back is a change of
- * `platform` alone. `.github/workflows/deploy-reviewer.yml` is disabled while
- * the target is local.
+ * The Railway block below is kept, unread, and the health URL is chosen by
+ * platform, so moving back is a change of `PLATFORM` alone (plus re-enabling
+ * `.github/workflows/deploy-reviewer.yml`, disabled while the target is local).
  *
  * # Consumer (how this file is found)
  *
@@ -34,14 +34,22 @@
 
 import { defineDeployment } from "@minsky/shared/deployment-config";
 
+const PLATFORM = "local" as const;
+
 const LOCAL_PUBLIC_URL = "https://linkslate.tail34407.ts.net";
 
+/**
+ * Source of truth for the reviewer's health URL (mt#1302) — do not hardcode it
+ * elsewhere. One per platform, so switching `PLATFORM` switches the URL too.
+ */
+const HEALTH_URLS = {
+  local: `${LOCAL_PUBLIC_URL}/health`,
+  railway: "https://minsky-reviewer-webhook-production.up.railway.app/health",
+} as const;
+
 export default defineDeployment({
-  platform: "local",
-  // Source of truth for the reviewer's health URL (mt#1302) — do not hardcode
-  // it elsewhere. On Railway it was
-  // https://minsky-reviewer-webhook-production.up.railway.app/health.
-  healthUrl: `${LOCAL_PUBLIC_URL}/health`,
+  platform: PLATFORM,
+  healthUrl: HEALTH_URLS[PLATFORM],
   local: {
     startCommand: "bun scripts/local-start.ts",
     workingDirectory: "services/reviewer",

@@ -4,12 +4,15 @@ import { resolveAdapter } from "../registry";
 import "./index";
 import { LocalDeploymentAdapter, LocalRestartRequiredError, type HealthFetcher } from "./adapter";
 
+const START_COMMAND = "bun scripts/local-start.ts";
+const WORKING_DIRECTORY = "services/reviewer";
+
 const CONFIG: LocalTargetConfig = {
   platform: "local",
   healthUrl: "https://host.example.ts.net/health",
   local: {
-    startCommand: "bun scripts/local-start.ts",
-    workingDirectory: "services/reviewer",
+    startCommand: START_COMMAND,
+    workingDirectory: WORKING_DIRECTORY,
     port: 3000,
     publicUrl: "https://host.example.ts.net",
   },
@@ -84,8 +87,8 @@ describe("LocalDeploymentAdapter.waitForLatestDeployment", () => {
       .waitForLatestDeployment({ notBefore: "2026-12-17T16:48:04Z", timeoutSeconds: 600 })
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(LocalRestartRequiredError);
-    expect((err as Error).message).toContain("bun scripts/local-start.ts");
-    expect((err as Error).message).toContain("services/reviewer");
+    expect((err as Error).message).toContain(START_COMMAND);
+    expect((err as Error).message).toContain(WORKING_DIRECTORY);
     // One health read, no polling loop.
     expect(calls).toBe(1);
   });
@@ -110,6 +113,71 @@ describe("LocalDeploymentAdapter.waitForLatestDeployment", () => {
     );
     const record = await adapter.waitForLatestDeployment({ notBefore: "2026-12-17T16:48:04Z" });
     expect(record.status).toBe("CRASHED");
+  });
+});
+
+describe("LocalDeploymentAdapter.waitForLatestDeployment identity (mt#5327 review)", () => {
+  const OTHER = "b".repeat(40);
+  const started = { commit: SHA, startedAt: "2026-12-17T16:55:00.000Z" };
+
+  async function rejection(p: Promise<unknown>): Promise<Error> {
+    const err = await p.then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(err).toBeInstanceOf(LocalRestartRequiredError);
+    return err as Error;
+  }
+
+  test("an instance that does not report its start time is not taken as started after notBefore", async () => {
+    const adapter = new LocalDeploymentAdapter(CONFIG, healthy({ status: "ok", commit: SHA }), NOW);
+    const err = await rejection(
+      adapter.waitForLatestDeployment({ notBefore: "2026-12-17T16:48:04Z" })
+    );
+    expect(err.message).toContain("does not report when it started");
+    expect(err.message).toContain(START_COMMAND);
+  });
+
+  test("a running commit that contains the expected one is returned", async () => {
+    const asked: Array<[string, string]> = [];
+    const adapter = new LocalDeploymentAdapter(CONFIG, healthy(started), NOW, async (a, d) => {
+      asked.push([a, d]);
+      return true;
+    });
+    const record = await adapter.waitForLatestDeployment({ expectCommitSha: OTHER });
+    expect(record.commitHash).toBe(SHA);
+    expect(asked).toEqual([[OTHER, SHA]]);
+  });
+
+  test("the expected commit itself is accepted without asking git", async () => {
+    const adapter = new LocalDeploymentAdapter(CONFIG, healthy(started), NOW, async () => {
+      throw new Error("should not be asked");
+    });
+    const record = await adapter.waitForLatestDeployment({ expectCommitSha: SHA.slice(0, 9) });
+    expect(record.status).toBe("SUCCESS");
+  });
+
+  test("a running commit that does not contain the expected one needs a restart", async () => {
+    const adapter = new LocalDeploymentAdapter(CONFIG, healthy(started), NOW, async () => false);
+    const err = await rejection(adapter.waitForLatestDeployment({ expectCommitSha: OTHER }));
+    expect(err.message).toContain("does not contain");
+    expect(err.message).toContain(WORKING_DIRECTORY);
+  });
+
+  test("containment git cannot answer fails rather than passing", async () => {
+    const adapter = new LocalDeploymentAdapter(CONFIG, healthy(started), NOW, async () => null);
+    const err = await rejection(adapter.waitForLatestDeployment({ expectCommitSha: OTHER }));
+    expect(err.message).toContain("Could not tell");
+  });
+
+  test("an instance that reports no commit cannot satisfy expectCommitSha", async () => {
+    const adapter = new LocalDeploymentAdapter(
+      CONFIG,
+      healthy({ startedAt: "2026-12-17T16:55:00.000Z" }),
+      NOW
+    );
+    const err = await rejection(adapter.waitForLatestDeployment({ expectCommitSha: OTHER }));
+    expect(err.message).toContain("does not report its commit");
   });
 });
 

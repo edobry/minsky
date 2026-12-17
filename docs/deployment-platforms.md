@@ -351,13 +351,17 @@ to the process start.
 - `deployment_status` reads the health endpoint. An unreachable or non-200
   instance is `CRASHED`.
 - `deployment_wait-for-latest` does not poll. Nothing restarts a local process
-  on merge, so an instance that started before `notBefore` will not be
-  replaced by waiting; the call fails at once with the restart command and
-  directory.
+  on merge, so waiting cannot change the answer. The call fails at once, naming
+  the restart command and directory, when the instance started before
+  `notBefore`, does not report its start time, or cannot be shown to contain
+  `expectCommitSha`.
 - `expectCommitSha` is judged by containment: a process started after later
   merges still runs the expected commit, so a running commit that contains it
-  is `confirmed`. A running commit that does not contain it is `mismatch`,
-  meaning the checkout was not updated or the process was not restarted.
+  is `confirmed`. One that does not contain it means the checkout was not
+  updated or the process was not restarted; one git cannot judge (an unfetched
+  commit) also fails rather than passing.
+- The health URL is declared per platform in the service's config, so moving
+  between `local` and `railway` switches the probed URL with the platform.
 - `deployment_logs` is not supported; the output goes to the terminal that ran
   the start command.
 

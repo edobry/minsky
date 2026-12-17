@@ -1,13 +1,13 @@
 # Deploying minsky-reviewer to Railway
 
-> **Paused.** Since 2026-12-15 the live reviewer runs locally on the operator's Mac (see the README's
-> "Local development" section) and `.github/workflows/deploy-reviewer.yml` is disabled. Deploying a
-> reviewer change currently means restarting the local process, from `services/reviewer`, with
-> `bun scripts/local-start.ts`. Check what is running with
-> `deployment_wait-for-latest service=reviewer expectCommitSha=<merge sha>` or by reading `commit` and
-> `startedAt` from the reviewer's `/health`. Everything below describes the Railway path, kept so the
-> service can move back by setting `platform: "railway"` in `deploy.config.ts` and re-enabling the
-> workflow.
+> **Paused.** Since 2026-12-15 the live reviewer runs locally on the operator's Mac (see
+> [Local development](README.md#local-development) in the README) and
+> `.github/workflows/deploy-reviewer.yml` is disabled. Deploying a reviewer change currently means
+> restarting the local process, from `services/reviewer`, with `bun scripts/local-start.ts`. Check what
+> is running with `deployment_wait-for-latest service=reviewer notBefore=<merge time>
+expectCommitSha=<merge sha>`, or by reading `commit` and `startedAt` from the reviewer's `/health`.
+> Everything below describes the Railway path, kept so the service can move back by setting `PLATFORM`
+> to `"railway"` in `deploy.config.ts` and re-enabling the workflow.
 
 Stateless Node service. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely. Any Node-compatible host works — the service is stateless beyond its environment variables.
 

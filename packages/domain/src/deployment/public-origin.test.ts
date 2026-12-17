@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { DeploymentConfig } from "./config";
-import { publicOriginOf, resolveDeclaredEndpoints } from "./public-origin";
+import { findServiceProjectRoot, publicOriginOf, resolveDeclaredEndpoints } from "./public-origin";
 
 const RAILWAY: DeploymentConfig = {
   platform: "railway",
@@ -53,6 +53,39 @@ describe("resolveDeclaredEndpoints", () => {
   test("the repository's reviewer declaration resolves to its declared origin", async () => {
     const result = await resolveDeclaredEndpoints("reviewer");
     expect(result?.origin).toMatch(/^https:\/\//);
+    expect(result?.healthUrl).toBe(`${result?.origin}/health`);
+  });
+});
+
+describe("findServiceProjectRoot (cwd-independent, mt#5327 review)", () => {
+  const ROOT = "/install";
+  const has = (path: string) => path === "/install/services/reviewer/deploy.config.ts";
+
+  test("walks up from a subdirectory to the directory holding the declaration", () => {
+    expect(findServiceProjectRoot("reviewer", ["/install/services/reviewer/src"], has)).toBe(ROOT);
+  });
+
+  test("falls through to the next start when the working directory is unrelated", () => {
+    expect(
+      findServiceProjectRoot("reviewer", ["/Users/someone/elsewhere", "/install/dist"], has)
+    ).toBe(ROOT);
+  });
+
+  test("no start that leads to a declaration yields null", () => {
+    expect(findServiceProjectRoot("reviewer", ["/a/b", "/c"], has)).toBeNull();
+  });
+
+  test("a null root resolves to null without loading anything", async () => {
+    const result = await resolveDeclaredEndpoints("reviewer", null, async () => {
+      throw new Error("should not load");
+    });
+    expect(result).toBeNull();
+  });
+
+  test("from a subdirectory of this repository, the real reviewer declaration is found", async () => {
+    const root = findServiceProjectRoot("reviewer", [`${import.meta.dir}/local`]);
+    expect(root).not.toBeNull();
+    const result = await resolveDeclaredEndpoints("reviewer", root);
     expect(result?.healthUrl).toBe(`${result?.origin}/health`);
   });
 });

@@ -291,6 +291,9 @@ export function registerDeploymentCommands(): void {
           timeoutSeconds: params.timeoutSeconds as number,
           pollIntervalSeconds: params.pollIntervalSeconds as number,
           notBefore: params.notBefore as string | undefined,
+          // mt#5327: enforced by adapters that cannot replace a deployment by
+          // waiting (local); ignored by platform adapters.
+          expectCommitSha,
           onStatusObserved: makeDeployBuildObserver(ctx?.container, service),
           // mt#1576: keeps the MCP transport from reading this wait as idle.
           // Separate from the observer above, which fires only once a

@@ -6,6 +6,7 @@ import {
   parsePrUrl,
   extractMergedPrRef,
   buildDeployVerificationReminder,
+  loadLocalRestartHints,
   buildTrayReinstallReminder,
   decideDeployReminder,
   renderAffectedServicesLine,
@@ -333,4 +334,45 @@ describe("decideDeployReminder (mt#2353)", () => {
     );
     expect(reminder).toBeNull();
   });
+});
+
+describe("platform-aware reminder (mt#5327 review)", () => {
+  const REVIEWER_SRC = "services/reviewer/src/server.ts";
+  const HINT = "restart with `bun scripts/local-start.ts` from `services/reviewer`";
+
+  test("the primary instruction requires the merge bound and the merge commit", () => {
+    const r = buildDeployVerificationReminder([INFRA_INDEX], ["minsky-mcp"]);
+    expect(r).toContain("`notBefore: <merge time>`");
+    expect(r).toContain("`expectCommitSha: <merge commit>`");
+    expect(r).toContain("buildIdentity: confirmed");
+  });
+
+  test("a local service gets the no-auto-deploy wording and its restart command", () => {
+    const r = buildDeployVerificationReminder([REVIEWER_SRC], ["reviewer"], { reviewer: HINT });
+    expect(r).toContain("Local target(s): `reviewer`");
+    expect(r).toContain("NOTHING deploys them on");
+    expect(r).toContain(HINT);
+  });
+
+  test("a Railway service gets no local wording", () => {
+    const r = buildDeployVerificationReminder([INFRA_INDEX], ["minsky-mcp"], { reviewer: HINT });
+    expect(r).not.toContain("Local target(s)");
+  });
+
+  test("decideDeployReminder threads the local hint for an affected local service", () => {
+    const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+      deriveRepo: () => REPO,
+      fetchPrFiles: () => ({ files: [f(REVIEWER_SRC)] }),
+      listAvailableServices: () => ["minsky-mcp", "reviewer"],
+      localRestartHint: (svc) => (svc === "reviewer" ? HINT : undefined),
+    });
+    expect(reminder).toContain("Local target(s): `reviewer`");
+    expect(reminder).toContain(HINT);
+  });
+});
+
+test("loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)", async () => {
+  const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
+  expect(hints["reviewer"]).toContain("bun scripts/local-start.ts");
+  expect(hints["minsky-mcp"]).toBeUndefined();
 });

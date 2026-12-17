@@ -171,6 +171,15 @@ export interface WaitForLatestOptions {
    * `./build-identity` is the shared classifier.
    */
   notBefore?: string;
+  /**
+   * The commit the caller expects to be running (mt#5327). Adapters whose
+   * platform cannot replace a deployment by waiting MAY enforce it, failing at
+   * once when the running build cannot be shown to contain this commit: the
+   * local adapter does, since nothing restarts a local process on merge.
+   * Platform adapters ignore it and leave the identity judgement to the caller
+   * (see `notBefore` above).
+   */
+  expectCommitSha?: string;
 }
 
 /**

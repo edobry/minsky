@@ -96,6 +96,9 @@ COPY .minsky/config.yaml ./.minsky/config.yaml
 COPY src ./src
 COPY services/cockpit/src ./services/cockpit/src
 COPY services/cockpit/tsconfig.json ./services/cockpit/tsconfig.json
+# The reviewer widget reads the reviewer's declared health URL from its deploy
+# config (mt#5327), found by walking up from the working directory to /app.
+COPY services/reviewer/deploy.config.ts ./services/reviewer/deploy.config.ts
 
 # Copy pre-built SPA assets from the builder stage.
 COPY --from=builder /app/src/cockpit/web/dist ./src/cockpit/web/dist

@@ -295,6 +295,15 @@ interface ServiceDef {
    * the digest-lag check has no registry tag to compare against for those.
    */
   image: string | null;
+  /**
+   * mt#5327 — the declared platform. A `local` service runs as a process on an
+   * operator's machine: its health is probed like any other, but there is no
+   * Railway deployment or registry image to check, and a down instance is
+   * fixed by restarting it, which {@link ServiceDef.restartHint} names.
+   */
+  platform: "railway" | "local";
+  /** mt#5327 — for a local service, how to restart it; null otherwise. */
+  restartHint: string | null;
 }
 
 /**
@@ -338,26 +347,44 @@ async function discoverServices(repoRoot: string): Promise<ServiceDef[]> {
     }
 
     const cfg = mod.default;
-    if (!cfg || typeof cfg !== "object" || !("platform" in cfg) || !("railway" in cfg)) {
+    if (!cfg || typeof cfg !== "object" || !("platform" in cfg)) {
       console.warn(`[discovery] ${name}/deploy.config.ts has unexpected shape — skipping`);
       continue;
     }
+    const healthUrl =
+      "healthUrl" in cfg ? ((cfg as { healthUrl?: string | null }).healthUrl ?? null) : null;
 
-    // mt#5327: a `local` target keeps a dormant Railway block for moving back.
-    // This monitor reads Railway deployments and the GHCR image, neither of
-    // which describes a process on an operator's machine, so watching it here
-    // would report a months-old Railway record as current.
-    if ((cfg as { platform: unknown }).platform !== "railway") {
-      console.log(
-        `[discovery] ${name} is deployed to "${String((cfg as { platform: unknown }).platform)}", not Railway — skipping`
+    // mt#5327: a local target keeps a dormant Railway block for moving back,
+    // which says nothing about the running process. Its health URL is still
+    // probed; the Railway-deploy and registry-digest checks do not apply.
+    const platform = (cfg as { platform: unknown }).platform;
+    if (platform === "local") {
+      const local = (cfg as { local?: Record<string, unknown> }).local ?? {};
+      const startCommand = typeof local["startCommand"] === "string" ? local["startCommand"] : null;
+      const workingDirectory =
+        typeof local["workingDirectory"] === "string" ? local["workingDirectory"] : null;
+      discovered.push({
+        name,
+        serviceId: "",
+        healthUrl,
+        image: null,
+        platform: "local",
+        restartHint:
+          startCommand && workingDirectory
+            ? `restart it with \`${startCommand}\` from \`${workingDirectory}\` on the machine that runs it`
+            : "restart the local process",
+      });
+      continue;
+    }
+    if (platform !== "railway" || !("railway" in cfg)) {
+      console.warn(
+        `[discovery] ${name}/deploy.config.ts: platform "${String(platform)}" without a usable block — skipping`
       );
       continue;
     }
 
     const railway = (cfg as { railway: Record<string, unknown> }).railway;
     const serviceId = typeof railway["serviceId"] === "string" ? railway["serviceId"] : "";
-    const healthUrl =
-      "healthUrl" in cfg ? ((cfg as { healthUrl?: string | null }).healthUrl ?? null) : null;
 
     // mt#3251 — extract the configured image ref (image-source deploys only).
     // `railway.source.image` is a string on image-source configs (reviewer,
@@ -371,7 +398,7 @@ async function discoverServices(repoRoot: string): Promise<ServiceDef[]> {
         ? ((source as Record<string, unknown>)["image"] as string)
         : null;
 
-    discovered.push({ name, serviceId, healthUrl, image });
+    discovered.push({ name, serviceId, healthUrl, image, platform: "railway", restartHint: null });
   }
 
   return discovered;
@@ -1530,8 +1557,10 @@ function notApplicableCheck(detail: string) {
 }
 
 async function checkService(svc: ServiceDef, railwayToken: string | null): Promise<CheckResult> {
-  // Skip services without a provisioned Railway serviceId.
-  if (!svc.serviceId) {
+  const isLocal = svc.platform === "local";
+  // Skip Railway services without a provisioned serviceId. A local service has
+  // none by design (mt#5327) and is still health-probed below.
+  if (!isLocal && !svc.serviceId) {
     return {
       service: svc.name,
       deployStatus: null,
@@ -1571,7 +1600,13 @@ async function checkService(svc: ServiceDef, railwayToken: string | null): Promi
   let deployOutcome: CheckOutcome = "ok";
   let deployDetail: string | null = null;
 
-  if (railwayToken) {
+  if (isLocal) {
+    // mt#5327: no platform holds a deploy record for a local process; the
+    // health probe below is the whole observation.
+    deployStatus = "LOCAL";
+    deployOutcome = "not-applicable";
+    deployDetail = "local process — no platform deployment record";
+  } else if (railwayToken) {
     try {
       deployment = await fetchLatestDeployment(svc.serviceId, railwayToken);
       if (deployment) {
@@ -1827,7 +1862,9 @@ function formatHealthDownDetails(svc: ServiceDef, result: CheckResult): string {
     result.healthError ? `- **Error:** ${result.healthError}` : null,
     `- **Deploy status:** \`${result.deployStatus ?? "unknown"}\` (for context)`,
     "",
-    "**Action:** Check Railway dashboard and service logs.",
+    svc.restartHint
+      ? `**Action:** This service runs locally; ${svc.restartHint}, and check that its tunnel is up.`
+      : "**Action:** Check Railway dashboard and service logs.",
   ]
     .filter((l) => l !== null)
     .join("\n");

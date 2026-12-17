@@ -7,6 +7,8 @@
  * whatever target the config names.
  */
 
+import { existsSync } from "fs";
+import { dirname, join } from "path";
 import type { DeploymentConfig } from "./config";
 import { resolveDeploymentConfig } from "./service-resolver";
 
@@ -27,16 +29,42 @@ export function publicOriginOf(config: DeploymentConfig): string | null {
 }
 
 /**
+ * The nearest directory, walking up from each start in turn, that holds
+ * `services/<service>/deploy.config.ts`. Starts default to the working
+ * directory and then this module's own location, so a caller running from a
+ * subdirectory, a session workspace, or an unrelated directory still finds the
+ * installation's declaration. Null when none holds it.
+ */
+export function findServiceProjectRoot(
+  service: string,
+  starts: string[] = [process.cwd(), import.meta.dir],
+  exists: (path: string) => boolean = existsSync
+): string | null {
+  for (const start of starts) {
+    let dir = start;
+    for (;;) {
+      if (exists(join(dir, "services", service, "deploy.config.ts"))) return dir;
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return null;
+}
+
+/**
  * Load `services/<service>/deploy.config.ts` and return what callers need to
- * reach it. Null when the config cannot be loaded, e.g. outside this
- * repository; callers then fall back to their own default.
+ * reach it. With no `projectRoot`, the root is found by
+ * {@link findServiceProjectRoot}. Null when no config can be loaded; callers
+ * then fall back to their own default.
  */
 export async function resolveDeclaredEndpoints(
   service: string,
-  projectRoot: string = process.cwd(),
+  projectRoot: string | null = findServiceProjectRoot(service),
   load: (service: string, projectRoot: string) => Promise<DeploymentConfig> = async (s, root) =>
     (await resolveDeploymentConfig(s, root)).config
 ): Promise<{ origin: string | null; healthUrl: string | null } | null> {
+  if (projectRoot === null) return null;
   let config: DeploymentConfig;
   try {
     config = await load(service, projectRoot);

@@ -132,6 +132,13 @@ interface DeploymentConfigBase {
 export type RailwayTargetConfig = DeploymentConfigBase & {
   platform: "railway";
   railway: RailwayDeploymentConfig;
+  /**
+   * A service that has run locally may keep its local block while on Railway,
+   * mirroring {@link LocalTargetConfig.railway}, so switching either way is a
+   * change of `platform` alone. Nothing reads it while `platform` is
+   * `"railway"`.
+   */
+  local?: LocalDeploymentConfig;
 };
 
 export type LocalTargetConfig = DeploymentConfigBase & {
