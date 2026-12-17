@@ -37,7 +37,8 @@ import {
   type ReadinessProbe,
   type ReadinessResult,
 } from "@minsky/domain/persistence/readiness-probe";
-import { buildMcpHealthResponse } from "../../mcp/health-payload";
+import { buildMcpHealthResponse, type McpRuntimeIdentity } from "../../mcp/health-payload";
+import { resolveHeadCommit, resolveMinskyHomeDir } from "../../mcp/daemon-state";
 import { resolveDeeplinkBridge } from "../../mcp/deeplink-bridge";
 import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
@@ -711,6 +712,16 @@ async function startHttpServer(
     }
   }
 
+  // mt#5336: read once, here at boot. A later checkout must not change what
+  // `/health` reports, because the running code does not change with it. The
+  // HEAD resolver is the one the daemon state file records `startCommit` with,
+  // so the two never disagree about what this process loaded.
+  const runtimeIdentity: McpRuntimeIdentity = {
+    commit: resolveHeadCommit(resolveMinskyHomeDir()),
+    // `timeOrigin` is the process start in epoch ms, not this route's registration.
+    startedAt: new Date(performance.timeOrigin).toISOString(),
+  };
+
   app.get("/health", async (_req, res) => {
     // `container.get()` is synchronous by design: `AppServices["persistence"]`
     // is typed as a plain `BasePersistenceProvider`, not a Promise. All async
@@ -749,7 +760,8 @@ async function startHttpServer(
       persistenceHealth,
       new Date().toISOString(),
       readiness,
-      getPgRetryCounters()
+      getPgRetryCounters(),
+      runtimeIdentity
     );
     res.status(health.statusCode).json(health.body);
   });

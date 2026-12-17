@@ -8,7 +8,9 @@
  * the process start, so the caller's existing `notBefore` and `expectCommitSha`
  * checks work unchanged.
  *
- * Nothing restarts the process on merge. So `waitForLatestDeployment` does not
+ * A merge does not reach the process by itself: the checkout must be updated,
+ * and a process that restarts itself does so only on that update (the MCP
+ * daemon's staleness detector). So `waitForLatestDeployment` does not
  * poll: an instance that predates `notBefore`, does not report when it
  * started, or cannot be shown to contain `expectCommitSha` will not be replaced
  * by waiting, and the wait reports the restart command at once instead of
@@ -66,7 +68,7 @@ export class LocalRestartRequiredError extends Error {
     public readonly workingDirectory: string
   ) {
     super(
-      `${reason} Nothing restarts a local deployment on merge: ` +
+      `${reason} A merge does not reach a local deployment by itself, so waiting will not help: ` +
         `update the checkout, then restart it with \`${startCommand}\` from ${workingDirectory}.`
     );
     this.name = "LocalRestartRequiredError";

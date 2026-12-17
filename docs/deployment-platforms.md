@@ -323,8 +323,10 @@ v1 polls the `SERVICE_DEPLOYMENTS_QUERY` directly.
 ## Local adapter
 
 `platform: "local"` declares a service that runs as a process on an operator's
-machine and is published through a tunnel, rather than deployed to a hosting
-platform. The reviewer uses it:
+machine, rather than deployed to a hosting platform. Two services use it: the
+reviewer, published through a tunnel, and `minsky-mcp`, which is the shared
+local daemon on `http://127.0.0.1:48765` (loopback only, so its `publicUrl` is
+that origin). The reviewer's declaration:
 
 ```ts
 // services/reviewer/deploy.config.ts (abridged)
@@ -350,8 +352,10 @@ to the process start.
 
 - `deployment_status` reads the health endpoint. An unreachable or non-200
   instance is `CRASHED`.
-- `deployment_wait-for-latest` does not poll. Nothing restarts a local process
-  on merge, so waiting cannot change the answer. The call fails at once, naming
+- `deployment_wait-for-latest` does not poll. A merge does not reach a local
+  process until its checkout is updated, so waiting cannot change the answer.
+  (The MCP daemon restarts itself once its checkout moves and a server source
+  file changed; the reviewer must be restarted by hand.) The call fails at once, naming
   the restart command and directory, when the instance started before
   `notBefore`, does not report its start time, or cannot be shown to contain
   `expectCommitSha`.

@@ -163,6 +163,9 @@ export function normalizeHost(raw: string): string | null {
   h = h.replace(/^\.+/, "").replace(/\.+$/, ""); // strip leading/trailing dots
   if (!h || h === "localhost") return null;
   if (!h.includes(".")) return null; // single-label hostnames are not deploy domains
+  // An IPv4 literal (127.0.0.1, a LAN address) is an address, not a registrable
+  // domain: there is no zone to own, so the ownership question cannot apply.
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return null;
   if (!/^[a-z0-9.-]+$/.test(h)) return null;
   return h;
 }

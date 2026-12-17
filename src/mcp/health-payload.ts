@@ -128,6 +128,27 @@ export interface McpHealthPayload {
    * should find them under parallel names.
    */
   dbRetry?: PgRetryCounters;
+  /**
+   * When this process started (mt#5336). With `commit`, this is what a
+   * `local` deploy target's `deployment_wait-for-latest` reads to answer "is
+   * my merged change live?": there is no platform record of what was deployed,
+   * only the process's own account of what it started from. Same name and
+   * meaning as the reviewer's (`services/reviewer/src/runtime-identity.ts`).
+   */
+  startedAt?: string;
+  /**
+   * Git HEAD of the Minsky checkout when this process started (mt#5336),
+   * omitted when git could not answer. It is NOT the current HEAD: the daemon
+   * keeps serving the code it loaded until its staleness detector restarts
+   * it, which happens only when a server source root changed.
+   */
+  commit?: string;
+}
+
+/** What the running process started from, captured once at boot (mt#5336). */
+export interface McpRuntimeIdentity {
+  commit: string | null;
+  startedAt: string;
 }
 
 /** The response as the route will send it: a status code plus a body. */
@@ -158,7 +179,9 @@ export function buildMcpHealthResponse(
   // payload untestable without reaching into that state — the exact split this
   // file's own doc comment exists to preserve (functional core / imperative
   // shell). The route reads the counters; this function only renders them.
-  retryCounters?: PgRetryCounters
+  retryCounters?: PgRetryCounters,
+  // mt#5336: injected for the same reason — the route captures it at boot.
+  identity?: McpRuntimeIdentity
 ): McpHealthResponse {
   // mt#4471: `ready` needs an OBSERVATION, not a type declaration. `health.mode`
   // is derived from `provider.getCapabilities().sql` — true for any SQL-capable
@@ -233,6 +256,8 @@ export function buildMcpHealthResponse(
       ready,
       ...dbFields,
       ...(retryCounters ? { dbRetry: retryCounters } : {}),
+      ...(identity ? { startedAt: identity.startedAt } : {}),
+      ...(identity?.commit ? { commit: identity.commit } : {}),
     },
   };
 }
