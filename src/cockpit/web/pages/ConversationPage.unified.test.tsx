@@ -122,7 +122,9 @@ function stubFetches(opts: StubOptions = {}) {
     if (pathname === "/api/driven-session") {
       const body = () => json({ sessions: sessionDrivers });
       return opts.registryDelayMs
-        ? new Promise<Response>((resolve) => setTimeout(() => resolve(body()), opts.registryDelayMs))
+        ? new Promise<Response>((resolve) =>
+            setTimeout(() => resolve(body()), opts.registryDelayMs)
+          )
         : Promise.resolve(body());
     }
 

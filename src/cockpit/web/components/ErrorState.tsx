@@ -73,7 +73,11 @@ export function ErrorState({
   return (
     <p
       role={ambient ? "status" : "alert"}
-      className={cn("text-sm text-destructive", variant === "page" && "py-8 text-center", className)}
+      className={cn(
+        "text-sm text-destructive",
+        variant === "page" && "py-8 text-center",
+        className
+      )}
     >
       {text}
     </p>

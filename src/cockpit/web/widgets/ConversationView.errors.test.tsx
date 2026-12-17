@@ -124,7 +124,10 @@ describe("ConversationView fetch errors (mt#2525)", () => {
 
   test("404 invalid_id fires onNotFound so the host can prune its tab-strip entry", async () => {
     stubFetch(404, {
-      error: { code: "invalid_id", message: '"agent-a2a1e886c52ade5b9" is not a valid conversation id.' },
+      error: {
+        code: "invalid_id",
+        message: '"agent-a2a1e886c52ade5b9" is not a valid conversation id.',
+      },
     });
 
     let notFoundCalls = 0;

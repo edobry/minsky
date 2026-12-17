@@ -56,10 +56,7 @@ describe("Changesets project badge (mt#4729)", () => {
   afterEach(() => cleanup());
 
   test("renders the row's repoName as a badge when showProjectBadge is true", () => {
-    renderChangesets(
-      [{ pr: pr(), session: session({ repoName: "edobry/peezombie" }) }],
-      true
-    );
+    renderChangesets([{ pr: pr(), session: session({ repoName: "edobry/peezombie" }) }], true);
     expect(screen.getByText("edobry/peezombie")).toBeDefined();
   });
 

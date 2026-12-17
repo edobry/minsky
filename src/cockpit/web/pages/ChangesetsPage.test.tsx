@@ -330,7 +330,11 @@ describe("ChangesetsPage — task ID link", () => {
   test("does not render a task-ID link when taskId is null", async () => {
     const noTaskChangeset = {
       pr: { ...OPEN_CHANGESET.pr, number: 55 },
-      session: { ...OPEN_CHANGESET.session, sessionId: "ddd44444-0000-0000-0000-000000000004", taskId: null },
+      session: {
+        ...OPEN_CHANGESET.session,
+        sessionId: "ddd44444-0000-0000-0000-000000000004",
+        taskId: null,
+      },
     };
     mockChangesetsFetch({
       status: 200,

@@ -105,7 +105,8 @@ describe("disclosure controls are one system (mt#4348)", () => {
     },
     {
       name: "thinking summary",
-      render: () => wrap(<ThinkingBlock thinking="reasoning" entityIndex={EMPTY_INDEX} />).container,
+      render: () =>
+        wrap(<ThinkingBlock thinking="reasoning" entityIndex={EMPTY_INDEX} />).container,
     },
     {
       name: "command",

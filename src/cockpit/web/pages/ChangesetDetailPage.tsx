@@ -76,8 +76,7 @@ export function ChangesetDetailPage() {
         <div className="flex flex-col gap-1 py-8 text-center">
           <p className="text-sm text-muted-foreground">Changeset not found.</p>
           <p className="text-xs text-muted-foreground/70">
-            The changeset id may be invalid, or the associated session record may have been
-            removed.
+            The changeset id may be invalid, or the associated session record may have been removed.
           </p>
         </div>
       )}

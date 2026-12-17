@@ -25,11 +25,11 @@ export function TaskDetailPage() {
   return (
     <div className="p-4 w-full max-w-4xl">
       {/* Breadcrumb */}
-      <nav className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3" aria-label="Breadcrumb">
-        <Link
-          to="/tasks"
-          className="hover:text-foreground transition-colors"
-        >
+      <nav
+        className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3"
+        aria-label="Breadcrumb"
+      >
+        <Link to="/tasks" className="hover:text-foreground transition-colors">
           Tasks
         </Link>
         <span aria-hidden="true">/</span>

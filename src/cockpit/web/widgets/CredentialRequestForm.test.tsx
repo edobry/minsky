@@ -109,9 +109,7 @@ describe("CredentialRequestForm", () => {
     renderWithQuery(<CredentialRequestForm providerId="supabase-service-role" />);
 
     const link = await screen.findByText("Get it here");
-    expect(link.getAttribute("href")).toBe(
-      "https://supabase.com/dashboard/project/_/settings/api"
-    );
+    expect(link.getAttribute("href")).toBe("https://supabase.com/dashboard/project/_/settings/api");
     expect(screen.getByText(/Not the anon key/)).toBeTruthy();
   });
 
@@ -137,9 +135,7 @@ describe("CredentialRequestForm", () => {
     const user = userEvent.setup();
     renderWithQuery(<CredentialRequestForm providerId="supabase-service-role" />);
 
-    const input = (await screen.findByTestId(
-      "credential-request-token-input"
-    )) as HTMLInputElement;
+    const input = (await screen.findByTestId("credential-request-token-input")) as HTMLInputElement;
     await user.type(input, "sbp_secret_value");
     await user.click(screen.getByRole("button", { name: /Save credential/ }));
 

@@ -291,7 +291,9 @@ function ChecksSection({
             <ul className="mt-2 space-y-1">
               {failing.map((c) => (
                 <li key={c.name} className="flex items-center gap-2 text-xs">
-                  <span className="text-destructive">{checkConclusionLabel(c.status, c.conclusion)}</span>
+                  <span className="text-destructive">
+                    {checkConclusionLabel(c.status, c.conclusion)}
+                  </span>
                   {c.url ? (
                     <a
                       href={c.url}

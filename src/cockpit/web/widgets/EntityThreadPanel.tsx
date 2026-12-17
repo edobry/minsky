@@ -370,7 +370,9 @@ export function deriveAgentStoppedNotice(reason: AgentStopReason | undefined): s
  * that leads nowhere; it is carried in the response for the daemon logs and for
  * whatever recovery surface eventually wants it.
  */
-export function deriveConversationSwapNotice(swap: ConversationSwapInfo | undefined): string | null {
+export function deriveConversationSwapNotice(
+  swap: ConversationSwapInfo | undefined
+): string | null {
   if (!swap?.replacedConversationId) return null;
   return "The earlier conversation couldn't be resumed, so a fresh agent took over — it has not seen the messages above.";
 }
@@ -497,7 +499,9 @@ export function EntityThreadPanel({
         </section>
       );
     }
-    return <ErrorState prefix="Failed to load discussion" error={query.error} className={className} />;
+    return (
+      <ErrorState prefix="Failed to load discussion" error={query.error} className={className} />
+    );
   }
 
   const hasTurns = (blocks?.length ?? 0) > 0;
@@ -519,9 +523,7 @@ export function EntityThreadPanel({
     <section className={className} aria-label="Discussion">
       <h2 className="text-sm font-medium text-foreground mb-2">Discussion</h2>
 
-      {originNotice ? (
-        <p className="text-xs text-muted-foreground mb-2">{originNotice}</p>
-      ) : null}
+      {originNotice ? <p className="text-xs text-muted-foreground mb-2">{originNotice}</p> : null}
 
       {hasTurns && snapshot ? (
         <ConversationView snapshot={snapshot} />
@@ -539,7 +541,10 @@ export function EntityThreadPanel({
           this to show one of those would restore exactly the silent continuity
           the swap creates. Placed under the history it qualifies. */}
       {swapNotice ? (
-        <p className="text-sm text-muted-foreground mt-2" data-testid="entity-thread-conversation-swap">
+        <p
+          className="text-sm text-muted-foreground mt-2"
+          data-testid="entity-thread-conversation-swap"
+        >
           {swapNotice}
         </p>
       ) : null}
@@ -551,7 +556,10 @@ export function EntityThreadPanel({
           reply is often the restart that stranded another. Placed under the
           history because that is where the recovered turns are. */}
       {recoveredNotice ? (
-        <p className="text-sm text-muted-foreground mt-2" data-testid="entity-thread-recovered-replies">
+        <p
+          className="text-sm text-muted-foreground mt-2"
+          data-testid="entity-thread-recovered-replies"
+        >
           {recoveredNotice}
         </p>
       ) : null}
@@ -564,7 +572,10 @@ export function EntityThreadPanel({
           outage drops the reply to the operator's last question, which is
           exactly the 2026-08-11 shape. */}
       {pendingNotice ? (
-        <p className="text-sm text-muted-foreground mt-2" data-testid="entity-thread-pending-replies">
+        <p
+          className="text-sm text-muted-foreground mt-2"
+          data-testid="entity-thread-pending-replies"
+        >
           {pendingNotice}
         </p>
       ) : stoppedNotice ? (

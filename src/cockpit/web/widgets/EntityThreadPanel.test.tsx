@@ -351,8 +351,9 @@ describe("EntityThreadPanel — database unavailable (mt#3398)", () => {
 
   test("fetchEntityThread throws the typed error on 503 so callers can branch", async () => {
     const originalFetch = global.fetch;
-    global.fetch = mock(async () =>
-      ({ ok: false, status: 503, json: async () => ({}), text: async () => "" }) as Response
+    global.fetch = mock(
+      async () =>
+        ({ ok: false, status: 503, json: async () => ({}), text: async () => "" }) as Response
     ) as unknown as typeof fetch;
     try {
       await expect(fetchEntityThread("ask", ENTITY_ID)).rejects.toBeInstanceOf(
@@ -618,7 +619,10 @@ describe("EntityThreadPanel — proposal slot (mt#3368)", () => {
   });
 
   test("does not invoke the slot when the agent made no proposal", async () => {
-    stubThread([block({ id: "t#1" }), block({ id: "t#2", type: "assistant-text", content: "no." })]);
+    stubThread([
+      block({ id: "t#1" }),
+      block({ id: "t#2", type: "assistant-text", content: "no." }),
+    ]);
     renderPanel({ proposalSlot: () => <p data-testid="slot">should not render</p> });
 
     await waitFor(() => {

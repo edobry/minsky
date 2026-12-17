@@ -436,7 +436,7 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     renderAsk(baseAsk(TWO_OPTIONS), {
       acting: null,
-      actionError: new Error("resolve failed (409): Ask is in \"closed\" state"),
+      actionError: new Error('resolve failed (409): Ask is in "closed" state'),
     });
 
     const error = screen.getByTestId("ask-action-error");

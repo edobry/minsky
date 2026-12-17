@@ -10,7 +10,11 @@ export interface SessionFilmMinimapProps {
   onJump: (rowIndex: number) => void;
 }
 
-export function SessionFilmMinimap({ rowCount, playheadRowIndex, onJump }: SessionFilmMinimapProps) {
+export function SessionFilmMinimap({
+  rowCount,
+  playheadRowIndex,
+  onJump,
+}: SessionFilmMinimapProps) {
   function handleClick(e: MouseEvent<HTMLDivElement>) {
     if (rowCount <= 0) return;
     const rect = e.currentTarget.getBoundingClientRect();

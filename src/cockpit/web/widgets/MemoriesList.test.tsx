@@ -179,7 +179,9 @@ describe("MemoriesList — mem#N column (mt#4762 AT1)", () => {
   });
 
   test("clicking a row navigates to /memory/:id", async () => {
-    const { container } = renderList({ records: [baseRecord({ id: "mem-42", shortId: "mem#42" })] });
+    const { container } = renderList({
+      records: [baseRecord({ id: "mem-42", shortId: "mem#42" })],
+    });
     await waitFor(() => expect(container.textContent).toContain("mem#42"));
     const row = container.querySelector('[role="button"]');
     expect(row).not.toBeNull();
@@ -214,9 +216,7 @@ describe("MemoriesList — sort requests the server (mt#4762 AT2)", () => {
 
     fireEvent.click(header as Element);
     await waitFor(() => {
-      expect(calls.some((c) => c.includes("sort=accessCount") && c.includes("dir=asc"))).toBe(
-        true
-      );
+      expect(calls.some((c) => c.includes("sort=accessCount") && c.includes("dir=asc"))).toBe(true);
     });
   });
 });
@@ -347,9 +347,7 @@ describe("MemoriesList — handoff name parsing (mt#4763)", () => {
       "handoff_cockpit_facets_2026-08-30"
     );
     // Tagged handoff but doesn't match the naming convention: left alone.
-    expect(formatMemoryDisplayName("Ad-hoc handoff note", ["handoff"])).toBe(
-      "Ad-hoc handoff note"
-    );
+    expect(formatMemoryDisplayName("Ad-hoc handoff note", ["handoff"])).toBe("Ad-hoc handoff note");
   });
 });
 
@@ -369,7 +367,9 @@ describe("MemoriesList — clickable tags (mt#4763 AT6)", () => {
 
     await waitFor(() => {
       expect(
-        calls.some((c) => c.startsWith("/api/widget/memories-list/data") && c.includes("tags=handoff"))
+        calls.some(
+          (c) => c.startsWith("/api/widget/memories-list/data") && c.includes("tags=handoff")
+        )
       ).toBe(true);
     });
   });
@@ -392,7 +392,9 @@ describe("MemoriesList — clickable tags (mt#4763 AT6)", () => {
     fireEvent.click(cockpitButton);
 
     await waitFor(() => {
-      const latestListCall = [...calls].reverse().find((c) => c.startsWith("/api/widget/memories-list/data"));
+      const latestListCall = [...calls]
+        .reverse()
+        .find((c) => c.startsWith("/api/widget/memories-list/data"));
       expect(latestListCall).toContain("tags=cockpit");
       expect(latestListCall).not.toContain("tags=handoff");
     });

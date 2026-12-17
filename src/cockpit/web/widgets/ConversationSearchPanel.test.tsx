@@ -95,7 +95,11 @@ describe("ConversationSearchPanel (mt#2523)", () => {
 
     await waitFor(() => {
       expect(screen.getByText("conv-distinctive-phrase")).toBeDefined();
-      expect(screen.getByText("cd '/Users/dev/Projects/minsky' && claude --resume conv-distinctive-phrase")).toBeDefined();
+      expect(
+        screen.getByText(
+          "cd '/Users/dev/Projects/minsky' && claude --resume conv-distinctive-phrase"
+        )
+      ).toBeDefined();
     });
   });
 

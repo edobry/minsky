@@ -102,7 +102,9 @@ describe("Prose — minsky:// markdown deeplinks (mt#2797)", () => {
   });
 
   test("a minsky:// changeset deeplink renders as an in-SPA link", () => {
-    const { container } = renderProse(<Prose>{"Merged [PR #1234](minsky://changeset/1234)."}</Prose>);
+    const { container } = renderProse(
+      <Prose>{"Merged [PR #1234](minsky://changeset/1234)."}</Prose>
+    );
     expect(container.querySelector('a[href="/changeset/1234"]')).not.toBeNull();
   });
 
@@ -245,10 +247,7 @@ describe("Prose — GFM task-list checkboxes (mt#3348)", () => {
     const boxes = [...container.querySelectorAll('[role="img"]')];
     expect(boxes.length).toBe(2);
     // The name states the state outright, in document order.
-    expect(boxes.map((b) => b.getAttribute("aria-label"))).toEqual([
-      "Not completed",
-      "Completed",
-    ]);
+    expect(boxes.map((b) => b.getAttribute("aria-label"))).toEqual(["Not completed", "Completed"]);
     // Regression guard for PR #2417 R1: a widget role with no accessible name
     // announces "checkbox, checked" with no indication of what. There must be
     // no nameless checkbox role left.

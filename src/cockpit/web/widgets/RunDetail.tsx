@@ -583,8 +583,7 @@ export function RunDetail({
    * decision that it binds where transcript bytes cross the trust boundary,
    * not on the operator's own authenticated read.
    */
-  const filmPath =
-    keySpace === "conversation" ? pathForTab(base, keySpace, "film") : undefined;
+  const filmPath = keySpace === "conversation" ? pathForTab(base, keySpace, "film") : undefined;
   // The addressable id builds paths; this one reads data. They coincide for
   // every caller except the unified route's local-id alias (mt#3132).
   const dataId = resolvedConversationId ?? id;
@@ -668,68 +667,61 @@ export function RunDetail({
             Rendered on every tab for that reason; the trigger condition (>1
             candidate) is unchanged, which keeps it hidden for the ~85% of
             workspaces that have exactly one conversation. */}
-        {keySpace === "workspace" &&
-          conversationCandidates.length > 1 &&
-          activeConversationId && (
-            <div
-              className="flex items-center gap-2 text-xs text-muted-foreground"
-              data-testid="conversation-switcher"
-            >
-              <span className="shrink-0">Conversation</span>
-              {/* `value` must be a definite string: Radix treats a nullish
+        {keySpace === "workspace" && conversationCandidates.length > 1 && activeConversationId && (
+          <div
+            className="flex items-center gap-2 text-xs text-muted-foreground"
+            data-testid="conversation-switcher"
+          >
+            <span className="shrink-0">Conversation</span>
+            {/* `value` must be a definite string: Radix treats a nullish
                   `value` as UNCONTROLLED, which would let this Select's own
                   internal state drift from `selectedConversationId`. The
                   guard above already implies a candidate exists; narrowing
                   on `activeConversationId` makes that explicit to the type
                   system instead of papering over it with `?? undefined`. */}
-              <Select
-                value={activeConversationId}
-                onValueChange={(v) => setSelectedConversationId(v || null)}
-              >
-                <SelectTrigger
-                  className="h-7 max-w-[32rem] text-xs"
-                  aria-label="Conversation"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {conversationCandidates.map((c) => (
-                    <SelectItem
-                      key={c.agentSessionId}
-                      value={c.agentSessionId}
-                      // The uuid stays reachable without spending a line on it
-                      // (mt#3691 SC2) — it is the thing this task removed from
-                      // the primary text, not from the UI.
-                      title={c.agentSessionId}
-                    >
-                      {/* `min-w-0` is load-bearing, not defensive tidying: a
+            <Select
+              value={activeConversationId}
+              onValueChange={(v) => setSelectedConversationId(v || null)}
+            >
+              <SelectTrigger className="h-7 max-w-[32rem] text-xs" aria-label="Conversation">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {conversationCandidates.map((c) => (
+                  <SelectItem
+                    key={c.agentSessionId}
+                    value={c.agentSessionId}
+                    // The uuid stays reachable without spending a line on it
+                    // (mt#3691 SC2) — it is the thing this task removed from
+                    // the primary text, not from the UI.
+                    title={c.agentSessionId}
+                  >
+                    {/* `min-w-0` is load-bearing, not defensive tidying: a
                           flex item's default `min-width: auto` refuses to
                           shrink below its content, so the `truncate` below
                           would never fire and a long label — the COMMON case,
                           since tier 1 is a full task title — would push the
                           chip and the age out of the pinned bar instead of
                           ellipsizing. */}
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate">
-                          {c.label ?? shortenId(c.agentSessionId)}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate">{c.label ?? shortenId(c.agentSessionId)}</span>
+                      {c.linkType && (
+                        <span className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground">
+                          {formatLinkType(c.linkType)}
                         </span>
-                        {c.linkType && (
-                          <span className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground">
-                            {formatLinkType(c.linkType)}
-                          </span>
-                        )}
-                        {c.startedAt && (
-                          <span className="shrink-0 text-muted-foreground">
-                            {relativeTime(c.startedAt)}
-                          </span>
-                        )}
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
+                      )}
+                      {c.startedAt && (
+                        <span className="shrink-0 text-muted-foreground">
+                          {relativeTime(c.startedAt)}
+                        </span>
+                      )}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
         {/* mt#3554 — conversation-keyed chrome (the presence value). Gated on a
             resolved conversation so an unlinked workspace renders nothing here
             rather than an empty or "unknown" chip. */}

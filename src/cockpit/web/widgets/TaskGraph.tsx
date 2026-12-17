@@ -275,7 +275,8 @@ export function SelectedPanel({ node, onClose }: SelectedPanelProps) {
         </button>
       </div>
       <div className="mt-2">
-        <span className="text-xs px-2 py-0.5 rounded-full font-medium"
+        <span
+          className="text-xs px-2 py-0.5 rounded-full font-medium"
           style={(() => {
             const s = statusStyle(node.status as GraphNode["status"]);
             return { background: s.background, color: s.color, border: `1px solid ${s.border}` };
@@ -367,9 +368,7 @@ function TaskGraphBody({ data, containerClassName }: TaskGraphBodyProps) {
 
   return (
     <>
-      {nodeCount > 0 && (
-        <p className="text-xs text-muted-foreground mb-1">{nodeCount} tasks</p>
-      )}
+      {nodeCount > 0 && <p className="text-xs text-muted-foreground mb-1">{nodeCount} tasks</p>}
       <div className={`relative ${containerClassName}`}>
         <ReactFlow
           nodes={rfNodes}
@@ -402,7 +401,12 @@ function TaskGraphBody({ data, containerClassName }: TaskGraphBodyProps) {
 // Main widget export (mt#2373)
 // ---------------------------------------------------------------------------
 
-export function TaskGraph({ data, containerClassName = "h-[600px]", variant = "card", title = "Task Graph" }: Props) {
+export function TaskGraph({
+  data,
+  containerClassName = "h-[600px]",
+  variant = "card",
+  title = "Task Graph",
+}: Props) {
   return (
     <WidgetShell variant={variant} title={title}>
       <TaskGraphBody data={data} containerClassName={containerClassName} />
