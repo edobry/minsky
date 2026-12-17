@@ -11,7 +11,7 @@
  * `src/domain/detectors/unasked-direction-store.ts` directly — no DB access
  * required, since v0.1 stores everything as per-session JSON.
  *
- * Reference: docs/research/mt1035-system3-detector.md §Surface 4
+ * Reference: https://app.notion.com/p/439937f03cb4811f899ae1cee79e9265 §Surface 4
  * Reference: src/adapters/shared/commands/authorship.ts (sibling pattern)
  */
 

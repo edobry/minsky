@@ -9,6 +9,7 @@ import { ModelFetcher, CachedProviderModel, ModelFetchConfig, ModelFetchError } 
 import { AICapability, TokenizerInfo } from "../../types";
 import { fetchModelLimitsCatalog, type ModelLimitsCatalog } from "../model-limits-catalog";
 import { log } from "@minsky/shared/logger";
+import { validateBearerModelsEndpoint } from "./validate-bearer-connection";
 
 /**
  * OpenAI API model response structure
@@ -206,35 +207,7 @@ export class OpenAIModelFetcher implements ModelFetcher {
    * Validate API connectivity
    */
   async validateConnection(config: ModelFetchConfig): Promise<boolean> {
-    try {
-      const baseURL = config.baseURL || this.defaultBaseURL;
-      const url = `${baseURL}${this.modelsEndpoint}`;
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(
-        () => controller.abort(),
-        Math.min(config.timeout || 30000, 10000)
-      );
-
-      try {
-        const response = await fetch(url, {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            "Content-Type": "application/json",
-          },
-          signal: controller.signal,
-        });
-
-        clearTimeout(timeoutId);
-        return response.ok;
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    } catch (error) {
-      log.debug(`OpenAI connection validation failed`, { error });
-      return false;
-    }
+    return validateBearerModelsEndpoint(config, this.defaultBaseURL, this.modelsEndpoint, "OpenAI");
   }
 
   /**

@@ -23,7 +23,7 @@
  *     caller (main.ts) turns that into a JSON-RPC error response frame.
  *
  * @see docs/architecture/adr-038-local-shared-mcp-daemon-architecture.md §Question 1, §Question 4
- * @see docs/mcp-http-daemon-spike-findings.md §N-scale (mt#3811)
+ * @see https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §N-scale (mt#3811)
  */
 
 import { parseSseEventData } from "./sse";

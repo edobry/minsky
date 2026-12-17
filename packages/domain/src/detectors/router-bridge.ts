@@ -7,7 +7,7 @@
  * `metadata.evidence` are always populated per mt#1035 §Integration with the
  * Ask router.
  *
- * Reference: docs/research/mt1035-system3-detector.md §Integration with the Ask router
+ * Reference: https://app.notion.com/p/439937f03cb4811f899ae1cee79e9265 §Integration with the Ask router
  * Reference: docs/architecture/adr-008-attention-allocation-subsystem.md §Detection
  */
 
