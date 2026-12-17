@@ -1,16 +1,16 @@
 # Current-Time Injection Hook
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Extracted from `.minsky/rules/hook-files.mdc` — full incident narration, cross-references, and
+> worked examples for this hook/guard. The compiled rule corpus carries only a terse index entry;
+> this file is the durable detail.
 
-**Dispatcher status:** migrated onto the ADR-028 guard-dispatcher framework (Phase 2b, mt#2687) —
-runs in-process via `dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `inject-current-time`;
-see `guard-dispatcher-framework.md`.
+**Dispatcher status:** runs on the ADR-028 guard-dispatcher framework — in-process via
+`dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `inject-current-time`; see
+`guard-dispatcher-framework.md`.
 
 A `UserPromptSubmit` hook (`.claude/hooks/inject-current-time.ts`) that
 injects the current date, day of week, and UTC timestamp into every turn's
-`additionalContext` (mt#2181). This is the structural fix for the
+`additionalContext`. This is the structural fix for the
 date-staleness pattern: the agent has no reliable way to know "now" without
 running `date`, and the session-start system reminder anchors the date once
 but goes stale silently as conversations run for hours or days.
@@ -53,33 +53,28 @@ stale-context handling.
 **Env-var registration:** `MINSKY_SKIP_TIME_INJECTION` is registered in
 `HOOK_ONLY_ENV_VARS` at
 `packages/domain/src/configuration/sources/environment.ts` per the
-`custom/no-unregistered-minsky-env-var` ESLint rule from mt#1788. The
+`custom/no-unregistered-minsky-env-var` ESLint rule. The
 override env-var name's source of truth lives in
 `.claude/hooks/inject-current-time.ts` as the exported constant
 `TIME_INJECTION_OVERRIDE_ENV` so the hook, tests, and rule documentation
 cannot drift.
 
-**Originating incidents (2026-05-30):**
+**Why this exists:** an agent asserts a calendar fact without checking it, and the error cascades
+into durable artifacts. Two recorded failures:
 
-- **R1** (within ~30 min of session start): agent stated "May 24 (Saturday)"
-  while computing mt#2061's soak-period earliest-eligible date. May 24 was
-  Sunday. The cascade produced a wrong "earliest eligible" date in the spec
-  amendment. The `date` command was available and would have taken <1
-  second.
-- **R2** (same session, ~30 min after R1, AFTER memory `53086971` was
-  created with "always run `date` before stating calendar facts"): user
-  asked "what's the status of this." Agent responded with a status report
-  stating "scheduled for Monday May 25" and "soak completes Tuesday May 26"
-  — without re-checking the date. Actual date was Saturday May 30; the
-  routine had fired 5 days earlier.
+- While computing a soak-period earliest-eligible date, the agent stated "May 24 (Saturday)". May 24
+  was Sunday. The wrong weekday produced a wrong "earliest eligible" date in a spec amendment. The
+  `date` command was available and would have taken under a second.
+- After a memory was created saying "always run `date` before stating calendar facts", the user
+  asked "what's the status of this." The agent responded with a status report stating "scheduled for
+  Monday May 25" and "soak completes Tuesday May 26" without re-checking the date. The actual date
+  was Saturday May 30; the routine had fired 5 days earlier.
 
-**Why the memory-tier fix failed within minutes** (motivating the hook
-escalation): the memory-search hook injects memories that match keywords in
-the USER'S prompt; "what's the status of this" has no calendar keywords →
-memory not surfaced. Even with the memory fresh in working context from one
-turn earlier, the trigger condition (action-time date assertion) doesn't
-fire on user prompts. The memory-tier fix is structurally incapable of
-preventing the action-time class of this failure.
+**Why a memory-tier fix is insufficient:** the memory-search hook injects memories that match
+keywords in the USER'S prompt; "what's the status of this" has no calendar keywords → memory not
+surfaced. Even with the memory fresh in working context from one turn earlier, the trigger condition
+(action-time date assertion) doesn't fire on user prompts. The memory tier is structurally incapable
+of preventing the action-time class of this failure.
 
 **Why the hook tier works:** the hook fires on EVERY UserPromptSubmit
 regardless of prompt content. Injecting current time into `additionalContext`
@@ -94,15 +89,13 @@ convention.
 
 **Cross-references:**
 
-- Memory `53086971` — bridge entry; retires when this hook has been live
-  for a full session without an R3 incident.
-- `feedback_distributed_state_local_view_insufficient` — sibling family
-  member, also escalated to hook tier (`parallel-work-guard.ts`) after 3
-  incidents. This hook escalates after 2 incidents in the same session
-  because the cost-per-recurrence is asymmetric (parallel-work loses hours
-  of work; date-staleness produces silently-wrong artifacts that may not
-  surface for days).
+- The memory entry "always run `date` before stating calendar facts" is a bridge that retires once
+  this hook has been live for a full session without a recurrence.
+- The distributed-state memory family is a sibling that also escalated to hook tier
+  (`parallel-work-guard.ts`). That one escalated after 3 incidents; this one after 2 in the same
+  session, because the cost-per-recurrence is asymmetric (parallel-work loses hours of work;
+  date-staleness produces silently-wrong artifacts that may not surface for days).
 - `.claude/hooks/memory-search.ts` — architectural template.
 - `.claude/hooks/skill-staleness-detector.ts` — sibling discipline hook.
-- mt#1788 — ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration
-  contract this hook conforms to).
+- The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var
+  registration contract this hook conforms to).
