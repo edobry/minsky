@@ -12,7 +12,7 @@
  * defaults (false/no-op) on connection errors so detector hot paths are not
  * blocked by storage failures.
  *
- * Reference: docs/research/mt1035-system3-detector.md §Calibration and dismissal
+ * Reference: https://app.notion.com/p/439937f03cb4811f899ae1cee79e9265 §Calibration and dismissal
  */
 
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";

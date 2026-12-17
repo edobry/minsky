@@ -11,7 +11,7 @@ import type { Server } from "@modelcontextprotocol/server";
  * to a JSONL file in the given directory. When disabled, all operations are
  * no-ops.
  *
- * This is a research tool. The captured files feed `docs/research/mt953-mcp-signals.md`
+ * This is a research tool. The captured files feed https://app.notion.com/p/439937f03cb4813e83c2f36875d6e9c0
  * and become fixtures for the ADR. Safe to remove once the research is complete.
  */
 

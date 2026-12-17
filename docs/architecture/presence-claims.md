@@ -6,14 +6,6 @@ the next agent (or the principal) can answer **"who is on task mt#X, and
 where?"** with a single Minsky read instead of OS forensics (`lsof` / `ps` /
 terminal-app introspection).
 
-> **Doc-home note.** The reviewer's doc-impact heuristic on PR #1755 named
-> `docs/mcp-migration-guide.md` as the affected doc, but that file is a narrow
-> historical record of the Task #322 → #329 MCP-schema migration — a poor home
-> for a new-subsystem reference. Per the Documentation Taxonomy a new deployed
-> subsystem is an **architecture reference** (`docs/architecture/<feature>.md`),
-> which is this file. It closes the same documentation gap (the tool + feature
-> are now described in `docs/`).
-
 ## What it is (and is not)
 
 - **Is:** an informational, best-effort presence signal. A claim says "actor A
