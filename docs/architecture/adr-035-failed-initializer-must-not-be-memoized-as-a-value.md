@@ -190,9 +190,10 @@ written — rule 1 is about what the _next_ one should do, not a reason to hold 
 - **Adjacent, deliberately excluded:** the MCP server caching `config.yaml` at boot. Its read
   _succeeds_; the defect is staleness-after-success, not failure-frozen-as-a-value. Staleness wants
   invalidation; this class wants failure propagation.
-  **Class owner:** the MCP `config.yaml` cache is a different class (staleness-after-success)
-  and is out of scope here. The failure-frozen-as-a-value class, in its long-lived-loop form,
-  is owned in the cockpit daemon by the sweep-liveness registry: `createIntervalSweeper` /
+  **Class owner:** the excluded `config.yaml` cache is a separate staleness class and is not
+  owned by anything in this ADR. What the sweep-liveness registry owns, in the cockpit daemon,
+  is the long-lived-loop form of THIS ADR's class (a stuck state no reader can date), while the
+  initializer form is owned by rules 1-5 above. `createIntervalSweeper` /
   `registerSelfSchedulingSweep` make every long-lived loop's `lastAttemptAt` datable, and
   `startSweepMetaWatchdog` acts on it. That is what rule 4's `lastAttemptAt` is for — the field
   without which "stuck since boot" and "still retrying" are the same reading — applied to a
