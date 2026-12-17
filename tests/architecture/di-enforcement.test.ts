@@ -76,7 +76,6 @@ describe("DI enforcement", () => {
 
   describe("domain singleton prevention", () => {
     const allowedSingletons = new Set([
-      "ruleOperationRegistry",
       "gitOperationRegistry",
       "modularGitCommandsManager",
       "defaultLoader",
