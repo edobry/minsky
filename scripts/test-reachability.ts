@@ -66,24 +66,14 @@ import { join } from "node:path";
 
 import { EXCLUDE_DIR_PREFIXES, ROOTS } from "./run-tests-main";
 import { MCP_DIR } from "./run-tests-mcp-isolated";
+import { validateAllowlist } from "./lib/coverage-allowlist";
+import type { AllowlistEntry, AllowlistProblem } from "./lib/coverage-allowlist";
+
+// Re-exported so this script's tests keep importing from the script.
+export { validateAllowlist };
+export type { AllowlistEntry, AllowlistProblem };
 
 // ── Allowlist ────────────────────────────────────────────────────────────────
-
-/**
- * A test file deliberately, or knowingly, not run by any PR-gating suite.
- *
- * `reason` is REQUIRED and must be non-empty: the point of the allowlist is
- * that a hole is a RECORDED decision rather than an oversight, so an entry that
- * does not say why is itself a failure (see `validateAllowlist`).
- */
-export interface AllowlistEntry {
-  /** Repo-relative path prefix. Directory prefixes should end with `/`. */
-  readonly prefix: string;
-  /** Why this is not run. Must be non-empty. */
-  readonly reason: string;
-  /** Task that will retire the hole, when it is temporary rather than permanent. */
-  readonly tracking?: string;
-}
 
 export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
   {
@@ -183,31 +173,6 @@ export interface SuiteScope {
   readonly conditional?: boolean;
   /** The guarding expression, for the report. */
   readonly guard?: string;
-}
-
-export interface AllowlistProblem {
-  readonly index: number;
-  readonly prefix: string;
-  readonly problem: string;
-}
-
-/**
- * Reject allowlist entries that do not record WHY the hole exists.
- *
- * An entry with a blank reason is the exact thing the allowlist is meant to
- * prevent — an undocumented hole that reads as a decision.
- */
-export function validateAllowlist(entries: readonly AllowlistEntry[]): AllowlistProblem[] {
-  const problems: AllowlistProblem[] = [];
-  entries.forEach((entry, index) => {
-    if (entry.prefix.trim() === "") {
-      problems.push({ index, prefix: entry.prefix, problem: "empty prefix" });
-    }
-    if (entry.reason.trim() === "") {
-      problems.push({ index, prefix: entry.prefix, problem: "missing or empty reason" });
-    }
-  });
-  return problems;
 }
 
 /**
