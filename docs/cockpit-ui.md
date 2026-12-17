@@ -859,7 +859,7 @@ health indicator reflects the `db` field in addition to overall HTTP reachabilit
 - The rail: persistent spine, mobile drawer, desktop collapse (the §The rail surface)
 - Agents unified run list, project-scoped filtering, the NULL-attribution collapse (the §Agents /
   unified run list surface)
-- Cross-session peer messages, sends and deliveries correlated (the §Messages surface); driving a
+- Cross-session peer messages, sends and deliveries correlated, with selectable receiver rows (the §Messages surface); driving a
   conversation through the same socket is a separate concern
 - Memory curation write path (retag / edit / supersede / delete), routed through the shared command
   registry per ADR-004 (the §Memory curation surface)
