@@ -24,8 +24,8 @@ confirm stage runs ONLY on Rung-2 nominations (per §Rung 3's design), ships enf
 confirmed nomination injects; kill switch `MINSKY_DISABLE_RUNG3_CONFIRM`), and preserves both
 cross-cutting invariants: fail-to-Rung-1 on every failure path, and the coverage-receipt gate.
 Raw Rung-2 enforcement (`MINSKY_RUNG2_NOMINATION_ENFORCE`) is untouched and stays off. The family
-also has an **evaluation stream** (`.minsky/retrospective-trigger-evaluations.jsonl`, every
-evaluated turn recorded, fired or not) — the measurement substrate a fire-only calibration log
+also has an **evaluation stream** (`retrospective-trigger-evaluations.jsonl`, every
+evaluated turn recorded, fired or not; stored in the project-keyed state directory, see ADR-028 D4) — the measurement substrate a fire-only calibration log
 cannot provide, and the input that keeps both the FP rate and the false-negative rate observable.
 
 **Where this ladder STOPS — the command-string guard family is outside it, not terminal within
@@ -138,7 +138,7 @@ divergent regex copies:
 
 - (a) The ladder **stops at Rung 1 by default**; Rungs 2-3 are strictly evidence-gated.
 - (b) **Sufficiency bar: 0 known-FP AND ≤5% new false-negative**, measured on the existing
-  `.minsky/*-calibration.jsonl` logs. A phase rolls back to regex-only if FN exceeds the bar.
+  `*-calibration.jsonl` logs (state directory, see ADR-028 D4). A phase rolls back to regex-only if FN exceeds the bar.
 - (c) The Rung-3 mechanism choice (discriminative vs generative) + its labeling investment are
   **deferred** until Rungs 1-2 are measured.
 - (d) The divergent in-flight detector tasks are **reconciled** under the shared mechanism:

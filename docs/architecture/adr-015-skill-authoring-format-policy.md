@@ -6,10 +6,10 @@ Accepted (2026-06-03). Narrows the earlier **TypeScript-first** decision ("TypeS
 
 ## Context
 
-Minsky skills compile from canonical sources in `.minsky/skills/<name>/` to harness outputs at `.claude/skills/<name>/SKILL.md`. The repo has **three coexisting authoring patterns** (counts when this ADR was decided, 2026-06-02; the `.minsky/skills/` tree now holds 9 `skill.ts` and 38 `SKILL.md` directories):
+Minsky skills compile from canonical sources in `.minsky/skills/<name>/` to harness outputs at `.claude/skills/<name>/SKILL.md`. Skills come in **three authoring patterns**. Counts below are those when this ADR was decided (2026-06-02); the `.minsky/skills/` tree now holds 9 `skill.ts` and 38 `SKILL.md` directories (counted with `ls .minsky/skills/*/skill.ts | wc -l` and `ls .minsky/skills/*/SKILL.md | wc -l`):
 
 1. **TypeScript-sourced skills** (7) — `.minsky/skills/<name>/skill.ts` (via `defineSkill`), type-safe and schema-validated, compiling to SKILL.md.
-2. **Markdown-only skills** (~43) — authored as hand-written `.claude/skills/<name>/SKILL.md`, i.e. inside the harness-OUTPUT directory, with no `.minsky/` source at all.
+2. **Markdown-only skills** (~43 at decision time) — had been written by hand directly as `.claude/skills/<name>/SKILL.md`, inside the harness-OUTPUT directory, with no `.minsky/` source. That is the situation this ADR corrects: such skills belong under `.minsky/skills/` as markdown sources (see Consequences), and prose skills need markdown support because forcing them into TypeScript has no functional payoff.
 3. **Vendored community skills** (~12) — installed from upstream into `.claude/skills/<name>/` with a `_VENDORED.md` provenance marker (upstream-canonical); a separate `skills` CLI (skills.sh) installer path lands third-party skills in `.agents/skills/`.
 
 The earlier ADR committed to TypeScript-first authoring across skills/rules/agents. Two forces pull against a TS-only mandate for skills:

@@ -127,8 +127,9 @@ Implemented under the cockpit-daemon transcript-capture umbrella:
   touching `src/cockpit/**` or `packages/**` — observed at 23 boots in
   one working day, a median 13.4 minutes apart, against a 30-minute cadence whose
   ingest pass alone takes ~12 minutes. `transcriptSweep.acrossRestarts` records every
-  tick's start, whether it entered the embedding backfill, and how it ended, in a
-  local state file that outlives the process. Two notes on this ADR's own terms.
+  ingest tick's start and how it ended, in a local state file that outlives the process; the
+  embedding backfill has its own journal (`acrossRestarts` under the backfill health entry) and no
+  ingest-tick field records whether the backfill ran. Two notes on this ADR's own terms.
   **The redaction convention holds** — counts, ISO timestamps, a pid and an
   outcome enum; no paths, no raw error strings. **And the two-mechanism
   redundancy above covers INGEST only:** the embedding backfill has no

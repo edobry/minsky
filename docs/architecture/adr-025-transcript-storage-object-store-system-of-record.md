@@ -48,19 +48,17 @@ Original text, retained as decision lineage:
 - **§Consequences, disaster recovery:** _"Archive objects are covered by the Supabase project backup; the
   bucket must be treated as a critical, backed-up asset (verify the backup policy, not assume it)."_
 
-**What this changes, and what it does not.** The DECISION is untouched: this ADR was ACCEPTED and its
-mechanism stood until superseded. What changes is criterion (d)'s honesty. (d) was one of four criteria
-offered to clear `decision-defaults.mdc §Datastores`' second-store bar, and it is a conjunction — the
+**What this means for the record.** The rejected decision's mechanism is described as written; criterion
+(d)'s backup clause is false as stated. (d) was one of four criteria offered to clear `decision-defaults.mdc §Datastores`' second-store bar, and it is a conjunction — the
 "no new on-call / existing vendor relationship" clause holds, the backup clause does not. So (d) is
 partially, not fully, met. The residual risk is real and unmitigated: logical loss of an unbacked bucket
 that would hold the only copy of the raw transcripts for ~60% of sessions. Not handled yet: an
 off-Supabase mirror of the archive.
 
-Whether a partially-unmet criterion changes the second-store choice was a separate question, put to
-the principal as [ask#8004](minsky://ask/f022e484-6047-44ad-8c2f-a6200064cb11) alongside an
-in-Postgres `transcript_lines` alternative whose storage cost was measured in mem#773. That ask
-settled it, and ADR-045 holds the resulting decision (see Status). This correction records only the
-factual basis: criterion (d) is partly satisfied, and the archive-backup premise above was false.
+Criterion (d) is only partially met, the off-Supabase mirror is outstanding, and ADR-045 is the
+authoritative decision (see Status; the choice was put to the principal as
+[ask#8004](minsky://ask/f022e484-6047-44ad-8c2f-a6200064cb11), with an in-Postgres `transcript_lines`
+alternative whose storage cost was measured in mem#773).
 
 ### 2026-08-18 — the lifecycle-policy leg of the `pg_largeobject` rejection does not hold on Supabase
 
@@ -281,6 +279,6 @@ from convention:
   clears), `70b595dc` (search index is derived data), `115c8a59` (require-Postgres / single-store).
 - **Decision record:** ask `8bec2e60` (the principal decision this ADR formalizes). Independent advisor
   critique (2026-07-01) informed the context-inspector-latency, policy-framing, and legacy-format
-  corrections. Status flipped Proposed → Accepted on 2026-07-08; the recorded decision was
-  principal-confirmed 2026-07-01.
+  corrections. Accepted 2026-07-08; the recorded decision was principal-confirmed
+  2026-07-01 (since superseded by ADR-045).
 - **Origin:** 2026-06-30 transcript-size investigation + read-only spike; principal direction 2026-07-01.

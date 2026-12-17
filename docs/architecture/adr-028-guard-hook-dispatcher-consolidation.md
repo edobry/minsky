@@ -636,14 +636,19 @@ itself.
   end to end. It runs the real `runDispatcher` with synthetic registrations inside an isolated
   `MINSKY_STATE_DIR` / `CLAUDE_PROJECT_DIR`. Without it, verification must register fixture guards
   into the LIVE dispatcher on the operator's real state dir, which writes records into the
-  production fire-log and runs an unreviewed guard returning `deny` against real `Bash` calls in
+  production fire-log (19 in one observed case) and runs an unreviewed guard returning `deny` against real `Bash` calls in
   the operator's own conversation. Use it rather than hand-rolling;
   `scripts/audit-fire-log.ts` is the read-side check that catches it when someone doesn't.
 
-  Note this is NOT the same need as a unit test: `dispatcher.test.ts` injects
-  `recordFireLogFn` and `resolveDispatchContextFn`, so it never exercises the real writer or
-  the real context resolution — which is why those three verifications reached for the live
-  dispatcher in the first place.
+  The harness ships three named scenarios (`--list`): `override-deny-precedence` (a guard's audit
+  line must not void a later guard's deny, per D1's stdout rule), `updated-input-first-wins` (two
+  guards rewriting the tool's arguments: the first in registry order wins and the later rewrite is
+  discarded with a named audit line), and `agent-dispatch-stamp` (the real `record-agent-dispatch`
+  guard, run through the real dispatcher, emits `updatedInput` whose prompt carries a parseable
+  stamp). It is NOT the same need as a unit test: `dispatcher.test.ts`
+  injects `recordFireLogFn` and `resolveDispatchContextFn`, so it never exercises the real writer
+  or the real context resolution — which is why end-to-end verification otherwise reaches for the
+  live dispatcher.
 
 - The registry is a new artifact that must itself compile correctly (a dependency on the hooks compile pipeline) —
   Phase 1 cannot land independently of a working `.minsky/hooks/` → `.claude/hooks/` compile

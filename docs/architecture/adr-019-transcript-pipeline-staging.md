@@ -23,8 +23,8 @@ The three operations, and their very different cost / dependency profiles:
 **Where the seam sits today.** The code cuts between **(1)** and **(2+3)**: `transcripts ingest`
 (`AgentTranscriptIngestService`) writes only the raw JSONB at stage 1, and
 `PerTurnEmbeddingPipeline` (`packages/domain/src/transcripts/per-turn-embedding-pipeline.ts`) is
-the **sole writer of `agent_transcript_turns`** — it performs extraction (2) **and** embedding (3)
-in one pass, invoked only by `transcripts index-embeddings`.
+the **sole writer of `agent_transcript_turns`** in the design this ADR rejects — it performs
+extraction (2) **and** embedding (3) in one pass, invoked only by `transcripts index-embeddings`.
 
 **Why that seam is in the wrong place.** Extraction (2) is what FTS needs, and it is cheap,
 deterministic, and API-free — it has the same profile as ingest (1), not as embedding (3). By
@@ -125,8 +125,9 @@ We explicitly reject two alternatives:
 The seam split is implemented as follows:
 
 - **Extraction half — `turn-writer.ts`.** `writeTurnsForTranscript(db, sessionId, transcript)` extracts
-  turns (reusing `extractTurns`) and upserts text/metadata columns ONLY — `embedding` is omitted from
-  both the insert values and the `ON CONFLICT … SET`, enforcing the embedding-preservation invariant.
+  turns (reusing `extractTurns`) and upserts text/metadata columns and never COMPUTES an embedding: `embedding` is omitted from the insert
+  values, a new row starts with NULL, and on conflict the existing vector is preserved when
+  `user_text`/`assistant_text` are unchanged and nulled when either changes (see Consequences).
   `extractTurnsForAllTranscripts(db)` is the historical reconciliation. The ingest service calls
   `writeTurnsForTranscript` on the capture path (over the full merged transcript).
 - **Embedding half — `PerTurnEmbeddingPipeline` is now vector-only.** Its `PipelineRunResult` fields
