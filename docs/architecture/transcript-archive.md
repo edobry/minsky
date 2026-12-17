@@ -95,17 +95,18 @@ the Supabase project backup"). The stance:
 2. **Logical loss** (accidental bucket deletion, a bad script, credential compromise) is the
    real residual risk, and native backups do not mitigate it. First-line mitigations: the
    store interface exposes no delete; the service-role key is secret-handled.
-3. **Second copy:** an off-Supabase mirror of the bucket is a separate piece of work that also
-   owns the disaster-recovery question for the corpus in its new home.
+3. **Second copy:** an off-Supabase mirror of the bucket is not built. Separate disaster-recovery
+   work owns the DR question for the corpus in its new home (Postgres) rather than for this
+   bucket.
 
 The raw corpus lands in Postgres, so the bucket is a redundant cold copy, not a sole copy — which
-lowers the cost of the logical-loss risk in item 2 without eliminating it. The mirror does not
+lowers the cost of the logical-loss risk in item 2 without eliminating it. That DR work does not
 gate dropping the old transcript blob column.
 
 The corpus's own envelope is the database's, and that was measured rather than assumed:
 `pitr_enabled: false` with a 7-day daily-backup window on the production project. See ADR-045
 `## Consequences → Disaster-recovery posture`; whether 7 days suffices is an open question
-tracked as an ask with the off-Supabase mirror work.
+tracked as an open ask owned by that DR work.
 
 ## Operations
 
