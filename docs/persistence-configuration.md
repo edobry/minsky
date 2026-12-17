@@ -911,12 +911,22 @@ Attempts are usage-gated, so there is no fixed attempt cap: a process that stops
 retrying. The 10 s floor is what prevents a busy process from re-attempting once per call.
 
 `PersistenceService.getProviderWithRetry` runs a second gate on the same schedule (with ±20%
-jitter), and the persistence key passes through both. While calls keep arriving, a process that
-booted without its database starts serving it within about 20 s of it coming back, including after
-an outage long enough for both gates to reach the ceiling. `bun
-scripts/verify-persistence-reboot-recovery.ts --daemon` checks this against a real daemon whose
-database port is closed at boot and opened later. A process that receives no calls does not retry,
-so its first call after recovery may still be served the degraded provider.
+jitter), and the persistence key passes through both. How long a process that booted without its
+database takes to serve it again has two parts:
+
+- **Backoff delay** — how long the gates hold off a new attempt after the database is back.
+  `packages/domain/src/composition/persistence-recovery-bound.test.ts` measures this through the
+  real container and `PersistenceService`: at most 20 s, including after an outage long enough for
+  both gates to reach the ceiling. It assumes one DB-backed call per second and an initialization
+  that completes as soon as it is attempted.
+- **Initialization time** — the attempt itself: connecting, plus running migrations when
+  `MINSKY_AUTO_MIGRATE` is opted in. This adds to the delay above.
+
+End to end, `bun scripts/verify-persistence-reboot-recovery.ts --daemon` (against a database you
+name explicitly) measures a real daemon whose database port is closed at boot and opened later; it
+reported `db: ok` about 16 s after the port opened. Retries are driven by calls, so a process that
+receives none does not retry, and the call that arrives just after the gate opens may still be
+served the degraded provider.
 
 This is a **cross-call re-initialization** and is distinct from `withPgPoolRetry` (mt#1193, the
 3-attempt / 150 ms / 2 s-cap schedule documented above), which is a **within-call** retry for pool

@@ -11,6 +11,7 @@ import { describe, test, expect, mock } from "bun:test";
 import { PersistenceService, buildPersistenceConfigFrom } from "./service";
 import { LegacySessiondbConfigError } from "../configuration/persistence-config";
 import type { Configuration } from "../configuration/schemas";
+import type { PersistenceProvider } from "./types";
 
 const FAKE_CONNECTION_STRING = "postgresql://fake";
 const DB_UNAVAILABLE = "DB unavailable";
@@ -589,29 +590,24 @@ describe("PersistenceService (instance)", () => {
 
 describe("getProviderWithRetry failure reason (mt#5324)", () => {
   test("a failed attempt surfaces the initialization error, not a generic not-initialized", async () => {
-    const service = new PersistenceService();
-    const { PersistenceProviderFactory } = await import("./factory");
-    const origCreate = PersistenceProviderFactory.create;
     const refused = "connect ECONNREFUSED 127.0.0.1:55432";
-    PersistenceProviderFactory.create = mock(async () => ({
-      initialize: mock(() => Promise.reject(new Error(refused))),
-      getStorage: mock(() => ({})),
-      getCapabilities: mock(() => ({})),
-      close: mock(() => Promise.resolve()),
-    })) as any;
-    try {
-      await expect(
-        service.initialize({
-          backend: "postgres",
-          postgres: { connectionString: FAKE_CONNECTION_STRING },
-        })
-      ).rejects.toThrow(refused);
-      // The backoff gate now refuses a new attempt; the caller must still be
-      // told the real cause.
-      await expect(service.getProviderWithRetry()).rejects.toThrow(refused);
-      await expect(service.getProviderWithRetry()).rejects.not.toThrow("not initialized");
-    } finally {
-      PersistenceProviderFactory.create = origCreate;
-    }
+    const service = new PersistenceService(Math.random, {
+      createProvider: async () =>
+        ({
+          initialize: () => Promise.reject(new Error(refused)),
+          getCapabilities: () => ({}),
+          close: () => Promise.resolve(),
+        }) as unknown as PersistenceProvider,
+    });
+    await expect(
+      service.initialize({
+        backend: "postgres",
+        postgres: { connectionString: FAKE_CONNECTION_STRING },
+      })
+    ).rejects.toThrow(refused);
+    // The backoff gate now refuses a new attempt; the caller must still be
+    // told the real cause.
+    await expect(service.getProviderWithRetry()).rejects.toThrow(refused);
+    await expect(service.getProviderWithRetry()).rejects.not.toThrow("not initialized");
   });
 });
