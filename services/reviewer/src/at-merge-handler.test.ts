@@ -2,23 +2,34 @@
  * Tests for the pull_request.closed webhook handler (mt#1614 at-merge handler).
  *
  * Verifies:
- *   - A closed+merged PR on a task/mt-N branch calls session.get + apply_post_merge_state_sync.
+ *   - A closed+merged PR on a task/mt-N branch looks the session up through the
+ *     domain session provider and applies the post-merge sync through the
+ *     domain seam — and makes no MCP call (mt#2842).
  *   - A closed-without-merge PR (merged=false) does NOT trigger sync.
  *   - A closed+merged PR on a non-task branch is skipped gracefully.
- *   - When MINSKY_MCP_URL / MINSKY_MCP_AUTH_TOKEN are absent, the handler logs and returns.
- *   - The handler returns 200 immediately (fire-and-forget), without waiting for MCP calls.
+ *   - When the domain services are unavailable, the handler logs and returns.
+ *   - The handler returns 200 immediately (fire-and-forget), without waiting
+ *     for the sync.
  *
- * Strategy: same pattern as server.test.ts — use createApp() with port=0,
- * sign payloads with @octokit/webhooks-methods, and intercept MCP calls
- * via a globalThis.fetch wrapper that records calls and returns fakes.
- *
- * The fake fetch intercepts only requests to MCP_URL. Real webhook delivery
- * hits the local Bun server (localhost:N/webhook). We patch fetch to
- * pass-through non-MCP URLs while intercepting MCP-bound calls.
+ * Strategy: same pattern as server.test.ts — use createApp() with port=0 and
+ * sign payloads with @octokit/webhooks-methods. The domain seam is injected
+ * through createApp's `atMergeSyncDeps` parameter: a FakeSessionProvider for
+ * the lookup and a recording `applySyncFn` for the sync. A globalThis.fetch
+ * wrapper records any request to MCP_URL so each test can assert that the
+ * at-merge path never reaches the MCP server. The retry and failure paths of
+ * the sync itself are covered in at-merge-sync.test.ts.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { sign } from "@octokit/webhooks-methods";
+import type { SessionRecord } from "@minsky/domain/session";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import type {
+  PostMergeStateSyncParams,
+  PostMergeStateSyncResult,
+} from "@minsky/domain/session/session-merge-operations";
+import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import type { AtMergeSyncDeps } from "./at-merge-sync";
 import type { ReviewerConfig } from "./config";
 import { createApp, extractTaskIdFromBranch } from "./server";
 
@@ -43,6 +54,8 @@ const CONTENT_TYPE_JSON = "application/json";
 // Config fixtures
 // ---------------------------------------------------------------------------
 
+// MCP credentials stay configured so the "no MCP call" assertions are
+// meaningful: the handler could reach the MCP server, and must not.
 const BASE_CONFIG: ReviewerConfig = {
   appId: 1,
   privateKey: "",
@@ -58,13 +71,6 @@ const BASE_CONFIG: ReviewerConfig = {
   logLevel: "info",
   modelTimeoutMs: 120_000,
   githubTimeoutMs: 30_000,
-};
-
-/** Config without MCP credentials — handler should bail gracefully. */
-const NO_MCP_CONFIG: ReviewerConfig = {
-  ...BASE_CONFIG,
-  mcpUrl: undefined,
-  mcpToken: undefined,
 };
 
 // ---------------------------------------------------------------------------
@@ -106,30 +112,84 @@ function buildClosedPayload(opts: ClosedPRPayloadOptions = {}): string {
 }
 
 // ---------------------------------------------------------------------------
-// Fake fetch infrastructure — intercepts MCP calls without blocking real
-// webhook POST to the test server (which goes to localhost, not MCP_URL).
+// Domain seam fakes
 // ---------------------------------------------------------------------------
 
-interface McpCall {
-  toolName: string;
-  args: Record<string, unknown>;
+function sessionFor(taskId: string, sessionId: string): SessionRecord {
+  return {
+    sessionId,
+    taskId,
+    repoName: "edobry-minsky",
+    repoUrl: "https://github.com/edobry/minsky.git",
+    createdAt: "2026-05-01T00:00:00.000Z",
+  };
 }
 
-type McpHandler = (toolName: string, args: Record<string, unknown>) => Promise<Response>;
+function okResult(sessionId: string): PostMergeStateSyncResult {
+  return {
+    sessionId,
+    taskStatusUpdated: true,
+    sessionStatusUpdated: true,
+    pullRequestRecordUpdated: true,
+    partialFailure: false,
+  };
+}
 
-let mcpCalls: McpCall[] = [];
-let mcpHandler: McpHandler | null = null;
+interface RecordingDeps {
+  deps: AtMergeSyncDeps;
+  lookups: string[];
+  syncCalls: PostMergeStateSyncParams[];
+}
+
+function recordingDeps(
+  sessions: SessionRecord[],
+  applyImpl?: (params: PostMergeStateSyncParams) => Promise<PostMergeStateSyncResult>
+): RecordingDeps {
+  const lookups: string[] = [];
+  const syncCalls: PostMergeStateSyncParams[] = [];
+  const sessionProvider = new FakeSessionProvider({ initialSessions: sessions });
+  const realLookup = sessionProvider.getSessionByTaskId.bind(sessionProvider);
+  sessionProvider.getSessionByTaskId = async (taskId: string) => {
+    lookups.push(taskId);
+    return realLookup(taskId);
+  };
+  return {
+    lookups,
+    syncCalls,
+    deps: {
+      sessionProvider,
+      taskService: new FakeTaskService(),
+      applySyncFn: async (params) => {
+        syncCalls.push({ ...params });
+        return applyImpl ? applyImpl(params) : okResult(params.sessionId);
+      },
+    },
+  };
+}
+
+function startApp(deps?: AtMergeSyncDeps): ReturnType<typeof createApp> {
+  return createApp(
+    BASE_CONFIG,
+    async () => ({ status: "reviewed", reason: "stub", tier: 3 }),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    deps
+  );
+}
+
+// ---------------------------------------------------------------------------
+// MCP request recorder — the at-merge path must make none.
+// ---------------------------------------------------------------------------
+
+let mcpRequests: string[] = [];
 let originalFetch: typeof globalThis.fetch;
 
-beforeEach(async () => {
+beforeEach(() => {
   originalFetch = globalThis.fetch;
-  mcpCalls = [];
-  mcpHandler = null;
-  // mt#1821: reset cached MCP session ids so each test gets a fresh initialize.
-  const { resetMcpClientSessions } = await import("./mcp-client");
-  resetMcpClientSessions();
-
-  // Wrap fetch: MCP calls go to the handler; all others go to the real fetch.
+  mcpRequests = [];
   // Cast assigns to typeof globalThis.fetch to satisfy Bun's fetch type
   // (which has methods like `preconnect` we don't need to model in the wrapper).
   globalThis.fetch = (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
@@ -139,56 +199,11 @@ beforeEach(async () => {
         : input instanceof URL
           ? input.href
           : (input as { url: string }).url;
-
     if (url.startsWith(MCP_URL)) {
-      // Intercept MCP call. The mt#1821 fix introduced an initialize handshake
-      // and a notifications/initialized notification before each tools/call,
-      // so we dispatch by JSON-RPC method here: handshake phases return their
-      // canned responses; tools/call delegates to the per-test mcpHandler.
-      const body = JSON.parse(init?.body as string) as {
-        method?: string;
-        params?: { name?: string; arguments?: Record<string, unknown> };
-      };
-
-      if (body.method === "initialize") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            result: { protocolVersion: "2025-03-26", capabilities: {} },
-          }),
-          {
-            status: 200,
-            headers: {
-              "Content-Type": CONTENT_TYPE_JSON,
-              "Mcp-Session-Id": "test-session-id",
-            },
-          }
-        );
-      }
-      if (body.method === "notifications/initialized") {
-        return new Response(null, { status: 202 });
-      }
-
-      const toolName = body.params?.name ?? "";
-      const args = body.params?.arguments ?? {};
-      mcpCalls.push({ toolName, args });
-
-      if (mcpHandler) {
-        return mcpHandler(toolName, args);
-      }
-      // Default: return success
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: "test",
-          result: { content: [{ type: "text", text: JSON.stringify({ success: true }) }] },
-        }),
-        { status: 200, headers: { "Content-Type": CONTENT_TYPE_JSON } }
-      );
+      mcpRequests.push(url);
+      return new Response(null, { status: 500 });
     }
-
-    // Pass-through: real fetch for webhook delivery to local server
+    // Pass-through: real fetch for webhook delivery to the local server.
     return originalFetch(input as Parameters<typeof globalThis.fetch>[0], init);
   }) as typeof globalThis.fetch;
 });
@@ -219,43 +234,24 @@ async function sendWebhook(
   });
 }
 
-function mcpResponse(data: unknown): Response {
-  return new Response(
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: "test",
-      result: { content: [{ type: "text", text: JSON.stringify(data) }] },
-    }),
-    { status: 200, headers: { "Content-Type": CONTENT_TYPE_JSON } }
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Tests: closed+merged PR on task branch
 // ---------------------------------------------------------------------------
 
 describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => {
-  test("responds 200 immediately before MCP calls complete", async () => {
-    let resolveSessionGet: (() => void) | undefined;
-    const sessionGetStarted = new Promise<void>((res) => {
-      resolveSessionGet = res;
+  test("responds 200 immediately before the sync completes", async () => {
+    let resolveSyncStarted: (() => void) | undefined;
+    const syncStarted = new Promise<void>((res) => {
+      resolveSyncStarted = res;
+    });
+    const { deps } = recordingDeps([sessionFor("mt#1614", "test-session-1614")], async (p) => {
+      resolveSyncStarted?.();
+      // Simulate a slow sync — 2 seconds.
+      await new Promise<void>((r) => setTimeout(r, 2_000));
+      return okResult(p.sessionId);
     });
 
-    mcpHandler = async (toolName, _args) => {
-      if (toolName === "session.get") {
-        resolveSessionGet?.();
-        // Simulate slow MCP call — 2 seconds
-        await new Promise<void>((r) => setTimeout(r, 2_000));
-        return mcpResponse({ session: { sessionId: "test-session-1614" } });
-      }
-      return mcpResponse({ success: true });
-    };
-
-    const { server } = createApp(BASE_CONFIG, async () => ({
-      status: "reviewed",
-      reason: "stub",
-      tier: 3,
-    }));
+    const { server } = startApp(deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -265,36 +261,21 @@ describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => 
       const elapsedMs = performance.now() - startMs;
 
       expect(res.status).toBe(200);
-      // Respond before the slow MCP completes (2s timeout, expect < 1s)
+      // Respond before the slow sync completes (2s, expect < 1s).
       expect(elapsedMs).toBeLessThan(1_000);
 
-      // Wait to confirm MCP was called
-      await sessionGetStarted;
+      // Confirm the sync was reached.
+      await syncStarted;
     } finally {
       server.stop(true);
     }
   });
 
-  test("calls session.get then apply_post_merge_state_sync for a merged task-branch PR", async () => {
+  test("looks the session up and applies the sync through the domain seam, not MCP", async () => {
     const SESSION_ID = "session-for-mt-1614";
-    const syncCalled: Record<string, unknown>[] = [];
+    const rec = recordingDeps([sessionFor("mt#1614", SESSION_ID)]);
 
-    mcpHandler = async (toolName, args) => {
-      if (toolName === "session.get") {
-        return mcpResponse({ session: { sessionId: SESSION_ID } });
-      }
-      if (toolName === "session.apply_post_merge_state_sync") {
-        syncCalled.push({ ...args });
-        return mcpResponse({ success: true, sessionId: SESSION_ID });
-      }
-      return mcpResponse({ success: true });
-    };
-
-    const { server } = createApp(BASE_CONFIG, async () => ({
-      status: "reviewed",
-      reason: "stub",
-      tier: 3,
-    }));
+    const { server } = startApp(rec.deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -308,105 +289,18 @@ describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => 
       const res = await sendWebhook(baseUrl, body);
       expect(res.status).toBe(200);
 
-      // Wait for the detached MCP calls to complete.
+      // Wait for the detached sync to complete.
       await new Promise<void>((r) => setTimeout(r, 200));
 
-      // Verify session.get was called with the task ID
-      const sessionGetCalls = mcpCalls.filter((c) => c.toolName === "session.get");
-      expect(sessionGetCalls.length).toBeGreaterThan(0);
-      expect(sessionGetCalls[0]?.args["task"]).toBe("mt#1614");
-
-      // Verify apply_post_merge_state_sync was called with sessionId + trigger=webhook.
-      // PR #1010 R2: previously this test asserted `["session"]` which baked in the
-      // bug — the MCP command reads `params.sessionId` and was throwing at runtime.
-      expect(syncCalled.length).toBeGreaterThan(0);
-      const syncArgs = syncCalled[0];
-      expect(syncArgs).toBeDefined();
-      if (!syncArgs) return;
-      expect(syncArgs["sessionId"]).toBe(SESSION_ID);
-      expect(syncArgs["session"]).toBeUndefined();
-      expect(syncArgs["trigger"]).toBe("webhook");
-      expect(syncArgs["mergeSha"]).toBe(MERGE_SHA);
-      expect(syncArgs["mergedAt"]).toBe(MERGED_AT);
-    } finally {
-      server.stop(true);
-    }
-  });
-
-  // mt#1841 spec SC#6: regression test simulating updateSession throwing once
-  // then succeeding, asserting the session-update eventually lands via the
-  // webhook handler's retry path (PR #1121 R1 BLOCKING #1). Returns
-  // sessionUpdateError on call #1 to apply_post_merge_state_sync, success on
-  // call #2. The handler should retry after the 1s delay and emit sync_complete.
-  test("retries apply_post_merge_state_sync on partialFailure and converges to success (mt#1841 SC#6)", async () => {
-    const SESSION_ID = "session-for-mt-1841";
-    let applyCallCountForOurSession = 0;
-
-    mcpHandler = async (toolName, args) => {
-      if (toolName === "session.get") {
-        // session.get is called with task ID, return our session only for mt#1841.
-        if (args["task"] === "mt#1841") {
-          return mcpResponse({ session: { sessionId: SESSION_ID } });
-        }
-        return mcpResponse({});
-      }
-      if (toolName === "session.apply_post_merge_state_sync") {
-        // Only count calls targeted at our session; prior tests with detached
-        // webhook handlers may still be sending sync requests for their own
-        // sessions to the shared mcpHandler.
-        if (args["sessionId"] !== SESSION_ID) {
-          return mcpResponse({ success: true });
-        }
-        applyCallCountForOurSession++;
-        if (applyCallCountForOurSession === 1) {
-          return mcpResponse({
-            success: false,
-            sessionId: SESSION_ID,
-            taskStatusUpdated: true,
-            sessionStatusUpdated: false,
-            pullRequestRecordUpdated: false,
-            sessionUpdateError: "Simulated transient DB failure",
-            partialFailure: true,
-          });
-        }
-        return mcpResponse({
-          success: true,
-          sessionId: SESSION_ID,
-          taskStatusUpdated: false,
-          sessionStatusUpdated: true,
-          pullRequestRecordUpdated: true,
-          partialFailure: false,
-        });
-      }
-      return mcpResponse({ success: true });
-    };
-
-    const { server } = createApp(BASE_CONFIG, async () => ({
-      status: "reviewed",
-      reason: "stub",
-      tier: 3,
-    }));
-    const baseUrl = `http://localhost:${server.port}`;
-
-    try {
-      const body = buildClosedPayload({
-        merged: true,
-        headRef: "task/mt-1841",
-        mergeCommitSha: MERGE_SHA,
+      expect(rec.lookups).toEqual(["mt#1614"]);
+      expect(rec.syncCalls).toHaveLength(1);
+      expect(rec.syncCalls[0]).toEqual({
+        sessionId: SESSION_ID,
+        trigger: "webhook",
+        mergeSha: MERGE_SHA,
         mergedAt: MERGED_AT,
       });
-
-      const res = await sendWebhook(baseUrl, body);
-      expect(res.status).toBe(200);
-
-      // Wait long enough for the first retry: handler delays 1000ms after
-      // detecting partialFailure on call #1, then issues call #2. Allow
-      // generous slack for MCP roundtrip + assertion timing.
-      await new Promise<void>((r) => setTimeout(r, 1_800));
-
-      // The handler must have retried — exactly 2 calls to the apply tool
-      // for OUR session (1st: partial failure, 2nd: success after 1s retry).
-      expect(applyCallCountForOurSession).toBe(2);
+      expect(mcpRequests).toHaveLength(0);
     } finally {
       server.stop(true);
     }
@@ -418,12 +312,9 @@ describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => 
 // ---------------------------------------------------------------------------
 
 describe("pull_request.closed webhook — merged=false (rejected/closed)", () => {
-  test("does NOT call MCP tools when PR closed without merge", async () => {
-    const { server } = createApp(BASE_CONFIG, async () => ({
-      status: "reviewed",
-      reason: "stub",
-      tier: 3,
-    }));
+  test("does NOT look up or sync when PR closed without merge", async () => {
+    const rec = recordingDeps([sessionFor("mt#1614", "s-1614")]);
+    const { server } = startApp(rec.deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -437,14 +328,11 @@ describe("pull_request.closed webhook — merged=false (rejected/closed)", () =>
       const res = await sendWebhook(baseUrl, body);
       expect(res.status).toBe(200);
 
-      // Wait for event loop to settle.
       await new Promise<void>((r) => setTimeout(r, 100));
 
-      // No MCP calls should have been made.
-      const sessionCalls = mcpCalls.filter(
-        (c) => c.toolName === "session.get" || c.toolName === "session.apply_post_merge_state_sync"
-      );
-      expect(sessionCalls).toHaveLength(0);
+      expect(rec.lookups).toHaveLength(0);
+      expect(rec.syncCalls).toHaveLength(0);
+      expect(mcpRequests).toHaveLength(0);
     } finally {
       server.stop(true);
     }
@@ -456,71 +344,37 @@ describe("pull_request.closed webhook — merged=false (rejected/closed)", () =>
 // ---------------------------------------------------------------------------
 
 describe("pull_request.closed webhook — non-task branch", () => {
-  test("does NOT call MCP tools when branch is not task/mt-N pattern", async () => {
-    const { server } = createApp(BASE_CONFIG, async () => ({
-      status: "reviewed",
-      reason: "stub",
-      tier: 3,
-    }));
-    const baseUrl = `http://localhost:${server.port}`;
+  for (const headRef of ["main", "feature/add-something"]) {
+    test(`does NOT look up or sync for branch "${headRef}"`, async () => {
+      const rec = recordingDeps([]);
+      const { server } = startApp(rec.deps);
+      const baseUrl = `http://localhost:${server.port}`;
 
-    try {
-      const body = buildClosedPayload({
-        merged: true,
-        headRef: "main", // Not a task branch
-      });
+      try {
+        const res = await sendWebhook(baseUrl, buildClosedPayload({ merged: true, headRef }));
+        expect(res.status).toBe(200);
 
-      const res = await sendWebhook(baseUrl, body);
-      expect(res.status).toBe(200);
+        await new Promise<void>((r) => setTimeout(r, 100));
 
-      await new Promise<void>((r) => setTimeout(r, 100));
-
-      const syncCalls = mcpCalls.filter(
-        (c) => c.toolName === "session.apply_post_merge_state_sync"
-      );
-      expect(syncCalls).toHaveLength(0);
-    } finally {
-      server.stop(true);
-    }
-  });
-
-  test("does NOT call MCP for feature-branch style names", async () => {
-    const { server } = createApp(BASE_CONFIG, async () => ({
-      status: "reviewed",
-      reason: "stub",
-      tier: 3,
-    }));
-    const baseUrl = `http://localhost:${server.port}`;
-
-    try {
-      const body = buildClosedPayload({
-        merged: true,
-        headRef: "feature/add-something",
-      });
-
-      const res = await sendWebhook(baseUrl, body);
-      expect(res.status).toBe(200);
-
-      await new Promise<void>((r) => setTimeout(r, 100));
-
-      expect(mcpCalls).toHaveLength(0);
-    } finally {
-      server.stop(true);
-    }
-  });
+        expect(rec.lookups).toHaveLength(0);
+        expect(rec.syncCalls).toHaveLength(0);
+        expect(mcpRequests).toHaveLength(0);
+      } finally {
+        server.stop(true);
+      }
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
-// Tests: MCP not configured
+// Tests: domain services unavailable
 // ---------------------------------------------------------------------------
 
-describe("pull_request.closed webhook — MCP not configured", () => {
-  test("returns 200 and logs warning when mcpUrl is absent", async () => {
-    const { server } = createApp(NO_MCP_CONFIG, async () => ({
-      status: "reviewed",
-      reason: "stub",
-      tier: 3,
-    }));
+describe("pull_request.closed webhook — domain services unavailable", () => {
+  test("returns 200 and does not fall back to MCP when no domain services are wired", async () => {
+    // No atMergeSyncDeps and no domainServices: the state a failed domain
+    // container boot leaves behind.
+    const { server } = startApp(undefined);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -530,8 +384,7 @@ describe("pull_request.closed webhook — MCP not configured", () => {
 
       await new Promise<void>((r) => setTimeout(r, 100));
 
-      // No MCP calls — config missing
-      expect(mcpCalls).toHaveLength(0);
+      expect(mcpRequests).toHaveLength(0);
     } finally {
       server.stop(true);
     }
@@ -539,24 +392,13 @@ describe("pull_request.closed webhook — MCP not configured", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Tests: MCP session not found — graceful fallback
+// Tests: session not found — graceful fallback
 // ---------------------------------------------------------------------------
 
-describe("pull_request.closed webhook — MCP session not found", () => {
-  test("returns 200 even when session.get returns no session", async () => {
-    mcpHandler = async (toolName, _args) => {
-      if (toolName === "session.get") {
-        // Session not found — returns empty
-        return mcpResponse({ success: false, session: null });
-      }
-      return mcpResponse({ success: true });
-    };
-
-    const { server } = createApp(BASE_CONFIG, async () => ({
-      status: "reviewed",
-      reason: "stub",
-      tier: 3,
-    }));
+describe("pull_request.closed webhook — session not found", () => {
+  test("returns 200 and skips the sync when the task has no session", async () => {
+    const rec = recordingDeps([]);
+    const { server } = startApp(rec.deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -566,15 +408,9 @@ describe("pull_request.closed webhook — MCP session not found", () => {
 
       await new Promise<void>((r) => setTimeout(r, 100));
 
-      // session.get was called
-      const sessionGetCalls = mcpCalls.filter((c) => c.toolName === "session.get");
-      expect(sessionGetCalls.length).toBeGreaterThan(0);
-
-      // apply_post_merge_state_sync should NOT have been called
-      const syncCalls = mcpCalls.filter(
-        (c) => c.toolName === "session.apply_post_merge_state_sync"
-      );
-      expect(syncCalls).toHaveLength(0);
+      expect(rec.lookups).toEqual(["mt#9999"]);
+      expect(rec.syncCalls).toHaveLength(0);
+      expect(mcpRequests).toHaveLength(0);
     } finally {
       server.stop(true);
     }
