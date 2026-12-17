@@ -120,12 +120,13 @@ Each was found by measuring, and each is pinned by a test.
    assertion on a verbatim fixture — the test that proves a fixture matches _something_ before any
    test asserts what it does not match.
 
-## Three more defects, found by review rather than by replay
+## Three more defects, found by review rather than by replay (PR #3141 R1)
 
 Replay measures the guard against real transcripts but cannot tell that the RECOGNIZER's vocabulary
 is wrong, because a wrong recognizer produces a plausible number. The recognizer's rules therefore
-state their reasons directly. Each error mode over-credits, and an over-credit here is a false
-`clean` — the direction that costs this guard its purpose.
+state their reasons directly. Items 1 and 2 over-credit, and an over-credit here is a false
+`clean` — the direction that costs this guard its purpose. Item 3 is a trigger miss instead: the
+guard returns `declined` for a change it should have seen.
 
 1. **`ls` does not count as a search.** `ls docs/` names a path without searching it, so crediting
    it would mark `docs` as swept. The recognizer's constant lists commands that SEARCH, as opposed

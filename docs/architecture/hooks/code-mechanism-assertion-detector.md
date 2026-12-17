@@ -95,9 +95,10 @@ guard is the available precision lever if that evidence emerges.
 **Calibration posture:** the detector logs every match to
 `.minsky/code-mechanism-assertion-calibration.jsonl`, and injects a reminder when
 `INJECTION_ENABLED = true` (the current value). Whether a match injects is controlled by
-`INJECTION_ENABLED` and the suppression checks below. The measured false-positive rate, ~15-20%
-concentrated entirely in the file-name and hex-id classes above, is calibration evidence for those
-exclusions. The calibration log is written on every match whether or not the injection was
+`INJECTION_ENABLED` and the suppression checks below. The file-name and hex-id exclusions above are
+motivated by a calibration sample taken before they were in place, which put false positives at
+~15-20%, concentrated entirely in those classes; that is rationale for the exclusions, not a
+measured rate for the current configuration. The calibration log is written on every match whether or not the injection was
 suppressed; it is the audit trail for false-positive review.
 
 Claim-level semantics: `hadSameTurnRead` is a turn-level aggregate, and the logged `claims` are
@@ -107,8 +108,9 @@ is a separate gate applied only when deciding whether to show `additionalContext
 
 ## Four injection-layer tuning legs
 
-Calibration measured the detector live-injecting at ~70-80% false positives (118+ lifetime fires at
-measurement time). Four controls, ALL at the INJECTION layer — none change
+The four controls below are motivated by a calibration sample in which the injecting detector
+(without them) showed ~70-80% false positives (118+ lifetime fires at measurement time). The four
+controls, ALL at the INJECTION layer — none change
 `detectCodeMechanismAssertion`'s core claim-detection contract (the `claims` array,
 `hadSameTurnRead`, and `backedClaimCount` semantics are byte-for-byte unchanged):
 

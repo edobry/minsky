@@ -58,7 +58,8 @@ Symmetry would give it the execution-evidence rule, and that rule cannot see the
 failure mode. A session can run `bun test` five times before the commit, so "did a test run?" is
 discharged, and an unrelated red result discharges "did any test FAIL?" as well. What discriminates
 is the SUBJECT: five runs and an unrelated failure cannot discharge a negative control about a
-different subject; a failing run naming this record's own subject must precede the commit.
+different subject; the discharging failing run must match the record through one of the accepted
+joins below (a quoted failure line, the record's own subject, or the discharge-only signals).
 
 Two joins, either of which discharges:
 
@@ -281,7 +282,7 @@ claim is `fresh`; the 9 true records in the sample keep their exact stale set.
 `scripts/replay-evidence-provenance.ts` reads the `cwd` off the call's own transcript line so a
 replay is bounded the way the live guard was, and prints the roots it used.
 
-#### What counts as CLAIMING a kind
+#### What counts as CLAIMING a kind (PR #3165 R1)
 
 Recognizing claims by bare tool nouns — `tsc`, `eslint`, `prettier` — plus a bare `errorCount`
 matches ordinary prose, which is the opposite of the conservative contract above, and `errorCount`
@@ -308,7 +309,7 @@ is genuinely absent from the coverage set for the same reason.
 ## Why it injects nothing
 
 Unlike its `duplicate-check-search-provenance` sibling, this guard warns about nothing. The reason
-is a measurement taken **before** it shipped, not caution by default.
+is the measured false-positive rate, not caution by default.
 
 Replaying the finished detector over the 40 most recent transcripts
 (`bun scripts/replay-evidence-provenance.ts <transcript> --all`):
