@@ -1,12 +1,12 @@
 # Hook module inventory: already-domain / movable / immovable
 
-Classifies every non-test module under `.minsky/hooks/` for mt#4368, which moves guard decision
-logic into `packages/domain` so a hook module becomes a thin binding. mt#4374 scopes its extraction
-waves from the `movable` table below; mt#4376 consumes the same set.
+Classifies every non-test module under `.minsky/hooks/` for the effort that moves guard decision
+logic into `packages/domain` so a hook module becomes a thin binding. The extraction waves are
+scoped from the `movable` table below.
 
 **Living document.** `.minsky/hooks/hook-module-inventory.test.ts` re-derives every mechanical
 column on each run and fails when this file drifts from the tree, so a merged hook cannot age the
-census silently. Task: mt#4372. Parent: mt#4368.
+census silently.
 
 ## Reproduce the totals
 
@@ -14,7 +14,7 @@ census silently. Task: mt#4372. Parent: mt#4368.
 # denominator — top-level non-test modules (excludes __fixtures__/, fixtures/, test-support/)
 find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts' | wc -l                  # 167
 
-# mt#4368's pinned second figure — a TEXT grep, see the correction below
+# the pinned second figure — a TEXT grep, see the correction below
 grep -lE 'packages/domain|@minsky/domain' \
   $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l             # 64
 
@@ -23,13 +23,13 @@ grep -l ensureHookDomainBootstrap \
   $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l             # 21
 ```
 
-Measured 2026-08-21. Re-run before quoting any of them — the population drifts with every merged
+Re-run before quoting any of them — the population drifts with every merged
 hook, and ADR-028's own amendment says to re-measure the persistence figure rather than quote it
-(it recorded 20 on 2026-08-20; ADR-041 §Question 4 recorded 14 on 2026-08-14).
+(the amendment recorded 20; ADR-041 §Question 4 recorded 14).
 
 ## The correction this inventory exists to make
 
-mt#4368 reads its pinned `60` as _already-domain_ and the `107` remainder as _movable_. Both are
+The parent task reads its pinned `60` as _already-domain_ and the `107` remainder as _movable_. Both are
 artifacts of how the figure is produced, and the real picture is different in both directions.
 
 **`grep` matches prose, not imports.** Of the 64 modules the pinned command returns, **29 contain no
@@ -67,7 +67,7 @@ larger than a subtraction from 60 suggests.
 Of the 90 movable, **18** land in ADR-026 tier 1 (they reach persistence, so the
 `ensureHookDomainBootstrap` requirement attaches); the other 72 are tier 2 —
 leaf functions with an explicit required `deps` parameter, no container, no import-time side effect.
-mt#4374 SC7 asks for a first wave that avoids tier 1; that is the tier-2 column below.
+The first extraction wave should avoid tier 1; that is the tier-2 column below.
 
 Immovable splits by reason class:
 
@@ -81,7 +81,7 @@ Immovable splits by reason class:
 | named exclusion / local context | 2     |
 
 `no-decision:*` is the bulk of it and is not a claim that those modules are unmovable code — it says
-they carry **no guard decision** for mt#4368 to relocate. A registry is declarative wiring, a store's
+they carry **no guard decision** for the extraction effort to relocate. A registry is declarative wiring, a store's
 content is an effect rather than a verdict, and a library is already a callable function. Several of
 the libraries are pure logic and would lift cleanly; they are simply not what this umbrella moves.
 
@@ -99,7 +99,7 @@ Two provenance classes, kept apart on purpose.
   `GUARD_REGISTRY` — `recorder`/`mutator` are side-effecting, `validator`/`injector` decide only. For
   an unregistered module the column is derived from fs-write/spawn presence and is marked `derived:`.
 - `tuning` is the registry's own `tuningOwnership` (invariant / preference / advisory). It is carried
-  here as existing data, not re-judged — mt#3518 owns changing those defaults.
+  here as existing data, not re-judged — changing those defaults is outside this census.
 
 **Judged** — a person read the module: `bucket`, the immovable `reason`, and the `extraction unit`.
 The bucket rule, applied in order:
@@ -130,7 +130,7 @@ overstate the baseline in exactly the way this document exists to correct.
 ## already-domain (13)
 
 The hook module parses, calls, and relays; the verdict is a domain function. This is the shape
-mt#4374 is extracting toward — `flakiness-control-detector.ts` calls itself "the thin adapter".
+the extraction waves target — `flakiness-control-detector.ts` calls itself "the thin adapter".
 
 | Module                                 | Role             | Decision function in domain                                          | Effects                                       | Plane |
 | -------------------------------------- | ---------------- | -------------------------------------------------------------------- | --------------------------------------------- | ----- |
@@ -156,7 +156,7 @@ needs a read before it is waved.
 
 ### ADR-026 tier 2 — no persistence reach (72)
 
-mt#4374's preferred first wave. No `ensureHookDomainBootstrap`, so no import-time side effect and no
+The preferred first extraction wave. No `ensureHookDomainBootstrap`, so no import-time side effect and no
 bootstrap requirement.
 
 | Module                                          | Role             | Extraction unit                                                                                 | Effects                                                       | Plane | Tuning     |
@@ -236,7 +236,7 @@ bootstrap requirement.
 
 ### ADR-026 tier 1 — reaches persistence (18)
 
-These call `ensureHookDomainBootstrap`. Per mt#4368's direction decision, a guard here must go through
+These call `ensureHookDomainBootstrap`. Per the extraction effort's direction decision, a guard here must go through
 that bootstrap and its acceptance evidence must show the guard **decided**, not merely ran.
 
 | Module                                     | Role             | Extraction unit                                                   | Effects                                       | Plane | Tuning     |
@@ -352,12 +352,12 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 
 ## Divergence: matched by the pinned grep, no import (36)
 
-Every module below is inside mt#4368's `60` and reaches no domain code. Listed per mt#4372 SC3, which
-requires the grep figure to be carried as a cross-check with its divergences named.
+Every module below is inside the pinned `60` and reaches no domain code. Listed because the grep
+figure is carried as a cross-check with its divergences named.
 
-**Scope: the `.minsky/hooks/` source-of-truth twin only** (PR #3321 R1 asked). Every module name in
+**Scope: the `.minsky/hooks/` source-of-truth twin only**. Every module name in
 this document — this table and the three bucket tables alike — refers to `.minsky/hooks/<name>`,
-which is what mt#4368 defines as the unit ("`.claude/hooks/**` generated output — the source tree
+which is what the parent task defines as the unit ("`.claude/hooks/**` generated output — the source tree
 `.minsky/hooks/**` is the unit"). The census test agrees structurally rather than by convention: it
 enumerates `HOOKS_DIR`, which resolves to `.minsky/hooks`, so a generated twin is never counted and
 a change to the generator's naming cannot silently add or drop rows here.
@@ -447,7 +447,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 
 ## Cross-checks against the two required sources
 
-mt#4372 SC5 requires the immovable set to be checked against both, with agreements and divergences
+The immovable set is checked against both, with agreements and divergences
 recorded.
 
 **Thin-hooks RFC §What never migrates** (Notion `3b9937f0-3cb4-81a1-8604-c32c862a0329`, Accepted
@@ -464,18 +464,18 @@ on that exclusion list. It is not: the RFC puts it under **§What's still open**
 untransportable local context (the branch-freshness guard runs real git merges in the working tree;
 likely stays fat)" — an open question carrying a hedge. `check-branch-fresh.ts` is classified
 immovable here on its observed behaviour, and the reason cell says so instead of citing RFC authority
-the source does not give. mt#4368's SC5 carries the same conflation and is annotated there.
+the source does not give. The parent task's success criteria carry the same conflation and are annotated.
 
 **`.minsky/hooks/SPEC.md`'s observability-baseline rule** — the product tier `minsky init` provisions
 for other Minsky-managed projects. Agreement: all three closure members
 (`record-conversation-run-state.ts`, `transcript-ingest-on-session-end.ts`, `types.ts`) are immovable.
 This is the source the RFC could not supply — it is a module-resolution fact, not a convention, and it
-survives mt#4373's retirement of the self-containment invariant because the baseline runs from an
+survives the retirement of the self-containment invariant because the baseline runs from an
 arbitrary install path where no `packages/domain` resolves.
 
 ## Sources
 
-- mt#4368 — parent; §Direction decision (2026-08-20, principal) is the authorization.
+- The parent hook-extraction task — its §Direction decision (principal-authorized) is the authorization.
 - `docs/architecture/adr-026-dependency-injection-convention.md` — the tier-1/tier-2 split.
 - `docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md` — D2 (the registry as source of
   truth) and the 2026-08-20 amendment retiring self-containment.
