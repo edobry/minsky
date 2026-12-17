@@ -129,7 +129,11 @@ import {
   type SessionFilmConfig,
   UNRESOLVED_OUTCOME_LABEL,
 } from "../../lib/session-film-config";
-import { bloomOpacity, bloomStdDeviation, computeGlowBrightness } from "../../lib/session-film-aliveness";
+import {
+  bloomOpacity,
+  bloomStdDeviation,
+  computeGlowBrightness,
+} from "../../lib/session-film-aliveness";
 import {
   beamClassName,
   beamDashArray,
@@ -282,7 +286,11 @@ function spawnKindLabel(raw: unknown): string {
  * node's realm + entity id + last verb/outcome so the tooltip is a genuine
  * receipt, not just an echo of the already-visible label.
  */
-function nodeTooltipText(label: string, realm: string, entity: EntityFoldState | undefined): string {
+function nodeTooltipText(
+  label: string,
+  realm: string,
+  entity: EntityFoldState | undefined
+): string {
   if (!entity) return label;
   const outcome = entity.lastOutcome ?? UNRESOLVED_OUTCOME_LABEL;
   return `${label} (${realm}) — ${entity.lastVerb} · ${outcome}`;
@@ -375,7 +383,9 @@ export function SessionFilmStage({
     onSelectEntity?.(null);
     setInternalSelectedEntityId(null);
   }, [onSelectEntity]);
-  const selectedEntity = effectiveSelectedEntityId ? world.entities.get(effectiveSelectedEntityId) : undefined;
+  const selectedEntity = effectiveSelectedEntityId
+    ? world.entities.get(effectiveSelectedEntityId)
+    : undefined;
   // The film's own subject, so the panel can name "This agent" in history lines
   // and elide a self-target rather than linking it. Derived here (not threaded
   // from the parent) for the same reason the ribbon derives its own copy: it is
@@ -474,7 +484,11 @@ export function SessionFilmStage({
   // Continuous decay brightness (glow): the ONE ticking clock in this
   // component, disabled entirely under reduced motion (falls back to the
   // static playhead moment — no ticking, matching "no ambient animation").
-  const ambientNowIso = useAmbientClock(!reducedMotion, config.aliveness.glowTickIntervalMs, staticNowIso);
+  const ambientNowIso = useAmbientClock(
+    !reducedMotion,
+    config.aliveness.glowTickIntervalMs,
+    staticNowIso
+  );
 
   // Arrival physics: a node id newly present in `layout.nodes` (vs. the
   // PREVIOUS render) gets the spring-settle treatment for one settle
@@ -497,7 +511,10 @@ export function SessionFilmStage({
     prevNodeIdsRef.current = currentIds;
     if (newlyArrived.size === 0) return;
     setJustArrivedIds(newlyArrived);
-    const timeout = setTimeout(() => setJustArrivedIds(new Set()), config.aliveness.arrivalSettleMs);
+    const timeout = setTimeout(
+      () => setJustArrivedIds(new Set()),
+      config.aliveness.arrivalSettleMs
+    );
     return () => clearTimeout(timeout);
   }, [layout.nodes, reducedMotion, config.aliveness.arrivalSettleMs]);
 
@@ -558,30 +575,30 @@ export function SessionFilmStage({
 
   return (
     <div className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", className)}>
-    <PanZoomSVG
-      boardWidth={STAGE_BOARD_WIDTH}
-      boardHeight={STAGE_BOARD_HEIGHT}
-      ariaLabel="Session film stage"
-      ambientDrift={{
-        enabled: !reducedMotion,
-        amplitudePx: config.aliveness.driftAmplitudePx,
-        periodMs: config.aliveness.driftPeriodMs,
-      }}
-      growingBounds={{
-        bounds: growingBounds,
-        padding: config.camera.paddingPx,
-        easeMs: reducedMotion ? 0 : config.camera.easeMs,
-        deadZoneMarginPx: config.camera.deadZoneMarginPx,
-        suppressed: scrollSuppressed,
-      }}
-      className="flex-1"
-    >
-      <g
-        transform={`translate(${STAGE_ORIGIN_X}, ${STAGE_ORIGIN_Y})`}
-        data-testid="session-film-stage-scene"
-        data-ambient={!reducedMotion ? "true" : undefined}
+      <PanZoomSVG
+        boardWidth={STAGE_BOARD_WIDTH}
+        boardHeight={STAGE_BOARD_HEIGHT}
+        ariaLabel="Session film stage"
+        ambientDrift={{
+          enabled: !reducedMotion,
+          amplitudePx: config.aliveness.driftAmplitudePx,
+          periodMs: config.aliveness.driftPeriodMs,
+        }}
+        growingBounds={{
+          bounds: growingBounds,
+          padding: config.camera.paddingPx,
+          easeMs: reducedMotion ? 0 : config.camera.easeMs,
+          deadZoneMarginPx: config.camera.deadZoneMarginPx,
+          suppressed: scrollSuppressed,
+        }}
+        className="flex-1"
       >
-        {/* Bloom/glow filter (mt#3226 SC 4): ONE shared, FIXED-blur filter —
+        <g
+          transform={`translate(${STAGE_ORIGIN_X}, ${STAGE_ORIGIN_Y})`}
+          data-testid="session-film-stage-scene"
+          data-ambient={!reducedMotion ? "true" : undefined}
+        >
+          {/* Bloom/glow filter (mt#3226 SC 4): ONE shared, FIXED-blur filter —
             "activity brightens, idleness dims" is expressed by modulating
             each glow-underlay circle's own RADIUS + OPACITY (cheap, ordinary
             SVG/CSS properties, correct at ~80 nodes) rather than minting a
@@ -589,284 +606,299 @@ export function SessionFilmStage({
             distinct SVG filter per element is comparatively expensive —
             the nearest feasible treatment per the task's SVG-perf carve-out;
             see the PR body). */}
-        {!reducedMotion ? (
-          <defs>
-            <filter id={BLOOM_FILTER_ID} x="-100%" y="-100%" width="300%" height="300%">
-              <feGaussianBlur stdDeviation={config.aliveness.bloomBlurStdDeviation} result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
-          </defs>
-        ) : null}
+          {!reducedMotion ? (
+            <defs>
+              <filter id={BLOOM_FILTER_ID} x="-100%" y="-100%" width="300%" height="300%">
+                <feGaussianBlur
+                  stdDeviation={config.aliveness.bloomBlurStdDeviation}
+                  result="blur"
+                />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+          ) : null}
 
-        {/* Glow-underlay layer (mt#3226 SC 4): drawn BEFORE every other pass
+          {/* Glow-underlay layer (mt#3226 SC 4): drawn BEFORE every other pass
             so the halo sits fully behind the crisp solid node it belongs to
             — the node's own fill/legibility never dims, only its halo does. */}
-        {!reducedMotion
-          ? layout.nodes.map((node) => {
-              if (!node.entityId) return null; // roots/synthetic path segments don't glow
-              const entity = world.entities.get(node.entityId);
-              if (!entity) return null;
-              const brightness = computeGlowBrightness(entity.lastTouchedAt, ambientNowIso, config);
-              const glowRadius = bloomStdDeviation(brightness, config) + NODE_RADIUS;
-              return (
-                <circle
-                  key={`glow-${node.id}`}
-                  data-testid={`session-film-glow-${node.id}`}
-                  cx={node.x}
-                  cy={node.y}
-                  r={glowRadius}
-                  filter={`url(#${BLOOM_FILTER_ID})`}
-                  className={outcomeClassName(entity.lastOutcome)}
-                  style={{ opacity: bloomOpacity(brightness) }}
-                />
-              );
-            })
-          : null}
-        {/* Realm-tree edges (parent -> child), drawn before nodes so nodes paint over them. */}
-        {layout.nodes.map((node) => {
-          if (node.depth === 0) return null;
-          const parent = layout.nodes.find(
-            (n) => n.realm === node.realm && n.depth === node.depth - 1
-          );
-          if (!parent) return null;
-          // Arrival physics (mt#3226 SC 4): an edge to a JUST-arrived node
-          // eases in alongside it, instead of popping into place.
-          const isNewEdge = !reducedMotion && justArrivedIds.has(node.id);
-          return (
-            <line
-              key={`edge-${node.id}`}
-              x1={parent.x}
-              y1={parent.y}
-              x2={node.x}
-              y2={node.y}
-              className={cn("stroke-border", isNewEdge && "session-film-edge-ease-in")}
-              style={isNewEdge ? arrivalCssVars : undefined}
-              strokeWidth={1}
-            />
-          );
-        })}
-
-        {/* Clone-of arcs (spec SC 5): drawn BEFORE nodes so the dashed arc
-            back to the repo root sits behind the sub-territory it connects. */}
-        {layout.nodes.map((node) => {
-          const entity = node.entityId ? world.entities.get(node.entityId) : undefined;
-          if (entity?.lastVerb !== "clone" || !repoRoot) return null;
-          return (
-            <line
-              key={`clone-arc-${node.id}`}
-              data-testid={`session-film-clone-arc-${node.id}`}
-              aria-label="clone-of"
-              x1={repoRoot.x}
-              y1={repoRoot.y}
-              x2={node.x}
-              y2={node.y}
-              className="stroke-signal-cyan"
-              strokeWidth={1}
-              strokeDasharray="2,3"
-              strokeOpacity={0.6}
-            >
-              <title>clone-of</title>
-            </line>
-          );
-        })}
-
-        {/* Realm/entity nodes */}
-        {layout.nodes.map((node) => {
-          const entity = node.entityId ? world.entities.get(node.entityId) : undefined;
-          const isRoot = node.depth === 0;
-          const isSelected = node.entityId !== null && node.entityId === effectiveSelectedEntityId;
-          const isSpawnBud = entity?.lastVerb === "spawn";
-          const isCloneTerritory = entity?.lastVerb === "clone";
-
-          // Workspace-clone sub-territory (spec SC 5): a bordered region
-          // with a compressed file-tree glyph, distinct from a plain node —
-          // the clone-of arc back to the repo root is drawn in the pass
-          // above. Static rendering only (single-transcript scope, per the
-          // build-order guidance) — no live per-file contents.
-          if (isCloneTerritory) {
-            return (
-              <g
-                key={node.id}
-                transform={`translate(${node.x}, ${node.y})`}
-                data-testid={`session-film-node-${node.id}`}
-                data-entity-id={node.entityId ?? undefined}
-                data-realm={node.realm}
-                data-clone-territory="true"
-                className="cursor-pointer"
-                onClick={() => node.entityId && selectEntity(node.entityId)}
-                onMouseEnter={(e) => showHoverTooltip(e, nodeTooltipText(node.label, node.realm, entity))}
-                onMouseMove={moveHoverTooltip}
-                onMouseLeave={hideHoverTooltip}
-                role="button"
-                aria-label={`${node.label} (workspace clone)`}
-              >
-                <title>{nodeTooltipText(node.label, node.realm, entity)}</title>
-                <rect
-                  data-testid="session-film-clone-border"
-                  x={-14}
-                  y={-10}
-                  width={28}
-                  height={20}
-                  rx={3}
-                  className={cn("fill-card", outcomeStrokeClassName(entity?.lastOutcome))}
-                  strokeWidth={1.25}
-                  strokeDasharray="3,2"
-                />
-                <g
-                  data-testid="session-film-clone-tree-glyph"
-                  className="stroke-muted-foreground"
-                  strokeWidth={0.75}
-                >
-                  <line x1={-8} y1={-4} x2={8} y2={-4} />
-                  <line x1={-6} y1={0} x2={6} y2={0} />
-                  <line x1={-4} y1={4} x2={4} y2={4} />
-                </g>
-              </g>
+          {!reducedMotion
+            ? layout.nodes.map((node) => {
+                if (!node.entityId) return null; // roots/synthetic path segments don't glow
+                const entity = world.entities.get(node.entityId);
+                if (!entity) return null;
+                const brightness = computeGlowBrightness(
+                  entity.lastTouchedAt,
+                  ambientNowIso,
+                  config
+                );
+                const glowRadius = bloomStdDeviation(brightness, config) + NODE_RADIUS;
+                return (
+                  <circle
+                    key={`glow-${node.id}`}
+                    data-testid={`session-film-glow-${node.id}`}
+                    cx={node.x}
+                    cy={node.y}
+                    r={glowRadius}
+                    filter={`url(#${BLOOM_FILTER_ID})`}
+                    className={outcomeClassName(entity.lastOutcome)}
+                    style={{ opacity: bloomOpacity(brightness) }}
+                  />
+                );
+              })
+            : null}
+          {/* Realm-tree edges (parent -> child), drawn before nodes so nodes paint over them. */}
+          {layout.nodes.map((node) => {
+            if (node.depth === 0) return null;
+            const parent = layout.nodes.find(
+              (n) => n.realm === node.realm && n.depth === node.depth - 1
             );
-          }
-
-          // Subagent spawn bud (spec SC 5): a small static avatar-badge
-          // (kind + outcome color), not a plain circle — buds near its
-          // parent on the agents bearing by construction (the tidy-tree
-          // layout places it as a child of the agents realm root).
-          if (isSpawnBud) {
-            return (
-              <g
-                key={node.id}
-                transform={`translate(${node.x}, ${node.y})`}
-                data-testid={`session-film-node-${node.id}`}
-                data-entity-id={node.entityId ?? undefined}
-                data-realm={node.realm}
-                data-spawn-bud="true"
-                data-spawn-kind={spawnKindLabel(entity?.raw)}
-                className="cursor-pointer"
-                onClick={() => node.entityId && selectEntity(node.entityId)}
-                onMouseEnter={(e) => showHoverTooltip(e, nodeTooltipText(node.label, node.realm, entity))}
-                onMouseMove={moveHoverTooltip}
-                onMouseLeave={hideHoverTooltip}
-                role="button"
-                aria-label={`${node.label} (spawn: ${spawnKindLabel(entity?.raw)})`}
-              >
-                <title>{nodeTooltipText(node.label, node.realm, entity)}</title>
-                <rect
-                  x={-5}
-                  y={-5}
-                  width={10}
-                  height={10}
-                  rx={2}
-                  className={cn(outcomeClassName(entity?.lastOutcome), isSelected && "stroke-primary stroke-2")}
-                />
-                <text
-                  y={16}
-                  textAnchor="middle"
-                  className="fill-muted-foreground text-[8px] font-mono"
-                >
-                  {spawnKindLabel(entity?.raw)}
-                </text>
-              </g>
-            );
-          }
-
-          const leafTooltipText = isRoot
-            ? `${node.label} (${node.childCount} touched)`
-            : nodeTooltipText(node.label, node.realm, entity);
-
-          // Persistent short label on hot/recently-touched LEAF nodes (mt#3258
-          // SC 2 — "consider a persistent short label ... so the scene isn't
-          // all anonymous dots"): reuses the SAME continuous glow-brightness
-          // computation the halo underlay pass already derives per node (this
-          // module's aliveness pass, mt#3226 SC 4) rather than inventing a
-          // second recency signal — a node still "warm" enough to glow
-          // noticeably also earns a label, no extra state needed. Root nodes
-          // are excluded (they already render a persistent count label
-          // below); reduced motion disables this too (no glow computation
-          // runs in that mode either, per the ambient-register carve-out).
-          const brightness =
-            !isRoot && !reducedMotion && entity
-              ? computeGlowBrightness(entity.lastTouchedAt, ambientNowIso, config)
-              : 0;
-          const showHotLabel = brightness > config.aliveness.hotLabelBrightnessThreshold;
-
-          return (
-            <g
-              key={node.id}
-              transform={`translate(${node.x}, ${node.y})`}
-              data-testid={`session-film-node-${node.id}`}
-              data-entity-id={node.entityId ?? undefined}
-              data-realm={node.realm}
-              data-depth={node.depth}
-              className="cursor-pointer"
-              onClick={() => node.entityId && selectEntity(node.entityId)}
-              onMouseEnter={(e) => showHoverTooltip(e, leafTooltipText)}
-              onMouseMove={moveHoverTooltip}
-              onMouseLeave={hideHoverTooltip}
-              role={node.entityId ? "button" : undefined}
-              aria-label={node.label}
-            >
-              <title>{leafTooltipText}</title>
-              <circle
-                r={isRoot ? ROOT_RADIUS : NODE_RADIUS}
-                className={cn(
-                  isRoot ? "fill-muted stroke-border" : outcomeClassName(entity?.lastOutcome),
-                  isSelected && "stroke-primary stroke-2",
-                  !reducedMotion && justArrivedIds.has(node.id) && "session-film-arrival-settle"
-                )}
-                style={!reducedMotion && justArrivedIds.has(node.id) ? arrivalCssVars : undefined}
-                strokeWidth={isRoot ? 1.5 : undefined}
-              />
-              {isRoot && node.childCount > 0 ? (
-                <text
-                  y={ROOT_RADIUS + 12}
-                  textAnchor="middle"
-                  className="fill-muted-foreground text-[9px] font-mono uppercase"
-                >
-                  {node.label} ({node.childCount})
-                </text>
-              ) : null}
-              {showHotLabel ? (
-                <text
-                  data-testid={`session-film-hot-label-${node.id}`}
-                  y={NODE_RADIUS + 9}
-                  textAnchor="middle"
-                  className="pointer-events-none fill-muted-foreground text-[7px] font-mono"
-                >
-                  {node.label.length > 14 ? `${node.label.slice(0, 13)}…` : node.label}
-                </text>
-              ) : null}
-            </g>
-          );
-        })}
-
-        {/* Fan-out beams (spec SC 5/SC 10): a parallel batch fires beams to
-            ALL its targets simultaneously, drawn BEFORE the avatars so the
-            avatar circle paints over the beam origin at home. */}
-        {agents.map((agent) => {
-          const fanTargets = fanOutTargetIds(agent, world);
-          if (!fanTargets) return null;
-          return fanTargets.map((targetId) => {
-            const targetNode = layout.nodes.find((n) => n.entityId === targetId);
-            if (!targetNode) return null; // target collapsed out of the DOI budget this frame — nothing to beam to
+            if (!parent) return null;
+            // Arrival physics (mt#3226 SC 4): an edge to a JUST-arrived node
+            // eases in alongside it, instead of popping into place.
+            const isNewEdge = !reducedMotion && justArrivedIds.has(node.id);
             return (
               <line
-                key={`fanout-${agent.key}-${targetId}`}
-                data-testid={`session-film-beam-${agent.key}-${targetId}`}
-                data-fan-out="true"
-                x1={layout.homeX}
-                y1={layout.homeY}
-                x2={targetNode.x}
-                y2={targetNode.y}
-                className="stroke-signal-cyan"
-                strokeWidth={1.5}
-                strokeOpacity={0.7}
+                key={`edge-${node.id}`}
+                x1={parent.x}
+                y1={parent.y}
+                x2={node.x}
+                y2={node.y}
+                className={cn("stroke-border", isNewEdge && "session-film-edge-ease-in")}
+                style={isNewEdge ? arrivalCssVars : undefined}
+                strokeWidth={1}
               />
             );
-          });
-        })}
+          })}
 
-        {/* Singleton action beams (mt#3231 SC 7 / AT 7): "a beam on EVERY
+          {/* Clone-of arcs (spec SC 5): drawn BEFORE nodes so the dashed arc
+            back to the repo root sits behind the sub-territory it connects. */}
+          {layout.nodes.map((node) => {
+            const entity = node.entityId ? world.entities.get(node.entityId) : undefined;
+            if (entity?.lastVerb !== "clone" || !repoRoot) return null;
+            return (
+              <line
+                key={`clone-arc-${node.id}`}
+                data-testid={`session-film-clone-arc-${node.id}`}
+                aria-label="clone-of"
+                x1={repoRoot.x}
+                y1={repoRoot.y}
+                x2={node.x}
+                y2={node.y}
+                className="stroke-signal-cyan"
+                strokeWidth={1}
+                strokeDasharray="2,3"
+                strokeOpacity={0.6}
+              >
+                <title>clone-of</title>
+              </line>
+            );
+          })}
+
+          {/* Realm/entity nodes */}
+          {layout.nodes.map((node) => {
+            const entity = node.entityId ? world.entities.get(node.entityId) : undefined;
+            const isRoot = node.depth === 0;
+            const isSelected =
+              node.entityId !== null && node.entityId === effectiveSelectedEntityId;
+            const isSpawnBud = entity?.lastVerb === "spawn";
+            const isCloneTerritory = entity?.lastVerb === "clone";
+
+            // Workspace-clone sub-territory (spec SC 5): a bordered region
+            // with a compressed file-tree glyph, distinct from a plain node —
+            // the clone-of arc back to the repo root is drawn in the pass
+            // above. Static rendering only (single-transcript scope, per the
+            // build-order guidance) — no live per-file contents.
+            if (isCloneTerritory) {
+              return (
+                <g
+                  key={node.id}
+                  transform={`translate(${node.x}, ${node.y})`}
+                  data-testid={`session-film-node-${node.id}`}
+                  data-entity-id={node.entityId ?? undefined}
+                  data-realm={node.realm}
+                  data-clone-territory="true"
+                  className="cursor-pointer"
+                  onClick={() => node.entityId && selectEntity(node.entityId)}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e, nodeTooltipText(node.label, node.realm, entity))
+                  }
+                  onMouseMove={moveHoverTooltip}
+                  onMouseLeave={hideHoverTooltip}
+                  role="button"
+                  aria-label={`${node.label} (workspace clone)`}
+                >
+                  <title>{nodeTooltipText(node.label, node.realm, entity)}</title>
+                  <rect
+                    data-testid="session-film-clone-border"
+                    x={-14}
+                    y={-10}
+                    width={28}
+                    height={20}
+                    rx={3}
+                    className={cn("fill-card", outcomeStrokeClassName(entity?.lastOutcome))}
+                    strokeWidth={1.25}
+                    strokeDasharray="3,2"
+                  />
+                  <g
+                    data-testid="session-film-clone-tree-glyph"
+                    className="stroke-muted-foreground"
+                    strokeWidth={0.75}
+                  >
+                    <line x1={-8} y1={-4} x2={8} y2={-4} />
+                    <line x1={-6} y1={0} x2={6} y2={0} />
+                    <line x1={-4} y1={4} x2={4} y2={4} />
+                  </g>
+                </g>
+              );
+            }
+
+            // Subagent spawn bud (spec SC 5): a small static avatar-badge
+            // (kind + outcome color), not a plain circle — buds near its
+            // parent on the agents bearing by construction (the tidy-tree
+            // layout places it as a child of the agents realm root).
+            if (isSpawnBud) {
+              return (
+                <g
+                  key={node.id}
+                  transform={`translate(${node.x}, ${node.y})`}
+                  data-testid={`session-film-node-${node.id}`}
+                  data-entity-id={node.entityId ?? undefined}
+                  data-realm={node.realm}
+                  data-spawn-bud="true"
+                  data-spawn-kind={spawnKindLabel(entity?.raw)}
+                  className="cursor-pointer"
+                  onClick={() => node.entityId && selectEntity(node.entityId)}
+                  onMouseEnter={(e) =>
+                    showHoverTooltip(e, nodeTooltipText(node.label, node.realm, entity))
+                  }
+                  onMouseMove={moveHoverTooltip}
+                  onMouseLeave={hideHoverTooltip}
+                  role="button"
+                  aria-label={`${node.label} (spawn: ${spawnKindLabel(entity?.raw)})`}
+                >
+                  <title>{nodeTooltipText(node.label, node.realm, entity)}</title>
+                  <rect
+                    x={-5}
+                    y={-5}
+                    width={10}
+                    height={10}
+                    rx={2}
+                    className={cn(
+                      outcomeClassName(entity?.lastOutcome),
+                      isSelected && "stroke-primary stroke-2"
+                    )}
+                  />
+                  <text
+                    y={16}
+                    textAnchor="middle"
+                    className="fill-muted-foreground text-[8px] font-mono"
+                  >
+                    {spawnKindLabel(entity?.raw)}
+                  </text>
+                </g>
+              );
+            }
+
+            const leafTooltipText = isRoot
+              ? `${node.label} (${node.childCount} touched)`
+              : nodeTooltipText(node.label, node.realm, entity);
+
+            // Persistent short label on hot/recently-touched LEAF nodes (mt#3258
+            // SC 2 — "consider a persistent short label ... so the scene isn't
+            // all anonymous dots"): reuses the SAME continuous glow-brightness
+            // computation the halo underlay pass already derives per node (this
+            // module's aliveness pass, mt#3226 SC 4) rather than inventing a
+            // second recency signal — a node still "warm" enough to glow
+            // noticeably also earns a label, no extra state needed. Root nodes
+            // are excluded (they already render a persistent count label
+            // below); reduced motion disables this too (no glow computation
+            // runs in that mode either, per the ambient-register carve-out).
+            const brightness =
+              !isRoot && !reducedMotion && entity
+                ? computeGlowBrightness(entity.lastTouchedAt, ambientNowIso, config)
+                : 0;
+            const showHotLabel = brightness > config.aliveness.hotLabelBrightnessThreshold;
+
+            return (
+              <g
+                key={node.id}
+                transform={`translate(${node.x}, ${node.y})`}
+                data-testid={`session-film-node-${node.id}`}
+                data-entity-id={node.entityId ?? undefined}
+                data-realm={node.realm}
+                data-depth={node.depth}
+                className="cursor-pointer"
+                onClick={() => node.entityId && selectEntity(node.entityId)}
+                onMouseEnter={(e) => showHoverTooltip(e, leafTooltipText)}
+                onMouseMove={moveHoverTooltip}
+                onMouseLeave={hideHoverTooltip}
+                role={node.entityId ? "button" : undefined}
+                aria-label={node.label}
+              >
+                <title>{leafTooltipText}</title>
+                <circle
+                  r={isRoot ? ROOT_RADIUS : NODE_RADIUS}
+                  className={cn(
+                    isRoot ? "fill-muted stroke-border" : outcomeClassName(entity?.lastOutcome),
+                    isSelected && "stroke-primary stroke-2",
+                    !reducedMotion && justArrivedIds.has(node.id) && "session-film-arrival-settle"
+                  )}
+                  style={!reducedMotion && justArrivedIds.has(node.id) ? arrivalCssVars : undefined}
+                  strokeWidth={isRoot ? 1.5 : undefined}
+                />
+                {isRoot && node.childCount > 0 ? (
+                  <text
+                    y={ROOT_RADIUS + 12}
+                    textAnchor="middle"
+                    className="fill-muted-foreground text-[9px] font-mono uppercase"
+                  >
+                    {node.label} ({node.childCount})
+                  </text>
+                ) : null}
+                {showHotLabel ? (
+                  <text
+                    data-testid={`session-film-hot-label-${node.id}`}
+                    y={NODE_RADIUS + 9}
+                    textAnchor="middle"
+                    className="pointer-events-none fill-muted-foreground text-[7px] font-mono"
+                  >
+                    {node.label.length > 14 ? `${node.label.slice(0, 13)}…` : node.label}
+                  </text>
+                ) : null}
+              </g>
+            );
+          })}
+
+          {/* Fan-out beams (spec SC 5/SC 10): a parallel batch fires beams to
+            ALL its targets simultaneously, drawn BEFORE the avatars so the
+            avatar circle paints over the beam origin at home. */}
+          {agents.map((agent) => {
+            const fanTargets = fanOutTargetIds(agent, world);
+            if (!fanTargets) return null;
+            return fanTargets.map((targetId) => {
+              const targetNode = layout.nodes.find((n) => n.entityId === targetId);
+              if (!targetNode) return null; // target collapsed out of the DOI budget this frame — nothing to beam to
+              return (
+                <line
+                  key={`fanout-${agent.key}-${targetId}`}
+                  data-testid={`session-film-beam-${agent.key}-${targetId}`}
+                  data-fan-out="true"
+                  x1={layout.homeX}
+                  y1={layout.homeY}
+                  x2={targetNode.x}
+                  y2={targetNode.y}
+                  className="stroke-signal-cyan"
+                  strokeWidth={1.5}
+                  strokeOpacity={0.7}
+                />
+              );
+            });
+          })}
+
+          {/* Singleton action beams (mt#3231 SC 7 / AT 7): "a beam on EVERY
             action, not just batches" — v1.1 only beamed a genuine parallel
             fan-out; a lone action just moved the avatar with no pulse
             (operator: "it's not clear it's doing stuff"). One beam per
@@ -874,85 +906,85 @@ export function SessionFilmStage({
             (`session-film-beams.ts`) and isn't already covered by the
             fan-out beams above (a fanned-out agent's beams are already
             drawn — never double-beam the same actor). */}
-        {agents.map((agent) => {
-          if (fanOutTargetIds(agent, world)) return null; // fan-out beams above already cover this actor
-          const kind = beamKindForAgentState(agent);
-          if (!kind) return null;
-          const targetNode = agent.currentTargetId
-            ? layout.nodes.find((n) => n.entityId === agent.currentTargetId)
-            : undefined;
-          if (!targetNode) return null; // target collapsed out of the DOI budget this frame
-          const { x1, y1, x2, y2 } = beamEndpoints(
-            kind,
-            { x: layout.homeX, y: layout.homeY },
-            { x: targetNode.x, y: targetNode.y }
-          );
-          const dash = beamDashArray(kind);
-          return (
-            <line
-              key={`beam-${agent.key}`}
-              data-testid={`session-film-beam-${agent.key}-${agent.currentTargetId}`}
-              data-beam-kind={kind}
-              x1={x1}
-              y1={y1}
-              x2={x2}
-              y2={y2}
-              className={cn(
-                beamClassName(kind),
-                !reducedMotion && "session-film-beam-pulse",
-                !reducedMotion && kind === "bounce" && "session-film-beam-bounce"
-              )}
-              // CSS-vs-attribute precedence (mt#3231 review R1, non-blocking
-              // #6 — keep this note here, not ONLY in index.css, so an editor
-              // touching this JSX sees it too): `.session-film-beam-pulse`
-              // (applied via `className` above whenever `!reducedMotion`)
-              // sets `stroke-dasharray: var(--beam-dash, 5 4)` in CSS, which
-              // ALWAYS wins over the `strokeDasharray` presentation
-              // attribute set below — a CSS property beats an SVG
-              // presentation attribute of the same name, full stop. The
-              // `--beam-dash` custom property here is what keeps the
-              // per-kind dash pattern (`beamDashArray`) alive under that
-              // class; DO NOT remove it thinking `strokeDasharray` alone
-              // suffices — under reduced motion the class isn't applied, so
-              // the attribute IS what renders, but as soon as the pulse
-              // class comes back the CSS rule reasserts control.
-              style={
-                !reducedMotion
-                  ? ({
-                      "--beam-duration": `${config.motion.beamDurationMs}ms`,
-                      "--beam-dash": dash ?? "5 4",
-                    } as React.CSSProperties)
-                  : undefined
-              }
-              strokeWidth={beamStrokeWidth(kind)}
-              strokeDasharray={dash}
-              strokeOpacity={0.75}
-            />
-          );
-        })}
+          {agents.map((agent) => {
+            if (fanOutTargetIds(agent, world)) return null; // fan-out beams above already cover this actor
+            const kind = beamKindForAgentState(agent);
+            if (!kind) return null;
+            const targetNode = agent.currentTargetId
+              ? layout.nodes.find((n) => n.entityId === agent.currentTargetId)
+              : undefined;
+            if (!targetNode) return null; // target collapsed out of the DOI budget this frame
+            const { x1, y1, x2, y2 } = beamEndpoints(
+              kind,
+              { x: layout.homeX, y: layout.homeY },
+              { x: targetNode.x, y: targetNode.y }
+            );
+            const dash = beamDashArray(kind);
+            return (
+              <line
+                key={`beam-${agent.key}`}
+                data-testid={`session-film-beam-${agent.key}-${agent.currentTargetId}`}
+                data-beam-kind={kind}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                className={cn(
+                  beamClassName(kind),
+                  !reducedMotion && "session-film-beam-pulse",
+                  !reducedMotion && kind === "bounce" && "session-film-beam-bounce"
+                )}
+                // CSS-vs-attribute precedence (mt#3231 review R1, non-blocking
+                // #6 — keep this note here, not ONLY in index.css, so an editor
+                // touching this JSX sees it too): `.session-film-beam-pulse`
+                // (applied via `className` above whenever `!reducedMotion`)
+                // sets `stroke-dasharray: var(--beam-dash, 5 4)` in CSS, which
+                // ALWAYS wins over the `strokeDasharray` presentation
+                // attribute set below — a CSS property beats an SVG
+                // presentation attribute of the same name, full stop. The
+                // `--beam-dash` custom property here is what keeps the
+                // per-kind dash pattern (`beamDashArray`) alive under that
+                // class; DO NOT remove it thinking `strokeDasharray` alone
+                // suffices — under reduced motion the class isn't applied, so
+                // the attribute IS what renders, but as soon as the pulse
+                // class comes back the CSS rule reasserts control.
+                style={
+                  !reducedMotion
+                    ? ({
+                        "--beam-duration": `${config.motion.beamDurationMs}ms`,
+                        "--beam-dash": dash ?? "5 4",
+                      } as React.CSSProperties)
+                    : undefined
+                }
+                strokeWidth={beamStrokeWidth(kind)}
+                strokeDasharray={dash}
+                strokeOpacity={0.75}
+              />
+            );
+          })}
 
-        {/* Touched-set contour (spec SC 7 / AT 5): off by default, drawn on
+          {/* Touched-set contour (spec SC 7 / AT 5): off by default, drawn on
             avatar hover/click, crosses realm trees freely. */}
-        {agents.map((agent) => {
-          if (activeContourKey !== agent.key) return null;
-          const path = computeTouchedSetContourPath(agent, layout, config);
-          if (!path) return null;
-          return (
-            <path
-              key={`contour-${agent.key}`}
-              data-testid={`session-film-contour-${agent.key}`}
-              aria-label="touched"
-              d={path}
-              className={cn("pointer-events-none", touchedSetContourColorClass(agent))}
-              style={{ fillOpacity: config.contour.opacity }}
-              strokeWidth={config.contour.strokeWidth}
-            >
-              <title>touched</title>
-            </path>
-          );
-        })}
+          {agents.map((agent) => {
+            if (activeContourKey !== agent.key) return null;
+            const path = computeTouchedSetContourPath(agent, layout, config);
+            if (!path) return null;
+            return (
+              <path
+                key={`contour-${agent.key}`}
+                data-testid={`session-film-contour-${agent.key}`}
+                aria-label="touched"
+                d={path}
+                className={cn("pointer-events-none", touchedSetContourColorClass(agent))}
+                style={{ fillOpacity: config.contour.opacity }}
+                strokeWidth={config.contour.strokeWidth}
+              >
+                <title>touched</title>
+              </path>
+            );
+          })}
 
-        {/* Avatars — one per actor with fold state. Excursions (cx/cy) are
+          {/* Avatars — one per actor with fold state. Excursions (cx/cy) are
             honest-motion (fold-driven, spec AT 7); the glow halo + idle
             float below are the AMBIENT register (mt#3226 SC 4 — "the avatar
             is the most alive object"), gated behind !reducedMotion. Avatar
@@ -962,60 +994,66 @@ export function SessionFilmStage({
             doesn't carry a last-activity timestamp, and extending the fold
             schema for it is out of this round's scope (nearest feasible
             treatment — see the PR body). */}
-        {agents.map((agent) => {
-          const pos = avatarPosition(agent, world, layout);
-          const isPolicy = agent.kind === "policy";
-          const isPrincipal = agent.kind === "principal";
-          const receiptPath = isPolicy ? guardDocReceiptPath(agent.guardName ?? "unknown") : undefined;
-          const fillClass = isPolicy ? "fill-warn-red" : isPrincipal ? "fill-signal-cyan" : "fill-iso-pastel";
-          const avatarBrightness = agent.thinking ? 1 : 0.6;
-          return (
-            <g key={agent.key}>
-              {!reducedMotion ? (
+          {agents.map((agent) => {
+            const pos = avatarPosition(agent, world, layout);
+            const isPolicy = agent.kind === "policy";
+            const isPrincipal = agent.kind === "principal";
+            const receiptPath = isPolicy
+              ? guardDocReceiptPath(agent.guardName ?? "unknown")
+              : undefined;
+            const fillClass = isPolicy
+              ? "fill-warn-red"
+              : isPrincipal
+                ? "fill-signal-cyan"
+                : "fill-iso-pastel";
+            const avatarBrightness = agent.thinking ? 1 : 0.6;
+            return (
+              <g key={agent.key}>
+                {!reducedMotion ? (
+                  <circle
+                    data-testid={`session-film-avatar-glow-${agent.key}`}
+                    cx={pos.x}
+                    cy={pos.y}
+                    r={bloomStdDeviation(avatarBrightness, config) + AVATAR_RADIUS}
+                    filter={`url(#${BLOOM_FILTER_ID})`}
+                    className={cn(fillClass, "pointer-events-none")}
+                    style={{ opacity: bloomOpacity(avatarBrightness) }}
+                  />
+                ) : null}
                 <circle
-                  data-testid={`session-film-avatar-glow-${agent.key}`}
+                  data-testid={`session-film-avatar-${agent.key}`}
+                  data-at-home={pos.atHome ? "true" : undefined}
+                  data-thinking={agent.thinking ? "true" : undefined}
+                  data-receipt-path={receiptPath}
                   cx={pos.x}
                   cy={pos.y}
-                  r={bloomStdDeviation(avatarBrightness, config) + AVATAR_RADIUS}
-                  filter={`url(#${BLOOM_FILTER_ID})`}
-                  className={cn(fillClass, "pointer-events-none")}
-                  style={{ opacity: bloomOpacity(avatarBrightness) }}
-                />
-              ) : null}
-              <circle
-                data-testid={`session-film-avatar-${agent.key}`}
-                data-at-home={pos.atHome ? "true" : undefined}
-                data-thinking={agent.thinking ? "true" : undefined}
-                data-receipt-path={receiptPath}
-                cx={pos.x}
-                cy={pos.y}
-                r={AVATAR_RADIUS}
-                onMouseEnter={() => setHoveredAgentKey(agent.key)}
-                onMouseLeave={() => setHoveredAgentKey((k) => (k === agent.key ? null : k))}
-                onClick={() => setPinnedAgentKey((k) => (k === agent.key ? null : agent.key))}
-                style={!reducedMotion ? avatarFloatCssVars : undefined}
-                className={cn(
-                  "cursor-pointer",
-                  fillClass,
-                  // Pronounced excursion arcs (mt#3226 SC 4): a spring/
-                  // overshoot easing + longer duration than the plain
-                  // ease-out every other node uses — the avatar's arrival
-                  // reads as WEIGHT settling, not a linear glide.
-                  !reducedMotion &&
-                    "transition-[cx,cy] duration-500 [transition-timing-function:cubic-bezier(0.34,1.56,0.64,1)]",
-                  !reducedMotion && "session-film-avatar-float",
-                  agent.thinking && "animate-status-dot"
-                )}
-              >
-                {isPolicy ? (
-                  <title>{`Denied by ${agent.guardName ?? "unknown guard"} — ${receiptPath}`}</title>
-                ) : null}
-              </circle>
-            </g>
-          );
-        })}
-      </g>
-    </PanZoomSVG>
+                  r={AVATAR_RADIUS}
+                  onMouseEnter={() => setHoveredAgentKey(agent.key)}
+                  onMouseLeave={() => setHoveredAgentKey((k) => (k === agent.key ? null : k))}
+                  onClick={() => setPinnedAgentKey((k) => (k === agent.key ? null : agent.key))}
+                  style={!reducedMotion ? avatarFloatCssVars : undefined}
+                  className={cn(
+                    "cursor-pointer",
+                    fillClass,
+                    // Pronounced excursion arcs (mt#3226 SC 4): a spring/
+                    // overshoot easing + longer duration than the plain
+                    // ease-out every other node uses — the avatar's arrival
+                    // reads as WEIGHT settling, not a linear glide.
+                    !reducedMotion &&
+                      "transition-[cx,cy] duration-500 [transition-timing-function:cubic-bezier(0.34,1.56,0.64,1)]",
+                    !reducedMotion && "session-film-avatar-float",
+                    agent.thinking && "animate-status-dot"
+                  )}
+                >
+                  {isPolicy ? (
+                    <title>{`Denied by ${agent.guardName ?? "unknown guard"} — ${receiptPath}`}</title>
+                  ) : null}
+                </circle>
+              </g>
+            );
+          })}
+        </g>
+      </PanZoomSVG>
       {/* Working click -> visible detail affordance (mt#3231 SC 6 / AT 6):
           `onSelectEntity` fired in v1.1 with nothing downstream — this panel
           IS the consumer. Rendered as an HTML overlay (not SVG) sibling to

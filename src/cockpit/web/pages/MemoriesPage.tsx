@@ -186,7 +186,8 @@ export const COHORT_DEFS: CohortDef[] = [
   {
     id: "handoffs",
     label: "Handoffs",
-    apply: () => writeMemoriesUrl({ ...clearFilterCohortKeys(), [memFilterKey("tags")]: "handoff" }),
+    apply: () =>
+      writeMemoriesUrl({ ...clearFilterCohortKeys(), [memFilterKey("tags")]: "handoff" }),
     isActive: (s) => isPlainView(s) && readMemFilter(s, "tags") === "handoff",
   },
   {
@@ -392,8 +393,12 @@ function FacetsRail({
 
   const payload = query.data.payload as MemoriesFacetsPayload;
   const flatVisible = payload.flat.slice(0, FLAT_TAG_DISPLAY_LIMIT);
-  const semanticNamespaces = payload.namespaces.filter((ns) => !PROVENANCE_NAMESPACES.has(ns.namespace));
-  const provenanceNamespaces = payload.namespaces.filter((ns) => PROVENANCE_NAMESPACES.has(ns.namespace));
+  const semanticNamespaces = payload.namespaces.filter(
+    (ns) => !PROVENANCE_NAMESPACES.has(ns.namespace)
+  );
+  const provenanceNamespaces = payload.namespaces.filter((ns) =>
+    PROVENANCE_NAMESPACES.has(ns.namespace)
+  );
 
   if (flatVisible.length === 0 && payload.namespaces.length === 0) return null;
 
@@ -425,67 +430,67 @@ function FacetsRail({
   return (
     <div className="border-b border-border py-2" data-testid="facets-rail">
       <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1">
-      {flatVisible.length > 0 && (
-        <div className="flex flex-wrap gap-1">
-          {flatVisible.map((f) => (
-            <FacetChip
-              key={f.tag}
-              tag={f.tag}
-              count={f.count}
-              label={f.tag}
-              active={activeTags.includes(f.tag)}
-              onClick={() => toggleTag(f.tag)}
-            />
-          ))}
-        </div>
-      )}
-      {semanticNamespaces.map((ns) => (
-        <div key={ns.namespace} className="flex flex-wrap items-center gap-1">
-          <span className="text-[10px] uppercase tracking-wide text-muted-foreground mr-0.5">
-            {ns.namespace}
-          </span>
-          {ns.tags.map((f) => (
-            <FacetChip
-              key={f.tag}
-              tag={f.tag}
-              count={f.count}
-              label={f.tag.slice(ns.namespace.length + 1)}
-              active={activeTags.includes(f.tag)}
-              onClick={() => toggleTag(f.tag)}
-            />
-          ))}
-        </div>
-      ))}
-      {provenanceNamespaces.length > 0 && (
-        <div>
-          <button
-            type="button"
-            onClick={() => setShowProvenance((v) => !v)}
-            className="text-[10px] text-muted-foreground underline underline-offset-2"
-          >
-            {showProvenance ? "Hide" : "Show"} provenance tags (
-            {provenanceNamespaces.reduce((sum, ns) => sum + ns.totalCount, 0)})
-          </button>
-          {showProvenance &&
-            provenanceNamespaces.map((ns) => (
-              <div key={ns.namespace} className="flex flex-wrap items-center gap-1 mt-1">
-                <span className="text-[10px] uppercase tracking-wide text-muted-foreground mr-0.5">
-                  {ns.namespace}
-                </span>
-                {ns.tags.map((f) => (
-                  <FacetChip
-                    key={f.tag}
-                    tag={f.tag}
-                    count={f.count}
-                    label={f.tag.slice(ns.namespace.length + 1)}
-                    active={activeTags.includes(f.tag)}
-                    onClick={() => toggleTag(f.tag)}
-                  />
-                ))}
-              </div>
+        {flatVisible.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {flatVisible.map((f) => (
+              <FacetChip
+                key={f.tag}
+                tag={f.tag}
+                count={f.count}
+                label={f.tag}
+                active={activeTags.includes(f.tag)}
+                onClick={() => toggleTag(f.tag)}
+              />
             ))}
-        </div>
-      )}
+          </div>
+        )}
+        {semanticNamespaces.map((ns) => (
+          <div key={ns.namespace} className="flex flex-wrap items-center gap-1">
+            <span className="text-[10px] uppercase tracking-wide text-muted-foreground mr-0.5">
+              {ns.namespace}
+            </span>
+            {ns.tags.map((f) => (
+              <FacetChip
+                key={f.tag}
+                tag={f.tag}
+                count={f.count}
+                label={f.tag.slice(ns.namespace.length + 1)}
+                active={activeTags.includes(f.tag)}
+                onClick={() => toggleTag(f.tag)}
+              />
+            ))}
+          </div>
+        ))}
+        {provenanceNamespaces.length > 0 && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowProvenance((v) => !v)}
+              className="text-[10px] text-muted-foreground underline underline-offset-2"
+            >
+              {showProvenance ? "Hide" : "Show"} provenance tags (
+              {provenanceNamespaces.reduce((sum, ns) => sum + ns.totalCount, 0)})
+            </button>
+            {showProvenance &&
+              provenanceNamespaces.map((ns) => (
+                <div key={ns.namespace} className="flex flex-wrap items-center gap-1 mt-1">
+                  <span className="text-[10px] uppercase tracking-wide text-muted-foreground mr-0.5">
+                    {ns.namespace}
+                  </span>
+                  {ns.tags.map((f) => (
+                    <FacetChip
+                      key={f.tag}
+                      tag={f.tag}
+                      count={f.count}
+                      label={f.tag.slice(ns.namespace.length + 1)}
+                      active={activeTags.includes(f.tag)}
+                      onClick={() => toggleTag(f.tag)}
+                    />
+                  ))}
+                </div>
+              ))}
+          </div>
+        )}
       </div>
     </div>
   );

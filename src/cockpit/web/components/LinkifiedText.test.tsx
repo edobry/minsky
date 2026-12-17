@@ -39,7 +39,10 @@ const originalFetch = global.fetch;
 
 /** No label resolves; the reference must still render its matched text. */
 function silentLabelChannel() {
-  global.fetch = mock(async () => ({ ok: true, json: async () => ({}) })) as unknown as typeof fetch;
+  global.fetch = mock(async () => ({
+    ok: true,
+    json: async () => ({}),
+  })) as unknown as typeof fetch;
 }
 
 /** The label channel answers, so the appendLabel/aria-label split is testable. */

@@ -175,7 +175,9 @@ describe("consequence drives the weight step, not the tool name", () => {
     // of effect, so this must look like the changed case, not the no-op case.
     const unpaired = nameClasses(STATUS_SET, { taskId: "mt#4437" });
     expect(unpaired).toContain("font-semibold");
-    expect(unpaired).not.toBe(nameClasses(STATUS_SET, { taskId: "mt#4437" }, { content: UNCHANGED }));
+    expect(unpaired).not.toBe(
+      nameClasses(STATUS_SET, { taskId: "mt#4437" }, { content: UNCHANGED })
+    );
   });
 
   test("an ERRORED call is not treated as a no-op", () => {
@@ -189,7 +191,9 @@ describe("consequence drives the weight step, not the tool name", () => {
       { content: "boom", isError: true }
     );
     expect(errored).toContain("text-destructive");
-    expect(errored).not.toBe(nameClasses(STATUS_SET, { taskId: "mt#4437" }, { content: UNCHANGED }));
+    expect(errored).not.toBe(
+      nameClasses(STATUS_SET, { taskId: "mt#4437" }, { content: UNCHANGED })
+    );
   });
 
   test("a payload carrying no delta keeps capability weight", () => {

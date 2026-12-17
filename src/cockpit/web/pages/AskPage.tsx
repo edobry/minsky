@@ -46,10 +46,7 @@ import { ErrorState } from "../components/ErrorState";
 import { CopyId } from "../components/CopyId";
 import { useTabs } from "../lib/tabs";
 import { EntityThreadPanel } from "../widgets/EntityThreadPanel";
-import {
-  ResolveProposalCard,
-  RESOLVE_PROPOSAL_SURFACE,
-} from "../components/ResolveProposalCard";
+import { ResolveProposalCard, RESOLVE_PROPOSAL_SURFACE } from "../components/ResolveProposalCard";
 
 export function AskPage() {
   const { id } = useParams<{ id: string }>();

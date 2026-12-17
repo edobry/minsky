@@ -32,11 +32,7 @@ function parseViewBox(vb: string): { x: number; y: number; w: number; h: number 
 
 function renderPanZoom(children?: React.ReactNode) {
   return render(
-    <PanZoomSVG
-      boardWidth={1280}
-      boardHeight={820}
-      ariaLabel="Test schematic"
-    >
+    <PanZoomSVG boardWidth={1280} boardHeight={820} ariaLabel="Test schematic">
       {children ?? <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />}
     </PanZoomSVG>
   );
@@ -294,7 +290,17 @@ describe("PanZoomSVG — aspect-ratio stability", () => {
 // ---------------------------------------------------------------------------
 
 function mockRect(width: number, height: number): DOMRect {
-  return { width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0, toJSON() {} } as DOMRect;
+  return {
+    width,
+    height,
+    top: 0,
+    left: 0,
+    right: width,
+    bottom: height,
+    x: 0,
+    y: 0,
+    toJSON() {},
+  } as DOMRect;
 }
 
 interface FakeTimerEntry {
@@ -311,7 +317,12 @@ class FakeClock {
 
   setTimeout = ((cb: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
     const id = this.nextId++;
-    this.timers.push({ id, due: this.nowMs + Math.max(0, delay ?? 0), cb: () => cb(...args), intervalMs: null });
+    this.timers.push({
+      id,
+      due: this.nowMs + Math.max(0, delay ?? 0),
+      cb: () => cb(...args),
+      intervalMs: null,
+    });
     return id as unknown as ReturnType<typeof globalThis.setTimeout>;
   }) as typeof globalThis.setTimeout;
 
@@ -353,7 +364,9 @@ class FakeClock {
       }
       next.cb();
       if (++guard > 100_000) {
-        throw new Error("FakeClock.advance: exceeded max timer iterations (possible infinite timer loop)");
+        throw new Error(
+          "FakeClock.advance: exceeded max timer iterations (possible infinite timer loop)"
+        );
       }
     }
     this.nowMs = target;
@@ -395,7 +408,9 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
   describe("PanZoomSVG — ambient drift", () => {
     test("no ambient-drift marker when the prop is omitted (the plain fit-and-hold framing)", () => {
       renderPanZoom();
-      expect(screen.getByTestId("pan-zoom-svg-container").getAttribute("data-ambient-drift")).toBeNull();
+      expect(
+        screen.getByTestId("pan-zoom-svg-container").getAttribute("data-ambient-drift")
+      ).toBeNull();
     });
 
     test("no ambient-drift marker when explicitly disabled", () => {
@@ -409,7 +424,9 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />
         </PanZoomSVG>
       );
-      expect(screen.getByTestId("pan-zoom-svg-container").getAttribute("data-ambient-drift")).toBeNull();
+      expect(
+        screen.getByTestId("pan-zoom-svg-container").getAttribute("data-ambient-drift")
+      ).toBeNull();
     });
 
     test("the ambient-drift marker is present when enabled", () => {
@@ -478,7 +495,8 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />
         </PanZoomSVG>
       );
-      screen.getByTestId("pan-zoom-svg-container").getBoundingClientRect = () => mockRect(1280, 820);
+      screen.getByTestId("pan-zoom-svg-container").getBoundingClientRect = () =>
+        mockRect(1280, 820);
       screen.getByTestId("pan-zoom-svg").getBoundingClientRect = () => mockRect(1280, 820);
       act(() => clock.advance(250));
       const midEaseAlone = screen.getByTestId("pan-zoom-svg").getAttribute("viewBox") ?? "";
@@ -501,7 +519,8 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />
         </PanZoomSVG>
       );
-      screen.getByTestId("pan-zoom-svg-container").getBoundingClientRect = () => mockRect(1280, 820);
+      screen.getByTestId("pan-zoom-svg-container").getBoundingClientRect = () =>
+        mockRect(1280, 820);
       screen.getByTestId("pan-zoom-svg").getBoundingClientRect = () => mockRect(1280, 820);
       act(() => clock.advance(250));
       const midEaseWithDrift = screen.getByTestId("pan-zoom-svg").getAttribute("viewBox") ?? "";
@@ -561,7 +580,11 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           boardWidth={1280}
           boardHeight={820}
           ariaLabel="Test schematic"
-          growingBounds={{ bounds: { minX: 0, minY: 0, maxX: 100, maxY: 100 }, padding: 10, easeMs: 0 }}
+          growingBounds={{
+            bounds: { minX: 0, minY: 0, maxX: 100, maxY: 100 },
+            padding: 10,
+            easeMs: 0,
+          }}
         >
           <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />
         </PanZoomSVG>
@@ -589,7 +612,11 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           boardWidth={1280}
           boardHeight={820}
           ariaLabel="Test schematic"
-          growingBounds={{ bounds: { minX: 500, minY: 500, maxX: 600, maxY: 600 }, padding: 20, easeMs: 500 }}
+          growingBounds={{
+            bounds: { minX: 500, minY: 500, maxX: 600, maxY: 600 },
+            padding: 20,
+            easeMs: 500,
+          }}
         >
           <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />
         </PanZoomSVG>
@@ -619,7 +646,11 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           boardWidth={1280}
           boardHeight={820}
           ariaLabel="Test schematic"
-          growingBounds={{ bounds: { minX: 0, minY: 0, maxX: 100, maxY: 100 }, padding: 10, easeMs: 0 }}
+          growingBounds={{
+            bounds: { minX: 0, minY: 0, maxX: 100, maxY: 100 },
+            padding: 10,
+            easeMs: 0,
+          }}
         >
           <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />
         </PanZoomSVG>
@@ -650,7 +681,11 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           boardWidth={1280}
           boardHeight={820}
           ariaLabel="Test schematic"
-          growingBounds={{ bounds: { minX: 500, minY: 500, maxX: 600, maxY: 600 }, padding: 20, easeMs: 500 }}
+          growingBounds={{
+            bounds: { minX: 500, minY: 500, maxX: 600, maxY: 600 },
+            padding: 20,
+            easeMs: 500,
+          }}
         >
           <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />
         </PanZoomSVG>
@@ -940,7 +975,9 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           boardWidth={BOARD_W}
           boardHeight={BOARD_H}
           ariaLabel="Test schematic"
-          ambientDrift={opts.ambient ? { enabled: true, amplitudePx: 10, periodMs: 14_000 } : undefined}
+          ambientDrift={
+            opts.ambient ? { enabled: true, amplitudePx: 10, periodMs: 14_000 } : undefined
+          }
           growingBounds={
             withGrowing
               ? {
@@ -962,7 +999,8 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
       return { ...result, container, svg };
     }
 
-    const currentVB = () => parseViewBox(screen.getByTestId("pan-zoom-svg").getAttribute("viewBox") ?? "");
+    const currentVB = () =>
+      parseViewBox(screen.getByTestId("pan-zoom-svg").getAttribute("viewBox") ?? "");
     const center = (vb: { x: number; y: number; w: number; h: number }) => ({
       x: vb.x + vb.w / 2,
       y: vb.y + vb.h / 2,
@@ -991,8 +1029,14 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
       vb: { x: number; y: number; w: number; h: number },
       bounds: { minX: number; minY: number; maxX: number; maxY: number }
     ): { x: number; y: number } {
-      const overlapX = Math.max(0, Math.min(vb.x + vb.w, bounds.maxX) - Math.max(vb.x, bounds.minX));
-      const overlapY = Math.max(0, Math.min(vb.y + vb.h, bounds.maxY) - Math.max(vb.y, bounds.minY));
+      const overlapX = Math.max(
+        0,
+        Math.min(vb.x + vb.w, bounds.maxX) - Math.max(vb.x, bounds.minX)
+      );
+      const overlapY = Math.max(
+        0,
+        Math.min(vb.y + vb.h, bounds.maxY) - Math.max(vb.y, bounds.minY)
+      );
       return { x: overlapX / vb.w, y: overlapY / vb.h };
     }
 
@@ -1116,7 +1160,8 @@ describe("PanZoomSVG — timer-driven camera effects (fake clock, mt#3247 R1)", 
           <rect data-testid="inner-rect" x="0" y="0" width="100" height="100" />
         </PanZoomSVG>
       );
-      screen.getByTestId("pan-zoom-svg-container").getBoundingClientRect = () => mockRect(BOARD_W, BOARD_H);
+      screen.getByTestId("pan-zoom-svg-container").getBoundingClientRect = () =>
+        mockRect(BOARD_W, BOARD_H);
       screen.getByTestId("pan-zoom-svg").getBoundingClientRect = () => mockRect(BOARD_W, BOARD_H);
 
       fireEvent.click(screen.getByRole("button", { name: /reset/i }));

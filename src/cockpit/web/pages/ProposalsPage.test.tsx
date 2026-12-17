@@ -162,7 +162,9 @@ describe("ProposalsPage", () => {
 
   test("a proposal matching no run window renders under 'No matching run record'", async () => {
     stubFetch(() => ({
-      runs: [run({ startedAt: "2026-07-31T06:46:37.267Z", finishedAt: "2026-07-31T06:47:23.464Z" })],
+      runs: [
+        run({ startedAt: "2026-07-31T06:46:37.267Z", finishedAt: "2026-07-31T06:47:23.464Z" }),
+      ],
       proposals: [proposal({ taskId: "mt#3419", createdAt: "2026-07-31T01:29:30.288Z" })],
     }));
 

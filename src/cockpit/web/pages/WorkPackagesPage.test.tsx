@@ -138,9 +138,7 @@ describe("WorkPackagesPage", () => {
   test("empty pool renders the empty-state lines, not rows", async () => {
     stubFetch([]);
     renderPage();
-    await waitFor(() =>
-      expect(screen.getByText("No packages open for claiming.")).toBeTruthy()
-    );
+    await waitFor(() => expect(screen.getByText("No packages open for claiming.")).toBeTruthy());
     expect(screen.getByText("Nothing is claimed right now.")).toBeTruthy();
   });
 });
