@@ -164,3 +164,57 @@ export function assessBuildIdentity(
 export function buildIdentityIsConfirmed(assessment: BuildIdentityAssessment): boolean {
   return assessment.identity === "confirmed";
 }
+
+/**
+ * Answers "is `ancestor` contained in `descendant`'s history?" — true, false,
+ * or null when it cannot tell (unknown commit, no repository). Injected so
+ * {@link assessBuildIdentityContaining} stays free of git.
+ */
+export type CommitContainmentCheck = (
+  ancestor: string,
+  descendant: string
+) => Promise<boolean | null>;
+
+/**
+ * {@link assessBuildIdentity} for a target that runs whatever the checkout
+ * held at start-up (a `local` deploy target, mt#5327).
+ *
+ * There a later commit is not a different change's deployment: a process
+ * started after two more merges still runs yours. So a `mismatch` is re-checked
+ * for containment, and becomes `confirmed` when the running commit includes
+ * the expected one. A `mismatch` that survives means the running build does NOT
+ * contain the change — the checkout was not updated, or the process was not
+ * restarted.
+ */
+export async function assessBuildIdentityContaining(
+  record: Pick<DeploymentRecord, "commitHash" | "imageDigest">,
+  expectCommitSha: string | undefined,
+  contains: CommitContainmentCheck
+): Promise<BuildIdentityAssessment> {
+  const direct = assessBuildIdentity(record, expectCommitSha);
+  if (direct.identity !== "mismatch" || record.commitHash === null || !expectCommitSha) {
+    return direct;
+  }
+  const expected = expectCommitSha.trim();
+  const included = await contains(expected, record.commitHash);
+  if (included === true) {
+    return {
+      identity: "confirmed",
+      reason: `The running build is commit ${record.commitHash}, which contains the expected ${expected}.`,
+    };
+  }
+  if (included === null) {
+    return {
+      identity: "indeterminate",
+      reason:
+        `The running build is commit ${record.commitHash}, not ${expected}, and whether it ` +
+        "contains that commit could not be checked (unknown commit locally, or no repository).",
+    };
+  }
+  return {
+    identity: "mismatch",
+    reason:
+      `The running build is commit ${record.commitHash}, which does NOT contain ${expected}. ` +
+      "Update the checkout and restart the process.",
+  };
+}

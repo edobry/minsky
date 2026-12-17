@@ -386,6 +386,18 @@ describe("webhook handler", () => {
 
     await webhookPromise;
   });
+
+  test("/health reports which build is answering (mt#5327)", async () => {
+    const healthRes = await fetch(`${baseUrl}/health`);
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as Record<string, unknown>;
+    expect(healthBody["service"]).toBe("minsky-reviewer");
+    // The test runs inside a git checkout, so HEAD resolves to a full SHA.
+    expect(healthBody["commit"]).toMatch(/^[0-9a-f]{40}$/);
+    expect(Number.isNaN(Date.parse(String(healthBody["startedAt"])))).toBe(false);
+    expect(typeof healthBody["host"]).toBe("string");
+    expect((healthBody["host"] as string).length > 0).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------

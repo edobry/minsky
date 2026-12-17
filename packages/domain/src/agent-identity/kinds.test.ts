@@ -8,6 +8,8 @@ describe("normalizeClientInfoNameToKind", () => {
   const cases: Array<[string | undefined, (typeof KNOWN_KINDS)[keyof typeof KNOWN_KINDS]]> = [
     // Empirically verified (mt#953 live capture)
     ["claude-code", KNOWN_KINDS.CLAUDE_CODE],
+    // Claude desktop app's own connection (mt#5326, observed in its mcp-server log)
+    ["claude-ai", KNOWN_KINDS.CLAUDE_DESKTOP],
     // OpenAI Codex variants
     ["codex-tui", KNOWN_KINDS.CODEX],
     ["codex_vscode", KNOWN_KINDS.CODEX],

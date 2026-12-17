@@ -31,7 +31,10 @@ import {
   resolveAdapter,
   resolveDeploymentConfig,
   assessBuildIdentity,
+  assessBuildIdentityContaining,
+  gitCommitContains,
   type BuildIdentity,
+  type BuildIdentityAssessment,
   type DeploymentRecord,
 } from "../../deployment/index";
 
@@ -94,6 +97,16 @@ export interface SessionPrDrivePostMergeDependencies {
     service: string,
     options: { timeoutSeconds?: number; pollIntervalSeconds?: number; notBefore?: string }
   ) => Promise<DeploymentRecord>;
+  /**
+   * Test seam: judge whether `deployment` carries `mergedCommitSha`. Defaults
+   * to {@link defaultAssessIdentity}, which accepts a containing commit for a
+   * `local` target (mt#5327) and requires an exact match everywhere else.
+   */
+  assessIdentity?: (
+    service: string,
+    deployment: DeploymentRecord,
+    mergedCommitSha: string | undefined
+  ) => Promise<BuildIdentityAssessment>;
 }
 
 export interface SessionPrDrivePostMergeResult {
@@ -133,6 +146,29 @@ export interface SessionPrDrivePostMergeResult {
   deployBoundApplied: boolean;
 }
 
+/**
+ * A `local` target runs whatever its checkout held at start-up, so a later
+ * commit that contains the merge carries it (mt#5327). Every other platform
+ * keeps the exact-match judgement. A service whose config cannot be loaded
+ * gets the exact-match judgement too, which is the stricter of the two.
+ */
+async function defaultAssessIdentity(
+  service: string,
+  deployment: DeploymentRecord,
+  mergedCommitSha: string | undefined
+): Promise<BuildIdentityAssessment> {
+  let platform: string | null = null;
+  try {
+    platform = (await resolveDeploymentConfig(service)).config.platform;
+  } catch {
+    // intentional-swallow: no loadable config means no local target; exact match applies.
+    platform = null;
+  }
+  return platform === "local"
+    ? assessBuildIdentityContaining(deployment, mergedCommitSha, gitCommitContains)
+    : assessBuildIdentity(deployment, mergedCommitSha);
+}
+
 async function defaultWaitForDeployment(
   service: string,
   options: { timeoutSeconds?: number; pollIntervalSeconds?: number; notBefore?: string }
@@ -153,6 +189,7 @@ export async function sessionPrDrivePostMerge(
 ): Promise<SessionPrDrivePostMergeResult> {
   const listAvailableServices = deps.listAvailableServices ?? listServicesWithDeployConfig;
   const waitForDeployment = deps.waitForDeployment ?? defaultWaitForDeployment;
+  const assessIdentity = deps.assessIdentity ?? defaultAssessIdentity;
 
   try {
     let services: string[];
@@ -270,7 +307,7 @@ export async function sessionPrDrivePostMerge(
       // mt#4583: per-service, because services deploy independently — one can
       // carry this merge while another is still serving a neighbour's build,
       // and a single aggregate verdict would hide that.
-      const identity = assessBuildIdentity(deployment, params.mergedCommitSha);
+      const identity = await assessIdentity(service, deployment, params.mergedCommitSha);
       results.push({
         service,
         deployment,

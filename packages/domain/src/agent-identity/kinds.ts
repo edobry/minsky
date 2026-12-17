@@ -11,6 +11,7 @@
  */
 export const KNOWN_KINDS = {
   CLAUDE_CODE: "com.anthropic.claude-code",
+  CLAUDE_DESKTOP: "com.anthropic.claude-desktop",
   CODEX: "com.openai.codex",
   CURSOR: "com.cursor.cursor",
   ZED: "app.zed.zed",
@@ -29,6 +30,10 @@ export type KnownKind = (typeof KNOWN_KINDS)[keyof typeof KNOWN_KINDS];
 const CLIENT_INFO_NAME_TO_KIND: Record<string, KnownKind> = {
   // Claude Code — empirically confirmed from live capture (mt#953)
   "claude-code": KNOWN_KINDS.CLAUDE_CODE,
+  // Claude desktop app's own MCP connection — observed in its mcp-server log
+  // (mt#5326). Distinct kind because one connection serves every Code-tab
+  // conversation in the app, so its calls carry no conversation identity.
+  "claude-ai": KNOWN_KINDS.CLAUDE_DESKTOP,
   // OpenAI Codex — from OpenAI docs
   "codex-tui": KNOWN_KINDS.CODEX,
   codex_vscode: KNOWN_KINDS.CODEX,
