@@ -29,7 +29,7 @@
  *
  * ## Why the compiler, not the globs
  *
- * The file set comes from `tsgo --listFiles`, not from parsing each tsconfig's
+ * The file set comes from `tsgo --listFilesOnly`, not from parsing each tsconfig's
  * `include`/`exclude`. TypeScript's program contains files reached by IMPORT
  * from an included file, not just files matching `include` — and that
  * distinction is load-bearing here, not academic. mt#3102's finding was
@@ -37,8 +37,13 @@
  * `src/` while its TEST files were not; a glob-only check would have called the
  * whole tree uncovered and buried the real signal in false positives.
  *
- * Cost: ~6.5s for all projects sequentially (measured 2026-08-06; the slowest
- * single project is ~1.1s). Cheap enough to run as its own CI step.
+ * `--listFilesOnly`, not `--listFiles`: both build the same program and print
+ * the same list (byte-identical sorted output on the root, cockpit-web and
+ * scripts projects, 2026-12-17), but `--listFiles` also TYPE-CHECKS it. The
+ * typecheck steps own correctness and this script ignores diagnostics and exit
+ * codes, so that check was pure cost: it made this step re-typecheck every
+ * project CI had just typechecked, 18-29s per CI run (mt#5330). Measured
+ * locally per project: 1.2-1.5s with `--listFiles`, 0.2-0.4s without.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -284,7 +289,7 @@ export function listProjectFiles(project: string, repoRoot: string = REPO_ROOT):
   // whole job is to be trustworthy. Resolved explicitly rather than via PATH
   // because this is a spawned process, not a `bun run` script.
   const out = runCapture(
-    [tsgoBinary(repoRoot), "--noEmit", "--listFiles", "-p", project],
+    [tsgoBinary(repoRoot), "--noEmit", "--listFilesOnly", "-p", project],
     repoRoot
   );
   const prefix = `${repoRoot}/`;
