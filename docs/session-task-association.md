@@ -4,7 +4,7 @@ This document describes the new session task association management functionalit
 
 ## Overview
 
-When a task is migrated from one backend to another (e.g., from `md#123` to `mt#NNNN`), any sessions associated with the old task ID should be automatically updated to reference the new task ID. This prevents merge failures and maintains proper session-to-task relationships.
+When a task is migrated from one backend to another (e.g., from `md#NNNN` to `mt#NNNN`), any sessions associated with the old task ID should be automatically updated to reference the new task ID. This prevents merge failures and maintains proper session-to-task relationships.
 
 ## Core Functionality
 
@@ -31,8 +31,8 @@ The task migration command (`TasksMigrateBackendCommand`) now automatically:
 ```typescript
 import { updateSessionTaskAssociation } from "../domain/session/session-task-association";
 
-// Update sessions from md#123 to mt#NNNN
-const result = await updateSessionTaskAssociation("md#123", "mt#NNNN", {
+// Update sessions from md#NNNN to mt#NNNN
+const result = await updateSessionTaskAssociation("md#NNNN", "mt#NNNN", {
   dryRun: false, // Set to true for preview mode
 });
 
@@ -56,7 +56,7 @@ minsky tasks migrate-backend --to minsky --execute
 
 Sessions store task IDs in plain format (e.g., "123") without backend prefixes. The association module handles the conversion:
 
-- Input: Qualified task IDs (e.g., "md#123", "mt#NNNN")
+- Input: Qualified task IDs (e.g., "md#NNNN", "mt#NNNN")
 - Storage: Plain local IDs (e.g., "123")
 - The module extracts local IDs using `extractLocalId()` from task-id utils
 

@@ -294,7 +294,7 @@ Applies to every secret sink: `gh secret set`, `railway variable set`, `config_c
 
 ### Containment runbook (when a credential does leak)
 
-This order works in ~2 minutes and should not be re-derived under pressure — the
+This order took ~2 minutes in a past containment and should not be re-derived under pressure — the
 moment a leak is discovered is exactly when the temptation to print a value to "check which one it
 is" is highest:
 

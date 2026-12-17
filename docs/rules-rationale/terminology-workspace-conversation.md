@@ -97,12 +97,12 @@ row anywhere and document the concept as a qualified variant of the conversation
 noun instead gives the rule's fourth row, this file, and ADR-022 the word "drive", and the
 stage-2 identifier rename's marker set and file manifests use it too.
 
-The fourth sense is **drive** (principal decision, 2026-09-11).
+The fourth sense is **drive** (a principal decision).
 
 ## Cross-references
 
 - `docs/architecture/adr-022-session-vs-conversation-terminology.md` — the ADR this rule
-  operationalizes (Accepted 2026-07-06; amended 2026-09-04).
+  operationalizes (Accepted).
 - `cockpit-deeplinks.mdc` — the `minsky://` URI format; its `session` row notes the
   URI-type/route divergence this rule generalizes.
 - The terminology epic's prerequisite tiers (branded ids, id-space hardening, conversation
@@ -112,4 +112,4 @@ The fourth sense is **drive** (principal decision, 2026-09-11).
 - ADR-047 — the driver/transport split (`DriverTransport`, `ClaudeStreamJsonTransport`).
 - Not handled yet: retiring the frozen `mcp-session-id`/`McpSessionId` artifact, which waits on
   the MCP SDK pin upgrading past the 2026-07-28 revision.
-- The principal decided the drive's owned noun as "drive" (2026-09-11).
+- The drive's owned noun, "drive", is a principal decision.

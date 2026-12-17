@@ -7,7 +7,7 @@ re-investigate from scratch.
 
 ## mt#2662: local `bun test` red, CI `bun run test` green, identical commit, same day
 
-### Observation
+### Observation (PR #1817, 2026-07-07)
 
 A local run of `src/mcp/subagent-dispatch-tracker.test.ts`
 against the exact content of main's HEAD (commit `05547b401`) reproduced 6 failing
@@ -432,7 +432,8 @@ order-dependent tests. They were fixed one at a time and a different cluster app
 the setting is off deliberately rather than blocking the Bun upgrade on an open-ended sweep.
 
 Not handled yet: fixing the order-dependent population, restoring `true`, and adding a CI seed
-rotation so the next order-dependence fails loudly instead of lying dormant.
+rotation so the next order-dependence fails loudly instead of lying dormant. Escalate if this is
+still open 10 days after the Bun 1.3.14 upgrade merged.
 
 **Write order-independent tests anyway.** The four failure shapes found, as a checklist for what to
 avoid:

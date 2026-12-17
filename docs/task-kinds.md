@@ -501,7 +501,7 @@ bun scripts/migrate-task-kinds.ts --verbose
 
 ## Reclassification of originating incidents
 
-The following tasks are classified as `kind: "umbrella"`:
+The following tasks are classified as `kind: "umbrella"` (statuses as of the last update to this table):
 
 | Title                                         | Status   |
 | --------------------------------------------- | -------- |
