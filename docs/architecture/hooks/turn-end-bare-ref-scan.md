@@ -126,7 +126,7 @@ between tools — `memory_create` answers `{ id: <uuid>, shortId: "mem#NNNN" }`
 while `refs_status` answers `{ id: "mem#NNNN", uuid: <uuid> }`. A short id seen
 bound to two different UUIDs is dropped rather than guessed.
 
-### Why this needs no ask
+### Why this needed no ask
 
 It retires no class and changes no posture — `bare-short-id` stays LIVE and
 still fires on 20 of the 43 lifetime fires. It narrows the matcher, which is the
