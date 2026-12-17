@@ -38,7 +38,7 @@ import {
   type ReadinessResult,
 } from "@minsky/domain/persistence/readiness-probe";
 import { buildMcpHealthResponse, type McpRuntimeIdentity } from "../../mcp/health-payload";
-import { resolveHeadCommit, resolveMinskyHomeDir } from "../../mcp/daemon-state";
+import { resolveHeadCommit } from "../../mcp/daemon-state";
 import { resolveDeeplinkBridge } from "../../mcp/deeplink-bridge";
 import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
@@ -713,11 +713,13 @@ async function startHttpServer(
   }
 
   // mt#5336: read once, here at boot. A later checkout must not change what
-  // `/health` reports, because the running code does not change with it. The
-  // HEAD resolver is the one the daemon state file records `startCommit` with,
-  // so the two never disagree about what this process loaded.
+  // `/health` reports, because the running code does not change with it.
+  // Resolved from THIS module's directory, not `resolveMinskyHomeDir()`: that
+  // prefers `MINSKY_HOME` or the global-install symlink, which names a checkout
+  // the running code need not have come from (a session workspace, a worktree).
+  // A bundle or container with no `.git` above it reports no commit.
   const runtimeIdentity: McpRuntimeIdentity = {
-    commit: resolveHeadCommit(resolveMinskyHomeDir()),
+    commit: resolveHeadCommit(import.meta.dir),
     // `timeOrigin` is the process start in epoch ms, not this route's registration.
     startedAt: new Date(performance.timeOrigin).toISOString(),
   };

@@ -227,6 +227,7 @@ import {
   identityForServiceDir,
   type ServiceIdentity,
 } from "../packages/domain/src/deployment/health-identity";
+import { isLoopbackUrl } from "../packages/domain/src/deployment/loopback";
 // mt#3921 — the verdict scorer lives outside this file because this file calls
 // main() at module scope; a test cannot import it without running the monitor.
 import {
@@ -1644,17 +1645,28 @@ async function checkService(svc: ServiceDef, railwayToken: string | null): Promi
 
   // A service with no configured health endpoint has nothing to probe — that
   // is a design fact, not a failure to observe one.
-  const healthOutcome: CheckOutcome = svc.healthUrl ? "ok" : "not-applicable";
-  let healthDetail: string | null = svc.healthUrl ? null : "no healthUrl configured";
+  //
+  // mt#5336: so does a loopback-only URL (the local MCP daemon). This monitor
+  // runs on a GitHub runner, where 127.0.0.1 is the RUNNER — a probe would
+  // describe it, never the service, and fail forever. `not-applicable` is
+  // silence: it raises no alert and observes no recovery.
+  const loopbackOnly = svc.healthUrl !== null && isLoopbackUrl(svc.healthUrl);
+  const probeUrl = loopbackOnly ? null : svc.healthUrl;
+  const healthOutcome: CheckOutcome = probeUrl ? "ok" : "not-applicable";
+  let healthDetail: string | null = probeUrl
+    ? null
+    : loopbackOnly
+      ? `loopback-only healthUrl (${svc.healthUrl}) — reachable only on the machine that runs it; not probed from here`
+      : "no healthUrl configured";
   /** The parsed /health body, reused by check (d) below (mt#1495). */
   let healthBody: unknown = null;
 
-  if (svc.healthUrl) {
+  if (probeUrl) {
     // mt#3148: resolve the expected identity from the service DIRECTORY name
     // (they differ — `services/cockpit` emits `minsky-cockpit`). Null for a
     // service with no identifiable endpoint, which skips the assertion rather
     // than failing it.
-    const probe = await probeHealth(svc.healthUrl, identityForServiceDir(svc.name));
+    const probe = await probeHealth(probeUrl, identityForServiceDir(svc.name));
     healthOk = probe.ok;
     healthStatus = probe.statusCode;
     healthError = probe.error;
@@ -1676,10 +1688,10 @@ async function checkService(svc: ServiceDef, railwayToken: string | null): Promi
   // no body to read, and reporting (d) as its own unrunnable check would raise a
   // second alert for one underlying fault. The `check-failed` class de-dups per
   // service, but the detail would name a consequence as if it were a cause.
-  const recoverySummary: CheckSummary = !svc.healthUrl
+  const recoverySummary: CheckSummary = !probeUrl
     ? {
         outcome: "not-applicable",
-        detail: "no healthUrl configured — nothing to read counters from",
+        detail: "health endpoint not probed from here — nothing to read counters from",
         problem: false,
       }
     : !healthOk
@@ -2003,7 +2015,9 @@ async function main(): Promise<void> {
     // Log current state.
     console.log(`  Deploy status: ${result.deployStatus ?? "n/a"}`);
     if (result.deployId) console.log(`  Deploy ID:     ${result.deployId}`);
-    if (svc.healthUrl) {
+    if (svc.healthUrl && isLoopbackUrl(svc.healthUrl)) {
+      console.log(`  Health:        not probed — loopback-only (${svc.healthUrl})`);
+    } else if (svc.healthUrl) {
       console.log(
         `  Health:        HTTP ${result.healthStatus ?? "timeout"} — ${result.healthOk ? "OK" : "FAIL"}`
       );

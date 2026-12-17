@@ -370,9 +370,13 @@ to the process start.
   the start command.
 
 The scheduled post-deploy health monitor keeps probing a local service's
-health URL, and its "health check down" alert names the restart command. Only
-its Railway-deployment and image-registry checks are marked not applicable,
-since they say nothing about a local process.
+health URL when that URL is reachable from elsewhere (the reviewer's tunnel
+host), and its "health check down" alert names the restart command. A
+loopback-only URL (the MCP daemon's `127.0.0.1:48765`) is not probed: the
+monitor runs on a GitHub runner, where loopback is the runner itself, so the
+check is reported not applicable rather than as an outage. Its
+Railway-deployment and image-registry checks are marked not applicable for
+every local service, since they say nothing about a local process.
 
 ## Adding a new platform (Vercel example)
 

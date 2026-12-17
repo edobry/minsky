@@ -22,8 +22,7 @@ import {
   resolveDeploymentConfig,
   type DeploymentRecord,
   type DeploymentWaitResult,
-  assessBuildIdentity,
-  assessBuildIdentityContaining,
+  assessBuildIdentityForPlatform,
   gitCommitContains,
   type LogLine,
 } from "@minsky/domain/deployment";
@@ -306,10 +305,12 @@ export function registerDeploymentCommands(): void {
         // service logs sees both, not just the half that always looks fine.
         // mt#5327: a local target runs whatever the checkout held at start-up,
         // so a LATER commit that contains the merge is the merge deployed.
-        const identity =
-          config.platform === "local"
-            ? await assessBuildIdentityContaining(result, expectCommitSha, gitCommitContains)
-            : assessBuildIdentity(result, expectCommitSha);
+        const identity = await assessBuildIdentityForPlatform(
+          config.platform,
+          result,
+          expectCommitSha,
+          gitCommitContains
+        );
         log.info("deployment.wait-for-latest: complete", {
           service,
           deploymentId: result.id,
