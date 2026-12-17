@@ -70,9 +70,19 @@
  * "fast"), 2 = could not measure (prerequisite absent or the page never
  * produced frames), 1 = a hard failure.
  *
- * Sibling whose CDP shape and preflight this follows:
- * `scripts/verify-peek-resize.ts`.
+ * CDP plumbing, including the focus emulation every tab needs, comes from
+ * `scripts/lib/cdp-tab.ts` (mt#4358).
  */
+import {
+  type CdpTab,
+  cdp,
+  cdpSend,
+  evaluate,
+  openTab,
+  pollUntil,
+  setViewport,
+  sleep,
+} from "./lib/cdp-tab";
 import { preflightCockpit } from "./lib/verify-preflight";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
@@ -106,85 +116,8 @@ const EXIT_INCOMPLETE = 2;
 
 await preflightCockpit({ cockpitUrl: COCKPIT, cdpUrl: CDP });
 
-// --- CDP plumbing (shape follows verify-peek-resize.ts) -------------------
-
-type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-/**
- * Send a CDP command WITHOUT awaiting its ack.
- *
- * This is the whole reason a realistic input rate is reachable — see the header.
- * Ordering is preserved because a WebSocket delivers in order; what is given up
- * is per-message error reporting, which is why every unawaited send here is a
- * `dispatchMouseEvent` (whose failure would show up immediately as a drag that
- * does not move) and never a command whose result is read.
- */
-function cdpSend(ws: WebSocket, method: string, params: Record<string, unknown>): void {
-  ws.send(JSON.stringify({ id: ++msgId, method, params }));
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/**
- * Poll an in-page condition from OUTSIDE, one `Runtime.evaluate` per attempt.
- *
- * Not a style preference — an in-page loop stays pinned to the document that
- * existed when it started, which for a freshly-opened tab is the pre-navigation
- * one (mem#1097). `verify-peek-resize.ts` carries the same helper for the same
- * reason.
- */
-async function pollUntil(
-  ws: WebSocket,
-  expression: string,
-  predicate: (value: string) => boolean,
-  timeoutMs: number
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await evaluate(ws, expression).catch(() => "");
-    if (predicate(value)) return true;
-    await sleep(250);
-  }
-  return false;
-}
+// This script has always polled every 250ms; the shared default is 200ms.
+const POLL_OPTIONS = { intervalMs: 250 };
 
 // Selectors lifted verbatim from `verify-peek-resize.ts` rather than re-derived.
 // The load-bearing one is PEEK_IS_OPEN: it requires the pane to carry real TEXT,
@@ -563,52 +496,15 @@ async function dragAtRate(
 
 // --- Run -----------------------------------------------------------------
 
-async function openTab(): Promise<{ ws: WebSocket; targetId: string }> {
-  const url = `${COCKPIT}/tasks/${encodeURIComponent(TASK_ID)}`;
-  const res = await fetch(`${CDP}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
-  const target = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise<void>((resolve, reject) => {
-    ws.addEventListener("open", () => resolve(), { once: true });
-    ws.addEventListener("error", () => reject(new Error("CDP websocket failed")), { once: true });
-  });
-  return { ws, targetId: target.id };
-}
-
-async function closeTab(targetId: string): Promise<void> {
-  try {
-    await fetch(`${CDP}/json/close/${targetId}`);
-  } catch {
-    // Best-effort teardown; a leaked tab is not worth failing a measurement over.
-  }
-}
-
-let targetId = "";
+let tab: CdpTab | undefined;
 try {
-  const opened = await openTab();
-  const ws = opened.ws;
-  targetId = opened.targetId;
+  tab = await openTab({ cdpUrl: CDP, url: `${COCKPIT}/tasks/${encodeURIComponent(TASK_ID)}` });
+  const ws = tab.ws;
 
-  await cdp(ws, "Runtime.enable");
-  // Tell the page it is focused (mt#4349).
-  //
-  // A tab opened via `PUT /json/new` is not the foreground tab, and Chrome
-  // throttles a backgrounded page. Measured on verify-peek-resize.ts: ~40%
-  // of runs failed with the shell painted and the data query never resolving,
-  // and enabling this took that to 0/20. A throttled tab also renders at a
-  // reduced rAF cadence, which is exactly the quantity this script measures —
-  // so without this, the idle-cadence figure describes the throttle, not the page.
-  await cdp(ws, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {
-    // Older protocol builds may not carry it; the run is still valid, just
-    // subject to the throttling this works around.
-  });
-
-  await cdp(ws, "Emulation.setDeviceMetricsOverride", {
-    width: VIEWPORT.width,
-    height: VIEWPORT.height,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  // openTab has already enabled Runtime and focus emulation (mt#4349). A
+  // throttled background tab also renders at a reduced rAF cadence, which is
+  // exactly the quantity this script measures.
+  await setViewport(ws, VIEWPORT);
 
   // No explicit `Page.navigate` here. `PUT /json/new?<url>` already navigates,
   // and issuing a second navigation to the same URL restarts the load — the app
@@ -616,12 +512,12 @@ try {
   // of this script. `pollUntil` below is what handles the mem#1097 hazard (the
   // tab still being on about:blank at the first evaluate): it polls the live
   // document rather than assuming one navigation has landed.
-  if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000))) {
+  if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000, POLL_OPTIONS))) {
     console.error(
       `SKIP: ${COCKPIT}/tasks/${TASK_ID} never mounted an entity ref to click — ` +
         `nothing to open a peek from. This is an unperformed check, not a passing one.`
     );
-    await closeTab(targetId);
+    await tab.close();
     process.exit(EXIT_INCOMPLETE);
   }
 
@@ -643,27 +539,27 @@ try {
     `(() => { try { localStorage.removeItem("cockpit.peek.width.v1"); } catch (e) {} return "ok"; })()`
   );
   await cdp(ws, "Page.reload").catch(() => {});
-  if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000))) {
+  if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000, POLL_OPTIONS))) {
     console.error("SKIP: the app did not re-mount after clearing the width preference.");
-    await closeTab(targetId);
+    await tab.close();
     process.exit(EXIT_INCOMPLETE);
   }
 
   if ((await evaluate(ws, PEEK_IS_OPEN)) !== "open") {
     if ((await evaluate(ws, CLICK_PAGE_REF)) === "no-entity-ref") {
       console.error("SKIP: no clickable entity ref outside the peek host.");
-      await closeTab(targetId);
+      await tab.close();
       process.exit(EXIT_INCOMPLETE);
     }
   }
 
   // Gate on CONTENT, not on the pane element existing — see PEEK_IS_OPEN above.
-  if (!(await pollUntil(ws, PEEK_IS_OPEN, (v) => v === "open", 20_000))) {
+  if (!(await pollUntil(ws, PEEK_IS_OPEN, (v) => v === "open", 20_000, POLL_OPTIONS))) {
     console.error(
       `SKIP: a peek pane never filled with content within 20s. Measuring an empty ` +
         `pane would report the cheap case as though it were the reported one.`
     );
-    await closeTab(targetId);
+    await tab.close();
     process.exit(EXIT_INCOMPLETE);
   }
 
@@ -679,7 +575,7 @@ try {
     console.error(
       "SKIP: the peek opened but carries no resize divider — this build predates mt#4261."
     );
-    await closeTab(targetId);
+    await tab.close();
     process.exit(EXIT_INCOMPLETE);
   }
 
@@ -764,7 +660,7 @@ try {
           `(samples: ${widths.length}). The drag did not resize anything, so the frame ` +
           `numbers below would describe an idle page. Not reporting them as a measurement.`
       );
-      await closeTab(targetId);
+      await tab.close();
       process.exit(EXIT_INCOMPLETE);
     }
     console.log(
@@ -786,7 +682,7 @@ try {
         `SKIP: the page produced ${probe.frames.length} animation frames during the ` +
           `${hz}Hz drag — nothing to compute a cadence from.`
       );
-      await closeTab(targetId);
+      await tab.close();
       process.exit(EXIT_INCOMPLETE);
     }
 
@@ -842,10 +738,10 @@ try {
   );
   console.log(`Structured results written to ${resultsPath}`);
 
-  await closeTab(targetId);
+  await tab.close();
   process.exit(0);
 } catch (err) {
   console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
-  if (targetId) await closeTab(targetId);
+  if (tab) await tab.close();
   process.exit(1);
 }

@@ -13,6 +13,10 @@
 // conversation whose FIRST labelling turn starts one workspace still takes that
 // task's title, since nothing marks a task as "handed off" rather than "own".
 //
+// It also keeps a title the conversation already has (mt#5347), except the
+// Claude desktop app's provisional title — the first prompt's leading words —
+// which it replaces. See `hasDeliberateTitle`.
+//
 // @see .minsky/hooks/registry.ts — ADR-028 Phase 2b (mt#2687): `run()` below
 //      is the dispatcher-compatible entry point invoked in-process by
 //      `./dispatch-userpromptsubmit.ts`. The CLI entrypoint is gated on
@@ -72,6 +76,83 @@ export function selectSessionLabel(contents: string): SessionLabel | null {
   return distinctTasks.size === 1 ? first : null;
 }
 
+export interface TranscriptTitleState {
+  /** The last `custom-title` record's title — what the harness currently shows. */
+  currentTitle: string | null;
+  /** The first user prompt's text, skipping harness meta records. */
+  firstPrompt: string | null;
+}
+
+function promptText(content: unknown): string | null {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const first = content[0] as { type?: unknown; text?: unknown } | undefined;
+    if (first?.type === "text" && typeof first.text === "string") return first.text;
+  }
+  return null;
+}
+
+/** Cheap prefilter for a user record, tolerant of whitespace in the JSON. */
+const USER_RECORD_PATTERN = /"type"\s*:\s*"user"/;
+
+/** Extract the current harness title and the first prompt from transcript JSONL. */
+export function readTranscriptTitleState(contents: string): TranscriptTitleState {
+  let currentTitle: string | null = null;
+  let firstPrompt: string | null = null;
+  for (const line of contents.split("\n")) {
+    const isTitle = line.includes('"custom-title"');
+    const isFirstPrompt = firstPrompt === null && USER_RECORD_PATTERN.test(line);
+    if (!isTitle && !isFirstPrompt) continue;
+    let record: {
+      type?: unknown;
+      isMeta?: unknown;
+      customTitle?: unknown;
+      message?: { content?: unknown };
+    };
+    try {
+      record = JSON.parse(line) as typeof record;
+    } catch {
+      continue;
+    }
+    if (record.type === "custom-title" && typeof record.customTitle === "string") {
+      currentTitle = record.customTitle;
+    } else if (record.type === "user" && firstPrompt === null && record.isMeta !== true) {
+      firstPrompt = promptText(record.message?.content);
+    }
+  }
+  return { currentTitle, firstPrompt };
+}
+
+/**
+ * Whether the conversation already carries a title the relay must not replace
+ * (mt#5347).
+ *
+ * The Claude desktop app writes the leading words of the first prompt as a
+ * provisional `custom-title` when a conversation starts ("mt#5326", "do
+ * mt#2842") — a placeholder, so it is replaceable. Any other current title
+ * (a rename, a title from an earlier relay) is kept. If the app's placeholder
+ * ever stops being a prefix of the first prompt, this answers "deliberate" and
+ * keeps it: it fails toward not renaming.
+ */
+export function hasDeliberateTitle(state: TranscriptTitleState): boolean {
+  const title = state.currentTitle?.trim();
+  if (!title) return false;
+  const prompt = state.firstPrompt?.trim();
+  return !(prompt && prompt.startsWith(title));
+}
+
+function transcriptHasDeliberateTitle(transcriptPath: string | undefined): boolean {
+  if (!transcriptPath) return false;
+  let contents: string;
+  try {
+    contents = readFileSync(transcriptPath, "utf8");
+  } catch {
+    // intentional-swallow: an unreadable transcript gives no evidence of a title; titling proceeds as before mt#5347
+    return false;
+  }
+  return hasDeliberateTitle(readTranscriptTitleState(contents));
+}
+
 function removeQuietly(path: string): void {
   try {
     unlinkSync(path);
@@ -83,6 +164,8 @@ function removeQuietly(path: string): void {
 export interface SessionTitlePaths {
   label: string;
   marker: string;
+  /** The conversation's transcript JSONL (`transcript_path`), read for its current title. */
+  transcript?: string;
   /** Test seam: runs after the label is claimed and before it is read. */
   onClaimed?: () => void;
 }
@@ -127,6 +210,7 @@ export function consumeSessionTitle(
   removeQuietly(claimed);
 
   if (existsSync(paths.marker)) return null;
+  if (transcriptHasDeliberateTitle(paths.transcript)) return null;
 
   const label = selectSessionLabel(contents);
   if (!label) return null;
@@ -148,13 +232,19 @@ export function consumeSessionTitle(
  * `ctx` is unused, matching the base `ClaudeHookInput` guard-module contract.
  */
 export function run(input: ClaudeHookInput, _ctx: DispatchContext): GuardOutcome | null {
-  const sessionTitle = consumeSessionTitle(input.session_id);
+  const sessionTitle = consumeSessionTitle(input.session_id, {
+    ...defaultPaths(input.session_id),
+    transcript: input.transcript_path,
+  });
   return sessionTitle ? { sessionTitle } : null;
 }
 
 async function main(): Promise<void> {
   const input = await readInput<ClaudeHookInput>();
-  const sessionTitle = consumeSessionTitle(input.session_id);
+  const sessionTitle = consumeSessionTitle(input.session_id, {
+    ...defaultPaths(input.session_id),
+    transcript: input.transcript_path,
+  });
   if (sessionTitle) {
     const output: HookOutput = {
       hookSpecificOutput: {

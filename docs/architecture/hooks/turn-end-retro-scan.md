@@ -5,7 +5,6 @@
 **Override:** `MINSKY_ACK_RETROSPECTIVE_TRIGGER=1` (shared with the prompt-time scanner)
 **Fail posture:** open — store/read errors degrade to "nothing flagged"; matcher errors are the shared matcher's (elision-guarded regex)
 **Calibration log:** `.minsky/retrospective-trigger-calibration.jsonl`, discriminated by `channel: "stop"`
-**Origin:** mt#2357 (scope decided via ask#9 option B); subsumed mt#2467
 
 ## What it does
 
@@ -23,8 +22,7 @@ operator attention required.
 
 The prompt-time scanner covers a completed turn at the NEXT user prompt —
 including queued mid-work messages, which DO fire UserPromptSubmit on the
-current harness (verified 2026-07-21 during mt#2357 planning; the June-2026
-queued-message-blind-spot premise was falsified). The one case the
+current harness. The one case the
 prompt-time architecture cannot reach: a trigger phrase in a conversation's
 FINAL turn, where no subsequent prompt ever arrives and an actionable
 admission would die silently when the operator closes the session. That is
@@ -41,11 +39,11 @@ this guard's coverage target.
 ### Does NOT cover
 
 - Sessions terminated without a Stop event (crash, kill, user interrupt —
-  Stop does not fire on interrupt). No owner: the SessionEnd/attention
-  backstop (ask#9 option B+) was explicitly declined; file on evidence.
+  Stop does not fire on interrupt). No owner: a SessionEnd/attention
+  backstop was explicitly declined; file on evidence.
 - The operator closing the session during the advisory continuation beat.
-- Paraphrases outside the Rung-1 regex families — Rung-2 embedding upgrade
-  is owned by mt#2366 under the mt#2263 detection ladder; this guard
+- Paraphrases outside the Rung-1 regex families — the Rung-2 embedding upgrade
+  is owned by a separate task under the detection ladder; this guard
   inherits it automatically because the matcher is shared.
 
 ## Dedup — one advisory beat per phrase
@@ -73,29 +71,28 @@ this turn.
 A `Skill(retrospective)` invocation anywhere in the completed turn silences
 the guard — the admission was already acted on.
 
-## Turn boundary correctness (the mt#2357 primary fix)
+## Turn boundary correctness (the primary fix)
 
-This guard depends on `transcript.ts`'s `extractFinalTurn` (new in mt#2357 —
-the Stop-time complement of the existing `extractLastAssistantTurn`, which
+This guard depends on `transcript.ts`'s `extractFinalTurn` (the Stop-time
+complement of the existing `extractLastAssistantTurn`, which
 requires TWO bounding prompts and so returns nothing for a turn that has no
-subsequent prompt yet) and the `isRealUserPrompt` skill-body exclusion
-shipped in the same task: Skill-tool
-invocation bodies (user-role text lines opening "Base directory for this
-skill:", stamped `isMeta: true`) previously registered as real prompt
-boundaries, splitting every skill-spanning turn. That bug corrupted all
-eight turn-boundary consumers (it reset the silent-stretch silence clock
-mid-turn and caused mt#2467's substrate-bypass suppression false positive —
-both now regression-tested). The exclusion checks the `isMeta` flag first
+subsequent prompt yet) and the `isRealUserPrompt` skill-body exclusion:
+Skill-tool invocation bodies (user-role text lines opening "Base directory for this
+skill:", stamped `isMeta: true`) must not register as real prompt
+boundaries, or they split every skill-spanning turn. A boundary bug of that kind corrupts all
+eight turn-boundary consumers (it resets the silent-stretch silence clock
+mid-turn and causes a substrate-bypass suppression false positive;
+both are regression-tested). The exclusion checks the `isMeta` flag first
 and falls back to the text prefix for harness versions that don't stamp it.
 
 ## Verification
 
 - Unit: `turn-end-retro-scan.test.ts` (fire/suppress/dedup/lag-union/elision/override),
   `transcript.test.ts` (boundary + `extractFinalTurn`), `retrospective-trigger-scanner.test.ts`
-  (`filterStopFlagged`), `substrate-bypass-detector.test.ts` (mt#2467 replay),
+  (`filterStopFlagged`), `substrate-bypass-detector.test.ts` (substrate-bypass suppression replay),
   `silent-stretch-detector.test.ts` (no silence-clock reset).
 - Canary: registry declaration (`expects: "warn"`, store-clearing `setup`) — passes via
   `bun scripts/run-guard-canaries.ts`.
-- Live smoke (2026-07-21): synthetic Stop payload piped into the compiled
-  `dispatch-stop.ts` produced the advisory with `hookEventName: "Stop"`; an identical second
-  invocation was silent (dedup); the synthetic calibration record was removed from the live log.
+- Live smoke: a synthetic Stop payload piped into the compiled
+  `dispatch-stop.ts` produces the advisory with `hookEventName: "Stop"`; an identical second
+  invocation is silent (dedup); the synthetic calibration record is removed from the live log.
