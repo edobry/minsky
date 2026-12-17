@@ -345,6 +345,14 @@ export default defineDeployment({
 });
 ```
 
+The reviewer runs as a keep-alive launchd job (`local.minsky.reviewer`), so its
+`startCommand` restarts that job rather than starting a second process. A
+second, hand-started copy would collide with launchd's own restart on the
+port. The job is created with `launchctl submit`, which does not survive a
+reboot or logout. How to check for it, recreate it when it is missing, and
+stop it is in the reviewer README's
+[Running it under launchd](../services/reviewer/README.md#running-it-under-launchd).
+
 There is no platform to ask what was deployed, so the service reports it on its
 health endpoint: `commit` (git HEAD when the process started), `startedAt` and
 `host`. The adapter maps those onto a `DeploymentRecord`, with `createdAt` set
