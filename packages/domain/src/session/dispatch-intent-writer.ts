@@ -9,8 +9,8 @@
  * dispatch declares `intent: "read-only"`.
  *
  * DUPLICATES (does not cross-import) `.minsky/hooks/dispatch-intent-
- * store.ts`'s record shape + state-dir resolution + append + sanitize +
- * lock logic. This is the established pattern for `src/` <-> `.minsky/
+ * store.ts`'s record shape + state-dir resolution + append + sanitize
+ * logic (the store LOCK is not duplicated — see below). This is the established pattern for `src/` <-> `.minsky/
  * hooks/` boundary crossings — see `src/mcp/guard-health-tracker.ts`'s
  * header comment for the documented precedent and rationale: the root
  * `tsconfig.json`'s `include` does not cover `.minsky/`, and `.minsky/
@@ -19,8 +19,10 @@
  * import in either direction is both impossible (types) and undesirable
  * (couples the self-contained hooks tree to the main build). The on-disk
  * JSON schema (`{ declarations: [...] }`) is the shared contract; keep this
- * module's shape in sync with the hooks-tree copy by convention, not
- * import.
+ * module's record shape in sync with the hooks-tree copy by convention, not
+ * import. The lock is the exception: it is imported from
+ * `@minsky/shared/sync-file-lock` (node stdlib only), the same module the
+ * hooks-tree stores use (mt#3651).
  *
  * PR #2033 R1 NON-BLOCKING #5: this module's fs access is unified behind
  * ONE injected `DispatchIntentWriterFsDeps` shape (read + write + mkdir),
@@ -32,15 +34,15 @@
  * PR #2033 R1 NON-BLOCKING #6: the append read-modify-write is guarded by
  * the SAME exclusive-create sibling-lock-file mechanism as
  * `.minsky/hooks/ask-grant-store.ts`'s `withAskGrantStoreLock` (and this
- * module's own hooks-tree twin, `withDispatchIntentStoreLock`) — mirrored
- * exactly rather than reinvented, per the review's explicit instruction.
+ * module's own hooks-tree twin, `withDispatchIntentStoreLock`) — all of them
+ * delegate to `@minsky/shared/sync-file-lock` rather than keep a copy.
  *
  * Only the WRITE path is duplicated here — READ + MATCH logic
  * (`findLiveReadOnlyDeclaration`) lives exclusively in the hooks-tree copy,
  * since the guard is the only reader.
  *
  * @see .minsky/hooks/dispatch-intent-store.ts — the hooks-tree's copy (source of truth for the on-disk schema)
- * @see .minsky/hooks/ask-grant-store.ts — the lock shape this module mirrors
+ * @see packages/shared/src/sync-file-lock.ts — the lock this module delegates to
  * @see mt#2865 — tracking task
  */
 
@@ -48,6 +50,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { readTextFileSync } from "@minsky/shared/fs";
+import {
+  defaultSyncFileLockDeps,
+  withSyncFileLock,
+  type SyncFileLockDeps,
+} from "@minsky/shared/sync-file-lock";
 
 const DISPATCH_INTENT_STORE_FILENAME = "dispatch-intents.json";
 
@@ -173,53 +180,11 @@ function readExistingDeclarations(
 // ---------------------------------------------------------------------------
 // Store lock (PR #2033 R1 NON-BLOCKING #6 — mirrors `.minsky/hooks/
 // ask-grant-store.ts`'s `withAskGrantStoreLock` / this module's hooks-tree
-// twin `withDispatchIntentStoreLock` EXACTLY)
+// twin `withDispatchIntentStoreLock`; all delegate to
+// `@minsky/shared/sync-file-lock`)
 // ---------------------------------------------------------------------------
 
-const LOCK_SUFFIX = ".lock";
-const LOCK_STALE_MS = 10_000;
-const LOCK_RETRIES = 40;
-const LOCK_RETRY_DELAY_MS = 25;
-
-export interface DispatchIntentWriterLockDeps {
-  /** Atomically create the lock file; false when it already exists. */
-  tryExclusiveCreate: (path: string, content: string) => boolean;
-  unlinkSync: (path: string) => void;
-  /** Age of the lock file in ms, or null when missing/unreadable. */
-  lockAgeMs: (path: string) => number | null;
-  sleepMs: (ms: number) => void;
-}
-
-const defaultLockDeps: DispatchIntentWriterLockDeps = {
-  tryExclusiveCreate: (p: string, content: string): boolean => {
-    try {
-      const fd = fs.openSync(p, "wx");
-      fs.writeSync(fd, content);
-      fs.closeSync(fd);
-      return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EEXIST") return false;
-      throw err;
-    }
-  },
-  unlinkSync: (p: string): void => {
-    try {
-      fs.unlinkSync(p);
-    } catch {
-      // Already gone — fine.
-    }
-  },
-  lockAgeMs: (p: string): number | null => {
-    try {
-      return Date.now() - fs.statSync(p).mtimeMs;
-    } catch {
-      return null;
-    }
-  },
-  sleepMs: (ms: number): void => {
-    Bun.sleepSync(ms);
-  },
-};
+export type DispatchIntentWriterLockDeps = SyncFileLockDeps;
 
 /**
  * Run `fn` holding the store's sibling lock file. Throws when the lock
@@ -228,25 +193,9 @@ const defaultLockDeps: DispatchIntentWriterLockDeps = {
 export function withDispatchIntentWriterLock<T>(
   storePath: string,
   fn: () => T,
-  lockDeps: DispatchIntentWriterLockDeps = defaultLockDeps
+  lockDeps: DispatchIntentWriterLockDeps = defaultSyncFileLockDeps
 ): T {
-  const lockPath = `${storePath}${LOCK_SUFFIX}`;
-  for (let attempt = 0; attempt < LOCK_RETRIES; attempt++) {
-    if (lockDeps.tryExclusiveCreate(lockPath, `${process.pid} ${new Date().toISOString()}`)) {
-      try {
-        return fn();
-      } finally {
-        lockDeps.unlinkSync(lockPath);
-      }
-    }
-    const age = lockDeps.lockAgeMs(lockPath);
-    if (age !== null && age > LOCK_STALE_MS) {
-      lockDeps.unlinkSync(lockPath);
-      continue;
-    }
-    lockDeps.sleepMs(LOCK_RETRY_DELAY_MS);
-  }
-  throw new Error(`could not acquire dispatch-intent store lock at ${lockPath}`);
+  return withSyncFileLock(storePath, fn, { label: "dispatch-intent store" }, lockDeps);
 }
 
 /**
@@ -268,7 +217,7 @@ export function appendDispatchIntentDeclaration(
   declaration: DispatchIntentDeclaration,
   nowMs: number = Date.now(),
   fsDeps: DispatchIntentWriterFsDeps = defaultFsDeps,
-  lockDeps: DispatchIntentWriterLockDeps = defaultLockDeps
+  lockDeps: DispatchIntentWriterLockDeps = defaultSyncFileLockDeps
 ): void {
   const storePath = getDispatchIntentStorePath();
   fsDeps.mkdirSync(path.dirname(storePath));
