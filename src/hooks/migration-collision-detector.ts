@@ -30,6 +30,7 @@
  */
 
 import type { JournalEntry } from "./migration-journal-check";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Env var that, when truthy (`1` / `true` / `yes`), skips this check and emits
@@ -45,9 +46,7 @@ export const MIGRATION_COLLISION_CHECK_OVERRIDE_ENV = "MINSKY_SKIP_MIGRATION_COL
  * Matches the casing rules the other hook overrides use (1/true/yes).
  */
 export function isMigrationCollisionOverrideTruthy(envValue: string | undefined): boolean {
-  if (!envValue) return false;
-  const v = envValue.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(envValue);
 }
 
 export type MigrationJournalViolationKind = "when-mutation" | "number-collision" | "non-monotonic";

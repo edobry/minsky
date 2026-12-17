@@ -107,6 +107,8 @@ export function isTruthy(value: string | undefined): boolean {
   return v === "1" || v === "true" || v === "yes";
 }
 
+// Deliberately file-local (not `@minsky/shared/truncate-with-marker`): this is a
+// baseline hook and must stay self-contained (self-containment.test.ts, mt#3503).
 function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…[truncated]` : s;
 }
