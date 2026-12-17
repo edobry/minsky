@@ -97,7 +97,8 @@ transcript PREFIX that preceded it — which is exactly what the live guard sees
 | discharged (silent)                           | 54     |
 | not adjudicable                               | 0      |
 
-These are the hand-classified numbers. Two caveats a later reader needs:
+These are the hand-classified numbers, taken as the baseline WITHOUT paragraph-scoped PR
+extraction. Two caveats a later reader needs:
 
 - **The window slides.** It is the 40 MOST RECENT transcripts, and a measuring session is itself
   one of them and still growing, so repeated sweeps read different counts (for example 354 / 73 / 18

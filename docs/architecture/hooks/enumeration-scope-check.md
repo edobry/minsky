@@ -124,9 +124,9 @@ Each was found by measuring, and each is pinned by a test.
 
 Replay measures the guard against real transcripts but cannot tell that the RECOGNIZER's vocabulary
 is wrong, because a wrong recognizer produces a plausible number. The recognizer's rules therefore
-state their reasons directly. Items 1 and 2 over-credit, and an over-credit here is a false
-`clean` — the direction that costs this guard its purpose. Item 3 is a trigger miss instead: the
-guard returns `declined` for a change it should have seen.
+state their reasons directly. Rules 1 and 2 prevent over-credits; an over-credit here is a false
+`clean` — the direction that costs this guard its purpose. Rule 3 prevents a trigger miss instead:
+without it the guard would return `declined` for a change it should have seen.
 
 1. **`ls` does not count as a search.** `ls docs/` names a path without searching it, so crediting
    it would mark `docs` as swept. The recognizer's constant lists commands that SEARCH, as opposed

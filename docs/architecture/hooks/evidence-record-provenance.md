@@ -117,10 +117,13 @@ an ordinary edit is common, so the ordering carries no information.
 
 #### A control run WITHOUT a test runner
 
-Every join above runs over `failingTestRuns` — calls whose command is a test-runner invocation
-and whose output carries a runner's failure marker. A control run any other way could never enter
-that set, so its record fired whatever it pasted or named. Measured at 3 of 96 (3.1%) on the
-artifact side; re-measured over 21 days of parent and subagent writes, judged against the writer's
+Every join above runs over `failingControlRuns()` — the set `judgeClaims()` passes to the
+quoted-output, subject, count-pair and bare-identifier predicates. It contains failing test-runner
+invocations (a command that is a test-runner call whose output carries a runner's failure marker),
+failing harness invocations, failing typecheck invocations, and paired log reads, as the following
+sections describe. The miss counts below are the runner-only baseline: a control run any other way
+could not enter the runner-only set, so its record fired whatever it pasted or named. Measured at 3
+of 96 (3.1%) on the artifact side; re-measured over 21 days of parent and subagent writes, judged against the writer's
 own prefix, it was not one class:
 
 | shape                                                                                                            | claims | disposition                                                                                                                 |
@@ -411,10 +414,10 @@ the `tasks_create` sibling and is handled there; see `duplicate-check-search-pro
 ## Wiring note
 
 This guard's registration is the **first dispatcher entry** on the commit/PR-body seam. Those three
-tool names also appear in `.claude/settings.json`, but only on standalone hooks
-(`check-branch-fresh`, `dispatch-intent-write-gate`), so no `GUARD_REGISTRY` guard can reach a
-commit message without a dispatcher entry — a defect class `registry.test.ts`'s parity block
-catches in advance. The entry's timeout is DERIVED: the sum of the routed guards' budgets plus
+tool names also appear in `.claude/settings.json` on standalone hooks
+(`check-branch-fresh`, `dispatch-intent-write-gate`). Those standalone matchers do not route
+`GUARD_REGISTRY` guards, so the dispatcher entry is what routes this guard to a commit message — a
+defect class `registry.test.ts`'s parity block catches in advance. The entry's timeout is DERIVED: the sum of the routed guards' budgets plus
 `DISPATCH_TIMEOUT_MARGIN_MS`, asserted for equality by that same block.
 
 `.minsky/hooks/registry.ts` is bounded by the 1500-line `max-lines` error tier, so the registry's

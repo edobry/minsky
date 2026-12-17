@@ -101,28 +101,27 @@ motivated by a calibration sample taken before they were in place, which put fal
 measured rate for the current configuration. The calibration log is written on every match whether or not the injection was
 suppressed; it is the audit trail for false-positive review.
 
-Claim-level semantics: `hadSameTurnRead` is a turn-level aggregate, and the logged `claims` are
-definitionally unbacked, so records are NOT suppressed at the claim level on that flag; a regression
-test pins the claim-level exclusion semantics. The injection-layer same-turn-read suppression below
-is a separate gate applied only when deciding whether to show `additionalContext`.
+Two rules govern backing and suppression. Backing determines which claims are logged: the logged
+`claims` are definitionally unbacked, and `hadSameTurnRead` is a turn-level aggregate, so a record
+is not filtered at the claim level on that flag (a regression test pins this). Separately, the
+turn-level `hadSameTurnRead` flag can suppress injection (reason `"same-turn-read"`) without
+removing those claims from the log.
 
 ## Four injection-layer tuning legs
 
-The four controls below are motivated by a calibration sample in which the injecting detector
-(without them) showed ~70-80% false positives (118+ lifetime fires at measurement time). The four
-controls, ALL at the INJECTION layer — none change
+The four controls below all act at the INJECTION layer; none changes
 `detectCodeMechanismAssertion`'s core claim-detection contract (the `claims` array,
-`hadSameTurnRead`, and `backedClaimCount` semantics are byte-for-byte unchanged):
+`hadSameTurnRead`, and `backedClaimCount` semantics). Calibration evidence behind them: a sample of
+the injecting detector without these controls showed ~70-80% false positives (118+ lifetime fires
+at measurement time).
 
 1. **Same-turn-read suppression.** 7 of 14 recent calibration records carried
    `hadSameTurnRead: true` (a DIFFERENT symbol in the same turn was backed,
    per the turn-level aggregate semantics) and still injected.
    `run()`/`main()` suppress `additionalContext` whenever
-   `hadSameTurnRead` is true, logging the reason `"same-turn-read"`. This is
-   NOT a reversal of the decision to keep claim-level detection semantics
-   unchanged — that decision is about what counts as a logged `claim`; this
-   is a separate gate on top, applied only at the point of deciding whether
-   to show `additionalContext`.
+   `hadSameTurnRead` is true, logging the reason `"same-turn-read"`. This gate is separate from
+   what counts as a logged `claim`: it applies only at the point of deciding whether to show
+   `additionalContext`.
 2. **Symbol plausibility.** Generic English/tech-term words (`since`,
    `description`, `macOS`, `CommonJS`) and bare directory references
    (`target/`) were extracted as "symbols" because `BACKTICK_SYMBOL_RE`
