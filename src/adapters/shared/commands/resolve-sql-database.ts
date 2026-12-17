@@ -11,7 +11,7 @@ import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/t
 import type { CommandExecutionContext } from "../command-registry";
 
 /** The non-null Drizzle connection a SQL-capable persistence provider hands out. */
-export type SqlDatabase = NonNullable<
+type SqlDatabase = NonNullable<
   Awaited<ReturnType<SqlCapablePersistenceProvider["getDatabaseConnection"]>>
 >;
 
