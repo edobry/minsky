@@ -22,7 +22,7 @@ import {
 } from "@minsky/domain/compile/size-budget-report";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { resolveMemoryLoadingMode, buildSizeBudgetOverride } from "./cli-options";
-import { renderCompileRunNotices } from "./render-run-notices";
+import { formatCompileRunNotices } from "./render-run-notices";
 import { buildSessionDirResolver, resolveValidateWorkspace } from "../validate";
 
 // Session routing (mt#4394), on the same contract as `validate_typecheck` /
@@ -188,7 +188,9 @@ export function registerCompileCommands(
         // evaluated (its dry-run content may not reflect what a regenerate
         // would produce).
         // Run-level notices, before the per-target lines (see render-run-notices.ts).
-        renderCompileRunNotices(result);
+        for (const line of formatCompileRunNotices(result)) {
+          log.cli(line);
+        }
 
         if (result.targets && result.targets.length > 0) {
           const staleTargets: string[] = [];

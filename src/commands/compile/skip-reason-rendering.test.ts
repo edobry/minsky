@@ -1,7 +1,9 @@
 /**
  * mt#3119 AT3: "Unit test fails if the emission is routed back through a mode-gated channel."
- * Retargeted by mt#5323: the run-level notice loops now live once, in `render-run-notices.ts`,
- * and both compile renderers delegate to it.
+ * Retargeted by mt#5323: the run-level notice TEXT is now built once, by
+ * `formatCompileRunNotices` in `render-run-notices.ts`, and each compile renderer prints the
+ * returned lines itself. The channel choice therefore still lives in each renderer, and that is
+ * what this test checks.
  *
  * This asserts the SHAPE of the source rather than runtime output, deliberately.
  * The alternative — driving the command and capturing logger output — requires patching the
@@ -35,42 +37,30 @@ const RENDERERS = [
 /** The mode-gated sinks — any of these swallows output for a one-shot CLI command. */
 const GATED_SINKS = ["log.warn", "log.debug", "log.info"];
 
+const PRINT_LOOP = "for (const line of formatCompileRunNotices(result))";
+
 describe("compile skip-reason rendering (mt#3119, mt#5323)", () => {
-  test("render-run-notices renders skipReasons", () => {
+  test("formatCompileRunNotices covers skipReasons", () => {
     const source = readFileSync(HELPER, "utf8");
-    expect(source).toContain("skipReasons");
-  });
-
-  test("render-run-notices defaults its sink to the UNGATED log.cli, and its loops emit through the sink", () => {
-    const source = readFileSync(HELPER, "utf8") as string;
-
-    // The sink is injectable (so the unit test needs no logger patching); the guarantee is
-    // that its DEFAULT is log.cli and that the skipReasons loop writes through it.
-    expect(source).toContain("emit: (line: string) => void = (line) => log.cli(line)");
-
-    const loopStart = source.indexOf("for (const reason of");
-    expect(loopStart).toBeGreaterThan(-1);
-    const loopBody = source.slice(loopStart, loopStart + 100);
-    expect(loopBody).toContain("emit(");
-    for (const gated of GATED_SINKS) {
-      expect(loopBody).not.toContain(gated);
-    }
-  });
-
-  test("render-run-notices uses no mode-gated channel anywhere in the file", () => {
-    // Code only: the header comment names the gated channels to explain the rule.
-    const code = (readFileSync(HELPER, "utf8") as string).replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const gated of GATED_SINKS) {
-      expect(code).not.toContain(gated);
-    }
+    expect(source).toContain("result.skipReasons");
   });
 
   for (const rendererPath of RENDERERS) {
     const name = rendererPath.split("/").slice(-3).join("/");
 
-    test(`${name} delegates run-level notices to renderCompileRunNotices`, () => {
+    test(`${name} prints the run-level notices through an UNGATED channel`, () => {
       const source = readFileSync(rendererPath, "utf8") as string;
-      expect(source).toContain("renderCompileRunNotices(result)");
+
+      // Isolate the loop that prints the helper's lines. Cheap and sufficient — it is a
+      // three-line loop, and widening the window would only weaken the assertion.
+      const loopStart = source.indexOf(PRINT_LOOP);
+      expect(loopStart).toBeGreaterThan(-1);
+      const loopBody = source.slice(loopStart, loopStart + PRINT_LOOP.length + 40);
+
+      expect(loopBody).toContain("log.cli(line)");
+      for (const gated of GATED_SINKS) {
+        expect(loopBody).not.toContain(gated);
+      }
     });
   }
 });

@@ -40,7 +40,7 @@ import {
   buildSizeBudgetOverride,
   parseCliSizeBudgetChars,
 } from "../../adapters/shared/commands/compile/cli-options";
-import { renderCompileRunNotices } from "../../adapters/shared/commands/compile/render-run-notices";
+import { formatCompileRunNotices } from "../../adapters/shared/commands/compile/render-run-notices";
 
 export function createCompileCommand(): Command {
   const compile = new Command("compile")
@@ -105,7 +105,9 @@ export function createCompileCommand(): Command {
         // size-budget reporting per target, using the same "fix staleness
         // first" precedence classifyCompileCheckError encodes.
         // Run-level notices, before the per-target lines (see render-run-notices.ts).
-        renderCompileRunNotices(result);
+        for (const line of formatCompileRunNotices(result)) {
+          log.cli(line);
+        }
 
         if (result.targets && result.targets.length > 0) {
           let anyStale = false;
