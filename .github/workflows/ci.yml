@@ -756,7 +756,7 @@ jobs:
 
   # The required check (mt#5285). Branch protection requires a check named
   # `build`; this job keeps that name and that meaning — "everything the serial
-  # job ran has passed" — now that the work is spread over three legs.
+  # job ran has passed" — now that the work is spread over the legs in `needs`.
   #
   # `if: always()` is load-bearing and is NOT the step-level `always()` the
   # concurrency note above warns about. Without it, a failed or cancelled leg
