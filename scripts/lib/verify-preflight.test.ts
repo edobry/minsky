@@ -274,11 +274,14 @@ describe("probeReachability (classification)", () => {
     expect(kindOrCause(outcome, "slow")).toBe("slow");
     if (outcome.kind !== "slow") return;
     expect(outcome.measuredMs).toBe(7);
+    expect(outcome.firstAttemptFailed).toBe(true);
     expect(outcome.detail).toBe(
       `first attempt: Unable to connect. Is the computer able to access the url? (${CONNECTION_REFUSED_CODE})`
     );
     const verdict = verdictForReach(outcome, DESCRIBE);
     expect(exitCodeForVerdict(verdict)).toBe(EXIT_INCOMPLETE);
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).not.toContain("past its");
   });
 
   it("stays slow when a refusal is followed by a reset", async () => {
@@ -296,6 +299,8 @@ describe("probeReachability (classification)", () => {
     expect(kindOrCause(outcome, "slow")).toBe("slow");
     if (outcome.kind !== "slow") return;
     expect(outcome.measuredMs).toBeNull();
+    expect(outcome.firstAttemptFailed).toBe(true);
+    expect(outcome.confirmFailed).toBe(true);
     expect(outcome.detail).toContain(CONNECTION_REFUSED_CODE);
     expect(outcome.detail).toContain(CONNECTION_RESET_CODE);
   });
@@ -464,7 +469,7 @@ describe("probeReachability (classification)", () => {
 
 describe("verdictForReach", () => {
   it("gives absent and slow DIFFERENT exit codes", () => {
-    const absent = verdictForReach({ kind: "absent", detail: "ConnectionRefused" }, DESCRIBE);
+    const absent = verdictForReach({ kind: "absent", detail: CONNECTION_REFUSED_CODE }, DESCRIBE);
     const slow = verdictForReach(
       { kind: "slow", budgetMs: 3000, measuredMs: 20_134, confirmBudgetMs: 30000 },
       DESCRIBE
@@ -506,6 +511,82 @@ describe("verdictForReach", () => {
     if (verdict.action !== "incomplete") return;
     expect(verdict.message).toContain("still had not answered 30000ms later");
     expect(verdict.message).toContain("gone");
+  });
+
+  it("claims no budget overrun when a refused first attempt is followed by a fast answer (PR #3898 R1)", () => {
+    const verdict = verdictForReach(
+      {
+        kind: "slow",
+        budgetMs: 3000,
+        measuredMs: 7,
+        confirmBudgetMs: 30000,
+        detail: `first attempt: refused (${CONNECTION_REFUSED_CODE})`,
+        firstAttemptFailed: true,
+      },
+      DESCRIBE
+    );
+    expect(verdict.action).toBe("incomplete");
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).toContain("failed its first attempt, then answered a second in 7ms");
+    expect(verdict.message).toContain(CONNECTION_REFUSED_CODE);
+    expect(verdict.message).not.toContain("past its");
+    expect(verdict.message).not.toContain(REACH_BUDGET_ENV);
+  });
+
+  it("claims no wait when both attempts failed outright (PR #3898 R1)", () => {
+    const verdict = verdictForReach(
+      {
+        kind: "slow",
+        budgetMs: 3000,
+        measuredMs: null,
+        confirmBudgetMs: 30000,
+        detail: "first attempt: refused; then reset",
+        firstAttemptFailed: true,
+        confirmFailed: true,
+      },
+      DESCRIBE
+    );
+    expect(verdict.action).toBe("incomplete");
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).toContain("failed two attempts");
+    expect(verdict.message).not.toContain("still had not answered");
+    expect(verdict.message).not.toContain(REACH_BUDGET_ENV);
+  });
+
+  it("names the confirm's budget when only the confirm timed out", () => {
+    const verdict = verdictForReach(
+      {
+        kind: "slow",
+        budgetMs: 3000,
+        measuredMs: null,
+        confirmBudgetMs: 30000,
+        detail: "first attempt: refused; then timed out",
+        firstAttemptFailed: true,
+      },
+      DESCRIBE
+    );
+    expect(verdict.action).toBe("incomplete");
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).toContain("did not answer a second within 30000ms");
+    expect(verdict.message).toContain(REACH_BUDGET_ENV);
+  });
+
+  it("says the second attempt failed when the first timed out and the confirm was refused", () => {
+    const verdict = verdictForReach(
+      {
+        kind: "slow",
+        budgetMs: 3000,
+        measuredMs: null,
+        confirmBudgetMs: 30000,
+        detail: "refused",
+        confirmFailed: true,
+      },
+      DESCRIBE
+    );
+    expect(verdict.action).toBe("incomplete");
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).toContain("did not answer within 3000ms, and a second attempt failed");
+    expect(verdict.message).not.toContain("still had not answered");
   });
 
   it("proceeds on a reached target", () => {

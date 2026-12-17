@@ -182,6 +182,12 @@ export type ReachOutcome =
    * `first attempt: …`, and a composite as `first attempt: …; then …`. The
    * renderer therefore never has to guess where a `detail` came from, and both
    * arms can print it identically (PR #3372 R1).
+   *
+   * Despite the name, an outcome here need not involve a timeout at all: a
+   * refused or reset attempt also lands here, because the target's presence is
+   * undetermined. `firstAttemptFailed` and `confirmFailed` say which attempts
+   * FAILED rather than ran out of time, so the report claims a budget overrun —
+   * and suggests raising a budget — only when one happened (PR #3898 R1).
    */
   | {
       kind: "slow";
@@ -189,6 +195,10 @@ export type ReachOutcome =
       measuredMs: number | null;
       confirmBudgetMs: number;
       detail?: string;
+      /** The first attempt failed for a reason other than our budget. */
+      firstAttemptFailed?: boolean;
+      /** The confirm attempt failed for a reason other than its budget. */
+      confirmFailed?: boolean;
     };
 
 /** The slice of `fetch` this module uses. Injectable so the core is testable. */
@@ -324,6 +334,7 @@ export async function probeReachability(
     }
   }
 
+  const firstAttempt = interrupted === undefined ? {} : { firstAttemptFailed: true };
   const confirmStarted = now();
   try {
     await doFetch(url, { signal: AbortSignal.timeout(budgets.confirmBudgetMs) });
@@ -333,12 +344,14 @@ export async function probeReachability(
       measuredMs: now() - confirmStarted,
       confirmBudgetMs: budgets.confirmBudgetMs,
       ...(interrupted === undefined ? {} : { detail: interrupted }),
+      ...firstAttempt,
     };
   } catch (err) {
     const detail =
       interrupted === undefined ? describeError(err) : `${interrupted}; then ${describeError(err)}`;
     // Same order as the first probe: our budget is asked before the allowlist.
-    if (refusedFirst && !isBudgetAbort(err) && isDefinitelyAbsent(err)) {
+    const confirmTimedOut = isBudgetAbort(err);
+    if (refusedFirst && !confirmTimedOut && isDefinitelyAbsent(err)) {
       return { kind: "absent", detail };
     }
     return {
@@ -347,6 +360,8 @@ export async function probeReachability(
       measuredMs: null,
       confirmBudgetMs: budgets.confirmBudgetMs,
       detail,
+      ...firstAttempt,
+      ...(confirmTimedOut ? {} : { confirmFailed: true }),
     };
   }
 }
@@ -380,29 +395,43 @@ export function verdictForReach(
     case "absent":
       return { action: "skip", message: describe.absentReason };
     case "slow": {
-      const observed =
-        outcome.measuredMs === null
-          ? `did not answer within ${outcome.budgetMs}ms, and still had not answered ` +
-            `${outcome.confirmBudgetMs}ms later${outcome.detail ? ` (${outcome.detail})` : ""}`
-          : // mt#4624: an interrupted first probe reaches here WITH a measured
-            // latency, and "answered in Nms, past its budget" alone would report
-            // it as plain slowness. Naming the interruption is the whole point of
-            // routing it here instead of calling it absent.
-            //
-            // Rendered IDENTICALLY to the unmeasured arm above (PR #3372 R1).
-            // `detail` annotates its own origin at construction — the first-probe
-            // string is built as `first attempt: …` in `probeReachability` — so
-            // neither arm adds wording the other lacks, and a `detail` that ever
-            // comes from somewhere else cannot be mislabelled by the renderer.
-            `answered in ${outcome.measuredMs}ms, past its ${outcome.budgetMs}ms budget${
-              outcome.detail ? ` (${outcome.detail})` : ""
-            }`;
+      // Each attempt either ran out of time or failed outright, and the message
+      // says which (PR #3898 R1). Rendering a refused-then-answered target as
+      // "answered in 7ms, past its 3000ms budget" invents an overrun and sends
+      // the operator to raise a budget that was never the problem.
+      // `detail` is origin-annotated at construction (PR #3372 R1), so it is
+      // appended the same way in every arm.
+      const firstTimedOut = !outcome.firstAttemptFailed;
+      const confirmTimedOut = outcome.measuredMs === null && !outcome.confirmFailed;
+      const { budgetMs, confirmBudgetMs, measuredMs } = outcome;
+      let observed: string;
+      if (firstTimedOut) {
+        observed =
+          measuredMs !== null
+            ? `answered in ${measuredMs}ms, past its ${budgetMs}ms budget`
+            : confirmTimedOut
+              ? `did not answer within ${budgetMs}ms, and still had not answered ` +
+                `${confirmBudgetMs}ms later`
+              : `did not answer within ${budgetMs}ms, and a second attempt failed`;
+      } else {
+        observed =
+          measuredMs !== null
+            ? `failed its first attempt, then answered a second in ${measuredMs}ms`
+            : confirmTimedOut
+              ? `failed its first attempt, then did not answer a second within ${confirmBudgetMs}ms`
+              : `failed two attempts`;
+      }
+      const advice =
+        firstTimedOut || confirmTimedOut
+          ? `Raise ${REACH_BUDGET_ENV} (and ${HEALTH_BUDGET_ENV} for the identity read) ` +
+            `if this target is legitimately slow.`
+          : `No attempt ran out of time, so raising the budgets will not help; ` +
+            `the connection itself failed.`;
       return {
         action: "incomplete",
         message:
-          `${describe.slowSubject} ${observed} — the check was NOT performed. ` +
-          `Raise ${REACH_BUDGET_ENV} (and ${HEALTH_BUDGET_ENV} for the identity read) ` +
-          `if this target is legitimately slow.`,
+          `${describe.slowSubject} ${observed}${outcome.detail ? ` (${outcome.detail})` : ""}` +
+          ` — the check was NOT performed. ${advice}`,
       };
     }
   }
