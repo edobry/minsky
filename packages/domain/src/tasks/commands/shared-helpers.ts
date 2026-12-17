@@ -6,6 +6,8 @@
 
 import { resolveRepoPath as resolveRepoPathBase } from "../../repo-utils";
 import type { SessionProviderInterface } from "../../session/index";
+import type { BasePersistenceProvider } from "../../persistence/types";
+import type { TaskServiceInterface, TaskServiceOptions } from "../taskService";
 
 // Re-export task status constants and schemas for callers that import from taskCommands
 export { TASK_STATUS } from "../taskConstants";
@@ -49,3 +51,25 @@ export function normalizeTaskIdInput(input: unknown): string {
   const numeric = raw.startsWith("#") ? raw.slice(1) : raw;
   return `mt#${numeric}`;
 }
+
+export function requirePersistence(
+  provider: BasePersistenceProvider | undefined
+): BasePersistenceProvider {
+  if (!provider) {
+    throw new Error(
+      "persistenceProvider is required when taskService is not injected. " +
+        "Provide one of: deps.taskService or deps.persistenceProvider."
+    );
+  }
+  return provider;
+}
+
+/**
+ * Factory signature for the test-injection seam. Persistence is NOT required
+ * here because test mocks don't use it — they return pre-built mock services.
+ * The real `createConfiguredTaskServiceImpl` requires persistence and is called
+ * directly on the production path with `requirePersistence(deps?.persistenceProvider)`.
+ */
+export type InjectedTaskServiceFactory = (
+  options: Omit<TaskServiceOptions, "persistenceProvider">
+) => Promise<TaskServiceInterface>;

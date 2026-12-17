@@ -53,6 +53,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -507,8 +508,7 @@ export function decideAndUpdate(args: {
 
   // Opt-out: short-circuit before touching filesystem. Truthy = "1", "true",
   // "yes" (case-insensitive). Empty / unset / "0" / "false" = opt in.
-  const optOut = (args.env[OPT_OUT_ENV] ?? "").toLowerCase();
-  if (optOut === "1" || optOut === "true" || optOut === "yes") {
+  if (isTruthyEnvValue(args.env[OPT_OUT_ENV])) {
     return {
       injection: null,
       newBaseline: null,

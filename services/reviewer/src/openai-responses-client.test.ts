@@ -606,3 +606,125 @@ describe("subscription cost", () => {
     expect(fields.inputTokens).toBe(1000);
   });
 });
+
+describe("createResponsesChatClient cache affinity", () => {
+  const tokens = {
+    getAccessToken: async () => "token-a",
+    forceRefresh: async () => "token-a",
+  };
+  const SESSION = "session-under-test";
+  const TURN_STATE = "turn-state-token";
+  const TURN_STATE_HEADER = "x-codex-turn-state";
+
+  interface Sent {
+    headers: Record<string, string>;
+    cacheKey: unknown;
+  }
+
+  function recordingClient(
+    responseHeaders: Record<string, string>,
+    onFirstResponse?: (info: { turnStateReceived: boolean }) => void
+  ) {
+    const sent: Sent[] = [];
+    const client = createResponsesChatClient(
+      tokens,
+      async (_url, init) => {
+        sent.push({
+          headers: { ...(init?.headers as Record<string, string>) },
+          cacheKey: JSON.parse(String(init?.body)).prompt_cache_key,
+        });
+        return new Response(sse(functionCallStream(CONCLUDE, "{}")), {
+          status: 200,
+          headers: responseHeaders,
+        });
+      },
+      { sessionId: SESSION, onFirstResponse }
+    );
+    const round = () =>
+      client.chat.completions.create({
+        model: MODEL,
+        messages: [{ role: "user", content: "x" }],
+        prompt_cache_key: "reviewer:shared",
+      });
+    return { sent, round };
+  }
+
+  test("every request carries the client's session id as header and cache key", async () => {
+    const { sent, round } = recordingClient({});
+    await round();
+    await round();
+    expect(sent.map((s) => s.headers["session-id"])).toEqual([SESSION, SESSION]);
+    expect(sent.map((s) => s.cacheKey)).toEqual([SESSION, SESSION]);
+  });
+
+  test("a turn-state token from the first response is replayed on later requests", async () => {
+    const seen: boolean[] = [];
+    const { sent, round } = recordingClient({ [TURN_STATE_HEADER]: TURN_STATE }, (info) =>
+      seen.push(info.turnStateReceived)
+    );
+    await round();
+    await round();
+    await round();
+    expect(sent.map((s) => s.headers[TURN_STATE_HEADER])).toEqual([
+      undefined,
+      TURN_STATE,
+      TURN_STATE,
+    ]);
+    expect(seen).toEqual([true]);
+  });
+
+  test("without a turn-state token, none is sent and the callback says so", async () => {
+    const seen: boolean[] = [];
+    const { sent, round } = recordingClient({}, (info) => seen.push(info.turnStateReceived));
+    await round();
+    await round();
+    expect(sent.every((s) => !(TURN_STATE_HEADER in s.headers))).toBe(true);
+    expect(seen).toEqual([false]);
+  });
+
+  test("a token first sent on a later response is captured, and the first token is kept", async () => {
+    const replies: Record<string, string>[] = [
+      {},
+      { [TURN_STATE_HEADER]: TURN_STATE },
+      { [TURN_STATE_HEADER]: "a-different-token" },
+      {},
+    ];
+    const sentTokens: (string | undefined)[] = [];
+    const seen: boolean[] = [];
+    const client = createResponsesChatClient(
+      tokens,
+      async (_url, init) => {
+        sentTokens.push((init?.headers as Record<string, string>)[TURN_STATE_HEADER]);
+        return new Response(sse(functionCallStream(CONCLUDE, "{}")), {
+          status: 200,
+          headers: replies[sentTokens.length - 1] ?? {},
+        });
+      },
+      { sessionId: SESSION, onFirstResponse: (info) => seen.push(info.turnStateReceived) }
+    );
+    for (let i = 0; i < 4; i += 1) {
+      await client.chat.completions.create({
+        model: MODEL,
+        messages: [{ role: "user", content: "x" }],
+      });
+    }
+    expect(sentTokens).toEqual([undefined, undefined, TURN_STATE, TURN_STATE]);
+    expect(seen).toEqual([false]);
+  });
+
+  test("two clients get different session ids by default", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const client = createResponsesChatClient(tokens, async (_url, init) => {
+        ids.push((init?.headers as Record<string, string>)["session-id"] ?? "");
+        return new Response(sse(functionCallStream(CONCLUDE, "{}")), { status: 200 });
+      });
+      await client.chat.completions.create({
+        model: MODEL,
+        messages: [{ role: "user", content: "x" }],
+      });
+    }
+    expect(ids[0]).not.toBe("");
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+});

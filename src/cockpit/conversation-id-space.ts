@@ -27,6 +27,8 @@
  *   id space (this predicate's second shape, `AGENT_PREFIXED_RE`)
  */
 
+import { UUID_RE as SHARED_UUID_RE } from "@minsky/shared/constants";
+
 /**
  * Classification of a snapshot "miss" (no `agent_transcripts` row for the
  * requested id):
@@ -88,7 +90,7 @@ export type SnapshotMissClass = "wrong_id_space" | "not_found";
  * `958f3805` (8 hex chars, no hyphens, too short for either shape) both
  * still fail this check.
  */
-const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const UUID_RE = SHARED_UUID_RE;
 
 /**
  * Subagent-transcript id shape (mt#3109 / mt#3225): `agent-` followed by a
