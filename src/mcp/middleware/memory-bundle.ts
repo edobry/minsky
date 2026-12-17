@@ -16,7 +16,7 @@
  *
  * This spike uses shape B: top-K by "always relevant" signal — specifically,
  * feedback + user memories ordered by `accessCount DESC` (most-consulted first).
- * Rationale in the spike report (docs/mt1625-instructions-memory-injection-spike.md):
+ * Rationale in the spike report (https://app.notion.com/p/439937f03cb481319ae1d2e5492b7a41):
  * - Feedback memories are operationally load-bearing (they encode behavioral
  *   corrections that affect every turn in the session).
  * - Sorting by `accessCount` surfaces what the agent has actually acted on
