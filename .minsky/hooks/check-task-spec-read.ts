@@ -95,6 +95,7 @@
 //      findCreatedResourceIds / resolveTranscriptCandidates
 
 import { readInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import { BIND_ADVANCE_SEAM_STATUS } from "../../packages/domain/src/tasks/workflows";
 import {
@@ -910,10 +911,7 @@ async function main(): Promise<void> {
 
   try {
     const overrideVal = process.env[OVERRIDE_ENV_VAR];
-    const isOverride =
-      overrideVal === "1" ||
-      overrideVal?.toLowerCase() === "true" ||
-      overrideVal?.toLowerCase() === "yes";
+    const isOverride = isTruthyEnvValue(overrideVal);
 
     const input = await readInput<ToolHookInput>();
     sessionId = input.session_id;
