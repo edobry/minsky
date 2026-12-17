@@ -116,6 +116,12 @@ What differs from API-key mode:
 - Requests go to the Responses API, streamed, and are not stored by OpenAI.
 - `max_completion_tokens` and `prompt_cache_retention` are not sent; the route rejects both.
 - Reasoning from one tool round is not carried into the next.
+- Each review model call is one session: every request carries the same random id as the
+  `session-id` header and as `prompt_cache_key`, and replays the `x-codex-turn-state` token the
+  first response returns. The ChatGPT backend uses these to keep a review's rounds on one prompt
+  cache, as the Codex CLI does. In API-key mode the cache key is shared by all reviews instead.
+  The first response of each call logs `openai.subscription_session` with whether a turn-state
+  token came back.
 - `review_timing.cost_usd` is null: a plan run has no per-token price. Token counts are recorded.
 - The plan has a usage limit shared with other ChatGPT use. When it is exhausted the review fails
   with `SubscriptionUsageLimitError`; it is not retried, because waiting does not restore the
