@@ -135,6 +135,16 @@ function okResult(sessionId: string): PostMergeStateSyncResult {
   };
 }
 
+/** FakeSessionProvider that records each by-task lookup. */
+class RecordingSessionProvider extends FakeSessionProvider {
+  readonly lookups: string[] = [];
+
+  override async getSessionByTaskId(taskId: string): Promise<SessionRecord | null> {
+    this.lookups.push(taskId);
+    return super.getSessionByTaskId(taskId);
+  }
+}
+
 interface RecordingDeps {
   deps: AtMergeSyncDeps;
   lookups: string[];
@@ -145,16 +155,10 @@ function recordingDeps(
   sessions: SessionRecord[],
   applyImpl?: (params: PostMergeStateSyncParams) => Promise<PostMergeStateSyncResult>
 ): RecordingDeps {
-  const lookups: string[] = [];
   const syncCalls: PostMergeStateSyncParams[] = [];
-  const sessionProvider = new FakeSessionProvider({ initialSessions: sessions });
-  const realLookup = sessionProvider.getSessionByTaskId.bind(sessionProvider);
-  sessionProvider.getSessionByTaskId = async (taskId: string) => {
-    lookups.push(taskId);
-    return realLookup(taskId);
-  };
+  const sessionProvider = new RecordingSessionProvider({ initialSessions: sessions });
   return {
-    lookups,
+    lookups: sessionProvider.lookups,
     syncCalls,
     deps: {
       sessionProvider,

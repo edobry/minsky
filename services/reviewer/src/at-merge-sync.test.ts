@@ -105,10 +105,12 @@ describe("runAtMergeStateSync", () => {
 
   test("skips the sync, without throwing, when the session lookup throws", async () => {
     let count = 0;
-    const provider = new FakeSessionProvider({ initialSessions: [session()] });
-    provider.getSessionByTaskId = async () => {
-      throw new Error("lookup failed");
-    };
+    class ThrowingLookupProvider extends FakeSessionProvider {
+      override async getSessionByTaskId(): Promise<SessionRecord | null> {
+        throw new Error("lookup failed");
+      }
+    }
+    const provider = new ThrowingLookupProvider({ initialSessions: [session()] });
 
     await runAtMergeStateSync(
       deps(async () => {
