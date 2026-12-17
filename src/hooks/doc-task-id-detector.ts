@@ -12,7 +12,8 @@
  *  - every Markdown file under `docs/`,
  * except the categories whose purpose is to record why and when something was
  * decided: ADRs (`docs/architecture/adr-*.md`), `docs/rules-rationale/`,
- * `docs/architecture/hooks/`, `docs/evidence/`. Dependency and generated
+ * `docs/architecture/hooks/`, `docs/evidence/`, `docs/incidents/`,
+ * `docs/research/`, `docs/spikes/`. Dependency and generated
  * output directories are never scanned.
  *
  * The check reads only the ADDED lines of the staged diff, so it blocks a new
@@ -45,6 +46,9 @@ const HELD_OUT_PREFIXES: readonly string[] = [
   "docs/rules-rationale/",
   "docs/architecture/hooks/",
   "docs/evidence/",
+  "docs/incidents/",
+  "docs/research/",
+  "docs/spikes/",
 ];
 
 const ADR_RE = /^docs\/architecture\/adr-[^/]*\.md$/;

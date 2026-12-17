@@ -29,6 +29,9 @@ describe("isReaderFacingDocPath", () => {
     expect(isReaderFacingDocPath("docs/rules-rationale/communication-contract.md")).toBe(false);
     expect(isReaderFacingDocPath("docs/architecture/hooks/block-git-gh-cli.md")).toBe(false);
     expect(isReaderFacingDocPath("docs/evidence/mt-4238/README.md")).toBe(false);
+    expect(isReaderFacingDocPath("docs/incidents/2026-05-20-x.md")).toBe(false);
+    expect(isReaderFacingDocPath("docs/research/mt1540-audit.md")).toBe(false);
+    expect(isReaderFacingDocPath("docs/spikes/mt3884-rust-shim/README.md")).toBe(false);
   });
 
   test("excludes code, dependency and generated paths", () => {
