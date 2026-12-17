@@ -67,8 +67,11 @@ import { runWhenPersistenceLive } from "../../mcp/boot-persistence-wiring";
 import {
   type InstructionsBundleHolder,
   type OAuthProviderRef,
+  type SchedulerHolder,
   attachBundleServer,
+  wireDispatchTrackerOnRecovery,
   wireInstructionsBundle,
+  wireKnowledgeScheduler,
   wireMemoryEnrichment,
   wireOAuthProvider,
   wireWakeBridge,
@@ -1887,14 +1890,11 @@ export function createStartCommand(
             SubagentDispatchTracker.registerWireAttempt(() =>
               wireSubagentDispatchTrackerWithRetry(container)
             );
-            // mt#5325: getInstance()'s retry is lazy, so the first call after
-            // a recovery still returns the no-op tracker. Wiring on the
-            // recovery notification makes it live before that call.
-            container.onRecovered?.("persistence", async () => {
-              if (!SubagentDispatchTracker.isWired()) {
-                await wireSubagentDispatchTrackerWithRetry(container);
-              }
-            });
+            wireDispatchTrackerOnRecovery(
+              container,
+              () => SubagentDispatchTracker.isWired(),
+              () => wireSubagentDispatchTrackerWithRetry(container)
+            );
           } catch (err) {
             log.debug("[mt#3044] Could not register SubagentDispatchTracker wire-retry callback", {
               error: getErrorMessage(err),
@@ -2240,7 +2240,18 @@ export function createStartCommand(
         // Start the knowledge sync scheduler (best-effort; non-blocking)
         // ADR-002: scheduler is only constructed here, inside the MCP server start
         // path — never from `minsky --help` or any CLI-only code path.
-        const scheduler = await buildAndStartScheduler(container);
+        // mt#5325: waits for persistence to recover rather than keeping the
+        // in-memory fallback storage it would get from the degraded provider.
+        const schedulerHolder: SchedulerHolder<
+          NonNullable<Awaited<ReturnType<typeof buildAndStartScheduler>>>
+        > = { current: null, closed: false };
+        if (container) {
+          void wireKnowledgeScheduler(container, schedulerHolder, () =>
+            buildAndStartScheduler(container)
+          );
+        } else {
+          schedulerHolder.current = await buildAndStartScheduler(container);
+        }
 
         // Hard timeout for drain+close path (mt#1417).
         // Configurable via PG_DRAIN_TIMEOUT_MS; defaults to 5000ms.
@@ -2295,6 +2306,8 @@ export function createStartCommand(
             }
             try {
               // Stop the scheduler first so in-flight syncs complete before closing.
+              schedulerHolder.closed = true;
+              const scheduler = schedulerHolder.current;
               if (scheduler) {
                 await scheduler.stop();
                 log.debug("[scheduler] Knowledge sync scheduler stopped");

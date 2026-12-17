@@ -131,4 +131,6 @@ export interface AppContainerInterface {
    * double without it simply never reports recovery.
    */
   onRecovered?(key: ServiceKey, listener: () => void | Promise<void>): () => void;
+  /** True while `key` is live but its dependents are still being rebuilt (mt#5325). */
+  isRecovering?(key: ServiceKey): boolean;
 }

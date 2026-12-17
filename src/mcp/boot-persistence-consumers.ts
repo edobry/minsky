@@ -8,7 +8,11 @@ import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { OAuthIdentityProvider } from "@minsky/domain/oauth/types";
 import { log } from "@minsky/shared/logger";
 import type { MinskyMCPServer } from "./server";
-import { type BootWiringState, wireOnPersistence } from "./boot-persistence-wiring";
+import {
+  type BootWiringState,
+  livePersistence,
+  wireOnPersistence,
+} from "./boot-persistence-wiring";
 
 type MemoryService = Parameters<MinskyMCPServer["setMemoryService"]>[0];
 type WakeArgs = Parameters<MinskyMCPServer["setWakeService"]>;
@@ -109,5 +113,46 @@ export function wireOAuthProvider(
     ref.current = provider;
     log.debug("[mt#1664] OAuth provider wired for HTTP DCR + discovery endpoints");
     return true;
+  });
+}
+
+/** Holds the knowledge sync scheduler for shutdown; `closed` is set when shutdown begins. */
+export interface SchedulerHolder<S extends { stop(): Promise<void> }> {
+  current: S | null;
+  closed: boolean;
+}
+
+/**
+ * Start the knowledge sync scheduler once persistence is live. Built against
+ * the degraded provider it would keep in-memory fallback storage for the
+ * process lifetime. A recovery that lands after shutdown began starts
+ * nothing, since nothing would stop it.
+ */
+export function wireKnowledgeScheduler<S extends { stop(): Promise<void> }>(
+  container: AppContainerInterface,
+  holder: SchedulerHolder<S>,
+  build: () => Promise<S | null>
+): Promise<BootWiringState> {
+  return wireOnPersistence(container, "knowledge-scheduler", async () => {
+    if (!livePersistence(container)) return false;
+    if (!holder.closed) holder.current = await build();
+    return true;
+  });
+}
+
+/**
+ * Wire the subagent dispatch tracker when persistence recovers. Its own retry
+ * runs lazily inside `getInstance()`, so without this the first call after a
+ * recovery still gets the no-op tracker. Returns the unsubscribe function, or
+ * null when the container has no recovery hook.
+ */
+export function wireDispatchTrackerOnRecovery(
+  container: AppContainerInterface,
+  isWired: () => boolean,
+  wire: () => Promise<boolean>
+): (() => void) | null {
+  if (!container.onRecovered) return null;
+  return container.onRecovered("persistence", async () => {
+    if (!isWired()) await wire();
   });
 }

@@ -4,7 +4,8 @@
  *
  * The MCP start command wires several things from the persistence provider
  * at boot: memory enrichment, the wake bridge, the instructions bundle, the
- * OAuth provider, and three one-shot startup jobs. If the database is down at
+ * OAuth provider, the knowledge sync scheduler, and three one-shot startup
+ * jobs. If the database is down at
  * that moment each one comes back null (or the job runs against a degraded
  * provider and does nothing) and stays that way. The container heals its own
  * keys when the database returns, but nothing told these sites, so they stayed
@@ -128,10 +129,26 @@ export function runWhenPersistenceLive(
   job: (persistence: AppServices["persistence"]) => Promise<void>
 ): Promise<BootWiringState> {
   return wireOnPersistence(container, name, async () => {
-    if (!container.has("persistence")) return false;
-    const persistence = container.get("persistence");
-    if (isDegradedSubstitute(persistence)) return false;
+    const persistence = livePersistence(container);
+    if (!persistence) return false;
     await job(persistence);
     return true;
   });
+}
+
+/**
+ * The persistence provider, or null while it is not safe to build on: absent,
+ * a degraded substitute, or live but with the container's dependent keys
+ * (`taskService` and the rest) still being rebuilt against it. In that last
+ * window a job would pair a live provider with services built against the
+ * degraded one; the recovery notification follows once the rebuild is done.
+ */
+export function livePersistence(
+  container: AppContainerInterface
+): AppServices["persistence"] | null {
+  if (!container.has("persistence")) return null;
+  const persistence = container.get("persistence");
+  if (isDegradedSubstitute(persistence)) return null;
+  if (container.isRecovering?.("persistence")) return null;
+  return persistence;
 }

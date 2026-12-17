@@ -233,15 +233,16 @@ asserts exactly that 200. So the status code cannot be the readiness signal with
 that depends on it, which is why `ready` exists as a separate field.
 
 **A daemon that booted while its database was down recovers without a restart.** Tool calls heal
-on their own: the container retries persistence on the next DB-backed call. The features wired once
-at startup heal too: memory enrichment, wake enrichment, the OAuth provider, the memory instructions
-bundle and subagent dispatch tracking. Each is wired again when the container reports persistence
-recovered. The three startup jobs (embedding sweep, transcript ingest, disconnect-event sweep) wait
-for a live database and run then. The daemon log records `<feature> wired after persistence
-recovered` for each. Two limits:
+on their own: the container retries persistence on the next DB-backed call, and a `/health` probe
+counts as one. The features wired once at startup heal too: memory enrichment, wake enrichment, the
+OAuth provider, the memory instructions bundle, subagent dispatch tracking and the knowledge sync
+scheduler. Each is wired again when the container reports persistence recovered, which happens only
+after the services built on persistence have been rebuilt. The three startup jobs (embedding sweep,
+transcript ingest, disconnect-event sweep) wait for that point and run once. The daemon log records
+`<feature> wired after persistence recovered` for each. Two limits:
 
-- Recovery is triggered by a DB-backed call, so an idle daemon stays degraded until something calls
-  it.
+- Recovery is triggered by a DB-backed call or a `/health` probe, so a daemon nothing calls stays
+  degraded.
 - A stdio client keeps the instructions it received at its handshake. Only sessions opened after
   recovery get the bundle.
 

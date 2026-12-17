@@ -245,6 +245,14 @@ export class TsyringeContainer implements AppContainerInterface {
    */
   private readonly recoveryListeners = new Map<string, Set<() => void | Promise<void>>>();
 
+  /**
+   * Keys whose real instance is registered but whose dependents are still
+   * being rebuilt (mt#5325). A caller that reads such a key gets a live
+   * instance while other keys still hold values built against the degraded
+   * one, so {@link isRecovering} lets it wait for the recovery notification.
+   */
+  private readonly recoveringKeys = new Set<string>();
+
   constructor() {
     // Use a child container so each TsyringeContainer instance is isolated
     this.tsyringe = rootContainer.createChildContainer();
@@ -379,6 +387,7 @@ export class TsyringeContainer implements AppContainerInterface {
           this.widenBackoff(key);
           return;
         }
+        this.recoveringKeys.add(key);
         this.deferredKeys.delete(key);
         this.retryState.delete(key);
         // The dependency recovered. Keys registered AFTER this one may have
@@ -386,7 +395,11 @@ export class TsyringeContainer implements AppContainerInterface {
         // memoized as `useValue`, so they would keep serving it forever — the
         // reason a healed `persistence` key alone does not restore
         // `taskService`. Rebuild them.
-        await this.reresolveDependents(key);
+        try {
+          await this.reresolveDependents(key);
+        } finally {
+          this.recoveringKeys.delete(key);
+        }
         if (this.lifecycleEpoch !== epoch) return;
         await this.notifyRecovered(key);
       } catch (err) {
@@ -419,6 +432,15 @@ export class TsyringeContainer implements AppContainerInterface {
     return () => {
       listeners.delete(listener);
     };
+  }
+
+  /**
+   * True while `key` has its real instance registered but the keys registered
+   * after it are still being rebuilt (mt#5325). {@link onRecovered} listeners
+   * run only after this turns false.
+   */
+  isRecovering(key: ServiceKey): boolean {
+    return this.recoveringKeys.has(String(key));
   }
 
   /**
@@ -621,5 +643,6 @@ export class TsyringeContainer implements AppContainerInterface {
     this.retryInFlight.clear();
     this.retryState.clear();
     this.manuallyOverridden.clear();
+    this.recoveringKeys.clear();
   }
 }
