@@ -101,13 +101,45 @@ jobs:
       # expanded file set without invalidating it on every component edit.
       #
       # Restored AFTER `bun install` so the install cannot disturb node_modules/.cache.
+      #
+      # mt#5308: the Node version is part of the key because it is part of every
+      # cache ENTRY. Prettier 3.5.3 stores with each entry a hash of
+      # `${prettierVersion}_${nodeVersion}_${options}` and treats a differing
+      # hash as "changed" (node_modules/prettier/internal/cli.mjs,
+      # `getHashOfOptions`; `nodeVersion` is `process.version`). The `prettier`
+      # bin has a `node` shebang, so `bun run format:check` runs it under the
+      # runner image's own Node, which this workflow does not pin.
+      #
+      # Without the version in the key, two runner images share one rolling
+      # cache and each invalidates the other's. Observed 2026-12-17 while GitHub
+      # was rolling out image 20261214.36.1 alongside 20261129.15.1:
+      #
+      #   run 50042339085, old image, cache from an old-image run:   7.5s
+      #   run 50045038874, NEW image, cache from an old-image run:  64.6s
+      #   run 50045576802, old image, cache from that new-image run: 69.1s
+      #
+      # With it, each Node version keeps its own rolling cache: the first run on
+      # a new image is cold once, and runs on the other image are unaffected.
+      - name: Read the Node version Prettier runs under
+        id: prettier-node
+        run: |
+          set -euo pipefail
+          version=$(node --version)
+          # An empty version would put every image back into one shared cache.
+          if [ -z "$version" ]; then
+            echo "::error::could not read the Node version for the Prettier cache key (mt#5308)."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Prettier cache key uses Node $version"
+
       - name: Cache Prettier results
         uses: actions/cache@v4
         with:
           path: node_modules/.cache/prettier
-          key: prettier-tsx-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-${{ github.run_id }}
+          key: prettier-tsx-${{ runner.os }}-node${{ steps.prettier-node.outputs.version }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-${{ github.run_id }}
           restore-keys: |
-            prettier-tsx-${{ runner.os }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-
+            prettier-tsx-${{ runner.os }}-node${{ steps.prettier-node.outputs.version }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-
 
       # mt#5285: without this step the cache above is restored and then matches
       # NOTHING. Observed on run 49946747376: "Cache restored from key …" followed
