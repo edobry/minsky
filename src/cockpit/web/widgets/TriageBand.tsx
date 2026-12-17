@@ -27,15 +27,9 @@
  */
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import {
-  fetchAsksScoped,
-  formatRelative,
-  formatDeadlineRemaining,
-  KIND_PRIORITY,
-  type AskItem,
-  type AsksListResponse,
-} from "./AskDetail";
+import { fetchAsksScoped, KIND_PRIORITY, type AskItem, type AsksListResponse } from "./AskDetail";
 import { useProject } from "../lib/project-context";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Display tiers
@@ -206,9 +200,7 @@ export function TriageBand() {
   });
 
   if (query.isError) {
-    return (
-      <p className="text-sm text-destructive">Failed to load asks: {query.error.message}</p>
-    );
+    return <p className="text-sm text-destructive">Failed to load asks: {query.error.message}</p>;
   }
   if (query.isLoading || !query.data) {
     return <p className="text-sm text-muted-foreground">Loading…</p>;

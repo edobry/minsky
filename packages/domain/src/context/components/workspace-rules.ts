@@ -237,10 +237,4 @@ minsky persistence migrate --execute
       },
     };
   },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const inputs = await this.gatherInputs(input);
-    return this.render(inputs, input);
-  },
 };

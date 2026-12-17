@@ -27,6 +27,7 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import { log } from "@minsky/shared/logger";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type {
@@ -39,6 +40,7 @@ import {
   deprecatedConversationAlias,
   resolveConversationId,
 } from "./conversation-id-param";
+import { limitParam, allProjectsParam, workspaceParam } from "./transcript-filter-params";
 import { resolveTranscriptProjectScope } from "./resolve-transcript-project-scope";
 
 // ── Registration ──────────────────────────────────────────────────────────────
@@ -77,25 +79,9 @@ export function registerTranscriptSimilarCommand(
         "Harness conversation id (agent-session UUID) — find conversations similar to this seed"
       ),
       sessionId: deprecatedConversationAlias("sessionId"),
-      limit: {
-        schema: z.number().int().positive(),
-        description: "Maximum number of results to return (default 10)",
-        required: false,
-        defaultValue: 10,
-      },
-      allProjects: {
-        schema: z.boolean(),
-        description:
-          "Return results across all projects (default: scoped to the resolved current project, mt#2417)",
-        required: false,
-        defaultValue: false,
-      },
-      workspace: {
-        schema: z.string().optional(),
-        description:
-          "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
-        required: false,
-      },
+      limit: limitParam(),
+      allProjects: allProjectsParam(),
+      workspace: workspaceParam(),
     },
 
     async execute(params, context): Promise<TranscriptTurnResult[] | TranscriptSessionResult[]> {
@@ -120,29 +106,7 @@ export function registerTranscriptSimilarCommand(
       }
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.similar requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.similar");
 
       // ── Build embedding service ──────────────────────────────────────────
       const { createEmbeddingServiceFromConfig } = await import(

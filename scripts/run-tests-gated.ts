@@ -46,11 +46,7 @@ import {
   formatWatchdogTimeout,
   WATCHDOG_BUDGETS_MS,
 } from "./spawn-with-watchdog";
-
-function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex -- deliberately matching the ESC (0x1B) CSI sequences bun's colorized reporter emits
-  return text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
-}
+import { stripAnsi } from "./lib/strip-csi-ansi";
 
 /**
  * Fail-closed gate over a `bun test` run's combined stdout+stderr, mirroring
