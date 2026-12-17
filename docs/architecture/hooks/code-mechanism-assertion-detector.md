@@ -314,17 +314,15 @@ widening question.
 
 #### Where the tool-input case went, and why it was not implemented here
 
-The corpus-construction work's scope names corpus construction and says it "adds a backing SOURCE",
-which covers a tool's declared PARAMETER as naturally as its NAME — only its title is narrower than
-its scope. `expectedHeadSha` fails for exactly the reason a tool name does: the corpus carries
-`tool_result` bodies and read-class inputs, and a parameter lives in the tool INPUT, which it does
-not collect.
+The backing corpus carries `tool_result` bodies and read-class inputs. A tool's declared PARAMETER
+(for example `expectedHeadSha`) lives in the tool INPUT, which the corpus does not collect, so a
+claim about a parameter is not backed by the call that used it.
 
-The finding names the parameter case explicitly inside that existing scope, together with the
-branch-diff and prose cases and the argument that separates them: a tool input and a branch diff
-are MACHINE-RECORDED, so admitting them cannot be gamed by an agent asserting confidently, while
-the agent's own prose can be — which is why the first two are safe to widen toward and the third is
-not. Rescoping another task unilaterally was declined; its own planning pass settles the widening.
+Not handled yet: widening the corpus to tool inputs. The argument that separates the candidate
+sources: a tool input and a branch diff are MACHINE-RECORDED, so admitting them cannot be gamed by
+an agent asserting confidently, while the agent's own prose can be. The first two are therefore
+safe to widen toward and the third is not; the widening belongs to the corpus-construction work,
+not to this detector's predicate patterns.
 
 ### Round 6 — the URL-query-parameter exclusion
 
@@ -467,9 +465,11 @@ ADR-024 governs this decision, and the obvious fix is the one it exists to preve
   rate", which the measurement above supplies (4 of 4 fixtures `MISS-AT-MATCHER`, each with a passing
   positive control).
 
-The Rung-2 precondition — that nominations degrade to `timeout` (an earlier baseline measured 85%
-of nominations degrading) — does NOT hold at current conditions: 6 of the last 200 `retrospective-trigger` nomination attempts degraded
-(3%), with 193 of 200 producing a non-empty `nominated_families`.
+The Rung-2 precondition is that nominations degrade to `timeout`. Calibration samples disagree on
+it: an earlier baseline sample measured 85% of nominations degrading, while a later sample of the
+last 200 `retrospective-trigger` nomination attempts found 6 degraded (3%), with 193 of 200
+producing a non-empty `nominated_families`. The later sample is the one matching current
+conditions, so the precondition is treated as not holding; both are sample figures, not live rates.
 
 ### Shape
 

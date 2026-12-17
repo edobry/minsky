@@ -260,10 +260,11 @@ deltas are not attributable to the change: typecheck **9/23** (39%), lint **4/24
 
 #### Which writes count: only those inside the workspace
 
-The write side is bounded by EXTENSION and by LOCATION. A conversation that wrote a probe script to
-its scratchpad (`<scratchpad>/sc3b.ts`, four edits, then `axis.ts`) after its last test run would
-have the run of the REPO reported stale — in a classified sample of the newest 15 `stale-evidence`
-records, 9 of 10 sampled claims were true and this was the tenth. A run cannot have observed a file
+The write side is bounded by EXTENSION and by LOCATION. Under an extension-only scope, a
+conversation that wrote a probe script to its scratchpad (`<scratchpad>/sc3b.ts`, four edits, then
+`axis.ts`) after its last test run would have the run of the REPO reported stale — in a classified
+sample of the newest 15 `stale-evidence` records taken under that extension-only baseline, 9 of 10
+sampled claims were true and this was the tenth. The location bound is the current rule. A run cannot have observed a file
 outside the tree it ran in, so `fileWrites` takes a `WorkspaceScope` and drops any write that lands
 outside it:
 
@@ -366,8 +367,9 @@ real history is what decides a graduation; it cannot be estimated from the cases
 thought of.
 
 Pointed at a per-agent file — `<session-dir>/subagents/agent-<id>.jsonl` — the script replays a
-SUBAGENT's writes against the subagent's own calls, which is what the live guard does too: the
-same writes, replayed against the writer instead of the parent, come back `discharged`.
+SUBAGENT's writes against the subagent's own calls, which is what the live guard does too. On the
+six measured records, the same writes replayed against the writer instead of the parent came back
+`discharged`; that verdict is scoped to those records, not a general property of subagent replays.
 
 ## Which transcript is judged
 
