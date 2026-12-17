@@ -279,15 +279,16 @@ new tuple version must be inserted into every index on the table — the GIN ind
 never COMPUTES an embedding, and it preserves the existing vector when the text is unchanged
 (it nulls the vector when the text changes), but the HNSW index is still MAINTAINED, which is where the ~3x gap between the two columns above comes from.
 
-**What mis-costing it causes.** Sizing a chunk against Postgres's ~65535 bind-parameter ceiling (a
-limit this write never approaches) rather than against time is what the measurement above argues
-against. In the measured case (embeddings present) a 500-row statement failed at 31.2s against the
-30s timeout; no 500-row result exists for sessions without embeddings. An earlier writer using a
-fixed 500-row chunk with no retry would, for a session whose chunk timed out, write nothing for that
-chunk; because a failed chunk correctly suppresses the orphan DELETE, that session kept its stale
-rows, and at the time it was reported as an ordinary success (49 sessions had at least 500 turns
-when measured). The current writer sizes chunks against time (`DEFAULT_TURN_CHUNK_SIZE`, 100 rows),
-splits and retries a chunk that times out, and counts a chunk that still fails in `erroredChunks`.
+**Operational constraint.** Chunks are sized against the statement timeout, not against Postgres's
+~65535 bind-parameter ceiling (a limit this write never approaches). In the measured session with
+embeddings, a 500-row statement failed at 31.2s against the 30s timeout; no 500-row result exists
+for sessions without embeddings. The default is `DEFAULT_TURN_CHUNK_SIZE` (100 rows); a chunk that
+times out is split and retried. A chunk that exhausts its retries writes nothing, is counted in
+`erroredChunks`, and suppresses the orphan DELETE (correctly: deleting without the new rows would
+lose data), so the session keeps its stale rows. Callers must therefore treat a non-zero
+`erroredChunks` as a partial write, never as success. 49 sessions had at least 500 turns, i.e. were
+exposed to a chunk of that size, when measured; that is an exposure count, not a count of observed
+timeouts.
 
 **Consequence for future work.** Treat extraction as cheap in DEPENDENCIES and expensive in
 DATABASE WRITES. Anything that re-materializes turn rows in bulk (a corpus sweep, a re-extraction

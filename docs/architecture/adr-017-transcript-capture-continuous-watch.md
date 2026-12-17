@@ -138,16 +138,17 @@ Implemented under the cockpit-daemon transcript-capture umbrella:
 
   A delayed backfill costs embedding freshness, not embeddings. One bounded run (2,000 candidates)
   has capacity for a median day's intake; a median does not bound peak intake, and a tick that
-  never runs drains nothing. A single observation (919 pending turns, with the nine prior days
-  fully drained) is evidence of the capacity, not a guarantee of backlog size.
+  never runs drains nothing. One backlog sample (919 pending turns, after nine consecutive days that
+  were fully drained) is evidence of that capacity at that time, not a guarantee of backlog size.
 
 - **The backfill is its own sweep:** the vector-only `index-embeddings` backfill has its own
   `createIntervalSweeper` registration, its own 10-minute cadence and its own 20-minute tick
   timeout. It does not run as a phase of the ingest sweep tick, because a shared tick lets ingest
-  latency and early returns starve the backfill: a ~45-second job queued behind a ~12-minute ingest
-  pass, inside a daemon whose median lifetime is 13.4 minutes, can be skipped by an early return in
-  that tick (observed: 0 of 4 ticks reached it). The 20-minute timeout derives from a measured ~8 s batch latency; a ~45 s estimate
-  sized on ~2KB payloads is ~18x optimistic for real transcript turns. This does not change ADR-017's decision: the
+  latency and early returns starve the backfill: the ~45-second backfill job runs behind a
+  ~12-minute ingest pass, in a daemon whose sampled median lifetime was 13.4 minutes, and an early
+  return in that tick skips it (sample: 0 of 4 coupled ticks reached it). The 20-minute timeout derives from a measured ~8 s batch latency; an earlier ~45 s
+  estimate, sized on ~2KB payloads, is ~18x optimistic for real transcript turns and is not the basis
+  for the timeout. This does not change ADR-017's decision: the
   sweep remains the BACKSTOP for ingest, and the watcher remains the primary capture path. It
   gives the backfill a mechanism of its own rather than a slot inside someone else's.
 
