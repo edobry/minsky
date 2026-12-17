@@ -81,8 +81,8 @@ jobs:
       #
       # Exact key only (no restore-keys): any lockfile or package.json change is a
       # clean miss. `services/reviewer` has its own lockfile and its own install
-      # step, so its tree is left out. The cache is SAVED right after the install
-      # (step below), never at job end, so nothing a later step writes into
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
       # `node_modules/.cache` is also excluded by path, so that boundary does not
       # rest on step order alone.
@@ -121,21 +121,6 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
-
-      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
-      # `bun install` produced. Concurrent legs that miss together race to save
-      # the same key; the losers' saves are refused and log a warning, harmless.
-      - name: Save installed node_modules
-        if: steps.node-modules.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            services/*/node_modules
-            !services/reviewer/node_modules
-            !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # mt#5285: Prettier's own result cache, restored across runs. `format:check`
       # passes `--cache --cache-strategy content`. Measured locally 2026-12-16:
@@ -377,8 +362,8 @@ jobs:
       #
       # Exact key only (no restore-keys): any lockfile or package.json change is a
       # clean miss. `services/reviewer` has its own lockfile and its own install
-      # step, so its tree is left out. The cache is SAVED right after the install
-      # (step below), never at job end, so nothing a later step writes into
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
       # `node_modules/.cache` is also excluded by path, so that boundary does not
       # rest on step order alone.
@@ -412,21 +397,6 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
-
-      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
-      # `bun install` produced. Concurrent legs that miss together race to save
-      # the same key; the losers' saves are refused and log a warning, harmless.
-      - name: Save installed node_modules
-        if: steps.node-modules.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            services/*/node_modules
-            !services/reviewer/node_modules
-            !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a RUNTIME dependency of session.grep_search (mt#3163), which
       # spawns `rg` directly — it is not a test-only convenience. ubuntu-latest
@@ -584,8 +554,8 @@ jobs:
       #
       # Exact key only (no restore-keys): any lockfile or package.json change is a
       # clean miss. `services/reviewer` has its own lockfile and its own install
-      # step, so its tree is left out. The cache is SAVED right after the install
-      # (step below), never at job end, so nothing a later step writes into
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
       # `node_modules/.cache` is also excluded by path, so that boundary does not
       # rest on step order alone.
@@ -619,21 +589,6 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
-
-      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
-      # `bun install` produced. Concurrent legs that miss together race to save
-      # the same key; the losers' saves are refused and log a warning, harmless.
-      - name: Save installed node_modules
-        if: steps.node-modules.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            services/*/node_modules
-            !services/reviewer/node_modules
-            !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see the
       # identical step in `test-unit` for the rationale, including the mt#4300
@@ -809,8 +764,8 @@ jobs:
       #
       # Exact key only (no restore-keys): any lockfile or package.json change is a
       # clean miss. `services/reviewer` has its own lockfile and its own install
-      # step, so its tree is left out. The cache is SAVED right after the install
-      # (step below), never at job end, so nothing a later step writes into
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
       # `node_modules/.cache` is also excluded by path, so that boundary does not
       # rest on step order alone.
@@ -850,9 +805,14 @@ jobs:
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
 
-      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
-      # `bun install` produced. Concurrent legs that miss together race to save
-      # the same key; the losers' saves are refused and log a warning, harmless.
+      # mt#5315: the ONE leg that saves the installed tree, on a miss, immediately
+      # after the install so the entry is exactly what `bun install` produced. Only
+      # one leg saves because building the archive costs 3.5-6.6s and GitHub keeps
+      # the first save of a key and refuses the rest: when every leg saved, four of
+      # five paid that cost for a refused save. This leg is the shortest and never
+      # the critical path, so a cold run adds nothing to the slowest job. Its tree
+      # is the same root install every leg runs. Restore steps in the other legs
+      # must keep the same path list: a different list is a different cache entry.
       - name: Save installed node_modules
         if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -1095,8 +1055,8 @@ jobs:
       #
       # Exact key only (no restore-keys): any lockfile or package.json change is a
       # clean miss. `services/reviewer` has its own lockfile and its own install
-      # step, so its tree is left out. The cache is SAVED right after the install
-      # (step below), never at job end, so nothing a later step writes into
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
       # `node_modules/.cache` is also excluded by path, so that boundary does not
       # rest on step order alone.
@@ -1135,21 +1095,6 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
-
-      # mt#5315: save only on a miss, and immediately, so the entry is exactly what
-      # `bun install` produced. Concurrent legs that miss together race to save
-      # the same key; the losers' saves are refused and log a warning, harmless.
-      - name: Save installed node_modules
-        if: steps.node-modules.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            services/*/node_modules
-            !services/reviewer/node_modules
-            !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see
       # the identical step in the `test-unit` job above for rationale, including the
