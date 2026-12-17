@@ -32,6 +32,7 @@ import {
 import { DrizzleWakePendingRepository } from "@minsky/domain/ask/wake-pending-repository";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { trySqlDatabase } from "./resolve-sql-database";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -52,19 +53,8 @@ const ALL_EVENTS: PrWatchEvent[] = ["merged", "review-posted", "check-status-cha
 async function buildPrWatchRepository(
   container: AppContainerInterface | undefined
 ): Promise<PrWatchRepository | null> {
-  if (!container?.has("persistence")) return null;
-  try {
-    const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-    if (!persistenceProvider.getDatabaseConnection) return null;
-    const db = await persistenceProvider.getDatabaseConnection();
-    if (!db) return null;
-    return new DrizzlePrWatchRepository(db);
-  } catch (err: unknown) {
-    log.warn("pr-watch: could not initialize PrWatchRepository", {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
+  const db = await trySqlDatabase(container, "pr-watch: could not initialize PrWatchRepository");
+  return db ? new DrizzlePrWatchRepository(db) : null;
 }
 
 // ---------------------------------------------------------------------------
