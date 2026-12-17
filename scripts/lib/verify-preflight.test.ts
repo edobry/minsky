@@ -233,6 +233,90 @@ describe("probeReachability (classification)", () => {
     expect(outcome.detail).toContain(CONNECTION_REFUSED_CODE);
   });
 
+  it("reports absent only after the confirm attempt is ALSO refused (mt#5310)", async () => {
+    // One refusal is not enough: a listener that resets at accept can surface as
+    // `ConnectionRefused` too. Absence is the verdict only when two attempts agree.
+    let attempts = 0;
+    const outcome = await probeReachability(
+      "http://target",
+      { budgetMs: 3000, confirmBudgetMs: 30000 },
+      {
+        fetchImpl: async () => {
+          attempts += 1;
+          throw connectionRefused();
+        },
+      }
+    );
+    expect(kindOrCause(outcome, "absent")).toBe("absent");
+    expect(attempts).toBe(2);
+  });
+
+  it("stays slow — never absent — when a refusal is followed by an answer (reset-at-accept, mt#5310)", async () => {
+    // The injected form of the race mt#5310 measured on a real socket: a listener
+    // that resets at accept, reported by Bun as `ConnectionRefused` (9 of 600
+    // probes under 24-process load). The real-socket form is a race and cannot be
+    // a deterministic test, so the error shape is injected here instead.
+    let clock = 1000;
+    let attempt = 0;
+    const outcome = await probeReachability(
+      "http://target",
+      { budgetMs: 3000, confirmBudgetMs: 30000 },
+      {
+        fetchImpl: async () => {
+          attempt += 1;
+          if (attempt === 1) throw connectionRefused();
+          clock += 7;
+          return {};
+        },
+        now: () => clock,
+      }
+    );
+    expect(kindOrCause(outcome, "slow")).toBe("slow");
+    if (outcome.kind !== "slow") return;
+    expect(outcome.measuredMs).toBe(7);
+    expect(outcome.detail).toBe(
+      `first attempt: Unable to connect. Is the computer able to access the url? (${CONNECTION_REFUSED_CODE})`
+    );
+    const verdict = verdictForReach(outcome, DESCRIBE);
+    expect(exitCodeForVerdict(verdict)).toBe(EXIT_INCOMPLETE);
+  });
+
+  it("stays slow when a refusal is followed by a reset", async () => {
+    let attempt = 0;
+    const outcome = await probeReachability(
+      "http://target",
+      { budgetMs: 3000, confirmBudgetMs: 30000 },
+      {
+        fetchImpl: async () => {
+          attempt += 1;
+          throw attempt === 1 ? connectionRefused() : connectionReset();
+        },
+      }
+    );
+    expect(kindOrCause(outcome, "slow")).toBe("slow");
+    if (outcome.kind !== "slow") return;
+    expect(outcome.measuredMs).toBeNull();
+    expect(outcome.detail).toContain(CONNECTION_REFUSED_CODE);
+    expect(outcome.detail).toContain(CONNECTION_RESET_CODE);
+  });
+
+  it("stays slow when a refusal is followed by our own budget abort", async () => {
+    // Something accepted the second connection and held it past the confirm
+    // budget. That is a present target, not an absent one.
+    let attempt = 0;
+    const outcome = await probeReachability(
+      "http://target",
+      { budgetMs: 3000, confirmBudgetMs: 30000 },
+      {
+        fetchImpl: async () => {
+          attempt += 1;
+          throw attempt === 1 ? connectionRefused() : timeoutError();
+        },
+      }
+    );
+    expect(kindOrCause(outcome, "slow")).toBe("slow");
+  });
+
   it("stays slow — never absent — when the first socket is reset and the confirm answers", async () => {
     // mt#4624: a reset says the connection broke, not that nothing is listening.
     // The confirm answering proves the target was there the whole time.
@@ -520,9 +604,9 @@ describe("probeReachability (real fetch binding)", () => {
     //
     // The reset is in `data`, not `open`, on purpose (mt#5309): see the note on
     // the canary's resetter below. A reset at accept can reach the client before
-    // its connect is seen to complete, and Bun then reports `ConnectionRefused`,
-    // which this probe classifies as `absent`. That case is real and is NOT
-    // covered by this test.
+    // its connect is seen to complete, and Bun then reports `ConnectionRefused`.
+    // That race is not deterministic, so it is covered with an injected error
+    // shape in the classification tests above (mt#5310), not here.
     //
     // Something IS listening here. Before this fix the probe reported `absent`,
     // which `verdictForReach` maps to `skip` + exit 0 — a check reported as

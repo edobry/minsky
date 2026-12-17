@@ -41,7 +41,9 @@
  * 4. **Did the connection break on the way?** — INDETERMINATE (mt#4624). A socket
  *    that was accepted and then reset is evidence about the CONNECTION, not about
  *    whether a listener exists. It routes to the confirm step and ends as SLOW,
- *    so it exits {@link EXIT_INCOMPLETE} — never a silent `SKIP:` + exit 0.
+ *    so it exits {@link EXIT_INCOMPLETE} — never a silent `SKIP:` + exit 0. A
+ *    reset that arrives at accept can even look like a refusal, which is why
+ *    ABSENT takes two refusals in a row (mt#5310).
  *
  * The splits are measured, not guessed. `AbortSignal.timeout` rejects with a
  * `DOMException` named `TimeoutError` ({@link isBudgetAbort}); the codes that
@@ -160,7 +162,10 @@ export function resolveBudgets(
 export type ReachOutcome =
   /** A response arrived within the budget. */
   | { kind: "reached"; elapsedMs: number }
-  /** Nothing is listening — connection refused, DNS failure, host unreachable. */
+  /**
+   * Nothing is listening — connection refused (or DNS failure, which Bun reports
+   * the same way) on two consecutive attempts.
+   */
   | { kind: "absent"; detail: string }
   /**
    * Something is there and did not answer in time. `measuredMs` is the latency
@@ -168,8 +173,9 @@ export type ReachOutcome =
    * complete (the target is slower than `confirmBudgetMs`, or went away).
    *
    * `detail` names whatever went wrong that a bare latency does not explain:
-   * the confirm step's own failure, and/or (mt#4624) a first probe whose socket
-   * was interrupted rather than merely slow. It is present on a measured
+   * the confirm step's own failure, and/or a first probe whose socket was
+   * interrupted (mt#4624) or refused by a target the confirm then found
+   * (mt#5310), rather than merely slow. It is present on a measured
    * outcome too, which is why `verdictForReach` renders it in both arms.
    *
    * It is ORIGIN-ANNOTATED at construction: a first-probe failure is written as
@@ -219,12 +225,22 @@ export function isBudgetAbort(err: unknown): boolean {
  * | DNS failure (`http://no-such-host.invalid/`)  | `Error`        | `ConnectionRefused` |
  * | our own budget abort                          | `TimeoutError` | `23`                |
  * | socket accepted, then reset                   | `Error`        | `ECONNRESET`        |
+ * | socket reset AT ACCEPT, under load (mt#5310)  | `Error`        | `ConnectionRefused` |
  *
  * Both genuinely-absent conditions collapse onto ONE code, which is why this is
  * an ALLOWLIST and not a denylist of transient codes. The direction is the whole
  * point: an unrecognized code falls through to the confirm step and ends as
  * `slow` (exit {@link EXIT_INCOMPLETE}), never as a silent `skip` + exit 0. A new
  * Bun release inventing a code we have not seen therefore fails safe.
+ *
+ * The last row is why this predicate alone is NOT the `absent` verdict. A
+ * listener that resets the instant it accepts can deliver the RST before the
+ * client has seen its connect complete, and Bun 1.4.2 then reports
+ * `ConnectionRefused` for a target that was there. Measured 2026-12-17 on macOS:
+ * 0 of 100 probes one process at a time, 9 of 600 at 24 processes at once. So
+ * {@link probeReachability} requires TWO refusals in a row before it reports
+ * `absent`. The residual — the race winning twice in a row — still reads as
+ * absent; nothing short of a different signal from Bun can rule it out.
  *
  * (Bun reporting DNS failure as `ConnectionRefused` is inaccurate as naming and
  * harmless here: both answers mean the prerequisite is not there.)
@@ -256,8 +272,11 @@ function describeError(err: unknown): string {
  * The first probe's failure has THREE outcomes, not two (mt#4624):
  *
  * - a budget abort → fall through to the confirm step (as before);
- * - an error whose code {@link isDefinitelyAbsent} recognizes → `absent`, which
- *   `verdictForReach` maps to `skip` + exit 0. This is the bare-checkout case;
+ * - an error whose code {@link isDefinitelyAbsent} recognizes → run the confirm
+ *   step, and report `absent` only if it is refused too (mt#5310). `absent` is
+ *   what `verdictForReach` maps to `skip` + exit 0 — the bare-checkout case. If
+ *   the confirm answers, resets or times out instead, something was there, and
+ *   the outcome is `slow` with the first refusal named in `detail`;
  * - anything else → the connection reached a listener and broke, so the target's
  *   presence is UNDETERMINED. Fall through to the confirm step and report the
  *   interruption in `detail`. Never `absent`: "the socket was reset" is not
@@ -274,13 +293,18 @@ export async function probeReachability(
 
   const started = now();
   /**
-   * A first-probe failure that was neither our budget nor a definitive absence —
-   * the connection reached a listener and then broke. Carried into the outcome so
-   * the report names the interruption instead of implying the target was slow.
-   * Already origin-annotated, so `verdictForReach` renders it the same way in
-   * both arms.
+   * A first-probe failure that was not our budget: either the connection reached
+   * a listener and broke, or it was refused. Carried into the outcome so the
+   * report names it instead of implying the target was slow. Already
+   * origin-annotated, so `verdictForReach` renders it the same way in both arms.
    */
   let interrupted: string | undefined;
+  /**
+   * The first probe was refused. Not yet a verdict (mt#5310): a listener that
+   * resets at accept can surface as `ConnectionRefused` too, so `absent` needs
+   * the confirm attempt to be refused as well.
+   */
+  let refusedFirst = false;
   try {
     await doFetch(url, { signal: AbortSignal.timeout(budgets.budgetMs) });
     return { kind: "reached", elapsedMs: now() - started };
@@ -292,10 +316,10 @@ export async function probeReachability(
      * rethrows can stamp `code: "ConnectionRefused"` onto an abort. Asking the
      * allowlist first would classify our own timeout as `absent` and exit 0,
      * which is exactly the guarantee the docblock above makes we never do.
-     * Budget abort wins; only then is it absent-or-interrupted.
+     * Budget abort wins; only then is it refused-or-interrupted.
      */
     if (!isBudgetAbort(err)) {
-      if (isDefinitelyAbsent(err)) return { kind: "absent", detail: describeError(err) };
+      refusedFirst = isDefinitelyAbsent(err);
       interrupted = `first attempt: ${describeError(err)}`;
     }
   }
@@ -311,15 +335,18 @@ export async function probeReachability(
       ...(interrupted === undefined ? {} : { detail: interrupted }),
     };
   } catch (err) {
+    const detail =
+      interrupted === undefined ? describeError(err) : `${interrupted}; then ${describeError(err)}`;
+    // Same order as the first probe: our budget is asked before the allowlist.
+    if (refusedFirst && !isBudgetAbort(err) && isDefinitelyAbsent(err)) {
+      return { kind: "absent", detail };
+    }
     return {
       kind: "slow",
       budgetMs: budgets.budgetMs,
       measuredMs: null,
       confirmBudgetMs: budgets.confirmBudgetMs,
-      detail:
-        interrupted === undefined
-          ? describeError(err)
-          : `${interrupted}; then ${describeError(err)}`,
+      detail,
     };
   }
 }
