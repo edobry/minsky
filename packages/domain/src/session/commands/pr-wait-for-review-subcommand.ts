@@ -34,7 +34,7 @@
  */
 
 import { sleep as defaultSleep } from "@minsky/shared/sleep";
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
 import {
   MinskyError,
@@ -963,7 +963,7 @@ export function annotateReviewRejections(
  * Block until a matching review appears, or the timeout elapses.
  *
  * Contract:
- * - Resolves the session's PR via `resolveSessionContextWithFeedback`.
+ * - Resolves the session's PR via `resolveSessionRecord`.
  * - Calls `backend.review.listReviews` at each poll tick.
  * - Returns the standing verdict among the reviews matching `since` and the
  *   optional `reviewer` filter — the reviewer's latest decision-bearing
@@ -1057,18 +1057,7 @@ export async function sessionPrWaitForReview(
     // surface before any session/backend lookups so we fail fast on misconfig.
     const resolvedReviewer = await resolveReviewerFilter(params.reviewer, getTokenProvider);
 
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
-
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
+    const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     const prNumber = sessionRecord.pullRequest?.number;
     if (!prNumber) {

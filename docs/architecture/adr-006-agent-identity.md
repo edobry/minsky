@@ -265,7 +265,7 @@ Each phase is separately shippable; earlier phases produce value without waiting
 ## References
 
 - Position paper: [Notion — Position: Agent identity is an authority question](https://www.notion.so/34a937f03cb48143bfbedd8710972daf)
-- Research: `docs/research/mt953-mcp-signals.md`, `docs/research/mt953-ecosystem-survey.md`
+- Research (archived in Notion): [MCP signal capture](https://app.notion.com/p/439937f03cb4813e83c2f36875d6e9c0), [ecosystem survey](https://app.notion.com/p/439937f03cb4819d905ef43b4ecb10d3)
 - Fixtures: `docs/research/fixtures/mt953-claude-code-2.1.117-capture.jsonl`, `docs/research/fixtures/mt953-claude-code-subagent-capture.jsonl`
 - Session schema: `packages/domain/src/storage/schemas/session-schema.ts` (`agent_id` column, migration 0022)
 - SessionRecord type: `packages/domain/src/session/types.ts:35`
