@@ -17,7 +17,7 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- reading the REAL renderer sources is the whole
    check. An in-memory fixture would assert that a string this test itself wrote contains
-   \"log.cli\", which is vacuous; only the committed files can drift back to a gated channel.
+   "log.cli", which is vacuous; only the committed files can drift back to a gated channel.
    Same rationale and same shape as tests/domain/plan-task-gate-letters.test.ts. */
 import { describe, test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
