@@ -416,8 +416,10 @@ mt#2662 incident.
 - mt#2678 — parallel investigation into `forge_ci_run_view_log`'s DEFLATE decode failure
   (the same tooling gap noted above under "Note on tooling"); unrelated to this bug but
   discovered via the same CI-log-fetching path
-- `.github/workflows/ci.yml` — the `build` job, `Test` step (hardened) and the new
-  `Test (src/mcp, isolated per file)` step (both mt#2665)
+- `.github/workflows/ci.yml` — the `Test` step (hardened) and the
+  `Test (src/mcp, isolated per file)` step (both mt#2665). Both sat in the single serial `build`
+  job when this was written; since mt#5285 they are in the `test-unit` and `test-suites` jobs, and
+  `build` is the gate that requires every leg to have succeeded
 - mt#2716 — moved the full-suite gate from pre-commit to `.husky/pre-push` + CI
   (`scripts/run-tests-gated.ts`), reusing this investigation's fail-closed
   `evaluateBunTestSummary` completion-summary check
@@ -789,8 +791,9 @@ The check parses job and step `if:` conditions and classifies each into three ve
 crediting a job that does not run is the same failure this invariant exists to catch, one level up
 (PR #3556 R1, BLOCKING):
 
-- **`runs-on-pr`** — no condition, `always()`, `success()`, or `github.event_name != 'schedule'`
-  (which is TRUE on a pull_request). Counted as coverage.
+- **`runs-on-pr`** — no condition, `always()`, `success()`, `!cancelled()` (what `ci.yml`'s steps
+  use since mt#5285 — identical to `always()` on a run that is not cancelled), or
+  `github.event_name != 'schedule'` (which is TRUE on a pull_request). Counted as coverage.
 - **`never-on-pr`** — an expression requiring some other event and never naming `pull_request`,
   like the docker suite's `github.event_name == 'schedule' || (workflow_dispatch && ...)`.
   Contributes nothing.
