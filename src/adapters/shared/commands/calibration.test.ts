@@ -39,10 +39,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sharedCommandRegistry } from "../command-registry";
-import { registerCalibrationCommands, resolveCalibrationStatePath } from "./calibration";
+import {
+  registerCalibrationCommands,
+  resolveCalibrationStatePath,
+  withWatermarkLock,
+} from "./calibration";
 import {
   calibrationReviewStorePath,
   WATERMARK_STORE_FILENAME,
+  WATERMARK_LOCK_FILENAME,
   CLAIM_STORE_FILENAME,
 } from "@minsky/shared/calibration-review-store-paths";
 import {
@@ -754,6 +759,29 @@ describe("observability.calibration-review — a fully-lost ack names the loss (
 
     expect(acked.watermarkAdvanced).toBe(true);
     expect(acked.ackedByAnotherPass).toEqual([]);
+  });
+});
+
+describe("withWatermarkLock — first use in a project (mt#5288)", () => {
+  test("holds the lock when the store directory does not exist yet", async () => {
+    // The store lives in a project-keyed directory under the state dir, and
+    // nothing creates that directory before a project's first write. The lock
+    // is a non-recursive mkdir inside it, so with the parent absent it could
+    // never be taken: the acquire loop spun for its full 5s wait and then ran
+    // the critical section unlocked. Asserted on the lock itself rather than on
+    // elapsed time, so the test cannot pass by being fast for another reason.
+    const workspace = makeWorkspace();
+    const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
+    // Precondition: this really is the absent-parent case. A fixture that had
+    // already created the directory would pass with or without the fix.
+    expect(existsSync(dirname(lockPath))).toBe(false);
+
+    const heldInside = await withWatermarkLock(workspace, async () => existsSync(lockPath));
+
+    expect(heldInside).toBe(true);
+    // ...and it is released afterwards, not left for the staleness reaper.
+    expect(existsSync(lockPath)).toBe(false);
+    rmSync(dirname(lockPath), { recursive: true, force: true });
   });
 });
 

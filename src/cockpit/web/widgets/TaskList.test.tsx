@@ -230,8 +230,13 @@ describe("TaskList project badge", () => {
 
     // displayName wins for Minsky; peezombie's null displayName falls back
     // to its slug (mirrors ProjectSelector's own fallback).
-    expect(screen.getByText("Minsky")).toBeDefined();
-    expect(screen.getByText("edobry/peezombie")).toBeDefined();
+    //
+    // Waited for, not read synchronously (mt#5288): the badges come from the
+    // PROJECTS query, a second fetch that can resolve after the task rows have
+    // rendered. Asserting right after the rows appeared failed once in CI on a
+    // commit it had passed on (run 49948592365, attempt 2).
+    await waitFor(() => expect(screen.getByText("Minsky")).toBeDefined());
+    await waitFor(() => expect(screen.getByText("edobry/peezombie")).toBeDefined());
   });
 
   test("suppresses the project badge when only one project is known", async () => {
