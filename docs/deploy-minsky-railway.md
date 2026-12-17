@@ -286,11 +286,12 @@ because the wrong application also serves a generic healthy response; only a ser
 signal (e.g. `POST /retrigger` reachability, or the health body's `service` field, see the
 "Continuous monitoring" section above) tells the two states apart.
 
-**Recovery.** Read the live state first with `railway status --json`: `source` should show the image
-and the latest deployment's `commitHash` should be `null` (see the sequencing rule below). Then
+**Recovery.** Read the live state first with `railway status --json` to see what is actually
+serving: `source` shows whether the service is image- or repo-sourced, and a non-null `commitHash`
+on the latest deployment means a repo build produced it (see the sequencing rule below). Then
 remove the standing trigger by disconnecting the GitHub source from the Railway dashboard (see
 below), keep `RAILWAY_DOCKERFILE_PATH` pinned as defense in depth, and re-read the live state after
-the next deployment to confirm it is still image-sourced.
+the next deployment: `source` should show the image and `commitHash` should be `null`.
 
 ### Setting `sourceRepo: null` does not delete the trigger
 
