@@ -131,11 +131,9 @@ registered in `HOOK_ONLY_ENV_VARS` at
 
 **Cross-references:**
 
-- `feedback_self_recognized_failure_is_retrospective_trigger` (id
-  `1b36a19e`) — R1 family root memory (bridge; retires when this
+- `feedback_self_recognized_failure_is_retrospective_trigger` — R1 family root memory (bridge; retires when this
   hook ships).
-- `feedback_decline_to_retrospective_is_itself_a_trigger` (id
-  `13ccf86e`) — R4 memory (bridge; retires when this hook ships).
+- `feedback_decline_to_retrospective_is_itself_a_trigger` — R4 memory (bridge; retires when this hook ships).
 - `.claude/skills/retrospective/SKILL.md` §When to invoke — the
   canonical trigger list this hook mechanizes.
 - `.claude/hooks/substrate-bypass-detector.ts` — sibling

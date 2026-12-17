@@ -42,7 +42,7 @@ same class at the latest authoring stage where the fix is cheapest.
 violating path and the byte offset of the first NUL byte in that file,
 plus a "Why this is blocked" section pointing at the guard's tracking task, the
 originating incident, and the originating memory
-`feedback_json_tool_writes_interpret_unicode_escapes` (id `b7e2f8ef`).
+`feedback_json_tool_writes_interpret_unicode_escapes`.
 
 **Override mechanism:** Set `MINSKY_SKIP_NUL_CHECK=1` (or `true` / `yes`)
 in your environment before invoking the commit tool:
@@ -75,7 +75,7 @@ with `Buffer.indexOf(0)` — a single memchr-class O(n) pass.
 
 - The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var
   registration)
-- `feedback_json_tool_writes_interpret_unicode_escapes` (id `b7e2f8ef`) —
+- `feedback_json_tool_writes_interpret_unicode_escapes` —
   user-level memory describing the JSON-tool-write gotcha that this
   guard mechanically enforces.
 - CLAUDE.md `§Ensure ASCII Code Symbols` — adjacent discipline (no

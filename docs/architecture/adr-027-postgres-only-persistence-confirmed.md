@@ -4,8 +4,7 @@
 
 **ACCEPTED** — 2026-07-07
 
-**Postgres WITH pgvector is the supported deployment (2026-09-09, principal decision via
-ask#11882, `direction.decide`).** The intra-Postgres axis this ADR re-affirms — whether the
+**Postgres WITH pgvector is the supported deployment (principal decision, 2026-09-09).** The intra-Postgres axis this ADR re-affirms — whether the
 `pgvector` extension is present — is a PREREQUISITE, not a runtime option. A Postgres without
 pgvector cannot complete a fresh install at all: the bootstrap snapshot's first statement is
 `CREATE EXTENSION IF NOT EXISTS vector` and migration fails with SQLSTATE `0A000` before any

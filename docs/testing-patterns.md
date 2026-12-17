@@ -7,7 +7,7 @@ re-investigate from scratch.
 
 ## mt#2662: local `bun test` red, CI `bun run test` green, identical commit, same day
 
-### Observation (PR #1817, 2026-07-07)
+### Observation
 
 A local run of `src/mcp/subagent-dispatch-tracker.test.ts`
 against the exact content of main's HEAD (commit `05547b401`) reproduced 6 failing

@@ -6,7 +6,7 @@
 investigation, on a concise overview of the architectural shift ("Okay, sounds good. Let's go."),
 after the recommendation had been corrected against the program's standing seam (see §Context).
 Strategic half: the dated amendment at the top of the conversation-first drive RFC (Notion
-`3a5937f0-3cb4-814c-990f-c1e3174b33e0`). Decision memory: mem#1369.
+`3a5937f0-3cb4-814c-990f-c1e3174b33e0`).
 
 ## Decision (read this first)
 
@@ -82,7 +82,7 @@ either way.
 because of the seam recorded in the Rung 2 and driven-session host specifications: Claude Code
 keeps the genuine pipe; ACP enters through the other harnesses and API-key mode. The customer-
 facing question — keep the seam, seek approval, or defer — is a vendor commitment and is parked
-with the principal as ask#11489.
+with the principal as an open decision.
 
 ## Clarification (2026-12-16): what "the prohibited path" covers
 
@@ -149,10 +149,10 @@ What follows for this record:
 - Attach admissibility reads the vendor roster; the held-conversation channel verdict
   amends the drive RFC's position 5 to "a held conversation is drivable only through its holder,
   or refused".
-- The drive's own noun (ask#11428) is downstream of this record: the entity it names is now
+- The drive's own noun ("drive", ADR-022) is downstream of this record: the entity it names is now
   harness-agnostic and outlives a series of adopted conversations, beside Claude Code's
   "background session" implemented as a "job".
-- The customer-facing auth policy is not decided here (ask#11489). Until it is, a customer-facing
+- The customer-facing auth policy is not decided here. Until it is, a customer-facing
   drive of Claude Code uses the genuine binary under the customer's own login or an API key.
 - The Rung 2 specification still describes a single-transport host; it should be reconciled
   against this record rather than implemented as written.
@@ -170,6 +170,5 @@ What follows for this record:
   (`367937f0-3cb4-813f-a71d-f269d28fe8fd`, intra-agent continuity across harnesses).
 - Analysis: Claude Code — what "session" and "conversation" actually denote & Minsky relevance
   (`3cf937f0-3cb4-8167-9a32-fec433c55e94`).
-- Asks: ask#11489 (customer-facing auth), ask#11428 (the drive's noun).
-- Memories: mem#1369 (decision record), mem#805 (Claude Code's transcript write model), mem#1356
-  (Claude Desktop `/resume` through the holder).
+- Related knowledge: Claude Code's transcript write model; Claude Desktop `/resume` through the
+  holder.

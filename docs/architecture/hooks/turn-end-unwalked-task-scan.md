@@ -46,6 +46,11 @@ The generalizable point, and the reason this is hook-tier: **a fix scoped to a s
 is only as strong as that skill's invocation rate.** When the wrapped tool is directly callable,
 the enforcement belongs on the tool boundary, not in the wrapper's prose.
 
+The hook guards the `family:stop-at-handoff` failure family. Two prose fixes for that family did
+not contain it: the auto-mode skill-chaining rule text, and the `/create-task` exit step, which a
+direct `tasks_create` call bypasses. Enforcement at the `Stop` event is path-independent. The
+hook dedups per task id.
+
 An escalation budget keyed on a task's STATUS silently retires when a weaker fix ships, so the
 budget for this mechanism is keyed on the failure itself.
 
@@ -82,4 +87,3 @@ costs one advisory beat.
 
 - `.minsky/hooks/turn-end-untaken-action-scan.ts` — phrase-keyed sibling
 - `.minsky/hooks/turn-end-retro-scan.ts` — the other `Stop` guard, same shape
-- `turn-end-unwalked-task-detector.md` — the other doc for this same hook

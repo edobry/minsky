@@ -246,7 +246,7 @@ to be invoked once, after the ask is filed), `"deny"` when a pass produced only 
 report with no ask (`--execute --report-only`), matching the RFC's "a review that
 produces only a report is recorded as a **failed** review in its own fire-log."
 
-## First review record (2026-07-18)
+## First review record
 
 The review was run against the real corpus (`~/.local/state/minsky/fire-log.jsonl`
 and the six legacy calibration logs), after tagging the original fix

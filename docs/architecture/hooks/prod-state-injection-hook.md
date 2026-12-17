@@ -12,7 +12,7 @@ A `UserPromptSubmit` hook (`.claude/hooks/inject-prod-state.ts`) that injects th
 shared/PROD state (count of applied migrations + the latest-applied-migration timestamp)
 into every turn's `additionalContext`. Third instance of the structural-injection
 pattern after `inject-current-time` and `inject-git-state`; same override
-convention; same rationale (memory `08606f7c` — "structural injection beats retrieval
+convention; same rationale (memory "structural injection beats retrieval
 discipline").
 
 **Producer / consumer split (the cost-aware variant).** Unlike its siblings — which read
@@ -98,7 +98,7 @@ real ledger query (env-gated on `DATABASE_URL`; skips gracefully without it).
 - `inject-git-state.ts` / `inject-current-time.ts` — sibling injection hooks
 - The cockpit cadence sweep is the periodic-refresh host; the ask-advancement sweeper is the
   sweeper pattern this producer mirrors.
-- Memory `08606f7c` — Structural injection beats retrieval discipline (synthesis-level lesson;
+- Memory: structural injection beats retrieval discipline (synthesis-level lesson;
   this hook is its third instance and the first cost-aware/cached variant)
 - The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` form the
   env-var registration contract.

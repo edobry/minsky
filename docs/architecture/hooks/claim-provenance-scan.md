@@ -236,7 +236,7 @@ RECORD-ONLY. ADR-042 labels this guard's rows `advisory`, and **ADR-032 is the s
 log-only to live flip cannot be justified from outcome data alone**: "the labeled response signal
 that tuning would run on does not exist." No precision number can license the flip.
 
-## Two more defects, found at review (PR #3050 R1)
+## Two more defects, found at review
 
 1. **PR extraction was not scoped to the collision paragraph.** `citedPrNumbers` scanned the whole
    spec, so an unrelated `PR #9999` cited in a `## Context` list became a REQUIRED read: the guard

@@ -16,7 +16,7 @@ The cockpit offers a copy-id affordance that makes these uuids _copyable_ but no
 This ADR gives these three entity types a numeric short id that reads and types like the existing
 `mt#NNNN` convention, without disturbing anything that already depends on the uuid.
 
-This decision was reached in-conversation with the principal (recorded in memory `8beb2ed2`,
+This decision was reached in-conversation with the principal (recorded in the memory
 "Decision: numeric #NNNN short ids for ask/memory/session") following an investigation into the
 actual blast radius of each alternative. That investigation is this ADR's evidentiary basis.
 
@@ -189,7 +189,7 @@ Harder / committed:
 - Project-scoping Phase 1 (global `mt#N` + `project_id` for filtering) and the deferred
   global-vs-per-project numbering question this ADR inherits rather than reopens.
 - Branded id compile-time typing (`ids.ts`) — explicitly unrelated to this ADR.
-- Memory `8beb2ed2` — "Decision: numeric #NNNN short ids for ask/memory/session, added
+- Memory — "Decision: numeric #NNNN short ids for ask/memory/session, added
   alongside UUID PK" — the principal-approved decision record this ADR formalizes.
 - `cockpit-deeplinks.mdc` — the `minsky://` deeplink format whose uuid target is unaffected by
   this ADR.

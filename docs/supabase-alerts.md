@@ -31,7 +31,7 @@ These rules exist because of a disk-I/O exhaustion failure mode: three concurren
 2. **Add notification rule** → Email channel → metric / threshold / severity per the table above.
 3. Save each rule individually.
 
-### Option B: Management API (NOT AVAILABLE — confirmed 2026-04-28)
+### Option B: Management API (NOT AVAILABLE)
 
 The public Supabase Management API does not expose notification-rule CRUD. Empirical verification (2026-04-28): all 107 endpoints in `/api/v1/openapi.json` reviewed; zero match `notif` or `alert`. Tested paths `/v1/projects/{ref}/notifications`, `/api/v1/projects/{ref}/notifications`, `/platform/projects/{ref}/notifications` — all 404 or 401. The dashboard's notification rules page uses a separate dashboard-internal API not exposed publicly.
 

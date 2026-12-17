@@ -4,8 +4,8 @@
 
 **ACCEPTED** — 2026-08-04
 
-Governing decision recorded at ask#6775 (mechanism/tier menu) and ask#6885 (operator approval of
-the superseded, transitional-carve-out-now-empty success criteria, 2026-08-04). **Applies
+Governing decision: the operator chose the mechanism/tier menu and approved the superseded,
+transitional-carve-out-now-empty success criteria (2026-08-04). **Applies
 [ADR-026](adr-026-dependency-injection-convention.md) to the test estate rather than amending it**
 — ADR-026 is silent on test doubles; both seam builds this record authorizes are its
 `deps`-parameter convention verbatim.
@@ -25,7 +25,7 @@ things let it persist:
    registered at ESLint `"error"`, **autofixed** `jest.spyOn(x, 'y')` → `spyOn(x, 'y')` and its
    message read as endorsement. A prose rule contradicted by an error-level autofix is dead text
    — the gradient of enforced surfaces pointed away from the doctrine on every one of the 69
-   sites (mem#834).
+   sites.
 3. **Production code was twice reshaped to keep spies working.** `packages/shared/src/logger.ts`
    converted `log` from a `Proxy` to a plain forwarding object specifically because "bun's `spyOn`
    installs the patched method through a native path that bypasses proxy traps, so the spy landed
@@ -59,14 +59,14 @@ production files each.
 **The operator's reframe went one step further than "seam it."** Evaluating each site against
 the code _as designed_ — even with a capture-seam available — was still answering the wrong
 question: why is a log line, or any single collaborator call, anyone's sole observable at all?
-The answer, traced back: the silent-failure incident family (mem#682) produced "failure must be
+The answer, traced back: the silent-failure incident family produced "failure must be
 loud" requirements; loudness was implemented as a structured log event because the log was the
 channel at hand; tests then had to observe the logger to pin the requirement. Each step was
 locally reasonable. The corrected target is **functional core, imperative shell**: extract the
 decision logic (transition dedup, severity routing, sweeper-outcome classification) into a pure
 function tested on its **return value**; keep a thin shell that emits the side effect; add **one
 wiring test per shell** ("the shell emits what the core decided") so the seam-tested-but-unwired
-failure class (mem#305/mem#620) doesn't reopen. The capture-seam mechanism survives only
+failure class doesn't reopen. The capture-seam mechanism survives only
 as the implementation of those wiring tests, not as the migration target for the ~20 behavioral
 assertions that used to live on spy call arguments.
 
@@ -121,7 +121,7 @@ injection is this cheap, the "it happens to work" defense for patching carries n
 ### 1. Mechanism hierarchy
 
 Prefer, in this order: **a real dependency running in a sandboxed environment** (rare — a real
-temp git repo, a real SQLite file — already this repo's stated hermeticity default per mem#316)
+temp git repo, a real SQLite file — already this repo's stated hermeticity default)
 **> an injected recording double (a fake constructed and handed in via `deps`)** **> in-place
 patching of a collaborator the code reaches itself.** The third tier is not banned because it is
 low-quality engineering; it is banned because, per the reframe above, needing it is design
@@ -167,7 +167,7 @@ Push decision logic that used to require observing a collaborator call into a pu
 return value. Test the core directly (no mocking needed — it's pure). Add exactly **one wiring
 test per shell** confirming the shell emits/acts on what the core decided, using an injected sink
 or seam — never a patched collaborator. This is not optional cleanup: the seam-tested-but-unwired
-production defect (mem#305; the reviewer service ran with a dead check-run binding for ~5 weeks)
+production defect (the reviewer service ran with a dead check-run binding for ~5 weeks)
 is this repo's other dominant incident class, and skipping the wiring test reopens it.
 
 ### 4. Support vs. diagnostic logging (Khorikov's split)
@@ -215,7 +215,7 @@ review per the reviewer's existing test-shape checks.
 **Easier**
 
 - One document answers "can I `spyOn` here?" — previously four documents disagreed
-  (`bun-test-patterns.mdc`, `testing-boundaries.mdc`, mem#316, and the error-level
+  (`bun-test-patterns.mdc`, `testing-boundaries.mdc`, the testing-practices memory, and the error-level
   `no-jest-patterns` autofix pointing the opposite way).
 - New test code that would have reached for a spy gets a mechanical nudge toward the seam it
   should have had anyway, at write time rather than after 69 sites have accreted.
@@ -236,17 +236,17 @@ review per the reviewer's existing test-shape checks.
 - **Applies:** [ADR-026](adr-026-dependency-injection-convention.md) — the `deps`-parameter
   convention this record's seam-building rules use verbatim; ADR-026 does not mention test
   doubles and is not amended by this record.
-- **Decision records:** ask#6775 (mechanism/tier research); ask#6885 (operator approval of the
-  superseded success-criteria set, 2026-08-04).
+- **Decision:** the operator approved the mechanism/tier research and the superseded
+  success-criteria set (2026-08-04).
 - **Migration (shipped):** the tier-1/2 seam builds, the functional-core extraction waves, and the
   hooks decision-return + injectable spawn work (six merged PRs, 69→0 sites); the reviewer
   test-shape checks; design-time delivery of `testing-standards.mdc §Testable Design`; the
-  `no-jest-patterns` message re-point; the mem#316 reconciliation.
-- **Memory:** mem#316 (Testing practices — cites this ADR); mem#834 (testability retrospective —
-  root-cause analysis this record's Context section draws on); mem#305/mem#620
-  (seam-tested-but-unwired incident class — the reason §3 mandates a wiring test per shell);
-  mem#682 (silent-failure-must-be-loud incident family — the origin of the log-as-contract
-  accretion this record's reframe addresses).
+  `no-jest-patterns` message re-point; the reconciliation with the testing-practices memory.
+- **Memory:** the testing-practices memory (cites this ADR); the testability retrospective
+  (root-cause analysis this record's Context section draws on); the seam-tested-but-unwired
+  incident class (the reason §3 mandates a wiring test per shell); the
+  silent-failure-must-be-loud incident family (the origin of the log-as-contract accretion this
+  record's reframe addresses).
 - **Incidents this record responds to:** the logger reshaped to accommodate a spy, and the same
   file pair breaking again under Bun 1.3.14's test shuffle.
 - **Rule files aligned with this ADR:** `.minsky/rules/bun-test-patterns.mdc` (no phantom

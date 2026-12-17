@@ -151,7 +151,7 @@ fallback anti-pattern that grew in the absence of an explicit rule.**
    "required, visible, test-injectable" property that makes the deps-param idiom safe).
    It silently connects tests to real infrastructure when a caller forgets to inject a
    fake, and it hides missing DI wiring in new callers behind an apparently-working
-   default. This promotes project memory `021b612a` ("No DI fallbacks") from a checklist
+   default. This promotes the project memory "No DI fallbacks" from a checklist
    memory to an architectural decision — **new code must never introduce this shape**;
    existing instances are cleaned up per the migration policy below.
 
@@ -239,7 +239,7 @@ Architecture`.
 
 ## Cross-references
 
-- **Supersedes (promotes to ADR level):** project memory `021b612a` ("No DI fallbacks").
+- **Supersedes (promotes to ADR level):** the project memory "No DI fallbacks".
 - **Feeds:** the DI fallback elimination (task facade) and the eager-DI/MCP
   registration-timing audit.
 - **Related:** `eslint-rules/require-injectable.js`, `eslint-rules/no-domain-singleton.js`,

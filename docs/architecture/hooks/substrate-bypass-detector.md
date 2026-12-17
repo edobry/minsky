@@ -11,16 +11,16 @@ of an ad-hoc inline path. On match, the hook injects an `additionalContext`
 reminder naming each matched surface, the matched phrase, and the
 canonical substrate the agent should have used. This is the structural
 escalation of the substrate-bypass pattern documented in
-memory `f6607043-be47-43e6-baec-47dbe40221c4`: five recurrences
+the build-path-as-research memory: five recurrences
 across recommendation-time and action-execution-time surfaces
 confirmed memory-tier + corpus-rule-tier enforcement was insufficient.
 
-**Hook file:** `.claude/hooks/substrate-bypass-detector.ts`
+**Hook file:** `.minsky/hooks/substrate-bypass-detector.ts`
 
-**Three trigger surfaces** (each exported as a separate pure detector
+**Five trigger surfaces** (each exported as a separate pure detector
 function for testability):
 
-1. **Verbal-commitment detection.** Regex-matches first-person
+1. **Verbal-commitment detection** (`detectVerbalCommitment`). Regex-matches first-person
    future-action phrases (`I'd update X`, `I'll save Y`, `going forward
 I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    assistant text. Match fires ONLY when no corresponding tool_use line
@@ -31,7 +31,7 @@ I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    `mcp__minsky__session_search_replace`. The verbal commitment
    evaporates at end-of-turn unless the encoding tool is called same-turn.
 
-2. **Skill-bypass detection.** Heuristic match on inline retrospective
+2. **Skill-bypass detection** (`detectSkillBypass`). Heuristic match on inline retrospective
    shape: assistant text contains 2+ section-heading markers
    (`Acknowledgment`, `Categorization`, `Root cause` / `Root Cause`,
    `Fixes`, `Retrospective:`) in the same turn. Match fires ONLY when no
@@ -40,7 +40,7 @@ I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    the canonical `/retrospective` skill which enforces Step 0 (premise
    validation), Step 0.5 (triage), and Step 3 (recurrence check).
 
-3. **DB-substrate bypass detection.** Substring match on phrases
+3. **DB-substrate bypass detection** (`detectDbSubstrateBypass`). Substring match on phrases
    (`v1 reads JSONL`, `read JSONL directly`, `extend the DB later`,
    `DB doesn't have`, `DB is incompatible`) combined with proximity-match
    (same paragraph, ≤300 chars) to the word `transcript`. Targets the
@@ -49,14 +49,45 @@ I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    directly instead of extending `agent_transcripts` /
    `agent_transcript_turns`.
 
+4. **Passive-outcome-as-mechanism detection**
+   (`detectPassiveOutcomeAsMechanism`). Fires when a paragraph holds a
+   passive-outcome phrase (`happen naturally`, `natural side effect`,
+   `as a side effect`, `organically`, `over time`, `eventually`) within 300
+   chars of a future-state verb (`will happen`, `will be`, `'ll happen`,
+   `'ll be`, `should happen`, `would happen`, `is expected to`), and the
+   sentence containing the passive phrase names no concrete actor (`I will`,
+   `the hook will`, `the sweeper will`, `the scheduler will`, a task id
+   followed by `will`, and similar). Code blocks, inline code and blockquotes
+   are elided first. An outcome described with no actor, trigger, or
+   execution path has no mechanism; the reminder asks for all three or an
+   explicit statement that none exists.
+
+5. **Operator-instruction-after-merge detection**
+   (`detectOperatorInstructionAfterMerge`). Matches the agent telling the
+   user to do manual work to activate a merged change: reinstall or rebuild
+   "to see the fix", `you need to manually edit/add/configure/restart`,
+   `hard-refresh`, editing a config file to enable a feature, or the inverted
+   order ("to see the fix, rebuild"). It is suppressed when the turn invoked
+   the `/retrospective` skill or renders a retrospective heading shape, and
+   when the agent says it performed the action itself (`I ran`, `I've
+rebuilt`, `for you`). Unlike the other four surfaces this one is log-only:
+   on a match it appends a record to the `operator-instruction-trigger`
+   calibration stream and injects no reminder. Its own skip variable is
+   `MINSKY_SKIP_OPERATOR_INSTRUCTION_TRIGGER`, which skips only this
+   surface's detection and calibration write. `MINSKY_ACK_SUBSTRATE_BYPASS`
+   returns before any detection runs, so it also suppresses this surface's
+   calibration record along with the other four.
+   The canonical response it points at is doing the step yourself, or filing
+   the automation gap (`decision-defaults.mdc §Turnkey, not portal`).
+
 **Detection scope.** The hook inspects the just-completed logical turn —
 the span between the last two REAL user prompts, via the shared
-`.claude/hooks/transcript.ts` helper. Because Claude Code records
+`.minsky/hooks/transcript.ts` helper. Because Claude Code records
 `tool_result` blocks as user-role lines, the helper bounds the turn on real
 prompts (text content) rather than every user-role line, so a turn spanning
 several tool round-trips is NOT split at each `tool_result`. First-turn-of-session
 (no prior real prompt) is silent. This shared helper is the single definition
-of the turn-boundary logic for all three UserPromptSubmit detector hooks
+of the turn-boundary logic for the UserPromptSubmit detector hooks
 (substrate-bypass, retrospective-trigger, pre-narration).
 
 **On match:** the hook emits a `HookOutput` with
@@ -115,15 +146,14 @@ session) also exits silently.
   writes "I'd update memory X" and asks the user "Want me to add that update?" — both deferrals;
   no `memory_update` call is made. The verbal commitment evaporates at end-of-turn.
 
-**Originating memory:** `f6607043-be47-43e6-baec-47dbe40221c4`
-(`feedback_build_path_as_research_at_action_time`).
+**Originating memory:** `feedback_build_path_as_research_at_action_time`.
 
 **Cross-references:**
 
 - `decision-defaults.mdc §Build vs buy` — corpus rule the hook escalates
   from (this hook is the hook-tier escalation per the `/retrospective` skill's repeated-failure
   rule, since the corpus tier was insufficient).
-- `feedback_build_path_as_research_at_action_time` (id `f6607043`) —
+- `feedback_build_path_as_research_at_action_time` —
   originating memory documenting the failure modes above.
 - `feedback_build_vs_buy_default_for_non_core` — the recommendation-time
   slice of the same pattern family.

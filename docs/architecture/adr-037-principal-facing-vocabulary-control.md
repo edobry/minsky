@@ -40,9 +40,9 @@ review round) while every incident memory means recurrence number. A term being 
 file establishes when it was coined, not by whom; the corpus is agent-authored, so a coined term
 there carries no independent warrant.
 
-This is an instance of the `family:principal-altitude` class (mem#664). Earlier members of the
+This is an instance of the `family:principal-altitude` class. Earlier members of the
 class each got a surface-specific fix. The family's one enforcement-tier
-fix is the wall-of-text detector, which mem#664 records as structurally unable to prevent this
+fix is the wall-of-text detector, which is structurally unable to prevent this
 class: it measures at turn end and reports in the next turn's context.
 
 The plain-language rule (`user-preferences.mdc §Plain-language first`) was supposed to cover this —
@@ -219,7 +219,7 @@ The test this record has to pass: would it have stopped "scroll"?
   rule adding "Push into scroll" as a table cell, with no definition in the write and no glossary
   entry. The gate fires and blocks at authoring.
 - **Being spoken to the principal** — **no**, and nothing can (see `## Context`). But the causal
-  chain mem#824 describes runs through the file: the term read back to a later agent as sanctioned
+  chain of the originating incident runs through the file: the term read back to a later agent as sanctioned
   house vocabulary because it was sitting in an always-loaded rule. Break that link and the term
   never acquires the standing that made it spendable.
 - **`R2`/`R3`** — **yes, and it surfaces the sharper problem.** The term is already in the corpus
@@ -228,8 +228,8 @@ The test this record has to pass: would it have stopped "scroll"?
 
 ## References
 
-- **mem#824** — the originating incident and the record-versus-assertion distinction the companion
-  amendment ships. **mem#664** — the `family:principal-altitude` root.
+- The originating incident and the record-versus-assertion distinction the companion amendment
+  ships; the `family:principal-altitude` root.
 - **ADR-024** — the detection-mechanism ladder. Part 3 enters as a Rung-1 consumer under §(d)'s
   coordination requirement, not independently.
 - **ADR-031** — the event axis; the source of the no-generation-time-hook constraint.

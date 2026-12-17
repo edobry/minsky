@@ -194,5 +194,5 @@ The entity-resolving write rule these bullets instantiate lives with the decisio
   the scope parameter + CLI/stdio supplier (which lands this ADR), the embeddings audit, the
   cockpit supplier, the auto-migrate decoupling (which gates Phase-1.3b hardening), the four
   entity-resolving write seams, and the backfill of rows written before them.
-- Memory: `5c0a4f78` (auto-migrate prod hazard / Phase-1.3b rationale), `6e5e2631` (per-session
-  daemon → shared-Postgres topology), `ae514f10` (the RFC memory)
+- Memory: the auto-migrate prod hazard / Phase-1.3b rationale; the per-session
+  daemon → shared-Postgres topology; the RFC memory

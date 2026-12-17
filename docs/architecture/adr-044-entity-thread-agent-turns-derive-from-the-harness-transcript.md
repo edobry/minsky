@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted** — 2026-08-19. Decided by the principal in answer to ask#9257, option
+**Accepted** — 2026-08-19. Decided by the principal, choosing the option
 `adopt-c-read-time`: agent turns derive from the ingested transcript, joined at read time. Proposed
 2026-08-18. Supersedes the storage decision recorded in the entity-thread panel's original spec (§Storage
 decision).
@@ -243,8 +243,8 @@ narrowing its §6 asks for:
    the SAME pid, and a daemon respawn is a new pid with no prior mapping. **Transition** = a
    conversation replaced in the same seat (`/clear`, in-process resume, compact, fork). **Adoption**
    = a conversation attached to the same subject-surface across seats. Neither covers the other.
-3. **mem#938 compliance.** No identity is minted. `local_id` already exists and is deterministically
-   derived; this table is an edge relation, and mem#938's own text anticipates it — the
+3. **No-new-identity compliance.** No identity is minted. `local_id` already exists and is deterministically
+   derived; this table is an edge relation, and the no-new-identity principle anticipates it — the
    data is _"recoverable by a join once edges exist."_ The line of work stays a derived join; this
    makes its edges durable.
 4. **Generalization.** Recorded above, in §Option C.
@@ -266,7 +266,7 @@ detection. Adopting §5's schema does not accept §3's ontology.
 **The decision this ADR records is unaffected.** One of its supporting citations is underneath
 it: ADR-025 was superseded by
 [ADR-045](./adr-045-transcript-lines-live-landing-zone-object-storage-cold-tier.md) on 2026-08-24,
-after the principal answered ask#8004. Raw transcripts now land in an insert-only Postgres
+after the principal decided. Raw transcripts now land in an insert-only Postgres
 `transcript_lines` table; object storage is re-scoped to a cold seal-at-close tier.
 
 `## Options considered` says: _"Precedent already exists in this corpus. ADR-025 decided for the
