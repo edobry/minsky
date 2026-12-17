@@ -16,10 +16,7 @@
 
 import { z } from "zod";
 import { log } from "@minsky/shared/logger";
-import {
-  createConfiguredTaskService as createConfiguredTaskServiceImpl,
-  TaskServiceInterface,
-} from "../taskService";
+import { TaskServiceInterface } from "../taskService";
 import type { Task, StatusWriteOutcome } from "../types";
 import { StatusWriteDidNotPersistError } from "../types";
 import { ValidationError, ResourceNotFoundError, getErrorMessage } from "../../errors/index";
@@ -36,7 +33,7 @@ import {
 import {
   resolveRepoPath,
   normalizeTaskIdInput,
-  requirePersistence,
+  resolveTaskService,
   type InjectedTaskServiceFactory,
 } from "./shared-helpers";
 import { assertKnownKind, isTerminal } from "../workflows";
@@ -167,26 +164,18 @@ export async function setTaskStatusFromParams(
     const validParams = taskStatusSetParamsSchema.parse(paramsWithQualifiedId);
 
     // Use DI-provided taskService when available
-    let taskService = deps?.taskService;
-    if (!taskService) {
-      const workspacePath =
-        (await deps?.resolveMainWorkspacePath?.()) ??
-        (await (deps?.resolveRepoPath || resolveRepoPath)({
-          session: validParams.session,
-          repo: validParams.repo,
-        }));
-
-      taskService = deps?.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps?.persistenceProvider),
-          });
-    }
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: true,
+        repoPathOverride: true,
+      }
+    );
 
     // Verify the task exists before setting status and get old status for commit message
     const task = await taskService.getTask(validParams.taskId);
@@ -316,26 +305,18 @@ export async function updateTaskFromParams(
     const qualifiedTaskId = normalizeTaskIdInput(params.taskId);
 
     // Use DI-provided taskService when available
-    let taskService = deps?.taskService;
-    if (!taskService) {
-      const workspacePath =
-        (await deps?.resolveMainWorkspacePath?.()) ??
-        (await (deps?.resolveRepoPath || resolveRepoPath)({
-          session: params.session,
-          repo: params.repo,
-        }));
-
-      taskService = deps?.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: params.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: params.backend,
-            persistenceProvider: requirePersistence(deps?.persistenceProvider),
-          });
-    }
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: params.session,
+        repo: params.repo,
+        backend: params.backend,
+      },
+      {
+        mainWorkspacePath: true,
+        repoPathOverride: true,
+      }
+    );
 
     // No upfront `taskService.getTask` existence check here (mt#3190 R1):
     // this function previously had one and this file's facade counterpart
@@ -421,25 +402,18 @@ export async function createTaskFromParams(
     const validParams = taskCreateParamsSchema.parse(params);
 
     // Use DI-provided taskService when available
-    let taskService = deps.taskService;
-    if (!taskService) {
-      const resolveRepo = deps.resolveRepoPath || resolveRepoPath;
-      const workspacePath = await resolveRepo({
+    const taskService = await resolveTaskService(
+      deps,
+      {
         session: validParams.session,
         repo: validParams.repo,
-      });
-
-      taskService = deps.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps.persistenceProvider),
-          });
-    }
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: false,
+        repoPathOverride: true,
+      }
+    );
 
     // Validate kind against the workflow registry when provided. Invalid kinds are
     // rejected up front rather than allowed to silently default at the backend layer
@@ -489,26 +463,18 @@ export async function createTaskFromTitleAndSpec(
   const validParams = taskCreateFromTitleAndSpecParamsSchema.parse(params);
 
   // Use DI-provided taskService when available
-  let taskService = deps?.taskService;
-  if (!taskService) {
-    const workspacePath =
-      (await deps?.resolveMainWorkspacePath?.()) ??
-      (await (deps?.resolveRepoPath || resolveRepoPath)({
-        session: validParams.session,
-        repo: validParams.repo,
-      }));
-
-    taskService = deps?.createConfiguredTaskService
-      ? await deps.createConfiguredTaskService({
-          workspacePath,
-          backend: validParams.backend,
-        })
-      : await createConfiguredTaskServiceImpl({
-          workspacePath,
-          backend: validParams.backend,
-          persistenceProvider: requirePersistence(deps?.persistenceProvider),
-        });
-  }
+  const taskService = await resolveTaskService(
+    deps,
+    {
+      session: validParams.session,
+      repo: validParams.repo,
+      backend: validParams.backend,
+    },
+    {
+      mainWorkspacePath: true,
+      repoPathOverride: true,
+    }
+  );
 
   // Validate kind against the workflow registry when provided.
   assertKnownKind(validParams.kind);
@@ -562,25 +528,18 @@ export async function deleteTaskFromParams(
     const validParams = taskDeleteParamsSchema.parse(paramsWithQualifiedId);
 
     // Use DI-provided taskService when available
-    let taskService = deps.taskService;
-    if (!taskService) {
-      const resolveRepo = deps.resolveRepoPath || resolveRepoPath;
-      const workspacePath = await resolveRepo({
+    const taskService = await resolveTaskService(
+      deps,
+      {
         session: validParams.session,
         repo: validParams.repo,
-      });
-
-      taskService = deps.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps.persistenceProvider),
-          });
-    }
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: false,
+        repoPathOverride: true,
+      }
+    );
 
     // Get the task first to verify it exists and get details for commit message
     const task = await taskService.getTask(validParams.taskId);
