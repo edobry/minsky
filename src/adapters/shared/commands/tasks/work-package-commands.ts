@@ -15,7 +15,7 @@
 
 import { z } from "zod";
 import { defineCommand, CommandCategory } from "../../command-registry";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { requireTaskSqlDb } from "./require-task-sql-db";
 import { claimWorkPackage, releaseWorkPackage } from "@minsky/domain/tasks/work-package-claim";
 import { isQualifiedTaskId } from "@minsky/domain/tasks/task-id";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
@@ -49,18 +49,12 @@ function requireQualifiedTaskId(taskId: string): string {
   );
 }
 
-async function getDb(getPersistenceProvider: () => unknown) {
-  const provider = getPersistenceProvider() as SqlCapablePersistenceProvider | undefined;
-  if (!provider?.getDatabaseConnection) {
-    throw new ValidationError(
-      "Work-package claims require the SQL persistence provider, which is not available."
-    );
-  }
-  const db = await provider.getDatabaseConnection();
-  if (!db) {
-    throw new ValidationError("Could not obtain a database connection for the claim.");
-  }
-  return db;
+function getDb(getPersistenceProvider: () => unknown) {
+  return requireTaskSqlDb(getPersistenceProvider, {
+    unavailable:
+      "Work-package claims require the SQL persistence provider, which is not available.",
+    noConnection: "Could not obtain a database connection for the claim.",
+  });
 }
 
 // The task.status_changed emission lives INSIDE the domain claim/release
