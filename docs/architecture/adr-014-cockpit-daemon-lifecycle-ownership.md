@@ -77,7 +77,11 @@ daemon.** The app:
 
 We will **retain launchd (`minsky cockpit install`) as an optional, explicitly opt-in headless
 mode** for running the daemon without the menu-bar app. The two paths coordinate on a single
-invariant: **one daemon owns `:3737` at a time.** The tray app must detect an existing
+invariant: **one daemon owns its configured port at a time** (the cockpit port defaults to
+`:3737`; see "the port is resolved, not fixed" below). The tray app supervises a registry of
+named daemons — the cockpit daemon and the local MCP daemon
+(`minsky mcp start --local-daemon`) — and every decision here applies per registry entry: each
+entry has its own port and its own single owner. The tray app must detect an existing
 listener (launchd-managed or otherwise) and adopt-or-defer rather than spawn a competitor; the
 launchd path remains a deliberate choice for headless contexts, not the default.
 
@@ -157,7 +161,7 @@ detail: `docs/architecture/cockpit.md` § _Port recovery: displacing a wedged in
 - Code: `src/cockpit/launchd.ts` (the launchd path, now optional),
   `cockpit-tray/src-tauri/src/main.rs` (`handle_menu_event` lifecycle handlers).
 
-## Implementation amendment (gh#1761, 2026-06-29)
+## Implementation amendment (2026-06-29)
 
 ### Launchd plist: `--watch` removed, `ThrottleInterval` raised to 60
 
@@ -205,49 +209,38 @@ when the agent is demonstrably the process holding the port.
 
 ## Amendment 2026-08-11: the port is resolved, not fixed
 
-This ADR is written throughout in terms of a literal `:3737`, but the port is
-not hardcoded: the tray resolves a single value from the `cockpit.port`
-configuration key (default 3737, `MINSKY_COCKPIT_PORT` override, explicit
-`--port` still wins), read once at tray startup from the same checkout the tray
-spawns the daemon from — so the supervisor and the daemon cannot disagree about
-which port they mean. That one value feeds the supervisor's `DAEMON_PORT` and
-`HEALTH_URL` (`supervisor.rs`), the menu's `COCKPIT_URL` and the webview's
+The port is not hardcoded: the tray resolves a single value from the `cockpit.port`
+configuration key (default 3737, `MINSKY_COCKPIT_PORT` override, explicit `--port` still wins), read
+once at tray startup from the same checkout the tray spawns the daemon from — so the supervisor and
+the daemon cannot disagree about which port they mean. That one value feeds the supervisor's
+`DAEMON_PORT` and `HEALTH_URL` (`supervisor.rs`), the menu's `COCKPIT_URL` and the webview's
 same-origin port check (`menu.rs`), and the URL in `watcher_backend.rs`.
 
-**Nothing about the decision this ADR records changes.** The tray is still the
-canonical supervisor; launchd is still the optional headless path; the
-single-owner invariant still holds. What changes is its SUBJECT: read every
-`:3737` above as _the configured cockpit port_. Specifically, the invariant
-"one daemon owns `:3737` at a time" is "one daemon owns the configured port
-at a time", and the warning that _"two lifecycle paths must not fight over
-`:3737`"_ is what a hardcoded port silently defeats — an operator who moves the
-daemon to another port would get exactly the fight this ADR sets out to prevent,
-with the tray spawning a second daemon on 3737 beside it.
+The tray is the canonical supervisor; launchd is the optional headless path; the single-owner
+invariant holds. Wherever this ADR names `:3737`, it means _the configured cockpit port_: the
+invariant is "one daemon owns the configured port at a time", and the warning that _"two lifecycle
+paths must not fight over the port"_ is what a hardcoded port silently defeats — an operator who
+moves the daemon to another port would get exactly that fight, with the tray spawning a second
+daemon on 3737 beside it.
 
-Two consequences worth stating explicitly:
+Two consequences:
 
-- The `EADDRINUSE`-based availability probe this ADR prescribes ("prefer
-  attempting the daemon's own bind") is unchanged in kind — it binds the
-  resolved port.
-- The tray resolves the port ONCE at launch. Changing `cockpit.port` under a
-  running tray does not move it; quit and relaunch. This is deliberate: a port
-  that could change under a live supervisor would reintroduce the same
-  two-owners-two-ports state from the other direction.
+- The `EADDRINUSE`-based availability probe this ADR prescribes ("prefer attempting the daemon's
+  own bind") binds the resolved port.
+- The tray resolves the port ONCE at launch. Changing `cockpit.port` under a running tray does not
+  move it; quit and relaunch. This is deliberate: a port that could change under a live supervisor
+  would reintroduce the same two-owners-two-ports state from the other direction.
 
 ## Amendment 2026-08-12: the supervisor owns a REGISTRY, not a daemon
 
-This ADR is written throughout in terms of "the daemon", singular, and
-multi-daemon supervision was originally scoped OUT. **ADR-038 §Question 3 lifts that
-boundary:** the tray supervises a registry of named daemons, and the local MCP
-daemon (`minsky mcp start --local-daemon`) is the second entry alongside the
-cockpit daemon.
+The tray supervises a registry of named daemons, and the local MCP daemon
+(`minsky mcp start --local-daemon`) is the second entry alongside the cockpit daemon (ADR-038
+§Question 3).
 
-**Every decision this ADR records still holds — now PER ENTRY.**
-Spawn-as-managed-child, adopt-rather-than-double-spawn, respawn with throttle,
-child stdio→log redirection, teardown on Quit, and single-owner-of-port are
-unchanged in kind; each applies to each registered daemon and its own port.
-Read "the daemon" above as "each registered daemon", and "the port" as "that
-entry's port".
+**Every decision this ADR records holds PER ENTRY.** Spawn-as-managed-child,
+adopt-rather-than-double-spawn, respawn with throttle, child stdio→log redirection, teardown on
+Quit, and single-owner-of-port each apply to each registered daemon and its own port. Wherever this
+ADR says "the daemon" it means each registered daemon, and "the port" means that entry's port.
 
 Three consequences are NOT mechanical restatements and are worth having here:
 

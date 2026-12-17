@@ -15,7 +15,7 @@ Minsky has **two coexisting compile systems** that don't share a code path:
 The two overlap and the split is incoherent:
 
 - **Both write `.cursor/rules/*.mdc`** — legacy from flat `.mdc` rule sources, new (`cursor-rules-ts`) from `<name>/rule.ts` sources. The `cursor-rules-ts.ts` header documents this coexistence: "Both may write to `.cursor/rules/` but to different files."
-- **Rules are split across two source formats and two pipelines** (the flat `.minsky/rules/*.mdc` files in legacy; `<name>/rule.ts` in new).
+- **Rules are split across two source formats and two pipelines** (~51 flat `.minsky/rules/*.mdc` files when this ADR was written, 54 now, in legacy; `<name>/rule.ts` in new).
 - **Skills and agents** live only in the new system.
 - **The monolithic `CLAUDE.md` / `AGENTS.md`** generation lives only in legacy.
 - **Two pre-commit staleness checks** would both have to run and be maintained.
@@ -34,7 +34,7 @@ This matches the established direction: `.minsky/`-canonical authoring (the earl
 
 - This is a **multi-phase migration**, tracked as an epic:
   1. New `compile` gains monolithic `claude.md` / `agents.md` targets (byte-parity verified against legacy before switching).
-  2. New `compile` handles the flat `.minsky/rules/*.mdc` rules — preferably via a flat-`.mdc` reader mirroring the hybrid SKILL.md reader, rather than forcing migration to `<name>/rule.ts`.
+  2. New `compile` handles the ~51 flat `.minsky/rules/*.mdc` rules — preferably via a flat-`.mdc` reader mirroring the hybrid SKILL.md reader, rather than forcing migration to `<name>/rule.ts`.
   3. Deduplicate the `.cursor/rules/` writers (`cursor-rules` + `cursor-rules-ts`) into one.
   4. Consolidate the two pre-commit staleness checks into one.
   5. Remove/deprecate `rules compile`; update CLAUDE.md `§Build & Test` and docs.

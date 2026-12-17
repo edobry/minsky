@@ -106,7 +106,7 @@ divergent regex copies:
   - **Non-matching** — the filler must be neither `\s` nor `\w`. Whitespace lets a caller's own
     `\s+` run straight THROUGH an elided hole, so a clause that does not match the raw text
     matches the residual: the prefilter manufactures the false positive it exists to remove.
-    Measured on the implementation — ``"Retire when `an aside` mt#NNNN ships."`` did not
+    Measured on the implementation — ``"Retire when `an aside` mt#NNNN ships."`` (`mt#NNNN` here stands for a numeric task ID in the measured input) did not
     match `\bretire[sd]?\s+(?:when|once|after)\s+(mt#\d+)\b`, and blanked to spaces it did.
 
   A whitespace filler contradicts _"Match on the residual"_: the residual must be

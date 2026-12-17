@@ -19,15 +19,15 @@ Accepted — amended 2026-09-04 (transport sense retired; fourth sense recorded)
 
 The overload is a practical hazard: finding a past Claude Code conversation to `--resume` is ambiguous between `session_list` (work areas) and `transcripts_search` (conversations). An inventory found ~12,300 "session" occurrences across 546 files, ~72 public `session_*` identifiers, ~1,965 prose mentions, plus a live id-space bug class (a workspace id passed where a conversation id was required, 404ing).
 
-Alternatives weighed for the work-area concept: keep **"session"** (perpetuates the overload; "session" is ecosystem-owned by harnesses); **"worktree"** (rejected — Minsky uses full clones, not git worktrees, so it would name a mechanism we don't use); **"environment"** (neutral but collides with env-vars / Railway environments, and generic); **"workspace"** (the term clone/container-based peers — Gitpod, Daytona, Devin, OpenHands — use; already in-use as "session workspace"; its only collision, bun monorepo "workspaces", is a contained, different level that has coexisted without confusion). Ecosystem research confirmed **"session"** is the dominant harness-conversation term (Claude Code, Cursor, Codex, Aider, Cline, Replit, Google ADK, Devin), with "conversation"/"thread" as user/API variants. The MCP spec used **"session"** for the transport (`Mcp-Session-Id`) until its 2026-07-28 revision removed it — see §Amendment (2026-09-04).
+Alternatives weighed for the work-area concept: keep **"session"** (perpetuates the overload; "session" is ecosystem-owned by harnesses); **"worktree"** (rejected — Minsky uses full clones, not git worktrees, so it would name a mechanism we don't use); **"environment"** (neutral but collides with env-vars / Railway environments, and generic); **"workspace"** (the term clone/container-based peers — Gitpod, Daytona, Devin, OpenHands — use; already in-use as "session workspace"; its only collision, bun monorepo "workspaces", is a contained, different level that has coexisted without confusion). Ecosystem research confirmed **"session"** is the dominant harness-conversation term (Claude Code, Cursor, Codex, Aider, Cline, Replit, Google ADK, Devin), with "conversation"/"thread" as user/API variants. The MCP spec used **"session"** for the transport (`Mcp-Session-Id`) until its 2026-07-28 revision removed it; the transport sense is therefore not a vocabulary meaning Minsky adopts (§Amendment (2026-09-04)).
 
 ## Decision
 
 We will adopt:
 
 - **workspace** = the Minsky per-task isolated git-clone + branch (currently "session").
-- **session / conversation** = the harness conversation; "session" matches ecosystem convention, surfaced as **"conversation"** in Minsky's own user-facing surfaces to keep it distinct from the workspace.
-- **session** (MCP-transport-scoped) = the MCP connection, used only within transport machinery. This reservation is retired; see §Amendment (2026-09-04).
+- **conversation** = the harness conversation. "Session" is the ecosystem's dominant term for it, but Minsky's own surfaces say **"conversation"** to keep it distinct from the workspace.
+- Bare **"session"** is not a Minsky vocabulary word for any sense, including the MCP connection (the MCP specification no longer has protocol-level sessions). It survives only as quoted foreign vocabulary at the four frozen boundaries listed in §Amendment (2026-09-04).
 
 We migrate in **tiers**, funded end-to-end as a staged rollout (2026-07-06 decision) rather than gated behind a later go/no-go:
 
@@ -42,7 +42,7 @@ We migrate in **tiers**, funded end-to-end as a staged rollout (2026-07-06 decis
 
 **Easier:** one unambiguous word per concept ("find a past conversation" vs "list my workspaces" stop colliding); new surfaces converge on a documented vocabulary (`docs/architecture/cockpit.md`'s existing "workspace/transcript session" usage becomes the sanctioned direction); the branded-id work makes the id-space bug class structurally impossible with no public-API change.
 
-**Harder / committed:** "session" now means two things by design (harness conversation + MCP transport) — acceptable because they rarely co-occur and both are ecosystem-sanctioned; the full mechanical rename is large breaking debt carried as scheduled stage-2 work, so until it ships `session_*` keeps the old name and prose must qualify "workspace"; a back-compat alias window is required for the `transcripts_*` param renames.
+**Harder / committed:** bare "session" survives only at the four frozen boundaries (harness field names, the `minsky://session/<uuid>` URI type, historical migrations, and the frozen MCP transport artifact); the full mechanical rename is large breaking debt carried as scheduled stage-2 work, so until it ships `session_*` keeps the old name and prose must qualify "workspace"; a back-compat alias window is required for the `transcripts_*` param renames.
 
 ## Amendment (2026-09-04)
 

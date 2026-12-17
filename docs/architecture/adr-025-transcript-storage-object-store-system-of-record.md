@@ -56,12 +56,11 @@ partially, not fully, met. The residual risk is real and unmitigated: logical lo
 that would hold the only copy of the raw transcripts for ~60% of sessions. Not handled yet: an
 off-Supabase mirror of the archive.
 
-Whether a partially-unmet criterion changes the second-store choice is a separate question —
-[ask#8004](minsky://ask/f022e484-6047-44ad-8c2f-a6200064cb11) puts it to the principal, alongside an
-in-Postgres `transcript_lines` alternative whose storage cost was measured in mem#773. This correction
-deliberately does not pre-empt that decision. An accepted ADR should not carry a false premise while
-awaiting supersession, and it should not be quietly reversed by the agent that noticed the premise was
-wrong.
+Whether a partially-unmet criterion changes the second-store choice was a separate question, put to
+the principal as [ask#8004](minsky://ask/f022e484-6047-44ad-8c2f-a6200064cb11) alongside an
+in-Postgres `transcript_lines` alternative whose storage cost was measured in mem#773. That ask
+settled it, and ADR-045 holds the resulting decision (see Status). This correction records only the
+factual basis: criterion (d) is partly satisfied, and the archive-backup premise above was false.
 
 ### 2026-08-18 — the lifecycle-policy leg of the `pg_largeobject` rejection does not hold on Supabase
 

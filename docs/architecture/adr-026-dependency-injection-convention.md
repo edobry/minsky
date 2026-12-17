@@ -94,13 +94,14 @@ convention:
 - `eslint-rules/no-domain-singleton.js` — bans `export const x = new Y(...)` singleton
   exports in domain code.
 
-Both gate on `filename.includes("/src/domain/")`. **This check was silently broken by the domain-package extraction**, which moved domain code from `src/domain/`
-to `packages/domain/src/`. The substring `/src/domain/` does not occur in
-`packages/domain/src/...` (the path segments are in the opposite order — `domain/src`, not
-`src/domain`) — so both rules were no-ops for every file under `packages/domain/` after the extraction. `eslint.config.js` applies these rules via a broad `files: ["**/*.ts",
-"**/*.js"]` glob (no directory restriction at the config level), so the rules ARE invoked on
-`packages/domain/src/*.ts` files — they just always returned `{}` (no violations) once
-invoked, because the internal path guard never matched. The fix (see "Enforcement" below) is a
+Both gate on the domain layer's path: they match both `/src/domain/` and
+`/packages/domain/src/`. A legacy-only predicate (`filename.includes("/src/domain/")`) would be
+a silent no-op for domain code, because domain code lives in `packages/domain/src/` and the path
+segments are in the opposite order (`domain/src`, not `src/domain`), so the substring never
+occurs. `eslint.config.js` applies these rules via a broad `files: ["**/*.ts", "**/*.js"]` glob
+(no directory restriction at the config level), so the rules are invoked on
+`packages/domain/src/*.ts`; with a legacy-only predicate they would always return `{}` (no
+violations) because the internal path guard never matched. The predicate described under "Enforcement" below is a
 two-line change per file, not a migration.
 
 **Prior art for the fix:** `tests/architecture/di-enforcement.test.ts` — a

@@ -135,17 +135,16 @@ Implemented under the cockpit-daemon transcript-capture umbrella:
   watcher-side path, so the sweep is its ONLY mechanism. That asymmetry is a
   consequence of this ADR's decision rather than a departure from it.
 
-  A starved sweep costs the backfill freshness, not embeddings: the backlog was 919
-  turns with nine consecutive prior days fully drained, because one bounded run (2,000
-  candidates) covers a median day's intake.
+  A starved sweep costs the backfill freshness, not embeddings: one bounded run (2,000
+  candidates) covers a median day's intake, so the backlog stays small.
 
 - **The backfill is its own sweep:** the vector-only `index-embeddings` backfill has its own
   `createIntervalSweeper` registration, its own 10-minute cadence and its own 20-minute tick
-  timeout. It does not run as a phase of the ingest sweep tick, because a 45-second job queued
-  behind a 12-minute ingest pass inside a daemon whose median lifetime is 13.4 minutes, and was
-  skipped outright by every early return in that tick (0 of 4 ticks reached it). The 20-minute
-  timeout derives from a measured ~8 s batch latency; a ~45 s estimate sized on ~2KB payloads
-  is ~18x optimistic for real transcript turns. This does not change ADR-017's decision: the
+  timeout. It does not run as a phase of the ingest sweep tick, because a shared tick lets ingest
+  latency and early returns starve the backfill: a ~45-second job queued behind a ~12-minute ingest
+  pass, inside a daemon whose median lifetime is 13.4 minutes, is skipped by every early return in
+  that tick. The 20-minute timeout derives from a measured ~8 s batch latency; a ~45 s estimate
+  sized on ~2KB payloads is ~18x optimistic for real transcript turns. This does not change ADR-017's decision: the
   sweep remains the BACKSTOP for ingest, and the watcher remains the primary capture path. It
   gives the backfill a mechanism of its own rather than a slot inside someone else's.
 

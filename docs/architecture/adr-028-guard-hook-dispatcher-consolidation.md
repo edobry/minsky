@@ -104,25 +104,25 @@ later.
 
 ### Three unresolved gaps folded into this task (2026-07-07 scope addition)
 
-Two gaps in guard coverage motivate the dispatcher's framework services. First, dispatched
-subagents have executed `session_pr_merge` despite explicit no-merge instructions in their dispatch
-prompts. The outcomes were sound (reviewer-`APPROVE`, CI green), but the _mechanism_ that would have
-prevented an unsound one doesn't exist: `.claude/hooks/block-subagent-bypass-merge.ts`
-matches only `Bash` / `mcp__minsky__session_exec` commands containing `gh api PUT
-.../pulls/N/merge` — it does not match `mcp__minsky__session_pr_merge` at all (no
-`PreToolUse` matcher entry in `.claude/settings.json` targets `session_pr_merge` with an
-`agent_id` check; the 4 hooks that DO match `session_pr_merge`
+Two gaps in guard coverage motivate the dispatcher's framework services.
+
+**Gap 1: instruction-only merge policy cannot enforce authorization.** A dispatch prompt's "do NOT
+merge the PR" is the only control on a subagent calling `session_pr_merge`, and no hook checks
+the caller's `agent_id`. `.claude/hooks/block-subagent-bypass-merge.ts` matches only `Bash` /
+`mcp__minsky__session_exec` commands containing `gh api PUT .../pulls/N/merge`; it does not match
+`mcp__minsky__session_pr_merge` at all. The 4 hooks that DO match `session_pr_merge`
 (`require-review-before-merge`, `require-execution-evidence-before-merge`,
-`require-deploy-verification-before-merge`, `block-out-of-band-merge`) check PR-review-state
-and PR-body content, never the caller's `agent_id`). Instruction-tier compliance ("do NOT
-merge the PR" in the dispatch prompt) was the _only_ control, and it failed in 2 of 6 dispatches
-observed (~33%). Second, `check-task-spec-read.ts` resolved the wrong `transcript_path` for
-background-Agent-dispatched subagents — their hook input's `transcript_path` points at the
-_parent_ session's top-level transcript, not their own per-agent file at
-`<session>/subagents/agent-<agentId>.jsonl` — producing false-positive blocks. The fix
-(`resolveTranscriptCandidates()` in `.claude/hooks/transcript.ts`) is a one-off patch to one
-guard; the same naive-transcript-path bug class is latent in every other guard that reads
-`transcript_path` directly.
+`require-deploy-verification-before-merge`, `block-out-of-band-merge`) check PR review state and
+PR-body content, never the caller. Observed instruction-tier failure rate: 2 of 6 dispatches (the
+resulting merges were sound, but no mechanism would have stopped an unsound one).
+
+**Gap 2: a background subagent's hook-input `transcript_path` is not its own transcript.** It
+points at the _parent_ session's top-level transcript, not the subagent's per-agent file at
+`<session>/subagents/agent-<agentId>.jsonl`, so a guard that reads `transcript_path` directly
+(`check-task-spec-read.ts` was the observed case) produces false-positive blocks.
+`resolveTranscriptCandidates()` in `.claude/hooks/transcript.ts` fixes it for one guard; the same
+naive-transcript-path bug class is latent in every other guard that reads `transcript_path`
+directly.
 
 ### Composability constraint: the hooks-compile-pipeline redo
 
@@ -355,13 +355,12 @@ function checkOverride(guardName: string, env = process.env): OverrideResult;
 ```
 
 — in the framework parses the var, checks membership, and emits **one** consistent audit-log
-line format: `[dispatcher:<event>] OVERRIDE: guard=<name> session=<id> ts=<iso>` (matching the
-existing audit-line convention so it stays a non-JSON stdout line Claude Code's hook-output
-parser ignores, per the sibling-hook convention already documented in CLAUDE.md). During a
+line format: `[dispatcher:<event>] OVERRIDE: guard=<name> session=<id> ts=<iso>`, written to
+**stderr** (never stdout: any non-JSON stdout line voids the hook's whole output, per D1). During a
 deprecation window, the framework **also** recognizes each legacy var name (a lookup table
 mapping `MINSKY_SKIP_CALIBRATION_CADENCE` → `calibration-review-cadence-detector`, etc.) and
 emits a one-line "migrate to `MINSKY_HOOK_OVERRIDE=<name>`" deprecation notice on use; legacy
-vars are removed once the deprecation window closes (Migration Plan, Phase 6). This directly
+vars are removed once the deprecation window closes (Migration Plan, Phase 7). This directly
 reduces the `custom/no-unregistered-minsky-env-var` registration surface from 34
 entries to 1, and — because `checkOverride()` is a framework service, not a per-guard
 function — also fixes the redundant-truthy-parser problem inside the already-consolidated
@@ -374,12 +373,12 @@ that additionally consults a mid-session-reachable grant file — see D8 below (
 
 Half of D3 is in place: `MINSKY_HOOK_OVERRIDE` exists, is registered, is honored by
 `.minsky/hooks/dispatcher.ts`, and is documented in `hook-files.mdc`. The other half — retiring the
-bespoke per-guard vars (Phase 7 below) — is not handled yet, and practice has run the other way:
-every guard shipped since acceptance has minted a new bespoke var.
+bespoke per-guard vars (Phase 7 below) — is not handled yet, and without a ratchet each new guard
+mints another bespoke var.
 
-**Measured population of `operator-override` entries in `HOOK_ONLY_ENV_VAR_CATEGORIES`:** 34 at this
-ADR's acceptance (2026-07-07); 99 at the latest measurement (2026-08-22). The surface D3 exists to
-collapse to 1 has roughly tripled.
+**Population of `operator-override` entries in `HOOK_ONLY_ENV_VAR_CATEGORIES`:** 34 when this ADR
+was accepted, 99 at the latest measurement (2026-08-22) — roughly triple the surface D3 exists to
+collapse to 1.
 
 **The decision was put to the operator as ask#9323 and answered 2026-08-20: "Consolidate to one
 variable."** D3 stands as written and Phase 7's override-var retirement is to be executed; a
@@ -629,16 +628,16 @@ itself.
   where today a broken hook file fails independently. Mitigated by the deny-capable guards'
   coverage-receipt gate and by migrating the **lowest-risk** event first (Migration Plan).
 - Guard modules lose their independent `if (import.meta.main)` CLI-invocability once fully
-  migrated (Phase 6) — debugging a single guard in isolation requires either keeping a thin
+  migrated (Phase 7) — debugging a single guard in isolation requires either keeping a thin
   dev-only CLI wrapper or invoking it through a small in-repo test harness. A CLI wrapper is a
-  cheap, explicit Phase 6 deliverable if this friction proves real in practice.
+  cheap, explicit Phase 7 deliverable if this friction proves real in practice.
 
   `scripts/run-dispatcher-scenario.ts` is the contained harness for verifying dispatcher behavior
   end to end. It runs the real `runDispatcher` with synthetic registrations inside an isolated
-  `MINSKY_STATE_DIR` / `CLAUDE_PROJECT_DIR`. Without it, verification registers fixture guards into
-  the LIVE dispatcher on the operator's real state dir, which writes records into the production
-  fire-log (19 in one observed case) and runs an unreviewed guard returning `deny` against real
-  `Bash` calls in the operator's own conversation. Use it rather than hand-rolling;
+  `MINSKY_STATE_DIR` / `CLAUDE_PROJECT_DIR`. Without it, verification must register fixture guards
+  into the LIVE dispatcher on the operator's real state dir, which writes records into the
+  production fire-log and runs an unreviewed guard returning `deny` against real `Bash` calls in
+  the operator's own conversation. Use it rather than hand-rolling;
   `scripts/audit-fire-log.ts` is the read-side check that catches it when someone doesn't.
 
   Note this is NOT the same need as a unit test: `dispatcher.test.ts` injects
@@ -744,8 +743,8 @@ hook frameworks/power-user projects, and general plugin-registry precedent (ESLi
 
 ## Appendix: draft child-task decomposition (NOT filed — for review after ADR acceptance)
 
-No tasks have been filed from this ADR. The following is a draft breakdown for review; final task
-titles/scoping happen at filing time, sequenced against the Migration Plan phases above.
+The following is a draft breakdown for review; final task titles/scoping happen at filing time,
+sequenced against the Migration Plan phases above.
 
 1. **Guard-dispatcher framework primitives** (Phase 1) — dispatcher core, registry
    schema+loader, `checkOverride()`, `logCalibrationRecord()`, D6 transcript/host-cap

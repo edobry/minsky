@@ -120,7 +120,7 @@ We explicitly reject two alternatives:
   and intended — it is the cost of FTS-on-capture — but it makes capture marginally heavier than the
   pre-split ingest.
 
-## Implementation notes — seam split
+## Implementation notes
 
 The seam split is implemented as follows:
 
@@ -142,7 +142,7 @@ The seam split is implemented as follows:
   the array directly (`jsonb_typeof = 'array'`); `extractTurnsForAllTranscripts` corrects existing
   double-encoded rows on the next `index-embeddings --all`.
 
-## Implementation notes — legacy backfill and bulk write
+## Implementation notes
 
 Extraction-on-capture covers the FORWARD path, but the HWM-gated capture
 mechanisms never re-extract already-ingested sessions — so the ~651 sessions ingested before
@@ -162,8 +162,9 @@ loud about silent failures and safe to run over the full corpus:
   `INSERT … ON CONFLICT` per turn — for a handful of legacy sessions with thousands of turns (up
   to ~4,511 raw lines observed in the 2026-07-20 corpus measurement), thousands of
   serial round-trips to a remote Postgres, enough to consume a full session_exec time budget
-  on a SINGLE session. `writeTurnsForTranscript` chunks turns into groups of 500 and
-  issues one multi-row `INSERT … ON CONFLICT` per chunk, preserving the exact same
+  on a SINGLE session. `writeTurnsForTranscript` chunks turns (the chunk size is
+  `DEFAULT_TURN_CHUNK_SIZE`, 100 rows; see the Correction below for why it is sized against time)
+  and issues one multi-row `INSERT … ON CONFLICT` per chunk, preserving the exact same
   idempotent/embedding-preservation semantics. A chunk that fails to upsert increments
   `erroredChunks` and is WARN-logged rather than silently dropped.
 - **`extractTurnsForAllTranscripts` — batched/bounded/resumable.** Loading
@@ -277,12 +278,13 @@ new tuple version must be inserted into every index on the table — the GIN ind
 embedding column is never WRITTEN by extraction (the ADR's own preservation invariant), but its
 index is still MAINTAINED, which is where the ~3x gap between the two columns above comes from.
 
-**What mis-costing it causes.** Sizing the chunk (500 rows) against Postgres's ~65535 bind-parameter
-ceiling — a limit this write never approaches — rather than against time means every session with
-
-> = 500 turns issues a 500-row statement that exceeds the timeout, writes nothing for that
-> chunk, and — because a failed chunk correctly suppresses the orphan DELETE — silently keeps its
-> stale rows forever while reporting an ordinary success. 49 sessions were in that population.
+**What mis-costing it causes.** A chunk sized against Postgres's ~65535 bind-parameter ceiling
+(a limit this write never approaches) rather than against time fails on large sessions: a fixed
+500-row chunk issues a 500-row statement that exceeds the timeout whenever a session has at least
+500 turns. Without retry, that chunk writes nothing and — because a failed chunk correctly
+suppresses the orphan DELETE — the session silently keeps its stale rows while reporting an
+ordinary success. The benchmark above used 500 rows as its largest input; it is not the current
+default.
 
 **Consequence for future work.** Treat extraction as cheap in DEPENDENCIES and expensive in
 DATABASE WRITES. Anything that re-materializes turn rows in bulk (a corpus sweep, a re-extraction
