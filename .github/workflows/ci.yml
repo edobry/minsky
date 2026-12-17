@@ -79,8 +79,13 @@ jobs:
       # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
       # a cold one, so a stale or partial restore cannot get past it.
       #
-      # Exact key only (no restore-keys): any lockfile or package.json change is a
-      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
@@ -102,7 +107,7 @@ jobs:
             services/*/node_modules
             !services/reviewer/node_modules
             !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -360,8 +365,13 @@ jobs:
       # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
       # a cold one, so a stale or partial restore cannot get past it.
       #
-      # Exact key only (no restore-keys): any lockfile or package.json change is a
-      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
@@ -383,7 +393,7 @@ jobs:
             services/*/node_modules
             !services/reviewer/node_modules
             !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -552,8 +562,13 @@ jobs:
       # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
       # a cold one, so a stale or partial restore cannot get past it.
       #
-      # Exact key only (no restore-keys): any lockfile or package.json change is a
-      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
@@ -575,7 +590,7 @@ jobs:
             services/*/node_modules
             !services/reviewer/node_modules
             !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -762,8 +777,13 @@ jobs:
       # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
       # a cold one, so a stale or partial restore cannot get past it.
       #
-      # Exact key only (no restore-keys): any lockfile or package.json change is a
-      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
@@ -785,7 +805,7 @@ jobs:
             services/*/node_modules
             !services/reviewer/node_modules
             !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -823,7 +843,7 @@ jobs:
             services/*/node_modules
             !services/reviewer/node_modules
             !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - uses: actions/setup-node@v4
         with:
@@ -1053,8 +1073,13 @@ jobs:
       # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
       # a cold one, so a stale or partial restore cannot get past it.
       #
-      # Exact key only (no restore-keys): any lockfile or package.json change is a
-      # clean miss. `services/reviewer` has its own lockfile and its own install
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
       # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
       # right after its install, never at job end, so nothing a later step writes into
       # node_modules (Prettier's cache, build output) can land in it;
@@ -1076,7 +1101,7 @@ jobs:
             services/*/node_modules
             !services/reviewer/node_modules
             !node_modules/.cache
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json', 'services/*/package.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
