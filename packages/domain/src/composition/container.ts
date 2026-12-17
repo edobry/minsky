@@ -421,17 +421,22 @@ export class TsyringeContainer implements AppContainerInterface {
     };
   }
 
-  /** Run every recovery listener for `key`; one failing listener does not stop the rest. */
+  /**
+   * Run every recovery listener for `key`. Listeners are independent, so all
+   * are started at once: one that stalls or rejects must not keep the others
+   * from recovering. Rejections are logged per listener.
+   */
   private async notifyRecovered(key: string): Promise<void> {
     const listeners = this.recoveryListeners.get(key);
     if (!listeners) return;
-    for (const listener of [...listeners]) {
-      try {
-        await listener();
-      } catch (err) {
+    const results = await Promise.allSettled(
+      [...listeners].map((listener) => Promise.resolve().then(listener))
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
         log.warn("Container recovery listener failed", {
           key,
-          error: err instanceof Error ? err.message : String(err),
+          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
         });
       }
     }

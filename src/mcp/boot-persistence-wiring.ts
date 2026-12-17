@@ -2,21 +2,23 @@
  * Daemon wiring that needs persistence but is set up once, outside the DI
  * container (mt#5325).
  *
- * The MCP start command wires a few features from the persistence provider
+ * The MCP start command wires several things from the persistence provider
  * at boot: memory enrichment, the wake bridge, the instructions bundle, the
- * OAuth provider. If the database is down at that moment each one comes back
- * null and the feature is a no-op. The container heals its own keys when the
- * database returns, but nothing told these sites, so they stayed off until a
- * restart. ADR-035 rule 1 names the shape: a substitute registered without
- * its retry.
+ * OAuth provider, and three one-shot startup jobs. If the database is down at
+ * that moment each one comes back null (or the job runs against a degraded
+ * provider and does nothing) and stays that way. The container heals its own
+ * keys when the database returns, but nothing told these sites, so they stayed
+ * off until a restart. ADR-035 rule 1 names the shape: a substitute registered
+ * without its retry.
  *
  * {@link wireOnPersistence} gives each site its retry in the same act: try
  * now, and while that has not succeeded, try again every time the container
  * reports `persistence` recovered.
  */
 
-import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import type { AppContainerInterface, AppServices } from "@minsky/domain/composition/types";
 import { getErrorMessage } from "@minsky/domain/errors/index";
+import { isDegradedSubstitute } from "@minsky/domain/persistence/unconfigured-provider";
 import { log } from "@minsky/shared/logger";
 
 /** `wired`: the feature is live. `pending`: waiting for persistence to recover. */
@@ -42,20 +44,22 @@ export function resetBootWiringStatesForTests(): void {
  *
  * `attempt` builds and installs the feature, returning true once it is live
  * and false when persistence is not usable yet. A throw counts as false. The
- * returned promise settles after the FIRST attempt; later attempts run from
- * the container's recovery notification.
+ * returned promise settles after the boot attempt (and any re-attempt a
+ * recovery during it asked for); later attempts run from the container's
+ * recovery notification.
  *
- * `attemptNow: false` skips the first attempt, for a caller that already
- * made it through a different path and only needs the retry.
+ * The subscription is made BEFORE the first attempt. That attempt reads
+ * persistence, which can itself start the container's retry, and a recovery
+ * that completes while it is in flight must not be missed: it is remembered
+ * and answered with one more attempt once the current one finishes.
  *
  * A container without `onRecovered` (a test double) gets the single attempt
- * only — the behaviour before this module existed.
+ * only.
  */
 export async function wireOnPersistence(
   container: AppContainerInterface,
   name: string,
-  attempt: () => Promise<boolean>,
-  options: { attemptNow?: boolean } = {}
+  attempt: () => Promise<boolean>
 ): Promise<BootWiringState> {
   const run = async (): Promise<boolean> => {
     try {
@@ -68,29 +72,29 @@ export async function wireOnPersistence(
 
   states.set(name, "pending");
 
-  // Subscribe BEFORE the first attempt: that attempt reads persistence, which
-  // can itself trigger the container's retry, and a recovery that completes
-  // while the attempt is in flight must not be missed. A recovery that lands
-  // mid-attempt is remembered and answered with one more attempt afterwards.
   let inFlight = false;
-  let recoveredDuringAttempt = false;
+  let recoveryQueued = false;
   let unsubscribe: () => void = () => {};
 
-  const attemptUntilSettled = async (): Promise<void> => {
+  const attemptUntilSettled = async (fromRecovery: boolean): Promise<void> => {
     if (inFlight) {
-      recoveredDuringAttempt = true;
+      recoveryQueued = true;
       return;
     }
     inFlight = true;
+    let recoveryDriven = fromRecovery;
     try {
-      do {
-        recoveredDuringAttempt = false;
+      for (;;) {
+        recoveryQueued = false;
         if (await run()) {
           states.set(name, "wired");
           unsubscribe();
+          if (recoveryDriven) log.info(`[mt#5325] ${name} wired after persistence recovered`);
           return;
         }
-      } while (recoveredDuringAttempt);
+        if (!recoveryQueued) return;
+        recoveryDriven = true;
+      }
     } finally {
       inFlight = false;
     }
@@ -99,20 +103,35 @@ export async function wireOnPersistence(
   if (container.onRecovered) {
     unsubscribe = container.onRecovered("persistence", async () => {
       if (states.get(name) === "wired") return;
-      await attemptUntilSettled();
-      if (states.get(name) === "wired") {
-        log.info(`[mt#5325] ${name} wired after persistence recovered`);
-      }
+      await attemptUntilSettled(true);
     });
   }
 
-  if (options.attemptNow !== false) {
-    await attemptUntilSettled();
-  }
+  await attemptUntilSettled(false);
 
   const state = states.get(name) ?? "pending";
   if (state === "pending") {
     log.debug(`[mt#5325] ${name}: persistence unavailable; will wire on recovery`);
   }
   return state;
+}
+
+/**
+ * Run a one-shot startup job once persistence is live: now if it already is,
+ * otherwise on its first recovery. A job run against a degraded provider would
+ * return having done nothing and never be repeated, so the job is not started
+ * until the provider is real. Runs at most once.
+ */
+export function runWhenPersistenceLive(
+  container: AppContainerInterface,
+  name: string,
+  job: (persistence: AppServices["persistence"]) => Promise<void>
+): Promise<BootWiringState> {
+  return wireOnPersistence(container, name, async () => {
+    if (!container.has("persistence")) return false;
+    const persistence = container.get("persistence");
+    if (isDegradedSubstitute(persistence)) return false;
+    await job(persistence);
+    return true;
+  });
 }

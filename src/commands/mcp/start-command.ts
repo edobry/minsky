@@ -63,7 +63,16 @@ import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service"
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { EventEmitterWithTryEmit } from "@minsky/domain/events/emitter";
 import { isEnrichmentEnabled } from "../../mcp/middleware/memory-enrichment";
-import { wireOnPersistence } from "../../mcp/boot-persistence-wiring";
+import { runWhenPersistenceLive } from "../../mcp/boot-persistence-wiring";
+import {
+  type InstructionsBundleHolder,
+  type OAuthProviderRef,
+  attachBundleServer,
+  wireInstructionsBundle,
+  wireMemoryEnrichment,
+  wireOAuthProvider,
+  wireWakeBridge,
+} from "../../mcp/boot-persistence-consumers";
 import {
   isInstructionsBundleEnabled,
   composeMemoryBundle,
@@ -1373,15 +1382,6 @@ export function wireSubagentDispatchTrackerWithRetry(
 }
 
 /**
- * Holder for the HTTP server's OAuth provider. Route handlers read `current`
- * per request so a provider built after boot (mt#5325: persistence was down
- * at startup and recovered later) takes effect without a restart.
- */
-export interface OAuthProviderRef {
-  current: OAuthIdentityProvider | undefined;
-}
-
-/**
  * Build the OAuth identity provider for HTTP DCR + discovery from the
  * container's SQL persistence, or undefined when no DB connection is
  * available yet.
@@ -1651,36 +1651,30 @@ export function createStartCommand(
         // call is needed (list by accessCount, not semantic search), so this
         // adds ~10-50ms to cold start rather than ~835ms. R1 BLOCKING #2 fix
         // — replaces the previous post-construction private-field mutation.
-        let instructionsBundle: string | undefined;
+        // mt#5325: subscribed before the first attempt, so a DB outage at boot
+        // is answered by composing the bundle on recovery (installed into the
+        // server once it exists; see attachBundleServer below).
+        const bundleHolder: InstructionsBundleHolder = {};
         if (isInstructionsBundleEnabled()) {
           if (container) {
-            try {
-              const memSvcForBundle = await buildMemoryServiceForSpike(container);
-              if (memSvcForBundle) {
-                const bundle = await composeMemoryBundle(memSvcForBundle);
-                if (bundle) {
-                  instructionsBundle = bundle;
-                  log.debug("[mt#1625] Instructions bundle composed", {
-                    bundleChars: bundle.length,
-                  });
-                }
-              }
-            } catch (err) {
-              log.debug("[mt#1625] Instructions bundle composition failed; proceeding without it", {
-                error: getErrorMessage(err),
-              });
-            }
+            await wireInstructionsBundle(
+              container,
+              async () => {
+                const memSvcForBundle = await buildMemoryServiceForSpike(container);
+                return memSvcForBundle ? composeMemoryBundle(memSvcForBundle) : null;
+              },
+              bundleHolder
+            );
           } else {
             // R1 NON-BLOCKING #2: explicit diagnostic for the
             // flag-set-but-container-absent case (some test/CLI paths invoke
-            // mcp start without a DI container). Previously this was silently
-            // skipped, leaving operators puzzled about why the env var had no
-            // effect.
+            // mcp start without a DI container).
             log.cli(
               "[mt#1625] MINSKY_MCP_INSTRUCTIONS_BUNDLE is set but no DI container is available — bundle composition skipped. This flag requires a persistence-backed container."
             );
           }
         }
+        const instructionsBundle = bundleHolder.bundle;
 
         // Prepare server configuration
         const serverConfig = {
@@ -1722,24 +1716,7 @@ export function createStartCommand(
         profileCheckpoint("after_sdk_load");
         const server = new MinskyMCPServer(serverConfig);
 
-        // mt#5325: the bundle is composed before construction so the stdio
-        // server gets it at its handshake. If persistence was down for that,
-        // compose it on recovery for the HTTP sessions opened afterwards.
-        if (isInstructionsBundleEnabled() && container && !instructionsBundle) {
-          void wireOnPersistence(
-            container,
-            "instructions-bundle",
-            async () => {
-              const memoryService = await buildMemoryServiceForSpike(container);
-              if (!memoryService) return false;
-              const bundle = await composeMemoryBundle(memoryService);
-              if (!bundle) return false;
-              server.setInstructionsBundle(bundle);
-              return true;
-            },
-            { attemptNow: false }
-          );
-        }
+        attachBundleServer(bundleHolder, server);
         profileCheckpoint("server_constructed");
 
         // Register tools via adapter-based approach. Note: tool DEFINITIONS
@@ -1862,13 +1839,7 @@ export function createStartCommand(
         // mt#5325: when persistence is down at boot, the wiring is retried on
         // the container's recovery notification instead of staying a no-op.
         if (container && isEnrichmentEnabled()) {
-          void wireOnPersistence(container, "memory-enrichment", async () => {
-            const memoryService = await buildMemoryServiceForSpike(container);
-            if (!memoryService) return false;
-            server.setMemoryService(memoryService);
-            log.debug("[mt#1588] Memory enrichment middleware wired (opt-in)");
-            return true;
-          });
+          void wireMemoryEnrichment(container, server, () => buildMemoryServiceForSpike(container));
         }
 
         // mt#1661 v0: wire wake-pending service + session resolver for the
@@ -1880,13 +1851,7 @@ export function createStartCommand(
         // runs, so an empty table makes the middleware a quiet no-op.
         // mt#5325: retried on persistence recovery, like memory enrichment above.
         if (container) {
-          void wireOnPersistence(container, "wake-bridge", async () => {
-            const wired = await buildWakeServiceForBridge(container);
-            if (!wired) return false;
-            server.setWakeService(wired.service, wired.resolver);
-            log.debug("[mt#1661] Wake-enrichment middleware wired");
-            return true;
-          });
+          void wireWakeBridge(container, server, () => buildWakeServiceForBridge(container));
         }
 
         // mt#1738: wire the SubagentDispatchTracker singleton so debug.systemInfo
@@ -1922,6 +1887,14 @@ export function createStartCommand(
             SubagentDispatchTracker.registerWireAttempt(() =>
               wireSubagentDispatchTrackerWithRetry(container)
             );
+            // mt#5325: getInstance()'s retry is lazy, so the first call after
+            // a recovery still returns the no-op tracker. Wiring on the
+            // recovery notification makes it live before that call.
+            container.onRecovered?.("persistence", async () => {
+              if (!SubagentDispatchTracker.isWired()) {
+                await wireSubagentDispatchTrackerWithRetry(container);
+              }
+            });
           } catch (err) {
             log.debug("[mt#3044] Could not register SubagentDispatchTracker wire-retry callback", {
               error: getErrorMessage(err),
@@ -2087,16 +2060,9 @@ export function createStartCommand(
         // the route handlers read it per request.
         const oauthProviderRef: OAuthProviderRef = { current: undefined };
         if (transportType === "http" && container) {
-          await wireOnPersistence(container, "oauth-provider", async () => {
-            const provider = await buildOAuthProviderForHttp(
-              container,
-              normalizeEndpointPath(options.endpoint)
-            );
-            if (!provider) return false;
-            oauthProviderRef.current = provider;
-            log.debug("[mt#1664] OAuth provider wired for HTTP DCR + discovery endpoints");
-            return true;
-          });
+          await wireOAuthProvider(container, oauthProviderRef, () =>
+            buildOAuthProviderForHttp(container, normalizeEndpointPath(options.endpoint))
+          );
         }
 
         // Launch inspector if requested
@@ -2179,9 +2145,10 @@ export function createStartCommand(
         import("../../adapters/shared/commands/tasks/startup-embedding-sweep")
           .then(({ triggerStartupEmbeddingSweep }) => {
             if (!container) return;
-            return triggerStartupEmbeddingSweep(
-              container.get("persistence"),
-              container.get("taskService")
+            // mt#5325: deferred until persistence is live, so a boot-time
+            // outage runs the sweep on recovery instead of skipping it.
+            return runWhenPersistenceLive(container, "startup-embedding-sweep", (persistence) =>
+              triggerStartupEmbeddingSweep(persistence, container.get("taskService"))
             );
           })
           // mt#3370: de-silenced, for the same reason mt#2192 de-silenced the
@@ -2201,7 +2168,9 @@ export function createStartCommand(
         import("../../adapters/shared/commands/transcripts/startup-transcript-ingest")
           .then(({ triggerStartupTranscriptIngest }) => {
             if (!container) return;
-            return triggerStartupTranscriptIngest(container.get("persistence"));
+            return runWhenPersistenceLive(container, "startup-transcript-ingest", (persistence) =>
+              triggerStartupTranscriptIngest(persistence)
+            );
           })
           // mt#2192 (SC2): de-silence the boot sweep — a failed startup ingest
           // must leave an operator-findable signal, not vanish into .catch(()=>{}).
@@ -2219,7 +2188,9 @@ export function createStartCommand(
         import("../../mcp/disconnect-event-sweep")
           .then(({ triggerMcpDisconnectEventSweep }) => {
             if (!container) return;
-            return triggerMcpDisconnectEventSweep(container.get("persistence"));
+            return runWhenPersistenceLive(container, "disconnect-event-sweep", (persistence) =>
+              triggerMcpDisconnectEventSweep(persistence)
+            );
           })
           .catch((err) => {
             log.warn("mcp.disconnect event sweep failed (best-effort)", {

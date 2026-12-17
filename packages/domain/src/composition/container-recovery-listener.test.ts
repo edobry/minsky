@@ -58,6 +58,27 @@ describe("TsyringeContainer.onRecovered (mt#5325)", () => {
     expect(fired).toBe(0);
   });
 
+  test("a listener that never settles does not hold back the ones registered after it", async () => {
+    const c = new TsyringeContainer();
+    let calls = 0;
+    c.register("persistence" as never, () => {
+      calls += 1;
+      return (calls === 1 ? degradedSubstitute() : HEALTHY) as never;
+    });
+    await c.initialize();
+
+    let later = 0;
+    c.onRecovered("persistence", () => new Promise<void>(() => {}));
+    c.onRecovered("persistence", () => {
+      later += 1;
+    });
+
+    c.get("persistence" as never);
+    await settle();
+
+    expect(later).toBe(1);
+  });
+
   test("a failing listener does not stop the others; unsubscribe removes one", async () => {
     const c = new TsyringeContainer();
     let calls = 0;

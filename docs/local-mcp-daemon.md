@@ -234,9 +234,11 @@ that depends on it, which is why `ready` exists as a separate field.
 
 **A daemon that booted while its database was down recovers without a restart.** Tool calls heal
 on their own: the container retries persistence on the next DB-backed call. The features wired once
-at startup heal too: memory enrichment, wake enrichment, the OAuth provider and the memory
-instructions bundle. Each is wired again when the container reports persistence recovered, and the
-daemon log records `<feature> wired after persistence recovered`. Two limits:
+at startup heal too: memory enrichment, wake enrichment, the OAuth provider, the memory instructions
+bundle and subagent dispatch tracking. Each is wired again when the container reports persistence
+recovered. The three startup jobs (embedding sweep, transcript ingest, disconnect-event sweep) wait
+for a live database and run then. The daemon log records `<feature> wired after persistence
+recovered` for each. Two limits:
 
 - Recovery is triggered by a DB-backed call, so an idle daemon stays degraded until something calls
   it.

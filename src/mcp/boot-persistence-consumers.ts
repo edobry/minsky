@@ -1,0 +1,113 @@
+/**
+ * The MCP daemon's boot-time persistence consumers, wired so each comes back
+ * after a database outage at boot (mt#5325). `start-command.ts` supplies the
+ * real builders; tests supply stand-ins and drive the same wiring.
+ */
+
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import type { OAuthIdentityProvider } from "@minsky/domain/oauth/types";
+import { log } from "@minsky/shared/logger";
+import type { MinskyMCPServer } from "./server";
+import { type BootWiringState, wireOnPersistence } from "./boot-persistence-wiring";
+
+type MemoryService = Parameters<MinskyMCPServer["setMemoryService"]>[0];
+type WakeArgs = Parameters<MinskyMCPServer["setWakeService"]>;
+
+/** The server setters the boot consumers install into. */
+export type BootConsumerServer = Pick<
+  MinskyMCPServer,
+  "setMemoryService" | "setWakeService" | "setInstructionsBundle"
+>;
+
+/**
+ * Holder for the HTTP server's OAuth provider. Route handlers read `current`
+ * per request, so a provider built after boot takes effect without a restart.
+ */
+export interface OAuthProviderRef {
+  current: OAuthIdentityProvider | undefined;
+}
+
+/**
+ * Where the instructions bundle lands. It is composed BEFORE the server
+ * exists, so the stdio server gets it at construction. A bundle composed later
+ * (after a recovery) is installed into `server` once {@link attachBundleServer}
+ * has supplied it, or held in `bundle` until then.
+ */
+export interface InstructionsBundleHolder {
+  bundle?: string;
+  server?: Pick<BootConsumerServer, "setInstructionsBundle">;
+}
+
+/** Compose the instructions bundle now, and again on recovery until one is produced. */
+export function wireInstructionsBundle(
+  container: AppContainerInterface,
+  compose: () => Promise<string | null | undefined>,
+  holder: InstructionsBundleHolder
+): Promise<BootWiringState> {
+  return wireOnPersistence(container, "instructions-bundle", async () => {
+    const bundle = await compose();
+    if (!bundle) return false;
+    holder.bundle = bundle;
+    holder.server?.setInstructionsBundle(bundle);
+    log.debug("[mt#1625] Instructions bundle composed", { bundleChars: bundle.length });
+    return true;
+  });
+}
+
+/**
+ * Give the holder its server. A bundle composed between the server's
+ * construction and this call would otherwise reach neither, so it is
+ * installed here.
+ */
+export function attachBundleServer(
+  holder: InstructionsBundleHolder,
+  server: Pick<BootConsumerServer, "setInstructionsBundle">
+): void {
+  holder.server = server;
+  if (holder.bundle) server.setInstructionsBundle(holder.bundle);
+}
+
+/** Wire memory enrichment into `server`, retrying on recovery. */
+export function wireMemoryEnrichment(
+  container: AppContainerInterface,
+  server: Pick<BootConsumerServer, "setMemoryService">,
+  build: () => Promise<MemoryService | null>
+): Promise<BootWiringState> {
+  return wireOnPersistence(container, "memory-enrichment", async () => {
+    const memoryService = await build();
+    if (!memoryService) return false;
+    server.setMemoryService(memoryService);
+    log.debug("[mt#1588] Memory enrichment middleware wired (opt-in)");
+    return true;
+  });
+}
+
+/** Wire the wake-enrichment bridge into `server`, retrying on recovery. */
+export function wireWakeBridge(
+  container: AppContainerInterface,
+  server: Pick<BootConsumerServer, "setWakeService">,
+  build: () => Promise<{ service: WakeArgs[0]; resolver: WakeArgs[1] } | null>
+): Promise<BootWiringState> {
+  return wireOnPersistence(container, "wake-bridge", async () => {
+    const wired = await build();
+    if (!wired) return false;
+    server.setWakeService(wired.service, wired.resolver);
+    log.debug("[mt#1661] Wake-enrichment middleware wired");
+    return true;
+  });
+}
+
+/** Fill `ref` with the OAuth provider, retrying on recovery. */
+export function wireOAuthProvider(
+  container: AppContainerInterface,
+  ref: OAuthProviderRef,
+  build: () => Promise<OAuthIdentityProvider | undefined>
+): Promise<BootWiringState> {
+  return wireOnPersistence(container, "oauth-provider", async () => {
+    const provider = await build();
+    if (!provider) return false;
+    ref.current = provider;
+    log.debug("[mt#1664] OAuth provider wired for HTTP DCR + discovery endpoints");
+    return true;
+  });
+}
