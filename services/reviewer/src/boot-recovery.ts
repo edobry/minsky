@@ -143,11 +143,12 @@ export function loadBootRecoveryConfig(): BootRecoveryConfig {
  * Every `pull_request` delivery is recorded, whatever its action; a `labeled`, `edited`
  * or `closed` delivery never had a review to interrupt.
  */
+export const READY_FOR_REVIEW = "ready_for_review";
 export const REVIEW_TRIGGER_ACTIONS = [
   "opened",
   "synchronize",
   "reopened",
-  "ready_for_review",
+  READY_FOR_REVIEW,
 ] as const;
 
 /** The stored event's `action`, or undefined when the body carries none. */
@@ -220,10 +221,26 @@ export function extractRecoveryTarget(row: WebhookEventRecord): RecoveryTarget |
 // Is the interrupted review still worth running?
 // ---------------------------------------------------------------------------
 
-/** What the pull request looks like now, as far as recovery needs to know. */
-export interface PullRequestSnapshot {
+export interface PullRequestState {
   state: "open" | "closed";
+  draft: boolean;
   headSha: string;
+}
+
+export async function readPullRequestState(
+  octokit: Awaited<ReturnType<typeof createOctokit>>,
+  coordinates: { owner: string; repo: string; pull_number: number },
+  signal?: AbortSignal
+): Promise<PullRequestState> {
+  const { data } = await octokit.rest.pulls.get({ ...coordinates, request: { signal } });
+  return {
+    state: data.state === "open" ? "open" : "closed",
+    draft: data.draft === true,
+    headSha: data.head.sha,
+  };
+}
+
+export interface PullRequestSnapshot extends PullRequestState {
   /**
    * When the reviewer last submitted a review that GitHub reports on `headSha`, or null.
    * GitHub can change the commit a review is reported on after it was submitted, so the
@@ -249,20 +266,30 @@ export interface RecoverySkip {
 
 export interface RecoveryChecks {
   /**
-   * Checks each interrupted review against the pull request as it is now. When absent,
-   * every review-triggering event's pull request gets one review, for its newest event.
+   * Checks each interrupted review against the current pull request. Without a
+   * lookup, groups containing readiness events remain pending.
    */
   lookupPullRequest?: PullRequestLookup;
   /** Called once per skipped event. For tests and diagnostics. */
   onSkip?: (skip: RecoverySkip) => void;
 }
 
-export type RecoverySkipReason = "pr_closed" | "head_superseded" | "already_reviewed";
+export function staleReviewReason(snapshot: PullRequestState, headSha: string) {
+  if (snapshot.state !== "open") return "pr_closed";
+  if (snapshot.draft) return "pr_draft";
+  if (snapshot.headSha !== headSha) return "head_superseded";
+  return null;
+}
+
+export type RecoverySkipReason =
+  | NonNullable<ReturnType<typeof staleReviewReason>>
+  | "already_reviewed";
 
 /**
  * Decide whether an interrupted review should still run.
  *
  * - `pr_closed`: merged or closed; nobody can act on a review.
+ * - `pr_draft`: the author has withdrawn the pull request from review.
  * - `head_superseded`: the pull request has moved on; the newer head has its own event.
  * - `already_reviewed`: the reviewer submitted a review on this head after the event
  *   arrived, so the work was done by another path (a retrigger, the sweeper).
@@ -272,8 +299,8 @@ export function recoverySkipReason(
   eventReceivedAt: Date,
   snapshot: PullRequestSnapshot
 ): RecoverySkipReason | null {
-  if (snapshot.state !== "open") return "pr_closed";
-  if (snapshot.headSha !== target.headSha) return "head_superseded";
+  const stale = staleReviewReason(snapshot, target.headSha);
+  if (stale) return stale;
   if (
     snapshot.lastOwnReviewAtHead !== null &&
     snapshot.lastOwnReviewAtHead.getTime() >= eventReceivedAt.getTime()
@@ -300,10 +327,9 @@ export function createGithubPullRequestLookup(config: ReviewerConfig): PullReque
       repo: pullRequest.repo,
       pull_number: pullRequest.prNumber,
     };
-    const { data: pr } = await octokit.rest.pulls.get({ ...coordinates, request: { signal } });
-    const state = pr.state === "open" ? "open" : "closed";
-    if (state !== "open") {
-      return { state, headSha: pr.head.sha, lastOwnReviewAtHead: null };
+    const pr = await readPullRequestState(octokit, coordinates, signal);
+    if (pr.state !== "open" || pr.draft) {
+      return { ...pr, lastOwnReviewAtHead: null };
     }
 
     const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
@@ -314,12 +340,12 @@ export function createGithubPullRequestLookup(config: ReviewerConfig): PullReque
     let last: Date | null = null;
     for (const review of reviews) {
       if ((review.user?.login?.toLowerCase() ?? "") !== login) continue;
-      if (review.state === "DISMISSED" || review.commit_id !== pr.head.sha) continue;
+      if (review.state === "DISMISSED" || review.commit_id !== pr.headSha) continue;
       if (!review.submitted_at) continue;
       const submitted = new Date(review.submitted_at);
       if (last === null || submitted > last) last = submitted;
     }
-    return { state, headSha: pr.head.sha, lastOwnReviewAtHead: last };
+    return { ...pr, lastOwnReviewAtHead: last };
   };
 }
 
@@ -348,7 +374,7 @@ function newestOf(candidates: RecoveryCandidate[]): RecoveryCandidate | undefine
  * With a snapshot, the choice is the event for the pull request's CURRENT head, whatever
  * order the events arrived in: GitHub does not promise delivery in push order, so the
  * newest-received event may describe an older head. Without a snapshot (no lookup, or it
- * failed), the newest-received event is reviewed, as recovery did before it had a lookup.
+ * failed), fall back to the newest event unless readiness is still unverified.
  */
 export function chooseRecovery(
   candidates: RecoveryCandidate[],
@@ -356,6 +382,11 @@ export function chooseRecovery(
 ): { review: RecoveryCandidate | null; skips: Array<[RecoveryCandidate, RecoverySkipReason]> } {
   const skips: Array<[RecoveryCandidate, RecoverySkipReason]> = [];
   if (snapshot === null) {
+    // The author may have returned to draft without changing the head. Leave
+    // these deliveries non-terminal so a later recovery can check GitHub again.
+    if (candidates.some(({ row }) => eventAction(row) === READY_FOR_REVIEW)) {
+      return { review: null, skips };
+    }
     const review = newestOf(candidates) ?? null;
     for (const candidate of candidates) {
       if (candidate !== review) skips.push([candidate, "head_superseded"]);
@@ -505,10 +536,8 @@ export async function recoverPendingReviews(
     byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), { row, target }]);
   }
 
-  // One lookup per pull request, each under the GitHub timeout and each independent: a
-  // pull request is dispatched as soon as its own lookup settles, and a lookup that fails
-  // or times out falls back to dispatching, because recovery exists so that an
-  // interrupted review is not lost.
+  // Each pull request has an independent timeout. chooseRecovery handles
+  // missing snapshots, including the stricter policy for readiness events.
   const snapshotFor = async (
     candidates: RecoveryCandidate[]
   ): Promise<PullRequestSnapshot | null> => {

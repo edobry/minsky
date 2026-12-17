@@ -16,6 +16,7 @@
 
 import { describe, test, expect } from "bun:test";
 import {
+  READY_FOR_REVIEW,
   type RecoverySkip,
   recoverySkipReason,
   isReviewTriggerEvent,
@@ -440,6 +441,7 @@ const AFTER = new Date("2026-12-16T17:01:00Z");
 const HEAD = "abc123";
 const OPEN_UNREVIEWED: PullRequestSnapshot = {
   state: "open",
+  draft: false,
   headSha: HEAD,
   lastOwnReviewAtHead: null,
 };
@@ -566,6 +568,23 @@ describe("recoverPendingReviews: reviews that no longer need running", () => {
     ]);
     expect(reviewed).toEqual([]);
     expect(outcomes).toEqual([SKIPPED, SKIPPED, SKIPPED, SKIPPED]);
+  });
+
+  test("recovers readiness only if the same head is still ready for review", async () => {
+    const { reviewed, skips } = await recover(
+      [prRow(8, READY_FOR_REVIEW), prRow(9, READY_FOR_REVIEW)],
+      async ({ prNumber }) => ({ ...OPEN_UNREVIEWED, draft: prNumber === 8 })
+    );
+    expect(reviewed).toEqual([9]);
+    expect(skips).toMatchObject([{ prNumber: 8, reason: "pr_draft" }]);
+  });
+
+  test("leaves readiness pending if current draft status cannot be verified", async () => {
+    const { reviewed, outcomes } = await recover([prRow(8, READY_FOR_REVIEW)], async () => {
+      throw new Error("GitHub 502");
+    });
+    expect(reviewed).toEqual([]);
+    expect(outcomes).toEqual([]);
   });
 
   test("a merged pull request is skipped; an open one is reviewed", async () => {

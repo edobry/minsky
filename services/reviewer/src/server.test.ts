@@ -216,23 +216,40 @@ describe("webhook handler", () => {
     await reviewStarted;
   });
 
-  test("reviews the existing head exactly once when a draft becomes ready without a push", async () => {
+  async function deliverReadiness(draft: boolean, headSha = "abc123") {
     const reviews: Array<{ pr: number; sha?: string }> = [];
     const { server: reviewer } = createApp(
       BASE_CONFIG,
       async (_cfg, _owner, _repo, pr, _author, _id, sha) => {
         reviews.push({ pr, sha });
         return STUB_REVIEW_RESULT;
-      }
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ state: "open", draft, headSha })
     );
     try {
       const url = `http://localhost:${reviewer.port}`;
       const response = await sendWebhook(url, buildPRPayload({ action: "ready_for_review" }));
       expect(response.status).toBe(200);
-      expect(reviews).toEqual([{ pr: 42, sha: "abc123" }]);
+      return reviews;
     } finally {
       reviewer.stop(true);
     }
+  }
+
+  test("reviews the existing head exactly once when a draft becomes ready without a push", async () => {
+    expect(await deliverReadiness(false)).toEqual([{ pr: 42, sha: "abc123" }]);
+  });
+
+  test("ignores a delayed readiness event after conversion back to draft on the same head", async () => {
+    expect(await deliverReadiness(true)).toEqual([]);
+  });
+
+  test("ignores a delayed readiness event for a superseded head", async () => {
+    expect(await deliverReadiness(false, "def456")).toEqual([]);
   });
 
   test("responds 400 when signature header is absent", async () => {

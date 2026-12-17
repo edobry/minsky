@@ -18,6 +18,7 @@ import { Webhooks } from "@octokit/webhooks";
 import type { ReviewerConfig } from "./config";
 import { loadConfig, parsePositiveIntEnv } from "./config";
 import { log } from "./logger";
+import { withTimeout } from "./with-timeout";
 import type { ReviewResult } from "./review-worker";
 import { runReview } from "./review-worker";
 import { loadSweeperConfig, startSweeper } from "./sweeper";
@@ -43,7 +44,11 @@ import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout
 import { getDb, type ReviewerDb } from "./db/client";
 import { applyMigrations } from "./db/migrate";
 import {
+  READY_FOR_REVIEW,
   REVIEW_TRIGGER_ACTIONS,
+  readPullRequestState,
+  staleReviewReason,
+  type PullRequestState,
   recoverPendingReviews,
   loadBootRecoveryConfig,
   createGithubPullRequestLookup,
@@ -238,7 +243,15 @@ export function createApp(
   alertSink?: AlertSink | null,
   // mt#4271: injected only by tests; production leaves it undefined and the
   // real Octokit + publishCheckRun path runs.
-  terminalCheckRunPublisher?: TerminalCheckRunPublisher
+  terminalCheckRunPublisher?: TerminalCheckRunPublisher,
+  lookupReadiness: (owner: string, repo: string, prNumber: number) => Promise<PullRequestState> = (
+    owner,
+    repo,
+    prNumber
+  ) =>
+    withTimeout("reviewer.readiness", cfg.githubTimeoutMs, async (signal) =>
+      readPullRequestState(await createOctokit(cfg), { owner, repo, pull_number: prNumber }, signal)
+    )
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -725,7 +738,8 @@ export function createApp(
 
   async function handlePullRequestEvent(
     payload: PullRequestPayload,
-    deliveryId: string
+    deliveryId: string,
+    action: (typeof REVIEW_TRIGGER_ACTIONS)[number]
   ): Promise<void> {
     const prNumber = payload.pull_request.number;
     const owner = payload.repository.owner.login;
@@ -744,6 +758,23 @@ export function createApp(
         void updateOutcome(db, deliveryId, "skipped");
       }
       return;
+    }
+
+    if (action === READY_FOR_REVIEW) {
+      const current = await lookupReadiness(owner, repo, prNumber);
+      const reason = staleReviewReason(current, payload.pull_request.head.sha);
+      if (reason) {
+        log.info("skip_stale_readiness", {
+          event: "skip_stale_readiness",
+          delivery_id: deliveryId,
+          pr: prNumber,
+          owner,
+          repo,
+          reason,
+        });
+        if (db !== undefined) void updateOutcome(db, deliveryId, "skipped");
+        return;
+      }
     }
 
     await updateStatusCommentSafe(owner, repo, prNumber, buildPendingBody());
@@ -960,7 +991,7 @@ export function createApp(
 
   for (const action of REVIEW_TRIGGER_ACTIONS) {
     webhooks.on(`pull_request.${action}`, async ({ id, payload }) => {
-      await handlePullRequestEvent(payload as PullRequestPayload, id);
+      await handlePullRequestEvent(payload as PullRequestPayload, id, action);
     });
   }
 
