@@ -138,6 +138,39 @@ export function sessionLabelLine(taskId: string, title: string): string {
   return `\n${JSON.stringify({ taskId, title })}\n`;
 }
 
+export type TaskTitleLookup = { ok: true; title: string } | { ok: false; reason: string };
+
+const LOOKUP_REASON_MAX_CHARS = 200;
+
+/**
+ * Interpret a `minsky tasks get <id> --json` run. Any outcome other than a
+ * parsed, non-empty title is a failure with a reason (mt#5347).
+ */
+export function parseTaskTitleLookup(
+  exitCode: number | null,
+  stdout: string,
+  stderr: string
+): TaskTitleLookup {
+  if (exitCode !== 0) {
+    const firstLine = stderr.trim().split("\n")[0] ?? "";
+    const detail = firstLine ? `: ${safeTruncate(firstLine, LOOKUP_REASON_MAX_CHARS, "head")}` : "";
+    return { ok: false, reason: `exit ${exitCode ?? "signal"}${detail}` };
+  }
+  const output = stdout.trim();
+  if (!output) return { ok: false, reason: "empty output" };
+  let data: { task?: { title?: unknown }; title?: unknown };
+  try {
+    data = JSON.parse(output) as typeof data;
+  } catch {
+    return { ok: false, reason: "unparseable output" };
+  }
+  const title = data.task?.title ?? data.title;
+  if (typeof title !== "string" || !title.trim()) {
+    return { ok: false, reason: "no title in output" };
+  }
+  return { ok: true, title };
+}
+
 async function main(): Promise<void> {
   const input = await readInput<ToolHookInput>();
 
@@ -184,45 +217,53 @@ async function main(): Promise<void> {
   }
 
   // Fetch task title via minsky CLI
-  let title = taskId;
+  // Homebrew's bin dirs are APPENDED as a fallback for a minimal hook PATH, not
+  // prepended: the caller's PATH decides which `minsky` runs (mt#5347).
+  const lookupPath = `${process.env.PATH || ""}:/opt/homebrew/bin:/usr/local/bin`;
+  let lookup: TaskTitleLookup;
   try {
-    const minskyPath = "minsky";
-    const pathPrefix = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
-
-    const result = Bun.spawnSync([minskyPath, "tasks", "get", taskId, "--json"], {
+    const result = Bun.spawnSync(["minsky", "tasks", "get", taskId, "--json"], {
       // Fail-fast Postgres connect (mt#2982) — same injection as execWithPath
       // in types.ts; this spawn has no timeout, so a hanging DB would
       // otherwise stall the hook to its host cap.
       env: {
         MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT: "2",
         ...process.env,
-        PATH: pathPrefix,
+        PATH: lookupPath,
       },
       stdout: "pipe",
       stderr: "pipe",
     });
-
-    if (result.exitCode === 0) {
-      const output = result.stdout.toString().trim();
-      if (output) {
-        const taskData = JSON.parse(output) as { task?: { title?: string }; title?: string };
-        const taskTitle = taskData.task?.title ?? taskData.title;
-        if (taskTitle) {
-          title = taskTitle;
-        }
-      }
-    }
-  } catch {
-    // Silently fall back to using taskId as title
+    lookup = parseTaskTitleLookup(
+      result.exitCode,
+      result.stdout.toString(),
+      result.stderr.toString()
+    );
+  } catch (err) {
+    lookup = {
+      ok: false,
+      reason: `spawn failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 
-  // Emit iTerm2 escape sequences
-  emitITermEscapes(taskId, title);
+  // The iTerm tab still gets the bare task id when the lookup failed: a tab
+  // label is replaced on the next session_start, unlike a conversation title.
+  emitITermEscapes(taskId, lookup.ok ? lookup.title : taskId);
+
+  if (!lookup.ok) {
+    // mt#5347: a failed lookup used to fall back to `title = taskId`, producing
+    // a "mt#N — mt#N" conversation title that replaced a usable one, with the
+    // failure discarded.
+    process.stderr.write(
+      `[post-session-start] skipped: title lookup for ${taskId} failed (${lookup.reason}) — no label emitted\n`
+    );
+    process.exit(0);
+  }
 
   // Write state file for auto-session-title hook
   const labelFile = `/tmp/claude-session-label-${sessionId}.json`;
   try {
-    appendFileSync(labelFile, sessionLabelLine(taskId, title), "utf8");
+    appendFileSync(labelFile, sessionLabelLine(taskId, lookup.title), "utf8");
   } catch {
     // Silently ignore write errors
   }

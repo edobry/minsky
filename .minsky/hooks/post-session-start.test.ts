@@ -1,13 +1,22 @@
 /* eslint-disable custom/no-real-fs-in-tests -- AT1 runs the real hook as a subprocess and asserts on the /tmp label path it would write; the test uses a fresh random session id and removes the file */
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { selectSessionLabel, sessionLabelPath } from "./auto-session-title";
 import {
   labelSkipReason,
+  parseTaskTitleLookup,
   sessionLabelLine,
   toolUseInSubagentTranscript,
 } from "./post-session-start";
@@ -121,4 +130,64 @@ describe("post-session-start CLI", () => {
     expect(stderr).toContain("skipped: subagent session_start");
     expect(existsSync(sessionLabelPath(sid))).toBe(false);
   });
+});
+
+describe("parseTaskTitleLookup (mt#5347)", () => {
+  test("a non-zero exit is a failure carrying the exit code and the first stderr line", () => {
+    expect(parseTaskTitleLookup(1, "", "Task mt#9 not found\nmore")).toEqual({
+      ok: false,
+      reason: "exit 1: Task mt#9 not found",
+    });
+  });
+
+  test("empty, unparseable or title-less output is a failure", () => {
+    expect(parseTaskTitleLookup(0, "  ", "")).toEqual({ ok: false, reason: "empty output" });
+    expect(parseTaskTitleLookup(0, "not json", "")).toEqual({
+      ok: false,
+      reason: "unparseable output",
+    });
+    expect(parseTaskTitleLookup(0, JSON.stringify({ task: { title: "" } }), "")).toEqual({
+      ok: false,
+      reason: "no title in output",
+    });
+  });
+
+  test("a parsed title is returned", () => {
+    expect(parseTaskTitleLookup(0, JSON.stringify({ task: { title: "Real title" } }), "")).toEqual({
+      ok: true,
+      title: "Real title",
+    });
+  });
+});
+
+describe("post-session-start CLI — failed title lookup (mt#5347)", () => {
+  test("AT1: a failing minsky lookup writes no label and its exit code and stderr reach the diagnostic", async () => {
+    const sid = `mt5347-test-${randomUUID()}`;
+    usedIds.push(sid);
+    const stubDir = mkdtempSync(join(tmpdir(), "mt5347-stub-"));
+    tmpDirs.push(stubDir);
+    const stub = join(stubDir, "minsky");
+    writeFileSync(stub, "#!/bin/sh\necho 'stub lookup failure' >&2\nexit 3\n");
+    chmodSync(stub, 0o755);
+
+    const proc = Bun.spawn(["bun", join(import.meta.dir, "post-session-start.ts")], {
+      stdin: new Blob([
+        JSON.stringify({
+          session_id: sid,
+          hook_event_name: "PostToolUse",
+          tool_name: "mcp__minsky__session_start",
+          tool_input: { task: "mt#5347" },
+        }),
+      ]),
+      env: { ...process.env, CLAUDE_AGENT_ID: "", PATH: `${stubDir}:${process.env.PATH ?? ""}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const exitCode = await proc.exited;
+    const stderr = await new Response(proc.stderr).text();
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toContain("title lookup for mt#5347 failed (exit 3: stub lookup failure)");
+    expect(existsSync(sessionLabelPath(sid))).toBe(false);
+  }, 30000);
 });
