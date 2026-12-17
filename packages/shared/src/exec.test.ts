@@ -142,6 +142,21 @@ describe("isTimeoutAttributableKill", () => {
 // of a timeout error, these fail and the pure tests above do not.
 // ---------------------------------------------------------------------------
 
+/**
+ * A child that outlasts every budget below, written so the kill reaches IT.
+ *
+ * `exec` runs the command through `/bin/sh`. Given plain `sleep 5`, a shell that
+ * forks for it (dash, i.e. `/bin/sh` on the Linux CI runners) is what receives
+ * the signal; `sleep` is orphaned still holding the output pipe, and the call
+ * does not settle until it exits on its own. The assertions still pass, 5
+ * seconds late (mt#5288, measured in a Linux container: ~5005ms per test).
+ * macOS's `/bin/sh` execs a lone command, so the same tests took ~150ms there.
+ * `exec` makes the shell replace itself with `sleep` on both, so the signal
+ * lands on the process the test means to kill. The sleep itself is unchanged:
+ * it must comfortably outlast the budgets, and none of these tests waits for it.
+ */
+const OUTLASTS_THE_BUDGET = "exec sleep 5";
+
 describe("classifyExecFailure against real child_process errors", () => {
   it("classifies a genuine non-zero exit by its code", async () => {
     let caught: unknown;
@@ -156,7 +171,7 @@ describe("classifyExecFailure against real child_process errors", () => {
   it("classifies a real timeout kill as a timeout, not as exit 1", async () => {
     let caught: unknown;
     try {
-      await executeCommand("sleep 5", { timeout: 150 });
+      await executeCommand(OUTLASTS_THE_BUDGET, { timeout: 150 });
     } catch (error) {
       caught = error;
     }
@@ -172,7 +187,7 @@ describe("classifyExecFailure against real child_process errors", () => {
   it("preserves output printed before a timeout kill", async () => {
     let caught: unknown;
     try {
-      await executeCommand("echo before-the-kill; sleep 5", { timeout: 300 });
+      await executeCommand(`echo before-the-kill; ${OUTLASTS_THE_BUDGET}`, { timeout: 300 });
     } catch (error) {
       caught = error;
     }
@@ -186,7 +201,7 @@ describe("classifyExecFailure against real child_process errors", () => {
   // exactly why the reason cannot be recovered from the error.
   it("does not call a real non-timeout parent kill a timeout", async () => {
     const caught = await new Promise<unknown>((resolve) => {
-      const child = exec("sleep 5", (error) => resolve(error));
+      const child = exec(OUTLASTS_THE_BUDGET, (error) => resolve(error));
       setTimeout(() => child.kill("SIGTERM"), 100);
     });
 
@@ -211,7 +226,7 @@ describe("classifyExecFailure against real child_process errors", () => {
 
     let caught: unknown;
     try {
-      await executeCommand("sleep 5", { timeout: 30_000, signal: controller.signal });
+      await executeCommand(OUTLASTS_THE_BUDGET, { timeout: 30_000, signal: controller.signal });
     } catch (error) {
       caught = error;
     }
@@ -311,7 +326,7 @@ describe("executeCommand enforces its timeout (mt#3418)", () => {
   it("reaps a well-behaved child at stage one, without escalating", async () => {
     let caught: unknown;
     try {
-      await executeCommand("sleep 5", { timeout: 150, killGraceMs: 2_000 });
+      await executeCommand(OUTLASTS_THE_BUDGET, { timeout: 150, killGraceMs: 2_000 });
     } catch (error) {
       caught = error;
     }

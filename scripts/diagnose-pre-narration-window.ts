@@ -45,7 +45,6 @@ import {
   extractClaimedPrNumber,
   extractUniqueClaimedPrNumber,
   extractPrNumbersForTools,
-  windowSlice,
 } from "../.minsky/hooks/pre-narration-detector";
 import {
   extractAssistantText,
@@ -53,6 +52,7 @@ import {
   extractToolUseNames,
   isRealUserPrompt,
   parseTranscript,
+  windowSlice,
 } from "../.minsky/hooks/transcript";
 import type { TranscriptLine } from "../.minsky/hooks/transcript";
 import { calibrationLogPath } from "../.minsky/hooks/dispatcher";

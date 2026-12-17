@@ -12,23 +12,9 @@ import type { BackendConfig } from "./schemas/backend";
 import { TaskBackend } from "./backend-detection";
 import { getErrorMessage } from "../schemas/error";
 
-export interface ValidationError {
-  field: string;
-  message: string;
-  code: string;
-}
+import type { ValidationError, ValidationWarning, ValidationResult } from "./types";
 
-export interface ValidationWarning {
-  field: string;
-  message: string;
-  code: string;
-}
-
-export interface ValidationResult {
-  valid: boolean;
-  errors: ValidationError[];
-  warnings: ValidationWarning[];
-}
+export type { ValidationError, ValidationWarning, ValidationResult } from "./types";
 
 export interface ConfigValidator {
   validateConfiguration(): ValidationResult;

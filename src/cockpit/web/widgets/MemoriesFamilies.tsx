@@ -21,21 +21,12 @@ import { EntityRef } from "../components/EntityRef";
 import { SortIndicator } from "../components/SortIndicator";
 import { useProject } from "../lib/project-context";
 import { cn } from "../lib/utils";
+import type { FamilyRow } from "../../widgets/memories-families";
 
 // ---------------------------------------------------------------------------
-// Payload shape (mirrors `memories-families.ts`'s `FamilyRow` — frontend
-// code can't import `src/cockpit/widgets/*`, server-only; same convention
-// `MemoriesList.tsx` already documents for its own payload shapes).
+// Payload shape — `FamilyRow` is imported (type-only, erased at build time)
+// from the server widget so the wire contract has one definition.
 // ---------------------------------------------------------------------------
-
-interface FamilyRow {
-  slug: string;
-  tag: string;
-  memberCount: number;
-  firstMemberAt: string;
-  mostRecentMemberAt: string;
-  structuralFixTasks: string[];
-}
 
 interface MemoriesFamiliesPayload {
   families: FamilyRow[];

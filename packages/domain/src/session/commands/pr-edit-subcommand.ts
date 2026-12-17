@@ -3,8 +3,8 @@
  */
 
 import type { PullRequestInfo } from "../session-db";
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
-import { ResourceNotFoundError, ValidationError } from "../../errors/index";
+import { resolveSessionRecord } from "./resolve-session-record";
+import { ValidationError } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import { readTextFile } from "@minsky/shared/fs";
 import type { SessionProviderInterface } from "../types";
@@ -44,19 +44,7 @@ export async function sessionPrEdit(
   const sessionProvider = deps.sessionDB;
 
   // Resolve session context
-  const resolvedContext = await resolveSessionContextWithFeedback({
-    sessionId: params.sessionId,
-    task: params.task,
-    repo: params.repo,
-    sessionProvider,
-    allowAutoDetection: true,
-  });
-
-  // Check if session has an existing PR
-  const sessionRecord = await sessionProvider.getSession(resolvedContext.sessionId);
-  if (!sessionRecord) {
-    throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-  }
+  const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionProvider);
 
   // Enforce merged-PR-freeze invariant
   assertSessionMutable(sessionRecord, "edit a pull request");
