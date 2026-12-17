@@ -47,6 +47,7 @@ import {
   extractToolUseNames,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
+import { elideMarkdownContexts } from "./elision";
 import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { logEvaluationRecord } from "./dispatcher";
@@ -334,27 +335,10 @@ function hasMechanismInProximity(
 }
 
 /**
- * Elide markdown contexts (fenced code blocks, inline code, blockquotes) by
- * replacing with same-length whitespace. Preserves character positions for
- * accurate snippet extraction. Mirrors the implementation in
- * substrate-bypass-detector.ts.
+ * The markdown-elision implementation moved to the shared `./elision` module and
+ * is re-exported here, so this detector's public API and tests are unchanged.
  */
-export function elideMarkdownContexts(text: string): string {
-  let result = text;
-
-  // Fenced code blocks (``` or ~~~ fences, 3+ markers)
-  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
-    " ".repeat(m.length)
-  );
-
-  // Inline code spans (variable backtick run length)
-  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
-
-  // Blockquote lines (up to 3 leading spaces + one or more > markers)
-  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
-
-  return result;
-}
+export { elideMarkdownContexts };
 
 /**
  * Characters of surrounding text kept on each side of the matched phrase.

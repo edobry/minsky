@@ -33,11 +33,12 @@ import {
   describeHealthIdentityResult,
   SERVICE_IDENTITIES,
 } from "../packages/domain/src/deployment/health-identity";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 const SKIP_ENV = "SKIP_REVIEWER_URL_SMOKE";
 
 async function main(): Promise<number> {
-  if (["1", "true", "yes"].includes((process.env[SKIP_ENV] ?? "").toLowerCase())) {
+  if (isTruthyEnvValue(process.env[SKIP_ENV])) {
     console.log(`SKIP: ${SKIP_ENV} set; skipping reviewer default-URL drift guard.`);
     return 0;
   }

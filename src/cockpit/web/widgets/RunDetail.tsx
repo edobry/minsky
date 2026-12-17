@@ -59,6 +59,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
+import type { SessionPrRef } from "../../session-detail";
 
 // ---------------------------------------------------------------------------
 // Types — mirror the backend payloads (session-detail.ts / workspace-overview.ts)
@@ -70,15 +71,6 @@ export interface SessionCommitRef {
   date: string | null;
   subject: string;
   url: string | null;
-}
-
-export interface SessionPrRef {
-  number: number | null;
-  url: string | null;
-  state: string;
-  title: string | null;
-  headBranch: string | null;
-  approved: boolean | null;
 }
 
 export interface WorkspaceOverviewFields {

@@ -19,6 +19,15 @@ import {
 
 const CONTEXT = { timeoutMs: 120_000, workdir: "/tmp/session-workdir" };
 
+/**
+ * A child that outlasts every budget below, written so the kill reaches IT
+ * rather than a shell that forked for it. See the same constant in
+ * `packages/shared/src/exec.test.ts` for the measurement (mt#5288): with plain
+ * `sleep 5`, dash is what gets signalled and the orphaned `sleep` holds the
+ * output pipe open, so each of these settled ~5s late on Linux.
+ */
+const OUTLASTS_THE_BUDGET = "exec sleep 5";
+
 async function catchExecError(command: string, timeout?: number): Promise<unknown> {
   try {
     await executeCommand(command, timeout === undefined ? {} : { timeout });
@@ -45,7 +54,7 @@ describe("buildSessionExecFailureResult", () => {
   // produced `exitCode: 1` with nothing to tell them apart — which is what made
   // a killed command look like a failed one and invited a retry.
   it("flags a timeout kill, and does not present it as an exit code", async () => {
-    const error = await catchExecError("sleep 5", 150);
+    const error = await catchExecError(OUTLASTS_THE_BUDGET, 150);
     const result = buildSessionExecFailureResult(error, classifyExecFailure(error), CONTEXT);
 
     expect(result.timedOut).toBe(true);
@@ -58,7 +67,7 @@ describe("buildSessionExecFailureResult", () => {
   // has to say so — that is exactly how the originating incident's log looked
   // like a success while the tool reported failure.
   it("warns that descendants may outlive a timeout kill", async () => {
-    const error = await catchExecError("sleep 5", 150);
+    const error = await catchExecError(OUTLASTS_THE_BUDGET, 150);
     const result = buildSessionExecFailureResult(error, classifyExecFailure(error), CONTEXT);
 
     expect(result.descendantsMaySurvive).toBe(true);
@@ -67,7 +76,7 @@ describe("buildSessionExecFailureResult", () => {
   // Criterion 4, answered empirically rather than assumed: Node attaches the
   // bytes it captured before the kill, so nothing needs recovering.
   it("preserves output printed before the kill", async () => {
-    const error = await catchExecError("echo partial-output; sleep 5", 300);
+    const error = await catchExecError(`echo partial-output; ${OUTLASTS_THE_BUDGET}`, 300);
     const result = buildSessionExecFailureResult(error, classifyExecFailure(error), CONTEXT);
 
     expect(result.stdout).toContain("partial-output");
@@ -150,7 +159,7 @@ describe("session_exec timeout bounds", () => {
   // failures rather than null it. Pinned so the back-compat value is a choice
   // with a test behind it, not an accident nobody would notice changing.
   it("keeps the back-compat exitCode of 1 on a kill, with failureKind carrying the truth", async () => {
-    const error = await catchExecError("sleep 5", 150);
+    const error = await catchExecError(OUTLASTS_THE_BUDGET, 150);
     const result = buildSessionExecFailureResult(error, classifyExecFailure(error), CONTEXT);
 
     expect(result.exitCode).toBe(1);
