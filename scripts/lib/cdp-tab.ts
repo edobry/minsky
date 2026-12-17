@@ -155,7 +155,10 @@ export type CdpTab = {
  * evaluation may still land on the pre-navigation document, so wait for the
  * app with {@link pollUntil} before reading or writing page state.
  *
- * If anything here fails, the tab is closed before the error is thrown.
+ * Once the browser has created the tab, any later failure — constructing or
+ * opening the socket, or the setup commands — closes the tab before the error
+ * is thrown. The one window this cannot cover is an unreadable `/json/new`
+ * response body, which leaves no target id to close.
  */
 export async function openTab(options: {
   cdpUrl: string;
@@ -171,14 +174,17 @@ export async function openTab(options: {
     throw new Error(`CDP could not open a tab: PUT ${newTabEndpoint} answered HTTP ${res.status}`);
   }
   const target = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
 
+  // From here on the browser tab exists, so every failure path must close it —
+  // including the WebSocket constructor itself, which throws on a malformed
+  // debugger URL. `close` is therefore defined before the socket is.
+  let ws: WebSocket | undefined;
   let closed = false;
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
     try {
-      ws.close();
+      ws?.close();
     } catch {
       // intentional-swallow: the socket may already be closed or never have opened.
     }
@@ -188,29 +194,30 @@ export async function openTab(options: {
   };
 
   try {
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    ws = socket;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(
         () => reject(new Error(`CDP socket did not open within ${openTimeoutMs / 1000}s`)),
         openTimeoutMs
       );
-      ws.addEventListener("open", () => {
+      socket.addEventListener("open", () => {
         clearTimeout(timer);
         resolve();
       });
-      ws.addEventListener("error", () => {
+      socket.addEventListener("error", () => {
         clearTimeout(timer);
         reject(new Error("CDP socket failed"));
       });
     });
-    await cdp(ws, "Runtime.enable");
-    await cdp(ws, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {
+    await cdp(socket, "Runtime.enable");
+    await cdp(socket, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {
       // intentional-swallow: unsupported on older protocol builds; the run is
       // still valid, only exposed to the throttling this works around.
     });
+    return { ws: socket, targetId: target.id, close };
   } catch (err) {
     await close();
     throw err;
   }
-
-  return { ws, targetId: target.id, close };
 }

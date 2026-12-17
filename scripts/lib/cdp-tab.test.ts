@@ -121,7 +121,9 @@ describe("openTab against a DevTools-shaped server", () => {
     server = undefined;
   });
 
-  function startServer(opts: { newStatus?: number; failMethod?: string } = {}): {
+  function startServer(
+    opts: { newStatus?: number; failMethod?: string; debuggerUrl?: string } = {}
+  ): {
     rec: Record;
     cdpUrl: string;
   } {
@@ -135,7 +137,7 @@ describe("openTab against a DevTools-shaped server", () => {
           if (opts.newStatus) return new Response("no", { status: opts.newStatus });
           return Response.json({
             id: "T1",
-            webSocketDebuggerUrl: `ws://127.0.0.1:${srv.port}/devtools/page/T1`,
+            webSocketDebuggerUrl: opts.debuggerUrl ?? `ws://127.0.0.1:${srv.port}/devtools/page/T1`,
           });
         }
         if (u.pathname.startsWith("/json/close/")) {
@@ -181,6 +183,23 @@ describe("openTab against a DevTools-shaped server", () => {
   it("closes the tab and rethrows when setup fails after the tab exists", async () => {
     const { rec, cdpUrl } = startServer({ failMethod: "Runtime.enable" });
     await expect(openTab({ cdpUrl, url: "http://x/" })).rejects.toThrow("rejected");
+    expect(rec.closedTargets).toEqual(["T1"]);
+  });
+
+  it("closes the tab when the socket cannot even be constructed (malformed debugger URL)", async () => {
+    const { rec, cdpUrl } = startServer({ debuggerUrl: "not a websocket url" });
+    await expect(openTab({ cdpUrl, url: "http://x/" })).rejects.toThrow();
+    expect(rec.closedTargets).toEqual(["T1"]);
+  });
+
+  it("closes the tab when the socket is constructed but refused", async () => {
+    const refused = Bun.serve({ port: 0, fetch: () => new Response("x") });
+    const deadPort = refused.port;
+    refused.stop(true);
+    const { rec, cdpUrl } = startServer({
+      debuggerUrl: `ws://127.0.0.1:${deadPort}/devtools/page/T1`,
+    });
+    await expect(openTab({ cdpUrl, url: "http://x/" })).rejects.toThrow("CDP socket failed");
     expect(rec.closedTargets).toEqual(["T1"]);
   });
 
