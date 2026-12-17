@@ -64,6 +64,7 @@ import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { readInput } from "./types";
+import { resolveStateDir } from "./session-end-common";
 import type { ClaudeHookInput } from "./types";
 
 /** Skip the whole hook. Registered in HOOK_ONLY_ENV_VARS (mt#1788 rule). */
@@ -104,6 +105,8 @@ export interface IngestDeps {
   embeddingsEnabled: boolean;
 }
 
+// Deliberately file-local (not `@minsky/shared/env-flag`): baseline hook, must stay
+// self-contained (self-containment.test.ts, mt#3503). Same semantics as `isTruthyEnvValue`.
 export function isTruthy(value: string | undefined): boolean {
   if (!value) return false;
   const v = value.toLowerCase();
@@ -237,13 +240,6 @@ export function runTranscriptIngestOnSessionEnd(
 }
 
 // ── Real dependency wiring ──────────────────────────────────────────────────
-
-function resolveStateDir(env: Record<string, string | undefined>): string {
-  const stateDir = env.MINSKY_STATE_DIR;
-  return stateDir && stateDir.trim().length > 0
-    ? stateDir
-    : join(homedir(), ".local", "state", "minsky");
-}
 
 function realRunCommand(cmd: string[], opts: { timeoutMs: number }): CommandResult {
   // Augment PATH so `minsky` (installed at ~/.bun/bin) resolves regardless of
