@@ -163,8 +163,8 @@ field fails a test rather than surfacing later as a downstream misread. The fiel
 they say is absent from `ready` + `persistence.reason`, but `reason` is prose and the consumer
 that needs it is the tray's supervisor in a 5s poll loop. `db` uses the cockpit's own key name on
 purpose: the tray's DB-degraded policy is cockpit-only for exactly one stated reason — _"only the
-cockpit's `/api/health` publishes a `db` field"_ — so matching the key is what lets one policy
-read both daemons (the tray does not read the MCP daemon's `db` yet).
+cockpit's `/api/health` publishes a `db` field"_ — so matching the key is what lets one not-ready policy
+read both daemons (the tray supervisor reads `ready` for the MCP daemon and `db` for the cockpit).
 
 **One trap, because the obvious reading is wrong.** `dbCheck.checkedAt` **advances on every
 poll**, including when a previous probe has still not settled — the probe stamps it on all four
@@ -272,9 +272,10 @@ so.
 daemon they did not spawn". These are the first `minsky` commands to use it that way.
 
 **"RFC: Thin hooks" §Answerer recovery (Accepted 2026-08-11) — PARTIALLY IMPLEMENTED.** The RFC requires that persistent degradation "surface in the daemon's health semantics
-**and** trigger a supervisor restart". The first half is implemented (`ready` is an observed
-round trip, not a static capability read); the second half, in the Rust tray, is not handled yet.
-This command surface is neither half: it is the manual path for when neither has fired yet.
+**and** trigger a supervisor restart". Both halves are implemented: `ready` is an observed
+round trip, not a static capability read, and the Rust tray's supervisor restarts a daemon that
+stays not-ready past a poll threshold. This command surface is neither half: it is the manual
+path for when neither has fired yet.
 
 **ADR-041 — considered, does not govern (Proposed, gateway unimplemented), corroborates.** Its
 §Question 3 warns that queueing "converts a fast local failure into a slow one". That is why the

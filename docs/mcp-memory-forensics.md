@@ -190,15 +190,14 @@ SIGTERM handler — that is why SIGKILL is the path that actually ends it.
 
 - **`mcp start` with no Minsky parent** — e.g. one a desktop app spawns directly. Nothing
   supervises it from outside, so it has the in-process ceiling only: correct measurement, but
-  still unable to fire when wedged. Not handled yet: nothing owns this case; the tray-supervised
-  daemon is a separate, also unhandled, case.
+  still unable to fire when wedged. Not handled yet: nothing polices this case from outside.
+  A daemon the cockpit tray spawned IS policed from outside (the tray enforces the memory ceiling
+  on its own child); one it merely adopted is not.
 - **`minsky mcp shim`** has no watcher. Its entry point is deliberately import-free to
-  hold a bundle-size merge gate, and importing this module would threaten that. Not handled yet:
-  the shim/daemon topology is undecided.
+  hold a bundle-size merge gate, and importing this module would threaten that.
 - **A shared daemon** (ADR-038) must not inherit the _ceiling_: self-terminating one process
   serving every conversation converts a leak into a fleet-wide outage. The _capture_ half carries
-  over unchanged and gets more valuable there. Not handled yet: the shim/daemon topology is
-  undecided.
+  over unchanged and gets more valuable there.
 
 ## See also
 
