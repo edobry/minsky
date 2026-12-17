@@ -33,7 +33,7 @@ import {
   type IdentityFallbackEvent,
 } from "@minsky/domain/agent-identity/resolve";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
-import { redactAgentId } from "@minsky/domain/agent-identity/format";
+import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
 
 /**
  * How many distinct Layer 1 agentIds the identity-fallback reporter remembers
@@ -69,6 +69,13 @@ import {
   type PresenceClaimRepository,
   normalizeTaskSubjectId,
 } from "@minsky/domain/presence/index";
+import {
+  TaskCreationLedger,
+  createdTaskIdOf,
+  decideTaskClaim,
+  isPreviewCall,
+  isTaskCreateTool,
+} from "./presence-claim-policy";
 
 /**
  * Transport type for MCP server
@@ -604,6 +611,8 @@ export class MinskyMCPServer {
    * write path is a no-op (graceful degradation).
    */
   private presenceClaimRepo: PresenceClaimRepository | undefined;
+  /** Which actor created which task, for the creator follow-up window (mt#5326). */
+  private readonly taskCreationLedger = new TaskCreationLedger();
   /**
    * Latches once the conflicting-ambient-conversation warning has been emitted
    * (mt#3945 PR #2847 R1). The check sits on the presence write path, which
@@ -622,6 +631,9 @@ export class MinskyMCPServer {
    * (PR #2877 R1).
    */
   private reportedIdentityFallbacks = new Set<string>();
+  private identityFallbackObserver:
+    | ((detail: IdentityFallbackLogDetail, isFirst: boolean) => void)
+    | undefined;
 
   // For HTTP transport: map sessionId → {server, transport, lastActiveAt}.
   // Each MCP session owns its own Server instance because the SDK's Server
@@ -1607,14 +1619,28 @@ export class MinskyMCPServer {
           // Fires whenever args.task or args.taskId is present — no Minsky session required.
           // mt#3889: except for presence-READ tools, which must not refresh the very
           // claims they were asked to report.
-          this.writeTaskClaim(request.params.arguments || {}, agentId, tool.readsPresence).catch(
-            (err) => {
-              log.debug("presence claim write failed (non-blocking)", {
-                error: getErrorMessage(err),
-                tool: request.params.name,
-              });
+          // mt#5326: reads and the filer's own follow-ups write no claim
+          // (`presence-claim-policy.ts`). Record the create FIRST so a follow-up
+          // racing this response already finds it.
+          if (isTaskCreateTool(tool.name)) {
+            const createdId = createdTaskIdOf(result);
+            const createdSubject = createdId ? normalizeTaskSubjectId(createdId) : null;
+            if (createdSubject) {
+              this.taskCreationLedger.record(createdSubject, agentId, Date.now());
             }
-          );
+          }
+          this.writeTaskClaim(
+            request.params.arguments || {},
+            agentId,
+            tool.readsPresence,
+            tool.name,
+            isPreviewCall(request.params.arguments || {}, tool.inputSchema)
+          ).catch((err) => {
+            log.debug("presence claim write failed (non-blocking)", {
+              error: getErrorMessage(err),
+              tool: request.params.name,
+            });
+          });
 
           // mt#2284: Write session-grain runtime-attachment claim (fire-and-forget).
           // Session-SCOPED (unlike writeTaskClaim) — requires a resolvable session,
@@ -2033,11 +2059,8 @@ export class MinskyMCPServer {
       this.reportedIdentityFallbacks.add(event.agentId);
     }
 
-    const detail = {
-      keysTried: event.keysTried,
-      layerThatAnswered: event.layer,
-      agentId: redactAgentId(event.agentId),
-    };
+    const detail = identityFallbackLogDetail(event);
+    this.identityFallbackObserver?.(detail, isFirst);
 
     if (isFirst) {
       log.warn(
@@ -2110,6 +2133,17 @@ export class MinskyMCPServer {
    * mt#2562: Set the presence claim repository. Called from the MCP start command
    * after the persistence provider resolves. When unset, `writeTaskClaim` is a no-op.
    */
+  /**
+   * Receive the exact detail the Layer-1 fallback reporter logs (mt#5326).
+   * Called before the log line, with whether this is the first report of that
+   * id. Diagnostics and tests only; the log line is unaffected.
+   */
+  setIdentityFallbackObserver(
+    observer: ((detail: IdentityFallbackLogDetail, isFirst: boolean) => void) | undefined
+  ): void {
+    this.identityFallbackObserver = observer;
+  }
+
   setPresenceClaimRepository(repo: PresenceClaimRepository): void {
     this.presenceClaimRepo = repo;
   }
@@ -2129,7 +2163,10 @@ export class MinskyMCPServer {
   private async writeTaskClaim(
     args: Record<string, unknown>,
     actorId: string,
-    readsPresence?: boolean
+    readsPresence?: boolean,
+    toolName?: string,
+    preview?: boolean,
+    nowMs: number = Date.now()
   ): Promise<void> {
     // mt#3889: a presence READ must not write presence — an observation that
     // mutates what it observes cannot answer the question it was asked.
@@ -2146,9 +2183,6 @@ export class MinskyMCPServer {
     // costs nothing it did not already cost.
     if (readsPresence) return;
 
-    const repo = await this.getPresenceClaimRepo();
-    if (!repo) return;
-
     const taskId =
       (typeof args.task === "string" ? args.task : undefined) ||
       (typeof args.taskId === "string" ? args.taskId : undefined);
@@ -2160,6 +2194,25 @@ export class MinskyMCPServer {
     // `MT-2562` must not fragment into distinct rows (PR #1755 R1).
     const subjectId = normalizeTaskSubjectId(taskId);
     if (!subjectId) return;
+
+    // mt#5326: a read is not work, and neither is the filer finishing its
+    // filing. A call with no tool name (direct callers) classifies as
+    // `unclassified` and still writes.
+    const decision = decideTaskClaim({
+      toolName: toolName ?? "",
+      readsPresence,
+      preview,
+      actorId,
+      creation: this.taskCreationLedger.get(subjectId),
+      nowMs,
+    });
+    if (!decision.write) {
+      log.debug("presence claim skipped", { taskId, actorId, reason: decision.reason });
+      return;
+    }
+
+    const repo = await this.getPresenceClaimRepo();
+    if (!repo) return;
 
     // `args` is passed so the stamp honours the tool call's own workspace/repo
     // over the daemon's cwd (mt#5155) — on the shared daemon the cwd is the

@@ -44,6 +44,7 @@ const DECLARED_AGENT_ID = `com.anthropic.claude-code:conv:${DECLARED_CONVERSATIO
 async function connectedServer(): Promise<{
   client: Client;
   seenActorIds: unknown[];
+  fallbackEvents: Array<{ metaKeys: readonly string[]; clientName?: string }>;
   close: () => Promise<void>;
 }> {
   const { MinskyMCPServer } = await import("./server");
@@ -65,6 +66,13 @@ async function connectedServer(): Promise<{
     },
   });
 
+  // The detail the server's real fallback reporter logs, delivered to an
+  // injected observer rather than parsed out of log output.
+  const fallbackEvents: Array<{ metaKeys: readonly string[]; clientName?: string }> = [];
+  server.setIdentityFallbackObserver((detail) => {
+    fallbackEvents.push(detail);
+  });
+
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connectTransport(serverTransport);
   const client = new Client({ name: "test-client", version: "1.0.0" });
@@ -73,6 +81,7 @@ async function connectedServer(): Promise<{
   return {
     client,
     seenActorIds,
+    fallbackEvents,
     close: async () => {
       await client.close();
       await server.close();
@@ -124,6 +133,24 @@ describe("declared identity is read from the SDK v2 handler context (mt#5160)", 
     // point is that it is NOT a `conv:` id — nothing was declared, so nothing is read.
     expect(String(seenActorIds[0])).toMatch(/:(hash|proc):[0-9a-f]{16}$/);
     expect(String(seenActorIds[0])).not.toContain(":conv:");
+
+    await close();
+  });
+
+  test("mt#5326: a Layer-1 fallback reports the _meta key names it received, never values", async () => {
+    const { client, fallbackEvents, close } = await connectedServer();
+
+    await client.callTool({
+      name: RECORDING_TOOL,
+      arguments: { task: "mt#1" },
+      _meta: { "vendor/thread": "value-that-must-not-leak", "a.key": 7 },
+    });
+
+    expect(fallbackEvents).toHaveLength(1);
+    const detail = fallbackEvents[0] as { metaKeys: readonly string[]; clientName?: string };
+    expect(detail.metaKeys).toEqual(["a.key", "vendor/thread"]);
+    expect(detail.clientName).toBe("test-client");
+    expect(JSON.stringify(detail)).not.toContain("value-that-must-not-leak");
 
     await close();
   });
