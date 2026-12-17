@@ -34,7 +34,7 @@ Consequences, one line each:
 
 - A user installs with `bun add -g @edobry/minsky` (Bun is a stated prerequisite); `minsky init` then provisions working hooks — verified by the cold-start smoke this ADR ships with.
 - The scoped package name `@edobry/minsky` is the channel's name; the unscoped `minsky` is not obtainable (see the package-name note above).
-- Publishing requires npm account/token provisioning and a versioning source — the conventional-commit version-bump automation becomes the version supplier for the publish step (the bump is manual today).
+- Publishing requires an npm account and a registered trusted publisher (OIDC; no long-lived token), plus a versioning source: `publish-npm.yml` publishes on a `v<version>` tag that must equal `package.json`'s version, and the version bump is manual today (conventional-commit bump automation would supply it).
 - The compiled binaries `release.yml` already publishes carry NO runtime assets (no migrations, no hook sources) and would fail loudly on first `init` or `persistence migrate`; they are demoted to "experimental artifact" until an embedding design exists.
 - The cockpit web SPA is shipped in the package as `dist/cockpit-web` (see the asset inventory below).
 

@@ -18,7 +18,8 @@ token names a code mechanism at all. `isPlausibleSymbol`
 snake_case, backticked, path-like — minus a list of shapes that look like symbols but are not.
 (Named, not line-anchored: a line number in a durable record drifts.)
 
-That exclusion list closes classes observed in calibration data. It currently excludes:
+That exclusion list is extended in rounds (one round is one change adding a class observed in
+calibration data). It currently excludes:
 
 - generic English/tech words; bare single-segment dir refs
 - doc/config file extensions
@@ -116,7 +117,8 @@ extraction and its own drift. Two consequences:
 
 Any ONE of:
 
-1. **Two or more further exclusion additions** within a 5-day window — the cadence
+1. **Two or more further exclusion rounds** (a round is one change extending the exclusion list)
+   within a 5-day window — the cadence
    threshold from `decision-defaults.mdc §Thresholds`. That would show the arms race is accelerating
    rather than converging, which is the premise this ADR says is not yet true.
 2. **A measured FP rate above 10% on a classified corpus** after the current exclusions — the
@@ -147,7 +149,7 @@ has symbol == predicate (`raise / raise`, 2026-08-26T22:58Z), and it falls after
 the newest exclusion removes zero claims from either classified window and neither figure moves.
 
 **The other two conditions did NOT fire, and should not be cited.** Condition 1 (two exclusion
-additions inside 5 days): the previous exclusion addition landed 2026-08-16 — 10 days before the
+rounds inside 5 days): the most recent exclusion round landed 2026-08-16 — 10 days before the
 reopen. Condition 3 (a
 repo-wide identifier index existing for another reason): the guard/calibration stream ingest ships
 stream ingest, not an identifier index, and an exact grep over `src`/`packages`/`scripts`/`.minsky`

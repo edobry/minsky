@@ -37,12 +37,11 @@ Line 2196, Stop section:
 > such as read-aloud or notification hooks, use this field rather than reading `transcript_path`:
 > the transcript file isn't guaranteed to include the final message at Stop time on all versions.
 
-The turn-window computation has had six failure modes, each since fixed: boundary lines,
-skill-body boundaries, synthetic-interrupt exclusion, stale-turn dedup, elision, and window
-anchoring. Five of the six are failures of
-_how the turn window is computed from a file the vendor documents as possibly-stale_.
-The recurrence, not any single bug, is the argument that the substrate needed deciding rather than
-the arithmetic needing another patch.
+The turn-window computation must handle six cases: boundary lines, skill-body boundaries,
+synthetic-interrupt exclusion, stale-turn dedup, elision, and window anchoring. Five of the six
+are consequences of _how the turn window is computed from a file the vendor documents as
+possibly-stale_. Because they share that root, the substrate needs deciding rather than the
+arithmetic needing another patch.
 
 ### What the family actually is
 
@@ -107,12 +106,12 @@ different question and is answered under `## The principal-facing axis`.
 "Detect the just-completed turn" is not atomic. It is four separable sub-operations, and framing
 the problem as "which event?" conflated them:
 
-| Sub-operation                        | Best source                             | Where it goes                                                                                          |
-| ------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| (1) locate the turn window           | transcript boundaries                   | **`Stop`** — the tail needs no second bounding prompt; this is where the six failure modes above arose |
-| (2) capture the final assistant TEXT | `last_assistant_message`                | **`Stop`** — handed over directly; the vendor's actual recommendation                                  |
-| (3) read the turn's TOOL CALLS       | transcript only — no alternative exists | **`UserPromptSubmit`** — strictly more flush time                                                      |
-| (4) inject guidance                  | `hookSpecificOutput.additionalContext`  | **`UserPromptSubmit`** — unchanged; preserves today's attention model                                  |
+| Sub-operation                        | Best source                             | Where it goes                                                                                    |
+| ------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| (1) locate the turn window           | transcript boundaries                   | **`Stop`** — the tail needs no second bounding prompt; this is where those six cases are handled |
+| (2) capture the final assistant TEXT | `last_assistant_message`                | **`Stop`** — handed over directly; the vendor's actual recommendation                            |
+| (3) read the turn's TOOL CALLS       | transcript only — no alternative exists | **`UserPromptSubmit`** — strictly more flush time                                                |
+| (4) inject guidance                  | `hookSpecificOutput.additionalContext`  | **`UserPromptSubmit`** — unchanged; preserves today's attention model                            |
 
 Concretely: a new `Stop`-side **recorder** persists the just-completed turn's stable boundary key
 (the opening prompt line's `uuid`/`timestamp`) together with `last_assistant_message`. At the next

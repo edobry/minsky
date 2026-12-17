@@ -190,11 +190,11 @@ written — rule 1 is about what the _next_ one should do, not a reason to hold 
 - **Adjacent, deliberately excluded:** the MCP server caching `config.yaml` at boot. Its read
   _succeeds_; the defect is staleness-after-success, not failure-frozen-as-a-value. Staleness wants
   invalidation; this class wants failure propagation.
-  **Class owner:** that excluded class is one narrow instance in a different subsystem rather than a
-  stand-in for it. In the cockpit daemon the class is owned by the sweep-liveness registry:
-  `createIntervalSweeper` / `registerSelfSchedulingSweep` make every long-lived loop's
-  `lastAttemptAt` datable, and `startSweepMetaWatchdog` acts on it. That is what rule 4's
-  `lastAttemptAt` is for — the field without which "stuck since boot" and "still retrying" are the
-  same reading — applied to a loop rather than to an initializer. The failure mode it guards
-  against: `principalChannel` reporting `running` for ~44 hours after its poller stopped, with no
-  field a reader could date.
+  **Class owner:** the MCP `config.yaml` cache is a different class (staleness-after-success)
+  and is out of scope here. The failure-frozen-as-a-value class, in its long-lived-loop form,
+  is owned in the cockpit daemon by the sweep-liveness registry: `createIntervalSweeper` /
+  `registerSelfSchedulingSweep` make every long-lived loop's `lastAttemptAt` datable, and
+  `startSweepMetaWatchdog` acts on it. That is what rule 4's `lastAttemptAt` is for — the field
+  without which "stuck since boot" and "still retrying" are the same reading — applied to a
+  loop rather than to an initializer. The failure mode it guards against: `principalChannel`
+  reporting `running` for ~44 hours after its poller stopped, with no field a reader could date.

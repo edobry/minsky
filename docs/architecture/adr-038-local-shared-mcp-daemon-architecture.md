@@ -616,8 +616,8 @@ and auth postures to save one process baseline.
 
 ## Amendment (2026-08-11)
 
-Three points of reasoning that qualify the sections above. They do not change the architecture —
-the design decided above is unchanged and shipped.
+The three points below qualify the sections above; the design decided above is unchanged and
+shipped.
 
 ### 1. The MCP 2026-07-28 statelessness revision — absent from the original record, and it cuts both ways
 
