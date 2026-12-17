@@ -346,9 +346,10 @@ export default defineDeployment({
 ```
 
 There is no platform to ask what was deployed, so the service reports it on its
-health endpoint: `commit` (git HEAD when the process started), `startedAt` and
-`host`. The adapter maps those onto a `DeploymentRecord`, with `createdAt` set
-to the process start.
+health endpoint: `commit` (the commit the running code was built from) and
+`startedAt`, which both services emit; the reviewer also emits `host`. A field
+the service cannot establish is omitted, never guessed. The adapter maps those
+onto a `DeploymentRecord`, with `createdAt` set to the process start.
 
 - `deployment_status` reads the health endpoint. An unreachable or non-200
   instance is `CRASHED`.

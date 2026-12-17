@@ -121,7 +121,12 @@ export interface ServiceAlert {
 }
 
 export interface ServiceScore {
-  verdict: "HEALTHY" | "DEGRADED";
+  /**
+   * `UNOBSERVED` (mt#5336): every check was not-applicable from where this ran
+   * (a loopback-only local service seen from a GitHub runner). Nothing was
+   * measured, so it is neither healthy nor an outage, and it raises no alert.
+   */
+  verdict: "HEALTHY" | "DEGRADED" | "UNOBSERVED";
   alerts: ServiceAlert[];
 }
 
@@ -198,5 +203,7 @@ export function scoreService(
     });
   }
 
-  return { verdict: alerts.length === 0 ? "HEALTHY" : "DEGRADED", alerts };
+  if (alerts.length > 0) return { verdict: "DEGRADED", alerts };
+  const observedAny = CHECK_KEYS.some((key) => summary[key].outcome !== "not-applicable");
+  return { verdict: observedAny ? "HEALTHY" : "UNOBSERVED", alerts };
 }

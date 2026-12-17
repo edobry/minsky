@@ -2122,6 +2122,12 @@ async function main(): Promise<void> {
       console.log(`  Status: HEALTHY`);
       continue;
     }
+    if (score.verdict === "UNOBSERVED") {
+      // mt#5336: no check could run from here (a loopback-only local service).
+      // Not an outage, and not evidence it is up either.
+      console.log(`  Status: UNOBSERVED — no check is applicable from this host`);
+      continue;
+    }
 
     console.log(`  Status: DEGRADED — ${alerts.length} alert(s)`);
     totalAlerts += alerts.length;
