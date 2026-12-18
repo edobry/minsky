@@ -26,6 +26,42 @@ import { getErrorMessage } from "@minsky/domain/errors/index";
 export async function buildAndStartScheduler(
   container?: AppContainerInterface
 ): Promise<KnowledgeSyncScheduler | null> {
+  const scheduler = await buildScheduler(container);
+  if (scheduler && startScheduler(scheduler)) return scheduler;
+  return null;
+}
+
+/**
+ * Start a scheduler from {@link buildScheduler}. Best-effort, like the build:
+ * `start()` can throw (a valid cron with no match inside the lookahead window),
+ * possibly after some sources were already scheduled, so a failure stops the
+ * instance to clear those timers and returns false.
+ */
+export function startScheduler(scheduler: Pick<KnowledgeSyncScheduler, "start" | "stop">): boolean {
+  try {
+    scheduler.start();
+  } catch (err) {
+    log.warn(`[scheduler] Failed to start knowledge sync scheduler: ${getErrorMessage(err)}`);
+    scheduler.stop().catch((stopErr: unknown) => {
+      log.warn(
+        `[scheduler] Failed to stop partially started scheduler: ${getErrorMessage(stopErr)}`
+      );
+    });
+    return false;
+  }
+  log.cli("[scheduler] Knowledge sync scheduler started");
+  return true;
+}
+
+/**
+ * Build the scheduler without starting it, so a caller can decide at the last
+ * moment whether to start it (mt#5325: the daemon may have begun shutting down
+ * while the build was in flight). Same null and error contract as
+ * {@link buildAndStartScheduler}.
+ */
+export async function buildScheduler(
+  container?: AppContainerInterface
+): Promise<KnowledgeSyncScheduler | null> {
   try {
     const { getConfiguration } = await import("@minsky/domain/configuration");
     const cfg = getConfiguration();
@@ -114,9 +150,7 @@ export async function buildAndStartScheduler(
       },
     });
 
-    scheduler.start();
-    log.cli(`[scheduler] Knowledge sync scheduler started (${sources.length} source(s))`);
-
+    log.debug(`[scheduler] Knowledge sync scheduler built (${sources.length} source(s))`);
     return scheduler;
   } catch (err) {
     log.warn(`[scheduler] Failed to start knowledge sync scheduler: ${getErrorMessage(err)}`);
