@@ -151,6 +151,7 @@ export interface MultiBackendLogger {
 }
 
 import { log } from "@minsky/shared/logger";
+import { sleep } from "@minsky/shared/sleep";
 
 export class ConsoleMultiBackendLogger implements MultiBackendLogger {
   info(message: string, context?: Record<string, unknown>): void {
@@ -193,7 +194,7 @@ export class ErrorRecovery {
         }
 
         // Exponential backoff
-        await new Promise((resolve) => setTimeout(resolve, backoffMs * Math.pow(2, attempt - 1)));
+        await sleep(backoffMs * Math.pow(2, attempt - 1));
       }
     }
 

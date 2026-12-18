@@ -54,6 +54,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ensureLocalDaemonToken } from "../src/mcp/daemon/local-daemon";
+import { sleep } from "@minsky/shared/sleep";
 
 const BASE_PORT = Number(process.env.MT4338_VERIFY_PORT ?? 48799);
 const REPO = process.cwd();
@@ -130,7 +131,7 @@ async function waitForHealth(port: number, timeoutMs: number): Promise<boolean> 
     } catch {
       // intentional-swallow: the daemon is still booting; the deadline governs.
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await sleep(500);
   }
   return false;
 }

@@ -25,6 +25,7 @@ import { mkdtempSync, statSync, existsSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "os";
 import { join } from "path";
 import { createServer } from "net";
+import { sleep } from "@minsky/shared/sleep";
 
 interface CheckResult {
   id: string;
@@ -93,7 +94,7 @@ async function waitForHealth(
       });
       return { ok: true, body: await response.json() };
     } catch {
-      await new Promise((r) => setTimeout(r, 500));
+      await sleep(500);
     }
   }
   return { ok: false, body: null };
@@ -340,7 +341,7 @@ async function main(): Promise<void> {
     });
     const sessionId = opened.headers.get("mcp-session-id");
     if (sessionId) {
-      await new Promise((r) => setTimeout(r, 6000));
+      await sleep(6000);
       const afterReap = await fetch(`http://127.0.0.1:${reapPort}/mcp`, {
         method: "POST",
         headers: {
@@ -399,7 +400,7 @@ async function main(): Promise<void> {
       }
     }
   }
-  await new Promise((r) => setTimeout(r, 2000));
+  await sleep(2000);
   const leaked = [port, port + 1, port + 2, port + 3].flatMap((p) =>
     listenerPids(p).map((pid) => `${p}:${pid}`)
   );

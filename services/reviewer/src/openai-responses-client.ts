@@ -27,6 +27,7 @@
 import { randomUUID } from "node:crypto";
 import type OpenAI from "openai";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { sleep } from "@minsky/shared/sleep";
 import {
   OPENAI_SUBSCRIPTION_API_BASE,
   type SubscriptionTokenSource,
@@ -337,8 +338,7 @@ type SendOutcome =
   | { kind: "response"; status: number; ok: boolean; headers: Headers; text: string }
   | { kind: "connection"; error: unknown };
 
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+const defaultSleep = sleep;
 
 /**
  * A chat client backed by plan usage. A 401 triggers exactly one forced token refresh,

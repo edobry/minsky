@@ -96,6 +96,7 @@ import {
   findEvents,
   type HarnessMode,
 } from "./inflight-skip-harness";
+import { sleep } from "@minsky/shared/sleep";
 
 const NEGATIVE_CONTROL = process.argv.includes("--negative-control");
 
@@ -230,7 +231,7 @@ async function waitForHealth(port: number, timeoutMs: number): Promise<boolean> 
     } catch {
       // Not up yet — retry.
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await sleep(250);
   }
   return false;
 }
@@ -299,7 +300,7 @@ async function waitForLiveMarker(
       LIMIT 1`;
     const row = rows[0];
     if (row !== undefined) return row.head_sha;
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await sleep(250);
   }
   return null;
 }
@@ -412,7 +413,7 @@ async function main(): Promise<void> {
     const deadline = Date.now() + SKIP_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (findEvents(lines, SKIP_EVENT).some((e) => e["delivery_id"] === deliveryB)) break;
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await sleep(250);
     }
 
     if (!NEGATIVE_CONTROL) {

@@ -96,6 +96,7 @@ import fs from "fs";
 import path from "path";
 import type { Writable, Readable } from "stream";
 import os from "os";
+import { sleep } from "@minsky/shared/sleep";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -290,7 +291,7 @@ async function phaseA(): Promise<void> {
   });
 
   try {
-    await new Promise((r) => setTimeout(r, 1200)); // let DI-free readiness settle
+    await sleep(1200); // let DI-free readiness settle
 
     // Bump BEFORE any tool call — see the module doc for why this matters
     // (StalenessDetector.lastCheckTime starts at 0; the first check is free).
@@ -317,7 +318,7 @@ async function phaseA(): Promise<void> {
     console.log("\nStep A2: wait for the drained exit to actually occur");
     const deadline = Date.now() + RESPAWN_WAIT_TIMEOUT_MS;
     while (!exitInfo && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, RESPAWN_POLL_INTERVAL_MS));
+      await sleep(RESPAWN_POLL_INTERVAL_MS);
     }
     assert(
       exitInfo !== null,
@@ -348,7 +349,7 @@ async function phaseA(): Promise<void> {
     });
     const freshClient = new RawClient(freshChild);
     try {
-      await new Promise((r) => setTimeout(r, 1200));
+      await sleep(1200);
       const freshResp = await freshClient.call("debug.echo", { message: "post-exit-freshness" });
       assert(!freshResp.error, "fresh post-exit process serves calls normally");
       assert(
@@ -394,7 +395,7 @@ async function phaseB(): Promise<void> {
   const client = new RawClient(proxy);
 
   try {
-    await new Promise((r) => setTimeout(r, 1500));
+    await sleep(1500);
     bumpScratchRepo(scratchRepo);
 
     const idA = client.send("debug.echo", { message: "phaseB-a" });

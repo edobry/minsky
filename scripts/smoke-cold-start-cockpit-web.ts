@@ -50,6 +50,7 @@ import { spawn } from "child_process";
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
+import { sleep } from "@minsky/shared/sleep";
 
 // Separator-agnostic repo-root derivation (mirrors the hooks sibling).
 const repoRoot = resolve(import.meta.dir, "..");
@@ -114,7 +115,7 @@ async function waitForServer(url: string, timeoutMs: number): Promise<Response |
     } catch {
       // Not up yet — retry.
     }
-    await new Promise((r) => setTimeout(r, 300));
+    await sleep(300);
   }
   return lastResponse;
 }

@@ -29,6 +29,7 @@ import { connect } from "node:net";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { sleep } from "@minsky/shared/sleep";
 
 const ROSTER_DIR = join(homedir(), ".claude", "sessions");
 const PROJECTS_DIR = join(homedir(), ".claude", "projects");
@@ -451,7 +452,7 @@ async function main(): Promise<void> {
     }
     const settleMs = Number(args["settle-ms"] ?? 25000);
     console.log(`waiting ${settleMs}ms for the holder's turn to land …`);
-    await new Promise((resolve) => setTimeout(resolve, settleMs));
+    await sleep(settleMs);
   }
 
   const path = transcriptPath(holder);

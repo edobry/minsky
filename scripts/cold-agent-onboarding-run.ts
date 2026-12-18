@@ -57,6 +57,7 @@ import { basename, delimiter, dirname, join } from "path";
 // records (a copy that failed to mask an EMPTY username, `://:pass@host`) is
 // exactly what a fresh local regex here would have reproduced.
 import { maskConnectionString } from "@minsky/domain/persistence/connection-string";
+import { sleep } from "@minsky/shared/sleep";
 
 // ---------------------------------------------------------------------------
 // The six contamination channels (mt#5012 §The contamination problem)
@@ -929,7 +930,7 @@ async function waitForPostgres(containerName: string): Promise<boolean> {
     // `sleep` as an undeclared dependency — the THIRD tool this list has been
     // missing — and the lesson is not to lengthen the list: a shell-out that a
     // language primitive does just as well is a dependency bought for nothing.
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await sleep(1000);
   }
   return false;
 }

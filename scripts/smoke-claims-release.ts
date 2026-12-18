@@ -26,6 +26,7 @@
 import "reflect-metadata";
 
 import { selectOwnClaims } from "../src/adapters/shared/commands/tasks/claims-command";
+import { sleep } from "@minsky/shared/sleep";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`ASSERTION FAILED: ${message}`);
@@ -62,7 +63,7 @@ async function main() {
     // ── AT3 setup: A claims, then B claims the same subject ──────────────────
     console.log("[smoke-claims-release] 1. Agent A claims...");
     const claimA = await repo.upsertClaim({ subjectKind, subjectId, actorId: actorA });
-    await new Promise((r) => setTimeout(r, 25));
+    await sleep(25);
     console.log("[smoke-claims-release] 2. Agent B claims the same subject...");
     await repo.upsertClaim({ subjectKind, subjectId, actorId: actorB });
 

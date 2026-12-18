@@ -33,6 +33,7 @@ import {
 } from "@minsky/domain/notify/principal-channel";
 import { editTelegramMessage, sendTelegramMessage } from "@minsky/domain/notify/telegram-transport";
 import { EDIT_THROTTLE_MS } from "../../src/cockpit/principal-channel-reply-stream";
+import { sleep } from "@minsky/shared/sleep";
 
 function numericArg(flag: string, fallback: number): number {
   const at = process.argv.indexOf(flag);
@@ -87,7 +88,7 @@ async function main(): Promise<void> {
       });
     }
 
-    if (i < edits) await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    if (i < edits) await sleep(intervalMs);
   }
 
   const elapsedMs = Date.now() - startedAt;

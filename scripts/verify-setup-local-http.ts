@@ -58,6 +58,7 @@ import { join } from "node:path";
 
 import { runSetupLocalHttp } from "../src/adapters/shared/commands/setup-local-http";
 import { projectConfigPath, claudeJsonPath } from "../src/mcp/setup/local-http-config";
+import { sleep } from "@minsky/shared/sleep";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.MT4413_VERIFY_PORT ?? 48803);
@@ -100,7 +101,7 @@ async function waitForListener(port: number, want: boolean, timeoutMs: number): 
   for (;;) {
     if ((await hasListener(port)) === want) return true;
     if (Date.now() >= deadline) return false;
-    await new Promise((r) => setTimeout(r, 400));
+    await sleep(400);
   }
 }
 
@@ -116,7 +117,7 @@ async function waitForHealthy(timeoutMs: number): Promise<boolean> {
     } catch {
       // intentional-swallow: still booting; the deadline governs.
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await sleep(500);
   }
   return false;
 }

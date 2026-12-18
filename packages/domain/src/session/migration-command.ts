@@ -9,6 +9,7 @@ import { isUuidSessionId, generateSessionId } from "../tasks/task-id";
 import { existsSync, renameSync } from "node:fs";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { join } from "node:path";
+import { sleep } from "@minsky/shared/sleep";
 
 /**
  * Migration command options
@@ -307,7 +308,7 @@ export class SessionMigrationService {
 
       // Small delay between batches to prevent overwhelming the database
       if (i + batchSize < sessions.length) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await sleep(10);
       }
     }
 

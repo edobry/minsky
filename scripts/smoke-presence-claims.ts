@@ -10,6 +10,7 @@
  */
 
 import "reflect-metadata";
+import { sleep } from "@minsky/shared/sleep";
 
 async function main() {
   const dbUrl = process.env.DATABASE_URL;
@@ -51,7 +52,7 @@ async function main() {
 
   // ── 2. Upsert refresh (same actor — must not create a duplicate) ──────────
   console.log("[smoke-presence-claims] 2. Upserting again (refresh — same actor)...");
-  await new Promise((r) => setTimeout(r, 50));
+  await sleep(50);
   const claim1b = await repo.upsertClaim({
     subjectKind,
     subjectId,

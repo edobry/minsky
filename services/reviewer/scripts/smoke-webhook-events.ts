@@ -40,6 +40,7 @@
 
 import { sign } from "@octokit/webhooks-methods";
 import postgres from "postgres";
+import { sleep } from "@minsky/shared/sleep";
 
 // ---------------------------------------------------------------------------
 // Environment resolution
@@ -143,7 +144,7 @@ if (httpStatus !== 200) {
 
 // Brief wait for the async persistence to flush. The server writes
 // recordWebhookReceipt fire-and-forget; 500ms is more than enough on localhost.
-await new Promise<void>((resolve) => setTimeout(resolve, 500));
+await sleep(500);
 
 const sql = postgres(postgresUrl);
 

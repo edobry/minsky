@@ -24,6 +24,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { exec, spawn } from "child_process";
 import { promisify } from "util";
+import { sleep } from "@minsky/shared/sleep";
 
 const execAsync = promisify(exec);
 
@@ -154,7 +155,7 @@ async function main(): Promise<number> {
       cwd: repoPath,
       stdio: "ignore",
     });
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await sleep(500);
 
     try {
       const liveDiagnostic = (await repairLockCmd.execute({ repo: repoPath }, {})) as {
@@ -186,7 +187,7 @@ async function main(): Promise<number> {
       if (!existsSync(lockPath)) failures.push("AT2: live-held lock must NOT be removed");
     } finally {
       holder.kill("SIGKILL");
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await sleep(200);
       await rm(lockPath, { force: true });
     }
 

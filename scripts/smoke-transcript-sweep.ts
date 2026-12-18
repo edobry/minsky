@@ -27,6 +27,7 @@
 import "reflect-metadata";
 import { TranscriptSweepTracker } from "../src/cockpit/transcript-sweep-tracker";
 import type { TranscriptSweepDeps } from "../src/cockpit/transcript-sweep-backstop";
+import { sleep } from "@minsky/shared/sleep";
 
 const connectionString = process.env.DATABASE_URL ?? process.env.MINSKY_POSTGRES_CONNECTION_STRING;
 
@@ -142,7 +143,7 @@ async function main(): Promise<void> {
   const TICK_DEADLINE_MS = 30_000;
   const deadline = Date.now() + TICK_DEADLINE_MS;
   while (tracker.getSummary().sweepsRun < 1 && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 250));
+    await sleep(250);
   }
   stop();
 
@@ -225,10 +226,10 @@ async function main(): Promise<void> {
   const BACKFILL_DEADLINE_MS = 15 * 60 * 1000;
   const backfillDeadline = Date.now() + BACKFILL_DEADLINE_MS;
   while (backfillStore.read().totals.started === 0 && Date.now() < backfillDeadline) {
-    await new Promise((r) => setTimeout(r, 250));
+    await sleep(250);
   }
   while (backfillStore.read().inFlight !== null && Date.now() < backfillDeadline) {
-    await new Promise((r) => setTimeout(r, 250));
+    await sleep(250);
   }
   stopBackfill();
 

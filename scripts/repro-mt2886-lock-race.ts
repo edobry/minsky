@@ -60,6 +60,7 @@ import { join } from "path";
 import { exec, spawn, type ChildProcess } from "child_process";
 import { promisify } from "util";
 import { safeShellQuote } from "@minsky/shared/exec";
+import { sleep } from "@minsky/shared/sleep";
 
 const execAsync = promisify(exec);
 
@@ -119,7 +120,7 @@ function spawnExclusiveLockHolder(
       process.exit(2);
     }
     fs.closeSync(fd);
-    await new Promise((r) => setTimeout(r, holdMs));
+    await sleep(holdMs);
     fs.rmSync(lockPath, { force: true });
   `;
   const proc = spawn("bun", ["-e", code, "--", lockPath, String(holdMs)], { stdio: "ignore" });
@@ -199,7 +200,7 @@ async function phase2ControlledRaceRaw(
   // (mirrors the near-zero, but non-zero, scheduling gap between a dying
   // process's last subprocess spawn and a freshly spawned sibling
   // process's first call).
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await sleep(20);
   const lockPresentAtRaceStart = existsSync(lockPath);
 
   let raced = false;
@@ -243,7 +244,7 @@ async function phase3ControlledRaceFixed(
   );
 
   const { closed: holderClosed } = spawnExclusiveLockHolder(lockPath, holdMs);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await sleep(20);
 
   const execAsyncDep = (command: string) => execAsync(command);
   const start = Date.now();
@@ -291,7 +292,7 @@ async function phase4NonRegressionBusyErrorNoRepair(
   // a genuine external git process (or a wedged one, pre-mt#2820 timeout
   // notwithstanding) that is still legitimately running.
   const { proc: holder } = spawnExclusiveLockHolder(lockPath, 6000);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await sleep(50);
 
   const execAsyncDep = (command: string) => execAsync(command);
   const start = Date.now();
@@ -310,7 +311,7 @@ async function phase4NonRegressionBusyErrorNoRepair(
   const elapsedMs = Date.now() - start;
 
   holder.kill("SIGKILL");
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await sleep(200);
   await rm(lockPath, { force: true });
 
   const detail =
@@ -344,7 +345,7 @@ async function phase5NonRegressionBusyErrorWithRepairLock(
   );
 
   const { proc: holder } = spawnExclusiveLockHolder(lockPath, 6000);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await sleep(50);
 
   const execAsyncDep = (command: string) => execAsync(command);
   const start = Date.now();
@@ -363,7 +364,7 @@ async function phase5NonRegressionBusyErrorWithRepairLock(
   const elapsedMs = Date.now() - start;
 
   holder.kill("SIGKILL");
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await sleep(200);
   await rm(lockPath, { force: true });
 
   const detail =

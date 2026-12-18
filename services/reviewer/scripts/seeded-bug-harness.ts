@@ -37,6 +37,7 @@ import { Octokit } from "@octokit/rest";
 import { writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sleep } from "@minsky/shared/sleep";
 
 // ---------------------------------------------------------------------------
 // Environment configuration (read at call time, not module load time, so
@@ -549,7 +550,7 @@ _Do not merge this PR — it will be automatically cleaned up._
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         console.error(`  Poll error (will retry): ${message}`);
-        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+        await sleep(POLL_INTERVAL_MS);
         continue;
       }
 
@@ -568,7 +569,7 @@ _Do not merge this PR — it will be automatically cleaned up._
 
       const elapsed = Math.round((Date.now() - pollStart) / 1000);
       console.log(`  No review yet (elapsed: ${elapsed}s); waiting ${POLL_INTERVAL_MS / 1000}s...`);
-      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+      await sleep(POLL_INTERVAL_MS);
     }
 
     // -----------------------------------------------------------------------

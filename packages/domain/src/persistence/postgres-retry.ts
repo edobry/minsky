@@ -12,6 +12,7 @@
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { assertTestEnvironment } from "../utils/test-only-seam";
+import { sleep } from "@minsky/shared/sleep";
 
 export interface PgPoolRetryOptions {
   maxAttempts?: number;
@@ -362,7 +363,7 @@ export async function withPgPoolRetry<T>(
       log.warn(
         `[retry ${attempt}/${maxAttempts}] ${label}: ${failureClass} (code=${errCode}): ${errSummary} — retrying in ${delay}ms`
       );
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await sleep(delay);
     }
   }
   // Unreachable: loop either returns or throws on the final attempt.

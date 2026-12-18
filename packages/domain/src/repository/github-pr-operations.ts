@@ -13,6 +13,7 @@ import { Octokit } from "@octokit/rest";
 import { createTimeoutFetch } from "../github/octokit-timeout";
 import { GitOperationTimeoutError, MinskyError, getErrorMessage } from "../errors/index";
 import { log } from "@minsky/shared/logger";
+import { sleep } from "@minsky/shared/sleep";
 import { execGitWithTimeout } from "../utils/git-exec";
 import type { TokenRole } from "../auth/token-provider";
 import type { SessionProviderInterface } from "../session";
@@ -751,8 +752,7 @@ export async function pollForMergeableStatus<T extends { mergeable: boolean | nu
   options: { delaysMs?: number[]; sleepFn?: (ms: number) => Promise<void> } = {}
 ): Promise<T> {
   const delaysMs = options.delaysMs ?? MERGEABILITY_POLL_DELAYS_MS;
-  const sleepFn =
-    options.sleepFn ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleepFn = options.sleepFn ?? sleep;
 
   let pr = initialPr;
   for (const delayMs of delaysMs) {

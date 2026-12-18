@@ -28,6 +28,7 @@
  */
 
 import "reflect-metadata";
+import { sleep } from "@minsky/shared/sleep";
 
 const VERIFY_GUARD_NAME = "__mt4007_verify__";
 const NEVER_RECORDED_GUARD_NAME = "__mt4007_verify_never_recorded__";
@@ -104,7 +105,7 @@ async function main() {
         failureDetail: "run() threw: guard killed (verify script, run 1)",
       },
     ]);
-    await new Promise((r) => setTimeout(r, 20));
+    await sleep(20);
     const t2 = new Date();
     await repo.recordRun(crypto.randomUUID(), t2, [
       {
@@ -132,7 +133,7 @@ async function main() {
 
     // ── AT1 continued: "restore, run again" — broken-since clears ──────────
     console.log("[verify-guard-canary-persistence] 3. AT1 — restore (passing run)...");
-    await new Promise((r) => setTimeout(r, 20));
+    await sleep(20);
     const t3 = new Date();
     await repo.recordRun(crypto.randomUUID(), t3, [
       { guardName: VERIFY_GUARD_NAME, source: "standalone", expects: "deny", passed: true },

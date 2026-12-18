@@ -39,6 +39,7 @@ import type {
   PostMergeStateSyncResult,
 } from "@minsky/domain/session/session-merge-operations";
 import type { TaskServiceInterface } from "@minsky/domain/tasks";
+import { sleep } from "@minsky/shared/sleep";
 import { log } from "./logger";
 import { TimeoutError, withTimeout } from "./with-timeout";
 
@@ -223,7 +224,7 @@ export async function runAtMergeStateSync(
         sessionUpdateError,
         taskUpdateError,
       });
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      await sleep(delayMs);
       continue;
     }
 

@@ -22,6 +22,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cdp, openTab, type CdpTab } from "./lib/cdp-tab";
+import { sleep } from "@minsky/shared/sleep";
 
 const EXIT_PASS = 0;
 const EXIT_FAIL = 1;
@@ -97,7 +98,7 @@ async function waitForRender(ws: WebSocket, testid: string): Promise<boolean> {
       `(document.querySelector('[data-testid="${testid}"]')?.textContent ?? '').trim().length`
     );
     if (typeof len === "number" && len > 20) return true;
-    await new Promise((r) => setTimeout(r, 500));
+    await sleep(500);
   }
   return false;
 }
@@ -125,11 +126,11 @@ async function settleGeometry(ws: WebSocket): Promise<void> {
   for (let i = 0; i < 20; i++) {
     const current = await evaluate(ws, probe);
     if (typeof current === "string" && current === previous) {
-      await new Promise((r) => setTimeout(r, 250));
+      await sleep(250);
       return;
     }
     previous = typeof current === "string" ? current : "";
-    await new Promise((r) => setTimeout(r, 250));
+    await sleep(250);
   }
 }
 
