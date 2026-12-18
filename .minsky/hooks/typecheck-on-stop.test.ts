@@ -24,6 +24,7 @@ import {
   computeSignature,
   decideStop,
   extractDiagnostics,
+  failureIdentity,
   parseRepeatState,
   renderBlock,
   renderUnresolved,
@@ -44,6 +45,22 @@ function failure(...lines: string[]): RootFailure {
 }
 
 describe("extractDiagnostics / computeSignature", () => {
+  test("locationless compiler diagnostics count, and two different ones do not share a signature", () => {
+    const noInputs = "error TS18003: No inputs were found in config file 'tsconfig.json'.";
+    const badOption = "error TS5023: Unknown compiler option 'nope'.";
+    expect(extractDiagnostics(ROOT, `${noInputs}\n`)).toEqual([noInputs]);
+    expect(computeSignature([{ root: ROOT, output: noInputs }])).not.toBe(
+      computeSignature([{ root: ROOT, output: badOption }])
+    );
+  });
+
+  test("a failure with no TS diagnostics is identified by its output, never by an empty set", () => {
+    expect(failureIdentity(ROOT, "")).toEqual(["[unclassified] <no output>"]);
+    expect(computeSignature([{ root: ROOT, output: "panic: one" }])).not.toBe(
+      computeSignature([{ root: ROOT, output: "panic: two" }])
+    );
+  });
+
   test("keeps only error lines, strips the root prefix, sorts", () => {
     expect(extractDiagnostics(ROOT, failure(TS2345, TS2322).output)).toEqual([
       "src/a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.",
@@ -196,10 +213,16 @@ interface HookRun {
   stdout: Record<string, unknown>;
 }
 
-async function runHook(sessionId: string, root: string, stopHookActive: boolean): Promise<HookRun> {
+async function runHook(
+  sessionId: string,
+  root: string,
+  stopHookActive: boolean,
+  opts: { seed?: boolean } = {}
+): Promise<HookRun> {
   const stateFile = typecheckRootsStateFile(sessionId, undefined);
   if (!createdStateFiles.includes(stateFile)) createdStateFiles.push(stateFile);
-  writeFileSync(stateFile, `${root}\n`);
+  // seed=false exercises the cwd fallback: no tracked-roots file, the hook checks `cwd`.
+  if (opts.seed !== false) writeFileSync(stateFile, `${root}\n`);
   const proc = Bun.spawn(["bun", HOOK_PATH], {
     stdin: new Blob([
       JSON.stringify({
@@ -261,6 +284,8 @@ describe("E2E: real compiler, repeated unchanged TS2322 (mt#5424 acceptance test
     expect(last?.stdout.continue).toBe(false);
     expect(String(last?.stdout.stopReason)).toContain("error TS2322");
     expect(String(last?.stdout.systemMessage)).toContain("UNRESOLVED");
+    // An unattended runner may read only systemMessage: it must name the diagnostic too.
+    expect(String(last?.stdout.systemMessage)).toContain("error TS2322");
     expect(fireLogDecisions(sessionId)).toEqual([...Array(REPEAT_BOUND - 1).fill("deny"), "warn"]);
   }, 60_000);
 
@@ -293,5 +318,37 @@ describe("E2E: real compiler, repeated unchanged TS2322 (mt#5424 acceptance test
     const fresh = await runHook(otherSession, root, true);
     expect(fresh.exitCode).toBe(2);
     expect(String(fresh.stdout.reason)).not.toContain(REPEAT_MARKER);
+  }, 60_000);
+
+  test("a root reached through the cwd fallback stays tracked after an unresolved end", async () => {
+    const sessionId = `mt5424-${randomUUID()}`;
+    const broken = makeProject("fallback-broken", BROKEN);
+    const clean = makeProject("fallback-clean", FIXED);
+    const stateFile = typecheckRootsStateFile(sessionId, undefined);
+
+    for (let i = 0; i < REPEAT_BOUND; i++) {
+      await runHook(sessionId, broken, i > 0, { seed: false });
+    }
+    expect(readFileSync(stateFile, "utf-8")).toContain(broken);
+
+    // A later stop from an unrelated clean cwd re-checks the tracked root, it does not allow.
+    const later = await runHook(sessionId, clean, false, { seed: false });
+    expect(later.exitCode).toBe(2);
+    expect(String(later.stdout.reason)).toContain("error TS2322");
+  }, 60_000);
+
+  test("alternating between two different config failures never reaches the bound", async () => {
+    const sessionId = `mt5424-${randomUUID()}`;
+    const root = makeProject("config-failures", FIXED);
+    // Both print ONLY a locationless TS18003 (no file position), differing in the include path.
+    const noInputs = JSON.stringify({ compilerOptions: { noEmit: true }, include: ["nope/*.ts"] });
+    const badOption = JSON.stringify({ compilerOptions: { noEmit: true }, include: ["zzz/*.ts"] });
+
+    const exits: number[] = [];
+    for (const config of [noInputs, badOption, noInputs, badOption]) {
+      writeFileSync(join(root, "tsconfig.json"), config);
+      exits.push((await runHook(sessionId, root, exits.length > 0)).exitCode);
+    }
+    expect(exits).toEqual([2, 2, 2, 2]);
   }, 60_000);
 });

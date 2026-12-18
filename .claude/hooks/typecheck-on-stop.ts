@@ -57,19 +57,41 @@ export interface StopDecision {
   count: number;
 }
 
-/**
- * The diagnostic lines of one root's output, normalized for comparison: only `error TS`
- * lines, with the absolute root prefix stripped, sorted. Timing, ordering and summary lines
- * therefore cannot make an unchanged error set look new.
- */
-export function extractDiagnostics(root: string, output: string): string[] {
+/** A TypeScript diagnostic line, with or without a file position (`error TS18003: ...`). */
+const TS_ERROR_PATTERN = /\berror TS\d+/;
+
+function normalizeLines(root: string, output: string): string[] {
   const prefix = root.endsWith("/") ? root : `${root}/`;
   return output
     .split("\n")
-    .filter((line) => line.includes("): error TS"))
     .map((line) => line.trim())
-    .map((line) => (line.startsWith(prefix) ? line.slice(prefix.length) : line))
+    .filter(Boolean)
+    .map((line) => (line.startsWith(prefix) ? line.slice(prefix.length) : line));
+}
+
+/**
+ * The diagnostic lines of one root's output, normalized for comparison: only `error TS`
+ * lines — located or locationless — with the absolute root prefix stripped, sorted. Timing,
+ * ordering and summary lines therefore cannot make an unchanged error set look new.
+ */
+export function extractDiagnostics(root: string, output: string): string[] {
+  return normalizeLines(root, output)
+    .filter((line) => TS_ERROR_PATTERN.test(line))
     .sort();
+}
+
+/**
+ * What identifies one root's failure: its TypeScript diagnostics, or — for a compiler failure
+ * that printed none — its whole normalized output. Never an empty set, so two different
+ * unclassified failures cannot share a signature and be mistaken for a repeat.
+ */
+export function failureIdentity(root: string, output: string): string[] {
+  const diagnostics = extractDiagnostics(root, output);
+  if (diagnostics.length > 0) return diagnostics;
+  const raw = normalizeLines(root, output);
+  return raw.length > 0
+    ? raw.map((line) => `[unclassified] ${line}`)
+    : ["[unclassified] <no output>"];
 }
 
 /** Total `error TS` count across failures. */
@@ -78,13 +100,13 @@ export function countErrors(failures: RootFailure[]): number {
 }
 
 /**
- * Stable identity of a failing check: the sorted failing roots plus each root's normalized
- * diagnostics. Two checks with the same signature reported exactly the same errors.
+ * Stable identity of a failing check: the sorted failing roots plus each root's failure
+ * identity. Two checks with the same signature reported exactly the same errors.
  */
 export function computeSignature(failures: RootFailure[]): string {
   const canonical = [...failures]
     .sort((a, b) => a.root.localeCompare(b.root))
-    .map((f) => `${f.root}\n${extractDiagnostics(f.root, f.output).join("\n")}`)
+    .map((f) => `${f.root}\n${failureIdentity(f.root, f.output).join("\n")}`)
     .join("\n\n");
   return createHash("sha256").update(canonical).digest("hex");
 }
@@ -175,17 +197,20 @@ export function renderUnresolved(
   const total = countErrors(failures);
   const roots = failures.map((f) => f.root).join(", ");
   const firstErrors = failures
-    .flatMap((f) => extractDiagnostics(f.root, f.output))
+    .flatMap((f) => failureIdentity(f.root, f.output))
     .slice(0, 5)
     .join("\n");
+  const what = total > 0 ? `${total} TypeScript error(s)` : "a TypeScript compiler failure";
   const headline =
-    `UNRESOLVED: ${total} TypeScript error(s) remain in ${roots} after ${decision.count} ` +
+    `UNRESOLVED: ${what} remain in ${roots} after ${decision.count} ` +
     `identical checks with no change. The type check did NOT pass; the turn was ended ` +
     `instead of blocking again.`;
+  // Both fields carry the diagnostics: an unattended runner may see only systemMessage.
+  const message = `${headline}\n${firstErrors}`;
   return {
     continue: false,
-    stopReason: `${headline}\n${firstErrors}`,
-    systemMessage: headline,
+    stopReason: message,
+    systemMessage: message,
   };
 }
 
@@ -222,9 +247,13 @@ async function main(): Promise<void> {
   }
 
   // Fallback: if no tracked roots, use cwd or CLAUDE_PROJECT_DIR
+  let usedFallback = false;
   if (roots.length === 0) {
     const fallback = input.cwd || process.env.CLAUDE_PROJECT_DIR;
-    if (fallback) roots = [fallback];
+    if (fallback) {
+      roots = [fallback];
+      usedFallback = true;
+    }
   }
 
   // Per-root timeout: 15s each — prevents one hung check from consuming the entire hook budget
@@ -255,6 +284,15 @@ async function main(): Promise<void> {
   }
 
   if (failures.length > 0) {
+    // A failing fallback root becomes a tracked root, so a later Stop from a different cwd
+    // still re-checks it rather than allowing on a clean unrelated directory.
+    if (usedFallback) {
+      try {
+        writeFileSync(stateFile, `${failures.map((f) => f.root).join("\n")}\n`);
+      } catch {
+        // intentional-swallow: losing it only narrows the next check; this one still reports
+      }
+    }
     let priorRaw: string | undefined;
     try {
       priorRaw = existsSync(repeatFile) ? readFileSync(repeatFile, "utf-8") : undefined;
