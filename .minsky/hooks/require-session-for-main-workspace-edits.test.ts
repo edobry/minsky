@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import {
+  checkEditDenial,
   checkFilePathDenial,
+  collectEditTargets,
+  CODEX_PATCH_TOOL,
   contentHasConflictMarkers,
   deriveMainWorkspace,
   deriveSessionWorkspaceRoot,
@@ -37,6 +40,10 @@ const CLEAN_CONTENT = "const x = 1;\nconst y = 2;\n";
 
 /** Canonical prefix of the main-workspace edit denial reason — hoisted to avoid duplication warnings. */
 const MAIN_WORKSPACE_BLOCKED_MSG = "Main workspace edit blocked";
+
+/** Injected main-workspace root shared by the injected-root tests. */
+const MOCK_MAIN_WORKSPACE = "/opt/checkouts/minsky-fork";
+const MOCK_SESSIONS_ROOT = "/opt/state/minsky/sessions";
 
 /**
  * In-memory `MergeDetectFs` for `deriveMainWorkspace`/`findRepoRoot` tests —
@@ -362,7 +369,7 @@ describe("deriveSessionWorkspaceRoot", () => {
 
 describe("checkFilePathDenial — injected workspace roots (mt#2928 acceptance)", () => {
   it("classifies main-workspace vs session-workspace edits correctly under a mocked/temp repo root", () => {
-    const mockMainWorkspace = "/opt/checkouts/minsky-fork";
+    const mockMainWorkspace = MOCK_MAIN_WORKSPACE;
     const mockSessionRoot = "/opt/checkouts/minsky-fork-sessions";
 
     // Edit under the mocked main workspace, no conflict markers -> denied.
@@ -397,5 +404,128 @@ describe("checkFilePathDenial — injected workspace roots (mt#2928 acceptance)"
       derivedSessionRoot
     );
     expect(r.denied).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5425 — Codex apply_patch payloads
+// ---------------------------------------------------------------------------
+
+describe("checkEditDenial — Codex apply_patch (mt#5425)", () => {
+  const MAIN = MOCK_MAIN_WORKSPACE;
+  const SESSIONS = MOCK_SESSIONS_ROOT;
+  const SESSION = `${SESSIONS}/abc-123`;
+
+  function patch(...headers: string[]): Record<string, unknown> {
+    const body = headers.flatMap((h) => [h, "@@", "-old", "+new"]);
+    return { command: ["*** Begin Patch", ...body, "*** End Patch"].join("\n") };
+  }
+
+  function decide(toolInput: Record<string, unknown>, cwd: string | undefined) {
+    return checkEditDenial(
+      CODEX_PATCH_TOOL,
+      toolInput,
+      cwd,
+      fakeReadFile(CLEAN_CONTENT),
+      MAIN,
+      SESSIONS
+    );
+  }
+
+  it("denies a patch updating an absolute main-workspace path", () => {
+    const r = decide(patch(`*** Update File: ${MAIN}/README.md`), SESSION);
+    expect(r.denied).toBe(true);
+    expect(r.reason).toContain(MAIN_WORKSPACE_BLOCKED_MSG);
+    expect(r.reason).toContain(`${MAIN}/README.md`);
+  });
+
+  it("allows a patch whose every target is in a session workspace", () => {
+    const r = decide(
+      patch(`*** Update File: ${SESSION}/src/a.ts`, `*** Add File: ${SESSION}/src/b.ts`),
+      MAIN
+    );
+    expect(r.denied).toBe(false);
+  });
+
+  it("denies a mixed patch when one target is in the main workspace", () => {
+    const r = decide(
+      patch(`*** Update File: ${SESSION}/src/a.ts`, `*** Delete File: ${MAIN}/src/b.ts`),
+      SESSION
+    );
+    expect(r.denied).toBe(true);
+    expect(r.reason).toContain(`${MAIN}/src/b.ts`);
+  });
+
+  it("resolves a relative path against cwd: main cwd denies, session cwd allows", () => {
+    expect(decide(patch("*** Update File: src/a.ts"), MAIN).denied).toBe(true);
+    expect(decide(patch("*** Update File: src/a.ts"), SESSION).denied).toBe(false);
+  });
+
+  it("denies a rename whose Move to destination is in the main workspace", () => {
+    const r = decide(
+      patch(`*** Update File: ${SESSION}/src/a.ts\n*** Move to: ${MAIN}/src/a.ts`),
+      SESSION
+    );
+    expect(r.denied).toBe(true);
+    expect(r.reason).toContain(`${MAIN}/src/a.ts`);
+  });
+
+  it("allows a patch with no file headers (Codex rejects it before writing)", () => {
+    expect(decide({ command: "not a patch" }, MAIN).denied).toBe(false);
+    expect(decide({}, MAIN).denied).toBe(false);
+  });
+
+  it("collectEditTargets lists every header target, resolved against cwd", () => {
+    const targets = collectEditTargets(
+      CODEX_PATCH_TOOL,
+      patch("*** Add File: x.ts", `*** Update File: ${MAIN}/y.ts\n*** Move to: z.ts`),
+      SESSION
+    );
+    expect(targets).toEqual([`${SESSION}/x.ts`, `${MAIN}/y.ts`, `${SESSION}/z.ts`]);
+  });
+});
+
+describe("checkEditDenial — Claude tools unchanged (mt#5425)", () => {
+  const MAIN = MOCK_MAIN_WORKSPACE;
+  const SESSIONS = MOCK_SESSIONS_ROOT;
+
+  it("Edit on a main-workspace file_path is denied", () => {
+    const r = checkEditDenial(
+      "Edit",
+      { file_path: `${MAIN}/src/a.ts` },
+      `${SESSIONS}/abc`,
+      fakeReadFile(CLEAN_CONTENT),
+      MAIN,
+      SESSIONS
+    );
+    expect(r.denied).toBe(true);
+  });
+
+  it("Edit with a relative file_path is still allowed, not resolved against cwd", () => {
+    const r = checkEditDenial(
+      "Edit",
+      { file_path: "src/a.ts" },
+      MAIN,
+      fakeReadFile(CLEAN_CONTENT),
+      MAIN,
+      SESSIONS
+    );
+    expect(r.denied).toBe(false);
+  });
+
+  it("Write into a session workspace is allowed, and a non-edit tool is ignored", () => {
+    expect(
+      checkEditDenial(
+        "Write",
+        { file_path: `${SESSIONS}/abc/a.ts` },
+        MAIN,
+        undefined,
+        MAIN,
+        SESSIONS
+      ).denied
+    ).toBe(false);
+    expect(
+      checkEditDenial("Read", { file_path: `${MAIN}/a.ts` }, MAIN, undefined, MAIN, SESSIONS).denied
+    ).toBe(false);
   });
 });

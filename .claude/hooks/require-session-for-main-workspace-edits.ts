@@ -15,6 +15,11 @@
 // whose `file_path` resolves inside the main workspace and outside any session
 // workspace.
 //
+// Codex (mt#5425): Codex's `apply_patch` matches an `Edit`/`Write` matcher but
+// reports `tool_name: "apply_patch"` and carries no `file_path`; its targets are
+// the file headers of the patch in `tool_input.command`, relative ones resolved
+// against the payload `cwd`. A patch with ANY prohibited target is denied whole.
+//
 // Carve-out (mt#1806): if the target file currently contains git conflict
 // markers (<<<<<<< / ======= / >>>>>>>), the edit is stripping those markers
 // as part of conflict resolution, not new code work. In that case the edit
@@ -36,6 +41,7 @@ import { join } from "node:path";
 import { readInput, writeOutput, findRepoRoot, DEFAULT_FS } from "./types";
 import type { ToolHookInput, MergeDetectFs } from "./types";
 import { recordFireLogEntry } from "./fire-log";
+import { extractEditedFilePaths } from "./edited-file-paths";
 
 /** This guard's fire-log identifier (mt#2597, evaluation-loop Phase 1). */
 const GUARD_NAME = "require-session-for-main-workspace-edits";
@@ -99,7 +105,14 @@ export function deriveSessionWorkspaceRoot(
 
 export const MAIN_WORKSPACE = deriveMainWorkspace();
 export const SESSION_WORKSPACE_ROOT = deriveSessionWorkspaceRoot();
-export const FILE_EDITING_TOOLS = new Set(["Edit", "Write", "NotebookEdit"]);
+/**
+ * Codex's file-edit tool. Its PreToolUse payload reports `tool_name: "apply_patch"` even when
+ * the hook was registered under an `Edit` or `Write` matcher, and it carries the patch text in
+ * `tool_input.command` rather than any `file_path` field.
+ */
+export const CODEX_PATCH_TOOL = "apply_patch";
+
+export const FILE_EDITING_TOOLS = new Set(["Edit", "Write", "NotebookEdit", CODEX_PATCH_TOOL]);
 
 export interface DenialDecision {
   denied: boolean;
@@ -193,6 +206,55 @@ export function checkFilePathDenial(
   return { denied: false };
 }
 
+/**
+ * Every file a tool call would edit.
+ *
+ * Claude's edit tools name one `file_path`, returned exactly as given, so their decisions are
+ * unchanged: a relative path still reaches `checkFilePathDenial` relative and is allowed there.
+ * A Codex patch names each file in a header inside `tool_input.command` (Add, Update, Delete,
+ * and the `Move to` destination of a rename). Those paths are resolved against the payload
+ * `cwd`, which is the directory Codex applies a relative patch path against.
+ */
+export function collectEditTargets(
+  toolName: string,
+  toolInput: Record<string, unknown> | undefined,
+  cwd: string | undefined
+): string[] {
+  if (toolName === CODEX_PATCH_TOOL) {
+    return extractEditedFilePaths({ tool_input: toolInput, cwd });
+  }
+  const filePath = toolInput?.["file_path"];
+  return typeof filePath === "string" && filePath.length > 0 ? [filePath] : [];
+}
+
+/**
+ * Decide a whole tool call. One prohibited target denies the call, so a patch cannot carry a
+ * main-workspace edit alongside permitted session edits. A call naming no target is allowed,
+ * as before: a Codex patch with no file headers is rejected by Codex's own parser and writes
+ * nothing.
+ */
+export function checkEditDenial(
+  toolName: string,
+  toolInput: Record<string, unknown> | undefined,
+  cwd: string | undefined,
+  readFile: (path: string) => string = defaultReadFile,
+  mainWorkspace: string = MAIN_WORKSPACE,
+  sessionWorkspaceRoot: string = SESSION_WORKSPACE_ROOT
+): DenialDecision {
+  if (!FILE_EDITING_TOOLS.has(toolName)) return { denied: false };
+  for (const target of collectEditTargets(toolName, toolInput, cwd)) {
+    const decision = checkFilePathDenial(
+      toolName,
+      target,
+      readFile,
+      mainWorkspace,
+      sessionWorkspaceRoot
+    );
+    if (decision.denied) return decision;
+  }
+  return { denied: false };
+}
+
 // ---------------------------------------------------------------------------
 // Hook entry point
 // ---------------------------------------------------------------------------
@@ -200,8 +262,7 @@ export function checkFilePathDenial(
 if (import.meta.main) {
   const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
-  const filePath = input.tool_input.file_path as string | undefined;
-  const decision = checkFilePathDenial(input.tool_name, filePath);
+  const decision = checkEditDenial(input.tool_name, input.tool_input, input.cwd);
 
   if (decision.denied) {
     writeOutput({

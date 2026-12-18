@@ -5,9 +5,11 @@
 > durable detail.
 
 A PreToolUse hook on file-edit operations (`mcp__minsky__session_search_replace`,
-`mcp__minsky__session_edit_file`, `mcp__minsky__session_write_file`, `Edit`, `Write`)
-that reads the target file's first 5 lines and blocks the edit when a generation-banner
-marker is present. This is the structural fix for the bypass-the-pipeline class of failure where
+`mcp__minsky__session_edit_file`, `mcp__minsky__session_write_file`, `Edit`, `Write`, and
+Codex's `apply_patch`) that reads the target file's first 5 lines and blocks the edit when a
+generation-banner marker is present. A Codex patch can name several files (every `Add`,
+`Update`, `Delete` and `Move to` header, relative paths resolved against the payload `cwd`);
+it is denied when any one of them carries a banner. This is the structural fix for the bypass-the-pipeline class of failure where
 the agent edits a compiled output directly instead of editing the canonical source and re-running
 the compiler.
 
