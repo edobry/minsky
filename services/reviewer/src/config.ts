@@ -6,6 +6,7 @@
  * required variables are missing.
  */
 
+import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
 import { log } from "./logger";
 import { CLAUDE_EFFORTS, type ClaudeEffort } from "./claude-effort";
 
@@ -182,17 +183,7 @@ export const DEFAULT_PROVIDER_MODELS = {
  * Exported for tests.
  */
 export function parsePositiveIntEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw === "") return fallback;
-  // Strict integer parse: no leading whitespace, optional + sign, digits.
-  if (!/^\+?\d+$/.test(raw)) {
-    throw new Error(`minsky-reviewer: ${name} must be a positive integer (got "${raw}")`);
-  }
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`minsky-reviewer: ${name} must be a positive integer (got "${raw}")`);
-  }
-  return value;
+  return parsePositiveIntEnvWithPrefix("minsky-reviewer", name, fallback);
 }
 
 function requireEnv(name: string): string {

@@ -21,6 +21,7 @@ import { isBotReviewerEntry, type PriorReview } from "./prior-review-summary";
 import { withTimeout } from "./with-timeout";
 import { log } from "./logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { getErrorStatus } from "@minsky/shared/error-status";
 
 /**
  * Default GitHub-API timeout used when these helpers are called without an
@@ -1027,18 +1028,6 @@ function isBinaryBuffer(buf: Buffer, sampleBytes = 8192): boolean {
     if (buf[i] === 0) return true;
   }
   return false;
-}
-
-/**
- * Extract a numeric HTTP status from an Octokit RequestError-shaped value.
- * Returns undefined when err is not a status-bearing object.
- */
-function getErrorStatus(err: unknown): number | undefined {
-  if (err instanceof Error && "status" in err) {
-    const status = (err as { status?: unknown }).status;
-    return typeof status === "number" ? status : undefined;
-  }
-  return undefined;
 }
 
 /**
