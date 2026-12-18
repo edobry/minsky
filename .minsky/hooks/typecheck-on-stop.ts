@@ -161,7 +161,7 @@ export function renderPreview(failures: RootFailure[]): string {
     .join("\n");
 }
 
-/** Stdout payload for a check that should block the stop. */
+/** Stdout payload for a check that should block the stop; its `reason` is also written to stderr. */
 export function renderBlock(
   failures: RootFailure[],
   decision: StopDecision,
@@ -383,8 +383,13 @@ async function main(): Promise<void> {
     } catch {
       // intentional-swallow: losing the count only delays the bound; the block itself stands
     }
-    // Stop hooks use decision/reason schema, NOT hookSpecificOutput
-    process.stdout.write(JSON.stringify(renderBlock(failures, decision)));
+    // On exit 2 the harness reads the block reason from STDERR, not stdout: Claude Code feeds
+    // stderr back to the model, and Codex treats exit 2 with empty stderr as a FAILED hook and
+    // ends the turn (codex-rs/hooks/src/events/stop.rs, observed live on 0.177.4 — mt#5431).
+    // The stdout JSON is kept for any consumer that parses the decision/reason schema.
+    const block = renderBlock(failures, decision);
+    process.stderr.write(block.reason);
+    process.stdout.write(JSON.stringify(block));
     recordFireLogEntry({
       guardName: GUARD_NAME,
       event: fireLogEvent,
