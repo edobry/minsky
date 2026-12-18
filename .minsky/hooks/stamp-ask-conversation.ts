@@ -43,6 +43,7 @@
 // @see .minsky/hooks/inject-ask-responses.ts — the consumer
 // @see mt#3182 / mt#3308 — the payload-shape defect this hook is built against
 
+import { UUID_RE } from "@minsky/shared/constants";
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
 import { recordAskConversation } from "./ask-conversation-map";
@@ -51,9 +52,6 @@ const LOG_PREFIX = "[stamp-ask-conversation]";
 
 /** The guard name this hook answers to under `MINSKY_HOOK_OVERRIDE`. */
 export const GUARD_NAME = "stamp-ask-conversation";
-
-/** Canonical UUID shape — the ask id must be one, or the map key is meaningless. */
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** What a successful parse of the create result yields. */
 export interface ResolvedAsk {
@@ -75,7 +73,7 @@ export function resolveCreatedAsk(input: ToolHookInput): ResolvedAsk | null {
   const id = (result as { id?: unknown }).id;
   if (typeof id !== "string") return null;
   const askId = id.trim();
-  if (!UUID_PATTERN.test(askId)) return null;
+  if (!UUID_RE.test(askId)) return null;
 
   const rawShortId = (result as { shortId?: unknown }).shortId;
   const shortId = typeof rawShortId === "string" && rawShortId.length > 0 ? rawShortId : undefined;
