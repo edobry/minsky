@@ -68,6 +68,18 @@ minsky session start --task mt#NNNN
 - **A failed fetch or checkout is an error.** Recovery never silently falls back to branching off
   main; the half-built session and its directory are removed and the error surfaces.
 
+## Starting from inside a session workspace
+
+`minsky session start` on the CLI refuses with "Cannot start session from within another session"
+when your shell is inside a session workspace. `cd` to the main checkout and run it again.
+
+The `session_start` MCP tool, and `tasks_dispatch`, do **not** make that check. The MCP server is
+a long-lived process: its own working directory and inherited `PWD` describe where it was last
+(re)started, not where the calling agent is, and the agent's location never reaches the server. A
+check against the server's own location refused calls from agents that were not in any session.
+So over MCP, starting a session for the right task is the caller's responsibility — the server
+cannot tell whether the request came from inside another workspace.
+
 ## Related
 
 - `docs/session-workspace-tools.md` — the session file-access tools.
