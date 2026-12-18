@@ -57,6 +57,12 @@ describe("rootsToRetain", () => {
       })
     ).toEqual(["/failed", "/timedout"]);
   });
+
+  test("an edit-tracked root that timed out is carried in the retained file too", () => {
+    expect(
+      rootsToRetain({ fallbackOrigin: new Set(), failed: [], inconclusive: ["/tracked-timeout"] })
+    ).toEqual(["/tracked-timeout"]);
+  });
 });
 
 describe("selectRoots", () => {

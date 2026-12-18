@@ -179,14 +179,14 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 
 1. Reads stdin JSON, determines state file path from `session_id` and `agent_id`
 2. Reads unique project roots from state file (deduplication via `Set`)
-3. Adds roots retained in `<stateFile>.fallback` (failing fallback roots from an earlier Stop), and — only when no edit-tracked roots exist — the current `cwd` then `CLAUDE_PROJECT_DIR` fallback
+3. Adds roots retained in `<stateFile>.fallback` (failing fallback roots and timed-out roots from an earlier Stop), and — only when no edit-tracked roots exist — the current `cwd` then `CLAUDE_PROJECT_DIR` fallback
 4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise runs the local `tsgo --noEmit` and collects `error TS<n>` lines, with or without a file position. A failure that printed no TS diagnostic is identified by its whole normalized output, so two different unclassified failures never look identical
-   - Fallback-origin roots that still fail are written to `<stateFile>.fallback` (never to the edit-tracked roots file, which would suppress a later Stop's own fallback); ones that timed out stay retained (unverified is not clean); ones now clean, or no longer checkable, are dropped from it
+   - `<stateFile>.fallback` is rewritten each Stop with the fallback-origin roots that still fail plus every root (any origin) whose check timed out — unverified is not clean. Roots now clean, or no longer checkable, are dropped. This file, never the edit-tracked roots file, carries them, because a non-empty edit-tracked file would suppress a later Stop's own `cwd` fallback
 5. If any root failed, computes a signature (sha256 over the sorted roots and their normalized diagnostics) and reads `<stateFile>.repeat.json` (`{signature, count}`):
    - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
    - `count < REPEAT_BOUND` (3): writes the repeat file, emits a block, fire-logs `deny`, exits 2. From the second check on, the reason says "Unchanged error set — check k of 3"
    - `count >= REPEAT_BOUND`: deletes the repeat file (keeps the roots file), emits the unresolved end, fire-logs `warn`, exits 0
-6. If no root failed: deletes the repeat file and the retained-fallback file (unless a fallback root timed out), and deletes the roots file only if no check timed out — an unverified root stays tracked, fire-logs `allow`, exits 0
+6. If no root failed: deletes the roots file and the repeat file (timed-out roots were already carried into `<stateFile>.fallback`), fire-logs `allow`, exits 0
 
 ### Output format
 
@@ -383,7 +383,7 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 
 1. **Exit codes**: edit hook always 0; stop hooks 0 or 2; review hook always 0; merge hook always 0
 2. **JSON output schema**: each hook must emit exactly the schema its event uses — Claude Code parses it. Hooks emitting `hookSpecificOutput` must match that structure exactly; `typecheck-on-stop` uses the Stop schema instead (top-level `decision`/`reason` to block, `continue`/`stopReason`/`systemMessage` for the unresolved end)
-3. **State file paths**: `/tmp/claude-typecheck-roots-${session_id}-${agent_id|main}.txt` — edit writes; stop reads it, deletes it on a clean check, and keeps it on a block or an unresolved end. Failing `cwd`-fallback roots are retained separately in `<roots-file>.fallback` and re-checked alongside the current fallback. Repeat state lives beside it in `<roots-file>.repeat.json`: written on a block, cleared on a clean check and on an unresolved end
+3. **State file paths**: `/tmp/claude-typecheck-roots-${session_id}-${agent_id|main}.txt` — edit writes; stop reads it, deletes it on a clean check, and keeps it on a block or an unresolved end. Failing `cwd`-fallback roots and timed-out roots are retained separately in `<roots-file>.fallback` and re-checked alongside the current fallback. Repeat state lives beside it in `<roots-file>.repeat.json`: written on a block, cleared on a clean check and on an unresolved end
 4. **Session root detection**: `$HOME/.local/state/minsky/sessions/<uuid>/` prefix check
 5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
 6. **Error filtering**: edit hook separates file-local vs cascade errors; stop hook aggregates all

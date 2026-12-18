@@ -245,17 +245,20 @@ export function selectRoots(params: {
 }
 
 /**
- * Fallback-origin roots to keep retained after this Stop: those that failed, and those whose
- * check was inconclusive (timed out) — an unverified root is still a known failure. Roots
- * that passed, or can no longer be checked at all (gone, no tsconfig, no tsgo), are dropped.
+ * Roots to carry in the retained file after this Stop: fallback-origin roots that failed, and
+ * EVERY root whose check was inconclusive (timed out), whatever its origin — unverified is not
+ * clean. The retained file is checked IN ADDITION to the current Stop's own roots, so carrying
+ * a root there never suppresses the cwd fallback the way the edit-tracked file would. Roots
+ * that passed, or can no longer be checked at all, are dropped.
  */
 export function rootsToRetain(params: {
   fallbackOrigin: Set<string>;
   failed: string[];
   inconclusive: string[];
 }): string[] {
-  const keep = new Set([...params.failed, ...params.inconclusive]);
-  return [...params.fallbackOrigin].filter((root) => keep.has(root));
+  const failed = new Set(params.failed);
+  const failedFallback = [...params.fallbackOrigin].filter((root) => failed.has(root));
+  return [...new Set([...failedFallback, ...params.inconclusive])];
 }
 
 function readLines(path: string): string[] {
@@ -396,9 +399,9 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  // No root failed. Clear the tracked roots only if every check actually completed: a root
-  // whose check timed out was not verified, so it stays tracked for the next Stop.
-  if (inconclusive.length === 0) removeIfPresent(stateFile);
+  // No root failed. The edit-tracked roots are cleared; any that timed out were carried into
+  // the retained file above, where they are re-checked without suppressing the cwd fallback.
+  removeIfPresent(stateFile);
   removeIfPresent(repeatFile);
   recordFireLogEntry({
     guardName: GUARD_NAME,
