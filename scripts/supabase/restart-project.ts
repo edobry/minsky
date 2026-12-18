@@ -63,19 +63,14 @@ import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 import { parse as parseYaml } from "yaml";
+import { DEFAULT_PROJECT_REF, MANAGEMENT_API_BASE } from "../lib/supavisor-metrics";
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-/**
- * Default Supabase project ref for Minsky (dev 2).
- * This is a non-secret project identifier — also declared in justfile:
- *   PROJECT_REF := "yvkkrpyjhoiilmizlnac"  # minsky (dev 2)
- */
-const DEFAULT_PROJECT_REF = "yvkkrpyjhoiilmizlnac";
-
-const MANAGEMENT_API_BASE = "https://api.supabase.com";
+// DEFAULT_PROJECT_REF (non-secret Minsky project identifier, also declared in the
+// justfile) and MANAGEMENT_API_BASE are defined once in the lib and imported above.
 
 // ---------------------------------------------------------------------------
 // Argument parsing
