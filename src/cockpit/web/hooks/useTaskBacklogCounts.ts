@@ -14,16 +14,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { useProject } from "../lib/project-context";
-
-interface TaskListItem {
-  id: string;
-  title: string;
-  status: string;
-}
-
-interface TaskListResponse {
-  tasks: TaskListItem[];
-}
+import { fetchTaskList } from "../lib/tasks-client";
 
 export interface BacklogCounts {
   todo: number;
@@ -31,13 +22,10 @@ export interface BacklogCounts {
 }
 
 async function fetchBacklogCounts(queryParam?: { project: string }): Promise<BacklogCounts> {
-  const qs = queryParam ? `?project=${encodeURIComponent(queryParam.project)}` : "";
-  const res = await fetch(`/api/tasks${qs}`);
-  if (!res.ok) throw new Error(`tasks API: ${res.status}`);
-  const body = (await res.json()) as TaskListResponse;
+  const tasks = await fetchTaskList(queryParam);
   let todo = 0;
   let planning = 0;
-  for (const t of body.tasks) {
+  for (const t of tasks) {
     if (t.status === "TODO") todo++;
     else if (t.status === "PLANNING") planning++;
   }
