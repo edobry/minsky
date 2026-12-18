@@ -22,6 +22,14 @@
  * A rename is read as a delete plus an add, so IDs a file carries into scope
  * (for example by moving into `docs/`) are checked too.
  *
+ * In a MERGE commit, "added" means added relative to BOTH parents. `--cached`
+ * compares the index to HEAD, the first parent only, so every line the merged-in
+ * branch brings with it would otherwise read as new: merging `main` into a task
+ * branch was blocked whenever main had gained a docs line citing a task ID. When
+ * `MERGE_HEAD` exists the index is also diffed against it, and a line is reported
+ * only if both diffs add it. A line written while resolving a conflict is in
+ * neither parent, so it is still caught.
+ *
  * Override: `MINSKY_HOOK_OVERRIDE=doc-task-id-check` (or `all`), the canonical
  * form shared with the hook dispatcher.
  */
@@ -105,6 +113,38 @@ export function findAddedTaskIds(diffText: string): DocTaskIdViolation[] {
   return violations;
 }
 
+/**
+ * Pure: keep only the violations that are also present in `otherParent` — the
+ * same file and the same line of the new (index) version. Both inputs diff the
+ * same index, so the new-side line numbers are directly comparable.
+ */
+export function keepViolationsAddedVsBothParents(
+  vsHead: DocTaskIdViolation[],
+  vsMergeHead: DocTaskIdViolation[]
+): DocTaskIdViolation[] {
+  const alsoNew = new Set(vsMergeHead.map((v) => `${v.filePath}:${v.line}`));
+  return vsHead.filter((v) => alsoNew.has(`${v.filePath}:${v.line}`));
+}
+
+const DOC_DIFF_ARGS =
+  "-U0 --no-color --no-renames --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/ -- '*.md'";
+
+/** True when the repository at `projectRoot` is in the middle of a merge. */
+async function isMergeInProgress(projectRoot: string): Promise<boolean> {
+  try {
+    const result = await execGitWithTimeout("rev-parse", "rev-parse -q --verify MERGE_HEAD", {
+      workdir: projectRoot,
+      timeout: 15000,
+    });
+    return result.stdout.toString().trim().length > 0;
+  } catch {
+    // intentional-swallow: `--verify` exits non-zero when MERGE_HEAD is absent,
+    // which is the ordinary non-merge commit. Treating any failure as "not a
+    // merge" keeps the stricter HEAD-only check, never a weaker one.
+    return false;
+  }
+}
+
 export interface DocTaskIdCheckResult {
   success: boolean;
   message: string;
@@ -127,12 +167,22 @@ export async function runDocTaskIdCheck(projectRoot: string): Promise<DocTaskIdC
   }
 
   try {
-    const diff = await execGitWithTimeout(
-      "diff",
-      "diff --cached -U0 --no-color --no-renames --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/ -- '*.md'",
-      { workdir: projectRoot, timeout: 15000 }
-    );
-    const violations = findAddedTaskIds(diff.stdout.toString());
+    const diff = await execGitWithTimeout("diff", `diff --cached ${DOC_DIFF_ARGS}`, {
+      workdir: projectRoot,
+      timeout: 15000,
+    });
+    let violations = findAddedTaskIds(diff.stdout.toString());
+    if (violations.length > 0 && (await isMergeInProgress(projectRoot))) {
+      const vsMergeHead = await execGitWithTimeout(
+        "diff",
+        `diff --cached MERGE_HEAD ${DOC_DIFF_ARGS}`,
+        { workdir: projectRoot, timeout: 15000 }
+      );
+      violations = keepViolationsAddedVsBothParents(
+        violations,
+        findAddedTaskIds(vsMergeHead.stdout.toString())
+      );
+    }
     if (violations.length === 0) {
       return { success: true, message: "Doc task-ID check passed", exitCode: 0 };
     }
