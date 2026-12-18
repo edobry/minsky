@@ -1,0 +1,6 @@
+services:
+  main:
+    volumes:
+      - "/Users/edobry/minsky-harbor/pilot/allocator/libjemalloc.so.2:/opt/minsky-compat/libjemalloc.so.2:ro"
+    environment:
+      LD_LIBRARY_PATH: /opt/minsky-compat

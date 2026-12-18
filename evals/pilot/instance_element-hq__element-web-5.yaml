@@ -1,0 +1,10 @@
+schema_version: 2
+n_samples: 1
+n_concurrent_trials: 2
+agents:
+  - name: nop
+  - name: oracle
+environment:
+  type: docker
+tasks:
+  - path: suite/v2/tasks/instance_element-hq__element-web-5dfde12c1c1c0b6e48f17e3405468593e39d9492-vnan

@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+ok=0
+while read -r path; do
+    task=$(basename "$path")
+    (cd suite/v2 && grep -F "tasks/$task/" SHA256SUMS | shasum -a 256 -c - >/dev/null)
+    label=$(echo "$task" |cut -c1-34)
+    job=$(grep -F "pair-$label-" pilot/pairs.jobs |tail -1)
+    test -n "$job" || exit 1
+    job="jobs/$job"
+    jq -e --arg task "$path" '.tasks[0].path==$task' "$job/config.json" >/dev/null
+    jq -e '.finished_at != null and .stats.n_errored_trials == 0 and .stats.n_completed_trials == 2 and .stats.evals.nop__adhoc.metrics[0].mean == 0 and .stats.evals.oracle__adhoc.metrics[0].mean == 1' "$job/result.json" >/dev/null
+    for dir in "$job"/instance*; do
+        jq -e '.reward_valid and .exception_info == null' "$dir/result.json" >/dev/null
+        jq -e '.tests | length > 0' "$dir/verifier/output.json" >/dev/null
+    done
+    ok=$((ok+1))
+    echo "$label checked"
+done <pilot/screen.paths
+test "$ok" = 4

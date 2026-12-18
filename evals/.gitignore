@@ -1,0 +1,40 @@
+# Raw trial records, logs and local environments stay out of version control.
+.venv/
+__pycache__/
+jobs/
+suite/
+*.log
+*.so
+*.so.*
+pilot/images/
+pilot/dev/local/
+pilot/*.job
+pilot/*.jobs
+pilot/*.memory
+pilot/*.paths
+!pilot/screen.paths
+pilot/latest.job
+pilot/matrix/
+
+# Vendored binaries and toolchains, restored locally rather than committed.
+pilot/dev/bun
+pilot/dev/compiler*
+!pilot/dev/compiler.json
+pilot/dev/arm/
+pilot/allocator/*.tar.*
+pilot/allocator/*.orig.*
+
+# Local Minsky fixture state: a bun cache, a nested git checkout and a
+# database record that carries a connection credential.
+pilot/check-init/home/
+pilot/check-init/repo/
+pilot/check-init/db*
+
+# Editor backups of files that are already in this tree.
+.backup-*/
+
+# Raw run output: streamed agent transcripts, stderr and monitoring samples.
+pilot/dev/memory
+pilot/dev/probe.jsonl
+pilot/probe*/result.jsonl
+pilot/probe*/result.stderr

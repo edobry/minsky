@@ -1,0 +1,16 @@
+schema_version: 2
+n_samples: 1
+n_concurrent_trials: 2
+agents:
+- import_path: agent.adapter:HaikuStock
+  n_concurrent: 1
+  concurrency_group: claude
+- import_path: agent.adapter:LunaStock
+  n_concurrent: 1
+  concurrency_group: codex
+environment:
+  type: docker
+  extra_docker_compose:
+  - /Users/edobry/minsky-harbor/pilot/allocator/compose.yaml
+tasks:
+- path: suite/v2/tasks/instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e

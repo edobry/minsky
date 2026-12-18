@@ -236,6 +236,9 @@ export default [
       // that `eslint .` would otherwise lint, blocking every commit (mt#2541). No
       // legitimate `target` source dir is tracked, so the broad glob is safe.
       "**/target/**",
+      // The Harbor benchmark harness is a Python project; its one Bun report script
+      // (evals/pilot/summary.ts) is not part of Minsky's TypeScript build.
+      "evals/**",
       // Generated Slidev talk-deck build snapshot (committed for Railway serving;
       // regenerate via `cd services/site && bun run build:talks`)
       "services/site/public/talks/**",

@@ -1,0 +1,9 @@
+set -eu
+tar xjf /work/jemalloc_5.2.1.orig.tar.bz2 -C /tmp
+cd /tmp/jemalloc-5.2.1
+CFLAGS="-O1" ./configure --with-lg-vaddr=57 --disable-static --disable-doc
+make -j7 lib/libjemalloc.so.2
+cp lib/libjemalloc.so.2 /work/candidate.so
+LD_LIBRARY_PATH=$PWD/lib redis-server --version
+LD_LIBRARY_PATH=$PWD/lib redis-cli --version
+cp lib/libjemalloc.so.2 /work/

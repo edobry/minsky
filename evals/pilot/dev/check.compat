@@ -1,0 +1,374 @@
+node_modules/@peculiar/webcrypto/index.d.ts(4,10): error TS2416: Property 'randomUUID' in type 'Crypto' is not assignable to the same property in base type 'Crypto'.
+  Type '() => string' is not assignable to type '() => `${string}-${string}-${string}-${string}-${string}`'.
+    Type 'string' is not assignable to type '`${string}-${string}-${string}-${string}-${string}`'.
+node_modules/@types/css-font-loading-module/index.d.ts(22,9): error TS2717: Subsequent property declarations must have the same type.  Property 'display' must be of type 'FontDisplay', but here has type 'string'.
+node_modules/@types/css-font-loading-module/index.d.ts(42,9): error TS2717: Subsequent property declarations must have the same type.  Property 'display' must be of type 'FontDisplay', but here has type 'string'.
+node_modules/@types/css-font-loading-module/index.d.ts(49,9): error TS2717: Subsequent property declarations must have the same type.  Property 'onloading' must be of type '(this: FontFaceSet, ev: FontFaceSetLoadEvent) => any', but here has type '(this: FontFaceSet, event: Event) => any'.
+node_modules/@types/css-font-loading-module/index.d.ts(50,9): error TS2717: Subsequent property declarations must have the same type.  Property 'onloadingdone' must be of type '(this: FontFaceSet, ev: FontFaceSetLoadEvent) => any', but here has type '(this: FontFaceSet, event: Event) => any'.
+node_modules/@types/css-font-loading-module/index.d.ts(51,9): error TS2717: Subsequent property declarations must have the same type.  Property 'onloadingerror' must be of type '(this: FontFaceSet, ev: FontFaceSetLoadEvent) => any', but here has type '(this: FontFaceSet, event: Event) => any'.
+node_modules/@types/css-font-loading-module/index.d.ts(91,9): error TS2403: Subsequent variable declarations must have the same type.  Variable 'FontFace' must be of type '{ new (family: string, source: string | BufferSource, descriptors?: FontFaceDescriptors): FontFace; prototype: FontFace; }', but here has type '{ new (family: string, source: string | BinaryData, descriptors?: FontFaceDescriptors): FontFace; prototype: FontFace; }'.
+node_modules/@types/jsdom/base.d.ts(194,18): error TS2411: Property '["Infinity"]' of type 'number' is not assignable to 'number' index type 'Window'.
+node_modules/@types/jsdom/base.d.ts(195,18): error TS2411: Property '["NaN"]' of type 'number' is not assignable to 'number' index type 'Window'.
+node_modules/@types/node/buffer.d.ts(532,19): error TS2430: Interface 'Buffer' incorrectly extends interface 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/@types/node/globals.d.ts(72,13): error TS2403: Subsequent variable declarations must have the same type.  Variable 'AbortSignal' must be of type '{ new (): AbortSignal; prototype: AbortSignal; abort(reason?: any): AbortSignal; any(signals: AbortSignal[]): AbortSignal; timeout(milliseconds: number): AbortSignal; }', but here has type '{ new (): AbortSignal; prototype: AbortSignal; abort(reason?: any): AbortSignal; timeout(milliseconds: number): AbortSignal; }'.
+node_modules/@types/node/module.d.ts(106,13): error TS2386: Overload signatures must all be optional or required.
+node_modules/@types/react/global.d.ts(35,11): error TS2430: Interface 'HTMLAudioElement' incorrectly extends interface 'HTMLMediaElement'.
+  The types returned by 'setSinkId(...)' are incompatible between these types.
+    Type 'void' is not assignable to type 'Promise<void>'.
+node_modules/@types/react/global.d.ts(93,11): error TS2430: Interface 'HTMLVideoElement' incorrectly extends interface 'HTMLMediaElement'.
+  The types returned by 'setSinkId(...)' are incompatible between these types.
+    Type 'void' is not assignable to type 'Promise<void>'.
+node_modules/gl-matrix/index.d.ts(93,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(124,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(354,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(599,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(895,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(1463,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(1870,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(2211,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(2540,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/gl-matrix/index.d.ts(2897,15): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+node_modules/matrix-js-sdk/src/@types/global.d.ts(97,37): error TS2304: Cannot find name 'RTCRtpCodecCapability'.
+node_modules/matrix-js-sdk/src/crypto/CrossSigning.ts(696,57): error TS2345: Argument of type 'Buffer' is not assignable to parameter of type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/CrossSigning.ts(710,70): error TS2345: Argument of type 'Buffer' is not assignable to parameter of type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/aes.ts(52,32): error TS2345: Argument of type 'Uint8Array<ArrayBufferLike>' is not assignable to parameter of type 'ArrayBufferView<ArrayBuffer>'.
+  Types of property 'buffer' are incompatible.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/aes.ts(66,13): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'BufferSource'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/aes.ts(94,64): error TS2345: Argument of type 'Uint8Array<ArrayBufferLike>' is not assignable to parameter of type 'BufferSource'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/aes.ts(101,13): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'BufferSource'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/aes.ts(112,57): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'Uint8Array<ArrayBufferLike>' is not assignable to parameter of type 'BufferSource'.
+      Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+        Types of property 'buffer' are incompatible.
+          Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+            Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+              Types of property '[Symbol.toStringTag]' are incompatible.
+                Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/dehydration.ts(78,65): error TS2345: Argument of type 'Buffer' is not assignable to parameter of type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/dehydration.ts(158,67): error TS2345: Argument of type 'Buffer' is not assignable to parameter of type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/index.ts(1191,53): error TS2345: Argument of type 'Buffer' is not assignable to parameter of type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/index.ts(1207,73): error TS2345: Argument of type 'Buffer' is not assignable to parameter of type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/olmlib.ts(546,24): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'ArrayBuffer | Uint8Array<ArrayBufferLike>' is not assignable to parameter of type '{ [Symbol.toPrimitive](hint: "string"): string; } | WithImplicitCoercion<string>'.
+      Type 'ArrayBuffer' is not assignable to type '{ [Symbol.toPrimitive](hint: "string"): string; } | WithImplicitCoercion<string>'.
+node_modules/matrix-js-sdk/src/crypto/olmlib.ts(564,5): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/recoverykey.ts(33,35): error TS2345: Argument of type 'Buffer' is not assignable to parameter of type 'number[] | Uint8Array<ArrayBufferLike>'.
+  Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+    The types returned by 'slice(...).buffer' are incompatible between these types.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/verification/QRCode.ts(282,34): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/verification/QRCode.ts(282,39): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/verification/QRCode.ts(287,34): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/verification/QRCode.ts(287,39): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/verification/QRCode.ts(292,34): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/verification/QRCode.ts(292,39): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/verification/QRCode.ts(297,34): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/crypto/verification/QRCode.ts(297,39): error TS2322: Type 'Buffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+  The types returned by 'slice(...).buffer' are incompatible between these types.
+    Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+      Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+        Types of property '[Symbol.toStringTag]' are incompatible.
+          Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/http-api/fetch.ts(291,40): error TS2322: Type 'string' is not assignable to type 'ResponseType<T, O>'.
+node_modules/matrix-js-sdk/src/http-api/index.ts(147,85): error TS2339: Property 'json' does not exist on type 'TypedResponse<UploadResponse> | UploadResponse'.
+  Property 'json' does not exist on type 'UploadResponse'.
+node_modules/matrix-js-sdk/src/models/beacon.ts(34,5): error TS2300: Duplicate identifier '[BeaconEvent.Destroy]'.
+node_modules/matrix-js-sdk/src/models/beacon.ts(36,5): error TS2300: Duplicate identifier '[BeaconEvent.Destroy]'.
+node_modules/matrix-js-sdk/src/rendezvous/channels/MSC3903ECDHv1RendezvousChannel.ts(63,52): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'Uint8Array<ArrayBufferLike>' is not assignable to parameter of type 'BufferSource'.
+      Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+        Types of property 'buffer' are incompatible.
+          Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+            Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+              Types of property '[Symbol.toStringTag]' are incompatible.
+                Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/rendezvous/channels/MSC3903ECDHv1RendezvousChannel.ts(215,17): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'BufferSource'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+node_modules/matrix-js-sdk/src/webrtc/call.ts(1997,13): error TS2741: Property 'toJSON' is missing in type 'RTCSessionDescriptionInit' but required in type 'RTCSessionDescription'.
+node_modules/matrix-js-sdk/src/webrtc/call.ts(1999,13): error TS2741: Property 'toJSON' is missing in type 'RTCSessionDescriptionInit' but required in type 'RTCSessionDescription'.
+node_modules/matrix-js-sdk/src/webrtc/callFeed.ts(278,45): error TS2345: Argument of type 'Float32Array<ArrayBufferLike>' is not assignable to parameter of type 'Float32Array<ArrayBuffer>'.
+  Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+    Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+      Types of property '[Symbol.toStringTag]' are incompatible.
+        Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/@types/global.d.ts(19,8): error TS6137: Cannot import type declaration files. Consider importing 'css-font-loading-module' instead of '@types/css-font-loading-module'.
+src/@types/global.d.ts(20,8): error TS6137: Cannot import type declaration files. Consider importing 'modernizr' instead of '@types/modernizr'.
+src/@types/global.d.ts(155,15): error TS2430: Interface 'HTMLAudioElement' incorrectly extends interface 'HTMLMediaElement'.
+  The types returned by 'setSinkId(...)' are incompatible between these types.
+    Type 'void' is not assignable to type 'Promise<void>'.
+src/@types/global.d.ts(162,15): error TS2430: Interface 'HTMLVideoElement' incorrectly extends interface 'HTMLMediaElement'.
+  The types returned by 'setSinkId(...)' are incompatible between these types.
+    Type 'void' is not assignable to type 'Promise<void>'.
+src/SlashCommands.tsx(1263,65): error TS1501: This regular expression flag is only available when targeting 'es2018' or later.
+src/audio/Playback.ts(269,65): error TS2345: Argument of type 'HTMLAudioElement' is not assignable to parameter of type 'HTMLMediaElement'.
+  The types returned by 'setSinkId(...)' are incompatible between these types.
+    Type 'void' is not assignable to type 'Promise<void>'.
+src/audio/VoiceMessageRecording.ts(89,33): error TS2345: Argument of type 'ArrayBufferLike' is not assignable to parameter of type 'ArrayBuffer'.
+  Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+    Types of property '[Symbol.toStringTag]' are incompatible.
+      Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/audio/VoiceMessageRecording.ts(106,27): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'BlobPart'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/audio/VoiceMessageRecording.ts(146,9): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'Uint8Array<ArrayBuffer>'.
+  Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+    Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+      Types of property '[Symbol.toStringTag]' are incompatible.
+        Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/components/views/dialogs/RoomUpgradeWarningDialog.tsx(61,26): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+src/components/views/elements/ImageView.tsx(104,27): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+src/components/views/elements/ImageView.tsx(106,17): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+src/rageshake/submit-rageshake.ts(192,17): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'Uint8Array<ArrayBuffer>'.
+  Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+    Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+      Types of property '[Symbol.toStringTag]' are incompatible.
+        Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/utils/MegolmExportEncryption.ts(80,72): error TS2345: Argument of type 'Uint8Array<ArrayBufferLike>' is not assignable to parameter of type 'BufferSource'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/utils/MegolmExportEncryption.ts(93,17): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'BufferSource'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/utils/MegolmExportEncryption.ts(208,17): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'BufferSource'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/utils/exportUtils/PlainTextExport.ts(50,53): error TS1501: This regular expression flag is only available when targeting 'es2018' or later.
+src/utils/location/parseGeoUri.ts(36,5): error TS2741: Property 'toJSON' is missing in type '{ latitude: number; longitude: number; altitude: number; accuracy: number; altitudeAccuracy: undefined; heading: undefined; speed: undefined; }' but required in type 'GeolocationCoordinates'.
+src/voice-broadcast/audio/VoiceBroadcastRecorder.ts(106,13): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'Uint8Array<ArrayBuffer>'.
+  Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+    Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+      Types of property '[Symbol.toStringTag]' are incompatible.
+        Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/voice-broadcast/audio/VoiceBroadcastRecorder.ts(115,9): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'Uint8Array<ArrayBuffer>'.
+  Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+    Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+      Types of property '[Symbol.toStringTag]' are incompatible.
+        Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+src/voice-broadcast/models/VoiceBroadcastRecording.ts(252,23): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'BlobPart'.
+  Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+test/Image-test.ts(43,35): error TS2322: Type 'Buffer' is not assignable to type 'BlobPart'.
+  Type 'Buffer' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+test/Image-test.ts(48,35): error TS2322: Type 'Buffer' is not assignable to type 'BlobPart'.
+  Type 'Buffer' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+test/Image-test.ts(53,35): error TS2322: Type 'Buffer' is not assignable to type 'BlobPart'.
+  Type 'Buffer' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+test/Image-test.ts(58,35): error TS2322: Type 'Buffer' is not assignable to type 'BlobPart'.
+  Type 'Buffer' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+test/Image-test.ts(63,35): error TS2322: Type 'Buffer' is not assignable to type 'BlobPart'.
+  Type 'Buffer' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+test/Image-test.ts(69,35): error TS2322: Type 'Buffer' is not assignable to type 'BlobPart'.
+  Type 'Buffer' is not assignable to type 'ArrayBufferView<ArrayBuffer>'.
+    Types of property 'buffer' are incompatible.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+test/audio/VoiceMessageRecording-test.ts(128,44): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/components/structures/PipContainer-test.tsx(26,27): error TS2307: Cannot find module '@testing-library/user-event/dist/types/setup/setup' or its corresponding type declarations.
+test/components/views/messages/MPollBody-test.tsx(1190,16): error TS2352: Conversion of type '{ currentState: { maySendRedactionForEvent: (_evt: MatrixEvent, userId: string) => userId is "@me:example.com"; }; }' to type 'Room' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type '{ currentState: { maySendRedactionForEvent: (_evt: MatrixEvent, userId: string) => userId is "@me:example.com"; }; }' is missing the following properties from type 'Room': reEmitter, txnToEvent, notificationCounts, threadNotifications, and 165 more.
+test/setup/setupManualMocks.ts(77,1): error TS2322: Type 'typeof TextEncoder' is not assignable to type '{ new (): TextEncoder; prototype: TextEncoder; }'.
+  The types of 'prototype.encode(...)' are incompatible between these types.
+    Type 'Uint8Array<ArrayBufferLike>' is not assignable to type 'Uint8Array<ArrayBuffer>'.
+      Type 'ArrayBufferLike' is not assignable to type 'ArrayBuffer'.
+        Type 'SharedArrayBuffer' is not assignable to type 'ArrayBuffer'.
+          Types of property '[Symbol.toStringTag]' are incompatible.
+            Type '"SharedArrayBuffer"' is not assignable to type '"ArrayBuffer"'.
+test/test-utils/beacon.ts(116,5): error TS2322: Type '{ toJSON?: () => any; accuracy: number; latitude: number; longitude: number; altitude: number; altitudeAccuracy: number; heading: number; speed: number; }' is not assignable to type 'GeolocationCoordinates'.
+  Property 'toJSON' is optional in type '{ toJSON?: () => any; accuracy: number; latitude: number; longitude: number; altitude: number; altitudeAccuracy: number; heading: number; speed: number; }' but required in type 'GeolocationCoordinates'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(82,44): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(83,44): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(87,44): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(160,48): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(168,48): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(169,48): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(177,48): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(178,48): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(179,48): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(215,48): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+test/voice-broadcast/audio/VoiceBroadcastRecorder-test.ts(219,48): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBuffer'.
+  Types of property '[Symbol.toStringTag]' are incompatible.
+    Type '"Uint8Array"' is not assignable to type '"ArrayBuffer"'.
+../compiler/lib/lib.dom.d.ts(17188,11): error TS2430: Interface 'HTMLAudioElement' incorrectly extends interface 'HTMLMediaElement'.
+  The types returned by 'setSinkId(...)' are incompatible between these types.
+    Type 'void' is not assignable to type 'Promise<void>'.
+../compiler/lib/lib.dom.d.ts(21717,11): error TS2430: Interface 'HTMLVideoElement' incorrectly extends interface 'HTMLMediaElement'.
+  The types returned by 'setSinkId(...)' are incompatible between these types.
+    Type 'void' is not assignable to type 'Promise<void>'.
+../compiler/lib/lib.esnext.intl.d.ts(26,135): error TS2552: Cannot find name 'DateTimeRangeFormatPart'. Did you mean 'DateTimeFormatPart'?
