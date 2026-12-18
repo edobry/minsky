@@ -31,41 +31,12 @@
 import "reflect-metadata";
 import { randomUUID } from "crypto";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-
-async function getDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Verification requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Verification requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Verification requires an initialized Postgres database connection.");
-  }
-
-  return connection as PostgresJsDatabase;
-}
+import { bootstrapDb } from "./lib/backfill-common";
 
 async function main(): Promise<void> {
   let db: PostgresJsDatabase;
   try {
-    db = await getDb();
+    db = await bootstrapDb("Verification");
   } catch (err) {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."

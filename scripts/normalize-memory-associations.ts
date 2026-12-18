@@ -45,50 +45,11 @@ import "reflect-metadata";
 import { writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
-import type { MemoryServiceSurface, MemoryServiceDb } from "@minsky/domain/memory/memory-service";
 import { isKnownAssociationType, removeAssociationKeys } from "@minsky/domain/memory/associations";
 import { listEveryMemory } from "./lib/list-every-memory";
+import { buildMemoryService } from "./lib/memory-service";
 
 const TASK_ID_RE = /^(?:mt|md|gh)#\d+$/;
-
-async function buildMemoryService(): Promise<MemoryServiceSurface> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-  const { createEmbeddingServiceFromConfig } = await import(
-    "@minsky/domain/ai/embedding-service-factory"
-  );
-  const { createVectorStorageForDomain } = await import(
-    "@minsky/domain/storage/vector/vector-storage-factory"
-  );
-  const { MemoryService } = await import("@minsky/domain/memory");
-
-  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Normalization requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Normalization requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Normalization requires an initialized Postgres database connection.");
-  }
-
-  return new MemoryService({
-    db: connection as MemoryServiceDb,
-    vectorStorage: await createVectorStorageForDomain("memory", 1536, persistence),
-    embeddingService: await createEmbeddingServiceFromConfig(),
-  });
-}
 
 /**
  * Strip an id down to the token that would actually appear in prose.
@@ -211,7 +172,7 @@ export function writeSnapshotExclusive(path: string, snapshot: unknown): string 
 async function main() {
   const execute = process.argv.includes("--execute");
 
-  const memoryService = await buildMemoryService();
+  const memoryService = await buildMemoryService("Normalization");
   // Census, not a page: this script decides a WRITE set from what it sees, so a capped read
   // would report a clean result over a fraction of the corpus (mt#4783). Throws on a short scan.
   const all = await listEveryMemory(memoryService);

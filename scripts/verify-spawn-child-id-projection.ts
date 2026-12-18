@@ -32,12 +32,11 @@
 import "reflect-metadata";
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 // collectChildAgentSessionIds already returns ids in the transcript-side
 // (`agent-`-prefixed) form, so this script compares them to
 // `agent_transcripts.agent_session_id` directly rather than re-normalizing.
 import { collectChildAgentSessionIds } from "@minsky/domain/transcripts/turn-extractor";
-import { parseIntFlag } from "./lib/backfill-common";
+import { bootstrapDb, parseIntFlag } from "./lib/backfill-common";
 
 const DEFAULT_SAMPLE = 40;
 
@@ -53,29 +52,6 @@ interface ProjectionReport {
   childTranscriptIngested: number;
   wouldResolveAnUnresolvedRow: number;
   multiSpawnTurnsResolvingToDistinctChildren: number;
-}
-
-async function getDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-
-  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("This verification requires a SQL-capable persistence provider (Postgres).");
-  }
-  const sqlProvider = persistence as SqlCapablePersistenceProvider;
-  const connection = await sqlProvider.getDatabaseConnection();
-  if (!connection)
-    throw new Error("This verification requires an initialized Postgres connection.");
-  return connection as PostgresJsDatabase;
 }
 
 /** Conversations that dispatched agents whose child is still unresolved today. */
@@ -177,7 +153,7 @@ async function main(): Promise<void> {
 
   let db: PostgresJsDatabase;
   try {
-    db = await getDb();
+    db = await bootstrapDb("This verification");
   } catch (err) {
     console.error("SKIP: Postgres not available in this environment.");
     console.error(err instanceof Error ? err.message : String(err));

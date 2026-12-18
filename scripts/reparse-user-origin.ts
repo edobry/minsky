@@ -49,6 +49,7 @@ import "reflect-metadata";
 
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { sql } from "drizzle-orm";
+import { bootstrapDb } from "./lib/backfill-common";
 
 /** Affected-session count measured full-corpus 2026-09-01 (mt#4877 §Context). */
 const EXPECTED_SESSIONS = 230;
@@ -89,42 +90,6 @@ export function parseArgs(argv: string[]): Args {
     throw new Error(`--page-size must be a positive number, got: ${pageArg}`);
   }
   return { execute, afterId, pageSize };
-}
-
-/**
- * Duck-typed persistence guard, matching `backfill-agent-transcript-turns.ts`:
- * an `instanceof` against a dynamically-imported class false-negatives under the
- * dual-package hazard, so check for the capability this script needs instead.
- */
-interface SqlCapablePersistence {
-  getDatabaseConnection: () => Promise<PostgresJsDatabase | null>;
-}
-
-async function bootstrapDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-
-  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  const isSqlCapable = (p: unknown): p is SqlCapablePersistence =>
-    !!p &&
-    !!(p as { capabilities?: { sql?: boolean } }).capabilities?.sql &&
-    typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
-
-  if (!isSqlCapable(persistence)) {
-    throw new Error("reparse-user-origin requires a SQL-capable persistence provider (Postgres).");
-  }
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("reparse-user-origin requires an initialized Postgres database connection.");
-  }
-  return connection;
 }
 
 interface PageRow {
@@ -191,7 +156,7 @@ async function originDistribution(db: PostgresJsDatabase): Promise<Record<string
 
 async function main(): Promise<void> {
   const { execute, afterId, pageSize } = parseArgs(process.argv.slice(2));
-  const db = await bootstrapDb();
+  const db = await bootstrapDb("reparse-user-origin");
 
   console.log(`reparse-user-origin ${execute ? "(EXECUTE)" : "(dry-run)"}`);
   if (afterId) console.log(`  resuming after session id: ${afterId}`);

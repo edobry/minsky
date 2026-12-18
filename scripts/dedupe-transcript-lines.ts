@@ -40,36 +40,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import type { AgentSessionId } from "@minsky/domain/transcripts/transcript-source";
-
-/** Canonical script DB bootstrap — mirrors scripts/backfill-minsky-session-links.ts. */
-async function getDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Dedupe requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Dedupe requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Dedupe requires an initialized Postgres database connection.");
-  }
-  return connection as PostgresJsDatabase;
-}
+import { bootstrapDb } from "./lib/backfill-common";
 
 export interface TranscriptLine {
   uuid?: unknown;
@@ -122,7 +93,7 @@ async function main() {
 
   let db: PostgresJsDatabase;
   try {
-    db = await getDb();
+    db = await bootstrapDb("Dedupe");
   } catch (err) {
     console.error("SKIP: failed to initialize DB connection.");
     console.error(getErrorMessage(err));
