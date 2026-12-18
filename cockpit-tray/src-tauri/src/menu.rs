@@ -150,16 +150,6 @@ pub(crate) fn init_zoom_state(app: &tauri::App<Wry>) {
     app.manage(ZoomLevel(Mutex::new(1.0)));
 }
 
-/// Build the tray dropdown menu + macOS application menu and wire their event
-/// handlers. Registers `StatusMenuItem`, `BuildMenuItem`, and `UptimeMenuItem`
-/// as managed state so the supervisor loop (which runs on a separate OS
-/// thread, spawned afterward by `supervisor::spawn`) can push status text to
-/// them. Called once from `main()`'s setup closure, after `init_zoom_state`
-/// and `hotkey::register` -- `hotkey_registered` reflects whether the OS
-/// actually accepted the summon-hotkey binding, so the "Open Cockpit" label
-/// can advertise the shortcut only when it will actually fire (PR #2051
-/// review R1: a label advertising a hotkey that silently failed to register
-/// would mislead users).
 /// One position in the tray dropdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuSlot {
@@ -196,6 +186,16 @@ fn menu_layout() -> Vec<MenuSlot> {
     slots
 }
 
+/// Build the tray dropdown menu + macOS application menu and wire their event
+/// handlers. Registers `StatusMenuItem`, `BuildMenuItem`, and `UptimeMenuItem`
+/// as managed state so the supervisor loop (which runs on a separate OS
+/// thread, spawned afterward by `supervisor::spawn`) can push status text to
+/// them. Called once from `main()`'s setup closure, after `init_zoom_state`
+/// and `hotkey::register` -- `hotkey_registered` reflects whether the OS
+/// actually accepted the summon-hotkey binding, so the "Open Cockpit" label
+/// can advertise the shortcut only when it will actually fire (PR #2051
+/// review R1: a label advertising a hotkey that silently failed to register
+/// would mislead users).
 pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Result<()> {
     // One status + uptime line PER REGISTERED DAEMON (mt#3815), built from
     // `DaemonId::ALL` so the dropdown cannot silently omit an entry the
@@ -813,32 +813,39 @@ mod tests {
         }
     }
 
+    /// The whole dropdown, slot for slot, built independently of `menu_layout`
+    /// from `DaemonId::ALL` order: the Open items, one separated group per
+    /// daemon in registry order, then a separator and Quit (mt#5422). Asserting
+    /// the full sequence, rather than finding each group on its own, also
+    /// catches groups emitted out of registry order and a dropped header,
+    /// footer or separator.
+    #[test]
+    fn each_daemon_has_its_lines_and_controls_together() {
+        let mut expected = vec![MenuSlot::OpenWindow, MenuSlot::OpenBrowser];
+        for id in DaemonId::ALL {
+            expected.push(MenuSlot::Separator);
+            expected.push(MenuSlot::Status(id));
+            if id == DaemonId::Cockpit {
+                expected.push(MenuSlot::Build);
+            }
+            expected.push(MenuSlot::Uptime(id));
+            expected.push(MenuSlot::Lifecycle(id));
+        }
+        expected.push(MenuSlot::Separator);
+        expected.push(MenuSlot::Quit);
+        assert_eq!(menu_layout(), expected);
+        // The registry order itself, so the expectation above cannot drift with
+        // a reorder of `DaemonId::ALL` that nobody meant.
+        assert_eq!(
+            DaemonId::ALL,
+            [DaemonId::Cockpit, DaemonId::Mcp, DaemonId::Reviewer]
+        );
+    }
+
     /// The exact names the operator picked — ask#9153, answered 2026-08-22:
     /// "Cockpit daemon / MCP daemon", no role gloss. Pinned separately from the
     /// property above, which on its own would happily accept "Daemon A" and
     /// "Daemon B".
-    #[test]
-    fn each_daemon_has_its_lines_and_controls_together() {
-        let layout = menu_layout();
-        for id in DaemonId::ALL {
-            let at = layout
-                .iter()
-                .position(|s| *s == MenuSlot::Status(id))
-                .expect("every daemon has a status line");
-            let mut group = vec![MenuSlot::Status(id)];
-            if id == DaemonId::Cockpit {
-                group.push(MenuSlot::Build);
-            }
-            group.push(MenuSlot::Uptime(id));
-            group.push(MenuSlot::Lifecycle(id));
-            assert_eq!(layout[at..at + group.len()], group[..], "{id:?}");
-            assert_eq!(layout[at - 1], MenuSlot::Separator, "{id:?} starts a group");
-        }
-        assert_eq!(layout.first(), Some(&MenuSlot::OpenWindow));
-        assert_eq!(layout.last(), Some(&MenuSlot::Quit));
-        assert_eq!(layout.iter().filter(|s| **s == MenuSlot::Build).count(), 1);
-    }
-
     #[test]
     fn the_lifecycle_entry_names_are_pinned() {
         assert_eq!(display_name_for(DaemonId::Cockpit), "Cockpit daemon");
