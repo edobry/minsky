@@ -38,6 +38,7 @@ import {
   type ReadinessResult,
 } from "@minsky/domain/persistence/readiness-probe";
 import { buildMcpHealthResponse, type McpRuntimeIdentity } from "../../mcp/health-payload";
+import { createDaemonSchemaMonitor } from "../../mcp/schema-status-wiring";
 import { defaultLoadedBuildCommitDeps, resolveLoadedBuildCommit } from "../../mcp/source-freshness";
 import { resolveDeeplinkBridge } from "../../mcp/deeplink-bridge";
 import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
@@ -728,6 +729,24 @@ async function startHttpServer(
     }
   }
 
+  // mt#5388: nothing applies migrations for this daemon, so it checks whether
+  // the ones it shipped with are in the database and says so on `/health`.
+  // Created here, at boot, because that is when it fixes the list of
+  // migrations it compares against; the first snapshot starts the ledger read
+  // in the background so a daemon that starts behind logs it without waiting
+  // for a poll.
+  const schemaMonitor = createDaemonSchemaMonitor(() =>
+    container?.has("persistence")
+      ? (container.get("persistence") as PersistenceProvider)
+      : undefined
+  );
+  schemaMonitor.snapshot({
+    mayRead:
+      container?.has("persistence") === true &&
+      assessPersistenceHealth(container.get("persistence") as PersistenceProvider).mode ===
+        "connected",
+  });
+
   // mt#5336: read once, here at boot. A later checkout must not change what
   // `/health` reports, because the running code does not change with it.
   // `commit` is the LOADED build's commit (the launcher's build stamp for a
@@ -771,6 +790,16 @@ async function startHttpServer(
     if (persistence && persistenceHealth.mode === "connected") {
       readiness = await ensureReadinessProbe(persistence).check();
     }
+    // mt#5388: a snapshot, never a wait. The tray gives this route 2s, and a
+    // ledger read on a busy pool has no bound, so the read runs in the
+    // background and this reports the last answer. It may start a read only
+    // behind a passing probe; when the probe failed, an earlier `behind` is
+    // still reported (and `unknown` if there was none) so a degraded poll
+    // cannot make a known mismatch disappear.
+    const schema =
+      persistenceHealth.mode === "connected"
+        ? schemaMonitor.snapshot({ mayRead: readiness?.ok === true })
+        : undefined;
     // mt#4562: the route is the imperative shell — it reads the module-level
     // retry counters and hands them to the pure builder, which only renders.
     const health = buildMcpHealthResponse(
@@ -779,7 +808,8 @@ async function startHttpServer(
       readiness,
       getPgRetryCounters(),
       runtimeIdentity,
-      getBootWiringIssues()
+      getBootWiringIssues(),
+      schema
     );
     res.status(health.statusCode).json(health.body);
   });
