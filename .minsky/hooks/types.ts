@@ -650,6 +650,9 @@ export function writeOutput(output: HookOutput, deps?: WriteOutputInjection): vo
  * default the guard ships, so a future preference threshold gets a sane bound
  * for free rather than needing its own constant.
  */
+// Own copy by design: this file is in the self-containment closure (node stdlib only), so it
+// cannot import the shared one in the domain package's guard-events/fire-log-vocabulary module;
+// preference-override-multiple-agreement.test.ts holds the two equal.
 export const PREFERENCE_OVERRIDE_MAX_MULTIPLE = 10;
 
 /**

@@ -14,16 +14,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { useProject } from "../lib/project-context";
-
-interface TaskListItem {
-  id: string;
-  title: string;
-  status: string;
-}
-
-interface TaskListResponse {
-  tasks: TaskListItem[];
-}
+import { fetchTaskList } from "../lib/tasks-client";
 
 export interface WorkLoopCounts {
   ready: number;
@@ -32,14 +23,11 @@ export interface WorkLoopCounts {
 }
 
 async function fetchWorkLoopCounts(queryParam?: { project: string }): Promise<WorkLoopCounts> {
-  const qs = queryParam ? `?project=${encodeURIComponent(queryParam.project)}` : "";
-  const res = await fetch(`/api/tasks${qs}`);
-  if (!res.ok) throw new Error(`tasks API: ${res.status}`);
-  const body = (await res.json()) as TaskListResponse;
+  const tasks = await fetchTaskList(queryParam);
   let ready = 0;
   let inProgress = 0;
   let inReview = 0;
-  for (const t of body.tasks) {
+  for (const t of tasks) {
     if (t.status === "READY") ready++;
     else if (t.status === "IN-PROGRESS") inProgress++;
     else if (t.status === "IN-REVIEW") inReview++;

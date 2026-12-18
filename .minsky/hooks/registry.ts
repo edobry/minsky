@@ -24,6 +24,7 @@
 // @see .minsky/hooks/dispatch-pretooluse.ts — the PreToolUse pilot entrypoint
 // @see .minsky/hooks/dispatch-userpromptsubmit.ts — the UserPromptSubmit Phase 2a entrypoint
 
+import type { TuningOwnership } from "../../packages/domain/src/guard-events/fire-log-vocabulary";
 import type { ClaudeHookInput } from "./types";
 import type { DerivedBudgets } from "./types";
 import type { TranscriptLine } from "./transcript";
@@ -356,7 +357,7 @@ export interface GuardRegistration {
    * `registry.test.ts` requires every entry to carry it — new guards are
    * stamped at birth.
    */
-  tuningOwnership?: "invariant" | "preference" | "advisory";
+  tuningOwnership?: TuningOwnership;
   /**
    * Ordering weight for this guard's `additionalContext` fragment within the
    * dispatcher's MERGED output block (mt#3394). Higher survives first.

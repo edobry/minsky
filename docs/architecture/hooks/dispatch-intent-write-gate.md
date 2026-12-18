@@ -99,8 +99,9 @@ Both `session.generate_prompt` (`src/adapters/shared/commands/session/prompt-com
 domain function, `generateSubagentPrompt` (`packages/domain/src/session/prompt-generation.ts`),
 for prompt text — the `intent` param threads through there. The store WRITE is duplicated on the
 `src/` side (`packages/domain/src/session/dispatch-intent-writer.ts`) rather than cross-imported
-from `.minsky/hooks/dispatch-intent-store.ts` — see "The `src/` <-> `.minsky/hooks/` boundary"
-below, which records that the reason for that duplication no longer holds.
+from `.minsky/hooks/dispatch-intent-store.ts`. See "The `src/` <-> `.minsky/hooks/` boundary"
+below: the retired hooks-may-not-import-domain rule is no longer a reason for it, but the reverse
+boundary still is, because `src/` cannot import `.minsky/hooks/*`.
 
 ## The `src/` <-> `.minsky/hooks/` boundary
 
@@ -126,11 +127,19 @@ read-modify-write append. The tier-2 observability-baseline constraint —
 the decision and is unrelated to this module; it is a module-resolution fact about an arbitrary
 install path, not a convention.
 
-**One duplication this did NOT retire.** `packages/domain/src/session/dispatch-intent-writer.ts`
-still duplicates the record shape, state-dir resolution and append logic, because the boundary
-used to forbid cross-import. That justification is now gone and the canonical shape is in
-`detectors/dispatch-intent-gate.ts`, so the writer could import it instead. Not handled yet:
-collapsing the writer onto the canonical shape.
+**What the writer duplication retired, and what survives.**
+`packages/domain/src/session/dispatch-intent-writer.ts` used to hand-copy the record shape,
+`MAX_REASON_LENGTH`/`sanitizeReason` and state-dir resolution, because the boundary forbade
+cross-import. The writer and the hook store now share one definition of each: the record,
+`MAX_REASON_LENGTH` and `sanitizeReason` come from `detectors/dispatch-intent-gate.ts`, the state
+dir from `@minsky/shared/paths`, the lock from `@minsky/shared/sync-file-lock`. Two things remain
+separate, for stated reasons. The `src/` side still cannot import `.minsky/hooks/*` (the root
+`tsconfig.json` does not include `.minsky/`), so the append read-modify-write exists in both
+files; the on-disk `{ declarations: [...] }` JSON is the contract between them, pinned by a
+round-trip test in `.minsky/hooks/dispatch-intent-store.test.ts`. And the writer's
+`isWellFormedDeclaration` is a shape-only filter, whereas the store's `validateDeclaration` also
+checks `intent` and rewrites `reason` on read; the writer must re-serialize surviving records
+verbatim.
 
 This is the FOURTH instance of the ADR-028 D5/D8 grant/declaration-store pattern in this
 hooks tree (after `merge-grant-store.ts`, `guard-grant-store.ts`, `ask-grant-store.ts`) —

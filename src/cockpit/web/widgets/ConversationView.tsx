@@ -57,6 +57,7 @@ import type { ConversationId, WorkspaceId } from "@minsky/domain/ids";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
+import { Button } from "../components/ui/button";
 import { useLiveTail, useConversationLiveTail } from "../hooks/useLiveTail";
 import type { ExpandSignal } from "../components/ConversationElementRenderers";
 import { SpawnParentBacklink } from "../components/SpawnParentBacklink";
@@ -64,6 +65,7 @@ import { buildTurnNodes } from "../components/ConversationTurnView";
 import { buildConversationThread } from "../lib/conversation-thread-model";
 import { SupersededPromptMarker, supersededMarkerKey } from "../components/SupersededPromptMarker";
 import {
+  addressAwaitsOlderPage,
   classifySnapshotError,
   fetchSnapshot,
   mergeSnapshotPages,
@@ -362,6 +364,22 @@ function ConversationThread({
   const unfetchedBefore = Math.max(0, snapshot.window?.nextBefore ?? 0);
 
   /**
+   * The same unfetched history, counted in RENDERABLE turns — the scale the
+   * position readout is drawn on (mt#5358).
+   *
+   * `unfetchedBefore` above is a raw transcript index and stays the boundary's
+   * number; mixing it into a readout whose other terms are renderable turns
+   * would overstate the conversation by every non-renderable line. The server's
+   * `window.totalTurns` is renderable, so the difference from what the client
+   * holds is the honest figure. Gated on `unfetchedBefore` because the two
+   * counts are computed on opposite sides of the wire — rewind suppression runs
+   * here, live appends land here — so once everything IS fetched a small
+   * residual between them would otherwise read as phantom history.
+   */
+  const unfetchedTurns =
+    unfetchedBefore > 0 ? Math.max(0, (snapshot.window?.totalTurns ?? 0) - visibleTurns.length) : 0;
+
+  /**
    * Where the rendered window STARTS, as an index into `visibleTurns` — `null`
    * until the operator has revealed anything.
    *
@@ -452,6 +470,8 @@ function ConversationThread({
     sessionKey: snapshot.agentSessionId,
     scrollportRef,
     pinnedRef,
+    unfetchedTurns,
+    olderCursor: snapshot.window?.nextBefore,
   });
 
   // Serving an incoming turn address — resolve, reveal, land (mt#3791). Called
@@ -581,13 +601,18 @@ function ConversationThread({
     if (addressedTurn) return;
     if (preparedTurns.length === 0) return;
     didInitialScrollRef.current = true;
-    if (hiddenBefore > 0) {
+    // "There is history above the newest exchange" has two sources since
+    // mt#4263: turns held but not mounted, and turns not fetched at all. A
+    // windowed first page is exactly one page long, so it never leaves anything
+    // unmounted — keying on `hiddenBefore` alone opened every long conversation
+    // at the top of its newest page instead of on its newest turn (mt#5358).
+    if (hiddenBefore > 0 || unfetchedBefore > 0) {
       endRef.current?.scrollIntoView({ block: "end" });
     }
     // Keyed on the session too, so a swap whose new transcript happens to have
     // the same turn count and window still re-runs this and re-lands on its
     // newest turn — and re-sets the gate the reset above just cleared.
-  }, [preparedTurns.length, hiddenBefore, snapshot.agentSessionId, addressedTurn]);
+  }, [preparedTurns.length, hiddenBefore, unfetchedBefore, snapshot.agentSessionId, addressedTurn]);
 
   // Live-tail auto-scroll: when live content arrives (the SSE stream, mt#2232,
   // or a driven session's WS frames), scroll to the bottom so the operator sees
@@ -793,7 +818,10 @@ function ConversationThread({
   // engaged at all (mt#3688). Below INITIAL_TURNS every turn is rendered, so the
   // native scrollbar already tells the truth and a floating readout would be
   // chrome for its own sake.
-  const showPositionPill = visibleTurns.length > INITIAL_TURNS;
+  // Long by the WHOLE conversation, not by what is fetched (mt#5358): a
+  // windowed first page is exactly INITIAL_TURNS long, so the fetched count
+  // alone kept the pill off on every long conversation until the reader paged.
+  const showPositionPill = visibleTurns.length > INITIAL_TURNS || unfetchedBefore > 0;
   // Built as one node so `ThreadFooter` can distinguish "no floating controls"
   // from "controls that happen to render nothing" — a `children` array of
   // `false`s is still truthy, which would leave an empty padded box in the stack.
@@ -817,8 +845,9 @@ function ConversationThread({
           <ThreadPositionPill
             fillRef={positionFillRef}
             readoutRef={positionReadoutRef}
-            totalTurns={visibleTurns.length}
+            totalTurns={visibleTurns.length + unfetchedTurns}
             hiddenBefore={hiddenBefore}
+            unfetchedTurns={unfetchedTurns}
             onRevealFromStart={revealFromStart}
           />
         )}
@@ -1093,7 +1122,16 @@ function ConversationFetcher({
   // `SnapshotError` type it classifies — this component never keys on raw
   // `code === "..."` strings or bare status numbers, so a server-side contract
   // drift has exactly one client site to update.
-  const errClass = query.isError ? classifySnapshotError(query.error) : null;
+  //
+  // Only the FIRST page's error says anything about the conversation (PR #3929
+  // R2). A failed OLDER page leaves the fetched tail in `query.data` while still
+  // setting `isError`, so classifying it would turn a transient 404 on history
+  // into "conversation not found" — the host would prune a valid tab, and the
+  // whole thread would be replaced by an error the reader had already
+  // scrolled past. An older-page failure is handled where the page was asked
+  // for: the address retry panel below, or the reader's next scroll to the top.
+  const loadError = query.isError && !query.isFetchNextPageError;
+  const errClass = loadError ? classifySnapshotError(query.error) : null;
   const wrongIdSpace = errClass === "wrong_id_space";
   // mt#3131 (D3/D5): the server rejects a syntactically-invalid id (not even
   // UUID-shaped) BEFORE any DB lookup, so it can never mean "still running" —
@@ -1111,7 +1149,56 @@ function ConversationFetcher({
     if (notFound || invalidId) onNotFound?.();
   }, [notFound, invalidId, onNotFound]);
 
-  if (query.isError) {
+  /**
+   * Page back until an addressed turn is fetched (mt#5358).
+   *
+   * The fetch is tail-first (mt#4263) and the landing hook resolves an address
+   * against what the client HOLDS, so an address older than the newest page —
+   * every session-film link into the first part of a long conversation — fell
+   * through to "Couldn't find that turn" over a turn the server has. The hook is
+   * not the place to fix that: it cannot fetch, and teaching it "unresolved"
+   * versus "not yet fetched" would put paging state into a component that is
+   * deliberately host-agnostic (the share page and the driven session hold
+   * whole snapshots and never page).
+   *
+   * One page per pass rather than one oversized request: the pages land under
+   * the same infinite-query entry the reader's own scroll-back uses, so the turns
+   * fetched to serve the address are not fetched a second time when the reader
+   * keeps scrolling, and the server's per-request bound is unchanged.
+   */
+  const awaitingAddressedPage =
+    turnTarget !== undefined &&
+    mergedSnapshot !== undefined &&
+    addressAwaitsOlderPage(turnTarget.turnIndex, mergedSnapshot.window?.nextBefore);
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, isFetchNextPageError } = query;
+  // Stops on a FAILED page (PR #3929 R1). A failed `fetchNextPage` keeps the
+  // pages already held and the same cursor, so without this gate the effect saw
+  // the same unresolved address the moment `isFetchingNextPage` dropped and
+  // requested the same page again, forever, including on a 4xx that
+  // `snapshotRetry` deliberately refuses to retry. Retrying is the reader's
+  // call, through the explicit control rendered below.
+  useEffect(() => {
+    if (awaitingAddressedPage && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
+      void fetchNextPage();
+    }
+  }, [awaitingAddressedPage, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+
+  if (awaitingAddressedPage && isFetchNextPageError) {
+    return (
+      <div
+        className={cn("flex flex-col items-center gap-2 py-10 text-center", className)}
+        data-testid="turn-address-page-failed"
+      >
+        <ErrorState prefix="Couldn't load the linked turn" error={query.error} />
+        <Button size="sm" variant="outline" onClick={() => void fetchNextPage()}>
+          Retry
+        </Button>
+        <ThreadFooter tail={tail} />
+      </div>
+    );
+  }
+
+  if (loadError) {
     // Fail LOUD on the wrong-id-space mistake (mt#2525 / mt#2420): a workspace
     // session id was passed where a harness conversation id is required. This
     // must NOT fall through to the "no transcript yet" empty state — that was
@@ -1187,6 +1274,20 @@ function ConversationFetcher({
     return (
       <>
         <LoadingState message="Loading conversation…" className={className} />
+        <ThreadFooter tail={tail} />
+      </>
+    );
+  }
+  // Held back while paging toward an address rather than rendered underneath
+  // it: the thread's own open-on-newest landing would otherwise consume its
+  // one-shot on the newest page, and the reader would watch the view land at
+  // the bottom and then jump. `hasNextPage` false means the server has nothing
+  // older, so the address names no fetchable turn and the thread renders —
+  // which is where its "Couldn't find that turn" note belongs.
+  if (awaitingAddressedPage && hasNextPage) {
+    return (
+      <>
+        <LoadingState message="Loading the linked turn…" className={className} />
         <ThreadFooter tail={tail} />
       </>
     );
