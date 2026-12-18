@@ -38,3 +38,5 @@ pilot/dev/memory
 pilot/dev/probe.jsonl
 pilot/probe*/result.jsonl
 pilot/probe*/result.stderr
+# Harness preflight reports (agent/harness_preflight.py): machine-specific, regenerated per run.
+pilot/harness/

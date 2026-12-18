@@ -18,6 +18,19 @@ The two control trials run sequentially. The unchanged checkout (`nop`) should s
 
 Before using quota on a task, run `uv run --locked python -m agent.task_preflight TASK`. It resolves the task's image, revision, tools, public tests and baseline diagnostics, checks the reference solution against the original and updated tests, and runs the nop and oracle controls. `./dev-pilot TASK` refuses any task without a supported record. See [the preflight description](pilot/preflight.md).
 
+## Harness preflight
+
+The task preflight checks the benchmark task. The harness preflight checks the agents: whether each provider's Minsky arm actually loads its instructions, skills, current hooks and MCP server, whether TypeScript feedback and stop blocking work on that provider's real edit events, whether the main-workspace guard decides correctly, and whether the stock arm stays free of Minsky.
+
+```sh
+uv run --locked python -m agent.harness_preflight          # offline: no model calls
+uv run --locked python -m agent.harness_preflight --live   # adds four short subscription-only sessions
+```
+
+It builds each configuration with the same functions `agent/client.py` uses for real trials and writes `pilot/harness/report.json` and `report.md`. Each check is `verified`, `failed`, `skipped` or `unsupported`. An edit check needs both the diagnostic and a recorded compiler call, so a hook that exits cleanly without compiling fails. `./live`, `./screen` and `./dev-pilot` refuse to start unless every check is `verified` in a report under 24 hours old that was made against the current Minsky instructions, hooks and client.
+
+Codex's Minsky arm loads up to 262,144 bytes of `AGENTS.md` (Codex's default is 32 KiB). The client refuses a larger file rather than letting Codex cut it silently.
+
 ## Docker development rerun
 
 The [matched development pilot](pilot/dev/report.md) uses the same search problem as the original source-only run. The Mac CLIs can call separate network-disabled Docker development environments, with independent grading. Read [the development setup](pilot/dev/methods.md) for prerequisites, validation and limitations. Results under `pilot/dev/` are separate from the earlier numbers.
