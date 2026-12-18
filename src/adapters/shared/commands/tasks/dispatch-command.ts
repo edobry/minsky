@@ -56,6 +56,7 @@ import {
   buildBareProhibitionMessage,
   ENFORCEMENT_ENABLED as BARE_PROHIBITION_ENFORCEMENT_ENABLED,
 } from "@minsky/domain/validation/negative-constraint";
+import { sessionStartCallerDir } from "../session/session-start-caller-dir";
 
 const tasksDispatchParams = {
   title: {
@@ -351,7 +352,10 @@ export function createTasksDispatchCommand(
     description:
       "Create a subtask, start a session, and generate a subagent prompt — all in one call",
     parameters: tasksDispatchParams,
-    execute: async (params: InferParams<typeof tasksDispatchParams>) => {
+    execute: async (
+      params: InferParams<typeof tasksDispatchParams>,
+      context?: { interface?: string }
+    ) => {
       const p = params;
 
       // Defensive default (mt#2695): `defaultValue: "implementation"` on the `type` param def
@@ -610,6 +614,8 @@ export function createTasksDispatchCommand(
           quiet: true,
           skipInstall: false,
           noStatusUpdate: false,
+          // mt#5417: CLI-only caller location; see sessionStartCallerDir.
+          callerDir: sessionStartCallerDir(context),
         });
 
         if (!sessionResult?.sessionId) {
