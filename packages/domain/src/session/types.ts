@@ -298,26 +298,6 @@ export interface SessionReviewParams {
 }
 
 /**
- * Session review result interface
- */
-export interface SessionReviewResult {
-  session: string;
-  taskId?: string;
-  taskSpec?: string;
-  prDescription?: string;
-  prBranch: string;
-  baseBranch: string;
-  diff?: string;
-  diffStats?: {
-    filesChanged: number;
-    insertions: number;
-    deletions: number;
-  };
-  /** Warnings from data-gathering steps that failed non-fatally */
-  warnings?: string[];
-}
-
-/**
  * Session dependencies for testing and dependency injection
  */
 export interface SessionDependencies {
