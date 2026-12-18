@@ -30,10 +30,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    # PR-only filter: the union of what the three Dockerfiles COPY (their
-    # complete build input) plus the build script and this workflow. Keep it in
-    # step when a Dockerfile gains a COPY. Not required for merge; push-to-main
-    # runs stay unfiltered as the backstop for a filter that turns out too narrow.
+    # PR-only filter: exactly what the three Dockerfiles COPY (their complete
+    # build input), plus the build scripts and this workflow. Keep it in step
+    # when a Dockerfile gains a COPY. Not required for merge; push-to-main runs
+    # stay unfiltered as the backstop for a filter that turns out too narrow.
     paths:
       - "Dockerfile"
       - "services/reviewer/Dockerfile"
@@ -47,13 +47,24 @@ on:
       - "postcss.config.js"
       - ".minsky/config.yaml"
       - "src/**"
-      - "packages/shared/**"
-      - "packages/domain/**"
-      - "services/reviewer/**"
-      - "services/cockpit/**"
+      - "packages/shared/package.json"
+      - "packages/shared/tsconfig.json"
+      - "packages/shared/src/**"
+      - "packages/domain/package.json"
+      - "packages/domain/tsconfig.json"
+      - "packages/domain/src/**"
+      - "services/reviewer/package.json"
+      - "services/reviewer/tsconfig.json"
+      - "services/reviewer/deploy.config.ts"
+      - "services/reviewer/src/**"
+      - "services/reviewer/migrations/**"
+      - "services/cockpit/package.json"
+      - "services/cockpit/tsconfig.json"
+      - "services/cockpit/src/**"
       - "services/site/package.json"
       - "scripts/verify-bundle-portability.ts"
-      - "scripts/ci/**"
+      - "scripts/ci/docker-build-with-mirrored-base.sh"
+      - "scripts/ci/bun-base-refs.sh"
       - ".github/workflows/docker-build-smoke.yml"
   workflow_dispatch:
 
