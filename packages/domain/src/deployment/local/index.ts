@@ -7,5 +7,10 @@ import { localAdapterFactory } from "./adapter";
 
 registerAdapter("local", localAdapterFactory);
 
-export { LocalDeploymentAdapter, LocalRestartRequiredError, localAdapterFactory } from "./adapter";
+export {
+  LocalDeploymentAdapter,
+  LocalRestartRequiredError,
+  LocalSchemaNotCurrentError,
+  localAdapterFactory,
+} from "./adapter";
 export type { HealthFetcher } from "./adapter";

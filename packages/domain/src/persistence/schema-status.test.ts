@@ -4,10 +4,9 @@ import {
   SCHEMA_CURRENT_FRESH_MS,
   SCHEMA_NOT_CURRENT_FRESH_MS,
   createSchemaStatusMonitor,
-  readPendingMigrationTags,
   type SchemaStatus,
-  type SqlTag,
 } from "./schema-status";
+import { readPendingMigrationTags, type SqlTag } from "./schema-status-reader";
 
 const FOLDER = "/migrations";
 const FILES: Record<string, string> = {

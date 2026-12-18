@@ -38,6 +38,7 @@ import {
   type ReadinessResult,
 } from "@minsky/domain/persistence/readiness-probe";
 import { buildMcpHealthResponse, type McpRuntimeIdentity } from "../../mcp/health-payload";
+import { createDaemonSchemaMonitor } from "../../mcp/schema-status-wiring";
 import { defaultLoadedBuildCommitDeps, resolveLoadedBuildCommit } from "../../mcp/source-freshness";
 import { resolveDeeplinkBridge } from "../../mcp/deeplink-bridge";
 import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
@@ -728,6 +729,23 @@ async function startHttpServer(
     }
   }
 
+  // mt#5388: nothing applies migrations for this daemon, so it checks whether
+  // the ones it shipped with are in the database and says so on `/health`.
+  // Read at boot so a daemon that starts behind logs it without waiting for
+  // the first poll; `current()` never rejects.
+  const schemaMonitor = createDaemonSchemaMonitor(() =>
+    container?.has("persistence")
+      ? (container.get("persistence") as PersistenceProvider)
+      : undefined
+  );
+  if (
+    container?.has("persistence") &&
+    assessPersistenceHealth(container.get("persistence") as PersistenceProvider).mode ===
+      "connected"
+  ) {
+    void schemaMonitor.current();
+  }
+
   // mt#5336: read once, here at boot. A later checkout must not change what
   // `/health` reports, because the running code does not change with it.
   // `commit` is the LOADED build's commit (the launcher's build stamp for a
@@ -771,6 +789,9 @@ async function startHttpServer(
     if (persistence && persistenceHealth.mode === "connected") {
       readiness = await ensureReadinessProbe(persistence).check();
     }
+    // mt#5388: only behind a passing probe. On a pool that is not serving, a
+    // ledger read would queue behind the same wedge the probe just reported.
+    const schema = readiness?.ok ? await schemaMonitor.current() : undefined;
     // mt#4562: the route is the imperative shell — it reads the module-level
     // retry counters and hands them to the pure builder, which only renders.
     const health = buildMcpHealthResponse(
@@ -779,7 +800,8 @@ async function startHttpServer(
       readiness,
       getPgRetryCounters(),
       runtimeIdentity,
-      getBootWiringIssues()
+      getBootWiringIssues(),
+      schema
     );
     res.status(health.statusCode).json(health.body);
   });

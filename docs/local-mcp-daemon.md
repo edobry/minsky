@@ -251,6 +251,48 @@ change `status` or `ready`. Two limits:
 - A stdio client keeps the instructions it received at its handshake. Only sessions opened after
   recovery get the bundle.
 
+### Migrations are not applied automatically
+
+Nothing applies database migrations for the daemon. No Minsky process migrates on boot (every
+one of them points at the same shared database, so `MINSKY_AUTO_MIGRATE` is opt-in and off), and
+the GitHub workflow that used to apply them on every merge to main is disabled while the daemon
+is the deployment target. So a daemon can load code that expects a newer schema than the database
+has.
+
+The daemon checks for that and reports it. It compares the migrations shipped with the build it
+loaded against the database's migration ledger, one hash per migration, and puts the result on
+`/health`:
+
+```bash
+curl -s 127.0.0.1:48765/health | jq '.schema'
+# up to date:   { "state": "current", "checkedAt": "..." }
+# not applied:  { "state": "behind", "pending": 1, "pendingTags": ["0122_..."], "checkedAt": "..." }
+# not checked:  { "state": "unknown", "reason": "...", "checkedAt": "..." }
+```
+
+`unknown` means the comparison could not be made; it is not evidence the schema is current. The
+field is present only when the daemon is connected and its readiness probe passed, and it does
+not change `status` or `ready`. The daemon also logs a warning when it finds the schema behind.
+
+To apply pending migrations, run this from the checkout the daemon runs from:
+
+```bash
+minsky persistence migrate --execute
+```
+
+No restart is needed. The daemon re-reads the ledger within about 30 seconds while it is
+`behind` or `unknown`, and every 5 minutes while it is `current`.
+
+`deployment_wait-for-latest` for `minsky-mcp` fails while `schema` is `behind` or `unknown`, and
+its error names the pending migrations and the command. That check is what catches a merged
+migration: without it, the first sign is a query failing on a missing column. Not handled yet:
+
+- A merge that nobody follows with a deploy check. `/health` still reports it, but nothing sends
+  an alert.
+- A CLI or stdio process running newer code than the database. It serves no `/health`;
+  `minsky persistence check` makes the same comparison on demand.
+- The reviewer service, which has its own migrations and does not report this field.
+
 ### Reading and restarting the daemon without the tray
 
 The cockpit tray's GUI menu also offers start/stop/restart, but a wedged daemon recovered only
