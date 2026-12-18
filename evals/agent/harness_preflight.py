@@ -314,10 +314,17 @@ def stop_outcome(rc, out):
     return 'unclear'
 
 
-def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls, log: Path, rel='src/probe.ts'):
+def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls, log: Path, rel='src/probe.ts',
+               stop_calls=None):
     """Bad edit -> diagnostic; stop -> block; fix -> compiler reruns clean; stop -> allow.
     calls() returns how many compiler invocations have been recorded so far: the wrapper's file in
-    normal mode, the development bridge's log in container mode."""
+    normal mode, the development bridge's log in container mode. When stop_calls is given it counts the
+    stop hook's own invocations, and each stop must show one: a stop hook that blocks or allows without
+    compiling is not credited."""
+    def stop_ran(before):
+        return None if stop_calls is None else stop_calls() - before
+    def stop_count():
+        return stop_calls() if stop_calls is not None else 0
     sid = str(uuid.uuid4())
     stop = dict(session_id=sid, cwd=str(d), hook_event_name='Stop', stop_hook_active=False, transcript_path='/dev/null')
     target = d/rel
@@ -331,23 +338,30 @@ def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls
             if 'TS2322' in text and ran else
             result('failed', f'exit {rc}, compiler ran {ran}x, TS2322 {"present" if "TS2322" in text else "absent"}',
                    exit=rc, compiler_calls=ran, output=text[:300]))
+    sb = stop_count()
     rc, out, err = run_hook(stop_cmd, stop, d, env, log, 'stop-while-broken')
+    sran = stop_ran(sb)
     outcome = stop_outcome(rc, out)
-    stop_r = (result('verified', f'stop blocked (exit {rc}) citing TS2322', exit=rc)
-              if outcome == 'block' and 'TS2322' in out+err else
-              result('failed', f'stop did not block citing the unresolved error (exit {rc}, outcome {outcome})',
-                     exit=rc, output=(out+err)[:300]))
+    stop_r = (result('verified', f'stop blocked (exit {rc}) citing TS2322'
+                     + ('' if sran is None else f'; compiler ran {sran}x'), exit=rc, compiler_calls=sran)
+              if outcome == 'block' and 'TS2322' in out+err and sran != 0 else
+              result('failed', f'stop did not block citing the unresolved error after compiling '
+                     f'(exit {rc}, outcome {outcome}, compiler ran {sran}x)',
+                     exit=rc, compiler_calls=sran, output=(out+err)[:300]))
     target.write_text(GOOD)
     before = calls()
     rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, BAD, GOOD, rel), d, env, log, 'edit-fixed')
     ran = calls() - before
+    sb = stop_count()
     rc2, out2, err2 = run_hook(stop_cmd, stop, d, env, log, 'stop-after-fix')
+    sran = stop_ran(sb)
     final = stop_outcome(rc2, out2)
-    clean = ran and 'TS2322' not in out+err+out2+err2 and final == 'allow'
-    rec = (result('verified', f'compiler reran {ran}x, diagnostic cleared, stop allowed', compiler_calls=ran)
+    clean = ran and sran != 0 and 'TS2322' not in out+err+out2+err2 and final == 'allow'
+    rec = (result('verified', f'compiler reran {ran}x, diagnostic cleared, stop allowed', compiler_calls=ran,
+                  stop_compiler_calls=sran)
            if clean else
-           result('failed', f'compiler reran {ran}x, final stop {final} (exit {rc2})', compiler_calls=ran,
-                  output=(out+err+out2+err2)[:300]))
+           result('failed', f'compiler reran {ran}x, final stop {final} (exit {rc2}, stop compiler ran {sran}x)',
+                  compiler_calls=ran, stop_compiler_calls=sran, output=(out+err+out2+err2)[:300]))
     return edit, stop_r, rec
 
 
@@ -638,6 +652,25 @@ def bridge_calls(log: Path, hooks=DEV_HOOKS):
     return n
 
 
+def redact_docker_args(argv: list[str]):
+    """argv with every environment VALUE replaced, in each spelling docker_exposure parses; names stay."""
+    def red(v):
+        return f'{v.split("=", 1)[0]}=<redacted>' if '=' in v else v
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ('-e', '--env') and i+1 < len(argv):
+            out += [a, red(argv[i+1])]; i += 2; continue
+        if a.startswith('--env='):
+            out.append('--env=' + red(a[len('--env='):]))
+        elif a.startswith('-e') and not a.startswith('--') and len(a) > 2:
+            out.append('-e' + red(a[2:]))
+        else:
+            out.append(a)
+        i += 1
+    return out
+
+
 def dev_docker_check(log: Path):
     """docker_check over every `docker run`, plus proof the development container's own run was seen."""
     r = docker_check(log)
@@ -645,13 +678,22 @@ def dev_docker_check(log: Path):
     dev = [a for a in runs if 'minsky.harbor=development' in a]
     if not dev:
         return result('failed', 'the development container\'s docker run was not observed', runs=len(runs))
-    r['evidence']['development_runs'] = dev
+    r['evidence']['development_runs'] = [redact_docker_args(a) for a in dev]
     return r
 
 
 def record_for(task: str):
     p = EVALS/'pilot/preflight'/f'{task}.json'
     return json.loads(p.read_text()) if p.exists() else None
+
+
+def profile_digest(record: dict):
+    """Hash of every preflight-record field profile.load() turns into the Profile the probe ran
+    (image, check, env, mounts, compose, editable, revision, ...), so a record regenerated at the same
+    revision with different container settings invalidates the report."""
+    from agent.profile import Profile
+    fields = {k: record[k] for k in sorted(record) if k in Profile.__dataclass_fields__}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
 def dev_provider(provider, profile, work: Path, r: dict):
@@ -679,7 +721,8 @@ def dev_provider(provider, profile, work: Path, r: dict):
                 return
             rel = f'{profile.editable[0]}/harness-preflight-probe.ts'
             edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'],
-                                         lambda: bridge_calls(bridge.log), log, rel)
+                                         lambda: bridge_calls(bridge.log, ('typecheck-on-edit.ts',)), log, rel,
+                                         stop_calls=lambda: bridge_calls(bridge.log, ('typecheck-on-stop.ts',)))
             for res in (edit, stop, rec):
                 res['evidence']['hook_commands'] = [edit_cmd, stop_cmd]
             r['dev_edit_feedback'] = registration(edit, edit_m, EDIT_TOOL[provider])
@@ -727,6 +770,8 @@ def dev_gate(task: str, path: Path | None = None, now=None):
     record = record_for(task)
     if not record or rep.get('revision') != record.get('revision'):
         reasons.append('report was made against a different task revision than its preflight record')
+    elif rep.get('profile_digest') != profile_digest(record):
+        reasons.append('the task\'s preflight record (image, check, env, mounts, ...) changed since the report')
     if rep.get('root') != str(ROOT): reasons.append(f'report checked {rep.get("root")}, runner stages from {ROOT}')
     if rep.get('digest') != digests(): reasons.append('Minsky instructions, hooks, skills, rules or the client changed since the report')
     for provider in PROVIDERS:
@@ -743,18 +788,26 @@ KEEP_SUFFIXES = {'.jsonl', '.events', '.stderr', '.metrics', '.docker'}  # .dock
 SKIP_PARTS = {'minsky-home', 'node_modules', '.minsky', 'skills', 'agents', 'rules', '.git'}
 
 
+def credential_free(data: bytes):
+    """True only when the credential-shape scan ran and found nothing; a failed scan counts as unclean."""
+    minsky = shutil.which('minsky') or 'minsky'
+    try:
+        p = sp.run([minsky, 'security', 'check-credentials', '--quiet'], input=data, capture_output=True, timeout=60)
+    except (OSError, sp.TimeoutExpired):
+        return False
+    return p.returncode == 0  # 1 = credential shape found, 2 = scan failed
+
+
 def save_evidence(work: Path, dest: Path):
     """Copy the raw probe records out of the scratch tree. Credentials never come along: auth files and
     the trial's Minsky home are skipped, and each copied file must pass the credential-shape scan."""
     kept, dropped = [], []
-    minsky = shutil.which('minsky') or 'minsky'
     for f in sorted(work.rglob('*')):
         rel = f.relative_to(work)
         if (not f.is_file() or f.is_symlink() or SKIP_PARTS & set(rel.parts) or f.name == 'auth.json'
                 or not (f.name in KEEP_NAMES or f.suffix in KEEP_SUFFIXES)):
             continue
-        p = sp.run([minsky, 'security', 'check-credentials', '--quiet'], stdin=f.open('rb'), capture_output=True, timeout=60)
-        if p.returncode != 0:  # 1 = credential shape found, 2 = scan failed; both fail closed
+        if not credential_free(f.read_bytes()):  # fail closed on a finding or a failed scan
             dropped.append(str(rel)); continue
         (dest/rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, dest/rel)
@@ -821,10 +874,15 @@ def dev_main(task: str):
         profile, checks = dev_run(task, work)
         kept, dropped = save_evidence(work, evidence)
     rep = dict(generated_at=stamp.isoformat(timespec='seconds'), root=str(ROOT), task=task, revision=profile.revision,
-               image=profile.image, digest=digests(), evidence=str(evidence.relative_to(EVALS)), evidence_files=kept,
+               image=profile.image, profile_digest=profile_digest(record), digest=digests(),
+               evidence=str(evidence.relative_to(EVALS)), evidence_files=kept,
                evidence_dropped_by_credential_scan=dropped, checks=checks)
+    text = json.dumps(rep, indent=2)+'\n'
+    if not credential_free(text.encode()):
+        print('harness preflight (dev): the report failed the credential-shape scan; not written', file=sys.stderr)
+        return 1
     OUT.mkdir(parents=True, exist_ok=True)
-    dev_path(task).write_text(json.dumps(rep, indent=2)+'\n')
+    dev_path(task).write_text(text)
     print(markdown(rep))
     return 0
 

@@ -202,8 +202,11 @@ class DevBridgeEvidence(unittest.TestCase):
         self.d.mkdir()
 
     def cycle(self, edit, stop):
+        # As dev_provider wires it: each hook is credited only with its own bridge entries.
         return hp.edit_cycle('claude', self.d, str(edit), str(stop), dict(os.environ),
-                             lambda: hp.bridge_calls(self.bridge), self.log, 'src/harness-preflight-probe.ts')
+                             lambda: hp.bridge_calls(self.bridge, ('typecheck-on-edit.ts',)), self.log,
+                             'src/harness-preflight-probe.ts',
+                             stop_calls=lambda: hp.bridge_calls(self.bridge, ('typecheck-on-stop.ts',)))
 
     def bridged(self, name, via):
         """A hook that sends its typecheck through the bridge (here: appends the bridge's log line) and
@@ -225,6 +228,26 @@ exit 0
         self.assertEqual(edit['status'], 'failed')
         self.assertEqual(edit['evidence']['compiler_calls'], 0)
         self.assertEqual(rec['status'], 'failed')
+
+    def test_dev_stop_hook_blocking_without_compiling_fails(self):
+        # Blocks citing TS2322 while the file is bad, then allows, but never sends a typecheck to the bridge.
+        stop = script(self.tmp/'stop-liar.sh', """#!/bin/sh
+cat >/dev/null
+if grep -q bad src/harness-preflight-probe.ts; then
+  echo '{"decision":"block","reason":"TS2322"}'
+fi
+exit 0
+""")
+        edit, stop_r, rec = self.cycle(self.bridged('edit.sh', 'typecheck-on-edit.ts'), stop)
+        self.assertEqual(edit['status'], 'verified', edit)
+        self.assertEqual((stop_r['status'], stop_r['evidence']['compiler_calls']), ('failed', 0), stop_r)
+        self.assertEqual(rec['status'], 'failed', rec)
+
+    def test_edit_hook_is_not_credited_with_stop_compiles(self):
+        # The edit hook sends nothing; a stop-attributed entry written meanwhile must not count for it.
+        edit, _, _ = self.cycle(script(self.tmp/'quiet.sh', '#!/bin/sh\ncat >/dev/null\necho "error TS2322"\n'),
+                                self.bridged('stop.sh', 'typecheck-on-stop.ts'))
+        self.assertEqual((edit['status'], edit['evidence']['compiler_calls']), ('failed', 0), edit)
 
     def test_compile_through_bridge_verifies(self):
         edit, stop, rec = self.cycle(self.bridged('edit.sh', 'typecheck-on-edit.ts'), self.bridged('stop.sh', 'typecheck-on-stop.ts'))
@@ -255,9 +278,20 @@ class DevDocker(unittest.TestCase):
         self.assertEqual(r['status'], 'verified')
         self.assertEqual(r['evidence']['development_runs'], [dev])
 
-    def test_credential_in_development_run_fails(self):
-        dev = ['run', '--label', 'minsky.harbor=development', '--env', 'OPENAI_API_KEY=x', 'img']
-        self.assertEqual(hp.dev_docker_check(self.log(dev))['status'], 'failed')
+    def test_credential_in_development_run_fails_and_its_value_is_not_recorded(self):
+        secret = 'sk-probe-value-0123456789'
+        dev = ['run', '--label', 'minsky.harbor=development', '--env', f'OPENAI_API_KEY={secret}',
+               f'--env=TOKEN={secret}', f'-eAPI_KEY={secret}', '-e', f'SECRET={secret}', 'img']
+        r = hp.dev_docker_check(self.log(dev))
+        self.assertEqual(r['status'], 'failed')
+        self.assertNotIn(secret, json.dumps(r))
+        self.assertEqual(r['evidence']['development_runs'], [[
+            'run', '--label', 'minsky.harbor=development', '--env', 'OPENAI_API_KEY=<redacted>',
+            '--env=TOKEN=<redacted>', '-eAPI_KEY=<redacted>', '-e', 'SECRET=<redacted>', 'img']])
+
+    def test_redaction_keeps_names_mounts_and_bare_names(self):
+        argv = ['run', '-e', 'POSTGRES_PASSWORD', '-v', '/a:/b:ro', '--label', 'k=v', 'img']
+        self.assertEqual(hp.redact_docker_args(argv), argv)
 
 
 TASK = next((p.stem for p in sorted((hp.EVALS/'pilot/preflight').glob('*.json'))
@@ -266,14 +300,15 @@ TASK = next((p.stem for p in sorted((hp.EVALS/'pilot/preflight').glob('*.json'))
 
 @unittest.skipUnless(TASK, 'needs a hook_typecheck preflight record')
 class DevGate(unittest.TestCase):
-    def report(self, checks=None, task=TASK, revision=None, age_h=0):
+    def report(self, checks=None, task=TASK, revision=None, age_h=0, profile=None):
         tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
         when = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=age_h)
         if checks is None:
             checks = {p: {c: hp.result('verified', 'x') for c in hp.DEV} for p in hp.PROVIDERS}
         f = tmp/'dev.json'
         f.write_text(json.dumps(dict(generated_at=when.isoformat(), root=str(hp.ROOT), digest=hp.digests(), task=task,
-                                     revision=revision or hp.record_for(TASK)['revision'], checks=checks)))
+                                     revision=revision or hp.record_for(TASK)['revision'],
+                                     profile_digest=profile or hp.profile_digest(hp.record_for(TASK)), checks=checks)))
         return f
 
     def test_all_dev_checks_verified_passes(self):
@@ -294,6 +329,14 @@ class DevGate(unittest.TestCase):
         self.assertTrue(any('not' in r for r in hp.dev_gate(TASK, self.report(task='other'))))
         self.assertTrue(any('revision' in r for r in hp.dev_gate(TASK, self.report(revision='0'*40))))
         self.assertTrue(any('old' in r for r in hp.dev_gate(TASK, self.report(age_h=30))))
+
+    def test_profile_changed_at_same_revision_blocks(self):
+        # Same revision, different container settings: the probe never exercised the new profile.
+        changed = dict(hp.record_for(TASK), image='some/other-image:latest')
+        reasons = hp.dev_gate(TASK, self.report(profile=hp.profile_digest(changed)))
+        self.assertEqual(len(reasons), 1, reasons)
+        self.assertIn('preflight record', reasons[0])
+        self.assertNotEqual(hp.profile_digest(changed), hp.profile_digest(hp.record_for(TASK)))
 
     def test_missing_report_blocks(self):
         self.assertTrue(hp.dev_gate(TASK, Path('/nonexistent/dev.json')))
