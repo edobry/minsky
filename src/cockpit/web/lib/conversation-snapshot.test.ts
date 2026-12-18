@@ -9,6 +9,7 @@ import { describe, test, expect, afterEach } from "bun:test";
 import type { SessionContextSnapshot } from "@minsky/domain/context/types";
 import type { ConversationId } from "@minsky/domain/ids";
 import {
+  addressAwaitsOlderPage,
   classifySnapshotError,
   fetchSnapshot,
   mergeSnapshotPages,
@@ -382,5 +383,25 @@ describe("mergeSnapshotPages — pinned head block (mt#4909)", () => {
     const older = page({ blocks: [turn("b1", "2026-08-18T00:00:01.000Z", 0)] });
 
     expect(mergeSnapshotPages([newest, older]).headBlock).toBeUndefined();
+  });
+});
+
+describe("addressAwaitsOlderPage (mt#5358)", () => {
+  // `nextBefore` is exclusive: turns 0..nextBefore-1 have not been fetched.
+  test("a turn below the fetch cursor is still on the server", () => {
+    expect(addressAwaitsOlderPage(162, 550)).toBe(true);
+    expect(addressAwaitsOlderPage(549, 550)).toBe(true);
+  });
+
+  test("a turn at or above the cursor is already in hand", () => {
+    expect(addressAwaitsOlderPage(550, 550)).toBe(false);
+    expect(addressAwaitsOlderPage(600, 550)).toBe(false);
+  });
+
+  test("a snapshot with no older page to fetch never waits", () => {
+    // `null` = nothing older exists; `undefined` = an unwindowed snapshot that
+    // already holds the whole conversation.
+    expect(addressAwaitsOlderPage(0, null)).toBe(false);
+    expect(addressAwaitsOlderPage(0, undefined)).toBe(false);
   });
 });

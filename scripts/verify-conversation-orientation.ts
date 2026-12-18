@@ -10,10 +10,20 @@
  * here against a real scrollport with real layout.
  *
  * Assertions:
- *   1. A long conversation starts windowed: the start boundary reports hidden
- *      turns, the beginning marker is absent, and the position readout's
- *      denominator is the WHOLE transcript.
- *   2. Scrolling near the top reveals older turns with NO click.
+ *   1. A long conversation starts windowed: the start boundary reports older
+ *      turns above, the beginning marker is absent, the position readout's
+ *      denominator is the WHOLE transcript, and the thread opened on its NEWEST
+ *      turn rather than at the top of what it rendered.
+ *   2. Scrolling near the top brings in older turns with NO click.
+ *
+ * "Older turns above" has two forms since mt#4263, and both count. Turns the
+ * client holds but has not mounted are `thread-hidden-above` (a RENDER budget);
+ * turns the server holds and the client never fetched are
+ * `thread-unfetched-above` (a FETCH budget). A windowed first page is exactly
+ * one page long, so a long conversation now opens on the second form and the
+ * first stays at 0 — which is what this script reported as a failure until
+ * mt#5358, against a thread that was behaving as designed. Reaching the top
+ * crosses whichever boundary is showing: it mounts, or it fetches.
  *   3. The reveal holds the reader's position: the scroll offset moves by
  *      exactly the height that was prepended above them.
  *   4. `overflow-anchor` computes to `none` on the thread — the browser's own
@@ -163,6 +173,15 @@ type ThreadState = {
    * {@link ThreadState.atStart} rather than alone.
    */
   hiddenBefore: number;
+  /**
+   * Turns the server holds that were never fetched, parsed out of the
+   * `thread-unfetched-above` boundary (mt#4263). `0` when that boundary is
+   * absent — including while `hiddenBefore` is showing, since the thread
+   * renders exactly one start boundary at a time.
+   */
+  unfetchedBefore: number;
+  /** Whether a page fetch for older turns is in flight. */
+  loadingOlder: boolean;
   /** Whether the reveal-in-progress indicator is rendered. */
   revealing: boolean;
   /** Whether the beginning-of-conversation marker is rendered. */
@@ -200,12 +219,18 @@ const READ = `(() => {${RESOLVE_PORT}
   const boundary = document.querySelector('[data-testid="thread-hidden-above"]');
   const hidden = boundary ? Number((boundary.textContent.match(/(\\d+) earlier/) || [])[1] || 0) : 0;
   const readout = document.querySelector('[data-testid="thread-position-readout"]');
+  const countIn = (sel) => {
+    const b = document.querySelector(sel);
+    return b ? Number((b.textContent.match(/([0-9]+) earlier/) || [])[1] || 0) : 0;
+  };
   return JSON.stringify({
     usedDocumentFallback: !port,
     scrollTop: Math.round(el.scrollTop),
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,
     hiddenBefore: hidden,
+    unfetchedBefore: countIn('[data-testid="thread-unfetched-above"]'),
+    loadingOlder: !!document.querySelector('[data-testid="thread-loading-older"]'),
     revealing: !!document.querySelector('[data-testid="thread-revealing"]'),
     atStart: !!document.querySelector('[data-testid="thread-start"]'),
     position: readout ? readout.textContent.trim() : null,
@@ -220,6 +245,13 @@ const scrollTo = (top: number) => `(() => {${RESOLVE_PORT}
   el.dispatchEvent(new Event("scroll"));
   return "ok";
 })()`;
+
+/**
+ * Older turns above the reader, in either form — held-but-unmounted or never
+ * fetched. A thread renders one start boundary at a time, so at most one term is
+ * non-zero; any CHANGE in this value means the top boundary was crossed.
+ */
+const olderAbove = (s: ThreadState): number => s.hiddenBefore + s.unfetchedBefore;
 
 async function readState(ws: WebSocket): Promise<ThreadState> {
   return JSON.parse(await evaluate(ws, READ)) as ThreadState;
@@ -278,13 +310,32 @@ try {
   }
 
   // ── 1. A long conversation starts windowed, and says so ──────────────────
-  if (initial && initial.hiddenBefore <= 0) {
+  if (initial && olderAbove(initial) <= 0) {
     failures.push(
-      `expected turns hidden above on a ${found.blocks}-block transcript, got hiddenBefore=${initial.hiddenBefore}`
+      `expected older turns above on a ${found.blocks}-block transcript, got ` +
+        `hiddenBefore=${initial.hiddenBefore}, unfetchedBefore=${initial.unfetchedBefore}`
     );
   }
   if (initial?.atStart) {
-    failures.push("the beginning marker rendered while turns were still hidden above");
+    failures.push("the beginning marker rendered while older turns were still above");
+  }
+  // The thread must OPEN on its newest turn. A windowed first page that lands at
+  // its own top shows the operator the oldest turn of the page — 50 turns back
+  // from where the conversation actually is (mt#5358). The bound is one
+  // viewport, not zero: turns keep growing for a few hundred ms after the
+  // landing scroll (async content inside a turn), which leaves a measured
+  // ~100-150px gap below the newest turn on any landing — a separate defect,
+  // mt#5380, that this assertion deliberately does not conflate with
+  // landing at the wrong END of the page.
+  if (initial) {
+    const fromBottom = initial.scrollHeight - initial.clientHeight - initial.scrollTop;
+    results["initialDistanceFromBottomPx"] = fromBottom;
+    if (fromBottom > initial.clientHeight) {
+      failures.push(
+        `the thread opened ${fromBottom}px above its newest turn (scrollTop=${initial.scrollTop}), ` +
+          `more than a viewport away from it`
+      );
+    }
   }
   // The denominator must be the WHOLE transcript. A readout derived from the
   // rendered window alone would report ~50 and tell the operator they are at the
@@ -310,7 +361,7 @@ try {
   }
 
   // ── 2 + 3. Scrolling near the top reveals, and holds position ────────────
-  const beforeHidden = initial?.hiddenBefore ?? 0;
+  const beforeOlder = initial ? olderAbove(initial) : 0;
   // Park within one viewport of the top, which is the runway `isNearTop` uses.
   await evaluate(ws, scrollTo(Math.max(0, Math.floor((initial?.clientHeight ?? 800) / 2))));
   const parked = await readState(ws);
@@ -320,20 +371,23 @@ try {
   for (let i = 0; i < 30; i++) {
     await sleep(300);
     revealed = await readState(ws);
-    // Wait for the reveal to SETTLE. Mid-transition the boundary shows the
-    // spinner instead of the count, which parses as `hiddenBefore: 0` — a
-    // sample taken there would compare the held position against a thread whose
-    // new turns are not mounted yet.
-    if (!revealed.revealing && (revealed.hiddenBefore < beforeHidden || revealed.atStart)) break;
+    // Wait for the crossing to SETTLE. Mid-transition the boundary shows a
+    // spinner (`thread-revealing` for a mount, `thread-loading-older` for a
+    // fetch) instead of the count, which parses as 0 — a sample taken there
+    // would compare the held position against a thread whose new turns are not
+    // in the DOM yet.
+    const settled = !revealed.revealing && !revealed.loadingOlder;
+    if (settled && (olderAbove(revealed) !== beforeOlder || revealed.atStart)) break;
   }
   results["revealed"] = revealed;
   console.log(`parked:   ${JSON.stringify(parked)}`);
   console.log(`revealed: ${JSON.stringify(revealed)}`);
 
-  if (!revealed.atStart && revealed.hiddenBefore >= beforeHidden) {
+  if (!revealed.atStart && olderAbove(revealed) === beforeOlder) {
     failures.push(
-      `scrolling near the top did not reveal older turns without a click: ` +
-        `hiddenBefore stayed at ${revealed.hiddenBefore}`
+      `scrolling near the top did not bring in older turns without a click: ` +
+        `hiddenBefore=${revealed.hiddenBefore}, unfetchedBefore=${revealed.unfetchedBefore} ` +
+        `(was ${beforeOlder} above)`
     );
   } else {
     // The prepended content pushed everything down by exactly this much, so a
@@ -366,20 +420,25 @@ try {
 
   // ── 5. Repeated reveals reach a NAMED beginning ──────────────────────────
   let atStart = revealed;
-  for (let i = 0; i < 40 && !atStart.atStart; i++) {
+  // Bounded by page count, not a guess: each crossing brings in at most one
+  // page or one reveal chunk, so a transcript of `blocks` turns needs at most
+  // blocks / 50 fetches plus blocks / 100 reveals. Doubled for settle polls.
+  const maxCrossings = Math.ceil(found.blocks / 50) * 2 + 10;
+  for (let i = 0; i < maxCrossings && !atStart.atStart; i++) {
     await evaluate(ws, scrollTo(0));
-    await sleep(400);
+    await sleep(500);
     atStart = await readState(ws);
   }
   results["atStart"] = atStart;
   console.log(`at start: ${JSON.stringify(atStart)}`);
   if (!atStart.atStart) {
     failures.push(
-      `scrolling to the top repeatedly never reached the beginning (hiddenBefore=${atStart.hiddenBefore})`
+      `scrolling to the top repeatedly never reached the beginning ` +
+        `(hiddenBefore=${atStart.hiddenBefore}, unfetchedBefore=${atStart.unfetchedBefore})`
     );
   }
-  if (atStart.atStart && atStart.hiddenBefore > 0) {
-    failures.push("the beginning marker and the hidden-turns boundary rendered at the same time");
+  if (atStart.atStart && olderAbove(atStart) > 0) {
+    failures.push("the beginning marker and an older-turns boundary rendered at the same time");
   }
 } finally {
   await teardownAll();
