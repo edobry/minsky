@@ -2,7 +2,7 @@
   "task": "instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan",
   "status": "supported",
   "reasons": [],
-  "checked_at": "2026-12-18T20:59:18+00:00",
+  "checked_at": "2026-12-18T21:52:20+00:00",
   "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
   "hashed_files": 10,
   "checks": {
@@ -35,16 +35,16 @@
     ]
   },
   "controls": {
-    "job": "jobs/preflight-element-web-6eacd7aa-20261218T210254Z",
-    "nop": {
-      "reward": "0",
-      "executed": 26,
-      "passed": 24
-    },
+    "job": "jobs/preflight-element-web-6eacd7aa-20261218T215534Z",
     "oracle": {
       "reward": "1",
       "executed": 26,
       "passed": 26
+    },
+    "nop": {
+      "reward": "0",
+      "executed": 26,
+      "passed": 24
     }
   },
   "flags": [
@@ -88,15 +88,15 @@
   "runner": "jest",
   "mounts": [
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/bun",
+      "pilot/dev/bun",
       "/opt/bun"
     ],
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/arm",
+      "pilot/dev/arm",
       "/lib/aarch64-linux-gnu"
     ],
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/arm/ld-linux-aarch64.so.1",
+      "pilot/dev/arm/ld-linux-aarch64.so.1",
       "/lib/ld-linux-aarch64.so.1"
     ]
   ],
