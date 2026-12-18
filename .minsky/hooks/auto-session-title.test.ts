@@ -5,7 +5,10 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 
 import {
   consumeSessionTitle,
+  generatedTitleMarkerPath,
   hasDeliberateTitle,
+  parseLabelFile,
+  readStartedTaskIds,
   readTranscriptTitleState,
   selectSessionLabel,
   sessionLabelPath,
@@ -238,5 +241,114 @@ describe("existing conversation title (mt#5347)", () => {
         transcript: `/tmp/mt5347-no-such-transcript-${sid}.jsonl`,
       })
     ).toBe(OWN_TASK_TITLE);
+  });
+});
+
+describe("generated conversation titles (mt#5415)", () => {
+  const titleRecord = (t: string) => JSON.stringify({ type: "custom-title", customTitle: t });
+  const promptRecord = (p: string) => JSON.stringify({ type: "user", message: { content: p } });
+  const startRecord = (task: string) =>
+    JSON.stringify({
+      type: "assistant",
+      message: {
+        content: [{ type: "tool_use", name: "mcp__minsky__session_start", input: { task } }],
+      },
+    });
+  const generatedLine = (t: string) => `\n${JSON.stringify({ conversationTitle: t })}\n`;
+
+  const files: string[] = [];
+  afterEach(() => {
+    for (const f of files.splice(0)) rmSync(f, { force: true });
+  });
+
+  function setup(lines: string[]) {
+    const sid = freshSessionId();
+    const transcript = `/tmp/mt5415-transcript-${sid}.jsonl`;
+    writeFileSync(transcript, `${lines.join("\n")}\n`);
+    files.push(transcript, generatedTitleMarkerPath(sid));
+    const paths = {
+      label: sessionLabelPath(sid),
+      marker: titleAppliedMarkerPath(sid),
+      generatedMarker: generatedTitleMarkerPath(sid),
+      transcript,
+    };
+    return { sid, paths };
+  }
+
+  test("parseLabelFile separates task labels from generated titles", () => {
+    const parsed = parseLabelFile(
+      `${line("mt#1", "One")}${generatedLine("Sidebar fix")}not json\n{"conversationTitle":"  "}\n`
+    );
+    expect(parsed.taskLabels).toEqual([{ taskId: "mt#1", title: "One" }]);
+    expect(parsed.generatedTitles).toEqual(["Sidebar fix"]);
+  });
+
+  test("readStartedTaskIds collects distinct session_start tasks", () => {
+    const ids = readStartedTaskIds(
+      [startRecord("mt#1"), startRecord("mt#1"), startRecord("mt#2"), promptRecord("x")].join("\n")
+    );
+    expect([...ids].sort()).toEqual(["mt#1", "mt#2"]);
+  });
+
+  test("a placeholder-titled conversation takes the generated title verbatim and records it", () => {
+    const { sid, paths } = setup([promptRecord("mt#5356 look at this"), titleRecord("mt#5356")]);
+    const generated = "Session title sweeper gaps";
+    writeFileSync(paths.label, generatedLine(generated));
+
+    expect(consumeSessionTitle(sid, paths)).toBe(generated);
+    expect(readFileSync(paths.generatedMarker, "utf8").trim()).toBe(generated);
+    expect(existsSync(paths.marker)).toBe(false);
+  });
+
+  test("the last generated title in the file wins", () => {
+    const { sid, paths } = setup([promptRecord("hi")]);
+    writeFileSync(paths.label, `${generatedLine("First")}${generatedLine("Second")}`);
+    expect(consumeSessionTitle(sid, paths)).toBe("Second");
+  });
+
+  test("an orchestrating conversation (2+ started tasks) gets no generated title", () => {
+    const { sid, paths } = setup([promptRecord("go"), startRecord("mt#1"), startRecord("mt#2")]);
+    writeFileSync(paths.label, generatedLine("Orchestration"));
+    expect(consumeSessionTitle(sid, paths)).toBeNull();
+  });
+
+  test("a renamed conversation keeps its title", () => {
+    const { sid, paths } = setup([promptRecord("mt#5 do it"), titleRecord("My own name")]);
+    writeFileSync(paths.label, generatedLine("Generated"));
+    expect(consumeSessionTitle(sid, paths)).toBeNull();
+  });
+
+  test("a task-titled conversation (applied marker) keeps its title", () => {
+    const { sid, paths } = setup([promptRecord("hi")]);
+    writeFileSync(paths.marker, "mt#1\n");
+    writeFileSync(paths.label, generatedLine("Generated"));
+    expect(consumeSessionTitle(sid, paths)).toBeNull();
+  });
+
+  test("a task label in the same file wins over a generated title", () => {
+    const { sid, paths } = setup([promptRecord("hi")]);
+    writeFileSync(paths.label, `${generatedLine("Generated")}${line("mt#100", "Own task")}`);
+    expect(consumeSessionTitle(sid, paths)).toBe(OWN_TASK_TITLE);
+  });
+
+  test("a generated title is replaced by a later generated title", () => {
+    const { sid, paths } = setup([promptRecord("hi"), titleRecord("Old generated")]);
+    writeFileSync(paths.generatedMarker, "Old generated\n");
+    writeFileSync(paths.label, generatedLine("New generated"));
+    expect(consumeSessionTitle(sid, paths)).toBe("New generated");
+  });
+
+  test("a generated title is replaced by a later single-task label", () => {
+    const { sid, paths } = setup([promptRecord("hi"), titleRecord("Old generated")]);
+    writeFileSync(paths.generatedMarker, "Old generated\n");
+    writeFileSync(paths.label, line("mt#100", "Own task"));
+    expect(consumeSessionTitle(sid, paths)).toBe(OWN_TASK_TITLE);
+  });
+
+  test("a generated title equal to the current title is not re-emitted", () => {
+    const { sid, paths } = setup([promptRecord("hi"), titleRecord("Same")]);
+    writeFileSync(paths.generatedMarker, "Same\n");
+    writeFileSync(paths.label, generatedLine("Same"));
+    expect(consumeSessionTitle(sid, paths)).toBeNull();
   });
 });
