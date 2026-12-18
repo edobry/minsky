@@ -26,6 +26,7 @@
 import type { PgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import type { PersistenceHealthStatus } from "@minsky/domain/persistence/health";
 import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe";
+import type { BootWiringIssue } from "./boot-persistence-wiring";
 
 /** The `service` identity every Minsky service emits (mt#3148). */
 export const MCP_HEALTH_SERVICE = "minsky-mcp";
@@ -143,6 +144,15 @@ export interface McpHealthPayload {
    * it, which happens only when a server source root changed.
    */
   commit?: string;
+  /**
+   * Boot-time wiring sites that are not live (mt#5355): `pending` while waiting
+   * for persistence to recover, `failed` (with `reason`) when activation threw
+   * and will not be retried. Omitted when every site is `wired`, so a healthy
+   * daemon's body is unchanged. A `failed` site means a feature (for example the
+   * knowledge sync scheduler) is off while `status` and `ready` stay as they
+   * were: this field does not change either.
+   */
+  bootWiring?: BootWiringIssue[];
 }
 
 /** What the running process started from, captured once at boot (mt#5336). */
@@ -181,7 +191,9 @@ export function buildMcpHealthResponse(
   // shell). The route reads the counters; this function only renders them.
   retryCounters?: PgRetryCounters,
   // mt#5336: injected for the same reason — the route captures it at boot.
-  identity?: McpRuntimeIdentity
+  identity?: McpRuntimeIdentity,
+  // mt#5355: injected for the same reason; the route reads the module-level state.
+  bootWiring?: readonly BootWiringIssue[]
 ): McpHealthResponse {
   // mt#4471: `ready` needs an OBSERVATION, not a type declaration. `health.mode`
   // is derived from `provider.getCapabilities().sql` — true for any SQL-capable
@@ -258,6 +270,7 @@ export function buildMcpHealthResponse(
       ...(retryCounters ? { dbRetry: retryCounters } : {}),
       ...(identity ? { startedAt: identity.startedAt } : {}),
       ...(identity?.commit ? { commit: identity.commit } : {}),
+      ...(bootWiring && bootWiring.length > 0 ? { bootWiring: [...bootWiring] } : {}),
     },
   };
 }

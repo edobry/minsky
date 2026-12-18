@@ -241,7 +241,10 @@ after the services built on persistence have been rebuilt. The three startup job
 transcript ingest, disconnect-event sweep) wait for that point and run once. The daemon log records
 `<feature> wired after persistence recovered` for each. A feature that persistence recovery
 cannot fix, such as a knowledge source whose schedule never fires, logs `<feature> could not be
-activated; not retrying` with the reason instead; `/health` does not report it. Two limits:
+activated; not retrying` with the reason instead. `/health` lists every such site, and every site still waiting for
+recovery, under `bootWiring` as `{ site, state, reason? }` (`state` is `pending` or `failed`;
+`reason` appears for `failed`). The field is absent when every site is wired, and it does not
+change `status` or `ready`. Two limits:
 
 - Recovery is triggered by a DB-backed call or a `/health` probe, so a daemon nothing calls stays
   degraded.
