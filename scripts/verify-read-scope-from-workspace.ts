@@ -35,6 +35,7 @@ import { join } from "path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { safeTruncate } from "../src/utils/safe-truncate";
 import { argValue } from "./lib/long-flag-args";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 function resolveBearerToken(): string | undefined {
   // An explicit `--token-path` wins over the environment (mem#1392): a shell
@@ -239,6 +240,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`FAIL: ${getLoggableErrorSummary(error)}`);
   process.exit(1);
 });

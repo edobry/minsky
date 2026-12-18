@@ -97,6 +97,7 @@ import type { DefaultAICompletionService } from "../packages/domain/src/ai/compl
 import { extractSchemaIssuePaths } from "./lib/generate-object-failure";
 import { safeTruncate } from "../src/utils/safe-truncate";
 import { parseIntArg } from "./lib/long-flag-args";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const {
   analyzerOutputSchema,
@@ -367,9 +368,7 @@ async function buildCompletionService(): Promise<DefaultAICompletionService | nu
     requireAIProviders(resolved);
     return createCompletionService(resolved) as DefaultAICompletionService;
   } catch (err) {
-    console.log(
-      `note: completion service unavailable (${err instanceof Error ? err.message : String(err)})`
-    );
+    console.log(`note: completion service unavailable (${getLoggableErrorSummary(err)})`);
     return null;
   }
 }

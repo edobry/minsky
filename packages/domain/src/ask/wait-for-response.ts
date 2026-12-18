@@ -31,8 +31,14 @@
  */
 
 import { sleep as defaultSleep } from "@minsky/shared/sleep";
-import { ResourceNotFoundError, MinskyError, getErrorMessage } from "../errors/index";
+import {
+  ResourceNotFoundError,
+  MinskyError,
+  getErrorMessage,
+  getLoggableErrorSummary,
+} from "../errors/index";
 import { log } from "@minsky/shared/logger";
+import { clamp } from "../utils/clamp";
 import type { Ask, AskState } from "./types";
 import { isTerminal } from "./state-machine";
 import type { AskRepository } from "./repository";
@@ -60,7 +66,7 @@ export function notifyAskWaitProgress(
     onProgress(message);
   } catch (error) {
     log.warn("asks.wait-for-response: onProgress callback threw (swallowed, best-effort)", {
-      error: error instanceof Error ? error.message : String(error),
+      error: getLoggableErrorSummary(error),
     });
   }
 }
@@ -129,10 +135,6 @@ export type AskWaitForResponseResult =
   | AskWaitForResponseResolved
   | AskWaitForResponseTerminal
   | AskWaitForResponseTimeout;
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 /**
  * Block until the ask reaches a response-bearing state, a non-response

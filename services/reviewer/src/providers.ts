@@ -48,6 +48,7 @@ import {
   buildForcedFindingsUserMessage,
   describeForcedFindingsOutcome,
 } from "./forced-findings-guard";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Default model timeout used when callOpenAIWithClient is called without an
@@ -1965,7 +1966,7 @@ export async function callOpenAIWithClient(
         mode: "post_loop_forced",
         fired_at_turn: totalRoundsUsed,
         finally_emitted: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
   }
@@ -2057,7 +2058,7 @@ export async function callOpenAIWithClient(
         reminder_count: 1,
         finally_emitted: false,
         gate_branch: gateBranch,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
   }

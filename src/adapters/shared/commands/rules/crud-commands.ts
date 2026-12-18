@@ -3,7 +3,7 @@
  *
  * `generate` was here until mt#4974 SC6 retired the rule-template system.
  */
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   CommandCategory,
   type CommandDefinition,
@@ -60,7 +60,7 @@ export function registerCrudCommands(
           debug: params.debug,
         });
       } catch (error) {
-        log.error("Failed to get rule", { error: getErrorMessage(error), id: params.id });
+        log.error("Failed to get rule", { error: getLoggableErrorSummary(error), id: params.id });
         throw error;
       }
     },
@@ -94,7 +94,10 @@ export function registerCrudCommands(
           overwrite: params.overwrite,
         });
       } catch (error) {
-        log.error("Failed to create rule", { error: getErrorMessage(error), id: params.id });
+        log.error("Failed to create rule", {
+          error: getLoggableErrorSummary(error),
+          id: params.id,
+        });
         throw error;
       }
     },
@@ -122,7 +125,10 @@ export function registerCrudCommands(
           debug: params.debug,
         });
       } catch (error) {
-        log.error("Failed to update rule", { error: getErrorMessage(error), id: params.id });
+        log.error("Failed to update rule", {
+          error: getLoggableErrorSummary(error),
+          id: params.id,
+        });
         throw error;
       }
     },

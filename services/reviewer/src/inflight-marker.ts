@@ -80,6 +80,7 @@ import { sql, and, or, eq, gt } from "drizzle-orm";
 import type { ReviewerDb } from "./db/client";
 import { inflightReviewsTable } from "./db/schemas/inflight-reviews-schema";
 import { log } from "./logger";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -379,7 +380,7 @@ export async function refreshMarker(db: ReviewerDb, input: MarkerLeaseInput): Pr
       event: "inflight_marker.refresh_failed",
       marker_id: input.markerId,
       delivery_id: input.deliveryId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return false;
   }

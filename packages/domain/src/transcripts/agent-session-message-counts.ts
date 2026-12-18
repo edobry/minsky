@@ -9,7 +9,7 @@ import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "../errors/index";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /**
  * Fetch the turn count for each of the given agent session IDs in a single query.
@@ -43,7 +43,7 @@ export async function getMessageCounts(
 
     return new Map(countRows.map((r) => [r.agentSessionId, r.count]));
   } catch (err) {
-    log.warn(`${logLabel}: failed to fetch counts: ${getErrorMessage(err)}`);
+    log.warn(`${logLabel}: failed to fetch counts: ${getLoggableErrorSummary(err)}`);
     return new Map();
   }
 }

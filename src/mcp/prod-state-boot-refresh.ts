@@ -407,7 +407,7 @@ export async function triggerProdStateBootRefresh(
     });
   } catch (err) {
     log.warn("mcp: prod-state boot refresh failed (best-effort)", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }

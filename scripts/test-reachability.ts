@@ -68,6 +68,7 @@ import { EXCLUDE_DIR_PREFIXES, ROOTS } from "./run-tests-main";
 import { MCP_DIR } from "./run-tests-mcp-isolated";
 import { validateAllowlist } from "./lib/coverage-allowlist";
 import type { AllowlistEntry, AllowlistProblem } from "./lib/coverage-allowlist";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // Re-exported so this script's tests keep importing from the script.
 export { validateAllowlist };
@@ -779,7 +780,7 @@ function main(): never {
   } catch (error) {
     console.error(
       `test-reachability: could not resolve every PR-gating suite, so this run proves nothing.\n` +
-        `  ${error instanceof Error ? error.message : String(error)}`
+        `  ${getLoggableErrorSummary(error)}`
     );
     process.exit(2);
   }

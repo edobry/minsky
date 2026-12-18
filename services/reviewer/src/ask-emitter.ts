@@ -67,6 +67,7 @@ import type { AskRepository, CreateAskInput } from "@minsky/domain/ask/repositor
 import type { PrincipalPageDeps } from "@minsky/domain/ask/principal-page";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Provenance tags for the directly-emitted Ask. These are NOT produced by a
@@ -361,7 +362,7 @@ export class DomainAskEmitter implements AskEmitter {
         pr: ctx.prNumber,
         headSha: ctx.headSha,
         circuitId: ctx.circuitId,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
       return "failed";
     }
@@ -441,7 +442,7 @@ export class DomainAskEmitter implements AskEmitter {
         pr: ctx.prNumber,
         headSha: ctx.headSha,
         errorClass: ctx.errorClass,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
       return "failed";
     }
@@ -528,7 +529,7 @@ export class DomainAskEmitter implements AskEmitter {
       log.error("operator_incident_ask_failed", {
         event: "operator_incident_ask_failed",
         source: ctx.source,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
       return "failed";
     }
