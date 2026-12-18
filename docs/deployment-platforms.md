@@ -331,9 +331,9 @@ export default defineDeployment({
   platform: "local",
   healthUrl: "https://<node>.ts.net/health",
   local: {
-    // The reviewer runs as a keep-alive launchd job, so its restart command
-    // is the launchd restart rather than the script the job runs.
-    startCommand: "launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer",
+    // The tray app supervises the reviewer, so its restart is the tray's
+    // menu action rather than the script the tray runs.
+    startCommand: "the tray menu's Reviewer daemon → Restart",
     workingDirectory: "services/reviewer",
     port: 3000,
     publicUrl: "https://<node>.ts.net",
@@ -344,13 +344,12 @@ export default defineDeployment({
 });
 ```
 
-The reviewer runs as a keep-alive launchd job (`local.minsky.reviewer`), so its
-`startCommand` restarts that job rather than starting a second process. A
-second, hand-started copy would collide with launchd's own restart on the
-port. The job is created with `launchctl submit`, which does not survive a
-reboot or logout. How to check for it, recreate it when it is missing, and
-stop it is in the reviewer README's
-[Running it under launchd](../services/reviewer/README.md#running-it-under-launchd).
+The cockpit tray app supervises the reviewer as its Reviewer daemon entry, so
+its `startCommand` names the tray's Restart rather than starting a second
+process, which would collide with the tray's respawn on the port. The tray's
+restart waits for in-flight reviews before stopping the process. Details are in
+the reviewer README's
+[Running it under the tray app](../services/reviewer/README.md#running-it-under-the-tray-app).
 
 There is no platform to ask what was deployed, so the service reports it on its
 health endpoint: `commit` (the commit the running code was built from) and
@@ -385,8 +384,8 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
 - The health URL is declared per platform in the service's config, so moving
   between `local` and `railway` switches the probed URL with the platform.
 - `deployment_logs` is not supported; the output goes wherever the process
-  writes it (for the reviewer's launchd job, the log path that
-  `launchctl print` reports).
+  writes it (for the reviewer under the tray app,
+  `~/.local/state/minsky/logs/reviewer-stderr.log`).
 
 The scheduled post-deploy health monitor keeps probing a local service's
 health URL when that URL is reachable from elsewhere (the reviewer's tunnel
