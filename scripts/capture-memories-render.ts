@@ -21,6 +21,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { cdp, openTab, type CdpTab } from "./lib/cdp-tab";
 
 const EXIT_PASS = 0;
 const EXIT_FAIL = 1;
@@ -69,34 +70,9 @@ const VIEWS: CaptureView[] = [
   },
 ];
 
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<Record<string, unknown>> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
+// Kept local: this script reads numbers and booleans, not strings, and does
+// not treat an in-page exception as an error. The shared `evaluate` would
+// change both.
 async function evaluate(ws: WebSocket, expression: string): Promise<unknown> {
   const r = (await cdp(ws, "Runtime.evaluate", {
     expression,
@@ -178,39 +154,23 @@ async function main(): Promise<number> {
     return EXIT_INCOMPLETE;
   }
 
-  let wsUrl: string;
-  let targetId: string | undefined;
+  // The tab is closed explicitly and AWAITED at the end of main(), not in a
+  // `process.on("exit")` handler (mt#4787): an exit handler cannot complete
+  // an async fetch, so every run leaked its tab into the SHARED dev chromium.
+  // Three had accumulated before this was noticed, and the symptom was
+  // captures that passed, then passed, then began failing readiness on views
+  // that had worked minutes earlier — a cleanup that looked like it ran.
+  let tab: CdpTab;
   try {
-    const res = await fetch(`${CDP}/json/new?about:blank`, {
-      method: "PUT",
-      signal: AbortSignal.timeout(5_000),
-    });
-    const target = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
-    wsUrl = target.webSocketDebuggerUrl;
-    // Closed explicitly and AWAITED at the end of main(), not in a
-    // `process.on("exit")` handler (mt#4787): an exit handler cannot complete
-    // an async fetch, so every run leaked its tab into the SHARED dev chromium.
-    // Three had accumulated before this was noticed, and the symptom was
-    // captures that passed, then passed, then began failing readiness on views
-    // that had worked minutes earlier — a cleanup that looked like it ran.
-    targetId = target.id;
+    tab = await openTab({ cdpUrl: CDP, url: "about:blank", newTabTimeoutMs: 5_000 });
   } catch (err) {
     console.error(`SKIP: no CDP endpoint at ${CDP}: ${String(err)}`);
     return EXIT_INCOMPLETE;
   }
+  const ws = tab.ws;
 
-  const ws = new WebSocket(wsUrl);
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => rej(new Error("CDP socket failed")));
-  });
-
+  // openTab has already enabled Runtime and focus emulation (mt#4349).
   await cdp(ws, "Page.enable");
-  await cdp(ws, "Runtime.enable");
   await cdp(ws, "Emulation.setDeviceMetricsOverride", {
     width: VIEWPORT.width,
     height: VIEWPORT.height,
@@ -283,15 +243,8 @@ async function main(): Promise<number> {
     console.log(`[OK]   ${view.name} -> ${file}  (${url})`);
   }
 
-  ws.close();
-  if (targetId) {
-    // Awaited, so the tab is actually gone before the process ends.
-    await fetch(`${CDP}/json/close/${targetId}`, { method: "PUT" }).catch(() => {
-      console.error(
-        `WARN: could not close CDP target ${targetId}; it may leak into the shared browser.`
-      );
-    });
-  }
+  // Awaited, so the tab is actually gone before the process ends.
+  await tab.close();
   return failures === 0 ? EXIT_PASS : EXIT_FAIL;
 }
 

@@ -141,10 +141,12 @@ worth stating (everything below is checked at startup — an ABSENT precondition
 
 The CDP plumbing itself — opening the tab, the request/response correlator, `evaluate`,
 `pollUntil`, and the focus emulation a background tab needs to avoid Chrome's throttling — lives in
-`lib/cdp-tab.ts`. `verify-peek-resize.ts`, `measure-peek-drag-frames.ts` and
-`measure-peek-drag-tracking.ts` use it; the other browser-driving scripts still carry their own
-copies, which do not get fixes made in the shared module. A new script should call `openTab`
-rather than copying a sibling's harness.
+`lib/cdp-tab.ts`, and every browser-driving script uses it, so a fix made there reaches
+all of them. Three keep a thin local wrapper where they need different behavior — a longer
+per-command timeout (`verify-cockpit-navigation-latency.ts`) or an `evaluate` that returns
+non-string values (`verify-protection-surface.ts`, `capture-memories-render.ts`) — and each wrapper
+still sends through the shared `cdp`. A new script should call `openTab` rather than copying a
+sibling's harness.
 
 **Poll in-page conditions from OUTSIDE, one `Runtime.evaluate` per attempt.** A
 `Runtime.evaluate` binds to ONE execution context, and a context belongs to ONE document — so an

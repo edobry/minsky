@@ -63,6 +63,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { cdp, evaluate, openTab, sleep } from "./lib/cdp-tab";
 import { preflightCockpit, skip } from "./lib/verify-preflight";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
@@ -149,8 +150,6 @@ if (!found) skip(`no ingested conversation with more than ${MIN_TURNS} turns`);
 console.log(`conversation ${found.id} (${found.blocks} blocks)`);
 
 /** The subset of a CDP `Runtime.evaluate` reply this script reads. */
-type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
-
 /** One sample of the thread's orientation state, as read in-page by {@link READ}. */
 type ThreadState = {
   usedDocumentFallback: boolean;
@@ -174,48 +173,6 @@ type ThreadState = {
   total: number;
   overflowAnchor: string;
 };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    // Latch so a late timer cannot reject a promise that already settled — the
-    // same per-call-timer discipline verify-conversation-live-tail.ts documents.
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Resolve the scrollport the component itself resolved — same rule as `findScrollParent`.
@@ -276,22 +233,9 @@ async function teardownAll(): Promise<void> {
 
 let ws: WebSocket;
 try {
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   await teardownAll();
   console.error(`FAIL: could not attach to the browser: ${String(err)}`);
@@ -306,7 +250,7 @@ const results: Record<string, unknown> = {
 };
 
 try {
-  await cdp(ws, "Runtime.enable");
+  // openTab has already enabled Runtime and focus emulation (mt#4349).
   await cdp(ws, "Emulation.setDeviceMetricsOverride", {
     width: 1400,
     height: 900,
