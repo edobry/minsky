@@ -831,15 +831,19 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
                 await service.addDependency(result.id, dep);
                 depsAdded.push(dep);
               } catch (depErr) {
-                const msg = getLoggableErrorSummary(depErr);
+                const msg = getErrorMessage(depErr);
                 depsWarnings.push(`Failed to add dependency ${dep}: ${msg}`);
-                log.warn(`[tasks.create] Failed to add dependency ${dep}: ${msg}`);
+                log.warn(
+                  `[tasks.create] Failed to add dependency ${dep}: ${getLoggableErrorSummary(depErr)}`
+                );
               }
             }
           } catch (providerErr) {
-            const msg = getLoggableErrorSummary(providerErr);
+            const msg = getErrorMessage(providerErr);
             depsWarnings.push(`Could not add dependencies: ${msg}`);
-            log.warn(`[tasks.create] Could not add dependencies: ${msg}`);
+            log.warn(
+              `[tasks.create] Could not add dependencies: ${getLoggableErrorSummary(providerErr)}`
+            );
           }
         } else {
           depsWarnings.push("No graph service available; dependencies were not recorded");
@@ -857,9 +861,11 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
             await service.addParent(result.id, params.parent);
             parentSet = true;
           } catch (parentErr) {
-            const msg = getLoggableErrorSummary(parentErr);
+            const msg = getErrorMessage(parentErr);
             parentWarnings.push(`Failed to set parent ${params.parent}: ${msg}`);
-            log.warn(`[tasks.create] Failed to set parent ${params.parent}: ${msg}`);
+            log.warn(
+              `[tasks.create] Failed to set parent ${params.parent}: ${getLoggableErrorSummary(parentErr)}`
+            );
           }
         } else {
           parentWarnings.push("No graph service available; parent was not set");
