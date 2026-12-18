@@ -44,6 +44,7 @@ import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import { classifyOverride } from "./fire-log";
+import { stripEnvVarAssignments, stripSurroundingQuotes } from "./command-shape";
 
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
 const GUARD_NAME = "block-subagent-bypass-merge";
@@ -100,20 +101,6 @@ function findGhApiMethod(args: string[]): string {
 }
 
 /**
- * Strip a single surrounding matched pair of quotes from a token.
- */
-function stripSurroundingQuotes(token: string): string {
-  if (token.length >= 2) {
-    const first = token[0];
-    const last = token[token.length - 1];
-    if ((first === '"' || first === "'") && first === last) {
-      return token.slice(1, -1);
-    }
-  }
-  return token;
-}
-
-/**
  * Scan ALL tokens in `args` for one that matches the PR-merge endpoint pattern.
  * Returns the unquoted matched token, or null if not found.
  *
@@ -139,6 +126,10 @@ function findPrMergeEndpointToken(args: string[]): string | null {
  * KNOWN LIMITATION: not shell-quote-aware. Operators inside quoted strings will
  * produce incorrect splits. This is a pragmatic tradeoff — the hook is designed
  * to catch obvious agent bypasses, not serve as a security boundary.
+ *
+ * Deliberately kept local rather than shared with `block-git-gh-cli.ts`, whose
+ * `splitOnShellOperators` IS quote-aware (mt#3788): the two tokenise differently, so
+ * unifying them would change what this guard denies.
  */
 function splitOnShellOperators(command: string): string[] {
   return command
@@ -149,18 +140,6 @@ function splitOnShellOperators(command: string): string[] {
     .split("\x00")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-}
-
-/**
- * Strip leading `NAME=value` env-var assignments from a token list.
- */
-const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]*=\S*/;
-function stripEnvVarAssignments(tokens: string[]): string[] {
-  let i = 0;
-  while (i < tokens.length && ENV_VAR_RE.test(tokens[i] ?? "")) {
-    i++;
-  }
-  return tokens.slice(i);
 }
 
 /**
