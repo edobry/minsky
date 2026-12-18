@@ -251,6 +251,72 @@ change `status` or `ready`. Two limits:
 - A stdio client keeps the instructions it received at its handshake. Only sessions opened after
   recovery get the bundle.
 
+### Migrations are not applied automatically
+
+Nothing applies database migrations for the daemon. No Minsky process migrates on boot (every
+one of them points at the same shared database, so `MINSKY_AUTO_MIGRATE` is opt-in and off), and
+the GitHub workflow that used to apply them on every merge to main is disabled while the daemon
+is the deployment target. So a daemon can load code that expects a newer schema than the database
+has.
+
+The daemon checks for that and reports it. When it starts, it records the migrations shipped with
+the build it loaded (one hash per migration file). It then compares that fixed list against the
+database's migration ledger and puts the result on `/health`:
+
+```bash
+curl -s 127.0.0.1:48765/health | jq '.schema'
+# up to date:   { "state": "current", "checkedAt": "..." }
+# not applied:  { "state": "behind", "pending": 1, "pendingTags": ["0122_..."],
+#                 "apply": "minsky persistence migrate --execute", "checkedAt": "..." }
+# not checked:  { "state": "unknown", "reason": "...", "checkedAt": "..." }
+```
+
+The list is fixed at startup on purpose. The daemon keeps running the code it loaded while the
+checkout under it moves, so re-reading the files later would compare the database against
+migrations this process does not have. A restart picks up the new list.
+
+How to read each state:
+
+- **`behind`** is confirmed: these migrations are in the build and not in the ledger. Apply them
+  with the command in `apply`, from the checkout the daemon runs from:
+
+  ```bash
+  minsky persistence migrate --execute
+  ```
+
+  No restart is needed. The daemon re-reads the ledger within about 30 seconds.
+
+- **`unknown`** means the comparison was not made. It is not evidence the schema is current, and
+  it is not evidence of pending migrations either, so do not apply migrations on it alone. Read
+  `reason`: a daemon that just started has not finished its first read yet (ask again in a few
+  seconds); a database that is not serving queries cannot be read; a ledger read that did not
+  finish within 5 seconds was abandoned and is retried about 30 seconds later; a migration file
+  that could not be read at startup needs a fixed checkout and a restart. A database with no
+  ledger table at all is also `unknown`, not `behind`: that is what a new, empty database looks
+  like, and also what one that lost its ledger looks like, and the daemon cannot tell them apart.
+  `minsky persistence check` makes the same comparison by hand.
+
+- **`current`** is re-read every 5 minutes.
+
+The field is present whenever the daemon is connected to a database. It does not change `status`
+or `ready`, deliberately: the tray restarts a daemon that stays not-ready, and a restart cannot fix
+a schema that is behind. `/health` never waits on the ledger read. The read runs in the
+background, and the route reports the last answer, so a slow database cannot make the route miss
+the tray's 2-second limit. When the readiness probe fails, the daemon issues no ledger query and
+keeps reporting the last answer it had, so a known `behind` does not disappear during a bad poll.
+The daemon also logs a warning when the state becomes `behind` or `unknown`.
+
+`deployment_wait-for-latest` for `minsky-mcp` fails while `schema` is `behind` or `unknown`. For
+`behind` its error names the pending migrations and the apply command; for `unknown` it gives the
+reason and says to retry or diagnose, not to migrate. That check is what catches a merged
+migration: without it, the first sign is a query failing on a missing column. Not handled yet:
+
+- A merge that nobody follows with a deploy check. `/health` still reports it, but nothing sends
+  an alert.
+- A CLI or stdio process running newer code than the database. It serves no `/health`;
+  `minsky persistence check` makes the same comparison on demand.
+- The reviewer service, which has its own migrations and does not report this field.
+
 ### Reading and restarting the daemon without the tray
 
 The cockpit tray's GUI menu also offers start/stop/restart, but a wedged daemon recovered only
