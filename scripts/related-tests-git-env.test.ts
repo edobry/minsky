@@ -74,8 +74,15 @@ describe("related-test child environment (mt#5381)", () => {
     const dir = mkdtempSync(join(tmpdir(), "mt5381-temp-index-"));
     try {
       const indexFile = join(dir, "index");
-      const env = { ...process.env, GIT_INDEX_FILE: indexFile };
-      execFileSync("git", ["init", "-q", join(dir, "repo")]);
+      // The fixture's own git commands must not inherit a hook's repo-local
+      // variables either: run inside `git commit`, they would otherwise act on
+      // the committing repository.
+      const isolated: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined && !GIT_REPO_LOCAL_ENV_VARS.includes(k)) isolated[k] = v;
+      }
+      const env = { ...isolated, GIT_INDEX_FILE: indexFile };
+      execFileSync("git", ["init", "-q", join(dir, "repo")], { env: isolated });
       writeFileSync(join(dir, "repo", "staged.txt"), "staged\n");
       execFileSync("git", ["-C", join(dir, "repo"), "add", "staged.txt"], { env });
       const before = readFileSync(indexFile);

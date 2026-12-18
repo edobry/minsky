@@ -15,8 +15,15 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { keepViolationsAddedVsBothParents, runDocTaskIdCheck } from "./doc-task-id-detector";
 
-/** Git's repo-local variables, which a hook sets; a nested test repo must not inherit them. */
-const REPO_LOCAL_GIT_ENV = ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR"];
+/**
+ * Git's repository-local variables, which a hook can carry; a nested test repo
+ * must not inherit them. Taken from git itself, so the list cannot drift.
+ */
+const REPO_LOCAL_GIT_ENV = execFileSync("git", ["rev-parse", "--local-env-vars"], {
+  encoding: "utf-8",
+})
+  .split("\n")
+  .filter(Boolean);
 
 let repo: string;
 
