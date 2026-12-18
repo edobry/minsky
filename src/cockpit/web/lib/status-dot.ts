@@ -1,4 +1,4 @@
-export type HealthStatus = "healthy" | "degraded" | "exhausted";
+type HealthStatus = "healthy" | "degraded" | "exhausted";
 
 /** Background colour class for a health status dot. */
 export function statusDotClass(status: HealthStatus): string {

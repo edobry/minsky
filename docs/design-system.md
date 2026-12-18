@@ -209,7 +209,8 @@ records the boundary those fixes should converge on.
 
 `src/cockpit/CLAUDE.md` already documents one deliberate exception to "semantic tokens only":
 per-status healthy/warning indicators (`Changesets`, `McpServerStatus`, `MemoriesHealth`,
-`EmbeddingsPage`, and similar widgets) use raw Tailwind palette classes —
+`EmbeddingsPage`, and similar widgets, plus the shared pieces they import:
+`components/AnomalyBanner.tsx` and `lib/status-dot.ts`) use raw Tailwind palette classes —
 `bg-emerald-500`/`text-emerald-500` or `bg-green-400`/`text-green-400` for healthy,
 `bg-amber-500`/`text-amber-500` or `bg-amber-400`/`text-amber-400` for warning — rather than a
 dedicated `success`/`warning` design token. This is blessed, not a violation, because the brand

@@ -47,7 +47,9 @@ import noSpyPatching from "./eslint-rules/no-spy-patching.js";
 // palette classes rather than a dedicated success/warning design token.
 // Adding a widget here is a design decision (a new status-indicator surface
 // adopting the blessed pattern), not a lint-config tweak — cite
-// docs/design-system.md §5.2 when extending this list.
+// docs/design-system.md §5.2 when extending this list. Shared pieces extracted
+// from status widgets (components/AnomalyBanner.tsx, lib/status-dot.ts; mt#5406)
+// are listed too: the amber/emerald classes moved with the code, unchanged.
 const COCKPIT_STATUS_FILES = [
   "src/cockpit/web/widgets/Agents.tsx",
   "src/cockpit/web/widgets/ConversationSearchPanel.tsx",
