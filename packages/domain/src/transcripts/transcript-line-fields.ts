@@ -13,8 +13,11 @@ export function readField(source: unknown, key: string): unknown {
 }
 
 /**
- * Parse one JSONL line into a plain object, or null when it is not valid JSON
- * or not an object. Callers cast the result to their own local line interface.
+ * Parse one JSONL line, returning null when it is not valid JSON or its value
+ * is not an object (`typeof === "object"`, non-null). A JSON array therefore
+ * passes through, exactly as in the two per-file copies this replaced; callers
+ * that need a keyed object tolerate arrays by reading fields that are absent.
+ * Callers cast the result to their own local line interface.
  */
 export function parseJsonlLine(line: string): Record<string, unknown> | null {
   try {
