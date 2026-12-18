@@ -141,22 +141,50 @@ pub(crate) fn try_evict_legacy_launchd(port_holder: Option<u32>) -> bool {
 /// so a loaded job by that name is always the competing supervisor.
 ///
 /// `launchctl remove` returns before the job has stopped (`man launchctl`), so
-/// a `true` return means the removal was requested, not that the port is free.
+/// after requesting it this polls `launchctl list` until the label is gone,
+/// for up to [`LAUNCHD_REMOVE_CONFIRM`]. Only a confirmed absence is
+/// [`LaunchdRemoval::Removed`]; anything else is [`LaunchdRemoval::Failed`], and
+/// the caller must not take the daemon over while launchd still owns it.
 /// No `disable` follows: a `submit` job has no plist on disk, so nothing reloads
 /// it once removed.
-pub(crate) fn remove_launchd_job(label: &str) -> bool {
-    let loaded = Command::new("launchctl").args(["list", label]).output();
-    if !matches!(loaded, Ok(ref out) if out.status.success()) {
-        return false;
+pub(crate) fn remove_launchd_job(label: &str) -> LaunchdRemoval {
+    if !launchd_job_loaded(label) {
+        return LaunchdRemoval::Absent;
     }
-    let removed = Command::new("launchctl").args(["remove", label]).status();
-    let ok = matches!(removed, Ok(s) if s.success());
-    if ok {
-        eprintln!("[tray] removed launchd job {label}: the tray supervises it now (mt#5352)");
-    } else {
+    let requested = Command::new("launchctl").args(["remove", label]).status();
+    if !matches!(requested, Ok(s) if s.success()) {
         eprintln!("[tray] launchctl remove {label} failed");
+        return LaunchdRemoval::Failed;
     }
-    ok
+    let deadline = std::time::Instant::now() + LAUNCHD_REMOVE_CONFIRM;
+    while std::time::Instant::now() < deadline {
+        if !launchd_job_loaded(label) {
+            eprintln!("[tray] removed launchd job {label}: the tray supervises it now (mt#5352)");
+            return LaunchdRemoval::Removed;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    eprintln!("[tray] launchd job {label} still loaded after remove");
+    LaunchdRemoval::Failed
+}
+
+/// How long [`remove_launchd_job`] waits for launchd to drop the label.
+const LAUNCHD_REMOVE_CONFIRM: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The outcome of [`remove_launchd_job`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchdRemoval {
+    /// No job by that label was loaded.
+    Absent,
+    /// The job was loaded and launchd has confirmed it gone.
+    Removed,
+    /// The job is, or may still be, loaded.
+    Failed,
+}
+
+fn launchd_job_loaded(label: &str) -> bool {
+    let out = Command::new("launchctl").args(["list", label]).output();
+    matches!(out, Ok(ref o) if o.status.success())
 }
 
 #[cfg(test)]

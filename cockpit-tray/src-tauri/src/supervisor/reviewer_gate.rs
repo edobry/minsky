@@ -44,6 +44,56 @@ pub(crate) enum GatedOp {
     OperatorRestart,
 }
 
+/// The entry's gate state: which operation is waiting, and which waiter may
+/// release it.
+///
+/// Each waiter is stamped with the generation current when it started. A
+/// cancel (a Start while a Stop waits) bumps the generation, so a waiter from
+/// before the cancel can never release an operation requested after it: that
+/// operation started its own waiter, and only that waiter's completion counts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IdleGate {
+    pending: Option<GatedOp>,
+    generation: u64,
+}
+
+impl IdleGate {
+    /// Record `op` as the operation to run once the reviewer is idle. Returns
+    /// the generation to stamp on a NEW waiter, or `None` when a waiter is
+    /// already running for the current generation (it will release `op`).
+    pub(crate) fn request(&mut self, op: GatedOp) -> Option<u64> {
+        let wait_running = self.pending.is_some();
+        self.pending = Some(op);
+        if wait_running {
+            None
+        } else {
+            self.generation += 1;
+            Some(self.generation)
+        }
+    }
+
+    /// Drop any waiting operation and orphan its waiter.
+    pub(crate) fn cancel(&mut self) {
+        if self.pending.take().is_some() {
+            self.generation += 1;
+        }
+    }
+
+    /// Withdraw a request whose waiter could not be started.
+    pub(crate) fn abandon(&mut self) {
+        self.pending = None;
+    }
+
+    /// A waiter stamped `generation` finished. Returns the operation to run
+    /// now, or `None` when that waiter was orphaned by a cancel.
+    pub(crate) fn release(&mut self, generation: u64) -> Option<GatedOp> {
+        if generation != self.generation {
+            return None;
+        }
+        self.pending.take()
+    }
+}
+
 /// Why the gate let a stop through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GateOutcome {
@@ -117,6 +167,51 @@ mod tests {
             200,
             &format!(r#"{{"status":"ok","service":"minsky-reviewer","inflightCount":{inflight}}}"#),
         )
+    }
+
+    #[test]
+    fn a_waiter_orphaned_by_a_start_cannot_release_a_later_restart() {
+        let mut gate = IdleGate::default();
+        let old = gate
+            .request(GatedOp::Stop)
+            .expect("first request starts a waiter");
+        gate.cancel(); // Start while the Stop waits
+        let new = gate
+            .request(GatedOp::Restart)
+            .expect("a request after a cancel starts its own waiter");
+        assert_ne!(old, new);
+        // The old waiter finishes first, e.g. at its ceiling.
+        assert_eq!(
+            gate.release(old),
+            None,
+            "the orphaned waiter releases nothing"
+        );
+        assert_eq!(gate.release(new), Some(GatedOp::Restart));
+        assert_eq!(gate.release(new), None, "an operation runs once");
+    }
+
+    #[test]
+    fn a_second_click_replaces_the_waiting_operation_without_a_second_waiter() {
+        let mut gate = IdleGate::default();
+        let gen = gate.request(GatedOp::Restart).expect("starts a waiter");
+        assert_eq!(
+            gate.request(GatedOp::Stop),
+            None,
+            "the running waiter is reused"
+        );
+        assert_eq!(
+            gate.release(gen),
+            Some(GatedOp::Stop),
+            "the latest click wins"
+        );
+    }
+
+    #[test]
+    fn a_cancel_with_nothing_waiting_leaves_the_running_generation_alone() {
+        let mut gate = IdleGate::default();
+        gate.cancel();
+        let gen = gate.request(GatedOp::Stop).expect("starts a waiter");
+        assert_eq!(gate.release(gen), Some(GatedOp::Stop));
     }
 
     #[test]

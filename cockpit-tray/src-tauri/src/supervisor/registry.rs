@@ -154,6 +154,12 @@ pub(crate) const REVIEWER_SERVICE: &str = "minsky-reviewer";
 /// only through that proxy, so this is not a value to vary per install.
 pub(crate) const REVIEWER_PORT: u16 = 3000;
 
+/// Pins the reviewer's port to [`REVIEWER_PORT`]. `local-start.ts` honors an
+/// inherited or `.env.local` `PORT`, and a reviewer listening anywhere else is
+/// one the tray never sees as healthy and Funnel never reaches. A variable set
+/// in the process environment takes precedence over Bun's dotenv load.
+pub(crate) const REVIEWER_SPAWN_ENV: [(&str, &str); 1] = [("PORT", "3000")];
+
 pub(crate) const REVIEWER_STDOUT_LOG: &str = "reviewer-stdout.log";
 pub(crate) const REVIEWER_STDERR_LOG: &str = "reviewer-stderr.log";
 
@@ -278,6 +284,16 @@ mod tests {
             assert_ne!(REVIEWER_SERVICE, service);
             assert_ne!(REVIEWER_STDERR_LOG, log);
         }
+    }
+
+    #[test]
+    fn the_reviewer_spawn_pins_port_to_the_supervised_port() {
+        let port = REVIEWER_SPAWN_ENV
+            .iter()
+            .find(|(k, _)| *k == "PORT")
+            .map(|(_, v)| *v)
+            .expect("the spawn env pins PORT");
+        assert_eq!(port, REVIEWER_PORT.to_string());
     }
 
     #[test]

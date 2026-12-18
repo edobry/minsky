@@ -250,8 +250,16 @@ ways:
 - **Nothing restarts it on a source change.** Only the menu, or a crash respawn,
   restarts it; a restart is a deliberate act because it can interrupt a review.
 - **It replaces a launchd job.** Bringing the entry up removes the old
-  `local.minsky.reviewer` launchd job if it is loaded, so the two supervisors
-  never contend for the port.
+  `local.minsky.reviewer` launchd job if it is loaded and waits for launchd to
+  confirm it gone, so the two supervisors never contend for the port. If the
+  job will not go, the status line reads `Reviewer daemon: launchd job still
+loaded (see logs)` and the tray leaves the reviewer alone until **Start**.
+- **Its port is pinned.** The tray sets `PORT=3000` in the reviewer's
+  environment, so an inherited or `.env.local` value cannot move the reviewer
+  off the port the tray probes and Funnel forwards to.
+
+**Stop means stopped, for every entry.** After **Stop**, the tray no longer
+takes over or respawns that daemon on its port until **Start** or **Restart**.
 
 Operators running through the tray never need to manually `kill <pid>` or know that
 backend changes require a process restart — with one caveat: restart/stop of an
