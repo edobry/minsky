@@ -11,7 +11,7 @@
  * is no conflict.
  */
 import { useParams } from "react-router-dom";
-import { Link } from "react-router-dom";
+import { Breadcrumb } from "../components/Breadcrumb";
 import { TaskDetail } from "../widgets/TaskDetail";
 import { CopyId } from "../components/CopyId";
 import { EntityThreadPanel } from "../widgets/EntityThreadPanel";
@@ -25,16 +25,9 @@ export function TaskDetailPage() {
   return (
     <div className="p-4 w-full max-w-4xl">
       {/* Breadcrumb */}
-      <nav
-        className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3"
-        aria-label="Breadcrumb"
-      >
-        <Link to="/tasks" className="hover:text-foreground transition-colors">
-          Tasks
-        </Link>
-        <span aria-hidden="true">/</span>
+      <Breadcrumb to="/tasks" label="Tasks">
         <CopyId type="task" id={taskId} />
-      </nav>
+      </Breadcrumb>
 
       {taskId ? (
         <>
