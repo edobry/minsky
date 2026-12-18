@@ -416,6 +416,11 @@ pub(crate) struct Sup {
     /// owns does not re-run it, so a transient `launchctl` failure then cannot
     /// strip supervision from a reviewer the tray is running.
     pub(crate) cutover_done: bool,
+    /// The operator's last Stop could not free the port, even after SIGKILL
+    /// escalation. Kept until the port frees or the operator starts or
+    /// restarts the daemon, so the next poll reports the failed Stop instead
+    /// of relabelling a survivor "running".
+    pub(crate) stop_failed: bool,
 }
 
 /// The per-daemon policy layer (mt#3815).
@@ -464,6 +469,7 @@ impl Sup {
             held_stopped: false,
             cutover_blocked: false,
             cutover_done: false,
+            stop_failed: false,
         }
     }
 
@@ -1025,6 +1031,7 @@ async fn stop_entry(
             );
             // Not stopped, whatever was signalled: say so rather than report
             // a Stop that did not happen.
+            sup.stop_failed = true;
             let label = failure_label(sup, &format!("stop failed: port {port} still held"));
             set_status(app, sup, &label);
             clear_uptime(app, sup);
@@ -1131,6 +1138,13 @@ fn verdict_for(action: Lifecycle, held_stopped: bool, cutover_blocked: bool) -> 
         };
     }
     Verdict::Proceed
+}
+
+/// Whether a Stop that could not free its port is still the state to report:
+/// only while the operator's Stop holds and something still holds the port.
+/// Pure, so the transition is testable without a tray.
+fn failed_stop_still_holds(held_stopped: bool, port_held: bool) -> bool {
+    held_stopped && port_held
 }
 
 fn report_cutover_blocked(app: &AppHandle, sup: &mut Sup) {
@@ -1529,6 +1543,14 @@ async fn poll_entry(
         return;
     }
     let port = sup.daemon.port;
+    if sup.stop_failed {
+        if failed_stop_still_holds(sup.held_stopped, port_in_use(port)) {
+            let label = failure_label(sup, &format!("stop failed: port {port} still held"));
+            set_status(app, sup, &label);
+            return;
+        }
+        sup.stop_failed = false;
+    }
     let probe = probe_health(client, port, sup.daemon.health_path).await;
     let ours = probe.is_ours(sup.daemon.expected_service);
     let poll_now = Instant::now();
@@ -1867,6 +1889,7 @@ fn run_supervisor(
                             // eventual clear then finds nothing to do.
                             sup.idle_gate.cancel();
                             sup.held_stopped = false;
+                            sup.stop_failed = false;
                             bring_up(&app, sup, &spawned, &path, &client).await;
                         }
                     }
@@ -1905,11 +1928,13 @@ fn run_supervisor(
                             match lifecycle_verdict(Lifecycle::OperatorRestart, sup) {
                                 Verdict::RetryCutover => {
                                     sup.held_stopped = false;
+                                    sup.stop_failed = false;
                                     bring_up(&app, sup, &spawned, &path, &client).await;
                                 }
                                 Verdict::Ignore => {}
                                 Verdict::Proceed => {
                                     sup.held_stopped = false;
+                                    sup.stop_failed = false;
                                     if !defer_behind_idle_gate(
                                         &app,
                                         sup,
@@ -2979,6 +3004,19 @@ mod tests {
         assert_eq!(
             verdict_for(Lifecycle::OperatorRestart, false, true),
             Verdict::RetryCutover
+        );
+    }
+
+    #[test]
+    fn a_failed_stop_is_reported_until_the_port_frees_or_the_operator_acts() {
+        assert!(failed_stop_still_holds(true, true));
+        assert!(
+            !failed_stop_still_holds(true, false),
+            "the port freed later"
+        );
+        assert!(
+            !failed_stop_still_holds(false, true),
+            "Start or Restart cleared the hold"
         );
     }
 
