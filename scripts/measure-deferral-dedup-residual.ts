@@ -87,6 +87,7 @@ import {
   readFlagged,
 } from "../.minsky/hooks/turn-end-scan-store";
 import { turnKeyForMessage } from "../.minsky/hooks/turn-end-untaken-action-scan";
+import { argValue } from "./lib/long-flag-args";
 
 /** The suppression reason the prompt-time guard records when the handoff worked. */
 const DEDUP_REASON = "deduped-by-untaken-action-stop";
@@ -325,11 +326,6 @@ function tally<T extends string>(items: readonly T[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const i of items) out[i] = (out[i] ?? 0) + 1;
   return out;
-}
-
-function argValue(flag: string): string | undefined {
-  const i = process.argv.indexOf(flag);
-  return i === -1 ? undefined : process.argv[i + 1];
 }
 
 /** Parse `--window <minutes>` into ms. `undefined` for absent; `null` for present-but-unusable. */

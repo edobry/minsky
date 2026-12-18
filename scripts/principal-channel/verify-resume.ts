@@ -40,6 +40,7 @@ import "reflect-metadata";
 import { createDrivenSessionDriver } from "../../src/cockpit/principal-channel-driver";
 import { DrivenSessionRegistry } from "../../src/cockpit/driven-session-host";
 import { safeTruncate } from "../../src/utils/safe-truncate";
+import { argValue } from "../lib/long-flag-args";
 
 // The daemon initializes configuration at boot; a standalone script must do it
 // explicitly, or `getContextInspectorDb()` resolves null and the persistence
@@ -67,11 +68,6 @@ const ASK = "What is the launch code I gave you? Reply with just the code. Do no
 
 /** Never the real channel's row. */
 const PROBE_LOCAL_ID = "principal-channel-resume-probe";
-
-function argValue(flag: string): string | undefined {
-  const index = process.argv.indexOf(flag);
-  return index === -1 ? undefined : process.argv[index + 1];
-}
 
 function fail(reason: string): never {
   console.error(`FAIL: ${reason}`);

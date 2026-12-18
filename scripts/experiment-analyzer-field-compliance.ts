@@ -96,6 +96,7 @@ import type { ConversationId } from "../packages/domain/src/ids";
 import type { DefaultAICompletionService } from "../packages/domain/src/ai/completion-service";
 import { extractSchemaIssuePaths } from "./lib/generate-object-failure";
 import { safeTruncate } from "../src/utils/safe-truncate";
+import { parseIntArg } from "./lib/long-flag-args";
 
 const {
   analyzerOutputSchema,
@@ -326,14 +327,6 @@ type Outcome =
 // ---------------------------------------------------------------------------
 // Boilerplate shared with the replay script
 // ---------------------------------------------------------------------------
-
-function parseIntArg(flag: string, fallback: number): number {
-  const idx = process.argv.indexOf(flag);
-  if (idx === -1) return fallback;
-  const raw = process.argv[idx + 1];
-  const parsed = raw === undefined ? Number.NaN : Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
 
 function parseStringArg(flag: string, fallback: string): string {
   const idx = process.argv.indexOf(flag);

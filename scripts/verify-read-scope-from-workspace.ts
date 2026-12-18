@@ -34,11 +34,7 @@ import { homedir, tmpdir } from "os";
 import { join } from "path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { safeTruncate } from "../src/utils/safe-truncate";
-
-function argValue(flag: string): string | undefined {
-  const i = process.argv.indexOf(flag);
-  return i >= 0 ? process.argv[i + 1] : undefined;
-}
+import { argValue } from "./lib/long-flag-args";
 
 function resolveBearerToken(): string | undefined {
   // An explicit `--token-path` wins over the environment (mem#1392): a shell
