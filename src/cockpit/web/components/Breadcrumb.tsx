@@ -1,7 +1,7 @@
 /**
  * Breadcrumb — the back-link trail shared by the entity detail pages (mt#5407).
  *
- * Renders `<nav aria-label="Breadcrumb">` with one link back to the list, a
+ * Renders a labelled navigation landmark with one link back to the list, a
  * `/` separator, and the page-specific trailing element passed as `children`
  * (a `CopyId`, or a plain `span`).
  *
@@ -13,7 +13,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-export interface BreadcrumbProps {
+interface BreadcrumbProps {
   /** Route of the list page the first crumb links back to. */
   to: string;
   /** Visible label of the back link. */
