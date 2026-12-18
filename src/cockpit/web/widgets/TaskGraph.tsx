@@ -33,6 +33,7 @@ import "reactflow/dist/style.css";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { EntityRef } from "../components/EntityRef";
 import { statusStyle } from "../lib/status-colors";
+import type { WidgetData } from "../lib/widget-client";
 
 // ---------------------------------------------------------------------------
 // Types — inline mirror of the server GraphNode / GraphEdge shapes.
@@ -64,8 +65,6 @@ interface TaskGraphPayload {
   nodes: GraphNode[];
   edges: GraphEdge[];
 }
-
-type WidgetData = { state: "ok"; payload: unknown } | { state: "degraded"; reason: string };
 
 interface Props {
   data: WidgetData;

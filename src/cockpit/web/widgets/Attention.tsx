@@ -30,43 +30,18 @@ import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { EntityRef } from "../components/EntityRef";
 import { useProject } from "../lib/project-context";
 import { formatDeadlineRemaining, formatRelative } from "../lib/format";
-import { kindStyle } from "./AskDetail";
+import {
+  kindStyle,
+  type AskKind,
+  type AskState,
+  type AskOption,
+  type ContextRef,
+} from "./AskDetail";
 
 // ---------------------------------------------------------------------------
 // Types — inline mirrors of server AttentionPayload / AttentionAsk.
 // Keep in sync with src/cockpit/widgets/attention.ts.
 // ---------------------------------------------------------------------------
-
-type AskKind =
-  | "capability.escalate"
-  | "information.retrieve"
-  | "authorization.approve"
-  | "direction.decide"
-  | "coordination.notify"
-  | "quality.review"
-  | "stuck.unblock";
-
-type AskState =
-  | "detected"
-  | "classified"
-  | "routed"
-  | "suspended"
-  | "responded"
-  | "closed"
-  | "cancelled"
-  | "expired";
-
-interface AskOption {
-  label: string;
-  value: unknown;
-  description?: string;
-}
-
-interface ContextRef {
-  kind: string;
-  ref: string;
-  description?: string;
-}
 
 export interface AttentionAsk {
   id: string;

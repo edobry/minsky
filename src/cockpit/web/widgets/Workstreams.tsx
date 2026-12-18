@@ -33,6 +33,7 @@ import {
 } from "../lib/workstream-health";
 import { fetchAsks, type AsksListResponse } from "./AskDetail";
 import { formatRelative } from "../lib/format";
+import type { WidgetData } from "../lib/widget-client";
 import {
   useOptionalProject,
   projectLabelById,
@@ -99,8 +100,6 @@ interface WorkstreamsPayload {
    */
   altitude?: WorkstreamAltitude;
 }
-
-type WidgetData = { state: "ok"; payload: unknown } | { state: "degraded"; reason: string };
 
 interface Props {
   data: WidgetData;
