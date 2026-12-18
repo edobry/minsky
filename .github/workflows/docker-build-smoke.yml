@@ -30,6 +30,31 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # PR-only filter: the union of what the three Dockerfiles COPY (their
+    # complete build input) plus the build script and this workflow. Keep it in
+    # step when a Dockerfile gains a COPY. Not required for merge; push-to-main
+    # runs stay unfiltered as the backstop for a filter that turns out too narrow.
+    paths:
+      - "Dockerfile"
+      - "services/reviewer/Dockerfile"
+      - "services/cockpit/Dockerfile"
+      - ".dockerignore"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - "vite.config.ts"
+      - "tailwind.config.ts"
+      - "postcss.config.js"
+      - ".minsky/config.yaml"
+      - "src/**"
+      - "packages/shared/**"
+      - "packages/domain/**"
+      - "services/reviewer/**"
+      - "services/cockpit/**"
+      - "services/site/package.json"
+      - "scripts/verify-bundle-portability.ts"
+      - "scripts/ci/**"
+      - ".github/workflows/docker-build-smoke.yml"
   workflow_dispatch:
 
 # mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
