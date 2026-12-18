@@ -14,8 +14,13 @@ SUITE = ROOT/'suite/v2/tasks'
 RECORDS = ROOT/'pilot/preflight'
 DEV = ROOT/'pilot/dev'
 
-BUN_MOUNTS = [('bun','/opt/bun'),('arm','/lib/aarch64-linux-gnu'),('arm/ld-linux-aarch64.so.1','/lib/ld-linux-aarch64.so.1')]
-ALLOCATOR = ROOT/'pilot/allocator'
+# Mount sources and Compose files are stored relative to ROOT so that a preflight
+# record carries no machine path. host() resolves them where they are used.
+BUN_MOUNTS = [['pilot/dev/bun','/opt/bun'],['pilot/dev/arm','/lib/aarch64-linux-gnu'],['pilot/dev/arm/ld-linux-aarch64.so.1','/lib/ld-linux-aarch64.so.1']]
+
+def host(path):
+    """Absolute path on this machine for a ROOT-relative path."""
+    return str(ROOT/path)
 
 # Repository toolchains. A task is supported only if its repository is listed.
 # 'check' is the project-wide static check run before and after each change:
@@ -30,7 +35,7 @@ TOOLCHAINS = {
         lint=['/opt/bun','node_modules/eslint/bin/eslint.js'],
         test=['./node_modules/.bin/jest','--runInBand','--silent','--runTestsByPath'],
         runner='jest',
-        mounts=[(str(DEV/s),t) for s,t in BUN_MOUNTS],
+        mounts=BUN_MOUNTS,
         env={'CI':'true'},
         compose=[],
         hook_typecheck=True,
@@ -44,9 +49,9 @@ TOOLCHAINS = {
         lint=['/opt/bun','node_modules/eslint/bin/eslint.js'],
         test=['sh','-c','(redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes --protected-mode no --appendonly yes >/dev/null) && until redis-cli ping >/dev/null 2>&1; do sleep 1; done; mkdir -p logs && touch logs/output.log && NODE_ENV=test TEST_ENV=development npx mocha --reporter=json --bail=false --timeout=10000 "$@"','mocha'],
         runner='mocha',
-        mounts=[(str(DEV/s),t) for s,t in BUN_MOUNTS]+[(str(ALLOCATOR/'libjemalloc.so.2'),'/opt/minsky-compat/libjemalloc.so.2')],
+        mounts=BUN_MOUNTS+[['pilot/allocator/libjemalloc.so.2','/opt/minsky-compat/libjemalloc.so.2']],
         env={'CI':'true','LD_LIBRARY_PATH':'/opt/minsky-compat'},
-        compose=[str(ALLOCATOR/'compose.yaml')],
+        compose=['pilot/allocator/compose.yaml'],
         hook_typecheck=False,
         control=['src/preflight-control.js',"'use strict';\n\nmodule.exports = preflightUndefined;\n",'no-undef'],
     ),
@@ -130,7 +135,7 @@ def load(task):
     if data.get('status')!='supported': raise Unsupported(f'Preflight did not approve {data.get("task")}: '+'; '.join(data.get('reasons') or ['no reason recorded']))
     profile=Profile(**{k:v for k,v in data.items() if k in Profile.__dataclass_fields__})
     fresh=resolve(task)
-    for k in ('image','public_tests','hidden_tests','check','lint','test','roots','editable'):
-        if getattr(fresh,k)!=getattr(profile,k): raise Unsupported(f'Preflight record is stale for {k}; rerun ./preflight')
+    for k in ('image','public_tests','hidden_tests','check','lint','test','roots','editable','mounts','compose','env'):
+        if json.loads(json.dumps(getattr(fresh,k)))!=getattr(profile,k): raise Unsupported(f'Preflight record is stale for {k}; rerun ./preflight')
     if not re.fullmatch(r'[0-9a-f]{40}',profile.revision): raise Unsupported('Preflight record lacks a source revision')
     return profile

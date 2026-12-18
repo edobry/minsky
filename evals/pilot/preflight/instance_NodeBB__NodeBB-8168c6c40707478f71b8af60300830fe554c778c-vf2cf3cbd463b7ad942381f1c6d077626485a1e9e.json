@@ -2,7 +2,7 @@
   "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
   "status": "supported",
   "reasons": [],
-  "checked_at": "2026-12-18T20:51:49+00:00",
+  "checked_at": "2026-12-18T21:45:07+00:00",
   "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
   "hashed_files": 10,
   "checks": {
@@ -29,7 +29,7 @@
     "obsolete_test_files_runtime": []
   },
   "controls": {
-    "job": "jobs/preflight-NodeBB-e42b05cf-20261218T205630Z",
+    "job": "jobs/preflight-NodeBB-e42b05cf-20261218T214957Z",
     "oracle": {
       "reward": "1",
       "executed": 311,
@@ -80,19 +80,19 @@
   "runner": "mocha",
   "mounts": [
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/bun",
+      "pilot/dev/bun",
       "/opt/bun"
     ],
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/arm",
+      "pilot/dev/arm",
       "/lib/aarch64-linux-gnu"
     ],
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/arm/ld-linux-aarch64.so.1",
+      "pilot/dev/arm/ld-linux-aarch64.so.1",
       "/lib/ld-linux-aarch64.so.1"
     ],
     [
-      "/Users/edobry/minsky-harbor/pilot/allocator/libjemalloc.so.2",
+      "pilot/allocator/libjemalloc.so.2",
       "/opt/minsky-compat/libjemalloc.so.2"
     ]
   ],
@@ -101,7 +101,7 @@
     "LD_LIBRARY_PATH": "/opt/minsky-compat"
   },
   "compose": [
-    "/Users/edobry/minsky-harbor/pilot/allocator/compose.yaml"
+    "pilot/allocator/compose.yaml"
   ],
   "hook_typecheck": false,
   "control": [

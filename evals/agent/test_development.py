@@ -26,6 +26,18 @@ class ProfileTests(unittest.TestCase):
     def setUp(self):
         self.element, self.nodebb = resolve(ELEMENT), resolve(NODEBB)
 
+    def test_profiles_and_records_hold_no_machine_paths(self):
+        from agent.profile import RECORDS, host, ROOT
+        for profile in (self.element, self.nodebb):
+            for src, _ in profile.mounts:
+                self.assertFalse(src.startswith('/'), src)
+                self.assertEqual(host(src), str(ROOT/src))
+            for c in profile.compose: self.assertFalse(c.startswith('/'), c)
+        for record in RECORDS.glob('*.json'):
+            text = record.read_text()
+            self.assertNotIn('/Users/', text, record.name)
+            self.assertNotIn('minsky-harbor', text, record.name)
+
     def test_profiles_come_from_each_task(self):
         e, n = self.element, self.nodebb
         self.assertTrue(e.image.endswith(':'+ELEMENT))
@@ -186,6 +198,18 @@ class PreflightRecordTests(unittest.TestCase):
             saved = json.loads((Path(d)/(NODEBB+'.json')).read_text())
         self.assertEqual(saved['status'], 'rejected')
         return rec
+
+    def test_rejection_reasons_hold_no_machine_paths(self):
+        import subprocess
+        from agent.profile import ROOT, host
+        missing = RuntimeError(f'Missing development mount pilot/dev/bun')
+        crash = subprocess.CalledProcessError(1, ['docker','run','-v',f'{host("pilot/dev/bun")}:/opt/bun:ro',f'{Path.home()}/x'])
+        for exc in (missing, crash):
+            with self.subTest(type(exc).__name__):
+                text = json.dumps(self.run_with(exc))
+                self.assertNotIn(str(ROOT), text)
+                self.assertNotIn(str(Path.home()), text)
+        self.assertIn('pilot/dev/bun', self.run_with(missing)['reasons'][0])
 
     def test_mismatched_revision_is_a_rejection(self):
         rec = self.run_with(RuntimeError('Mismatched revision: image has a, profile records b'))

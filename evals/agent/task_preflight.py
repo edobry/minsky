@@ -13,7 +13,7 @@ The result is written to pilot/preflight/<task>.json. A task is usable by
 import argparse, datetime, hashlib, json, os, re, subprocess as sp, sys
 from dataclasses import asdict
 from pathlib import Path
-from agent.profile import Profile, Unsupported, resolve, record_path, ROOT, SUITE, RECORDS, DEV
+from agent.profile import Profile, Unsupported, resolve, record_path, host, ROOT, SUITE, RECORDS, DEV
 from agent.development import instance, delta, executed_tests
 
 SUITE_COMMIT = '66f92766bba642462d4bbe5479e83f91f9211862'
@@ -136,7 +136,7 @@ def container_checks(profile:Profile, expected, result):
 
 def controls_config(profile:Profile, path:Path):
     env = {'type':'docker'}
-    if profile.compose: env['extra_docker_compose'] = profile.compose
+    if profile.compose: env['extra_docker_compose'] = [host(c) for c in profile.compose]
     cfg = dict(schema_version=2, n_samples=1, n_concurrent_trials=2, agents=[{'name':'nop'},{'name':'oracle'}],
                environment=env, tasks=[{'path':str(profile.path.relative_to(ROOT))}])
     path.write_text(json.dumps(cfg, indent=2)+'\n')   # JSON is valid YAML
@@ -171,14 +171,20 @@ def verify_controls(job:Path):
 def run_controls(profile:Profile):
     stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
     job = f'preflight-{profile.repository}-{hashlib.sha256(profile.task.encode()).hexdigest()[:8]}-{stamp}'
-    cfg = controls_config(profile, RECORDS/f'{profile.task}.controls.yaml')
+    (ROOT/'jobs').mkdir(exist_ok=True)
+    cfg = controls_config(profile, ROOT/'jobs'/f'{job}.yaml')   # holds machine paths; jobs/ is not committed
     env = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','LOGNAME','TMPDIR')}
     env.update(DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1')
     p = sp.run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=env, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
-    (RECORDS/f'{profile.task}.controls.log').write_bytes(p.stdout)
+    (ROOT/'jobs'/f'{job}.log').write_bytes(p.stdout)
     jobdir = ROOT/'jobs'/job
     if not (jobdir/'result.json').is_file(): raise Failed(f'Harbor produced no result (exit {p.returncode})')
     return dict(job=str(jobdir.relative_to(ROOT)), **verify_controls(jobdir))
+
+def portable(text):
+    """Replace this machine's paths in a record with ones relative to evals/ or ~, so committed records stay portable."""
+    root, home = str(ROOT), str(Path.home())
+    return text.replace(root+'/', '').replace(root, '.').replace(home, '~')
 
 def preflight(task, skip_controls=False):
     task = Path(task).name
@@ -206,8 +212,9 @@ def preflight(task, skip_controls=False):
         if 'profile' in locals(): record.update({k:v for k,v in asdict(profile).items() if k not in record})
         record['status'] = 'rejected'
     RECORDS.mkdir(parents=True, exist_ok=True)
-    record_path(task).write_text(json.dumps(record, indent=2)+'\n')
-    return record
+    text = portable(json.dumps(record, indent=2)+'\n')
+    record_path(task).write_text(text)
+    return json.loads(text)
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
