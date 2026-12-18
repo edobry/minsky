@@ -2,6 +2,7 @@
 set -eu
 umask 077
 cd "$(dirname "$0")"
+uv run --locked python -m agent.harness_preflight gate || { echo "Run: uv run --locked python -m agent.harness_preflight --live" >&2; exit 1; }
 test "$(git -C suite rev-parse HEAD)" = 66f92766bba642462d4bbe5479e83f91f9211862
 pilot/gate
 job="screen-$(date -u +%Y%m%dT%H%M%SZ)-$$"

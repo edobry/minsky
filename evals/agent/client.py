@@ -17,6 +17,9 @@ MODEL=os.getenv('HARBOR_MODEL') or MODELS[LEVEL]
 EFFORT=os.getenv('HARBOR_EFFORT') or 'high'
 MAX_TURNS={'haiku':50,'luna':None}  # codex exec exposes no turn cap
 TIMEOUT=int(os.getenv('HARBOR_CLIENT_TIMEOUT') or 1100)
+# mt#5426: Codex's default 32 KiB cut AGENTS.md (178,517 bytes) to its first ~18%. This loads all of it;
+# setup() refuses a file that would still be cut rather than truncating silently.
+CODEX_DOC_MAX_BYTES=262144
 # Filled progressively so a failed or invalid trial still leaves its usage and evidence behind.
 RECORD={}
 class HarnessInvalid(RuntimeError):
@@ -69,6 +72,9 @@ def setup(d,full,env,log):
  real=Path.home()/'.codex'
  assert json.loads((real/'auth.json').read_text()).get('auth_mode')=='chatgpt'
  (home/'auth.json').symlink_to(real/'auth.json')
+ if full:
+  size=(d/'AGENTS.md').stat().st_size
+  invalid(size<=CODEX_DOC_MAX_BYTES,f'AGENTS.md is {size} bytes; Codex would load only the first {CODEX_DOC_MAX_BYTES}')
  shutil.copyfile(real/'hooks.json',home/'hooks.json')
  env['CODEX_HOME']=str(home)
  config=f'''model = "{MODEL}"
@@ -76,7 +82,7 @@ model_reasoning_effort = "{EFFORT}"
 forced_login_method = "chatgpt"
 web_search = "disabled"
 approval_policy = "never"
-project_doc_max_bytes = {32768 if full else 0}
+project_doc_max_bytes = {CODEX_DOC_MAX_BYTES if full else 0}
 [projects."{d}"]
 trust_level = "trusted"
 [features]
@@ -172,7 +178,7 @@ def codex_records(env):
  return records
 def codex_limits(full):
  return dict(max_turns=MAX_TURNS[LEVEL],client_timeout_s=TIMEOUT,sandbox='workspace-write',approval_policy='never',
-             web_search=False,tools=['shell','apply_patch']+(['mcp:minsky:*'] if full else []),
+             web_search=False,instructions_max_bytes=CODEX_DOC_MAX_BYTES if full else 0,tools=['shell','apply_patch']+(['mcp:minsky:*'] if full else []),
              delegation='available, prohibited by prompt' if full else 'unavailable')
 def usage_fields(u,model=None):
  """Flatten a usage record into the metrics columns, with cost and provenance."""
@@ -236,10 +242,14 @@ def parse_claude(seconds,ev,full,started):
  use=acct.claude_usage(ev)
  models=sorted(set(obs['message_models'])|set(use['model_usage']))
  r=next((e for e in ev if e.get('type')=='result'),None)
+ # usage_fields() carries its own turn count; the result event's num_turns is the authoritative one when
+ # present. Passing both as keywords raised TypeError on every Claude trial (found by mt#5426's live smoke).
+ fields=usage_fields(use)
+ if r:fields['turns']=r.get('num_turns')
  RECORD.update(session=next((e.get('session_id') for e in ev if e.get('subtype')=='init'),None),
                models_observed=models,init_model=obs['init_model'],effort_observed=obs['effort'],
-               model_fallback=acct.model_fallback(MODEL,models),**usage_fields(use),
-               turns=r.get('num_turns') if r else None,denials=len(r.get('permission_denials',[])) if r else None)
+               model_fallback=acct.model_fallback(MODEL,models),**fields,
+               denials=len(r.get('permission_denials',[])) if r else None)
  if obs['client_version']:RECORD['client_version_init']=obs['client_version']
  init=next((e for e in ev if e.get('subtype')=='init'),None)
  check(init is not None,'Claude emitted no init event')
@@ -279,20 +289,23 @@ def usage_from_trace(base):
  if LEVEL=='haiku':return usage_fields(acct.claude_usage(ev))
  return usage_fields(acct.codex_usage(ev,codex_records(dict(CODEX_HOME=str(Path.cwd().parent.parent/'codex-home')))))
 
+def stage(d,level):
+ """Copy the Minsky arm's project files into the task checkout. Shared with agent/harness_preflight.py."""
+ files=['.minsky/rules','.minsky/skills']
+ if level=='haiku':files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
+ else:files+=['AGENTS.md']
+ for key in files:
+  target=d/key
+  target.parent.mkdir(parents=True,exist_ok=True)
+  if (ROOT/key).is_dir():shutil.copytree(ROOT/key,target)
+  else:shutil.copyfile(ROOT/key,target)
+
 if __name__=='__main__':
  d=Path.cwd()
  base=Path(logpath)
  env=environment(d.parent.parent)
  full=arm=='minsky'
- if full:
-  files=['.minsky/rules','.minsky/skills']
-  if LEVEL=='haiku':files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
-  else:files+=['AGENTS.md']
-  for key in files:
-   target=d/key
-   target.parent.mkdir(parents=True,exist_ok=True)
-   if (ROOT/key).is_dir():shutil.copytree(ROOT/key,target)
-   else:shutil.copyfile(ROOT/key,target)
+ if full:stage(d,LEVEL)
  prompt=sys.stdin.read()
  from contextlib import ExitStack
  with ExitStack() as stack:
