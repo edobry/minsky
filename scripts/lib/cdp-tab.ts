@@ -10,8 +10,12 @@
  * Putting the tab setup here means a new script gets it by calling
  * `openTab`, not by remembering to copy it.
  *
- * Not every script in the family uses this module yet. The ones that do not
- * still carry their own copies; check before assuming a fix here reaches them.
+ * Every browser-driving script in `scripts/` now goes through this module
+ * (mt#5354). A few keep a thin local wrapper where they need different
+ * behavior: `verify-cockpit-navigation-latency.ts` keeps its 45s per-command
+ * timeout, and `verify-protection-surface.ts` and `capture-memories-render.ts`
+ * keep an `evaluate` that returns non-string values. Each wrapper still sends
+ * through `cdp` here, so a fix to the socket or the tab setup reaches them.
  *
  * Reachability (is a cockpit / CDP endpoint there at all?) is a separate
  * concern, owned by `./verify-preflight`. Call `preflightCockpit` first, then
@@ -21,7 +25,15 @@
 /** The subset of a WebSocket the protocol helpers use, so they can be tested with a stand-in. */
 export type CdpSocket = Pick<WebSocket, "send" | "addEventListener" | "removeEventListener">;
 
-export type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
+/**
+ * The result fields the scripts read: `Runtime.evaluate`'s `result` and
+ * `exceptionDetails`, and `Page.captureScreenshot`'s base64 `data`.
+ */
+export type CdpResult = {
+  result?: { value?: string };
+  exceptionDetails?: unknown;
+  data?: string;
+};
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_SOCKET_OPEN_TIMEOUT_MS = 15_000;
@@ -159,17 +171,33 @@ export type CdpTab = {
  * opening the socket, or the setup commands — closes the tab before the error
  * is thrown. The one window this cannot cover is an unreadable `/json/new`
  * response body, which leaves no target id to close.
+ *
+ * Timeouts: `socketOpenTimeoutMs` bounds the socket opening (default 15s).
+ * `commandTimeoutMs` bounds each setup command, as {@link cdp}'s `timeoutMs`
+ * does (default 30s), so a script that runs every command with a longer
+ * timeout can give its setup the same one. `newTabTimeoutMs` bounds the
+ * `PUT /json/new` request itself. By default that request has no deadline.
  */
 export async function openTab(options: {
   cdpUrl: string;
   url: string;
   socketOpenTimeoutMs?: number;
+  commandTimeoutMs?: number;
+  newTabTimeoutMs?: number;
 }): Promise<CdpTab> {
-  const { cdpUrl, url } = options;
+  const { cdpUrl, url, commandTimeoutMs, newTabTimeoutMs } = options;
   const openTimeoutMs = options.socketOpenTimeoutMs ?? DEFAULT_SOCKET_OPEN_TIMEOUT_MS;
 
+  // PUT, not GET. Chrome refuses GET on `/json/new` (a DNS-rebinding guard):
+  // it answers `405 Using unsafe HTTP verb GET to invoke /json/new. This action
+  // supports only PUT verb.` Review has read the PUT as a bug more than once
+  // (PRs #2637, #2692, #2961, #3078); each time the GET form was measured and
+  // got 405.
   const newTabEndpoint = `${cdpUrl}/json/new`;
-  const res = await fetch(`${newTabEndpoint}?${encodeURIComponent(url)}`, { method: "PUT" });
+  const res = await fetch(`${newTabEndpoint}?${encodeURIComponent(url)}`, {
+    method: "PUT",
+    ...(newTabTimeoutMs === undefined ? {} : { signal: AbortSignal.timeout(newTabTimeoutMs) }),
+  });
   if (!res.ok) {
     throw new Error(`CDP could not open a tab: PUT ${newTabEndpoint} answered HTTP ${res.status}`);
   }
@@ -210,8 +238,13 @@ export async function openTab(options: {
         reject(new Error("CDP socket failed"));
       });
     });
-    await cdp(socket, "Runtime.enable");
-    await cdp(socket, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {
+    await cdp(socket, "Runtime.enable", {}, { timeoutMs: commandTimeoutMs });
+    await cdp(
+      socket,
+      "Emulation.setFocusEmulationEnabled",
+      { enabled: true },
+      { timeoutMs: commandTimeoutMs }
+    ).catch(() => {
       // intentional-swallow: unsupported on older protocol builds; the run is
       // still valid, only exposed to the throttling this works around.
     });
