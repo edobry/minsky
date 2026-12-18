@@ -168,14 +168,20 @@ def verify_controls(job:Path):
     if seen['oracle']['passed'] != seen['oracle']['executed']: raise Failed('Reference solution failed verifier tests')
     return seen
 
-def run_controls(profile:Profile):
+def harbor_env():
+    """A clean environment for `harbor run`. MINSKY_EVALS_ROOT is the directory the
+    allocator overlay (pilot/allocator/compose.yaml) mounts its library from (mt#5432)."""
+    env = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','LOGNAME','TMPDIR')}
+    env.update(DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(ROOT))
+    return env
+
+def run_controls(profile:Profile, run=sp.run):
+    """`run` launches Harbor; tests pass a recorder to observe the environment it gets."""
     stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
     job = f'preflight-{profile.repository}-{hashlib.sha256(profile.task.encode()).hexdigest()[:8]}-{stamp}'
     (ROOT/'jobs').mkdir(exist_ok=True)
     cfg = controls_config(profile, ROOT/'jobs'/f'{job}.yaml')   # holds machine paths; jobs/ is not committed
-    env = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','LOGNAME','TMPDIR')}
-    env.update(DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1')
-    p = sp.run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=env, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
+    p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
     (ROOT/'jobs'/f'{job}.log').write_bytes(p.stdout)
     jobdir = ROOT/'jobs'/job
     if not (jobdir/'result.json').is_file(): raise Failed(f'Harbor produced no result (exit {p.returncode})')

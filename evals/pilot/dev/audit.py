@@ -1,6 +1,6 @@
 """Summarize the last Docker development rerun from local trial records."""
 from pathlib import Path
-import csv,json,collections
+import csv,json,collections,sys
 from datetime import datetime
 D=Path('pilot/dev')
 job=Path('jobs')/(D/'latest.job').read_text().strip()
@@ -9,7 +9,12 @@ def lines(p): return [json.loads(l) for l in p.read_text().splitlines()] if p.ex
 def ts(t): return datetime.fromisoformat(t).timestamp()
 run=load(job/'result.json')
 assert run['finished_at'] and run['stats']['n_completed_trials']==4 and not run['stats']['n_errored_trials']
-rows=[r for r in csv.DictReader((D/'summary.csv').open()) if Path(r['trial']).parent==job]
+# The report to audit. summary.ts names pilot/dev/local/ in its warning when it redirects there,
+# because jobs/ lacked archived trials; pass that report's path then. File times cannot pick it,
+# since a git checkout rewrites them.
+report=Path(sys.argv[1]) if len(sys.argv)>1 else D/'summary.csv'
+print(f'report: {report}')
+rows=[r for r in csv.DictReader(report.open()) if Path(r['trial']).parent==job]
 assert len(rows)==4 and len({(r['model'],r['arm']) for r in rows})==4
 assert len(set(r['base'] for r in rows))==1
 assert len(set(r['session'] for r in rows))==4

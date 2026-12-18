@@ -146,8 +146,9 @@ def main(argv=None):
     frozen = out / f'{job}.frozen'
     frozen.mkdir()
     env = {k: os.environ[k] for k in ('USER', 'LOGNAME', 'TMPDIR', 'HOME', 'PATH') if k in os.environ}
+    # MINSKY_EVALS_ROOT: pilot/allocator/compose.yaml mounts from it if a task attaches that overlay (mt#5432).
     env.update(PYTHONPATH=str(REPO), HARBOR_FROZEN_DIR=str(frozen), DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1',
-               UV_NO_PROGRESS='1', NO_COLOR='1')
+               UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(REPO))
     return sp.call(['caffeinate', '-i', 'uv', 'run', '--locked', 'harbor', 'run', '-c', str(path), '--job-name', job], env=env)
 
 

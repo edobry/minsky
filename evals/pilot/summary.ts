@@ -102,7 +102,48 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
   });
 }
 results.sort((a,b) => (a.task+"-"+a.model+"-"+a.arm).localeCompare(b.task+"-"+b.model+"-"+b.arm));
-const out = Bun.env.HARBOR_DEV ? "pilot/dev/" : "pilot/";
+// mt#5432: the committed tables are the archive of every trial run so far, and jobs/
+// is not committed. On a fresh checkout jobs/ holds only that machine's trials, so
+// regenerating in place would replace the history with them. Each trial-bearing table
+// is compared with the rows that would replace it: regenerate in place only when no
+// table would lose a trial it records; otherwise write everything to the git-ignored
+// local/ directory beside the archive and leave the archive untouched. comparisons.csv
+// carries no trial column; it is derived from the scored rows all-attempts.csv covers.
+const base = Bun.env.HARBOR_DEV ? "pilot/dev/" : "pilot/";
+// Trials a committed table records: [] when absent or empty, null when a non-empty CSV
+// has no `trial` column, which this run cannot vouch for.
+async function tableTrials(path: string): Promise<string[] | null> {
+  const file = Bun.file(path);
+  if (!(await file.exists())) return [];
+  const lines = (await file.text()).split("\n").filter(line => line.trim());
+  if (path.endsWith(".tsv")) return lines.map(line => line.split("\t")[0]);
+  if (lines.length < 2) return [];
+  const rows = lines.map(line => JSON.parse("[" + line + "]"));
+  const column = rows[0].indexOf("trial");
+  return column < 0 ? null : rows.slice(1).map(row => String(row[column]));
+}
+const replacements: [string, unknown[]][] = [
+  ["excluded.tsv", excluded.map(line => line.split("\t")[0])],
+  ["accounting.csv", accounting.map(r => r.trial)],
+  // Checked even when nothing scored: an archive of scored trials that jobs/ no longer
+  // holds means jobs/ is partial, so every report goes to local/ rather than beside it.
+  ["all-attempts.csv", results.map(r => r.trial)],
+  ["summary.csv", results.filter(r => r.phase !== "setup").map(r => r.trial)],
+];
+const dropped: string[] = [];
+const unreadable: string[] = [];
+for (const [name, next] of replacements) {
+  const archived = await tableTrials(base + name);
+  if (archived === null) { unreadable.push(name); continue; }
+  const kept = new Set(next.map(String));
+  for (const trial of archived) if (!kept.has(trial)) dropped.push(name + ": " + trial);
+}
+const out = dropped.length || unreadable.length ? base + "local/" : base;
+if (out !== base) {
+  console.warn(unreadable.length
+    ? `${base}${unreadable.join(", ")} has no trial column; writing to ${out} instead of overwriting it`
+    : `Regenerating would drop ${dropped.length} archived row(s) (first: ${dropped[0]}); writing to ${out} and leaving the archive unchanged`);
+}
 if (results.length) {
   const headers = Object.keys(results[0]);
   const csv = [headers, ...results.map(r=>headers.map(k=>r[k]))]
