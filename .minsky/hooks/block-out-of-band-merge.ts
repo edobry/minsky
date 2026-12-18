@@ -170,67 +170,32 @@ export interface PhraseMatch {
 
 /**
  * Replace markdown contexts that carry textual references (not coordination
- * instructions) with same-length whitespace. Preserves character positions so
- * `indexOf` results in the returned text remain valid offsets into the original
- * body — excerpts can still be sliced from the original to show real context.
+ * instructions) with same-length whitespace.
  *
- * CommonMark coverage (PR #1028 R1 BLOCKING #1 / #2 fix):
- *   1. Fenced code blocks — backtick OR tilde fences (3+ markers); opening
- *      line may be indented up to 3 spaces and carry an info string; closing
- *      fence matches the opening marker exactly (same kind, same count) with
- *      tolerance for trailing whitespace and CR before LF.
- *   2. Inline code spans — variable-length backtick runs per CommonMark
- *      (`foo`, ``foo``, ```foo``` …). Closing run must match the opening run
- *      length and not be followed by another backtick.
- *   3. Blockquote lines — up to 3 leading spaces, one-or-more `>` markers
- *      (covers nesting), CRLF-tolerant.
+ * **MOVED to `packages/domain/src/text/prose-elision.ts` by mt#4454** and re-exported
+ * here, so this hook's existing importers are unchanged. It moved because DOMAIN
+ * modules needed it — `packages/domain/src/memory/staleness.ts` is the first — and a
+ * domain module importing from the hooks tree inverts the layering (hooks adapt the
+ * domain, not the reverse). Re-exporting rather than copying keeps exactly one
+ * implementation; see that module's docblock for the full CommonMark coverage notes,
+ * the lazy-continuation limitation, and why same-length blanking is load-bearing.
  *
- * The replacement preserves newlines so line-anchored passes after pass 1
- * still align correctly.
+ * Imported-then-re-exported rather than a bare `export … from`: this module CALLS it too
+ * (`scanForTriggerPhrases`), and a pass-through re-export would not bind the local name.
  *
- * Known limitation (NON-BLOCKING per PR #1028 R1): CommonMark "lazy
- * continuation" — a blockquote paragraph wrapped onto subsequent lines
- * without a leading `>` marker. The wrapped lines look like prose and will
- * be scanned. This is rare in PR bodies and the false-positive risk is low;
- * documented here so a future regression can be diagnosed quickly.
- *
- * Catches the mt#1701 PR #1021 false-positive class: docs PRs that legitimately
- * reference trigger phrases as field names in code spans, rather than as
- * coordination instructions in bare prose.
+ * **The deep relative path is deliberate (mt#4898).** PR #3498's review flagged it as
+ * non-blocking tidiness; it was checked and declined. The `.claude/hooks/SPEC.md`
+ * dependency-free invariant it rested on was retired by ADR-028's amendment ("Hook modules may
+ * import `packages/domain`"), and `docs/architecture/hook-module-inventory.md` measures 35 hook
+ * modules already importing domain. `prose-elision` is a LEAF, so this resolution pulls in no
+ * transitive graph — the same reasoning `packages/domain/src/validation/negative-constraint.ts`
+ * records for its own import of it — and three sibling hooks (`elision.ts`,
+ * `claim-provenance-scan.ts`, `actionables-block.ts`) reach it by this exact path. Converting
+ * one of four call sites would split the convention, not tidy it.
  */
-export function elideMarkdownNonProse(body: string): string {
-  const blankSameLength = (match: string): string => match.replace(/[^\n]/g, " ");
+import { elideMarkdownNonProse } from "../../packages/domain/src/text/prose-elision";
 
-  // Pass 1: fenced code blocks.
-  //   ^ {0,3}        — up to 3 leading spaces (CommonMark indent rule)
-  //   (`{3,}|~{3,})  — capture group 1: 3+ backticks OR 3+ tildes
-  //   [^\r\n]*       — optional info string on the opening line
-  //   \r?\n          — opening newline (CRLF or LF)
-  //   [\s\S]*?       — content (non-greedy, includes newlines)
-  //   ^ {0,3}\1      — closing fence: 0-3 spaces + same marker run
-  //   [ \t]*\r?$     — optional trailing whitespace, CR before LF tolerance
-  let cleaned = body.replace(
-    /^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^ {0,3}\1[ \t]*\r?$/gm,
-    blankSameLength
-  );
-
-  // Pass 2: inline code spans with variable-length backtick delimiters.
-  //   (`+)              — capture run of N backticks
-  //   ([^\n]+?)         — content (non-greedy, no newlines)
-  //   \1                — closing run of same N backticks
-  //   (?!`)             — not followed by another backtick (so we don't eat
-  //                       into a longer run that should have been the opener)
-  cleaned = cleaned.replace(/(`+)([^\n]+?)\1(?!`)/g, blankSameLength);
-
-  // Pass 3: blockquote lines.
-  //   ^ {0,3}    — up to 3 leading spaces
-  //   >+         — one or more `>` (covers nested quotes like `>>`)
-  //   [^\n]*     — line content
-  //   \r?$       — CRLF-tolerant line end
-  cleaned = cleaned.replace(/^ {0,3}>+[^\n]*\r?$/gm, blankSameLength);
-
-  return cleaned;
-}
+export { elideMarkdownNonProse };
 
 /**
  * Split a body into CommonMark-style paragraphs separated by blank lines.
@@ -438,6 +403,39 @@ export function buildRepoDerivationFailureWarning(cwd: string): string {
 // Hook entry point
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// The decision, once the PR body is in hand
+// ---------------------------------------------------------------------------
+
+export type OutOfBandMergeDecision =
+  | { decision: "allow"; why: "no-trigger-phrases" }
+  | { decision: "allow"; why: "override"; matches: PhraseMatch[] }
+  | { decision: "deny"; matches: PhraseMatch[]; reason: string };
+
+/**
+ * Everything the gate decides AFTER the PR body has been fetched: scan for the
+ * trigger phrases, honour the operator override, and compose the denial. Pure
+ * — the env is a parameter and nothing here fetches or writes. The entry point
+ * below calls this once it has `body`; the guard's canary (mt#5080) calls it
+ * with a body that documents a coupled step and observes the deny. The fetch
+ * and repo-derivation paths above it are the fail-open plumbing this
+ * deliberately excludes.
+ */
+export function decideOutOfBandMerge(
+  prNumber: number | null,
+  body: string,
+  env: NodeJS.ProcessEnv = process.env
+): OutOfBandMergeDecision {
+  const matches = scanForTriggerPhrases(body);
+  if (matches.length === 0) {
+    return { decision: "allow", why: "no-trigger-phrases" };
+  }
+  if (isOverrideSet(env)) {
+    return { decision: "allow", why: "override", matches };
+  }
+  return { decision: "deny", matches, reason: buildDenialReason(prNumber, matches) };
+}
+
 if (import.meta.main) {
   const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
@@ -542,23 +540,25 @@ if (import.meta.main) {
     recordAndExit("allow");
   }
 
-  // Scan for triggers
-  const matches = scanForTriggerPhrases(body);
-  if (matches.length === 0) {
-    // No coupled-step language in PR body — allow.
-    // mt#3920: the fetch succeeded and the scan ran — a clean bill of health is a verdict
-    // on real data, so this is clean-run evidence (unlike the no-PR / not-a-merge exits
-    // above, where the scan never ran).
-    recordAndExit("allow", undefined, "decided");
-  }
+  const decision = decideOutOfBandMerge(prNumber, body, process.env);
 
-  // Triggers found. Check for operator override.
-  if (isOverrideSet()) {
-    emitOverrideAuditLog(prNumber, matches);
-    recordAndExit("allow", {
-      overrideEnvVar: OVERRIDE_ENV_VAR,
-      overrideClassification: classifyOverride(OVERRIDE_ENV_VAR),
-    });
+  // `recordAndExit` is typed `never` — it writes the fire-log row and exits the
+  // process — so each branch below is terminal; the if/else makes that legible
+  // without knowing the type (PR #3739 R1).
+  if (decision.decision === "allow") {
+    if (decision.why === "override") {
+      emitOverrideAuditLog(prNumber, decision.matches);
+      recordAndExit("allow", {
+        overrideEnvVar: OVERRIDE_ENV_VAR,
+        overrideClassification: classifyOverride(OVERRIDE_ENV_VAR),
+      });
+    } else {
+      // No coupled-step language in PR body — allow.
+      // mt#3920: the fetch succeeded and the scan ran — a clean bill of health is a
+      // verdict on real data, so this is clean-run evidence (unlike the no-PR /
+      // not-a-merge exits above, where the scan never ran).
+      recordAndExit("allow", undefined, "decided");
+    }
   }
 
   // Block the merge with a structured message.
@@ -566,7 +566,7 @@ if (import.meta.main) {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: buildDenialReason(prNumber, matches),
+      permissionDecisionReason: decision.reason,
     },
   });
   recordAndExit("deny", undefined, "decided");

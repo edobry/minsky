@@ -5,7 +5,7 @@
  * CI checks, diff, and task spec in parallel.
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
 import {
   MinskyError,
@@ -97,18 +97,7 @@ export async function sessionPrReviewContext(
 
   try {
     // Resolve session
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
-
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
+    const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     // Require an existing PR
     const prNumber = sessionRecord.pullRequest?.number;

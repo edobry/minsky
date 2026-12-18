@@ -32,23 +32,38 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import {
   conversationIdParam,
   deprecatedConversationAlias,
   resolveConversationId,
 } from "./conversation-id-param";
+import {
+  limitParam,
+  roleParam,
+  originKindParam,
+  fromParam,
+  toParam,
+  allProjectsParam,
+  workspaceParam,
+} from "./transcript-filter-params";
 import { log } from "@minsky/shared/logger";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import {
   assessWindowCoverage,
   buildSearchResponse,
-  type TranscriptSearchResponse,
+  type TranscriptSearchCommandResponse,
 } from "@minsky/domain/transcripts/transcript-search-filters";
 import {
   DEFAULT_FTS_SEARCH_MODE,
   parseSearchMode,
 } from "@minsky/domain/transcripts/transcript-fts-search-query";
+import {
+  parseSearchProjection,
+  projectTurnResults,
+} from "@minsky/domain/transcripts/transcript-search-projection";
 import { resolveTranscriptProjectScope } from "./resolve-transcript-project-scope";
+import { projectionParam, PROJECTION_TOOL_DESCRIPTION_SUFFIX } from "./projection-param";
 
 // ── Registration ──────────────────────────────────────────────────────────────
 
@@ -70,20 +85,21 @@ export function registerTranscriptSearchTextCommand(
     category: CommandCategory.TRANSCRIPTS,
     name: "search-text",
     description:
-      "Search agent transcript turns by full-text search (FTS) against the fts_text column. " +
-      'Set mode to control matching: "websearch" (default) supports "quoted phrases" (matched by ' +
-      'adjacency), or, and -negation; "plain" ANDs the words with no adjacency; "exact" matches a ' +
-      "literal substring with no stemming, for identifiers and punctuation-bearing strings. " +
-      "Results are ranked by ts_rank (higher = more relevant), except in exact mode which orders by " +
-      "recency. Each result carries a `snippet` — a bounded excerpt with matched spans in [brackets] — " +
-      "so a hit can be read without pulling the whole turn. " +
-      "Optionally filter by role (user/assistant), date range, or session UUID. " +
-      "Scoped to the current project by default; pass allProjects to search every project. " +
-      "Date filters bind the turn's own timestamp, so turns from long-running " +
-      "sessions are matched by when the turn happened, not when the session started. " +
-      "Returns { results, coverage }: when a date window contains sessions not yet " +
-      "indexed into searchable turns, `coverage` reports the gap instead of a silent " +
-      "empty result (those turns become searchable after `transcripts index-embeddings`).",
+      `Search agent transcript turns by full-text search (FTS) against the fts_text column. ` +
+      `Set mode to control matching: "websearch" (default) supports "quoted phrases" (matched by ` +
+      `adjacency), or, and -negation; "plain" ANDs the words with no adjacency; "exact" matches a ` +
+      `literal substring with no stemming, for identifiers and punctuation-bearing strings. ` +
+      `Results are ranked by ts_rank (higher = more relevant), except in exact mode which orders by ` +
+      `recency. Each result carries a \`snippet\` — a bounded excerpt with matched spans in [brackets] — ` +
+      `so a hit can be read without pulling the whole turn. ${
+        PROJECTION_TOOL_DESCRIPTION_SUFFIX
+      }Optionally filter by role (user/assistant), date range, or session UUID. ` +
+      `Scoped to the current project by default; pass allProjects to search every project. ` +
+      `Date filters bind the turn's own timestamp, so turns from long-running ` +
+      `sessions are matched by when the turn happened, not when the session started. ` +
+      `Returns { results, coverage }: when a date window contains sessions not yet ` +
+      `indexed into searchable turns, \`coverage\` reports the gap instead of a silent ` +
+      `empty result (those turns become searchable after \`transcripts index-embeddings\`).`,
     parameters: {
       query: {
         schema: z.string(),
@@ -91,38 +107,11 @@ export function registerTranscriptSearchTextCommand(
           "Natural-language search query for full-text matching against transcript turns",
         required: true,
       },
-      limit: {
-        schema: z.number().int().positive(),
-        description: "Maximum number of results to return (default 10)",
-        required: false,
-        defaultValue: 10,
-      },
-      role: {
-        schema: z.enum(["user", "assistant"]),
-        description: "Filter to turns by role: 'user' or 'assistant'",
-        required: false,
-      },
-      originKind: {
-        schema: z.string(),
-        description:
-          "Filter by who authored the turn's user text: 'human' for operator speech only, or a " +
-          "harness kind ('compact_summary', 'harness_meta', 'task_notification', 'peer', 'sdk'). " +
-          'NOT the same axis as `role`: `role: "user"` only means the turn HAS user text, and ' +
-          "43.5% of such turns are harness-written (mt#4289). Each result carries `userOrigin`.",
-        required: false,
-      },
-      from: {
-        schema: z.string(),
-        description:
-          "ISO date string — include only turns whose own timestamp is on/after this date",
-        required: false,
-      },
-      to: {
-        schema: z.string(),
-        description:
-          "ISO date string — include only turns whose own timestamp is on/before this date",
-        required: false,
-      },
+      limit: limitParam(),
+      role: roleParam(),
+      originKind: originKindParam(),
+      from: fromParam(),
+      to: toParam(),
       conversationId: conversationIdParam(
         "Restrict results to a single harness conversation by its id (agent-session UUID)"
       ),
@@ -135,18 +124,15 @@ export function registerTranscriptSearchTextCommand(
         required: false,
         defaultValue: DEFAULT_FTS_SEARCH_MODE,
       },
-      allProjects: {
-        schema: z.boolean(),
-        description:
-          "Return results across all projects (default: scoped to the resolved current project, mt#2417)",
-        required: false,
-        defaultValue: false,
-      },
+      allProjects: allProjectsParam(),
+      workspace: workspaceParam(),
+      projection: projectionParam(),
     },
 
-    async execute(params, context): Promise<TranscriptSearchResponse> {
+    async execute(params, context): Promise<TranscriptSearchCommandResponse> {
       const query = params.query as string;
       const limit = (params.limit as number | undefined) ?? 10;
+      const projection = parseSearchProjection(params.projection);
       const role = params.role as "user" | "assistant" | undefined;
       const originKind = params.originKind as string | undefined;
       const from = params.from as string | undefined;
@@ -156,29 +142,7 @@ export function registerTranscriptSearchTextCommand(
       const allProjects = params.allProjects as boolean | undefined;
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.search-text requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.search-text");
 
       // ── Construct service and search ─────────────────────────────────────
       // FTS search does not need EmbeddingService — skip that part of the pattern.
@@ -202,7 +166,9 @@ export function registerTranscriptSearchTextCommand(
       // Scoped to the resolved current project unless allProjects is set —
       // matching transcripts.search / transcripts.similar. Until mt#3713 this
       // surface applied no project filter at all (mt#2417 Phase 1.4 gap).
-      const projectId = await resolveTranscriptProjectScope(allProjects, context);
+      const projectId = await resolveTranscriptProjectScope(allProjects, context, {
+        workspace: params.workspace as string | undefined,
+      });
 
       const results = await svc.searchText(query, {
         limit,
@@ -225,10 +191,13 @@ export function registerTranscriptSearchTextCommand(
       log.debug("transcripts.search-text complete", {
         query,
         resultCount: results.length,
+        projection,
         unindexedSessionsInWindow: coverage.unindexedSessionsInWindow,
       });
 
-      return buildSearchResponse(results, coverage);
+      // mt#4917: project at the COMMAND layer only — the cockpit calls the
+      // service directly and must keep receiving full turns.
+      return buildSearchResponse(projectTurnResults(results, projection), coverage);
     },
   });
 

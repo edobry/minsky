@@ -1,12 +1,12 @@
 # Persistence Migration Guide
 
 > **Renamed from "SessionDB".** The `sessiondb` CLI namespace was retired when sessions moved
-> onto the Postgres-only `DrizzleSessionRepository` (mt#2339, mt#2329) — there is no `minsky sessiondb`
+> onto the Postgres-only `DrizzleSessionRepository` — there is no `minsky sessiondb`
 > command anymore. The current command family is `minsky persistence`. Postgres is
 > the **only** supported backend ([ADR-018](architecture/adr-018-domain-persistence-pattern.md),
 > [ADR-027](architecture/adr-027-postgres-only-persistence-confirmed.md)); SQLite and the older
 > JSON-file backend have been removed entirely, not merely deprecated. See
-> [§Historical](#historical-pre-mt2339-sqlite--json-migration) for what this guide used to cover.
+> [§Historical](#historical-sqlite--json-migration) for what this guide used to cover.
 
 This guide covers the current Postgres persistence surface: configuring the connection, applying
 schema migrations, and restoring session data from a JSON backup. For connection-pool sizing,
@@ -27,7 +27,7 @@ persistence:
     maxConnections: 15
 ```
 
-`backend` accepts only `postgres` — the type itself has no other member (mt#2339).
+`backend` accepts only `postgres` — the type itself has no other member.
 `maxConnections` is optional — the built-in default is derived from the pooler's client budget (the
 `15` above is an explicit override, not the default). The derived value moves whenever the measured
 inputs move, so it is deliberately NOT restated here; see
@@ -35,13 +35,13 @@ inputs move, so it is deliberately NOT restated here; see
 derivation table, and the command that re-checks it.
 Equivalent environment variables:
 
-| Variable                                      | Config key                                     | Notes                                                   |
-| --------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------- |
-| `MINSKY_PERSISTENCE_BACKEND`                  | `persistence.backend`                          | Canonical                                               |
-| `MINSKY_PERSISTENCE_POSTGRES_URL`             | `persistence.postgres.connectionString`        | Canonical                                               |
-| `MINSKY_POSTGRES_URL`                         | `persistence.postgres.connectionString`        | Legacy alias, still read                                |
-| `MINSKY_POSTGRES_SESSION_URL`                 | `persistence.postgres.sessionConnectionString` | Session-mode pooler URL for `LISTEN`/`NOTIFY` (mt#1852) |
-| `MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT` | `persistence.postgres.connectTimeout`          | Seconds                                                 |
+| Variable                                      | Config key                                     | Notes                                         |
+| --------------------------------------------- | ---------------------------------------------- | --------------------------------------------- |
+| `MINSKY_PERSISTENCE_BACKEND`                  | `persistence.backend`                          | Canonical                                     |
+| `MINSKY_PERSISTENCE_POSTGRES_URL`             | `persistence.postgres.connectionString`        | Canonical                                     |
+| `MINSKY_POSTGRES_URL`                         | `persistence.postgres.connectionString`        | Legacy alias, still read                      |
+| `MINSKY_POSTGRES_SESSION_URL`                 | `persistence.postgres.sessionConnectionString` | Session-mode pooler URL for `LISTEN`/`NOTIFY` |
+| `MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT` | `persistence.postgres.connectTimeout`          | Seconds                                       |
 
 Inspect the effective, merged configuration at any time:
 
@@ -82,7 +82,7 @@ Schema migration (dry run) for postgres
 ```
 
 The migrations folder is resolved automatically for both source-tree and bundled-binary
-invocations (mt#2369) — see
+invocations — see
 [Migration Folder Resolution](./persistence-configuration.md#migration-folder-resolution-bundle-aware-mt2369)
 if you need the resolution order.
 
@@ -113,14 +113,14 @@ If `--from` is omitted, the source is the currently configured backend (already 
 the command re-reads and re-writes the live table — useful mainly as a "verified full rewrite"
 operation, not a cross-backend migration.
 
-| Option          | Description                                                                                                              |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `to`            | Target backend argument; only `postgres` is accepted                                                                     |
-| `--from <path>` | Read source sessions from a JSON backup file instead of the live DB                                                      |
-| `--backup`      | Write a JSON backup of the source before migrating (default: true)                                                       |
-| `--execute`     | Actually perform the migration (default is preview mode)                                                                 |
-| `-n, --dry-run` | Accepted by the CLI but currently has no effect — preview vs. apply is controlled entirely by `--execute`, not this flag |
-| `--debug`       | Enable debug output                                                                                                      |
+| Option          | Description                                                                                                                                                          |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `to`            | Target backend argument; only `postgres` is accepted                                                                                                                 |
+| `--from <path>` | Read source sessions from a JSON backup file instead of the live DB                                                                                                  |
+| `--backup`      | Write a JSON backup of the source before migrating (default: true)                                                                                                   |
+| `--execute`     | Actually perform the migration (default is preview mode)                                                                                                             |
+| `-n, --dry-run` | Force preview mode. Takes precedence over `--execute`, so `--dry-run --execute` previews rather than applies. Applies to both schema-only mode and backend migration |
+| `--debug`       | Enable debug output                                                                                                                                                  |
 
 Legacy session records without a `taskId` are skipped and reported in the operation summary —
 this is a carryover safeguard from the original JSON-backend migration path, not something that
@@ -132,13 +132,13 @@ Connection failures, authentication errors, and schema-drift issues are covered 
 [Troubleshooting Guide](./sessiondb-troubleshooting.md). Pool exhaustion and retry behavior are
 covered in [Postgres Persistence Configuration](./persistence-configuration.md).
 
-## Historical: pre-mt#2339 SQLite / JSON migration
+## Historical: SQLite / JSON migration
 
-Before mt#2339 (SQLite backend removal) and mt#2329 (sessions moved off the JSON/SQLite-capable
-`DatabaseStorage`), this guide documented migrating session data between a legacy JSON-file
+Before the SQLite backend was removed and sessions moved off the JSON/SQLite-capable
+`DatabaseStorage`, this guide documented migrating session data between a legacy JSON-file
 backend, a SQLite backend (`[sessiondb]` TOML config, `sqliteOptions`, `sqlite3` recovery
 commands), and PostgreSQL. None of that command surface exists anymore — `sessiondb.*` config
 keys throw at boot, and no `sqlite`-target value is accepted by any current command. See
 [ADR-018](architecture/adr-018-domain-persistence-pattern.md) for why SQLite was removed rather
-than kept as a secondary backend, and mt#434 for the deferred PGlite (embedded Postgres) option
-some of that local-database use case may eventually cover.
+than kept as a secondary backend. A deferred PGlite (embedded Postgres) option may eventually
+cover some of that local-database use case.

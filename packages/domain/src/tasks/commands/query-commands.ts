@@ -28,7 +28,6 @@ import { log } from "@minsky/shared/logger";
 import { isSqlCapable } from "../../persistence/types";
 import {
   createConfiguredTaskService as createConfiguredTaskServiceImpl,
-  TaskServiceOptions,
   TaskServiceInterface,
   TaskSpecContentResult,
 } from "../taskService";
@@ -44,34 +43,21 @@ import {
   type TaskStatusGetParams,
   type TaskSpecContentParams,
 } from "../../schemas/tasks";
-import { resolveRepoPath, normalizeTaskIdInput } from "./shared-helpers";
+import {
+  resolveRepoPath,
+  normalizeTaskIdInput,
+  requirePersistence,
+  resolveTaskService,
+  type InjectedTaskServiceFactory,
+} from "./shared-helpers";
 import type { BasePersistenceProvider } from "../../persistence/types";
 import { assertKnownKind } from "../workflows";
 import { ALL_PROJECTS, type ProjectScope } from "../../project/scope";
-import { resolveProjectIdentity } from "../../project/identity";
-import { resolveProjectScope } from "../../project/scope-resolver";
-
-function requirePersistence(
-  provider: BasePersistenceProvider | undefined
-): BasePersistenceProvider {
-  if (!provider) {
-    throw new Error(
-      "persistenceProvider is required when taskService is not injected. " +
-        "Provide one of: deps.taskService or deps.persistenceProvider."
-    );
-  }
-  return provider;
-}
-
-/**
- * Factory signature for the test-injection seam. Persistence is NOT required
- * here because test mocks don't use it — they return pre-built mock services.
- * The real `createConfiguredTaskServiceImpl` requires persistence and is called
- * directly on the production path with `requirePersistence(deps?.persistenceProvider)`.
- */
-type InjectedTaskServiceFactory = (
-  options: Omit<TaskServiceOptions, "persistenceProvider">
-) => Promise<TaskServiceInterface>;
+import {
+  readScopeToProjectScope,
+  resolveReadScope,
+  type ReadScopeResolution,
+} from "../../project/read-scope";
 
 /**
  * List tasks with given parameters
@@ -86,6 +72,12 @@ export async function listTasksFromParams(
     createConfiguredTaskService?: InjectedTaskServiceFactory;
     persistenceProvider?: BasePersistenceProvider;
     resolveMainWorkspacePath?: () => Promise<string>;
+    /**
+     * Receives the project-scope resolution this read ran under (mt#5155), so an
+     * adapter can report it — in particular an `unresolved` explicit argument's
+     * reason — without resolving a second time.
+     */
+    onScopeResolved?: (resolution: ReadScopeResolution) => void;
   }
 ): Promise<Task[]> {
   try {
@@ -97,44 +89,33 @@ export async function listTasksFromParams(
     assertKnownKind(validParams.kind);
 
     // Use DI-provided taskService when available
-    let taskService = deps?.taskService;
-    if (!taskService) {
-      // Prefer injected main workspace path for tests; otherwise resolve from repo
-      const workspacePath =
-        (await deps?.resolveMainWorkspacePath?.()) ??
-        (await resolveRepoPath({
-          session: validParams.session,
-          repo: validParams.repo,
-        }));
-
-      taskService = deps?.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps?.persistenceProvider),
-          });
-    }
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: true,
+        repoPathOverride: false,
+      }
+    );
 
     // Resolve project scope (ADR-021, mt#2416; ported from the former tasks.ts-only
-    // duplicate — mt#2783). allProjects=true skips the scope filter entirely;
-    // otherwise resolve per-process identity and fall back to ALL_PROJECTS on any
-    // resolution failure.
+    // duplicate — mt#2783; routed through the shared read-scope helper by mt#5155 so
+    // the caller's `workspace` / `repo` argument outranks the process cwd — on the
+    // shared daemon (ADR-038) the cwd is the spawner's, not the caller's).
     //
     // The persistenceProvider/getDatabaseConnection capability check is done
     // FIRST, before touching process.cwd() at all (PR #2281 R1): this function
     // is now reached by non-CLI-entry-point callers too (e.g.
     // index-embeddings-command.ts, via the taskCommands.ts barrel), for whom cwd
     // may be meaningless — they never pass a persistenceProvider, so with the
-    // check ordered this way they never invoke resolveProjectIdentity(cwd) at
-    // all. CLI/MCP behavior is unchanged: crud-commands.ts always injects a
-    // persistenceProvider (registry-setup.ts's getPersistenceProvider either
-    // returns one or throws before this function is even called), so the
-    // identity resolution still runs on that path exactly as it did in the
-    // former tasks.ts-only implementation.
+    // check ordered this way they never resolve an identity at all. CLI/MCP
+    // behavior is unchanged: crud-commands.ts always injects a persistenceProvider
+    // (registry-setup.ts's getPersistenceProvider either returns one or throws
+    // before this function is even called).
     let projectScope: ProjectScope = ALL_PROJECTS;
     if (!validParams.allProjects) {
       const persistenceProvider = deps?.persistenceProvider;
@@ -143,13 +124,19 @@ export async function listTasksFromParams(
       // the narrowed type.
       if (isSqlCapable(persistenceProvider)) {
         try {
-          const identity = resolveProjectIdentity({ repoPath: process.cwd() });
-          if (identity.kind === "resolved") {
-            const db = await persistenceProvider.getDatabaseConnection();
-            if (db) {
-              projectScope = await resolveProjectScope(identity, db, "tasks.list");
-            }
-          }
+          // The handle goes through unchecked, null included (PR #3763 R1): the
+          // helper classifies a missing handle itself — an explicit workspace/repo
+          // becomes `unresolved` (the read returns nothing) rather than silently
+          // widening to ALL_PROJECTS; the argument-less cwd rung keeps ADR-021's
+          // fail-open default.
+          const db = await persistenceProvider.getDatabaseConnection();
+          const resolution = await resolveReadScope(
+            { workspace: validParams.workspace, repo: validParams.repo },
+            db,
+            "tasks.list"
+          );
+          deps?.onScopeResolved?.(resolution);
+          projectScope = readScopeToProjectScope(resolution);
         } catch (err) {
           log.debug(
             "[listTasksFromParams] Project scope resolution failed; defaulting to ALL_PROJECTS",
@@ -291,26 +278,18 @@ export async function getTaskStatusFromParams(
     const validParams = taskStatusGetParamsSchema.parse(paramsWithQualifiedId);
 
     // Use DI-provided taskService when available
-    let taskService = deps?.taskService;
-    if (!taskService) {
-      const workspacePath =
-        (await deps?.resolveMainWorkspacePath?.()) ??
-        (await (deps?.resolveRepoPath || resolveRepoPath)({
-          session: validParams.session,
-          repo: validParams.repo,
-        }));
-
-      taskService = deps?.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps?.persistenceProvider),
-          });
-    }
+    const taskService = await resolveTaskService(
+      deps,
+      {
+        session: validParams.session,
+        repo: validParams.repo,
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: true,
+        repoPathOverride: true,
+      }
+    );
 
     // Get the task
     const task = await taskService.getTask(validParams.taskId);
@@ -361,25 +340,18 @@ export async function getTaskSpecContentFromParams(
     const taskId = taskIdString;
 
     // Use DI-provided taskService when available
-    let taskService = deps.taskService;
-    if (!taskService) {
-      const resolveRepo = deps.resolveRepoPath || resolveRepoPath;
-      const workspacePath = await resolveRepo({
+    const taskService = await resolveTaskService(
+      deps,
+      {
         session: validParams.session,
         repo: validParams.repo,
-      });
-
-      taskService = deps.createConfiguredTaskService
-        ? await deps.createConfiguredTaskService({
-            workspacePath,
-            backend: validParams.backend,
-          })
-        : await createConfiguredTaskServiceImpl({
-            workspacePath,
-            backend: validParams.backend,
-            persistenceProvider: requirePersistence(deps.persistenceProvider),
-          });
-    }
+        backend: validParams.backend,
+      },
+      {
+        mainWorkspacePath: false,
+        repoPathOverride: true,
+      }
+    );
 
     // Delegate to service which reads spec content from the backend
     const result = await taskService.getTaskSpecContent(taskId, validParams.section);

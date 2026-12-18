@@ -2,7 +2,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { ContextComponent, ComponentInput, ComponentInputs, ComponentOutput } from "./types";
 import { log } from "@minsky/shared/logger";
-import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { truncateContent } from "./truncate-content";
 import { getLoggableErrorSummary } from "../../errors/index";
 
 export interface FileContentInputs extends ComponentInputs {
@@ -390,14 +390,6 @@ function getLanguageForType(type: string): string {
     default:
       return "text";
   }
-}
-
-function truncateContent(content: string, maxLength: number): string {
-  if (content.length <= maxLength) {
-    return content;
-  }
-
-  return `${safeTruncate(content, maxLength - 3, "head")}...`;
 }
 
 function formatSize(bytes: number): string {

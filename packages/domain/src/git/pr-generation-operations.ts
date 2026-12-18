@@ -4,24 +4,10 @@ import { MinskyError } from "../errors/base-errors";
 import { createErrorContext, createSessionNotFoundMessage } from "../errors/index";
 import { safeShellQuote } from "@minsky/shared/exec";
 
-// Re-export types needed for PR generation
-export interface PrOptions {
-  session?: string;
-  repoPath?: string;
-  taskId?: string;
-  branch?: string;
-  debug?: boolean;
-  noStatusUpdate?: boolean;
-}
+import type { PrOptions, PrResult } from "./types";
 
-export interface PrResult {
-  markdown: string;
-  statusUpdateResult?: {
-    taskId: string;
-    previousStatus: string | undefined;
-    newStatus: string;
-  };
-}
+// Re-export types needed for PR generation (declared in ./types)
+export type { PrOptions, PrResult };
 
 export interface PrDependencies {
   execAsync: (

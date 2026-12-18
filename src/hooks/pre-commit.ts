@@ -25,6 +25,9 @@ import { resolveTsgoBinary } from "../utils/tsgo-binary";
 import { stat, readdir, readFile } from "fs/promises";
 import { join } from "path";
 import { ProjectConfigReader } from "@minsky/domain/project/config-reader";
+// Type-only: the VALUE is loaded lazily in `monolithicOwnershipForCheck` below,
+// so this adds nothing to the hook's runtime import graph.
+import type { MonolithicOwnership } from "@minsky/domain/compile/monolithic-ownership";
 import { log } from "@minsky/shared/logger";
 import {
   detectNulByteViolations,
@@ -71,6 +74,10 @@ import {
   runAdrNumberingCollisionCheck as runAdrNumberingCollisionCheckImpl,
   ADR_NUMBERING_COLLISION_CHECK_OVERRIDE_ENV,
 } from "./adr-numbering-collision-detector";
+import {
+  runDocTaskIdCheck as runDocTaskIdCheckImpl,
+  DOC_TASK_ID_CHECK_OVERRIDE_ENV,
+} from "./doc-task-id-detector";
 import { runRelatedTestsCheck } from "./related-tests-check";
 import {
   recordPreCommitFireLogEntry,
@@ -91,10 +98,11 @@ import {
 
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips a size-budget-exceeded
- * failure from `runRulesCompileCheck` (mt#2802). Scoped narrowly to the
- * "budget-exceeded" failure class — a genuinely STALE target still blocks
- * the commit even with this override set (see the `errorKind` branch in
- * `runRulesCompileCheck`). Registered in `HOOK_ONLY_ENV_VARS` at
+ * failure from `runCompileCheck` (mt#2802; carried over from the legacy check by
+ * mt#3058, which retired that check, and mt#2993, which deleted it). Scoped
+ * narrowly to the "budget-exceeded" failure class — a genuinely STALE target
+ * still blocks the commit even with this override set (see the `errorKind`
+ * branch in `runCompileCheck`). Registered in `HOOK_ONLY_ENV_VARS` at
  * packages/domain/src/configuration/sources/environment.ts per the mt#1788
  * ESLint rule contract. Follows the same override-with-audit pattern as
  * `NUL_BYTE_CHECK_OVERRIDE_ENV` etc. (`isOverrideTruthy`, imported above).
@@ -305,7 +313,7 @@ export class PreCommitHook {
       }
 
       // Step 1b: Completion-manifest regeneration (mt#2622). Unlike the
-      // "compile --check" family below (Step 9 / 9b), which BLOCK the commit
+      // "compile --check" step below (Step 9), which BLOCKS the commit
       // and tell the operator to re-run a generator by hand, this step
       // auto-regenerates the shell-completion manifest and re-stages it —
       // the same auto-fix-and-restage shape as Step 1's lint-staged, not the
@@ -538,6 +546,16 @@ export class PreCommitHook {
       );
       if (!adrNumberingCollisionResult.success) return adrNumberingCollisionResult;
 
+      // Step 3i (mt#5268): doc-task-id — a staged line ADDING a task-ID
+      // citation (mt#NNNN) to a README, DEPLOY.md or docs/ file. Reads only
+      // the added lines of the staged diff.
+      const docTaskIdResult = await this.instrumented(
+        "doc-task-id-check",
+        () => runDocTaskIdCheckImpl(this.projectRoot),
+        DOC_TASK_ID_CHECK_OVERRIDE_ENV
+      );
+      if (!docTaskIdResult.success) return docTaskIdResult;
+
       // Step 3e: Deploy-domain ownership check (mt#2208, live successor to
       // mt#2193). Verify every domain ASSERTED as a deployment target in
       // deploy/site config (infra/index.ts SITE_URL, services/*/deploy.config.ts,
@@ -556,7 +574,7 @@ export class PreCommitHook {
       }
 
       // Step 3f: claude-hooks compile auto-regeneration (mt#2977). Unlike the
-      // block-on-drift Step 9b compile-check, this REGENERATES + re-stages the
+      // block-on-drift Step 9 compile-check, this REGENERATES + re-stages the
       // .claude/hooks/ outputs when this commit touches hooks sources — no
       // manual `compile --target claude-hooks` + re-commit needed. Same
       // auto-fix-and-restage shape as Step 1b / Step 3c; no override (a
@@ -632,20 +650,11 @@ export class PreCommitHook {
         return ruleTestsResult;
       }
 
-      // Step 9: Rules compile staleness check (legacy `rules compile` system)
-      const rulesCheckResult = await this.instrumented(
-        "rules-compile-check",
-        () => this.runRulesCompileCheck(),
-        SIZE_BUDGET_CHECK_OVERRIDE_ENV
-      );
-      if (!rulesCheckResult.success) {
-        return rulesCheckResult;
-      }
-
-      // Step 9b: Compile staleness check (new `compile` system — mt#2252).
-      // mt#3058: now also carries the monolithic (claude.md/agents.md) +
-      // claude-rules targets and their size-budget override, so the override
-      // env is threaded here exactly as on Step 9.
+      // Step 9: Compile staleness check (`compile --check`, mt#2252). The ONLY
+      // compile-staleness step: mt#3058 moved the monolithic (claude.md /
+      // agents.md) + claude-rules targets and their size-budget override here
+      // from the legacy `rules compile` check, and mt#2993 deleted that check's
+      // no-op remainder (formerly Step 9, with this one as 9b).
       const compileCheckResult = await this.instrumented(
         "compile-check",
         () => this.runCompileCheck(),
@@ -2232,7 +2241,7 @@ export class PreCommitHook {
    * silently missing a CLI-shape change made through a path it didn't
    * anticipate, reintroducing exactly the staleness this step exists to
    * prevent. This mirrors the "compile --check" family's unconditional,
-   * repo-wide scope (Step 9 / 9b) rather than lint-staged's staged-file
+   * repo-wide scope (Step 9) rather than lint-staged's staged-file
    * scoping (Step 1) — but AUTO-FIXES and re-stages instead of blocking, per
    * the Step 1b rationale above.
    */
@@ -2336,35 +2345,10 @@ export class PreCommitHook {
   }
 
   /**
-   * Legacy `rules compile` staleness check — RETIRED by the mt#3058 cutover.
-   *
-   * Its three targets — agents.md, claude.md, and claude-rules — moved to the
-   * new-pipeline `runCompileCheck` (below), which now regenerates and
-   * staleness-checks CLAUDE.md / AGENTS.md / .claude/rules (and carries their
-   * MINSKY_SKIP_SIZE_BUDGET override). Banner-based detection could not be used
-   * to "turn this off" because the new pipeline emits the identical generation
-   * banner during coexistence — so the method is reduced to a no-op rather than
-   * left detecting targets it must no longer own.
-   *
-   * This is a no-op SHELL, not a full removal: deleting the method, its Step-9
-   * registration, and its tests is mt#2993's scope (the epic's phase-4
-   * cleanup). Retained here so this cutover PR stays a focused wiring flip.
-   */
-  private async runRulesCompileCheck(): Promise<HookResult> {
-    log.cli(
-      "✅ Legacy rules-compile check retired (mt#3058) — CLAUDE.md / AGENTS.md / .claude/rules are now covered by the new compile check."
-    );
-    return {
-      success: true,
-      message: "Legacy rules compile check retired (mt#3058)",
-      exitCode: 0,
-    };
-  }
-
-  /**
-   * Run `compile --check` for the NEW definition-compile system's targets
-   * (distinct from the legacy `rules compile` system handled by
-   * runRulesCompileCheck). This closes the mt#2182 gap: the `claude-skills`
+   * Run `compile --check` for the definition-compile system's targets — the
+   * only compile-staleness check since mt#2993 deleted the legacy `rules
+   * compile` check's no-op remainder (mt#3058 had already moved its three
+   * targets here). This closes the mt#2182 gap: the `claude-skills`
    * target silently skipped all sources for weeks with no staleness guard.
    *
    * Targets checked (opted in when their `.minsky/` source dir exists):
@@ -2392,7 +2376,7 @@ export class PreCommitHook {
         return false;
       }
     };
-    const targetsToCheck = compileCheckTargets({
+    const { targets: targetsToCheck, gatedOut } = compileCheckTargetsWithGateReport({
       skills: await dirExists(`${this.projectRoot}/.minsky/skills`),
       rules: await dirExists(`${this.projectRoot}/.minsky/rules`),
       agents: await dirExists(`${this.projectRoot}/.minsky/agents`),
@@ -2403,7 +2387,45 @@ export class PreCommitHook {
       // review). For a hooks-source commit Step 3f already regenerated the
       // output, so this check then passes on the fresh output.
       hooks: await dirExists(`${this.projectRoot}/.minsky/hooks`),
+      // mt#4866 SC3 — mirrors probeMinskyCompileTargets so this check verifies
+      // exactly the targets a bare `minsky compile` would regenerate. In this
+      // repository both outputs exist, so nothing changes here.
+      harness: await readRecordedHarnessForCheck(this.projectRoot),
+      existingOutputs: {
+        cursorRules: await dirExists(`${this.projectRoot}/.cursor/rules`),
+        agentsMd: await dirExists(`${this.projectRoot}/AGENTS.md`),
+      },
+      // mt#4986 SC3 / mt#5003 — mirrors the probe's ownership read for the same
+      // lockstep reason the harness gate above is mirrored: a target the compile
+      // will not write must not be a target this check demands be fresh, or a
+      // project with its own CLAUDE.md is told it is stale forever with no
+      // invocation able to refresh it. No-op in Minsky's own repository, whose
+      // CLAUDE.md and AGENTS.md both carry the banner.
+      ownership: {
+        claudeMd: await monolithicOwnershipForCheck(`${this.projectRoot}/CLAUDE.md`),
+        agentsMd: await monolithicOwnershipForCheck(`${this.projectRoot}/AGENTS.md`),
+      },
     });
+
+    // PR #3623 R1: say so when the gate narrowed the set. Without this a
+    // gated-out target is indistinguishable from one that was never applicable,
+    // so a project reads "outputs are up-to-date" while two of them are not being
+    // maintained at all and nothing has said why.
+    if (gatedOut.length > 0) {
+      // Two different gates can land a target here and they have opposite
+      // remedies, so the message names both rather than asserting the harness
+      // one (mt#4986): opting in with `--target` is right for a harness skip and
+      // exactly wrong for a file that is the user's, where it would overwrite
+      // the thing the gate is protecting.
+      log.cli(
+        `ℹ️  Not checking ${gatedOut.join(", ")} — either this project records ` +
+          `workspace.harness: claude-code and does not have those outputs on disk (mt#4866), ` +
+          `or the output exists without Minsky's generated-file banner and is treated as ` +
+          `yours (mt#4986). A bare \`minsky compile\` does not produce them either. For the ` +
+          `first case, \`minsky compile --target <name>\` opts in; for the second, move the ` +
+          `file aside first.`
+      );
+    }
 
     if (targetsToCheck.length === 0) {
       log.cli("✅ No new-compile-system outputs detected — skipping compile check.");
@@ -2412,7 +2434,7 @@ export class PreCommitHook {
 
     // mt#3058: the size-budget-bearing targets (claude.md/agents.md) moved onto
     // this check at cutover, so MINSKY_SKIP_SIZE_BUDGET must be honored HERE now,
-    // exactly as it was on the legacy runRulesCompileCheck. Tracks whether THIS
+    // exactly as it was on the legacy check mt#2993 deleted. Tracks whether THIS
     // invocation actually took the skip branch so the success return reports
     // `overridden: true` only then (never from a blanket env-presence check).
     let overrodeSizeBudget = false;
@@ -2424,13 +2446,13 @@ export class PreCommitHook {
         // "cursor-rules-ts", "claude-agents", "claude-hooks", "claude.md",
         // "agents.md", and "claude-rules". Bounded enum, no shell
         // metacharacters — no safeShellQuote needed (mirrors
-        // runRulesCompileCheck / mt#1829).
+        // the legacy check / mt#1829).
         await execAsync(`bun run src/cli.ts compile --check --target ${target}`, {
           cwd: this.projectRoot,
           timeout: 30000,
         });
       } catch (error) {
-        const result = classifyCompileCheckError(error, target, "compile");
+        const result = classifyCompileCheckError(error, target);
 
         // mt#3676: a PER-RULE ceiling breach is priced to the author. If this
         // commit stages none of the offending rules, it did not cause the
@@ -2466,7 +2488,7 @@ export class PreCommitHook {
 
         // mt#2802/mt#3058: MINSKY_SKIP_SIZE_BUDGET overrides ONLY the
         // size-budget failure class — a genuinely stale target still blocks the
-        // commit even with the override set. Mirrors runRulesCompileCheck.
+        // commit even with the override set (the legacy check's rule, kept).
         if (
           result.errorKind === "budget-exceeded" &&
           isOverrideTruthy(process.env[SIZE_BUDGET_CHECK_OVERRIDE_ENV])
@@ -2580,27 +2602,151 @@ export function classifyDockerfileWorkspaceCopyRegenError(error: unknown): {
  * exported for unit testing (mt#2497).
  *
  * mt#3058 cutover: `claude.md`, `agents.md`, and `claude-rules` moved here from
- * the legacy `runRulesCompileCheck`. All three are sourced from `.minsky/rules/`,
+ * the legacy `rules compile` check (deleted by mt#2993). All three are sourced from `.minsky/rules/`,
  * so they gate on `present.rules` alongside `cursor-rules-ts`. Kept in sync with
  * `minskyCompileTargetsFromPresence` (packages/domain/src/compile/compile.ts).
+ *
+ * mt#4866 SC3: that sibling now gates `cursor-rules-ts` and `agents.md` on the
+ * recorded harness, so this mirror gates them the same way. Keeping only one side
+ * would make the pre-commit check demand outputs the compile no longer produces —
+ * a claude-code project would be told its `.cursor/rules/` and `AGENTS.md` are
+ * stale forever, with no invocation able to refresh them.
+ *
+ * This is a NO-OP in Minsky's own repository, which has both `.cursor/rules/` and
+ * `AGENTS.md` on disk and therefore takes the already-exists escape.
  */
+/**
+ * The project's recorded `workspace.harness`, or `undefined`.
+ *
+ * Duplicated from `readRecordedHarness` (packages/domain/src/compile/compile.ts)
+ * for the same reason `compileCheckTargets` duplicates its sibling mapping: the
+ * domain module pulls in `createMinskyCompileService` and every compile target,
+ * which is a large import graph to drag into a hook that runs on every commit.
+ * The read itself is ten lines and has no behaviour to drift — but if the LOCATION
+ * of the harness field ever moves, both copies change.
+ *
+ * Fails open (returns `undefined`), matching the sibling: an unreadable config
+ * must not silently drop targets from the staleness check.
+ */
+export async function readRecordedHarnessForCheck(
+  projectRoot: string
+): Promise<string | undefined> {
+  const fsp = await import("fs/promises");
+  const { parse: parseYaml } = await import("yaml");
+
+  for (const fileName of ["config.local.yaml", "config.yaml"]) {
+    try {
+      const raw = String(await fsp.readFile(`${projectRoot}/.minsky/${fileName}`, "utf-8"));
+      const parsed = parseYaml(raw) as { workspace?: { harness?: unknown } } | null;
+      const harness = parsed?.workspace?.harness;
+      if (typeof harness === "string" && harness.length > 0) return harness;
+    } catch {
+      // intentional-swallow: a missing or unparseable config is the common case,
+      // and `undefined` — "gate nothing" — is the safe direction. The next
+      // candidate file is still tried.
+    }
+  }
+  return undefined;
+}
+
 export function compileCheckTargets(present: {
   skills: boolean;
   rules: boolean;
   agents: boolean;
   hooks: boolean;
+  /** Recorded `workspace.harness`; absent means "gate nothing" (pre-mt#4866). */
+  harness?: string;
+  /** Whether each harness-specific output already exists on disk. */
+  existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
+  /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
+  ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
 }): string[] {
+  return compileCheckTargetsWithGateReport(present).targets;
+}
+
+/**
+ * Who owns the monolithic output at `filePath` (mt#4986 SC3, mt#5003).
+ *
+ * Returns the domain tri-state rather than a boolean, because this check now
+ * needs to tell "the user's" from "absent": the first leaves the file alone, the
+ * second means Minsky never creates it and the rules go to `.claude/rules/`.
+ *
+ * **Delegates to the domain predicate rather than re-implementing it**
+ * (PR #3643 R1). An earlier revision copied the banner scan here, citing the
+ * same import-graph argument that justifies duplicating
+ * `readRecordedHarnessForCheck` above — and that argument does not transfer:
+ * `readRecordedHarness` lives in `compile/compile.ts`, which pulls
+ * `createMinskyCompileService` and every compile target, whereas
+ * `compile/monolithic-ownership.ts` imports only `fs/promises`, a type-only
+ * module, and the banner constants this file already loads. There was nothing
+ * heavy to avoid, and the copy carried its own five-line window that could
+ * silently drift from `BANNER_SCAN_LINES`.
+ */
+async function monolithicOwnershipForCheck(filePath: string): Promise<MonolithicOwnership> {
+  const { readMonolithicOwnership } = await import(
+    "../../packages/domain/src/compile/monolithic-ownership"
+  );
+  return readMonolithicOwnership(filePath);
+}
+
+/**
+ * As {@link compileCheckTargets}, plus which targets the harness gate SKIPPED.
+ *
+ * Added for PR #3623 R1. A gated-out target simply vanishes from the checked set,
+ * which reads identically to a target that was never applicable — so a project
+ * could be silently told its outputs are current while two of them are not being
+ * maintained at all. `runCompileCheck` logs this so the narrowing is visible.
+ *
+ * Mirrors `minskyCompileTargetsWithGateReport`
+ * (packages/domain/src/compile/compile.ts), for the same import-graph reason
+ * `compileCheckTargets` mirrors its sibling rather than importing it.
+ */
+export function compileCheckTargetsWithGateReport(present: {
+  skills: boolean;
+  rules: boolean;
+  agents: boolean;
+  hooks: boolean;
+  harness?: string;
+  existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
+  /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
+  ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
+}): { targets: string[]; gatedOut: string[] } {
+  const claudeCodeOnly = present.harness === "claude-code";
+  const cursorRulesExists = present.existingOutputs?.cursorRules ?? false;
+  const agentsMdExists = present.existingOutputs?.agentsMd ?? false;
+  const claudeMd = present.ownership?.claudeMd ?? "absent";
+  const agentsMd = present.ownership?.agentsMd ?? "absent";
+  const notOurs = (o: MonolithicOwnership): boolean => o === "foreign" || o === "unreadable";
+
   const targets: string[] = [];
+  const gatedOut: string[] = [];
+
   if (present.skills) targets.push("claude-skills");
   if (present.rules) {
-    targets.push("cursor-rules-ts");
-    targets.push("claude.md");
-    targets.push("agents.md");
+    if (!claudeCodeOnly || cursorRulesExists) targets.push("cursor-rules-ts");
+    else gatedOut.push("cursor-rules-ts");
+
+    // mt#5003: check the target only when a CLAUDE.md we generated exists.
+    // Demanding freshness for a file the compile no longer creates would tell
+    // every fresh project it is permanently stale. No-op here — this repo's
+    // CLAUDE.md carries the banner.
+    if (claudeMd === "generated") targets.push("claude.md");
+    else gatedOut.push("claude.md");
+
+    if (notOurs(agentsMd)) {
+      gatedOut.push("agents.md");
+    } else if (!claudeCodeOnly || agentsMdExists) {
+      targets.push("agents.md");
+    } else {
+      gatedOut.push("agents.md");
+    }
+
     targets.push("claude-rules");
   }
   if (present.agents) targets.push("claude-agents");
   if (present.hooks) targets.push("claude-hooks");
-  return targets;
+
+  return { targets, gatedOut };
 }
 
 // The claude-hooks compile auto-regen helpers live in
@@ -2614,12 +2760,12 @@ export {
 
 /**
  * Classify a failed compile-check subprocess error as either genuine staleness
- * or an unrelated compile-command error (e.g., setup-incomplete). Serves BOTH
- * compile systems via `kind`: the legacy `rules compile --check` (kind="rules")
- * and the new `compile --check` (kind="compile"). All user-facing hints derive
- * the command name from `kind` so they never name the wrong system.
+ * or an unrelated compile-command error (e.g., setup-incomplete). Reads the
+ * `compile --check` markers only: until mt#2993 this took a `kind` parameter
+ * that also matched the legacy `rules compile --check` prefix, for a legacy
+ * check mt#3058 had already reduced to a no-op.
  *
- * When the CLI detects stale output it prints a `[<cmd> --check] ... is STALE`
+ * When the CLI detects stale output it prints a `[compile --check] ... is STALE`
  * marker to stdout before throwing. Any other non-zero exit means the compile
  * command itself failed — telling the operator to "regenerate" would be
  * misleading because the same error will recur.
@@ -2643,7 +2789,7 @@ export {
  *
  * Each of the three ordered pairs (stale-vs-aggregate, stale-vs-per-rule,
  * aggregate-vs-per-rule) has a direct unit test in
- * `src/hooks/rules-compile-check.test.ts` asserting the correct marker wins
+ * `src/hooks/compile-check.test.ts` asserting the correct marker wins
  * when BOTH are present in the same stdout (a scenario that should not occur
  * in practice — the CLI's own `reportSingleTargetCompile` returns on the
  * first failure it finds in this same order — but the classifier's
@@ -2689,8 +2835,8 @@ export function extractPerRuleViolationIds(stdout: string): string[] {
  * A rule source file, captured to its rule id (PR #2652 R1).
  *
  * The id segment is `[^/]+`, NOT `.+`: the rules directory is read by a
- * NON-RECURSIVE `readdir` filtered on `.endsWith(".mdc")`
- * (`packages/domain/src/rules/operations/file-operations.ts`), so a nested
+ * NON-RECURSIVE `readdir` (the compiler reader `compile --check` uses:
+ * `packages/domain/src/compile/rule-sources.ts`, `discoverRuleSourcesUnfiltered`), so a nested
  * `.minsky/rules/sub/foo.mdc` is never loaded as a rule and can never appear in
  * `perRuleViolations`. Treating it as one would invent an id (`sub/foo`) that
  * matches no violation — silently failing to bill a real offender, or billing
@@ -2726,19 +2872,14 @@ export function perRuleBreachIsStaged(
 
 export function classifyCompileCheckError(
   error: unknown,
-  target: string,
-  // Which compile system emitted the check: the legacy `rules compile` command
-  // or the new `compile` command. Determines both the STALE-marker prefix to
-  // match and the regenerate hint to print. Defaults to "rules" for backward
-  // compatibility with existing callers/tests.
-  kind: "rules" | "compile" = "rules"
+  target: string
 ): {
   logLines: string[];
   message: string;
   /**
-   * Discriminates the failure class (mt#2802 adds "budget-exceeded" for the
-   * legacy `rules compile` size-budget check). Callers (e.g.
-   * `runRulesCompileCheck`) use this to decide whether an override env var
+   * Discriminates the failure class (mt#2802 added "budget-exceeded" for the
+   * size-budget check, which mt#3058 moved onto `compile --check`). Callers
+   * (`runCompileCheck`) use this to decide whether an override env var
    * applies — overrides are keyed to a specific failure class, not to "any
    * compile --check failure".
    */
@@ -2770,13 +2911,12 @@ export function classifyCompileCheckError(
   const stdout = execError.stdout ?? "";
   const stderr = execError.stderr ?? "";
 
-  // The two CLIs emit a marker line of the exact form:
-  //   [rules compile --check] Target "<target>" is STALE   (legacy)
-  //   [compile --check] Target "<target>" is STALE          (new)
+  // The CLI emits a marker line of the exact form:
+  //   [compile --check] Target "<target>" is STALE
   // to stdout only when output is verified out-of-date. Match this with a
   // per-target line-anchored regex so near-misses (a STALE marker for a
   // different target, or incidental prose) do not count.
-  const cmd = kind === "rules" ? "rules compile" : "compile";
+  const cmd = "compile";
   const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const staleLineRe = new RegExp(`\\[${cmd} --check\\] Target "${escapedTarget}" is STALE`, "m");
   const isGenuinelyStale = staleLineRe.test(stdout);
@@ -2785,16 +2925,21 @@ export function classifyCompileCheckError(
     return {
       logLines: [
         `❌ Compile output for target "${target}" is stale.`,
-        `💡 Run "bun run minsky ${cmd} --target ${target}" to regenerate.`,
+        // Same shape as the compile CLI's own hint (compile-commands.ts) and the
+        // setup hint below: the `minsky` executable, not `bun run minsky` — which
+        // works only inside this repo, through package.json's `minsky` script
+        // (PR #3738 R1).
+        `💡 Run "minsky ${cmd} --target ${target}" to regenerate.`,
       ],
       message: `Compile output for target "${target}" is stale`,
       errorKind: "stale",
     };
   }
 
-  // mt#2802: size-budget-exceeded classification. Legacy `rules compile` only —
-  // the new `compile` system's targets don't enforce a size budget, so this
-  // marker never appears in "compile"-kind stdout.
+  // mt#2802: size-budget-exceeded classification. Emitted by
+  // `packages/domain/src/compile/size-budget-report.ts` for the monolithic
+  // targets since mt#3058 moved the budget onto `compile --check` (this comment
+  // said "legacy only" until mt#2993, which was true before that cutover).
   const budgetExceededLineRe = new RegExp(
     `\\[${cmd} --check\\] Target "${escapedTarget}" EXCEEDS SIZE BUDGET`,
     "m"

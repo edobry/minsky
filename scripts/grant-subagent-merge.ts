@@ -51,25 +51,9 @@ import {
   normalizeTaskId,
 } from "../.minsky/hooks/merge-grant-store";
 import type { MergeGrant } from "../.minsky/hooks/merge-grant-store";
+import { parseArgs } from "./lib/long-flag-args";
 
 const DEFAULT_TTL_MINUTES = 30;
-
-function parseArgs(argv: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] as string;
-    if (!arg.startsWith("--")) continue;
-    const key = arg.slice(2);
-    const next = argv[i + 1];
-    if (next !== undefined && !next.startsWith("--")) {
-      out[key] = next;
-      i++;
-    } else {
-      out[key] = "true";
-    }
-  }
-  return out;
-}
 
 function printUsage(): void {
   console.error(
@@ -122,6 +106,13 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Entry-point rule (mt#4740): `appendGrant` exposes an injectable `nowMs`, and
+  // this caller deliberately does NOT thread one. It is an operator-invoked
+  // one-shot script whose whole job is to issue a grant against the real present
+  // moment; there is no caller above it with a clock to pass down, and pruning
+  // against anything but the real clock here would be wrong rather than merely
+  // untestable. Documented rather than silent, per `testing-standards.mdc
+  // §Testable Design → The clock is injected` rule 2.
   appendGrant(storePath, grant);
   console.log(
     `Granted subagent merge capability: task=${grant.taskId} scope=${grant.agentScope} ` +

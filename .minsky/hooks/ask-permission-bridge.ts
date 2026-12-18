@@ -54,6 +54,10 @@ import {
   type AskGrant,
 } from "./ask-grant-store";
 import { verifyApprovedAsk, type AskVerificationResult } from "./ask-verification";
+import { recordFireLogEntry, type FireLogDecision } from "./fire-log";
+
+/** This guard's fire-log identifier (mt#5081). */
+export const GUARD_NAME = "ask-permission-bridge";
 
 const BRIDGE_TOOLS = new Set(["Bash", "mcp__minsky__session_exec"]);
 
@@ -103,17 +107,67 @@ function emitAuditEvent(grant: AskGrant, command: string): void {
   }
 }
 
-async function main(): Promise<void> {
-  const input = await readInput<ToolHookInput>();
+/**
+ * Decide, and say what was decided. Every "defer to normal flow" return is an
+ * `allow` from the fire-log's point of view — the guard did not deny — which
+ * matches how `warn-peer-task-activity` records its pass-through (mt#5081).
+ */
+/**
+ * The bridge's decision over a parsed payload, the grants already read from the
+ * store, and an injected verifier — steps (1), (2), (4), (5) and (6) of the
+ * flow, with the two side-effecting steps around them (the store read before,
+ * the one-shot consume + audit event after) left to the caller. Pure modulo
+ * the injected `verify`, the same shape `require-checks-on-bypass-merge.ts`'s
+ * `dispatchBypassCheck` uses for its lookups, and exported for the same
+ * reason: the entry point below calls this, and so does the guard's canary
+ * (mt#5080), which hands it a grant whose ask "fails" verification and
+ * observes the deny.
+ *
+ * `pass-through` means "no opinion — defer to the normal permission flow";
+ * `grant` means the caller may consume the grant and emit the allow.
+ */
+export type AskPermissionDecision =
+  | {
+      decision: "pass-through";
+      why: "subagent" | "no-command" | "no-grant" | "unverifiable";
+      detail?: string;
+      grant?: AskGrant;
+    }
+  | { decision: "deny"; grant: AskGrant; verification: AskVerificationResult; reason: string }
+  | { decision: "grant"; grant: AskGrant; command: string };
 
+export function decideAskPermission(
+  input: ToolHookInput,
+  grants: AskGrant[],
+  verify: (askId: string) => AskVerificationResult,
+  nowMs: number
+): AskPermissionDecision {
   // (1) Main-agent mechanism only — subagent calls keep the normal flow.
-  if (input.agent_id) return;
+  if (input.agent_id) return { decision: "pass-through", why: "subagent" };
 
   // (2) Tool / command extraction.
   const command = extractCommand(input.tool_name, input.tool_input ?? {});
-  if (!command) return;
+  if (!command) return { decision: "pass-through", why: "no-command" };
 
-  // (3) Store read — conservative: unreadable store means no allow.
+  // (4) Grant match.
+  const grant = findValidAskGrant(grants, { tool: input.tool_name, command }, nowMs);
+  if (!grant) return { decision: "pass-through", why: "no-grant" };
+
+  // (5)/(6) Server-side re-verification of the referenced Ask.
+  const verification = verify(grant.askId);
+  if (verification.verdict === "unavailable") {
+    return { decision: "pass-through", why: "unverifiable", detail: verification.detail, grant };
+  }
+  if (verification.verdict === "not-approved") {
+    return { decision: "deny", grant, verification, reason: buildDenyReason(grant, verification) };
+  }
+
+  return { decision: "grant", grant, command };
+}
+
+async function main(input: ToolHookInput): Promise<FireLogDecision> {
+  // (3) Store read — conservative: unreadable store means no allow. Sits
+  // before the decision because the decision consumes what it reads.
   const storePath = getAskGrantStorePath();
   const read = readAskGrantStore(storePath);
   if (read.status === "error") {
@@ -121,33 +175,34 @@ async function main(): Promise<void> {
       `[ask-permission-bridge] WARNING: grant store unreadable (${read.message}); ` +
         `deferring to normal permission flow.\n`
     );
-    return;
+    return "allow";
   }
 
-  // (4) Grant match.
-  const grant = findValidAskGrant(read.grants, { tool: input.tool_name, command }, Date.now());
-  if (!grant) return;
+  const decided = decideAskPermission(input, read.grants, verifyApprovedAsk, Date.now());
 
-  // (5)/(6) Server-side re-verification of the referenced Ask.
-  const verification = verifyApprovedAsk(grant.askId);
-  if (verification.verdict === "unavailable") {
-    process.stderr.write(
-      `[ask-permission-bridge] WARNING: could not verify ask ${grant.askId} server-side ` +
-        `(${verification.detail}); deferring to normal permission flow — never allowing on ` +
-        `unverifiable state.\n`
-    );
-    return;
+  if (decided.decision === "pass-through") {
+    if (decided.why === "unverifiable") {
+      process.stderr.write(
+        `[ask-permission-bridge] WARNING: could not verify ask ${decided.grant?.askId} server-side ` +
+          `(${decided.detail}); deferring to normal permission flow — never allowing on ` +
+          `unverifiable state.\n`
+      );
+    }
+    return "allow";
   }
-  if (verification.verdict === "not-approved") {
+
+  if (decided.decision === "deny") {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: buildDenyReason(grant, verification),
+        permissionDecisionReason: decided.reason,
       },
     });
-    return;
+    return "deny";
   }
+
+  const { grant, command } = decided;
 
   // (7) One-shot consumption BEFORE emitting the allow.
   const consumed = consumeAskGrant(storePath, grant);
@@ -156,7 +211,7 @@ async function main(): Promise<void> {
       `[ask-permission-bridge] grant for ask ${grant.askId} was already consumed; ` +
         `deferring to normal permission flow.\n`
     );
-    return;
+    return "allow";
   }
 
   emitAuditEvent(grant, command);
@@ -168,10 +223,30 @@ async function main(): Promise<void> {
       permissionDecisionReason: buildAllowReason(grant),
     },
   });
+  return "allow";
 }
 
 if (import.meta.main) {
-  main().catch((err) => {
+  const startMs = Date.now();
+  // `readInput` sits INSIDE the try (PR #3715 R1 BLOCKING): a malformed stdin
+  // must fail open like every other error here, not crash the process before
+  // the fire-log row is written. `input` stays undefined on that path, so the
+  // crash row carries no tool/session attribution — which is itself the signal.
+  let input: ToolHookInput | undefined;
+  try {
+    input = await readInput<ToolHookInput>();
+    const decision = await main(input);
+    // mt#5081: fire-log every evaluation, exactly once.
+    recordFireLogEntry({
+      guardName: GUARD_NAME,
+      event: "PreToolUse",
+      decision,
+      guardOutcome: "decided",
+      durationMs: Date.now() - startMs,
+      toolName: input.tool_name,
+      sessionId: input.session_id,
+    });
+  } catch (err) {
     // A crashed bridge must never block or allow anything — swallow to
     // exit 0 (defer) with a loud stderr trace.
     process.stderr.write(
@@ -179,5 +254,14 @@ if (import.meta.main) {
         err instanceof Error ? (err.stack ?? err.message) : String(err)
       }\n`
     );
-  });
+    recordFireLogEntry({
+      guardName: GUARD_NAME,
+      event: "PreToolUse",
+      decision: "allow",
+      guardOutcome: "crashed",
+      durationMs: Date.now() - startMs,
+      ...(input?.tool_name === undefined ? {} : { toolName: input.tool_name }),
+      ...(input?.session_id === undefined ? {} : { sessionId: input.session_id }),
+    });
+  }
 }

@@ -79,6 +79,27 @@ import { getLoggableErrorSummary } from "../../errors/index";
 // assumption lived in prose rather than in code. Naming the three inputs makes
 // the assumption checkable: if any of them changes, the default follows, and a
 // reader can see WHICH one to re-measure.
+//
+// HOW TO READ ACTUAL CONSUMPTION AGAINST THIS BUDGET (mt#4547). The budget caps
+// CLIENT connections to Supavisor, and **`pg_stat_activity` cannot show them** —
+// every row there carries `application_name = 'Supavisor'` because those rows are
+// the pooler's own BACKEND connections, a different quantity (Supabase's
+// Performance Tuning guide says so outright). The one channel that can:
+//
+//   GET https://api.supabase.com/v1/projects/{ref}/analytics/endpoints/metrics
+//   -> supavisor_connections_active{mode="transaction",user="postgres"}
+//
+// `scripts/verify-supavisor-slot-reclaim.ts --baseline` prints it. Observed
+// 2026-08-27: 65-88 in use against this 600, i.e. roughly 11-15% — and swinging
+// by ±23 between refreshes, at ~44-68 client joins per minute.
+//
+// TWO BOUNDS ON THAT READING, both measured, before anyone builds on it: the
+// `supavisor_*` series refresh only every ~4-5 minutes (independently of the
+// `node_*`/`pgbouncer_*` series in the SAME payload, so a fresh-looking scrape
+// says nothing about their freshness) and carry no staleness indicator; and the
+// endpoint returns HTTP 429 if polled much faster than once a minute. It is a
+// usable gauge of steady-state consumption and NOT a usable instrument for
+// resolving a small deliberate delta — see mt#4547's findings and mt#4687.
 const POOLER_CLIENT_BUDGET = 600;
 // Share of that budget this fleet's long-lived local pools may claim. The rest
 // is left for the hosted services (Railway MCP, reviewer, cockpit), ephemeral
@@ -558,6 +579,20 @@ export class PostgresPersistenceProvider
   /**
    * mt#2973: whether the factory already verified pgvector on the pre-validated
    * client. When true, the vector provider skips its redundant re-probe.
+   *
+   * **This is a cold-boot optimization signal, NOT a capability verdict (mt#5037).**
+   * The distinction used to be invisible because the two coincided: the factory
+   * branched on the probe and passed the same boolean here. It no longer branches —
+   * an absent extension throws `VectorExtensionAbsentError` — so every provider
+   * reaching this class FROM THE FACTORY carries `true`, and the field's only job is
+   * to say "a probe already ran on this client, do not pay for a second round trip."
+   *
+   * The `false` default is still load-bearing and must not be removed: it covers the
+   * STANDALONE path, where a provider is constructed directly (tests, and any caller
+   * not going through `PostgresProviderFactory`). There, no probe has run, and
+   * `initialize()` below must perform its own — that branch is now the only place the
+   * extension is checked outside the factory, so defaulting this to `true` would
+   * silently remove the last check on that path.
    */
   protected pgvectorVerified = false;
 
@@ -904,6 +939,13 @@ export class PostgresPersistenceProvider
       // first; migrate() below then applies only entries newer than the
       // snapshot. Non-empty databases never enter this branch.
       if (this.sql) {
+        // pgvector preflight (mt#5016): the schema's `vector` columns make the
+        // extension a hard prerequisite for BOTH branches below — the fresh-DB
+        // bootstrap and the plain `migrate()` replay. Fails with a named remedy
+        // instead of a raw `CREATE EXTENSION` / `type "vector" does not exist`.
+        const { assertPgvectorAvailableForMigration } = await import("../pgvector-preflight");
+        await assertPgvectorAvailableForMigration(this.sql);
+
         const { bootstrapFreshPostgres, isMigrationLedgerEmpty } = await import(
           "../postgres-bootstrap"
         );

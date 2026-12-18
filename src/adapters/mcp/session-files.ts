@@ -24,7 +24,7 @@ import { createSuccessResponse, createErrorResponse } from "@minsky/domain/schem
  * container.initialize() runs, so the provider isn't bound at registration
  * time but is bound by the time any handler dispatches (mt#1799).
  */
-function createPathResolver(
+export function createPathResolver(
   container?: import("@minsky/domain/composition/types").AppContainerInterface
 ): SessionPathResolver {
   return new SessionPathResolver(() =>

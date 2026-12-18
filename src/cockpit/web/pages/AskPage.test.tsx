@@ -579,10 +579,7 @@ describe("AskPage thread resolve proposal wiring (mt#3368)", () => {
   // actually clicking confirm, so only the one guard the render test cannot
   // cover is kept: the terminal-ask gating, which is an ABSENCE (no slot is
   // supplied) and so has no rendered artifact to assert against.
-  const source = readFileSync(
-    fileURLToPath(new URL("./AskPage.tsx", import.meta.url)),
-    "utf8"
-  );
+  const source = readFileSync(fileURLToPath(new URL("./AskPage.tsx", import.meta.url)), "utf8");
 
   test("the proposal slot is withheld from a terminal ask", () => {
     // A resolved ask has nothing left to confirm; offering the control there

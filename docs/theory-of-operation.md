@@ -104,10 +104,10 @@ spot-checking that reported behavior matches actual behavior.
   criteria.
 - Session lifecycle (`packages/domain/src/session/`) — the `pr_create → pr_approve → pr_merge →
 frozen` state machine enforces an ordered workflow. Sessions cannot skip steps.
-- System 3\* audit/probe channel (`packages/domain/src/detectors/`, mt#1035) — **Surface 1**
-  (policy-coverage) was retired 2026-08-16 (mt#4197): it ran log-only for its whole life, blocked
-  nothing, and classified 97.7% of actions "covered" on incidental keyword matches, against a
-  target problem the design postulated rather than measured. **Surface 4**
+- System 3\* audit/probe channel (`packages/domain/src/detectors/`) — **Surface 1**
+  (policy-coverage) does not exist: a log-only version blocked nothing and classified 97.7% of
+  actions "covered" on incidental keyword matches, against a target problem the design
+  postulated rather than measured. **Surface 4**
   (post-mortem, `detectors/unasked-direction-analyzer.ts` + `unasked-direction-store.ts`) runs on
   a post-merge hook (`.minsky/hooks/post-merge-unasked-direction-scan.ts`) and surfaces findings
   for human triage via the `unasked-direction_*` MCP tools (`list`, `mark-real`,
@@ -160,7 +160,12 @@ and policies that remain stable while the environment changes. Arbitrates betwee
 - Rules system (`packages/domain/src/rules/`) — Markdown files with YAML frontmatter that encode
   operational policy. Rules marked `alwaysApply: true` are included in every AI context.
   The rules compilation pipeline propagates policy into agent behavior across all supported
-  AI assistants.
+  AI assistants. Which rules a project receives is its own decision: each rule carries a
+  tier (`base` / `opinionated` / `style`) and a minimum adoption rung, and the project's
+  `rules:` block adds to or subtracts from the resulting default set. `base` is the tier a
+  project may not decline. Selection is honored by both readers of `.minsky/rules/` — the
+  compile pipeline and the context assembler — so a deselected rule reaches the agent
+  through neither.
 
 **Status**: Built.
 
@@ -298,7 +303,7 @@ principle, not a separate rule.
 Agents cannot reliably introspect "I should ask here" — Sonnet-class loss rewards confident
 answers. Noticing — detecting that a decision belongs to a higher authority — must be built one
 recursion level above the agent's own execution loop, not inside it. VSM placement: System 3*
-(the audit/probe channel). This is why the System 3* detector (mt#1035) is a sibling to the Ask
+(the audit/probe channel). This is why the System 3* detector is a sibling to the Ask
 subsystem rather than a feature of the agent itself: the agent cannot be trusted to notice its
 own blind spots.
 
@@ -306,7 +311,7 @@ own blind spots.
 
 ## The Operator Surface: Cockpit
 
-The cockpit (mt#1143) is the operator-facing surface for Minsky's own system state — a local
+The cockpit is the operator-facing surface for Minsky's own system state — a local
 web server externalizing, into infrastructure, the cognitive functions that otherwise live in
 operator working memory. It is the first concrete instantiation of a more general theoretical
 frame called **Locus**: the surface that holds and renders orientation for a one-person

@@ -1,8 +1,8 @@
 # Background polling and wake-signal mechanisms
 
-> **Owning task:** mt#1519 — catalog the mechanisms an in-conversation agent can use to wait
+> **Purpose:** catalog the mechanisms an in-conversation agent can use to wait
 > on or learn about async events, identify the wake-signal transport gap, and recommend the
-> short-term bridge until mt#1001 (mesh push) and mt#1144 (cockpit) land.
+> short-term bridge until mesh push and the cockpit land.
 >
 > **Audience:** any agent (or human reading on its behalf) deciding how to resume work after
 > an external event — PR review landed, Ask responded, sweeper output ready, CI completed,
@@ -30,7 +30,7 @@ any tool.
 Push transports require harness support: the harness must be willing to accept and render
 an out-of-band signal as a system-reminder, tool result, or equivalent context injection.
 At Minsky's current state, this class is mostly aspirational — Claude Code's `/mcp` panel
-may render `notifications/message` (unconfirmed; see mt#1315) but does not surface them
+may render `notifications/message` (unconfirmed) but does not surface them
 into the model's context.
 
 ### Class B — Pull-on-tool-call (middleware enrichment on tool boundaries)
@@ -42,7 +42,7 @@ next tool result it would have received anyway; no new tool call required.
 
 This class is **the natural fit for an in-conversation consumer** when push isn't
 available. The signal is delivered piggyback on tool calls the agent is going to make
-anyway, with bounded latency: at most one tool-call interval. mt#1588 shipped the seam
+anyway, with bounded latency: at most one tool-call interval. The seam exists
 (`enrichToolResponse` in `src/mcp/middleware/memory-enrichment.ts`) — currently used for
 memory enrichment, but extensible to wake signals with a small additional sink.
 
@@ -70,16 +70,16 @@ Each mechanism is recorded as: **class**, **shape**, **fit profile**, **latency*
 - **Shape:** MCP server emits `notifications/message` over the active transport (stdio /
   HTTP). The MCP client (Claude Code, etc.) decides whether to render it.
 - **Fit:** would be the right shape for "server has something to tell the agent" if Claude
-  Code rendered it into the model's context. mt#1315 spike concluded `/mcp` UI rendering
-  is **unobserved from agent-side**; recommendation locks in `exit-plus-message` for
+  Code rendered it into the model's context. The MCP signaling spike concluded `/mcp` UI rendering
+  is **unobserved from agent-side**; its recommendation locks in `exit-plus-message` for
   staleness only.
 - **Latency:** transport-bounded (sub-second).
-- **Example:** `docs/mcp-signaling-spike-findings.md` Recommendation §.
+- **Example:** https://app.notion.com/p/439937f03cb481629fa3f047294af205 Recommendation §.
 - **Production status:** **inert for in-context delivery.** Fires server-to-client; UI
-  render path unconfirmed, no path into the model context. Track mt#1144 (cockpit) and
+  render path unconfirmed, no path into the model context. Track the cockpit work and
   any future Claude Code roadmap for changes.
 
-### 2.2 mt#1001 mesh signal push — long-term subscriber
+### 2.2 Mesh signal push — long-term subscriber
 
 - **Class:** A (push)
 - **Shape:** LISTEN/NOTIFY on Postgres + SSE delivery to subscribers. Cross-session.
@@ -87,23 +87,23 @@ Each mechanism is recorded as: **class**, **shape**, **fit profile**, **latency*
   attention signals. Should subsume Class A coverage when it lands.
 - **Latency:** target sub-second.
 - **Example:** none yet.
-- **Production status:** **TODO** (mt#1001). Spec exists; no implementation. Until it
+- **Production status:** **not built yet.** A spec exists; there is no implementation. Until it
   ships, Class A coverage is effectively zero for in-context delivery.
 
 ### 2.3 `OperatorNotify` from `mcp__minsky__pr_watch_run`
 
 - **Class:** A (push) — but pushed to **operator desktop**, NOT agent context.
-- **Shape:** post-mt#1618, the production `runWatcher` is invoked on a periodic scheduler
+- **Shape:** the production `runWatcher` is invoked on a periodic scheduler
   with a real `GithubPrClient` (`src/adapters/shared/commands/pr-watch.ts:283-284`). On a
   matching event (`review-posted`, `merged`, `check-status-changed`), it fires
   `operatorNotify.bell()` + `operatorNotify.notify(title, body)`
   (`src/domain/pr-watch/watcher.ts:255-256`).
 - **Fit:** signals to the _human operator_ watching the laptop. Useful for "go look at
   this." Does NOT close the in-conversation gap.
-- **Latency:** ≤ 1 polling interval (mt#1618 default 30–60s for active windows).
+- **Latency:** ≤ 1 polling interval (default 30–60s for active windows).
 - **Example:** register a watch via `mcp__minsky__pr_watch_create` with `event:
 "review-posted"`. The watcher fires terminal-bell + native OS notification when matched.
-- **Production status:** **wired post-mt#1618** (commit `cd3ecbced`) for desktop delivery.
+- **Production status:** **wired** for desktop delivery.
   **Residual gap for agent context:** the delivery target is the laptop, not the agent's
   conversation. Closing that gap is exactly the work `docs/background-polling.md §4` names
   as the wake-signal transport gap.
@@ -119,11 +119,11 @@ Each mechanism is recorded as: **class**, **shape**, **fit profile**, **latency*
   the line.
 - **Latency:** transport-bounded.
 - **Example:** `grep '^ask\.wake' <log>` shows wakes the reconciler emitted.
-- **Production status:** **wired (mt#1481).** Not in-agent-context; gap is on the consumer
+- **Production status:** **wired.** Not in-agent-context; gap is on the consumer
   side, not the producer. Extension point: implementing a second `WakeSignalSink` that
   _also_ persists wakes to a queryable store closes the consumer-side gap (see §5 below).
 
-### 2.5 mt#1588 `enrichToolResponse` middleware on `CallToolRequestSchema`
+### 2.5 `enrichToolResponse` middleware on `CallToolRequestSchema`
 
 - **Class:** B (pull-on-tool-call)
 - **Shape:** `src/mcp/middleware/memory-enrichment.ts` and the wiring at
@@ -139,7 +139,7 @@ Each mechanism is recorded as: **class**, **shape**, **fit profile**, **latency*
 memory-enrichment-block]}`.
 - **Example (wakes; proposed):** `{content: [tool-result, wake-events-block]}` when the
   calling session has pending wake events queued.
-- **Production status:** **wired for memory enrichment (mt#1588).** Wake-event extension
+- **Production status:** **wired for memory enrichment.** Wake-event extension
   is the §5 short-term bridge proposal below.
 
 ### 2.6 `UserPromptSubmit` hook — `mcp__minsky__memory_search` results injection
@@ -148,10 +148,10 @@ memory-enrichment-block]}`.
 - **Shape:** `.claude/hooks/memory-search.ts`. Per CLAUDE.md `§Memory Usage — Bridge
 mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search` on
   non-trivial prompts and injects the top-K results into the model's context.
-- **Fit:** Claude Code-specific bridge; mt#1588's middleware is the harness-agnostic
+- **Fit:** Claude Code-specific bridge; the enrichment middleware (§2.5) is the harness-agnostic
   successor. Not a general wake-signal transport.
 - **Latency:** ≤ 1 user-prompt round-trip.
-- **Production status:** **wired (Claude Code only)**, retiring when mt#1588 covers all
+- **Production status:** **wired (Claude Code only)**, retiring when the enrichment middleware covers all
   MCP tool calls.
 
 ### 2.7 `ScheduleWakeup` — in-conversation self-pacing
@@ -199,17 +199,17 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
 
 - **Class:** C (agent-driven poll, server-side)
 - **Shape:** MCP tool that polls the forge until a review appears (or timeout). Default
-  `since` is the PR's `created_at` timestamp (mt#2043), so pre-existing reviews on the PR
+  `since` is the PR's `created_at` timestamp, so pre-existing reviews on the PR
   match by default; `reviewer: "minsky-reviewer[bot]"` filters identity. On timeout the
   result includes `lastSeenReviews` (each entry annotated with a `rejectionReason`) and
   `sinceUsed` so the caller can diagnose the miss without a separate
   `pull_request_read get_reviews` round-trip. Backends that don't implement
-  `ReviewOperations.getPullRequestCreatedAt` fall back to call-start (the pre-mt#2043
-  default) for the `since` threshold.
-- **Which review it returns (mt#3555):** when several reviews pass the filters, the tool
+  `ReviewOperations.getPullRequestCreatedAt` fall back to call-start
+  for the `since` threshold.
+- **Which review it returns:** when several reviews pass the filters, the tool
   returns the reviewer's **standing verdict** — their latest decision-bearing review
   (APPROVED / CHANGES_REQUESTED / DISMISSED) — not the first in listing order. Since
-  `listReviews` returns GitHub's chronological order, first-match previously meant the
+  `listReviews` returns GitHub's chronological order, first-match would mean the
   EARLIEST match: an APPROVED could be returned while a newer CHANGES_REQUESTED from the
   same reviewer sat on the SAME commit, which `/implement-task §9` reads as merge
   authorization. `requireCurrentHead` does not disambiguate this — it bounds a review to
@@ -226,12 +226,12 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
 ### 2.11a `mcp__minsky__session_pr_drive` — convergence-tail driver (review-wait + checks-wait)
 
 - **Class:** C (agent-driven poll, server-side) — composes two existing Class-C waiters.
-- **Shape:** MCP tool (mt#2647) that sequences `session_pr_wait-for-review` then, on an
+- **Shape:** MCP tool that sequences `session_pr_wait-for-review` then, on an
   APPROVED review, `session_pr_checks wait:true`, returning ONE terminal state:
   `READY_TO_MERGE` / `CHANGES_REQUESTED` / `COMMENT` / `CHECKS_FAILED` / `CHECKS_TIMEOUT` /
   `REVIEW_TIMEOUT` (plus `UNRECOGNIZED_REVIEW_STATE` for a forge review state neither
   case, e.g. `DISMISSED`). `COMMENT` is never treated as approval. Reduces the ~6 manual
-  calls an orchestrator previously hand-drove per PR (wait → branch → checks wait → branch)
+  calls an orchestrator would otherwise hand-drive per PR (wait → branch → checks wait → branch)
   to 2: `session.pr.drive`, then — on `READY_TO_MERGE` — the orchestrator's own
   `session.pr.merge` call.
 - **Design decision — deliberately does NOT merge.** Every merge gate in this repo
@@ -250,7 +250,7 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   terminal state without hand-driving the wait → branch → wait sequence."
 - **Latency:** sum of the two composed waiters' latencies; each independently bounded by
   its own `timeoutSeconds`.
-- **Production status:** **available (DONE, mt#2647).**
+- **Production status:** **available.**
 
 ### 2.11b `mcp__minsky__session_pr_checks` (`wait: true`) — blocking CI-check wait
 
@@ -259,32 +259,31 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   check reaches a terminal state (or the timeout elapses). `wait: false` (default) is a
   single fetch with no polling or timeout semantics. `wait: true` blocks server-side;
   `timeoutSeconds` (default 600) and `intervalSeconds` (default 30) bound the wait.
-- **Progress signal (mt#2677, extended mt#4020):** when the caller supplies an `onProgress`
+- **Progress signal:** when the caller supplies an `onProgress`
   callback (the MCP `context.onProgress` hook), it fires:
   1. **Once at the very start of the call**, before session resolution and repository-backend
-     construction run (mt#4020) — the message is
+     construction run — the message is
      `"Resolving session and repository backend..."`.
   2. **Once per poll interval** thereafter, while checks remain pending, with a
      `"Waiting for N pending check(s)... (Ns remaining)"` message.
      A caller that renders `onProgress` messages as a progress indicator will therefore see one
      extra message at the very start of every `wait: true` call, before the first poll message —
-     this is intentional (SC3 of mt#4020): it is the only way to signal "the call is alive" during
-     the setup phase, which previously had no progress signal reachable at all.
-- **Whole-call timeout bound (mt#4020):** `timeoutSeconds` bounds the ENTIRE call, not just the
-  polling loop. Before mt#4020, `timeoutSeconds` was applied only to the poll loop — a stall in
-  session resolution or backend construction (both of which run BEFORE the first poll) was
-  completely unbounded, and the observed incident (PR #2891, 2026-08-11) ran silent for 1824s
+     this is intentional: it is the only way to signal "the call is alive" during
+     the setup phase, which has no other progress signal reachable.
+- **Whole-call timeout bound:** `timeoutSeconds` bounds the ENTIRE call, not just the
+  polling loop. A bound on the poll loop alone would leave a stall in
+  session resolution or backend construction (both of which run BEFORE the first poll)
+  completely unbounded; one observed call ran silent for 1824s
   against a 900s `timeoutSeconds`. A timeout during setup returns the SAME result shape a
   loop-side timeout returns —
   `{allPassed: false, summary: {total:0, passed:0, failed:0, pending:0}, failingChecks: [], timedOut: true}`
   — a caller cannot distinguish a setup-phase timeout from a loop-phase timeout from the result
   alone (nor does it need to; both mean "did not complete within `timeoutSeconds`").
-- **Structured payload is trimmed by default (mt#4657).** The structured (`json`) result carries
+- **Structured payload is trimmed by default.** The structured (`json`) result carries
   the summary counts always, plus `failingChecks` — the failed and still-pending entries — when
   not all checks passed; on an all-green result the per-check array is dropped entirely, giving a
-  constant ~155-char payload. This is mt#2656's `trimChecksResult` shape, which
-  `session_pr_drive` (§2.11a) has used since July; mt#4657 extended it to this command after
-  measuring that callers read `allPassed` and merge on the green path, and drill into a failing
+  constant ~155-char payload. This is the `trimChecksResult` shape, which
+  `session_pr_drive` (§2.11a) also uses; callers read `allPassed` and merge on the green path, and drill into a failing
   job's `runId` (recoverable from `failingChecks`) on the red one. Pass `fullBody: true` for the
   complete breakdown. **The CLI's text output is unaffected** and always renders every check.
 - **Fit:** the correct answer for "block until CI finishes on this session's PR." Composed by
@@ -295,11 +294,11 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
 
 ### 2.12 `mcp__minsky__pr_watch_create` + scheduler — registered PR-state watch
 
-- **Class:** B (pull-on-tool-call) post-mt#1725 — agent-context delivery via `WakeSignalSink`. Also fires Class A (laptop) notifications via `OperatorNotify` for operators who want desktop alerts. See §2.3 for the operator-side path.
-- **Shape:** post-mt#1618, `pr_watch_create` registers a DB row (now including the registering agent's `parentSessionId` captured at call time per mt#1725); the scheduler invokes `pr_watch_run` periodically against the production `GithubPrClient`. On match, the watcher fires both `OperatorNotify` (desktop bell + native notification) AND emits a `pr.watch`-kind row to `wake_pending` keyed on `parentSessionId`. The `enrichWakeResponse` middleware drains the row on the registering agent's next allowlisted MCP tool call (per the §5 bridge's pull-on-tool-call seam).
-- **Fit:** registered PR-state watch outliving the conversation. Right shape when the watch survives across session restarts AND for in-conversation delivery to the registering agent. Coverage profile inherits mt#1661 v0's addressing constraints — wake delivers when the next MCP call carries a session arg (`session`/`sessionId`/`task`/`taskId`) that resolves to the registering session; otherwise telemetered as `wake.enrichment.no_session_id`.
+- **Class:** B (pull-on-tool-call) — agent-context delivery via `WakeSignalSink`. Also fires Class A (laptop) notifications via `OperatorNotify` for operators who want desktop alerts. See §2.3 for the operator-side path.
+- **Shape:** `pr_watch_create` registers a DB row (including the registering agent's `parentSessionId` captured at call time); the scheduler invokes `pr_watch_run` periodically against the production `GithubPrClient`. On match, the watcher fires both `OperatorNotify` (desktop bell + native notification) AND emits a `pr.watch`-kind row to `wake_pending` keyed on `parentSessionId`. The `enrichWakeResponse` middleware drains the row on the registering agent's next allowlisted MCP tool call (per the §5 bridge's pull-on-tool-call seam).
+- **Fit:** registered PR-state watch outliving the conversation. Right shape when the watch survives across session restarts AND for in-conversation delivery to the registering agent. Coverage profile inherits the v0 bridge's addressing constraints — wake delivers when the next MCP call carries a session arg (`session`/`sessionId`/`task`/`taskId`) that resolves to the registering session; otherwise telemetered as `wake.enrichment.no_session_id`.
 - **Latency:** ≤ 1 polling interval for the predicate match + ≤ 1 tool-call interval for delivery to the registering agent.
-- **Production status:** **wired post-mt#1725** for both desktop notify (mt#1618) and agent-context delivery (mt#1725). mt#1506 (PLANNING — InterfaceBinding model) is the long-term retirement path for v0 addressing limitations.
+- **Production status:** **wired** for both desktop notify and agent-context delivery. The InterfaceBinding model (not written yet) is the long-term retirement path for v0 addressing limitations.
 
 ### 2.13 `mcp__minsky__asks_list` — agent-driven query against Asks
 
@@ -323,16 +322,16 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   the timeout elapses (returns the still-pending state). Polls `AskRepository.getById`
   server-side; clamps mirror `session_pr_wait-for-review` (timeout default 600s / [1, 1800];
   interval default 15s / [5, 60]). The agent-side analogue of `session_pr_wait-for-review`
-  for the Ask system (mt#2266) — supersedes the `/loop` + `asks_list` poll workaround
+  for the Ask system — supersedes the `/loop` + `asks_list` poll workaround
   for the "Ask responded" case.
 - **Gating semantics:** caller-managed — the tool does the wait only; it does NOT mutate
   task status. Task↔ask linkage is the ask's `parentTaskId` (set at create time).
 - **Fit:** the correct answer for "I filed a `direction.decide` / `authorization.approve`
   ask and need to block until the operator answers." Depends on the production advancement
-  loop (mt#2265) so the ask can actually reach `responded`.
+  loop so the ask can actually reach `responded`.
 - **Latency:** bounded by the call's `timeoutSeconds`; sub-interval for an already-resolved
   ask.
-- **Production status:** **available (mt#2266, DONE).**
+- **Production status:** **available.**
 
 ### 2.14 `RemoteTrigger` / `PushNotification`
 
@@ -341,7 +340,7 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   in deferred-tool list.
 - **Fit:** unknown without spike. Likely useful for cross-conversation wake-up if the
   harness exposes them.
-- **Production status:** **untested in Minsky.** Investigate as part of mt#1593's skill
+- **Production status:** **untested in Minsky.** Investigate as part of the event-resumption skill
   step or as a dedicated spike.
 
 ---
@@ -350,20 +349,20 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
 
 For each event, the _right class_ first, then the _concrete mechanism_ within it.
 
-| Event                                                 | Class today | Mechanism today                                                      | Class with bridge | Mechanism with bridge |
-| ----------------------------------------------------- | ----------- | -------------------------------------------------------------------- | ----------------- | --------------------- |
-| Reviewer-bot review posted on PR                      | C           | `session_pr_wait-for-review`                                         | B                 | mt#1588 + wake sink   |
-| PR convergence tail (review -> checks -> merge-ready) | C           | `session_pr_drive` (mt#2647, composes wait-for-review + checks-wait) | B                 | mt#1588 + wake sink   |
-| `quality.review` Ask responded                        | C           | `asks_wait-for-response` (mt#2266) OR `asks_list` poll               | B                 | mt#1588 + wake sink   |
-| `direction.decide` Ask responded                      | C           | `asks_wait-for-response` (mt#2266)                                   | B                 | mt#1588 + wake sink   |
-| Sibling PR merged on `main`                           | C / B       | `git_log` poll OR `pr_watch_create` (B post-mt#1725)                 | A (mt#1001)       | mesh push subscriber  |
-| CI completed on a PR                                  | C           | `pull_request_read get_check_runs` poll                              | A (mt#1001)       | mesh push subscriber  |
-| Long subprocess finished                              | C           | `Monitor` (line-by-line)                                             | (no change)       | (no change)           |
-| Sweeper output ready                                  | C           | `asks_list` poll                                                     | B                 | mt#1588 + wake sink   |
-| Cron-fired routine                                    | C           | `CronCreate` / `/schedule`                                           | (no change)       | (no change)           |
-| MCP server became stale                               | A (limited) | `notifications/message` + exit (mt#1315)                             | (no change)       | (no change)           |
+| Event                                                 | Class today | Mechanism today                                             | Class with bridge | Mechanism with bridge  |
+| ----------------------------------------------------- | ----------- | ----------------------------------------------------------- | ----------------- | ---------------------- |
+| Reviewer-bot review posted on PR                      | C           | `session_pr_wait-for-review`                                | B                 | enrichment + wake sink |
+| PR convergence tail (review -> checks -> merge-ready) | C           | `session_pr_drive` (composes wait-for-review + checks-wait) | B                 | enrichment + wake sink |
+| `quality.review` Ask responded                        | C           | `asks_wait-for-response` OR `asks_list` poll                | B                 | enrichment + wake sink |
+| `direction.decide` Ask responded                      | C           | `asks_wait-for-response`                                    | B                 | enrichment + wake sink |
+| Sibling PR merged on `main`                           | C / B       | `git_log` poll OR `pr_watch_create` (B)                     | A (mesh push)     | mesh push subscriber   |
+| CI completed on a PR                                  | C           | `pull_request_read get_check_runs` poll                     | A (mesh push)     | mesh push subscriber   |
+| Long subprocess finished                              | C           | `Monitor` (line-by-line)                                    | (no change)       | (no change)            |
+| Sweeper output ready                                  | C           | `asks_list` poll                                            | B                 | enrichment + wake sink |
+| Cron-fired routine                                    | C           | `CronCreate` / `/schedule`                                  | (no change)       | (no change)            |
+| MCP server became stale                               | A (limited) | `notifications/message` + exit                              | (no change)       | (no change)            |
 
-**Reading the table:** the "today" columns describe what works as of 2026-05-08. The
+**Reading the table:** the "today" columns describe what works now. The
 "with bridge" columns describe what would work after the §5 short-term bridge ships and
 the §4 wake-signal transport gap closes. The bridge primarily upgrades Ask-mediated
 events from C (poll) to B (pull-on-tool-call).
@@ -394,44 +393,44 @@ This section names the gap concretely so an implementer can target it.
 - **No durable replay.** If the line scrolls past or the operator restarts the terminal,
   the signal is gone.
 
-### 4.3 Post-mt#1725 closure of the pr_watch gap (historical)
+### 4.3 Closure of the pr_watch gap (historical)
 
-- mt#1618 closed the _production wiring_ gap (real `GithubPrClient`, scheduled `pr_watch_run`). On a match, `operatorNotify.bell() + operatorNotify.notify(...)` fires reliably to the operator's laptop.
-- **The remaining agent-context delivery gap was identical in shape to §4.2 above** until mt#1725: the only delivery target was the operator's laptop (terminal bell + native OS notification), not the agent's conversation. The agent that registered the watch had no path to the firing.
-- **mt#1725 closed this gap** via WakeSignalSink integration. `pr_watch_create` now captures `parentSessionId` at registration; the watcher emits a `pr.watch`-kind wake-signal row to `wake_pending` alongside the existing `OperatorNotify` call; `enrichWakeResponse` drains it on the registering agent's next allowlisted MCP tool call. This is the same Class B (pull-on-tool-call) pattern §5's bridge established for Ask-mediated wakes — `pr_watch` matches now ride the same delivery infrastructure.
+- The _production wiring_ is complete (real `GithubPrClient`, scheduled `pr_watch_run`). On a match, `operatorNotify.bell() + operatorNotify.notify(...)` fires reliably to the operator's laptop.
+- **Operator-notify alone would leave an agent-context delivery gap identical in shape to §4.2 above**: the delivery target would be the operator's laptop (terminal bell + native OS notification), not the agent's conversation, and the agent that registered the watch would have no path to the firing.
+- **WakeSignalSink integration closes this gap.** `pr_watch_create` captures `parentSessionId` at registration; the watcher emits a `pr.watch`-kind wake-signal row to `wake_pending` alongside the existing `OperatorNotify` call; `enrichWakeResponse` drains it on the registering agent's next allowlisted MCP tool call. This is the same Class B (pull-on-tool-call) pattern §5's bridge established for Ask-mediated wakes — `pr_watch` matches now ride the same delivery infrastructure.
 
 ### 4.4 Which class closes the gap
 
-- **Push (Class A)** would close it cleanly — but mt#1001 is TODO and `notifications/message`
+- **Push (Class A)** would close it cleanly — but mesh push is not built yet and `notifications/message`
   has no in-context render path today.
 - **Pull-on-tool-call (Class B)** closes it on the agent side without harness changes:
   the agent learns about the wake at its next tool call, bounded latency, no model
-  invocations between events. mt#1588's `enrichToolResponse` is the existing seam.
+  invocations between events. `enrichToolResponse` is the existing seam.
 - **Agent-driven poll (Class C)** closes it but at a per-poll cost; works today but is the
   wrong steady-state answer for an active agent.
 
-The structural recommendation: **extend mt#1588 to inject pending wakes**. See §5.
+The structural recommendation: **extend the enrichment middleware to inject pending wakes**. See §5.
 
 ---
 
 ## 5. Short-term bridge spec
 
-The smallest feasible primitive that closes the in-conversation wake-signal gap pre-mt#1001.
+The smallest feasible primitive that closes the in-conversation wake-signal gap before mesh push exists.
 
-> **Status (2026-05-08):** v0 shipped via mt#1661. Schema, sinks, middleware, and
+> **Status:** v0 is shipped. Schema, sinks, middleware, and
 > composition wiring are live; see §5.6 for as-built notes and where the
-> implementation diverged from this spec. v0 deliberately covers only the
+> implementation diverges from this spec. v0 deliberately covers only the
 > unambiguous addressing case (caller args carry `session`/`sessionId`/`task`/`taskId`)
 > and emits a `wake.enrichment.no_session_id` telemetry counter for the cases it
-> can't deliver — that counter is mt#1506's design input.
+> can't deliver — that counter is the design input for the `InterfaceBinding` model.
 >
-> **Retirement:** when mt#1506 (`InterfaceBinding` model) is integrated with
-> `WakeSignalSink`, OR when mt#1001 (mesh push) supersedes the persistent table.
+> **Retirement:** when the `InterfaceBinding` model (not written yet) is integrated with
+> `WakeSignalSink`, OR when mesh push supersedes the persistent table.
 
 ### 5.1 Mechanism
 
 A second `WakeSignalSink` implementation (`PersistentWakeSignalSink`, working name)
-persists wake events to a `wake_pending` table keyed by `parentSessionId`. The mt#1588
+persists wake events to a `wake_pending` table keyed by `parentSessionId`. The enrichment
 middleware (`enrichToolResponse`) is extended to drain wakes for the calling session at
 every allowlisted tool call and inject them as a content block into the response.
 
@@ -476,9 +475,9 @@ CREATE INDEX wake_pending_undelivered
 ```
 
 > **The sketch above is the v0 proposal, not the shipped shape.** As built, `id` is
-> `uuid`, `parent_session_id` is nullable (mt#4476 added the conversation-grain
-> `agent_id` key alongside it, with a CHECK requiring one of the two), and there are
-> three indexes. **Rows are no longer kept forever (mt#4537):** a cockpit sweep deletes
+> `uuid`, `parent_session_id` is nullable (a conversation-grain
+> `agent_id` key sits alongside it, with a CHECK requiring one of the two), and there are
+> three indexes. **Rows are not kept forever:** a cockpit sweep deletes
 > delivered rows past a retention window and undelivered rows whose addressee no longer
 > exists — never an undelivered row that could still be delivered. The authoritative
 > shape is `packages/domain/src/storage/schemas/wake-pending-schema.ts`; the retention
@@ -515,16 +514,16 @@ radius narrow.
 
 ### 5.5 What this does NOT include (out of scope for the bridge)
 
-- mt#1001 mesh push (separate task; this is the pre-mt#1001 bridge).
-- mt#1144 cockpit shell (separate task; this is in-context delivery, not UI).
+- Mesh push (separate work; this is the bridge that precedes it).
+- The cockpit shell (separate work; this is in-context delivery, not UI).
 - Push to non-MCP transports (e.g., AG-UI clients) — the bridge is MCP-only.
 
-### 5.6 As-built notes (mt#1661 v0, 2026-05-08)
+### 5.6 As-built notes (v0)
 
-The shipped implementation diverges from §5.3's pre-implementation spec in three
+The shipped implementation diverges from §5.3's spec in three
 non-substantive ways:
 
-- **No `parent_task_id` column** in `wake_pending`. Removed during implementation
+- **No `parent_task_id` column** in `wake_pending`. Omitted
   because the full `WakeSignalPayload` (which includes `parentTaskId`) is stored as
   jsonb in `payload_json`; a separate column would duplicate it without enabling any
   query the producer/consumer needs in v0. Consumers that need to filter by task
@@ -536,18 +535,18 @@ non-substantive ways:
 - **Telemetry seam** — every `enrichWakeResponse` call emits one of three structured
   log events: `wake.enrichment.delivered` (with count), `wake.enrichment.no_session_id`
   (with tool name), or no event (silent no-op when session resolves but no pending
-  wakes). `no_session_id` is the v0-inadequacy signal feeding mt#1506.
+  wakes). `no_session_id` is the v0-inadequacy signal feeding the `InterfaceBinding` model.
 
 The session-resolver in v0 maps `args.session`/`args.sessionId` directly and
 `args.task`/`args.taskId` via the existing `sessionProvider.getSessionByTaskId`
 primitive. Tools without any of these args are out of v0's eligibility profile by
-design — that's the case mt#1506's `InterfaceBinding` model needs to handle.
+design — that's the case the `InterfaceBinding` model needs to handle.
 
 ---
 
 ## 6. Worked example: babysit a PR through reviewer-bot iteration
 
-**Scenario:** I just pushed PR #999. I want to know when `minsky-reviewer[bot]` posts a
+**Scenario:** I just pushed a PR. I want to know when `minsky-reviewer[bot]` posts a
 review so I can address findings.
 
 ### 6.1 Today's pattern (no infrastructure changes)
@@ -557,7 +556,7 @@ Use `mcp__minsky__session_pr_wait-for-review`. This is the canonical answer cite
 
 ```
 mcp__minsky__session_pr_wait-for-review({
-  task: "mt#999",
+  task: "mt#NNNN",
   reviewer: "minsky-reviewer[bot]",
   timeoutSeconds: 1200,
   intervalSeconds: 15
@@ -569,10 +568,10 @@ Returns the review payload; the agent unblocks with full context. **This is Clas
 (agent-driven poll) but server-side, so the agent doesn't burn context per poll.**
 
 If the bot has already posted on this HEAD before the call, the default `since` is the
-PR's `created_at` timestamp (mt#2043) so the existing review matches on the first poll —
+PR's `created_at` timestamp so the existing review matches on the first poll —
 no separate `session_pr_get` / `pull_request_read get_reviews` pre-fetch needed. Backends
 that don't implement `ReviewOperations.getPullRequestCreatedAt` fall back to call-start
-(the pre-mt#2043 default), in which case a manual pre-fetch is still required. Pass an
+(the default), in which case a manual pre-fetch is still required. Pass an
 explicit `since` to narrow the window past a known-stale review.
 
 ### 6.2 Bridged pattern (post-§5 implementation)
@@ -599,7 +598,7 @@ invocation → zero (signal piggybacks on tool calls already happening).
 
 ### 6.3 What about `pr_watch` for in-conversation delivery?
 
-Post-mt#1725: **yes, `pr_watch_create` is a viable in-conversation mechanism.** Use it when you want fire-and-forget notification that arrives on your next MCP tool call rather than a blocking `session_pr_wait-for-review` wait. The watch persists across short context boundaries; the wake-events block is drained when you next call any allowlisted tool with the registering session's arg.
+**Yes, `pr_watch_create` is a viable in-conversation mechanism.** Use it when you want fire-and-forget notification that arrives on your next MCP tool call rather than a blocking `session_pr_wait-for-review` wait. The watch persists across short context boundaries; the wake-events block is drained when you next call any allowlisted tool with the registering session's arg.
 
 ```
 mcp__minsky__pr_watch_create({
@@ -625,46 +624,43 @@ Operator-side delivery (terminal bell + native OS notification via `OperatorNoti
 
 ### 7.1 Tracked tasks
 
-- **mt#1001** — mesh signal push (TODO). Long-term Class A subscriber. Should expose a
+- **Mesh signal push** (not built yet) — long-term Class A subscriber. Should expose a
   shape compatible with `WakeSignalPayload` so the §5 bridge can be retired cleanly when
   it lands.
-- **mt#1144** — cockpit shell (PLANNING). Long-term UI consumer. Shape should match
+- **Cockpit shell** (planned) — long-term UI consumer. Shape should match
   `WakeSignalPayload` rendering.
-- **mt#1481** — `LoggingWakeSignalSink` (DONE). Producer-side seam this catalog builds on.
-- **mt#1588** — MCP middleware enrichment (DONE). Pull-on-tool-call seam the §5 bridge
-  extends.
-- **mt#1593** — skill step on event-resumption toolkit (TODO). **Downstream consumer of
-  this catalog.** Skill should recommend mechanisms by class first, then by concrete tool,
+- **`LoggingWakeSignalSink`** (built) — producer-side seam this catalog builds on.
+- **MCP middleware enrichment** (built) — pull-on-tool-call seam the §5 bridge extends.
+- **Event-resumption skill step** (not built yet) — **downstream consumer of
+  this catalog.** The skill should recommend mechanisms by class first, then by concrete tool,
   citing this doc.
-- **mt#1618** — pr-watch scheduler + production GithubPrClient (DONE). Closed the
-  pr-watch wiring gap; the residual operator-notify-only gap was named in §4.3 and is
-  now closed by mt#1725.
-- **mt#1725** — `pr_watch` WakeSignalSink integration (DONE). Captures `parentSessionId`
+- **pr-watch scheduler + production GithubPrClient** (built) — closes the pr-watch wiring gap;
+  the residual operator-notify-only gap named in §4.3 is closed by the WakeSignalSink
+  integration below.
+- **`pr_watch` WakeSignalSink integration** (built) — captures `parentSessionId`
   at registration, routes firings via `WakeSignalSink` to the registering agent's
   conversation context. Closes the §4.3 residual gap; promotes `pr_watch_create` from
   Class C (operator-only) to Class B (agent-context-deliverable).
-- **`feedback_event_resumption_toolkit_survey`** memory (id `557006ff`) — the
-  originating three-gaps record from 2026-05-05. Updated in mt#1725's PR #1048 with the
-  post-fix status: all three originally-named gaps (stub GitHub client, missing scheduler,
-  desktop-only delivery) are closed (gaps #1+#2 by mt#1618; gap #3 by mt#1725). Read this
+- **`feedback_event_resumption_toolkit_survey`** memory — the
+  three-gaps record for the event-resumption toolkit: all three named gaps (stub GitHub client,
+  missing scheduler, desktop-only delivery) are closed. Read this
   memory when making toolkit-survey decisions about `pr_watch_create`; it is the
   canonical operational reference and parallels this doc's §2.12 + §4.3.
-- **mt#1315** — MCP signaling spike (DONE). `notifications/message` UI render path is
-  unobserved from agent-side; recommendation locks in `exit-plus-message` for staleness
+- **MCP signaling spike** (done) — `notifications/message` UI render path is
+  unobserved from agent-side; the recommendation locks in `exit-plus-message` for staleness
   only. Cited in §2.1 as the reason Class A is mostly aspirational.
 
 ### 7.2 Implementation follow-up
 
-The §5 short-term bridge is non-trivial — DB schema migration + new domain sink + new
-middleware + composition wiring + tests. **Tracked as mt#1661** (child of mt#1519):
-_"Implement persistent wake-signal sink + pull-on-tool-call enrichment middleware
-(mt#1519 follow-up)"_.
+The §5 short-term bridge was non-trivial — DB schema migration + new domain sink + new
+middleware + composition wiring + tests. It was tracked as its own task: _"Implement persistent
+wake-signal sink + pull-on-tool-call enrichment middleware"_, and is shipped as v0 (§5.6).
 
-### 7.3 Long-term: shape for mt#1001 and mt#1144
+### 7.3 Long-term: shape for mesh push and the cockpit
 
 The `WakeSignalPayload` shape (`src/domain/ask/wake-on-respond.ts:28-43`) is the canonical
-event shape. mt#1001 (mesh push) and mt#1144 (cockpit) should both consume this shape so
-the §5 bridge retires cleanly when mt#1001 lands — replace `PersistentWakeSignalSink` with
+event shape. Mesh push and the cockpit should both consume this shape so
+the §5 bridge retires cleanly when mesh push lands — replace `PersistentWakeSignalSink` with
 a `MeshPushWakeSignalSink` that publishes to LISTEN/NOTIFY, drop the `wake_pending` table
 when subscribers can confirm delivery via the mesh layer.
 
@@ -677,7 +673,7 @@ Is this an external event the agent needs to know about?
 ├── No → just call the tool you already need.
 └── Yes:
     │
-    ├── Is the harness a Class A push transport (mt#1001 or future Claude Code render path)?
+    ├── Is the harness a Class A push transport (mesh push or a future Claude Code render path)?
     │   ├── Yes → use it. Class A is the goal state.
     │   └── No → continue.
     │
@@ -698,5 +694,3 @@ Is this an external event the agent needs to know about?
 
 This decision flow is a starting point — concrete cases (matrix in §3) override it. When
 in doubt, choose the _class_ first, then the cheapest _mechanism_ in that class.
-
-<!-- mt#1519 catalog v0.1 — see PR #988 for context. -->

@@ -13,7 +13,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 
 ## Core Concepts
 
-- [**Domain Concepts**](../src/domain/concepts.md) — Core Minsky concepts (Repository, Session, Workspace)
+- [**Domain Concepts**](../packages/domain/src/concepts.md) — Core Minsky concepts (Repository, Session, Workspace)
 - [**Theory of Operation**](./theory-of-operation.md) — How cybernetic theory maps to code modules (VSM, environmental pre-delegation)
 - [**Architecture Overview**](./architecture.md) — System architecture, command registry, persistence, DI
 
@@ -30,14 +30,15 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 - [**Multi-Backend User Guide**](./multi-backend-user-guide.md) — Complete guide to the multi-backend task system
 - [**Multi-Backend Quick Reference**](./multi-backend-quick-reference.md) — Command reference and cheat sheet
 - [**Tasks Dependencies**](./tasks-dependencies.md) — Task dependency model and CLI
+- [**Standing Pointings**](./standing-pointings.md) — Saved-query pointings and the capped, unordered candidate set (`tasks pointings`)
+- [**Computed Autonomy Class**](./autonomy-class.md) — principal-gated / pull-only / contained, computed never stored; the consumer-side default-deny in `tasks_available`
 
 ### MCP Integration
 
 - [**Shared Command Registry**](./architecture.md#1-shared-command-registry) — How CLI and MCP interfaces share the same command definitions
 - [**MCP Server**](../CONTRIBUTING.md#running-the-mcp-server) — How to start and inspect the MCP server locally
-- [**MCP Migration Guide**](./mcp-migration-guide.md) — Notes on MCP method/parameter migrations
 - [**MCP Schema Composition Guide**](./mcp-schema-composition-guide.md) — Schema patterns for MCP tools
-- [**MCP Signaling Spike Findings**](./mcp-signaling-spike-findings.md) — Findings from the mt#1315 signaling spike
+- [**MCP Error Codes**](./mcp-error-codes.md) — Structured `error.data.code` values and how `session.pr.merge` classifies failures
 
 ### Git Workflows
 
@@ -71,7 +72,6 @@ live in `src/utils/test-utils/`. Architecture-level docs:
 
 ## Migrations
 
-- [**Memory Migration**](./memory-migration.md) — Memory subsystem migration notes
 - [**Domain Schema Architecture**](./domain-schema-architecture.md) — Domain schema design
 
 ## Conventions
@@ -79,7 +79,6 @@ live in `src/utils/test-utils/`. Architecture-level docs:
 - [**ASCII-Only Code Symbols**](#) — see CLAUDE.md (project-wide ASCII rule)
 - [**Variable Naming Guide**](./VARIABLE_NAMING_GUIDE.md) — Variable naming conventions
 - [**`as unknown` Prevention**](./as-unknown-prevention-guidelines.md) — Guidelines against unsafe `as unknown` casts
-- [**Stale Reference Checklist**](./stale-reference-checklist.md) — Checklist for catching stale references during edits
 - [**Logging**](./logging.md) — Logging configuration and patterns
 
 ## Operations
@@ -98,11 +97,36 @@ live in `src/utils/test-utils/`. Architecture-level docs:
 - **Project Setup**: `minsky init`
 - **MCP Server**: `minsky mcp start`
 
+### Rules a new project receives
+
+`minsky init` installs two kinds of rule and tells you which is which:
+
+- **Base** rules are not declinable — Minsky's own workflows depend on them.
+- **Optional** rules are installed too, and you can turn any of them off. `init` lists them with
+  a one-line description each, on stdout and in the MCP tool result.
+
+Declining is per-rule and reversible at any time:
+
+```bash
+minsky rules disable --id <id>   # or: minsky rules enable --id <id>
+minsky compile              # regenerates .claude/rules, .cursor/rules, AGENTS.md
+```
+
+For scripted or CI onboarding, decide at init time instead — this writes the same config the
+commands above write:
+
+```bash
+minsky init --backend minsky --disable json-parsing,git-safety
+```
+
+Optional rules stay installed until you remove them, so a project nobody reviews keeps the full
+set. `minsky rules config` shows what is currently selected.
+
 ### Backend Types
 
 - **Task Backends**: `minsky`, `github-issues`
 - **Repository Backends**: `local`, `remote`, `github`
-- **Session Storage Backends**: `postgres` only — SQLite was removed (mt#2339; see [ADR-018](./architecture/adr-018-domain-persistence-pattern.md))
+- **Session Storage Backends**: `postgres` only; SQLite is not supported (see [ADR-018](./architecture/adr-018-domain-persistence-pattern.md))
 
 ### Key File Locations
 
@@ -117,8 +141,6 @@ live in `src/utils/test-utils/`. Architecture-level docs:
 When updating documentation:
 
 - Keep examples runnable against the current codebase. If a doc claims a tool/utility exists, verify it does.
-- Update cross-references when moving content; broken links are surfaced by the stale-reference checklist.
+- Update cross-references when moving content; search the repo for the old path before deleting or renaming a doc.
 - Prefer linking from this index over duplicating content in multiple places.
 - Per-machine, ephemeral, or task-specific documentation does not belong here — that lives in tasks (DB), PRs (GitHub), or memories.
-
-For per-cluster cleanup history, see PRs filed under mt#1319 / mt#1360.

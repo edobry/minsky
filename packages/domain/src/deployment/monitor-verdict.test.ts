@@ -231,3 +231,26 @@ describe("scoreService", () => {
     expect(score.alerts[0]?.reason).toContain("DB-pool recovery counters");
   });
 });
+
+describe("scoreService: a service no check could observe (mt#5336)", () => {
+  // The local MCP daemon seen from a GitHub runner: no Railway deploy, no image,
+  // and a loopback-only /health the runner cannot reach.
+  const loopbackLocalService = (): ServiceCheckSummary => ({
+    service: "minsky-mcp",
+    deploy: notApplicable("local deploy target — no Railway deployment to read"),
+    health: notApplicable("loopback-only healthUrl — not probed from here"),
+    digest: notApplicable("local deploy target — no image to compare"),
+    recovery: notApplicable("health endpoint not probed from here"),
+  });
+
+  test("is UNOBSERVED with no alerts — not HEALTHY, not an outage", () => {
+    const score = scoreService(loopbackLocalService(), false);
+    expect(score.verdict).toBe("UNOBSERVED");
+    expect(score.alerts).toEqual([]);
+  });
+
+  test("one check that ran and passed is enough to call it HEALTHY", () => {
+    const score = scoreService({ ...loopbackLocalService(), health: ran() }, false);
+    expect(score.verdict).toBe("HEALTHY");
+  });
+});

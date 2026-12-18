@@ -5,12 +5,12 @@
  * to the git repository. These provide project-specific defaults and overrides.
  */
 
-import { readFileSync, existsSync } from "fs";
+import { existsSync } from "fs";
 import { resolve, join } from "path";
-import { parse } from "yaml";
 import type { PartialConfiguration } from "../schemas";
 import { log } from "@minsky/shared/logger";
 import { deepMergeConfigs } from "../deep-merge";
+import { loadConfigFile, validateConfigFile } from "./config-file-format";
 import { getLoggableErrorSummary } from "../../errors/index";
 
 /**
@@ -85,32 +85,6 @@ export function loadProjectConfiguration(workingDir?: string): Partial<PartialCo
 }
 
 /**
- * Load configuration from a specific file
- */
-function loadConfigFile(filePath: string): Record<string, unknown> | null {
-  try {
-    const content = readFileSync(filePath, "utf8") as string;
-    const extension = filePath.split(".").pop()?.toLowerCase();
-
-    switch (extension) {
-      case "json":
-        return JSON.parse(content);
-
-      case "yaml":
-      case "yml":
-        return parse(content);
-
-      default:
-        log.warn(`Warning: Unsupported config file format: ${extension}`);
-        return null;
-    }
-  } catch (error) {
-    log.warn(`Warning: Failed to parse config file ${filePath}: ${getLoggableErrorSummary(error)}`);
-    return null;
-  }
-}
-
-/**
  * Find the project root directory by looking for common indicators
  */
 function findProjectRoot(startDir?: string): string | null {
@@ -144,6 +118,23 @@ function findProjectRoot(startDir?: string): string | null {
 }
 
 /**
+ * One config file that actually contributed to the loaded config, with the
+ * top-level keys it carried (mt#5033).
+ *
+ * `configFile` below names a SINGLE file, but the canonical branch MERGES
+ * `.minsky/config.yaml` with `.minsky/config.local.yaml` and then reports only
+ * the local overlay when it exists. That is fine for "which file is the
+ * effective one" and wrong for "which file carried this key" — a key defined
+ * only in the base file would be attributed to the overlay, sending an operator
+ * to edit a file that does not contain it. Consumers that need per-key
+ * provenance read this instead.
+ */
+export interface LoadedProjectConfigFile {
+  readonly path: string;
+  readonly topLevelKeys: string[];
+}
+
+/**
  * Get project configuration with metadata
  */
 export function getProjectConfiguration(workingDir?: string): {
@@ -151,11 +142,13 @@ export function getProjectConfiguration(workingDir?: string): {
   metadata: {
     projectRoot: string | null;
     configFile: string | null;
+    configFiles: LoadedProjectConfigFile[];
     searchedPaths: string[];
   };
 } {
   const projectRoot = findProjectRoot(workingDir);
   const searchedPaths: string[] = [];
+  const configFiles: LoadedProjectConfigFile[] = [];
   let configFile: string | null = null;
   let config: Record<string, unknown> = {};
 
@@ -174,6 +167,14 @@ export function getProjectConfiguration(workingDir?: string): {
         (localConfig || {}) as Record<string, unknown>
       );
       configFile = localConfig ? localPath : basePath;
+      // mt#5033: record BOTH, so a key can be traced to the file that carried
+      // it rather than to whichever one `configFile` happens to name.
+      if (baseConfig) {
+        configFiles.push({ path: basePath, topLevelKeys: Object.keys(baseConfig) });
+      }
+      if (localConfig) {
+        configFiles.push({ path: localPath, topLevelKeys: Object.keys(localConfig) });
+      }
     } else {
       // Fall back to legacy paths
       for (const relativeConfigFile of projectConfigFiles.slice(2)) {
@@ -186,6 +187,7 @@ export function getProjectConfiguration(workingDir?: string): {
             if (loadedConfig) {
               config = loadedConfig;
               configFile = configPath;
+              configFiles.push({ path: configPath, topLevelKeys: Object.keys(loadedConfig) });
               break;
             }
           } catch (error) {
@@ -201,6 +203,7 @@ export function getProjectConfiguration(workingDir?: string): {
     metadata: {
       projectRoot,
       configFile,
+      configFiles,
       searchedPaths,
     },
   };
@@ -209,103 +212,7 @@ export function getProjectConfiguration(workingDir?: string): {
 /**
  * Validate project configuration file format
  */
-export function validateProjectConfigFile(filePath: string): {
-  valid: boolean;
-  error?: string;
-  format?: string;
-} {
-  if (!existsSync(filePath)) {
-    return { valid: false, error: "File does not exist" };
-  }
-
-  try {
-    const extension = filePath.split(".").pop()?.toLowerCase();
-
-    if (!["json", "yaml", "yml"].includes(extension || "")) {
-      return { valid: false, error: `Unsupported file format: ${extension}` };
-    }
-
-    const content = readFileSync(filePath, "utf8") as string;
-
-    switch (extension) {
-      case "json":
-        JSON.parse(content);
-        return { valid: true, format: "json" };
-
-      case "yaml":
-      case "yml":
-        parse(content);
-        return { valid: true, format: "yaml" };
-
-      default:
-        return { valid: false, error: `Unknown format: ${extension}` };
-    }
-  } catch (error) {
-    return {
-      valid: false,
-      error: `Parse error: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-}
-
-/**
- * Create a project configuration file with default content
- */
-export function createProjectConfigFile(
-  projectRoot: string,
-  config: PartialConfiguration,
-  format: "json" | "yaml" = "yaml"
-): string {
-  const fileName = format === "json" ? "minsky.config.json" : "minsky.config.yaml";
-  const filePath = join(projectRoot, fileName);
-
-  let _content: string;
-
-  if (format === "json") {
-    _content = JSON.stringify(config, null, 2);
-  } else {
-    // Convert to YAML (simple implementation)
-    _content = `# Minsky Project Configuration
-# This file is committed to version control and shared across the team
-
-${objectToYaml(config)}`;
-  }
-
-  return filePath;
-}
-
-/**
- * Simple object to YAML converter (basic implementation)
- */
-function objectToYaml(obj: Record<string, unknown>, indent: number = 0): string {
-  const spaces = " ".repeat(indent);
-  let result = "";
-
-  for (const [key, value] of Object.entries(obj)) {
-    if (value === undefined || value === null) {
-      continue;
-    }
-
-    if (typeof value === "object" && !Array.isArray(value)) {
-      result += `${spaces}${key}:\n`;
-      result += objectToYaml(value as Record<string, unknown>, indent + 2);
-    } else if (Array.isArray(value)) {
-      result += `${spaces}${key}:\n`;
-      for (const item of value) {
-        if (typeof item === "object") {
-          result += `${spaces}  - `;
-          result += objectToYaml(item as Record<string, unknown>, indent + 4).replace(/^\s+/, "");
-        } else {
-          result += `${spaces}  - ${JSON.stringify(item)}\n`;
-        }
-      }
-    } else {
-      result += `${spaces}${key}: ${JSON.stringify(value)}\n`;
-    }
-  }
-
-  return result;
-}
+export const validateProjectConfigFile = validateConfigFile;
 
 /**
  * Configuration source metadata

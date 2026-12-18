@@ -1,6 +1,6 @@
 # ADR-043: One registry compiles the agent tool surface; the two shipped mechanisms become its outputs
 
-**Status:** Proposed — 2026-08-18 (mt#4245, reconciling RFC 390937f0 Piece C1)
+**Status:** Proposed — 2026-08-18 (reconciling RFC 390937f0 Piece C1)
 
 ## Decision
 
@@ -15,7 +15,7 @@ compilation targets rather than independent opinions. Do not build or adopt an M
   the other two compile from.
 - **The escalation loop cannot get its signal from the harness.** Withholding an MCP tool is
   structurally silent, so RFC 390937f0's `capability.escalate` trigger must come from
-  tool-emitted `CAPABILITY_REQUIRED` (mt#2588). Third-party MCP tools can emit neither, and that
+  tool-emitted `CAPABILITY_REQUIRED`. Third-party MCP tools can emit neither, and that
   gap — not gateway convenience — is what would justify a credential broker later.
 
 Accepting this ADR = agreeing that C1 ships as a compiler over the existing mechanisms, that no
@@ -29,27 +29,26 @@ Three mechanisms independently answer "what tools does this agent have":
 |                                    | Governs                           | Grain           | Where                       |
 | ---------------------------------- | --------------------------------- | --------------- | --------------------------- |
 | Agent-definition `tools:`          | dispatched subagents, by TYPE     | individual tool | `.minsky/agents/*/agent.ts` |
-| `cockpit.drivenSession.mcpServers` | driven sessions, per INSTALLATION | MCP server      | cockpit config (mt#4239)    |
+| `cockpit.drivenSession.mcpServers` | driven sessions, per INSTALLATION | MCP server      | cockpit config              |
 | Declared capability set (C1)       | any agent, per SESSION            | capability      | agent identity (ADR-006)    |
 
 **Where `tools:` actually lives.** The authoritative site is `.minsky/agents/<name>/agent.ts` — a
 `defineAgent({ tools: [...] })` call. `.claude/agents/*.md` is GENERATED from it by the compile
-pipeline, so its frontmatter is an output, not a source. Earlier notes on this work (including
-mt#4245's own spec) name the `.claude` path, because that is the file an agent reads at dispatch
+pipeline, so its frontmatter is an output, not a source. Notes on this work may name the `.claude` path, because that is the file an agent reads at dispatch
 time; both describe the same declaration, and anything that edits or validates it must target the
 `.minsky` source.
 
 RFC 390937f0 (Accepted 2026-07-01) already decided this belongs on identity; the two shipped
-mechanisms were built without reference to it, because gate (p) could not see a Notion-hosted RFC
-until mt#4244. The live incoherence: `.minsky/agents/reviewer/agent.ts` declares
+mechanisms were built without reference to it, because the planning gate could not see a
+Notion-hosted RFC. The incoherence this produces: `.minsky/agents/reviewer/agent.ts` declares
 `mcp__github__get_file_contents`, and a driven session running that agent type had no `github`
-server at all until mt#4239 merged — a declaration naming a tool its substrate cannot provide,
-undetected.
+server until `cockpit.drivenSession.mcpServers` existed to provide one — a declaration naming a
+tool its substrate cannot provide. `scripts/check-agent-tool-provisioning.ts` (see §Immediate,
+independent of the registry) now checks for exactly this class.
 
 ### What the harness actually offers (probed, not inferred)
 
-The design turns on how Claude Code withholds a tool. Measured against `claude` 2.1.226; full
-probe record in mt#4245 `## Premise probe results`.
+The design turns on how Claude Code withholds a tool. Measured against `claude` 2.1.226.
 
 | lever                                  | grain               | agent-visible signal when withheld      |
 | -------------------------------------- | ------------------- | --------------------------------------- |
@@ -96,20 +95,19 @@ gateway that renames tools on re-exposure invalidates all of them at once.
 
 Sorting the tool surface by whether a withheld tool can produce an escalation signal:
 
-| tool class                                   | signal when access is withheld                                            |
-| -------------------------------------------- | ------------------------------------------------------------------------- |
-| built-in (`Bash`, `Read`, …)                 | `permission_denials`, via a scoped rule                                   |
-| Minsky MCP tools                             | tool-emitted `CAPABILITY_REQUIRED` (mt#2588) — Minsky is in the call path |
-| **third-party MCP tools** (`github`, Notion) | **neither** — removed silently, and Minsky is not in the call path        |
+| tool class                                   | signal when access is withheld                                     |
+| -------------------------------------------- | ------------------------------------------------------------------ |
+| built-in (`Bash`, `Read`, …)                 | `permission_denials`, via a scoped rule                            |
+| Minsky MCP tools                             | tool-emitted `CAPABILITY_REQUIRED` — Minsky is in the call path    |
+| **third-party MCP tools** (`github`, Notion) | **neither** — removed silently, and Minsky is not in the call path |
 
 The third row is uncovered by this decision. It is the honest trigger for a credential broker
 (RFC 390937f0's Piece C2 territory), alongside multi-machine operation and per-agent upstream
 identity — not the token-management convenience that off-the-shelf gateways advertise.
 
-**This also revises an earlier proposal.** A staged plan considered in mt#4245 would have enforced
-Stage 1 with `--disallowedTools` masking and triggered Stage 2 by harvesting `permission_denials`.
-Those two choices are incompatible: the masking generates no denial event, so the harvest would have
-returned empty — exit 0, `is_error: false`, nothing to notice. Every motivating incident in
+**Why not mask with `--disallowedTools` and harvest `permission_denials`.** Those two choices are
+incompatible: the masking generates no denial event, so the harvest would return empty — exit 0,
+`is_error: false`, nothing to notice. Every motivating incident in
 RFC 390937f0 is an MCP tool, so that harvest would have covered none of them.
 
 ### Immediate, independent of the registry
@@ -120,15 +118,12 @@ definition declares against the server set driven sessions actually provision, a
 mismatch. It retires the observed failure class on its own, and does not depend on C1 shipping.
 
 A withheld MCP tool presents to the agent exactly as a dead server does — the same
-`No such tool available` string mt#3779 traces to four distinct causes. This check removes one of
+`No such tool available` string that has four distinct causes. This check removes one of
 them from the guessing game by catching it before it ships.
 
 ## References
 
 - RFC 390937f0 — Capability-escalation loop (Accepted); Piece C1 is the decision this implements
-- RFC 34c937f0 — policy layer for agent-agnostic enforcement (mt#762); the daemon-side seam
+- RFC 34c937f0 — policy layer for agent-agnostic enforcement; the daemon-side seam
 - ADR-006 (agent identity), ADR-038 (local shared MCP daemon), ADR-042 (gate-battery enforcement)
-- mt#4245 (this reconciliation, and the probe record), mt#2587 (RFC umbrella), mt#2588 (Phase 2
-  signal), mt#4239 (the config key), mt#3435 (accepted risk whose Option 2 these probes retire),
-  mt#3779 (the `No such tool available` family)
 - `code.claude.com/docs/en/permissions`, `code.claude.com/docs/en/cli-reference`

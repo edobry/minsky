@@ -47,6 +47,7 @@
 // the condition fired is a judgment a path comparison cannot make.
 // ---------------------------------------------------------------------------
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { findToolCallsWithResults } from "./transcript";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import type { ToolHookInput } from "./types";
@@ -393,11 +394,7 @@ export function run(
   deps: SpecScopeDeps = {}
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[spec-scope-execution-check] OVERRIDE: ack=${overrideVal} session=${
@@ -408,7 +405,7 @@ export function run(
   }
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     toolName: input.tool_name ?? null,
   };

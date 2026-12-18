@@ -11,10 +11,10 @@
 
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory, defineCommand } from "../command-registry";
-import { log } from "@minsky/shared/logger";
 import { describeContainerPersistenceUnavailability } from "./persistence-unavailability";
 import { DrizzleAskRepository, type AskRepository } from "@minsky/domain/ask/repository";
 import type { AskKind } from "@minsky/domain/ask/types";
+import { ASK_KIND_VALUES } from "@minsky/domain/storage/schemas/ask-schema";
 import {
   getRollupForTask,
   getRollupForKind,
@@ -22,22 +22,7 @@ import {
   type KindRollup,
 } from "@minsky/domain/ask/accounting/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-const ALL_KINDS: AskKind[] = [
-  "capability.escalate",
-  "information.retrieve",
-  "authorization.approve",
-  "direction.decide",
-  "coordination.notify",
-  "quality.review",
-  "stuck.unblock",
-];
+import { trySqlDatabase } from "./resolve-sql-database";
 
 // ---------------------------------------------------------------------------
 // Repository factory
@@ -52,19 +37,8 @@ const ALL_KINDS: AskKind[] = [
 async function buildAskRepository(
   container: AppContainerInterface | undefined
 ): Promise<AskRepository | null> {
-  if (!container?.has("persistence")) return null;
-  try {
-    const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-    if (!persistenceProvider.getDatabaseConnection) return null;
-    const db = await persistenceProvider.getDatabaseConnection();
-    if (!db) return null;
-    return new DrizzleAskRepository(db);
-  } catch (err: unknown) {
-    log.warn("attention: could not initialize AskRepository", {
-      error: getLoggableErrorSummary(err),
-    });
-    return null;
-  }
+  const db = await trySqlDatabase(container, "attention: could not initialize AskRepository");
+  return db ? new DrizzleAskRepository(db) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -78,7 +52,7 @@ const attentionReportParams = {
     required: false,
   },
   kind: {
-    schema: z.enum(ALL_KINDS as [AskKind, ...AskKind[]]).optional(),
+    schema: z.enum(ASK_KIND_VALUES).optional(),
     description: "Ask kind to report on. Returns top 10 most expensive tasks for this kind.",
     required: false,
   },

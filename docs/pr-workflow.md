@@ -271,6 +271,6 @@ gh api -X PUT repos/OWNER/REPO/pulls/N/merge \
   -f commit_title="<PR title> (#N)"
 ```
 
-The `merge_method=merge` value is non-negotiable — the `block-git-gh-cli` PreToolUse hook (mt#1228) blocks `gh api PUT .../pulls/N/merge` invocations that use any other value, or that omit `merge_method` entirely (ambiguous intent). If the hook rejects your invocation, retry with `-f merge_method=merge`.
+The `merge_method=merge` value is non-negotiable — the `block-git-gh-cli` PreToolUse hook blocks `gh api PUT .../pulls/N/merge` invocations that use any other value, or that omit `merge_method` entirely (ambiguous intent). If the hook rejects your invocation, retry with `-f merge_method=merge`.
 
 The hook exists because three squash-merges landed on main on 2026-04-24 despite the policy being cited in every one of those bypass commit messages — memory lost to muscle memory. Structure enforces what policy alone could not.

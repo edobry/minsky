@@ -1,16 +1,14 @@
 # ADR-012: Generic Metadata Associations on Memories
 
-**Status:** Accepted (2026-05-24) — amended 2026-08-24 by mt#4448
+**Status:** Accepted; amended
 **Date:** 2026-05-24
-**Tracking task:** mt#2066 (design, DONE) · mt#2070 (schema, DONE) · mt#2071 (backfill, DONE) · mt#4448 (enforcement + normalization)
 
-> **What shipped, and what did not (mt#4448, 2026-08-24).** Shape A shipped: the `associations`
-> JSONB column, its GIN index, the CRUD surface, and the `memory_list` containment filter are all
-> live and working (filter verified against prod). What did NOT ship is the §Convention half. A
-> census of the live corpus found **28 of 1226 memories carrying associations, of which 26 used
-> keys this ADR does not define** — `tasks`, `memories`, `prs`, `changesets`, `docs`, and a
-> singular `task`. Only 2 carried `tracksTask`. The `enforced by code review` clause below has been
-> amended accordingly; see §Convention.
+> **Implementation state.** Shape A is implemented: the `associations` JSONB column, its GIN
+> index, the CRUD surface, and the `memory_list` containment filter are all working. The §Convention
+> vocabulary is closed and enforced in code (see §Rationale for Shape A, item 4). A census of the
+> corpus found **28 of 1226 memories carrying associations, of which 26 used keys this ADR does not
+> define** — `tasks`, `memories`, `prs`, `changesets`, `docs`, and a singular `task`. Only 2
+> carried `tracksTask`. That is why enforcement by code review alone was replaced.
 
 ## Context
 
@@ -27,24 +25,24 @@ indexed, and audited without text-parsing memory content.
 
 ### Current use cases (validated by codebase research)
 
-| #   | Use case                             | Direction             | Access pattern                                           | Current mechanism                                          |
-| --- | ------------------------------------ | --------------------- | -------------------------------------------------------- | ---------------------------------------------------------- |
-| 1   | **Bridge-memory retirement**         | memory → task         | Given task ID (DONE), find all bridge memories citing it | Body-text grep for "Tracking task: mt#X"                   |
-| 2   | **Rule provenance**                  | rule → memory         | Given rule file, find originating memory                 | Prose citation in `.mdc` files (e.g., `Memory 'bd2c08be'`) |
-| 3   | **Skill provenance**                 | skill → memory        | Given skill file, find originating memory                | Prose citation in SKILL.md files                           |
-| 4   | **Task-memory linkage**              | memory → task         | Given task ID, find related memories                     | Content-embedded "mt#XXXX" mentions                        |
-| 5   | **Session-memory linkage**           | memory → session      | Given session, find memories created in it               | `sourceSessionId` field (write-only, no reverse index)     |
-| 6   | **Memory-search injection tracking** | memory → session turn | Which memory IDs were injected into a given turn?        | Not tracked — hook injects content without IDs             |
-| 7   | **Supersession lineage**             | memory → memory       | Walk supersession chain                                  | `supersededBy` field + `lineage()` method (working)        |
+| #   | Use case                             | Direction             | Access pattern                                           | Current mechanism                                      |
+| --- | ------------------------------------ | --------------------- | -------------------------------------------------------- | ------------------------------------------------------ |
+| 1   | **Bridge-memory retirement**         | memory → task         | Given task ID (DONE), find all bridge memories citing it | Body-text grep for "Tracking task: mt#X"               |
+| 2   | **Rule provenance**                  | rule → memory         | Given rule file, find originating memory                 | Prose citation in `.mdc` files (e.g., `Memory '<id>'`) |
+| 3   | **Skill provenance**                 | skill → memory        | Given skill file, find originating memory                | Prose citation in SKILL.md files                       |
+| 4   | **Task-memory linkage**              | memory → task         | Given task ID, find related memories                     | Content-embedded "mt#XXXX" mentions                    |
+| 5   | **Session-memory linkage**           | memory → session      | Given session, find memories created in it               | `sourceSessionId` field (write-only, no reverse index) |
+| 6   | **Memory-search injection tracking** | memory → session turn | Which memory IDs were injected into a given turn?        | Not tracked — hook injects content without IDs         |
+| 7   | **Supersession lineage**             | memory → memory       | Walk supersession chain                                  | `supersededBy` field + `lineage()` method (working)    |
 
 ### Near-term use cases (planned, not yet implemented)
 
-| #   | Use case                             | Direction                | Consumer                                  | Status                                                                  |
-| --- | ------------------------------------ | ------------------------ | ----------------------------------------- | ----------------------------------------------------------------------- |
-| 8   | **Ask policy evidence**              | memory → ask             | `src/domain/ask/policy.ts:loadMemories()` | Stub returning `[]`; deferred to mt#1034                                |
-| 9   | **Reviewer-bot evidence**            | memory → PR review       | `.claude/agents/reviewer.md`              | Blocked by Chinese-wall design; may move to pre-review enrichment       |
-| 10  | **Memory-as-source on rule edits**   | memory → rule            | Rules compile pipeline                    | No mechanism; provenance is one-way (rule cites memory, not vice versa) |
-| 11  | **Transcript extraction provenance** | memory → transcript turn | Transcript ingest pipeline                | `sourceSessionId` partially covers; no turn-level granularity           |
+| #   | Use case                             | Direction                | Consumer                                           | Status                                                                        |
+| --- | ------------------------------------ | ------------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------- |
+| 8   | **Ask policy evidence**              | memory → ask             | `packages/domain/src/ask/policy.ts:loadMemories()` | Stub returning `[]`; deferred to the attention-allocation subsystem (ADR-008) |
+| 9   | **Reviewer-bot evidence**            | memory → PR review       | `.claude/agents/reviewer.md`                       | Blocked by Chinese-wall design; may move to pre-review enrichment             |
+| 10  | **Memory-as-source on rule edits**   | memory → rule            | Rules compile pipeline                             | No mechanism; provenance is one-way (rule cites memory, not vice versa)       |
+| 11  | **Transcript extraction provenance** | memory → transcript turn | Transcript ingest pipeline                         | `sourceSessionId` partially covers; no turn-level granularity                 |
 
 ### Access pattern summary
 
@@ -69,13 +67,13 @@ indexed, and audited without text-parsing memory content.
 
 - LOC counts are for production code only (tests add ~1× for each shape).
 - Shape A's estimate is grounded in the existing `supersededBy` field's implementation
-  pattern (`src/domain/memory/memory-service.ts:488-548`, `src/domain/storage/schemas/memory-embeddings.ts:40-56`)
+  pattern (`packages/domain/src/memory/memory-service.ts:488-548`, `packages/domain/src/storage/schemas/memory-embeddings.ts:40-56`)
   — same schema + type + repository + service extension pattern, applied once.
 - Shape B's estimate is grounded in the `memory_embeddings` companion table pattern
-  (`src/domain/storage/schemas/memory-embeddings.ts:59-81`) — separate table with FK,
+  (`packages/domain/src/storage/schemas/memory-embeddings.ts:59-81`) — separate table with FK,
   index, and lifecycle methods.
 - Shape D's estimate is grounded in the `ask` domain module
-  (`src/domain/ask/`) — new domain with policy, routing, service, and MCP commands.
+  (`packages/domain/src/ask/`) — new domain with policy, routing, service, and MCP commands.
 
 ## Decision
 
@@ -96,7 +94,7 @@ Structure: `Record<string, string[]>` keyed by association type, with values as 
 
 ```json
 {
-  "tracksTask": ["mt#2053"],
+  "tracksTask": ["mt#NNNN"],
   "informsAsk": ["ask-123"],
   "originatesRule": ["hook-files.mdc"],
   "extractedFromSession": ["session-abc"]
@@ -142,7 +140,7 @@ associations with task status in a single SQL query).
 - Referential integrity on target IDs becomes load-bearing (e.g., CASCADE delete when a
   task is deleted should auto-remove its memory associations)
 
-**Observability for escalation triggers:** the mt#2070 implementation should add a
+**Observability for escalation triggers:** the implementation should add a
 `memoryAssociations` section to `debug.systemInfo` reporting: total memories with
 non-empty associations, count by association type, and (when Postgres `pg_stat`
 extensions are available) the GIN index size and last-vacuum timestamp. This gives
@@ -195,39 +193,36 @@ migratable into it (each key→value pair maps to an edge).
    memory_create({
      name: "Bridge: reviewer-bot CoT leakage bypass",
      content: "...",
-     associations: { tracksTask: ["mt#1503"] },
+     associations: { tracksTask: ["mt#NNNN"] },
    });
    ```
 
 3. **Adequate query performance at current scale.** GIN-indexed JSONB containment
-   (`associations @> '{"tracksTask": ["mt#2053"]}'`) is O(index scan) — efficient for
-   hundreds to low thousands of rows. Minsky currently has ~200 memories; even at 10×
+   (`associations @> '{"tracksTask": ["mt#NNNN"]}'`) is O(index scan) — efficient for
+   hundreds to low thousands of rows. Minsky has on the order of a thousand memories; even at 10×
    growth the GIN index is comfortable.
 
 4. **Convention-extensible.** New association types are just new keys — no schema
    migration for "we also want `citedInReview`." Agents and systems agree on type
    strings by convention.
 
-   > **AMENDED 2026-08-24 (mt#4448).** This clause originally ended: _"The convention is
-   > documented in this ADR and enforced by code review, not by schema constraints."_ That
-   > enforcement was measured and had a **0% success rate** — 26 of the 28 records carrying
-   > associations used keys defined nowhere, every one written by an agent at a `memory_create`
-   > call site. No code produced them; the column simply accepted any string.
-   >
-   > The lesson is not that reviewers were careless. `Record<string, string[]>` has no way to
-   > say _"that is not a key"_, so the first plausible spelling wins and nothing contradicts it.
-   > **Code review cannot hold a vocabulary the type system does not.**
-   >
-   > The vocabulary is therefore now **CLOSED and enforced in code** —
-   > `packages/domain/src/memory/associations.ts`, checked at the `memory.create` /
-   > `memory.update` seams. Two consequences worth stating plainly:
-   >
-   > - Adding a type means editing `ASSOCIATION_TYPES` **and** amending the table below. That is
-   >   a code change with a review — the discipline this clause originally intended, now with a
-   >   mechanism behind it. "Convention-extensible" survives; "extensible by whoever types first"
-   >   does not.
-   > - The check is **not** bypassable with `memory_create`'s `force` flag, which covers the
-   >   derivation heuristic (mt#960) only. An override would restore the exact condition above.
+   The convention is documented in this ADR and **enforced in code**, not by code
+   review. Enforcement by review alone was measured and had a **0% success rate** — 26 of the 28
+   records carrying associations used keys defined nowhere, every one written by an agent at a
+   `memory_create` call site. No code produced them; the column simply accepted any string.
+   `Record<string, string[]>` has no way to say _"that is not a key"_, so the first plausible
+   spelling wins and nothing contradicts it. **Code review cannot hold a vocabulary the type
+   system does not.**
+
+   The vocabulary is therefore **CLOSED and enforced in code** —
+   `packages/domain/src/memory/associations.ts`, checked at the `memory.create` /
+   `memory.update` seams. Two consequences worth stating plainly:
+
+   - Adding a type means editing `ASSOCIATION_TYPES` **and** amending the table below. That is
+     a code change with a review. "Convention-extensible" holds; "extensible by whoever types
+     first" does not.
+   - The check is **not** bypassable with `memory_create`'s `force` flag, which covers the
+     derivation heuristic only. An override would restore the exact condition described above.
 
 5. **Sequenceable.** The data shape is mechanically migratable to Shape B if needed:
    each `{ key: [values] }` entry in the JSONB maps to one or more rows in a junction
@@ -235,19 +230,19 @@ migratable into it (each key→value pair maps to an edge).
 
 ## Convention: Association Type Strings
 
-The following type strings are the initial vocabulary. New types can be added without
-schema changes; they should be documented here (amend this ADR) before use.
+The following type strings are the vocabulary, enforced in code (`ASSOCIATION_TYPES`). New types
+are added by editing `ASSOCIATION_TYPES` and amending this table; no schema change is needed.
 
 ### ID normalization
 
 Target IDs in association values MUST use the canonical form for their entity type:
 
-- **Tasks:** `mt#NNNN` (e.g., `mt#2053`) — the `mt#` prefix is required, not bare numbers
+- **Tasks:** `mt#NNNN` (the `mt#` prefix followed by the numeric task number) — the `mt#` prefix is required, not bare numbers
 - **Sessions:** full session UUID (e.g., `962bb743-bbed-46d3-b27c-9ad600257635`)
 - **Rules:** filename with extension (e.g., `hook-files.mdc`) — relative to `.minsky/rules/`
 - **Skills:** skill name as invoked (e.g., `retrospective`) — matches `/skill-name` invocation
 - **PRs:** `PR#NNNN` (e.g., `PR#1243`) — the `PR#` prefix distinguishes from task IDs
-- **Asks:** ask ID as returned by the ask subsystem (format TBD with mt#1034)
+- **Asks:** ask ID as returned by the ask subsystem (ADR-008)
 
 Agents and backfill scripts MUST normalize to these forms before writing. A `tracksTask`
 value of `"2053"` (bare number) or `"#2053"` (missing `mt` prefix) is malformed and will
@@ -255,8 +250,8 @@ not match queries using the canonical form.
 
 | Type string               | Semantics                                                      | Direction           | Example                  |
 | ------------------------- | -------------------------------------------------------------- | ------------------- | ------------------------ |
-| `tracksTask`              | This memory is a bridge that retires when the named task ships | memory → task       | `["mt#2053"]`            |
-| `relatedTask`             | This memory is related to (but not bridged on) the named task  | memory → task       | `["mt#1034"]`            |
+| `tracksTask`              | This memory is a bridge that retires when the named task ships | memory → task       | `["mt#NNNN"]`            |
+| `relatedTask`             | This memory is related to (but not bridged on) the named task  | memory → task       | `["mt#NNNN"]`            |
 | `originatesRule`          | This memory originated the named rule file                     | memory → rule       | `["hook-files.mdc"]`     |
 | `originatesSkill`         | This memory originated the named skill                         | memory → skill      | `["retrospective"]`      |
 | `informsAsk`              | This memory was cited as evidence for the named ask            | memory → ask        | `["ask-abc123"]`         |
@@ -274,7 +269,7 @@ not match queries using the canonical form.
 - Extend `memory_create` and `memory_update` MCP tools to accept `associations`
 - Add `associations` containment filter to `memory_list` and `memory_search`
 - Add `memory_search` by association type + target ID (e.g., "all memories tracking
-  task mt#2053")
+  a given task")
 
 ### Child task 2: Backfill existing cross-references
 
@@ -289,7 +284,7 @@ not match queries using the canonical form.
 
 - Update memory-search hook (`.claude/hooks/memory-search.ts`) to include memory
   `id` in the injected output (enables agents to cite memories structurally)
-- Update bridge-memory audit step (mt#2065) to query `associations.tracksTask`
+- Update the `/verify-task` bridge-memory audit step to query `associations.tracksTask`
   instead of body-text grep
 - Update `loadMemories()` stub in ask policy loader to use association-based queries
   when the ask subsystem matures
@@ -307,7 +302,7 @@ not match queries using the canonical form.
 
 - No referential integrity on association targets — a memory can reference a
   non-existent task ID without error
-- Convention enforcement is social (code review + documentation), not schema-level
+- Convention enforcement is in code (a closed vocabulary checked at the create/update seams), not schema-level; the database accepts any key
 - JSONB containment queries are slower than BTree lookups on a junction table for
   large datasets (acceptable at current scale; escalation path documented)
 
@@ -326,14 +321,11 @@ not match queries using the canonical form.
 
 - ADR-002 — Persistence provider architecture (the Postgres-via-Supabase default this
   ADR builds on)
-- mt#2066 — this ADR's tracking task
-- mt#2064 — verify mt#2053 (sibling, uses status-quo body-grep approach)
-- mt#2065 — `/verify-task` bridge-memory audit step (sibling, will migrate to
-  association-based queries)
-- mt#1034 — attention-allocation subsystem (ask entity model is a downstream consumer)
-- mt#1035 — System 3\* meta-cognitive detector (post-mortem analyzer is a downstream
-  consumer)
-- mt#1588 — MCP middleware memory enrichment (retirement target for the hook-based
-  bridge shim; association-based queries will make enrichment more targeted)
+- `/verify-task` bridge-memory audit step — will migrate to association-based queries
+- Attention-allocation subsystem (ADR-008) — ask entity model is a downstream consumer
+- System 3\* meta-cognitive detector — post-mortem analyzer is a downstream
+  consumer
+- MCP middleware memory enrichment — retirement target for the hook-based
+  bridge shim; association-based queries will make enrichment more targeted
 - `feedback_deferred_decision_artifact_role_taxonomy` — the rule that elevated bridge
   memories as a structural artifact class

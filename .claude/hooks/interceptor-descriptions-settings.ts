@@ -158,7 +158,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "guard-events-ingest-on-session-end",
     {
       description:
-        "Runs one guard-events ingest tick at SessionEnd so the guard and calibration exhaust becomes queryable promptly. Latency only — SessionEnd does not fire on `/exit`, `/clear` or a kill, so the cockpit's periodic sweep is the layer that makes ingest complete.",
+        "Runs one guard-events ingest tick at SessionEnd so the guard and calibration exhaust becomes queryable promptly. Latency only — SessionEnd never fires on a crash or kill and is unmeasured for `/exit` (it does fire on `/clear`; mt#2313), so the cockpit's periodic sweep is the layer that makes ingest complete.",
       failureClasses: ["lost-signal"],
       provenance: [hook("guard-events-ingest-on-session-end")],
       stratum: "standalone",
@@ -229,7 +229,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "post-session-start",
     {
       description:
-        "Labels and colors the iTerm tab for the task a new session is bound to, and writes the session-label state file. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
+        "Labels and colors the iTerm tab for the task a new session is bound to, and appends to the session-label state file; a subagent's session_start writes neither. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
       failureClasses: ["lost-signal"],
       provenance: [hook("post-session-start")],
       stratum: "standalone",
@@ -253,6 +253,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
         "On SubagentStop, classifies the subagent's workspace outcome and writes the Stop-time columns of its dispatch row, closing the record the PreToolUse stamp opened. Without it a dispatch is visible as started and never as finished.",
       failureClasses: ["lost-signal"],
       provenance: [hook("record-subagent-invocation")],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "release-work-package-claims-on-session-end",
+    {
+      description:
+        "Releases the work-package claims a conversation holds when it ends, by spawning one `tasks release-conversation` call with the SessionEnd payload's session_id and reason. Matches only claims recorded under that conversation's own `conv:` identity — a daemon-scoped `proc:` id is shared across conversations and is left to the lifecycle sweep's staleness backstop. Skips `clear` and `resume`, under which the conversation's claim survives.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("release-work-package-claims-on-session-end")],
       stratum: "standalone",
     },
   ],

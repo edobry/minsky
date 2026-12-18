@@ -7,8 +7,6 @@ the platform-neutral MCP tools agents call to observe deployments.
 It is the reference for adapter authors. Railway is the v1 concrete adapter; the
 same interface accepts Vercel, Cloudflare Pages, AWS Amplify, Fly.io, etc.
 
-Tracking task: mt#1730.
-
 ## Why platform-agnostic from day one
 
 Minsky integrates with whatever deployment platform a project uses. The repo
@@ -54,7 +52,7 @@ export default defineDeployment({
 ```
 
 For Railway services that already declare these IDs in `railway.config.ts`
-(the env-var synthesizer from mt#1437), the `railway` block can re-import them
+(the env-var synthesizer), the `railway` block can re-import them
 to avoid duplication:
 
 ```ts
@@ -96,8 +94,7 @@ exists alongside the existing `railway.config.ts` rather than replacing it.
 
 ### Service resolution
 
-MCP tools accept an optional `service` argument. Resolution (mt#2821 extends
-step 3):
+MCP tools accept an optional `service` argument. Resolution:
 
 1. If `service` is passed, look up `services/<service>/deploy.config.ts`.
 2. If `service` is omitted AND the project has exactly one `deploy.config.ts`,
@@ -202,7 +199,7 @@ neutral.
 
 `getDeploymentLogs` is block-and-return only. Streaming (`follow: true`) requires
 an out-of-band notification path to deliver chunks to the agent's conversation
-context; that's mt#1725's scope. v1 returns the last N lines (or all available)
+context; v1 does not provide one. v1 returns the last N lines (or all available)
 in a single response.
 
 ## Adapter registry
@@ -320,6 +317,76 @@ existing `scripts/railway/logs.ts` could be reused as a streaming primitive
 requires shelling out to the Railway CLI — out of scope for v1 per the spec.
 v1 polls the `SERVICE_DEPLOYMENTS_QUERY` directly.
 
+## Local adapter
+
+`platform: "local"` declares a service that runs as a process on an operator's
+machine, rather than deployed to a hosting platform. Two services use it: the
+reviewer, published through a tunnel, and `minsky-mcp`, which is the shared
+local daemon on `http://127.0.0.1:48765` (loopback only, so its `publicUrl` is
+that origin). The reviewer's declaration:
+
+```ts
+// services/reviewer/deploy.config.ts (abridged)
+export default defineDeployment({
+  platform: "local",
+  healthUrl: "https://<node>.ts.net/health",
+  local: {
+    // The reviewer runs as a keep-alive launchd job, so its restart command
+    // is the launchd restart rather than the script the job runs.
+    startCommand: "launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer",
+    workingDirectory: "services/reviewer",
+    port: 3000,
+    publicUrl: "https://<node>.ts.net",
+  },
+  // Optional and unread while platform is "local": kept so moving back to
+  // Railway is a change of `platform` alone.
+  railway: { projectId: "...", environmentId: "...", serviceId: "..." },
+});
+```
+
+The reviewer runs as a keep-alive launchd job (`local.minsky.reviewer`), so its
+`startCommand` restarts that job rather than starting a second process. A
+second, hand-started copy would collide with launchd's own restart on the
+port. The job is created with `launchctl submit`, which does not survive a
+reboot or logout. How to check for it, recreate it when it is missing, and
+stop it is in the reviewer README's
+[Running it under launchd](../services/reviewer/README.md#running-it-under-launchd).
+
+There is no platform to ask what was deployed, so the service reports it on its
+health endpoint: `commit` (the commit the running code was built from) and
+`startedAt`, which both services emit; the reviewer also emits `host`. A field
+the service cannot establish is omitted, never guessed. The adapter maps those
+onto a `DeploymentRecord`, with `createdAt` set to the process start.
+
+- `deployment_status` reads the health endpoint. An unreachable or non-200
+  instance is `CRASHED`.
+- `deployment_wait-for-latest` does not poll. A merge does not reach a local
+  process until its checkout is updated, so waiting cannot change the answer.
+  (The MCP daemon restarts itself once its checkout moves and a server source
+  file changed; the reviewer must be restarted by hand.) The call fails at once, naming
+  the restart command and directory, when the instance started before
+  `notBefore`, does not report its start time, or cannot be shown to contain
+  `expectCommitSha`.
+- `expectCommitSha` is judged by containment: a process started after later
+  merges still runs the expected commit, so a running commit that contains it
+  is `confirmed`. One that does not contain it means the checkout was not
+  updated or the process was not restarted; one git cannot judge (an unfetched
+  commit) also fails rather than passing.
+- The health URL is declared per platform in the service's config, so moving
+  between `local` and `railway` switches the probed URL with the platform.
+- `deployment_logs` is not supported; the output goes wherever the process
+  writes it (for the reviewer's launchd job, the log path that
+  `launchctl print` reports).
+
+The scheduled post-deploy health monitor keeps probing a local service's
+health URL when that URL is reachable from elsewhere (the reviewer's tunnel
+host), and its "health check down" alert names the restart command. A
+loopback-only URL (the MCP daemon's `127.0.0.1:48765`) is not probed: the
+monitor runs on a GitHub runner, where loopback is the runner itself, so the
+check is reported not applicable rather than as an outage. Its
+Railway-deployment and image-registry checks are marked not applicable for
+every local service, since they say nothing about a local process.
+
 ## Adding a new platform (Vercel example)
 
 To add Vercel support:
@@ -350,15 +417,14 @@ resolves).
 
 The pattern list (`DEPLOY_SURFACE_PATTERNS` / `DEPLOY_SURFACE_SERVICE_MAP`) is
 derived from — and drift-tested against — the `paths:` blocks of
-`.github/workflows/deploy-minsky-mcp.yml` and `deploy-reviewer.yml` (mt#3523).
+`.github/workflows/deploy-minsky-mcp.yml` and `deploy-reviewer.yml`.
 This document does NOT duplicate that pattern list: the code (with its
 module-level doc comments) and `deploy-surface-workflow-drift.test.ts` are the
 source of truth, kept in sync mechanically rather than by two hand-maintained
 lists agreeing by convention. See `packages/domain/src/deployment/deploy-surface.ts`
 for the current surface.
 
-Two consequences of the surface worth knowing without opening the code
-(mt#4013, 2026-08-12):
+Two consequences of the surface worth knowing without opening the code:
 
 - Root `src/` is a minsky-mcp deploy surface. The root Dockerfile COPYs the
   whole `src` tree into the minsky-mcp image, so a PR touching root `src/`
@@ -368,12 +434,12 @@ Two consequences of the surface worth knowing without opening the code
 - `src/cockpit/` counts as minsky-mcp surface, not cockpit. Cockpit web
   source is a bundled input of the minsky-mcp image; the cockpit SERVICE
   still deploys only via `cockpit-preview.yml` (PR previews + close-restores)
-  and is deliberately not a merge-deploy target (mt#3832, mt#3996).
+  and is deliberately not a merge-deploy target.
 
 ## Cross-references
 
 - `docs/deploy-minsky-railway.md` — Railway-specific runbook (deploy, config, env vars). The deployment-platform tools section there points back to this document for the platform-agnostic abstraction.
-- `services/minsky-mcp/railway.config.ts` — env-var synthesizer manifest (mt#1437). Separate concern from this document; the `deploy.config.ts` file may import IDs from it.
-- mt#1725 — sibling task: agent-context notification path. Out of scope for v1 of this document; constrains `getDeploymentLogs` to block-and-return.
+- `services/minsky-mcp/railway.config.ts` — env-var synthesizer manifest. Separate concern from this document; the `deploy.config.ts` file may import IDs from it.
+- Agent-context notification path: out of scope for v1 of this document; its absence constrains `getDeploymentLogs` to block-and-return.
 - `feedback_external_system_event_wait_survey` — operational-knowledge bridge memory that motivated this design.
 - `feedback_event_resumption_toolkit_survey` — Minsky-side analog of the toolkit-survey discipline.

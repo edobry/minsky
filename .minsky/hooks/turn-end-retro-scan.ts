@@ -41,12 +41,14 @@ import { elideQuotedAndCodeContexts } from "./elision";
 import {
   detectTriggerPhrasesWithNomination,
   hasRetrospectiveSkillInvocation,
+  nominationDegradedFields,
   OVERRIDE_ENV_VAR,
   rungProvenance,
 } from "./retrospective-trigger-scanner";
 import type { TriggerMatch } from "./retrospective-trigger-scanner";
 import { flagKey, readFlagged, turnKeyFor, writeFlagged } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Stop-event payload fields beyond the base `ClaudeHookInput` (hooks.md
@@ -141,10 +143,7 @@ export async function run(
   storeDir?: string
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
@@ -198,9 +197,7 @@ export async function run(
           // nominations — the confirm stage's precision signal.
           confirmed_families: detected.confirmedFamilies,
           ...(detected.rung3 !== undefined ? { rung3: detected.rung3 } : {}),
-          ...(detected.degradedReason !== undefined
-            ? { nomination_degraded: detected.degradedReason }
-            : {}),
+          ...nominationDegradedFields(detected.degradedReason, detected.degradedDetail),
         },
       };
     }

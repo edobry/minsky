@@ -233,6 +233,95 @@ describe("probeReachability (classification)", () => {
     expect(outcome.detail).toContain(CONNECTION_REFUSED_CODE);
   });
 
+  it("reports absent only after the confirm attempt is ALSO refused (mt#5310)", async () => {
+    // One refusal is not enough: a listener that resets at accept can surface as
+    // `ConnectionRefused` too. Absence is the verdict only when two attempts agree.
+    let attempts = 0;
+    const outcome = await probeReachability(
+      "http://target",
+      { budgetMs: 3000, confirmBudgetMs: 30000 },
+      {
+        fetchImpl: async () => {
+          attempts += 1;
+          throw connectionRefused();
+        },
+      }
+    );
+    expect(kindOrCause(outcome, "absent")).toBe("absent");
+    expect(attempts).toBe(2);
+  });
+
+  it("stays slow — never absent — when a refusal is followed by an answer (reset-at-accept, mt#5310)", async () => {
+    // The injected form of the race mt#5310 measured on a real socket: a listener
+    // that resets at accept, reported by Bun as `ConnectionRefused` (9 of 600
+    // probes under 24-process load). The real-socket form is a race and cannot be
+    // a deterministic test, so the error shape is injected here instead.
+    let clock = 1000;
+    let attempt = 0;
+    const outcome = await probeReachability(
+      "http://target",
+      { budgetMs: 3000, confirmBudgetMs: 30000 },
+      {
+        fetchImpl: async () => {
+          attempt += 1;
+          if (attempt === 1) throw connectionRefused();
+          clock += 7;
+          return {};
+        },
+        now: () => clock,
+      }
+    );
+    expect(kindOrCause(outcome, "slow")).toBe("slow");
+    if (outcome.kind !== "slow") return;
+    expect(outcome.measuredMs).toBe(7);
+    expect(outcome.firstAttemptFailed).toBe(true);
+    expect(outcome.detail).toBe(
+      `first attempt: Unable to connect. Is the computer able to access the url? (${CONNECTION_REFUSED_CODE})`
+    );
+    const verdict = verdictForReach(outcome, DESCRIBE);
+    expect(exitCodeForVerdict(verdict)).toBe(EXIT_INCOMPLETE);
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).not.toContain("past its");
+  });
+
+  it("stays slow when a refusal is followed by a reset", async () => {
+    let attempt = 0;
+    const outcome = await probeReachability(
+      "http://target",
+      { budgetMs: 3000, confirmBudgetMs: 30000 },
+      {
+        fetchImpl: async () => {
+          attempt += 1;
+          throw attempt === 1 ? connectionRefused() : connectionReset();
+        },
+      }
+    );
+    expect(kindOrCause(outcome, "slow")).toBe("slow");
+    if (outcome.kind !== "slow") return;
+    expect(outcome.measuredMs).toBeNull();
+    expect(outcome.firstAttemptFailed).toBe(true);
+    expect(outcome.confirmFailed).toBe(true);
+    expect(outcome.detail).toContain(CONNECTION_REFUSED_CODE);
+    expect(outcome.detail).toContain(CONNECTION_RESET_CODE);
+  });
+
+  it("stays slow when a refusal is followed by our own budget abort", async () => {
+    // Something accepted the second connection and held it past the confirm
+    // budget. That is a present target, not an absent one.
+    let attempt = 0;
+    const outcome = await probeReachability(
+      "http://target",
+      { budgetMs: 3000, confirmBudgetMs: 30000 },
+      {
+        fetchImpl: async () => {
+          attempt += 1;
+          throw attempt === 1 ? connectionRefused() : timeoutError();
+        },
+      }
+    );
+    expect(kindOrCause(outcome, "slow")).toBe("slow");
+  });
+
   it("stays slow — never absent — when the first socket is reset and the confirm answers", async () => {
     // mt#4624: a reset says the connection broke, not that nothing is listening.
     // The confirm answering proves the target was there the whole time.
@@ -380,7 +469,7 @@ describe("probeReachability (classification)", () => {
 
 describe("verdictForReach", () => {
   it("gives absent and slow DIFFERENT exit codes", () => {
-    const absent = verdictForReach({ kind: "absent", detail: "ConnectionRefused" }, DESCRIBE);
+    const absent = verdictForReach({ kind: "absent", detail: CONNECTION_REFUSED_CODE }, DESCRIBE);
     const slow = verdictForReach(
       { kind: "slow", budgetMs: 3000, measuredMs: 20_134, confirmBudgetMs: 30000 },
       DESCRIBE
@@ -422,6 +511,82 @@ describe("verdictForReach", () => {
     if (verdict.action !== "incomplete") return;
     expect(verdict.message).toContain("still had not answered 30000ms later");
     expect(verdict.message).toContain("gone");
+  });
+
+  it("claims no budget overrun when a refused first attempt is followed by a fast answer (PR #3898 R1)", () => {
+    const verdict = verdictForReach(
+      {
+        kind: "slow",
+        budgetMs: 3000,
+        measuredMs: 7,
+        confirmBudgetMs: 30000,
+        detail: `first attempt: refused (${CONNECTION_REFUSED_CODE})`,
+        firstAttemptFailed: true,
+      },
+      DESCRIBE
+    );
+    expect(verdict.action).toBe("incomplete");
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).toContain("failed its first attempt, then answered a second in 7ms");
+    expect(verdict.message).toContain(CONNECTION_REFUSED_CODE);
+    expect(verdict.message).not.toContain("past its");
+    expect(verdict.message).not.toContain(REACH_BUDGET_ENV);
+  });
+
+  it("claims no wait when both attempts failed outright (PR #3898 R1)", () => {
+    const verdict = verdictForReach(
+      {
+        kind: "slow",
+        budgetMs: 3000,
+        measuredMs: null,
+        confirmBudgetMs: 30000,
+        detail: "first attempt: refused; then reset",
+        firstAttemptFailed: true,
+        confirmFailed: true,
+      },
+      DESCRIBE
+    );
+    expect(verdict.action).toBe("incomplete");
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).toContain("failed two attempts");
+    expect(verdict.message).not.toContain("still had not answered");
+    expect(verdict.message).not.toContain(REACH_BUDGET_ENV);
+  });
+
+  it("names the confirm's budget when only the confirm timed out", () => {
+    const verdict = verdictForReach(
+      {
+        kind: "slow",
+        budgetMs: 3000,
+        measuredMs: null,
+        confirmBudgetMs: 30000,
+        detail: "first attempt: refused; then timed out",
+        firstAttemptFailed: true,
+      },
+      DESCRIBE
+    );
+    expect(verdict.action).toBe("incomplete");
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).toContain("did not answer a second within 30000ms");
+    expect(verdict.message).toContain(REACH_BUDGET_ENV);
+  });
+
+  it("says the second attempt failed when the first timed out and the confirm was refused", () => {
+    const verdict = verdictForReach(
+      {
+        kind: "slow",
+        budgetMs: 3000,
+        measuredMs: null,
+        confirmBudgetMs: 30000,
+        detail: "refused",
+        confirmFailed: true,
+      },
+      DESCRIBE
+    );
+    expect(verdict.action).toBe("incomplete");
+    if (verdict.action !== "incomplete") return;
+    expect(verdict.message).toContain("did not answer within 3000ms, and a second attempt failed");
+    expect(verdict.message).not.toContain("still had not answered");
   });
 
   it("proceeds on a reached target", () => {
@@ -514,9 +679,15 @@ describe("probeReachability (real fetch binding)", () => {
 
   it("classifies a listener that resets the socket as slow, not absent", async () => {
     // mt#4624's defect, against a REAL socket rather than an injected shape.
-    // `Bun.listen` + `terminate()` on open accepts the connection and tears it
-    // down, which is what produced the `ECONNRESET` observed in the wild — and it
-    // does so deterministically, unlike the ~1-in-5400 load-dependent original.
+    // `Bun.listen` accepts the connection and `terminate()` tears it down once
+    // the request bytes arrive, which produces the `ECONNRESET` observed in the
+    // wild on every run, unlike the ~1-in-5400 load-dependent original.
+    //
+    // The reset is in `data`, not `open`, on purpose (mt#5309): see the note on
+    // the canary's resetter below. A reset at accept can reach the client before
+    // its connect is seen to complete, and Bun then reports `ConnectionRefused`.
+    // That race is not deterministic, so it is covered with an injected error
+    // shape in the classification tests above (mt#5310), not here.
     //
     // Something IS listening here. Before this fix the probe reported `absent`,
     // which `verdictForReach` maps to `skip` + exit 0 — a check reported as
@@ -525,8 +696,7 @@ describe("probeReachability (real fetch binding)", () => {
       hostname: "127.0.0.1",
       port: 0,
       socket: {
-        open: (socket) => socket.terminate(),
-        data: () => {},
+        data: (socket) => socket.terminate(),
       },
     });
     try {
@@ -603,12 +773,20 @@ describe("Bun's error surface — canary for the isDefinitelyAbsent allowlist (m
   });
 
   it("emits ECONNRESET — NOT an absent code — when a listener resets the socket", async () => {
+    // The reset waits for the client's first bytes. Resetting in `open` races
+    // the client: the RST can arrive before the client's event loop has seen
+    // its own connect complete, and Bun then reports the CONNECT as failed —
+    // `ConnectionRefused`, the absent code this test exists to rule out.
+    // Measured with the reset in `open`, this test alone in its own process:
+    // 0 of 100 failed one at a time, 6 of 600 failed at 24 processes at once,
+    // and it failed `main` (run 50049342960) on a 4-core runner running four
+    // test processes. Once bytes have arrived the connect has necessarily
+    // completed, so the reset can only surface as a reset.
     const resetter = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
       socket: {
-        open: (socket) => socket.terminate(),
-        data: () => {},
+        data: (socket) => socket.terminate(),
       },
     });
     try {

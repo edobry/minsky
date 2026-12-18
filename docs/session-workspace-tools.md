@@ -35,7 +35,7 @@ Reads the contents of a file within the session workspace with optional line ran
 
 **Parameters:**
 
-- `sessionId` (string, required): Session identifier (e.g., "task#049")
+- `sessionId` (string, required): Session identifier (e.g., a workspace UUID such as "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35")
 - `path` (string, required): File path relative to session workspace or absolute within session
 - `start_line_one_indexed` (number, optional): Starting line number (1-indexed, inclusive)
 - `end_line_one_indexed_inclusive` (number, optional): Ending line number (1-indexed, inclusive)
@@ -49,7 +49,7 @@ Reads the contents of a file within the session workspace with optional line ran
   "success": true,
   "content": "Contents of src/component.tsx, lines 10-20 (total 50 lines):\nline 10 content\nline 11 content\n...",
   "path": "src/component.tsx",
-  "sessionId": "task#049",
+  "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   "resolvedPath": "src/component.tsx",
   "totalLines": 50,
   "linesRead": {
@@ -75,7 +75,7 @@ _Read specific lines:_
 
 ```javascript
 const result = await session_read_file({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "src/utils/helper.ts",
   start_line_one_indexed: 25,
   end_line_one_indexed_inclusive: 35,
@@ -86,7 +86,7 @@ _Read single line with context:_
 
 ```javascript
 const result = await session_read_file({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "src/component.tsx",
   start_line_one_indexed: 42,
   end_line_one_indexed_inclusive: 42,
@@ -98,7 +98,7 @@ _Read entire file (explicit):_
 
 ```javascript
 const result = await session_read_file({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "package.json",
   should_read_entire_file: true,
 });
@@ -111,7 +111,7 @@ const result = await session_read_file({
   "success": false,
   "error": "File not found: /path/to/file.ts",
   "path": "relative/path/to/file.ts",
-  "sessionId": "task#049"
+  "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35"
 }
 ```
 
@@ -131,7 +131,7 @@ Writes content to a file within the session workspace, creating directories as n
 {
   "success": true,
   "path": "src/components/NewComponent.tsx",
-  "sessionId": "task#049",
+  "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   "bytesWritten": 1234,
   "created": true
 }
@@ -152,7 +152,7 @@ Lists the contents of a directory within the session workspace.
 {
   "success": true,
   "path": "src/components",
-  "sessionId": "task#049",
+  "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   "items": [
     {
       "name": "Button.tsx",
@@ -185,7 +185,7 @@ Checks if a file or directory exists within the session workspace.
   "success": true,
   "exists": true,
   "path": "src/utils/helper.ts",
-  "sessionId": "task#049",
+  "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   "type": "file"
 }
 ```
@@ -205,7 +205,7 @@ Deletes a file within the session workspace.
 {
   "success": true,
   "path": "temp/cache.json",
-  "sessionId": "task#049",
+  "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   "deleted": true
 }
 ```
@@ -225,7 +225,7 @@ Creates a directory (and parent directories) within the session workspace.
 {
   "success": true,
   "path": "src/new-feature/components",
-  "sessionId": "task#049",
+  "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   "created": true,
   "recursive": true
 }
@@ -259,7 +259,7 @@ Creates a directory (and parent directories) within the session workspace.
 ```javascript
 // Read package.json from session workspace
 const result = await session_read_file({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "package.json",
 });
 
@@ -274,7 +274,7 @@ if (result.success) {
 ```javascript
 // Read only the imports section of a TypeScript file
 const result = await session_read_file({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "src/components/Button.tsx",
   start_line_one_indexed: 1,
   end_line_one_indexed_inclusive: 15,
@@ -294,7 +294,7 @@ if (result.success) {
 ```javascript
 // Read a specific function with automatic context expansion
 const result = await session_read_file({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "src/utils/validation.ts",
   start_line_one_indexed: 45,
   end_line_one_indexed_inclusive: 45,
@@ -321,7 +321,7 @@ export const NewFeature: React.FC = () => {
 `;
 
 await session_write_file({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "src/components/NewFeature.tsx",
   content: componentCode,
 });
@@ -332,7 +332,7 @@ await session_write_file({
 ```javascript
 // List all TypeScript files in src/
 const result = await session_list_directory({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "src",
 });
 
@@ -349,13 +349,13 @@ if (result.success) {
 ```javascript
 // Check if file exists before reading
 const exists = await session_file_exists({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "src/config/settings.json",
 });
 
 if (exists.success && exists.exists) {
   const config = await session_read_file({
-    sessionId: "task#049",
+    sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
     path: "src/config/settings.json",
   });
   // Process config...
@@ -407,7 +407,7 @@ await edit_file({
 
 // ✅ DO: Use session tools
 await session_write_file({
-  sessionId: "task#049",
+  sessionId: "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35",
   path: "src/component.tsx",
   content: updatedContent,
 });
@@ -434,7 +434,7 @@ await session_write_file({
      "success": false,
      "error": "Path '../../../etc/passwd' resolves outside session workspace",
      "path": "../../../etc/passwd",
-     "sessionId": "task#049"
+     "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35"
    }
    ```
 
@@ -445,7 +445,7 @@ await session_write_file({
      "success": false,
      "error": "File not found: /session/path/missing.txt",
      "path": "missing.txt",
-     "sessionId": "task#049"
+     "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35"
    }
    ```
 
@@ -455,7 +455,7 @@ await session_write_file({
      "success": false,
      "error": "Permission denied: /session/path/readonly.txt",
      "path": "readonly.txt",
-     "sessionId": "task#049"
+     "sessionId": "3f2b8c1e-5d47-4a9b-8e60-1c7d2f9a4b35"
    }
    ```
 

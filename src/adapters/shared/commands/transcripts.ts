@@ -17,6 +17,7 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
+import { requireSqlDatabase } from "./resolve-sql-database";
 import { log } from "@minsky/shared/logger";
 // mt#2741: migrate transcripts_ingest onto the family's canonical conversationId
 // key (mt#2526 / ADR-022), keeping `session` as a deprecated back-compat alias —
@@ -111,29 +112,7 @@ export function registerTranscriptCommands(
       }
 
       // ── Resolve persistence provider from DI container ──────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.ingest requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.ingest");
 
       // ── Build TranscriptSource ───────────────────────────────────────────
       const { ClaudeCodeTranscriptSource } = await import(

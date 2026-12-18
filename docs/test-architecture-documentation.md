@@ -136,7 +136,7 @@ const taskService = new TaskService(backends, workspacePath); // ✅ Matches con
 #### **Pattern: Temp Directory Elimination** 🎯
 
 **Problem**: Real temp directory operations cause test failures and skips
-**Discovery**: SessionPathResolver tests failing due to `createRobustTempDir()` issues
+**Discovery**: SessionPathResolver tests failing due to `createRobustTempDir()` issues (that helper, `src/utils/tempdir.ts`, has since been deleted; the example below is kept as the anti-pattern it illustrates)
 **Success Rate**: 100% test enablement when using mock paths
 
 ```typescript

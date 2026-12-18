@@ -92,7 +92,9 @@ function aggregateRow(overrides: Partial<InterceptorAggregateRow> = {}): Interce
   };
 }
 
-function detailPayload(overrides: Partial<InterceptorDetailPayload> = {}): InterceptorDetailPayload {
+function detailPayload(
+  overrides: Partial<InterceptorDetailPayload> = {}
+): InterceptorDetailPayload {
   return {
     guardName: GUARD,
     windowDays: 7,
@@ -126,7 +128,15 @@ function topologyRow(overrides: Record<string, unknown> = {}) {
 }
 
 type TopologyResponse =
-  | { state: "ok"; payload: { status: string; computedAt: string | null; interlockCount: number; entries: unknown[] } }
+  | {
+      state: "ok";
+      payload: {
+        status: string;
+        computedAt: string | null;
+        interlockCount: number;
+        entries: unknown[];
+      };
+    }
   | { state: "error" };
 
 function renderDetail(
@@ -308,7 +318,12 @@ describe("InterceptorDetailPage — lookalike states stay distinct", () => {
     renderDetail(
       detailPayload({
         row: aggregateRow({
-          health: { liveness: "recovered", failureCount24h: 0, failureCount7d: 2, consecutiveStreak: 0 },
+          health: {
+            liveness: "recovered",
+            failureCount24h: 0,
+            failureCount7d: 2,
+            consecutiveStreak: 0,
+          },
         }),
       })
     );

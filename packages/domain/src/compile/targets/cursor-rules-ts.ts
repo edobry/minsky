@@ -18,13 +18,13 @@
  * where the legacy serializer left it unterminated. See `buildRuleMdc`.
  */
 
-import { join } from "path";
+import { basename, join } from "path";
 import realFs from "fs/promises";
 import * as jsYaml from "js-yaml";
 import { ruleDefinitionSchema } from "../../definitions/schemas";
 import type { RuleDefinition } from "../../definitions/types";
 import { discoverRuleSources, extractRuleDefinitionFromMdc } from "../rule-sources";
-import { log } from "../../utils/logger";
+import { defaultSkipLog, type DynamicImportFn, type SkipLogFn } from "../shared-seams";
 import type {
   MinskyCompileTarget,
   MinskyCompileResult,
@@ -34,22 +34,9 @@ import type {
 // Single-source-of-truth banner constant; the same import is used by
 // `.claude/hooks/check-generated-file-edit.ts`'s detection patterns.
 import { GENERATED_BANNER } from "../../rules/compile/banner-constants";
-
-/** Injectable dynamic import — overridden in tests. */
-export type DynamicImportFn = (path: string) => Promise<unknown>;
+import { createSkipRecorder } from "./skip-recorder";
 
 const realDynamicImport: DynamicImportFn = (path: string) => import(path);
-
-/**
- * Injectable skip-warning sink — overridden in tests. Production default logs
- * via the shared logger; a skipped rule (broken import, invalid definition,
- * name mismatch, unparseable/invalid `.mdc`, or an ambiguous `both` source) is
- * NOT swallowed silently (mt#2182). Injected rather than spying on `log` to
- * sidestep cross-package module-identity issues with the singleton logger.
- */
-export type SkipLogFn = (message: string) => void;
-
-const defaultSkipLog: SkipLogFn = (message: string) => log.warn(message);
 
 /**
  * Root output directory for compiled cursor rules.
@@ -143,6 +130,86 @@ function extractRuleDefinition(
   return { rule: parsed.data as RuleDefinition };
 }
 
+/**
+ * Delete `.cursor/rules/*.mdc` outputs this run did NOT write (mt#573 SC4).
+ *
+ * Without this, deselecting a rule leaves its `.mdc` sitting in
+ * `.cursor/rules/` forever: Cursor goes on reading a rule the project turned
+ * off, and the only way to remove it is by hand. `claude-rules.ts` has had the
+ * same removal since mt#2992 — this is the missing half, and it is why SC2's
+ * filter alone would not have made deselection work under Cursor.
+ *
+ * **Banner-gated, and that is load-bearing rather than cautious.** This target
+ * declares `sharedOutputDirectory: true` precisely because `.cursor/rules/` may
+ * also hold hand-authored `.mdc` files with no `.minsky/rules/` source — Cursor
+ * documents `/create-rule` writing straight into that directory
+ * (`cursor.com/docs/context/rules`, read 2026-09-05), so those files are
+ * expected, not anomalous. A basename-set orphan check would delete them.
+ * Only a file carrying `GENERATED_BANNER` — which this target itself emits on
+ * line 2 of every file it writes — is a candidate.
+ *
+ * A file we cannot READ is left alone rather than deleted: an unreadable file
+ * is one we cannot prove is ours, and the failure directions are not
+ * symmetrical. Leaving a stale output costs a stale rule; deleting a user's
+ * file costs their work.
+ *
+ * **The banner must be on LINE 2, not merely present** (PR #3651 R1). A
+ * substring check over the whole file would delete a hand-authored rule that
+ * quotes the banner — a rule ABOUT generated files is exactly the kind someone
+ * writes, and it would be deleted for mentioning the thing it documents. Line 2
+ * is where `buildRuleMdc` puts it, immediately after the `---` opener Cursor's
+ * `.mdc` parser requires, so the position is a property of the emitter rather
+ * than a convention this function hopes holds.
+ */
+/**
+ * Does this file carry the banner where THIS target emits it — line 2, directly
+ * under the `---` frontmatter opener (`buildRuleMdc`)?
+ *
+ * Exported for the test that pins the false-positive case. Trailing whitespace
+ * is tolerated because an editor may add it; a banner anywhere else in the file
+ * is quoted content, not provenance.
+ */
+export function hasBannerAtEmittedPosition(content: string): boolean {
+  const lines = content.split("\n");
+  return lines[0]?.trimEnd() === "---" && lines[1]?.trimEnd() === GENERATED_BANNER;
+}
+
+async function removeOrphanedRuleOutputs(
+  workspacePath: string,
+  fs: MinskyCompileFsDeps,
+  filesWritten: string[]
+): Promise<string[]> {
+  const outputDir = ruleOutputDir(workspacePath);
+  const expected = new Set(filesWritten.map((p) => basename(p)));
+  const removed: string[] = [];
+
+  let entries: string[];
+  try {
+    entries = await fs.readdir(outputDir);
+  } catch {
+    // intentional-swallow: the directory does not exist yet (a fresh compile
+    // with no Cursor outputs), so there is nothing stale in it.
+    return removed;
+  }
+
+  for (const entry of entries) {
+    if (!entry.endsWith(".mdc")) continue;
+    if (expected.has(entry)) continue;
+    const entryPath = join(outputDir, entry);
+    let existing: string;
+    try {
+      existing = await fs.readFile(entryPath, "utf-8");
+    } catch {
+      continue; // Unreadable — skip rather than risk deleting blind.
+    }
+    if (!hasBannerAtEmittedPosition(existing)) continue;
+    await fs.unlink?.(entryPath);
+    removed.push(entryPath);
+  }
+
+  return removed;
+}
+
 /** Build the cursor-rules-ts target, injecting a dynamic-import function for tests. */
 function makeCursorRulesTsTarget(
   dynamicImport: DynamicImportFn = realDynamicImport,
@@ -154,6 +221,14 @@ function makeCursorRulesTsTarget(
     // `.cursor/rules/` may also contain hand-authored `.mdc` files that have no
     // `.minsky/rules/` source; skip orphan detection so `--check` does not flag
     // those as stale. (Every source-backed rule IS emitted by this target.)
+    //
+    // mt#573 SC4 added banner-gated stale-file REMOVAL to `compile()`, which is
+    // a different question from this flag and does not contradict it — the same
+    // split `claude-rules.ts` has carried since mt#2992, which also declares
+    // `sharedOutputDirectory: true`. This flag governs what `--check` may call
+    // STALE (nothing it did not write); the removal governs what `compile` may
+    // DELETE (only a file carrying our own banner). A hand-authored file is
+    // outside both.
     sharedOutputDirectory: true,
 
     defaultOutputPath(workspacePath: string): string {
@@ -186,6 +261,8 @@ function makeCursorRulesTsTarget(
       const filesWritten: string[] = [];
       const definitionsIncluded: string[] = [];
       const definitionsSkipped: string[] = [];
+      // mt#3119: tee every skip message into the result; `onSkip` still fires unchanged.
+      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder(onSkip);
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];
 
@@ -208,7 +285,7 @@ function makeCursorRulesTsTarget(
         // for the same name): skip + warn rather than silently preferring one
         // format (the mt#2279-consistent policy).
         if (source.kind === "both") {
-          onSkip(
+          recordSkip(
             `[compile:cursor-rules-ts] skipping "${source.name}": both ${source.tsPath} and ${source.mdcPath} exist — ambiguous canonical source; keep exactly one format`
           );
           definitionsSkipped.push(source.name);
@@ -221,7 +298,7 @@ function makeCursorRulesTsTarget(
             raw = await fs.readFile(source.path, "utf-8");
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
-            onSkip(
+            recordSkip(
               `[compile:cursor-rules-ts] skipping "${source.name}": failed to read ${source.path}: ${reason}`
             );
             definitionsSkipped.push(source.name);
@@ -229,7 +306,7 @@ function makeCursorRulesTsTarget(
           }
           const extracted = extractRuleDefinitionFromMdc(raw, source.path);
           if ("error" in extracted) {
-            onSkip(`[compile:cursor-rules-ts] skipping "${source.name}": ${extracted.error}`);
+            recordSkip(`[compile:cursor-rules-ts] skipping "${source.name}": ${extracted.error}`);
             definitionsSkipped.push(source.name);
             continue;
           }
@@ -249,7 +326,7 @@ function makeCursorRulesTsTarget(
         } catch (error) {
           // Do NOT swallow silently (mt#2182): a broken import is surfaced.
           const reason = error instanceof Error ? error.message : String(error);
-          onSkip(
+          recordSkip(
             `[compile:cursor-rules-ts] skipping "${dirName}": failed to import ${sourcePath}: ${reason}`
           );
           definitionsSkipped.push(dirName);
@@ -258,7 +335,7 @@ function makeCursorRulesTsTarget(
 
         const extracted = extractRuleDefinition(mod, sourcePath);
         if ("error" in extracted) {
-          onSkip(`[compile:cursor-rules-ts] skipping "${dirName}": ${extracted.error}`);
+          recordSkip(`[compile:cursor-rules-ts] skipping "${dirName}": ${extracted.error}`);
           definitionsSkipped.push(dirName);
           continue;
         }
@@ -269,7 +346,7 @@ function makeCursorRulesTsTarget(
         // the one `compile` writes stay in lockstep — otherwise `--check` would
         // always flag the target stale.
         if (rule.name === undefined || dirName !== rule.name) {
-          onSkip(
+          recordSkip(
             `[compile:cursor-rules-ts] skipping "${dirName}": rule name ${
               rule.name === undefined ? "is undefined" : `"${rule.name}"`
             } does not match its directory name`
@@ -281,11 +358,17 @@ function makeCursorRulesTsTarget(
         await emit(dirName, rule);
       }
 
+      // Stale-file removal (SC4). Not reported on the result, matching
+      // `claude-rules.ts` — the shared `MinskyCompileResult` has no field for
+      // it, and widening that contract for one target is not this task's.
+      if (!options.dryRun) await removeOrphanedRuleOutputs(workspacePath, fs, filesWritten);
+
       return {
         target: "cursor-rules-ts",
         filesWritten,
         definitionsIncluded,
         definitionsSkipped,
+        skipReasons,
         content: options.dryRun ? dryRunParts.join("\n\n") : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
       };

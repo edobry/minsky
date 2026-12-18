@@ -39,7 +39,7 @@ minsky setup github-app \
   --repo <your-owner>/<your-repo> \
   --inactive
 
-# Reviewer App (Chinese-wall adversarial reviewer, mt#1073; webhook-driven):
+# Reviewer App (Chinese-wall adversarial reviewer; webhook-driven):
 minsky setup github-app \
   --name minsky-reviewer \
   --repo <your-owner>/<your-repo> \
@@ -90,7 +90,7 @@ Flags:
 - `--name <name>` — required. Also used as file prefix under `~/.config/minsky/`.
 - `--repo <owner/repo>` — required. Owner is matched against the install account during installation lookup.
 - `--permissions <k:v,...>` — optional. Default: `pull_requests:write,contents:write,metadata:read`
-  (`contents:write` is required for `session_commit`'s App-token push, mt#1477/mt#3210/mt#3218).
+  (`contents:write` is required for `session_commit`'s App-token push).
 - `--events <e1,e2,...>` — optional. Default: none.
 - `--webhook-url <url>` — optional. Prefills `hook_attributes.url` in the App manifest. Use this for webhook-driven Apps (reviewer, automation services). Without it, a placeholder URL is submitted (GitHub requires the field).
 - `--inactive` — optional. Creates the App with `hook_attributes.active=false`. Default: active. Use this for Apps that don't need webhooks (the `minsky-ai` implementer App). Note that GitHub's REST API has no endpoint to toggle `active` later, so choose correctly up front — the only remediation is a manual toggle in the App settings UI.
@@ -138,7 +138,7 @@ Update-mode flags:
 - `--execute` — accepted for backward compatibility; has no effect (there is no API call to gate behind it).
 
 **Detecting drift automatically:** `minsky config doctor` also runs this comparison for you when
-a GitHub App service account is configured (mt#3218) — a "GitHub App Permissions" diagnostic
+a GitHub App service account is configured — a "GitHub App Permissions" diagnostic
 reads the App's live permissions the same way and warns with the same settings-URL-plus-specific-permission
 message if anything is missing, without you needing to invoke `--update` by hand.
 
@@ -162,17 +162,16 @@ After the script exits, skip to §4 (configure Minsky). Sections 2 and 3 are aut
    | Contents | Read & write |
    | Metadata | Read-only (auto-included) |
 
-   > **Why Contents is Read & write by default (mt#1477, mt#3210, mt#3218).** `session_commit`'s
+   > **Why Contents is Read & write by default.** `session_commit`'s
    > git push injects the App installation token as an HTTP Authorization header so the push
    > authenticates as the App (pushes authenticated as the App reliably trigger `pull_request`
    > workflows; keychain-credentialed pushes may not). That push needs **Contents: Read & write**
    > to succeed — with `Contents: Read-only`, every App-token push is denied (403 "Permission ...
-   > denied to `<app-slug>`[bot]"), deterministically, regardless of token freshness. This was the
-   > manifest-flow's default for `minsky setup github-app` until mt#3218 (tracked as mt#3210's
-   > upstream cause); it is now `Read & write` in both places. `session_commit` still detects a
+   > denied to `<app-slug>`[bot]"), deterministically, regardless of token freshness. The manifest flow
+   > of `minsky setup github-app` and this UI path both default to `Read & write`. `session_commit` still detects a
    > denial and automatically retries via system keychain credentials as a safety net — so a
    > misconfigured App degrades gracefully rather than surfacing a failed push — but you lose the
-   > App identity and the CI-trigger reliability mt#1477 exists for on that fallback path.
+   > App identity and the CI-trigger reliability that App-token pushes exist for on that fallback path.
    >
    > **Downgrading to Read-only.** If this App only creates PRs and posts reviews via the REST API
    > and never runs `session_commit` against it (e.g. a pure review-only service account),
@@ -182,7 +181,7 @@ After the script exits, skip to §4 (configure Minsky). Sections 2 and 3 are aut
    > at creation time, or change it later at `https://github.com/settings/apps/<slug>/permissions`
    > (the installing account must then accept the new permission set).
    >
-   > **Optional: CI rerun capability (mt#2775).** The permission set above does not include
+   > **Optional: CI rerun capability.** The permission set above does not include
    > Actions. If you want to use `forge_ci_run_rerun` (the MCP/CLI tool that re-runs a GitHub
    > Actions workflow run — see `src/adapters/shared/commands/forge.ts`), also grant **Actions:
    > Read and write** under Repository permissions. This can only be set at creation time or via
@@ -207,11 +206,47 @@ After the script exits, skip to §4 (configure Minsky). Sections 2 and 3 are aut
 2. Choose the account (your personal account or an organization) where the target repository lives.
 3. Select **Only select repositories** and choose the specific repositories you want the bot to access. Minimal scope is recommended.
 4. Click **Install**.
-5. After installation, look at the browser URL. It will be:
+5. After installation, look at the browser URL. For an installation on a **personal account** it
+   will be:
+
    ```
    https://github.com/settings/installations/<INSTALLATION-ID>
    ```
+
    Note the numeric **Installation ID** from the URL.
+
+   This form is verified against GitHub rather than assumed: the installation object returned by
+   `GET /app/installations/{installation_id}` carries an `html_url`, and
+   `bun scripts/verify-installation-settings-url.ts` asserts that Minsky's constructed link equals
+   it. For this project's installation it does (`target_type: User`).
+
+   **For an installation on an organization, the URL is different** — GitHub configures an org
+   installation under that organization's own settings (Settings > Third-party Access > GitHub
+   Apps), and publishes no URL for either case. Take the ID from whatever URL your browser
+   actually shows.
+
+   **You do not need to tell Minsky which case you are in.** The links `minsky setup`
+   emits are read from GitHub's own `html_url` on the installation object, so they are correct for
+   a personal account and an organization alike. The constructed
+   `https://github.com/settings/installations/<ID>` form above is only the fallback, used when
+   that read is unavailable — and it is verified correct for the personal-account case
+   (`bun scripts/verify-installation-settings-url.ts`, which compares it against `html_url`).
+
+### What `minsky setup` does with this ID
+
+Once `github.serviceAccount.installationId` is configured, `minsky setup`'s App-coverage check
+emits the settings page as a **direct link** when a repository is not covered, rather than telling
+you to navigate there:
+
+```
+GitHub App: installation does NOT cover edobry/peezombie.me
+  Pull-request creation will fail with a 404 until this is granted.
+  Grant minsky-ai access at https://github.com/settings/installations/125403046 — pick edobry/peezombie.me under Repository access, then Save.
+```
+
+When no installation ID is configured, it falls back to the navigation path above rather than
+emitting a guessed URL. Both forms name the App slug, so a project with several configured App
+roles (implementer, reviewer) can tell the blocks apart.
 
 ## 3. Store Credentials
 

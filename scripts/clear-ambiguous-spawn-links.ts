@@ -88,6 +88,7 @@
  * @see mt#3992 — a row identity that is total over the table
  */
 import "reflect-metadata";
+import { parseIntFlag } from "./lib/backfill-common";
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
@@ -360,22 +361,6 @@ export function exitCodeFor(outcome: SweepOutcome, options: SweepOptions): numbe
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Parse an integer-valued flag. Throws rather than silently ignoring a malformed
- * value: a typo'd `--limit` that quietly became "no limit" would turn a run
- * intended to be bounded into a full-population mutation.
- */
-export function parseIntFlag(argv: string[], flag: string, minimum: number): number | null {
-  const index = argv.indexOf(flag);
-  if (index === -1) return null;
-  const raw = argv[index + 1];
-  const parsed = Number.parseInt(raw ?? "", 10);
-  if (!Number.isFinite(parsed) || parsed < minimum) {
-    throw new Error(`${flag} expects an integer >= ${minimum}, got: ${raw ?? "(missing)"}`);
-  }
-  return parsed;
-}
 
 /** Group rows by their turn, for reporting in the unit the measurement used. */
 export function groupByTurn<

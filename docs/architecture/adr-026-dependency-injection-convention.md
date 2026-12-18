@@ -6,7 +6,7 @@
 
 ## Context
 
-The July 2026 holistic audit (mt#2607, domain-core survey) flagged that Minsky's domain
+The July 2026 holistic audit (domain-core survey) flagged that Minsky's domain
 code has two dependency-injection idioms in simultaneous use, with no rule governing which
 one new code should follow:
 
@@ -24,21 +24,20 @@ regressing enforcement mechanism (see "Enforcement gap discovered" below).
 
 ### Re-verified counts (2026-07-07)
 
-The mt#2623 spec cited approximate counts from the audit; re-verifying via grep against
-this session's checkout:
+The audit cited approximate counts; re-verifying via grep against
+the checkout:
 
-| Pattern                                         | Spec estimate | Re-verified                                         | Method                                                                                                                                                               |
-| ----------------------------------------------- | ------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Files with `@injectable()` (tsyringe)           | 49            | **49 (exact match)**                                | `grep -rl '@injectable' src packages --include='*.ts'`, excluding tests                                                                                              |
-| Files with a `deps` parameter object            | 67            | **16–35**, depending on match strictness (see note) | strict: `deps\??:\s*\{` (immediate object-literal type) = 16; loose: `deps\?\s*:` (any type after `deps?:`) = 35                                                     |
-| `optionOverride ?? create(...)`-shaped fallback | ~29           | **26–29**                                           | `grep -rlE '(Override\|Deps)\s*\?\?\s*'` = 18 (named-override-variable form); `grep -rlE '\?\?\s*(create\|new )'` = 29 (broader `?? create(...)`/`?? new X()` shape) |
+| Pattern                                         | Audit estimate | Re-verified                                         | Method                                                                                                                                                               |
+| ----------------------------------------------- | -------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Files with `@injectable()` (tsyringe)           | 49             | **49 (exact match)**                                | `grep -rl '@injectable' src packages --include='*.ts'`, excluding tests                                                                                              |
+| Files with a `deps` parameter object            | 67             | **16–35**, depending on match strictness (see note) | strict: `deps\??:\s*\{` (immediate object-literal type) = 16; loose: `deps\?\s*:` (any type after `deps?:`) = 35                                                     |
+| `optionOverride ?? create(...)`-shaped fallback | ~29            | **26–29**                                           | `grep -rlE '(Override\|Deps)\s*\?\?\s*'` = 18 (named-override-variable form); `grep -rlE '\?\?\s*(create\|new )'` = 29 (broader `?? create(...)`/`?? new X()` shape) |
 
 **Note on the deps-param count's variance:** a strict match (an inline object-literal type,
 `deps?: { ... }`) undercounts because many deps-param functions reference a named type alias
 (`deps?: TaskServiceDeps`) rather than an inline literal; a loose match
 (any string containing `deps?:` or `deps:`) overcounts because it also matches non-DI uses
-of the identifier `deps` (e.g., doc comments, unrelated destructured objects). The spec's
-67 is plausible as a manually-curated count and is not contradicted by the grep range — it
+of the identifier `deps` (e.g., doc comments, unrelated destructured objects). The audit's 67 is plausible as a manually-curated count and is not contradicted by the grep range — it
 is not independently re-derivable from a single regex, so this ADR reports the range rather
 than asserting a single re-verified number. This does not affect the decision below, which
 does not depend on the exact count — both idioms are used at a scale (tens of files each)
@@ -47,12 +46,10 @@ that rules out treating either as a rare exception.
 The `optionOverride ?? create(...)` fallback shape is independently confirmed as a real,
 recurring anti-pattern — e.g. `octokitOverride ?? <construct-real-client>` across
 `packages/domain/src/repository/github-{pr-review,labels,workflow-runs,checks-run,
-branch-protection,pr-operations}.ts` (6 files), plus the task-facade instances tracked by
-mt#1024. This is already named as a banned pattern in project memory ("No DI fallbacks" —
+branch-protection,pr-operations}.ts` (6 files), plus the task-facade instances (covered by the task-facade fallback elimination work below). This is already named as a banned pattern in project memory ("No DI fallbacks" —
 `021b612a`): _"Never use `deps?.service ?? createConfiguredService(...)` patterns. Fallbacks
-silently connect tests to real infrastructure and hide missing wiring in new callers."_ This
-ADR promotes that memory to a corpus-level architectural decision (see Decision, point 3)
-and the memory should be considered superseded by this ADR once merged.
+silently connect tests to real infrastructure and hide missing wiring in new callers."_ This ADR promotes that memory to a corpus-level architectural decision (see Decision, point 3),
+and the memory is superseded by this ADR.
 
 ### Community practice (per `/plan-task` gate (l) discipline)
 
@@ -97,34 +94,32 @@ convention:
 - `eslint-rules/no-domain-singleton.js` — bans `export const x = new Y(...)` singleton
   exports in domain code.
 
-Both gate on `filename.includes("/src/domain/")`. **This check has been silently broken
-since the mt#2108 domain-package extraction**, which moved domain code from `src/domain/`
-to `packages/domain/src/`. The substring `/src/domain/` does not occur in
-`packages/domain/src/...` (the path segments are in the opposite order — `domain/src`, not
-`src/domain`) — so both rules have been no-ops for every file under `packages/domain/` since
-mt#2108 landed. `eslint.config.js` applies these rules via a broad `files: ["**/*.ts",
-"**/*.js"]` glob (no directory restriction at the config level), so the rules ARE invoked on
-`packages/domain/src/*.ts` files — they just always return `{}` (no violations) once
-invoked, because the internal path guard never matches. This is fixed in the same PR as
-this ADR (see "Enforcement" below); it is a two-line change per file, not a migration.
+Both gate on the domain layer's path: they match both `/src/domain/` and
+`/packages/domain/src/`. A legacy-only predicate (`filename.includes("/src/domain/")`) would be
+a silent no-op for domain code, because domain code lives in `packages/domain/src/` and the path
+segments are in the opposite order (`domain/src`, not `src/domain`), so the substring never
+occurs. `eslint.config.js` applies these rules via a broad `files: ["**/*.ts", "**/*.js"]` glob
+(no directory restriction at the config level), so the rules are invoked on
+`packages/domain/src/*.ts`; with a legacy-only predicate they would always return `{}` (no
+violations) because the internal path guard never matched. The predicate described under "Enforcement" below is a
+two-line change per file, not a migration.
 
-**Prior art for the fix (mt#2608):** `tests/architecture/di-enforcement.test.ts` — a
-parallel, grep-based enforcement test for the same two invariants — was already
-re-pointed at `packages/domain/src` by mt#2608 (filed to wire the domain-core test estate
-into CI; a sibling mt#2607 child), independently of this ADR. That test's re-pointing
-surfaced the identical violations this ADR's lint-rule fix surfaces, and it resolved them
+**Prior art for the fix:** `tests/architecture/di-enforcement.test.ts` — a
+parallel, grep-based enforcement test for the same two invariants — is pointed at
+`packages/domain/src`. Re-pointing it surfaced the identical violations the lint-rule fix
+surfaces, and it resolved them
 by **allowlisting** `AgentTranscriptService` / `AgentTranscriptIngestService` (with the
 stated rationale: both are constructed directly via `new X(...)` in production code and
 never resolved through the tsyringe container, so `@injectable()` would be dead weight) —
-not by decorating them. This ADR's lint-rule fix follows that established precedent
+not by decorating them. The lint-rule fix follows that precedent
 (allowlist, don't decorate) for consistency between the two enforcement mechanisms, rather
 than introducing a third, independent judgment call.
 
 A third rule, `eslint-rules/no-singleton-reach-in.js`, has a broader
-`allowedFiles`-glob-list that is similarly built against pre-mt#2108 `**/src/domain/...`
-paths. Its blast radius (fixing ~20 allowlist entries, `warn`-severity, not `error`) is
-larger and orthogonal to the DI-convention decision this ADR makes — it's filed as a
-follow-up rather than fixed in this PR (see Consequences).
+`allowedFiles`-glob-list that is built against pre-extraction `**/src/domain/...`
+paths. Its blast radius (~20 allowlist entries, `warn`-severity, not `error`) is
+larger and orthogonal to the DI-convention decision this ADR makes — it is a separate
+follow-up (see Consequences).
 
 ## Decision
 
@@ -156,7 +151,7 @@ fallback anti-pattern that grew in the absence of an explicit rule.**
    "required, visible, test-injectable" property that makes the deps-param idiom safe).
    It silently connects tests to real infrastructure when a caller forgets to inject a
    fake, and it hides missing DI wiring in new callers behind an apparently-working
-   default. This promotes project memory `021b612a` ("No DI fallbacks") from a checklist
+   default. This promotes the project memory "No DI fallbacks" from a checklist
    memory to an architectural decision — **new code must never introduce this shape**;
    existing instances are cleaned up per the migration policy below.
 
@@ -168,24 +163,23 @@ fallback anti-pattern that grew in the absence of an explicit rule.**
    long-lived services. The two-tier split is the correct shape, not a compromise pending
    full migration.
 
-### Migration policy (feeds mt#1024, mt#1804)
+### Migration policy
 
 - **New code**: must follow rules 1–3 above with zero exceptions. This is now a review-time
   and lint-time check (see Enforcement).
-- **Existing fallback-shape violations** (~26–29 sites) are cleaned up by the two tasks the
-  mt#2623 spec named as coordination targets, plus one new follow-up for uncovered sites:
-  - **mt#1024** (TODO) — eliminates the fallback in `src/domain/tasks.ts` facade + the
-    `query-commands.ts`/`mutation-commands.ts` command layer (8 + 4 + 5 functions). Scoped
-    correctly per this ADR's rule 3; no change needed to that task's spec.
-  - **mt#1804** (TODO) — audits `registerXxxTools` MCP-registration-time DI lookups for a
-    _timing_ bug (container resolution before `container.initialize()` completes), which is
-    a distinct but related DI-discipline issue: whichever idiom is used, resolution must
-    happen at dispatch time, not at module-registration time. This ADR notes the
-    relationship but does not change mt#1804's scope.
-  - **New follow-up task** (filed alongside this ADR — see PR body) for the
-    `optionOverride ?? create(...)` fallback sites NOT covered by mt#1024's scope, in
-    particular the 6 `packages/domain/src/repository/github-*.ts` files identified above
-    (`octokitOverride ?? ...`).
+- **Existing fallback-shape violations** (~26–29 sites) are cleaned up by two existing
+  tasks, plus one follow-up for uncovered sites:
+  - **Task-facade fallback elimination** — eliminates the fallback in the
+    `packages/domain/src/tasks.ts` facade + the `query-commands.ts`/`mutation-commands.ts`
+    command layer (8 + 4 + 5 functions). Scoped correctly per this ADR's rule 3.
+  - **MCP registration-timing audit** — audits `registerXxxTools` MCP-registration-time DI
+    lookups for a _timing_ bug (container resolution before `container.initialize()`
+    completes), which is a distinct but related DI-discipline issue: whichever idiom is used,
+    resolution must happen at dispatch time, not at module-registration time. This ADR notes
+    the relationship but does not change that audit's scope.
+  - **Follow-up** for the `optionOverride ?? create(...)` fallback sites NOT covered by the
+    task-facade work, in particular the 6 `packages/domain/src/repository/github-*.ts` files
+    identified above (`octokitOverride ?? ...`).
 - **No big-bang rewrite.** Neither tsyringe-everywhere nor deps-param-everywhere is
   authorized by this ADR; migrating a file between idioms outside the fallback-removal
   scope above requires its own task/justification (per `docs/architecture.md` §6's
@@ -193,28 +187,27 @@ fallback anti-pattern that grew in the absence of an explicit rule.**
 
 ## Enforcement (where new code gets checked)
 
-Two mechanisms, per the mt#2623 acceptance criterion ("review checklist entry or a
-lint-rule follow-up task"):
+Mechanisms (a review checklist entry or a lint-rule follow-up):
 
-1. **Lint-rule fix (this PR).** `eslint-rules/require-injectable.js` and
+1. **Lint-rule fix.** `eslint-rules/require-injectable.js` and
    `eslint-rules/no-domain-singleton.js` are fixed to match both `/src/domain/` (legacy) and
    `packages/domain/src/` (current) paths, restoring their enforcement of rule 1 above on
    the code that actually lives there now. This closes the enforcement gap discovered
    during this audit — not a new capability, a repair of an existing one.
 2. **Documentation at the point a new contributor looks.** `docs/architecture.md` §6
-   ("Dependency Injection") is amended (companion edit, this PR) with the two-tier
+   ("Dependency Injection") is amended with the two-tier
    convention and the banned-fallback rule, cross-referencing this ADR. This is the
    existing canonical reference for "how does DI work here" per CLAUDE.md `§Key
 Architecture`.
-3. **Lint-rule follow-up (filed, not implemented here).** A new ESLint rule generalizing
+3. **Lint-rule follow-up (not implemented by this decision).** A new ESLint rule generalizing
    `no-direct-service-construction.js`'s `BANNED_FACTORIES` pattern-match
    (`x ?? createConfiguredY(...)` / `x?.y ?? new Z(...)`) across all of `src/` and
    `packages/domain/src/`, not just the task-service-specific instances that rule already
-   catches, would give rule 3 the same mechanical enforcement rules 1–2 already have. Filed
-   as a follow-up task rather than implemented in this decision-only PR (see PR body).
+   catches, would give rule 3 the same mechanical enforcement rules 1–2 already have. This is
+   a follow-up rather than part of this decision-only record.
 4. **`no-singleton-reach-in.js` allowlist staleness** (the broader glob-list issue noted
-   above) is filed as a separate follow-up — same root cause (mt#2108 path move) as the
-   fix in this PR, but larger blast radius and orthogonal to this ADR's decision.
+   above) is a separate follow-up — same root cause (the domain-package path move) as the
+   lint-rule fix, but larger blast radius and orthogonal to this ADR's decision.
 
 ## Consequences
 
@@ -223,18 +216,18 @@ Architecture`.
 - A new contributor asking "which DI idiom do I use for this new module?" has an explicit,
   cited answer (this ADR + `docs/architecture.md` §6) instead of inferring from
   inconsistent examples.
-- The tsyringe-enforcement lint rules resume firing on `packages/domain/src/` — the
-  post-mt#2108 domain code, which is where nearly all current development happens.
+- The tsyringe-enforcement lint rules fire on `packages/domain/src/` — the
+  post-extraction domain code, which is where nearly all current development happens.
 - The fallback anti-pattern has a named architectural decision to cite when a reviewer
   flags a new instance, rather than only a checklist memory.
 
 **Harder / committed:**
 
-- The fallback-removal migration (mt#1024, mt#1804, and the new follow-up) is now framed as
+- The fallback-removal migration (the task-facade work, the MCP registration-timing audit, and the follow-up) is framed as
   implementing an ADR-level decision rather than an isolated cleanup, which should raise its
   priority relative to other TODO-status tech debt.
 - A generalized fallback-detecting lint rule (follow-up 3 above) is scoped but not
-  implemented in this PR — until it ships, new fallback instances are only caught by
+  implemented by this decision — until it ships, new fallback instances are only caught by
   review, not mechanically.
 
 **Deferred, not decided here:**
@@ -246,12 +239,12 @@ Architecture`.
 
 ## Cross-references
 
-- **Supersedes (promotes to ADR level):** project memory `021b612a` ("No DI fallbacks").
-- **Feeds:** mt#1024 (DI fallback elimination, task facade), mt#1804 (eager-DI/MCP
-  registration-timing audit).
+- **Supersedes (promotes to ADR level):** the project memory "No DI fallbacks".
+- **Feeds:** the DI fallback elimination (task facade) and the eager-DI/MCP
+  registration-timing audit.
 - **Related:** `eslint-rules/require-injectable.js`, `eslint-rules/no-domain-singleton.js`,
   `eslint-rules/no-direct-service-construction.js`, `eslint-rules/no-singleton-reach-in.js`.
 - **Companion doc edit:** `docs/architecture.md` §6 (Dependency Injection).
-- **Originating audit:** mt#2607 (July 2026 holistic audit), mt#2623 (this task).
-- mt#2108 — domain-package extraction (`src/domain/` → `packages/domain/src/`), the change
+- **Originating audit:** the July 2026 holistic audit (domain-core survey).
+- The domain-package extraction (`src/domain/` → `packages/domain/src/`) is the change
   that silently broke the two lint rules' path filters.

@@ -72,6 +72,7 @@
  * `scripts/verify-cockpit-shell-scroll.ts` (mt#3335/mt#3338), whose CDP shape
  * this follows, and `scripts/verify-conversation-live-tail.ts` (mt#3376/mt#3445).
  */
+import { cdp, evaluate, openTab, sleep } from "./lib/cdp-tab";
 import { preflightCockpit, skip } from "./lib/verify-preflight";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
@@ -113,53 +114,6 @@ try {
 }
 const ROUTE = `${COCKPIT}/driven/${encodeURIComponent(drivenId)}`;
 console.log(`route: ${ROUTE}`);
-
-// --- CDP plumbing (shape follows verify-cockpit-shell-scroll.ts) ----------
-
-type CdpResult = {
-  result?: { value?: string };
-  exceptionDetails?: unknown;
-};
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // --- In-page expressions -------------------------------------------------
 
@@ -344,45 +298,17 @@ async function teardownAll(): Promise<void> {
 
 let ws: WebSocket;
 try {
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(ROUTE)}`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url: ROUTE });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   await teardownAll();
   console.error(`FAIL: ${getLoggableErrorSummary(err)}`);
   process.exit(1);
 }
 
-/**
- * Enable the Runtime domain before evaluating anything (PR #2658 R1).
- *
- * `Runtime.evaluate` does answer without it, which is why the sibling scripts
- * get away with omitting it — but only by falling back to whatever context the
- * target considers default. This script navigates a React SPA and re-measures
- * across an `Emulation.setDeviceMetricsOverride`, so it wants the context
- * lifecycle to be explicit rather than implied. Failing here is a real failure:
- * a target that will not enable Runtime cannot be measured at all.
- */
-try {
-  await cdp(ws, "Runtime.enable");
-} catch (err) {
-  await teardownAll();
-  console.error(`FAIL: could not enable the CDP Runtime domain: ${getLoggableErrorSummary(err)}`);
-  process.exit(1);
-}
+// The Runtime domain is enabled before anything is evaluated (PR #2658 R1):
+// openTab does it, and a target that refuses fails the attach above.
 
 async function checkViewport(
   label: string,

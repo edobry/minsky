@@ -28,6 +28,7 @@
  */
 
 import { spawnSync } from "child_process";
+import { readFileSync } from "fs";
 
 export const LOADED_COMMIT_ENV = "MINSKY_LOADED_COMMIT";
 export const RUN_MODE_ENV = "MINSKY_RUN_MODE";
@@ -137,3 +138,62 @@ export function getSourceFreshness(deps: SourceFreshnessDeps = defaultDeps): Sou
 
   return { loadedCommit, currentHead, bundleFresh, runMode, note };
 }
+
+/** Seams for {@link resolveLoadedBuildCommit}. */
+export interface LoadedBuildCommitDeps {
+  readEnv(name: string): string | undefined;
+  /** Trimmed file contents, or null when the file cannot be read. */
+  readFile(path: string): string | null;
+  /** Trimmed HEAD sha of the checkout containing `cwd`, or null. */
+  gitRevParseHead(cwd: string): string | null;
+}
+
+/**
+ * The commit the RUNNING code was built from (mt#5336), for `/health`'s
+ * `commit` field, which deploy verification compares against a merge.
+ *
+ * The checkout's HEAD is NOT that commit whenever a bundle is served: the
+ * launcher (`scripts/cli-entry.ts`) imports the existing `dist/minsky.js` even
+ * when a rebuild failed, so HEAD can name a merge the process does not contain.
+ * In order:
+ *
+ * 1. Launched through `cli-entry.ts` (`MINSKY_RUN_MODE` set): the launcher's
+ *    record — the build stamp for a bundle, the load-time HEAD for source.
+ *    An empty record means unknown.
+ * 2. A bundle started directly (module directory is `dist/`): that bundle's
+ *    `.build-stamp`, or unknown when it has none.
+ * 3. A direct source launch: the checkout's HEAD, which is what was loaded.
+ *
+ * Returns null when unknown; the caller omits the field rather than guess.
+ */
+export function resolveLoadedBuildCommit(
+  moduleDir: string,
+  deps: LoadedBuildCommitDeps
+): string | null {
+  const nonEmpty = (value: string | null | undefined): string | null => {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : null;
+  };
+  if (deps.readEnv(RUN_MODE_ENV)) {
+    return nonEmpty(deps.readEnv(LOADED_COMMIT_ENV));
+  }
+  const normalized = moduleDir.replace(/[\\/]+$/, "");
+  if (/[\\/]dist$/.test(normalized)) {
+    return nonEmpty(deps.readFile(`${normalized}/.build-stamp`));
+  }
+  return nonEmpty(deps.gitRevParseHead(moduleDir));
+}
+
+/** Production seams for {@link resolveLoadedBuildCommit}. */
+export const defaultLoadedBuildCommitDeps: LoadedBuildCommitDeps = {
+  readEnv: (name) => process.env[name],
+  readFile: (path) => {
+    try {
+      return String(readFileSync(path, "utf8")).trim();
+    } catch {
+      // intentional-swallow: a missing build stamp means the bundle's commit is unknown, which the caller reports by omitting it.
+      return null;
+    }
+  },
+  gitRevParseHead: uncachedGitRevParseHead,
+};

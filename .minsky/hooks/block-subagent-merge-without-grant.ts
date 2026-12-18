@@ -59,6 +59,7 @@
 // @see .minsky/rules/hook-files.mdc "Subagent Merge Capability Guard"
 
 import { readInput, writeOutput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { resolveMergeGateTaskId } from "./merge-gate-task-resolution";
 import { getMergeGrantStorePath, readGrantStore, findValidGrant } from "./merge-grant-store";
@@ -114,8 +115,7 @@ export function resolveTaskIdFromInput(input: ToolHookInput): string | null {
 export const MERGE_GRANT_OVERRIDE_ENV = "MINSKY_SKIP_MERGE_GRANT_CHECK";
 
 function isOverrideActive(): boolean {
-  const val = process.env[MERGE_GRANT_OVERRIDE_ENV]?.toLowerCase();
-  return val === "1" || val === "true" || val === "yes";
+  return isTruthyEnvValue(process.env[MERGE_GRANT_OVERRIDE_ENV]);
 }
 
 // ---------------------------------------------------------------------------

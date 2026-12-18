@@ -26,6 +26,7 @@ import type { UnrenderedField } from "./unrendered-result-fields";
 import { CANARY_MODE_ENV, findRepoRoot, DEFAULT_FS, execWithPath } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /** Cap on fields rendered into the warning; overflow is always stated. */
 export const MAX_REPORTED_FIELDS = 6;
@@ -34,8 +35,7 @@ export const MAX_REPORTED_FIELDS = 6;
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_UNRENDERED_RESULT_FIELD_SCAN";
 
 function isOverridden(): boolean {
-  const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(process.env[OVERRIDE_ENV_VAR]);
 }
 
 /**
@@ -98,7 +98,7 @@ export async function run(
 ): Promise<GuardOutcome | null> {
   if (isOverridden()) return null;
 
-  const base = { ts: new Date().toISOString(), sessionId: input.session_id ?? null };
+  const base = { timestamp: new Date().toISOString(), sessionId: input.session_id ?? null };
 
   // Canary isolation (mt#3824 R2): a canary must never depend on the state of a
   // real working tree, and whether the canary process has one is environment

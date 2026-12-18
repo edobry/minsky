@@ -1,27 +1,27 @@
 # Guessed-Session-Path Guard
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Detail extracted from `.minsky/rules/hook-files.mdc` — cross-references and worked examples
+> for this hook/guard. The compiled rule corpus carries only a terse index entry; this file is the
+> durable detail.
 
 A PreToolUse hook on `Bash` and `mcp__minsky__session_exec` that scans the
 tool's string inputs for absolute paths of the form
 `.../state/minsky/sessions/<id>/...` whose directory does not exist on disk,
-and denies the call. This is the symptom-tier structural fix (mt#2195) for the
+and denies the call. This is the symptom-tier structural fix for the
 guessed-session-path class: an agent constructs a plausible `sessionId` (and the
 workspace path under it) before `session_start` has returned the real one, then
 references it in dependent `cd` / file commands that all fail with raw
 `cd: no such file or directory` errors after wasted turns.
 
-**Hook file:** `.claude/hooks/check-guessed-session-path.ts` — as of mt#2650, this is the
+**Hook file:** `.claude/hooks/check-guessed-session-path.ts` — the
 ADR-028 Phase 1 pilot guard: it runs through the guard-dispatcher framework (see "Guard-
 Dispatcher Framework (ADR-028 Phase 1)" above) rather than as its own standalone
 `settings.json` registration/process. The file exports both a `run(input, ctx)` pure
 function (the dispatcher-compatible entry point, registered in
-`.minsky/hooks/registry.ts`'s `GUARD_REGISTRY`) and its original standalone `if
-(import.meta.main)` block (kept for direct CLI invocation — unchanged). The behavioral
+`.minsky/hooks/registry.ts`'s `GUARD_REGISTRY`) and a standalone `if
+(import.meta.main)` block (kept for direct CLI invocation). The behavioral
 contract below (detection logic, denial message, override) is identical either way; only the
-process that invokes it changed.
+process that invokes it differs.
 
 **How it works:**
 
@@ -53,23 +53,21 @@ timestamp.
 **Env-var registration:** `MINSKY_SKIP_SESSION_PATH_CHECK` is registered in
 `HOOK_ONLY_ENV_VARS` at
 `packages/domain/src/configuration/sources/environment.ts` per the
-`custom/no-unregistered-minsky-env-var` ESLint rule (mt#1788). The override
+`custom/no-unregistered-minsky-env-var` ESLint rule. The override
 env-var name's source of truth lives in the hook file as the exported constant
 `OVERRIDE_ENV_VAR` so the hook, test, and this rule cannot drift.
 
-**Originating incident:** mt#2191 implementation (2026-05-31, memory
-`30f5d164` R1): the agent batched `session_start` with ~10 dependent
+**Failure mode guarded against:** the agent batches `session_start` with ~10 dependent
 `Bash` / `session_edit_file` calls referencing a guessed session path
-(`f8a1e6d2-…`; the real session was `c49993dd-…`). Every guessed-path call
-failed or was cancelled; this guard catches the class at the first call.
+(e.g. `f8a1e6d2-…` when the real session is `c49993dd-…`). Every guessed-path call
+fails or is cancelled; this guard catches the class at the first call.
 
 **Cross-references:**
 
-- mt#2195 — this guard's tracking task
-- mt#2199 — always-injected "one pipeline step per turn" rule (root tier of
-  the same failure family)
-- mt#2197 — pre-narration / fabricated-outcome detector hook (sibling symptom)
+- The always-injected "one pipeline step per turn" rule — root tier of
+  the same failure family
+- The pre-narration / fabricated-outcome detector hook — sibling symptom
 - `.claude/hooks/block-git-gh-cli.ts` — PreToolUse deny-class convention this
   hook mirrors
-- mt#1788 — ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration contract
-  this hook's override env-var conforms to)
+- The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var
+  registration contract this hook's override env-var conforms to)

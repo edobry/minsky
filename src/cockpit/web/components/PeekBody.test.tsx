@@ -256,9 +256,8 @@ describe("AT1 — each type mt#4069 added renders its real body", () => {
 
 describe("AT1 — the open-as-page placeholder is retired", () => {
   test("no routable type renders the placeholder copy", () => {
-    // A source-level complement to the render tests above: the string the
-    // placeholder used is gone, so re-introducing it for a type that now has a
-    // body would be a visible edit rather than a silent regression.
+    // The render tests cover individual types. Guard every route against
+    // bringing back the retired placeholder copy or component.
     const source = require("node:fs").readFileSync(
       require("node:url").fileURLToPath(new URL("./PeekBody.tsx", import.meta.url)),
       "utf8"

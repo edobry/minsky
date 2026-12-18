@@ -186,6 +186,104 @@ try {
     throw new Error("installed bin did not print a version");
   }
 
+  // ── 4a. The bin runs the command a new user runs FIRST (mt#5063) ────────────
+  //
+  // `--version` is not a sufficient smoke: it returns before the command tree is
+  // built, so it never touches the tokenizer. The published 0.2.0 passed this
+  // whole job while `minsky --help` exited 1 with `Missing tiktoken_bg.wasm` for
+  // every user — the bundler had baked the CI runner's `__dirname` into
+  // tiktoken's wasm lookup.
+  //
+  // `--help` costs one more spawn and traverses the full command tree, which is
+  // what makes it able to fail. This is the assertion whose absence let a broken
+  // first command ship past a green pack-install check.
+  const localHelp = run(localBin, ["--help"], { cwd: localDir });
+  if (
+    !record(
+      "installed bin runs --help (the first command a new user runs)",
+      localHelp.ok && localHelp.stdout.includes("Usage:"),
+      localHelp.ok ? lastLine(localHelp.stdout) || "(no output)" : lastLine(localHelp.stderr)
+    )
+  ) {
+    throw new Error("installed bin could not run --help");
+  }
+
+  // ── 4b. The TOKENIZER resolves and works from the installed package (mt#5063 SC3) ─
+  //
+  // `--help` proves the tokenizer no longer breaks BOOT; it does not prove the
+  // tokenizer WORKS, because mt#5063 externalised it and `--help` never reaches
+  // it. Those are opposite failure modes and one check cannot cover both: an
+  // `--external` package that is not installed fails at the point of USE, which
+  // is silent until something tokenizes.
+  //
+  // So exercise the dependency the way a real consumer does — resolve it from
+  // the installed tree and actually encode. Written to a file and run with
+  // `bun`, so it exercises MODULE RESOLUTION from `localDir` rather than this
+  // script's own.
+  const tokenizerProbe = join(localDir, "verify-tokenizer.ts");
+  writeFileSync(
+    tokenizerProbe,
+    [
+      "const { get_encoding } = await import('tiktoken');",
+      "const enc = get_encoding('cl100k_base');",
+      "const n = enc.encode('hello world').length;",
+      "enc.free();",
+      "if (n < 1) throw new Error('tokenizer returned no tokens');",
+      "console.log('tokens=' + n);",
+    ].join("\n"),
+    "utf8"
+  );
+  const tokenizerRun = run("bun", [tokenizerProbe], { cwd: localDir });
+  if (
+    !record(
+      "tokenizer resolves and encodes from the installed package",
+      tokenizerRun.ok && /tokens=\d+/.test(tokenizerRun.stdout),
+      tokenizerRun.ok
+        ? lastLine(tokenizerRun.stdout) || "(no output)"
+        : lastLine(tokenizerRun.stderr)
+    )
+  ) {
+    throw new Error("tokenizer did not resolve from the installed package");
+  }
+
+  // ── 4c. typescript resolves from the installed package (mt#5067) ────────────
+  //
+  // Same shape as 4b, for the second externalised package. typescript is a
+  // DECLARED peer (`peerDependencies.typescript: 5.8.3`), which bun and npm≥7
+  // auto-install — but "declared" is a manifest claim, and this is the run that
+  // checks it against the tree a consumer actually gets. If typescript ever
+  // stops arriving alongside the package, `--external typescript` turns into a
+  // point-of-use failure inside `context generate --components error-context`
+  // instead of a build-time one, and this is the only check that would see it.
+  //
+  // `getDefaultLibFilePath` is asserted too: it walks from typescript's OWN
+  // `__filename`, which is the lookup the bundled copy pinned to the build host.
+  // Resolved from the consumer's tree it must point at a lib file that exists.
+  const typescriptProbe = join(localDir, "verify-typescript.ts");
+  writeFileSync(
+    typescriptProbe,
+    [
+      "const ts = await import('typescript');",
+      "const { existsSync } = await import('fs');",
+      "const lib = ts.getDefaultLibFilePath({ target: ts.ScriptTarget.ES2020 });",
+      "if (!existsSync(lib)) throw new Error('default lib not found at ' + lib);",
+      "console.log('typescript=' + ts.version + ' lib=' + lib);",
+    ].join("\n"),
+    "utf8"
+  );
+  const typescriptRun = run("bun", [typescriptProbe], { cwd: localDir });
+  if (
+    !record(
+      "typescript resolves from the installed package, with its lib files",
+      typescriptRun.ok && /typescript=\d+\.\d+\.\d+ lib=/.test(typescriptRun.stdout),
+      typescriptRun.ok
+        ? lastLine(typescriptRun.stdout) || "(no output)"
+        : lastLine(typescriptRun.stderr)
+    )
+  ) {
+    throw new Error("typescript did not resolve from the installed package");
+  }
+
   // ── 4b. Apply migrations against a real Postgres, from the INSTALLED layout ─
   // (mt#3887) Falsifies the `meta/*_snapshot.json` exclusion by running, not by reading
   // drizzle's docs. Env-gated: a throwaway Postgres isn't always available locally, so this

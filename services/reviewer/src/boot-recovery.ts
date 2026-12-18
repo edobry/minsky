@@ -67,9 +67,11 @@
  *
  * ## Scope
  *
- * Recovery covers `pull_request` webhook events only (opened / synchronize /
- * reopened — the events `handlePullRequestEvent` in server.ts dispatches to
- * `startDetachedReview`). `issue_comment` (/review, /resolve) command
+ * Recovery covers the same `pull_request` actions as the live webhook handler.
+ * Deliveries with any other action are recorded too and
+ * have no review to recover; they are marked `skipped`. A review-triggering
+ * delivery is also skipped when the pull request is closed, when its head has
+ * moved, or when that head has been reviewed since the delivery arrived. `issue_comment` (/review, /resolve) command
  * recovery is out of scope for mt#2799 (see its spec's Scope section) —
  * those commands are operator-triggered and re-issuing them is cheap; the
  * durability gap this task closes is specifically "a GitHub-delivered PR
@@ -86,8 +88,13 @@ import {
   type WebhookOutcome,
 } from "./db/schemas/webhook-events-schema";
 import { updateOutcome, extractPgErrorContext } from "./webhook-events";
+import { recordReviewFailure } from "./failure-alert";
+import type { AskEmitter } from "./ask-emitter";
 import { runReview, type RunReviewDeps, type ReviewResult } from "./review-worker";
+import { createOctokit, getAppIdentity } from "./github-client";
 import { log } from "./logger";
+import { withTimeout } from "./with-timeout";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -131,6 +138,30 @@ export function loadBootRecoveryConfig(): BootRecoveryConfig {
 // ---------------------------------------------------------------------------
 // Row → recovery-target extraction
 // ---------------------------------------------------------------------------
+
+/**
+ * The `pull_request` actions that start a review (the handlers server.ts registers).
+ * Every `pull_request` delivery is recorded, whatever its action; a `labeled`, `edited`
+ * or `closed` delivery never had a review to interrupt.
+ */
+export const READY_FOR_REVIEW = "ready_for_review";
+export const REVIEW_TRIGGER_ACTIONS = [
+  "opened",
+  "synchronize",
+  "reopened",
+  READY_FOR_REVIEW,
+] as const;
+
+/** The stored event's `action`, or undefined when the body carries none. */
+export function eventAction(row: WebhookEventRecord): string | undefined {
+  const action = (row.body as { action?: unknown } | null)?.action;
+  return typeof action === "string" ? action : undefined;
+}
+
+export function isReviewTriggerEvent(row: WebhookEventRecord): boolean {
+  const action = eventAction(row);
+  return REVIEW_TRIGGER_ACTIONS.some((trigger) => trigger === action);
+}
 
 /** Minimal shape read out of a persisted pull_request webhook body. */
 interface RecoverablePullRequestBody {
@@ -188,6 +219,201 @@ export function extractRecoveryTarget(row: WebhookEventRecord): RecoveryTarget |
 }
 
 // ---------------------------------------------------------------------------
+// Is the interrupted review still worth running?
+// ---------------------------------------------------------------------------
+
+export interface PullRequestState {
+  state: "open" | "closed";
+  draft: boolean;
+  headSha: string;
+}
+
+export async function readPullRequestState(
+  octokit: Awaited<ReturnType<typeof createOctokit>>,
+  coordinates: { owner: string; repo: string; pull_number: number },
+  signal?: AbortSignal
+): Promise<PullRequestState> {
+  const { data } = await octokit.rest.pulls.get({ ...coordinates, request: { signal } });
+  return {
+    state: data.state === "open" ? "open" : "closed",
+    draft: data.draft === true,
+    headSha: data.head.sha,
+  };
+}
+
+export interface PullRequestSnapshot extends PullRequestState {
+  /**
+   * When the reviewer last submitted a review that GitHub reports on `headSha`, or null.
+   * GitHub can change the commit a review is reported on after it was submitted, so the
+   * commit alone does not show the head was reviewed; the time is compared as well.
+   */
+  lastOwnReviewAtHead: Date | null;
+}
+
+/** Looks one pull request up: its state, its current head, and the reviewer's last review there. */
+export type PullRequestLookup = (
+  pullRequest: { owner: string; repo: string; prNumber: number },
+  signal?: AbortSignal
+) => Promise<PullRequestSnapshot>;
+
+/** One skipped event, as reported to `RecoveryChecks.onSkip` and to the log. */
+export interface RecoverySkip {
+  deliveryId: string;
+  reason: RecoverySkipReason | "not_a_review_event";
+  action: string | null;
+  prNumber: number | null;
+  headSha: string | null;
+}
+
+export interface RecoveryChecks {
+  /**
+   * Checks each interrupted review against the current pull request. Without a
+   * lookup, groups containing readiness events remain pending.
+   */
+  lookupPullRequest?: PullRequestLookup;
+  /** Called once per skipped event. For tests and diagnostics. */
+  onSkip?: (skip: RecoverySkip) => void;
+}
+
+export function staleReviewReason(snapshot: PullRequestState, headSha: string) {
+  if (snapshot.state !== "open") return "pr_closed";
+  if (snapshot.draft) return "pr_draft";
+  if (snapshot.headSha !== headSha) return "head_superseded";
+  return null;
+}
+
+export type RecoverySkipReason =
+  | NonNullable<ReturnType<typeof staleReviewReason>>
+  | "already_reviewed";
+
+/**
+ * Decide whether an interrupted review should still run.
+ *
+ * - `pr_closed`: merged or closed; nobody can act on a review.
+ * - `pr_draft`: the author has withdrawn the pull request from review.
+ * - `head_superseded`: the pull request has moved on; the newer head has its own event.
+ * - `already_reviewed`: the reviewer submitted a review on this head after the event
+ *   arrived, so the work was done by another path (a retrigger, the sweeper).
+ */
+export function recoverySkipReason(
+  target: RecoveryTarget,
+  eventReceivedAt: Date,
+  snapshot: PullRequestSnapshot
+): RecoverySkipReason | null {
+  const stale = staleReviewReason(snapshot, target.headSha);
+  if (stale) return stale;
+  if (
+    snapshot.lastOwnReviewAtHead !== null &&
+    snapshot.lastOwnReviewAtHead.getTime() >= eventReceivedAt.getTime()
+  ) {
+    return "already_reviewed";
+  }
+  return null;
+}
+
+/** The production lookup: the pull request and the reviewer's own reviews, from GitHub. */
+export function createGithubPullRequestLookup(config: ReviewerConfig): PullRequestLookup {
+  let shared: Promise<{ octokit: Awaited<ReturnType<typeof createOctokit>>; login: string }>;
+  const client = () => {
+    shared ??= Promise.all([createOctokit(config), getAppIdentity(config)]).then(
+      ([octokit, identity]) => ({ octokit, login: identity.login.toLowerCase() })
+    );
+    return shared;
+  };
+
+  return async (pullRequest, signal) => {
+    const { octokit, login } = await client();
+    const coordinates = {
+      owner: pullRequest.owner,
+      repo: pullRequest.repo,
+      pull_number: pullRequest.prNumber,
+    };
+    const pr = await readPullRequestState(octokit, coordinates, signal);
+    if (pr.state !== "open" || pr.draft) {
+      return { ...pr, lastOwnReviewAtHead: null };
+    }
+
+    const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
+      ...coordinates,
+      per_page: 100,
+      request: { signal },
+    });
+    let last: Date | null = null;
+    for (const review of reviews) {
+      if ((review.user?.login?.toLowerCase() ?? "") !== login) continue;
+      if (review.state === "DISMISSED" || review.commit_id !== pr.headSha) continue;
+      if (!review.submitted_at) continue;
+      const submitted = new Date(review.submitted_at);
+      if (last === null || submitted > last) last = submitted;
+    }
+    return { ...pr, lastOwnReviewAtHead: last };
+  };
+}
+
+export interface RecoveryCandidate {
+  row: WebhookEventRecord;
+  target: RecoveryTarget;
+}
+
+function pullRequestKey(target: RecoveryTarget): string {
+  return `${target.owner}/${target.repo}#${target.prNumber}`;
+}
+
+function newestOf(candidates: RecoveryCandidate[]): RecoveryCandidate | undefined {
+  return candidates.reduce<RecoveryCandidate | undefined>(
+    (best, candidate) =>
+      best === undefined || candidate.row.receivedAt.getTime() > best.row.receivedAt.getTime()
+        ? candidate
+        : best,
+    undefined
+  );
+}
+
+/**
+ * From one pull request's interrupted events, choose the one to review, if any.
+ *
+ * With a snapshot, the choice is the event for the pull request's CURRENT head, whatever
+ * order the events arrived in: GitHub does not promise delivery in push order, so the
+ * newest-received event may describe an older head. Without a snapshot (no lookup, or it
+ * failed), fall back to the newest event unless readiness is still unverified.
+ */
+export function chooseRecovery(
+  candidates: RecoveryCandidate[],
+  snapshot: PullRequestSnapshot | null
+): { review: RecoveryCandidate | null; skips: Array<[RecoveryCandidate, RecoverySkipReason]> } {
+  const skips: Array<[RecoveryCandidate, RecoverySkipReason]> = [];
+  if (snapshot === null) {
+    // The author may have returned to draft without changing the head. Leave
+    // these deliveries non-terminal so a later recovery can check GitHub again.
+    if (candidates.some(({ row }) => eventAction(row) === READY_FOR_REVIEW)) {
+      return { review: null, skips };
+    }
+    const review = newestOf(candidates) ?? null;
+    for (const candidate of candidates) {
+      if (candidate !== review) skips.push([candidate, "head_superseded"]);
+    }
+    return { review, skips };
+  }
+  if (snapshot.state !== "open") {
+    return { review: null, skips: candidates.map((candidate) => [candidate, "pr_closed"]) };
+  }
+
+  const atHead = candidates.filter((candidate) => candidate.target.headSha === snapshot.headSha);
+  const chosen = newestOf(atHead) ?? null;
+  for (const candidate of candidates) {
+    if (candidate !== chosen) skips.push([candidate, "head_superseded"]);
+  }
+  if (chosen === null) return { review: null, skips };
+
+  const reason = recoverySkipReason(chosen.target, chosen.row.receivedAt, snapshot);
+  if (reason !== null) {
+    skips.push([chosen, reason]);
+    return { review: null, skips };
+  }
+  return { review: chosen, skips };
+}
+
+// ---------------------------------------------------------------------------
 // Recovery pass
 // ---------------------------------------------------------------------------
 
@@ -218,7 +444,14 @@ export async function recoverPendingReviews(
   config: ReviewerConfig,
   recoveryCfg: BootRecoveryConfig,
   runReviewFn: RunReviewFn = runReview,
-  deps: RunReviewDeps = {}
+  deps: RunReviewDeps = {},
+  // mt#4881: operator alerting for recovered reviews that fail. A separate
+  // parameter rather than a field on `deps` — `RunReviewDeps` is forwarded
+  // wholesale into `runReview`, and the emitter is this module's concern, not
+  // the worker's. Optional: when absent, `recordReviewFailure` still writes the
+  // outcome row and logs that no emitter was wired.
+  askEmitter?: AskEmitter,
+  checks: RecoveryChecks = {}
 ): Promise<BootRecoveryResult> {
   if (!recoveryCfg.enabled) {
     log.info("boot_recovery.disabled", { event: "boot_recovery.disabled" });
@@ -255,8 +488,41 @@ export async function recoverPendingReviews(
 
   let dispatched = 0;
   let malformed = 0;
+  let skipped = 0;
 
+  // A skipped row gets a terminal outcome so the next boot does not find it again.
+  const skip = (
+    row: WebhookEventRecord,
+    reason: RecoverySkip["reason"],
+    target?: RecoveryTarget
+  ) => {
+    skipped++;
+    const info: RecoverySkip = {
+      deliveryId: row.deliveryId,
+      reason,
+      action: eventAction(row) ?? null,
+      prNumber: target?.prNumber ?? null,
+      headSha: target?.headSha ?? null,
+    };
+    log.info("boot_recovery.skip", {
+      event: "boot_recovery.skip",
+      delivery_id: info.deliveryId,
+      reason: info.reason,
+      action: info.action,
+      pr: info.prNumber,
+      head_sha: info.headSha,
+      ...(target ? { owner: target.owner, repo: target.repo } : {}),
+    });
+    checks.onSkip?.(info);
+    void updateOutcome(db, row.deliveryId, "skipped");
+  };
+
+  const byPullRequest = new Map<string, RecoveryCandidate[]>();
   for (const row of rows) {
+    if (!isReviewTriggerEvent(row)) {
+      skip(row, "not_a_review_event");
+      continue;
+    }
     const target = extractRecoveryTarget(row);
     if (!target) {
       malformed++;
@@ -267,7 +533,33 @@ export async function recoverPendingReviews(
       });
       continue;
     }
+    const key = pullRequestKey(target);
+    byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), { row, target }]);
+  }
 
+  // Each pull request has an independent timeout. chooseRecovery handles
+  // missing snapshots, including the stricter policy for readiness events.
+  const snapshotFor = async (
+    candidates: RecoveryCandidate[]
+  ): Promise<PullRequestSnapshot | null> => {
+    const lookup = checks.lookupPullRequest;
+    const first = candidates[0];
+    if (!lookup || !first) return null;
+    try {
+      return await withTimeout("boot_recovery.lookup", config.githubTimeoutMs, (signal) =>
+        lookup(first.target, signal)
+      );
+    } catch (err: unknown) {
+      log.warn("boot_recovery.lookup_failed", {
+        event: "boot_recovery.lookup_failed",
+        pr: first.target.prNumber,
+        error: getLoggableErrorSummary(err),
+      });
+      return null;
+    }
+  };
+
+  const dispatch = ({ row, target }: RecoveryCandidate): void => {
     const recoveredDeliveryId = `recovered-${row.deliveryId}`;
 
     log.info("boot_recovery.dispatch", {
@@ -326,17 +618,26 @@ export async function recoverPendingReviews(
               ? "skipped"
               : "failed_at_reviewer";
 
-        void updateOutcome(
-          db,
-          row.deliveryId,
-          outcome,
-          outcome === "failed_at_reviewer"
-            ? {
-                message: result.reason ?? "recovered review did not complete with status=reviewed",
-                stage: "boot_recovery",
-              }
-            : undefined
-        );
+        if (outcome === "failed_at_reviewer") {
+          // mt#4881: same outcome write as before, plus the operator alert.
+          // 33 of the measured 88 failures carry stage "boot_recovery" — a seam
+          // that only covered server.ts would leave ~38% of the class dark.
+          void recordReviewFailure(
+            db,
+            {
+              owner: target.owner,
+              repo: target.repo,
+              prNumber: target.prNumber,
+              headSha: target.headSha,
+              deliveryId: row.deliveryId,
+              stage: "boot_recovery",
+              message: result.reason ?? "recovered review did not complete with status=reviewed",
+            },
+            { askEmitter }
+          );
+        } else {
+          void updateOutcome(db, row.deliveryId, outcome);
+        }
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
@@ -346,20 +647,39 @@ export async function recoverPendingReviews(
           original_delivery_id: row.deliveryId,
           error: message,
         });
-        void updateOutcome(db, row.deliveryId, "failed_at_reviewer", {
-          message,
-          stage: "boot_recovery",
-        });
+        // mt#4881: the thrown half of the boot-recovery path.
+        void recordReviewFailure(
+          db,
+          {
+            owner: target.owner,
+            repo: target.repo,
+            prNumber: target.prNumber,
+            headSha: target.headSha,
+            deliveryId: row.deliveryId,
+            stage: "boot_recovery",
+            message,
+          },
+          { askEmitter }
+        );
       });
 
     dispatched++;
-  }
+  };
+
+  await Promise.all(
+    [...byPullRequest.values()].map(async (candidates) => {
+      const { review, skips } = chooseRecovery(candidates, await snapshotFor(candidates));
+      for (const [candidate, reason] of skips) skip(candidate.row, reason, candidate.target);
+      if (review !== null) dispatch(review);
+    })
+  );
 
   log.info("boot_recovery.completed", {
     event: "boot_recovery.completed",
     candidates: rows.length,
     dispatched,
     malformed,
+    skipped,
   });
 
   return { candidates: rows.length, dispatched, malformed };

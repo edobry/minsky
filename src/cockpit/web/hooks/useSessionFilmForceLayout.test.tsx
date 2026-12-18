@@ -37,11 +37,13 @@ function ev(overrides: Partial<SemanticEvent> = {}): SemanticEvent {
 function Probe({ reducedMotion }: { reducedMotion: boolean }) {
   const events: SemanticEvent[] = [ev()];
   const world = foldEvents(events, events.length - 1);
-  const staticLayout = computeStageLayout(world, events[0]?.tStart ?? "", DEFAULT_SESSION_FILM_CONFIG);
-  const live = useSessionFilmForceLayout(staticLayout, DEFAULT_SESSION_FILM_CONFIG, reducedMotion);
-  return (
-    <div data-testid="probe" data-node-count={live.nodes.length} data-home-x={live.homeX} />
+  const staticLayout = computeStageLayout(
+    world,
+    events[0]?.tStart ?? "",
+    DEFAULT_SESSION_FILM_CONFIG
   );
+  const live = useSessionFilmForceLayout(staticLayout, DEFAULT_SESSION_FILM_CONFIG, reducedMotion);
+  return <div data-testid="probe" data-node-count={live.nodes.length} data-home-x={live.homeX} />;
 }
 
 describe("useSessionFilmForceLayout — React wiring (mt#3231 SC 4)", () => {
@@ -60,7 +62,11 @@ describe("useSessionFilmForceLayout — React wiring (mt#3231 SC 4)", () => {
   test("returns a StageLayout-shaped value with the SAME node count as the static input", () => {
     const events: SemanticEvent[] = [ev()];
     const world = foldEvents(events, events.length - 1);
-    const staticLayout = computeStageLayout(world, events[0]?.tStart ?? "", DEFAULT_SESSION_FILM_CONFIG);
+    const staticLayout = computeStageLayout(
+      world,
+      events[0]?.tStart ?? "",
+      DEFAULT_SESSION_FILM_CONFIG
+    );
     render(<Probe reducedMotion={true} />);
     const probe = screen.getByTestId("probe");
     expect(Number(probe.getAttribute("data-node-count"))).toBe(staticLayout.nodes.length);

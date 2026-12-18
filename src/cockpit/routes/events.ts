@@ -11,6 +11,7 @@
  * warmup waits for channel subscriptions instead of missing them.
  */
 import { hasListenCapableSqlConnection } from "@minsky/domain/persistence/types";
+import { assertTestEnv } from "@minsky/domain/utils/test-only-seam";
 import { randomUUID } from "crypto";
 import type express from "express";
 import { log } from "@minsky/shared/logger";
@@ -160,13 +161,6 @@ function dropSseBrokerOnEpochChange(): void {
  * Null = use the real `getCachedPersistenceProvider`.
  */
 let _providerFactoryOverride: (() => Promise<unknown>) | null = null;
-
-/** Throw when a test-only seam is called outside bun:test (PR #1860 R1). */
-function assertTestEnv(seam: string): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(`${seam} is test-only (NODE_ENV=${process.env.NODE_ENV ?? "unset"})`);
-  }
-}
 
 /** Test-only: override the persistence-provider factory. Never call outside tests. */
 export function __setSseBrokerProviderFactoryForTests(
@@ -406,6 +400,22 @@ export function mountEventsRoutes(app: express.Express, opts: EventsRoutesOption
    *
    * Returns 400 if topics param is malformed. Returns 503 if the SSE broker
    * is unavailable (no Postgres connection).
+   *
+   * ## Deliberately NOT project-scoped (mt#4727)
+   *
+   * This is a broker-wide push channel: every connected browser tab
+   * subscribes to the SAME `SseBroker` ring buffer of raw Postgres NOTIFY
+   * payloads, filtered only by topic (channel name), not by row content. Most
+   * publishers (attention-window open/close, dispatch events, etc.) carry no
+   * project attribution in their payload at all, so there is no field to
+   * filter on without first auditing and amending every publisher — a
+   * cross-cutting change out of scope here (this task's Scope section
+   * excludes "structural middleware enforcement", which this would be a
+   * special case of). Per-widget polling reads (attention.ts, task-list.ts,
+   * etc.) already apply `?project=` on their own payload; the SSE feed is
+   * the transport that tells them WHEN to re-poll, not a second copy of
+   * their data, so an unscoped feed does not itself leak cross-project
+   * content. See this task's spec `## Outcome` for the recorded decision.
    */
   app.get("/api/events", async (req, res) => {
     // Resolve broker (override in tests, or lazy-init the real one)

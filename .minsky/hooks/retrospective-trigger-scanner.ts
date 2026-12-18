@@ -27,7 +27,7 @@
 //      `./dispatch-userpromptsubmit.ts`; `main()` / the CLI entrypoint below
 //      is unchanged.
 
-import { readInput, findRepoRoot } from "./types";
+import { readInput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -53,8 +53,7 @@ import type { TranscriptLine } from "./transcript";
  * suppressing a genuinely fresh admission in a long conversation.
  */
 export const RETRO_INVOCATION_LOOKBACK_TURNS = 5;
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { logEvaluationRecord } from "./dispatcher";
 import { elideQuotedAndCodeContexts, isDetectorMetaDiscussion } from "./elision";
@@ -77,9 +76,11 @@ import {
   type ConfirmDeps,
 } from "../../packages/domain/src/detectors/llm-confirm";
 import { resolveConfirmDeps } from "../../packages/domain/src/detectors/llm-confirm-factory";
+import { scrubText } from "../../packages/domain/src/transcripts/credential-scrubber";
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import { flagKey, readFlagged, turnKeyFor } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
@@ -88,7 +89,7 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_RETROSPECTIVE_TRIGGER";
 
-const CALIBRATION_LOG = ".minsky/retrospective-trigger-calibration.jsonl";
+const CALIBRATION_LOG_NAME = "retrospective-trigger";
 
 /**
  * Evaluation stream (mt#3652): EVERY evaluated turn, fired or not, with
@@ -557,7 +558,7 @@ export const RUNG3_DISABLE_ENV_VAR = "MINSKY_DISABLE_RUNG3_CONFIRM";
 
 function isEnvFlagSet(name: string): boolean {
   const value = process.env[name];
-  return value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes";
+  return isTruthyEnvValue(value);
 }
 
 function isNominationDisabled(): boolean {
@@ -588,6 +589,31 @@ export interface JudgedInputCapture {
   judgedTextLength: number;
   /** One bounded context per nomination, centred on the nominated segment. */
   nominationContexts: { family: string; context: string }[];
+}
+
+/**
+ * The calibration-record fields for a degraded Rung 2 (mt#5051).
+ *
+ * `nomination_degraded` stays a member of the `DegradedReason` union — a clean
+ * classification key — and `nomination_degraded_detail` carries the cause
+ * (`<provider>: <scrubbed reason>` for `provider-unavailable`, the bootstrap
+ * error for `bootstrap-failed`). Before this the detail never reached the
+ * record, so a fault and the healthy no-key state were one line in the log.
+ * Shared by every writer so a fourth site cannot drop the detail silently —
+ * and the detail is credential-scrubbed HERE, at the boundary the records are
+ * written through, so the invariant does not depend on every producer upstream
+ * having scrubbed (PR #3731 R1). The resolver scrubs its own `reason` too;
+ * scrubbing is idempotent, and this is the one place a bypass cannot skip.
+ */
+export function nominationDegradedFields(
+  reason: DegradedReason | undefined,
+  detail: string | undefined
+): { nomination_degraded?: DegradedReason; nomination_degraded_detail?: string } {
+  if (reason === undefined) return {};
+  return {
+    nomination_degraded: reason,
+    ...(detail !== undefined ? { nomination_degraded_detail: scrubText(detail).text } : {}),
+  };
 }
 
 export interface NominatedDetection {
@@ -689,15 +715,34 @@ export async function detectTriggerPhrasesWithNomination(
     // names the embedding-factory call as one of the three it must precede.
     const bootstrap = await ensureHookDomainBootstrap();
     if (!bootstrap.ok) {
+      // Until mt#5051 this was labelled `provider-unconfigured` — the same
+      // misattribution mt#5000 found in the stale-state scan, one hook over.
       return {
         matches: rung1,
-        degradedReason: "provider-unconfigured",
+        degradedReason: "bootstrap-failed",
+        degradedDetail: scrubText(bootstrap.error).text,
         nominatedFamilies: [],
         confirmedFamilies: [],
         capture,
       };
     }
-    resolved = await resolveNominationDeps();
+    // mt#5051: the resolver says which degraded state it is in, and the two are
+    // rendered as distinct labels (ADR-035 rule 3). `provider-unconfigured` is
+    // the healthy no-key state; `provider-unavailable` is a fault, with the
+    // provider plus the resolver's already-scrubbed cause in `degradedDetail`
+    // so the calibration record carries WHY, not only THAT.
+    const resolution = await resolveNominationDeps();
+    if (resolution.kind === "unavailable") {
+      return {
+        matches: rung1,
+        degradedReason: "provider-unavailable",
+        degradedDetail: `${resolution.provider}: ${resolution.reason}`,
+        nominatedFamilies: [],
+        confirmedFamilies: [],
+        capture,
+      };
+    }
+    resolved = resolution.kind === "resolved" ? resolution.deps : null;
   } else {
     resolved = deps;
   }
@@ -1040,22 +1085,11 @@ function captureFields(capture: JudgedInputCapture | undefined): Record<string, 
 }
 
 function appendCalibrationRecord(cwd: string, record: Record<string, unknown>): void {
-  try {
-    // mt#2710: resolve the actual repo ROOT, not the raw shell cwd — `cwd` is
-    // routinely a repo subdirectory, and a bare `resolve(cwd, ...)` would
-    // scatter this calibration log into a stray subdirectory `.minsky/`.
-    const logPath = resolve(findRepoRoot(cwd), CALIBRATION_LOG);
-    const dir = dirname(logPath);
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-    appendFileSync(logPath, `${JSON.stringify(record)}\n`, "utf-8");
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(
-      `[retrospective-trigger-scanner] Failed to write calibration log: ${msg}\n`
-    );
-  }
+  // mt#4752: the shared helper derives the path from the stream NAME, so the
+  // filename cannot drift from the convention the .gitignore globs encode.
+  // `cwd` is the guard's raw input cwd — a FALLBACK, never an authoritative
+  // root (see `calibrationLogPath`'s docblock for why the two ranks differ).
+  logCalibrationRecord(CALIBRATION_LOG_NAME, record, { fallbackCwd: cwd });
 }
 
 /**
@@ -1186,10 +1220,7 @@ export async function run(
 ): Promise<GuardOutcome | null> {
   const appendEvaluation = runDeps.appendEvaluationRecordFn ?? appendEvaluationRecord;
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -1224,6 +1255,7 @@ export async function run(
 
   const allMatches: TriggerMatch[] = [];
   let nominationDegradedReason: DegradedReason | undefined;
+  let nominationDegradedDetail: string | undefined;
   let nominatedFamilies: string[] = [];
   let nominationEnforcing = false;
   let confirmedFamilies: string[] = [];
@@ -1258,6 +1290,7 @@ export async function run(
         assistantScanned = true;
         const detected = await detectTriggerPhrasesWithNomination(runAssistantText);
         nominationDegradedReason = detected.degradedReason;
+        nominationDegradedDetail = detected.degradedDetail;
         nominatedFamilies = detected.nominatedFamilies;
         nominationEnforcing = detected.enforcing === true;
         confirmedFamilies = detected.confirmedFamilies;
@@ -1314,9 +1347,7 @@ export async function run(
     nominated_families: nominatedFamilies,
     confirmed_families: confirmedFamilies,
     ...(rung3Outcome !== undefined ? { rung3: rung3Outcome } : {}),
-    ...(nominationDegradedReason !== undefined
-      ? { nomination_degraded: nominationDegradedReason }
-      : {}),
+    ...nominationDegradedFields(nominationDegradedReason, nominationDegradedDetail),
     fired: allMatches.length > 0,
   });
 
@@ -1344,9 +1375,7 @@ export async function run(
           // degraded. Both are the stage's precision signal.
           confirmed_families: confirmedFamilies,
           ...(rung3Outcome !== undefined ? { rung3: rung3Outcome } : {}),
-          ...(nominationDegradedReason !== undefined
-            ? { nomination_degraded: nominationDegradedReason }
-            : {}),
+          ...nominationDegradedFields(nominationDegradedReason, nominationDegradedDetail),
           // mt#3821: what Rung 2 nominated on, and the identity of the whole
           // text Rung 3 judged. Until this landed the branch recorded neither,
           // which made ~87% of this log's records unclassifiable by anyone.
@@ -1406,9 +1435,7 @@ export async function run(
       // Rung-1 fire, unchanged from the pre-ladder baseline.
       confirmed_families: confirmedFamilies,
       ...(rung3Outcome !== undefined ? { rung3: rung3Outcome } : {}),
-      ...(nominationDegradedReason !== undefined
-        ? { nomination_degraded: nominationDegradedReason }
-        : {}),
+      ...nominationDegradedFields(nominationDegradedReason, nominationDegradedDetail),
       // mt#3821: identity of the text `transcript_excerpt` was cut from — the
       // surface that produced the FIRST match, which is not always the surface
       // Rung 2 scored (a user-correction fire judges the user message).
@@ -1424,10 +1451,7 @@ export async function run(
 
 export async function main(): Promise<void> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {

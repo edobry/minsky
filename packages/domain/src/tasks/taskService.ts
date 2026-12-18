@@ -5,6 +5,7 @@ import type {
   DeleteTaskOptions,
   TaskBackend as TaskBackendInterface,
   StatusWriteOutcome,
+  TaskServiceOptions,
 } from "./types";
 import { createMinskyTaskBackend } from "./minskyTaskBackend";
 import { createGitHubIssuesTaskBackend } from "./githubIssuesTaskBackend";
@@ -113,11 +114,8 @@ export interface TaskServiceInterface {
   setDefaultBackend?(backendName: string): void;
 }
 
-export interface TaskServiceOptions {
-  workspacePath: string;
-  backend?: string;
-  persistenceProvider: import("../persistence/types").BasePersistenceProvider;
-}
+// Declared in ./types; re-exported for importers of this module
+export type { TaskServiceOptions };
 
 // ---- Factory Functions ----
 

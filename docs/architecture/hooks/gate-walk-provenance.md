@@ -2,7 +2,7 @@
 
 Records, at the merge seam, whether the bound task was **ever gated at all**.
 
-- **Task:** mt#1880 (child of mt#2755; ADR-042's `merge` row for gates (g)/(h))
+- **Role:** ADR-042's `merge` row for gates (g)/(h)
 - **Event / matcher:** `PreToolUse` on `mcp__minsky__session_pr_merge`, **and** on
   `Bash|mcp__minsky__session_exec` for the `gh api PUT .../pulls/<N>/merge` bypass. Both merge
   surfaces, deliberately: a merge routing around `session_pr_merge` is exactly where a never-gated
@@ -21,20 +21,20 @@ Records, at the merge seam, whether the bound task was **ever gated at all**.
   third wiring shape, present in neither surface `buildCalibrationLogToGuards` reads. Without the
   declaration the log has no join key, so `/calibration-review` never sweeps it and
   `check-coverage-receipts` can only ever report `[FLAGGED] … Unmapped` — which reads as a dead
-  detector and is not one (mt#4390).
+  detector and is not one.
 - **Record timestamp field:** `timestamp` — NOT `ts`. Every shared reader keys on it, at **two
   independent gates**: `readCalibrationEntries` drops a line whose `timestamp` is not a string
-  (`isEntryShape`), so a legacy record never becomes an entry at all; and `checkCoverageReceipt`
+  (`isEntryShape`), so a record using `ts` never becomes an entry at all; and `checkCoverageReceipt`
   separately drops an entry whose `Date.parse(entry.timestamp)` is `NaN`. The sweep renders
-  `rec.timestamp` in every branch. Records written before mt#4390 carry `ts` and are invisible to
-  all of these; they age out of the rolling window rather than being backfilled, since the log is
-  gitignored local telemetry that differs per machine.
+  `rec.timestamp` in every branch. Records carrying `ts` are invisible to all of these; they age out
+  of the rolling window rather than being backfilled, since the log is gitignored local telemetry
+  that differs per machine.
 - **Replay:** `bun scripts/replay-gate-walk-provenance.ts [--limit N] [--since ISO] [--json]`
   — replays against the LIVE substrate, not the JSONL, so it is unaffected by the record schema.
 
 ## The question it asks, and why it is not the one the task was filed with
 
-mt#1880 was filed in 2026-05 asking a merge-time hook to "run gate (g) and gate (h) against the
+The check was first conceived as a merge-time hook to "run gate (g) and gate (h) against the
 linked task's spec." That is not implementable at this seam, and the reason is not a limitation of
 the implementation:
 
@@ -51,15 +51,15 @@ available here, so "run gate (h) against the spec" has no artifact to run agains
 ADR-042 §Sibling reconciliation states the question this seam _can_ answer, and distinguishes it
 from the sibling's in the same bullet:
 
-> **mt#4171, at `pr`** — the sweep ran; did it cover the directories gate (h) prescribes? It
-> presupposes the gate was walked and checks the SCOPE of what it did.
-> **mt#1880, at `merge`** — was this task ever gated at all? It presupposes nothing, which is the
+> **The enumeration-scope check, at `pr`** — the sweep ran; did it cover the directories gate (h)
+> prescribes? It presupposes the gate was walked and checks the SCOPE of what it did.
+> **This guard, at `merge`** — was this task ever gated at all? It presupposes nothing, which is the
 > whole point.
 
-**Existence, not scope.** mem#416 enumerates four ways to reach shipped code with `/plan-task`
-never running — `TODO → IN-PROGRESS` directly via `session_start`, shipping under a different task
-id, a manual `tasks_status_set`, and external advancement past PLANNING. Merge is the only seam all
-four pass through, which is why the two guards are complements rather than duplicates.
+**Existence, not scope.** There are four ways to reach shipped code with `/plan-task` never
+running — `TODO → IN-PROGRESS` directly via `session_start`, shipping under a different task id, a
+manual `tasks_status_set`, and external advancement past PLANNING. Merge is the only seam all four
+pass through, which is why the two guards are complements rather than duplicates.
 
 ## The signal
 
@@ -92,9 +92,8 @@ this substrate at all.
 **3. Two reasons absence is not evidence.** Both set the posture; neither is a reason to skip the
 check.
 
-- **Emission horizon.** Emission began 2026-06-10T18:28:16.479Z — the value the guard reads live,
-  and the same window mt#2340 bounded at planning time by two queries returning 0 and 141. A task
-  that reached READY before then has no row and never will.
+- **Emission horizon.** Emission began 2026-06-10T18:28:16.479Z — the value the guard reads live.
+  A task that reached READY before then has no row and never will.
 - **Best-effort emission.** `status-commands.ts:49` logs `"task.status_changed: event emission
 failed (best-effort, swallowed)"` and continues, so a genuine gate-walk can leave no row.
 
@@ -115,7 +114,7 @@ dispatcher to enforce it):
 The task id comes from `resolveMergeGateTaskId` — the shared resolver the other merge gates already
 use, which tries `tool_input.task`, then the `cwd` branch's `task/mt-N`, then the workspace named by
 `sessionId`. Its `tool_input` channel passes caller text through verbatim, so the guard normalizes
-`mt1880` to `mt#1880` before querying: an unqualified id would match no row and read as `ungated`,
+`mtNNNN` to `mt#NNNN` before querying: an unqualified id would match no row and read as `ungated`,
 which is the false-positive direction.
 
 **The horizon is READ, never carried.** A hardcoded date fails in the silent direction — it keeps
@@ -140,9 +139,9 @@ naming which channel came up empty.
 **A failed read is `skipped`, and it is a distinct field rather than three nulls.** A broken probe
 and a healthy-but-empty stream produce identical nulls and mean opposite things; a guard whose
 broken-probe path returned the same value as its healthy path would report an outage as a run of
-correct behaviour (mem#704). `GateWalkFacts.unavailable` is what keeps them apart, and it carries
-the actual cause — a hook process exits immediately after its decision, so that string is typically
-the only account of the failure anyone ever reads.
+correct behaviour. `GateWalkFacts.unavailable` is what keeps them apart, and it carries the actual
+cause — a hook process exits immediately after its decision, so that string is typically the only
+account of the failure anyone ever reads.
 
 **Order is load-bearing.** A found `→ READY` row settles the question _before_ any horizon
 reasoning: a positive is a positive even for a row predating the computed horizon. Reversing the two
@@ -155,7 +154,7 @@ every task with status DONE — by construction, every task under whose id code 
 the historical population of `session_pr_merge` invocations this guard would have seen.
 
 ```
-                  2026-08-19   2026-08-20
+                  run 1        run 2 (a day later)
 emission horizon  2026-06-10T18:28:16.479Z (both runs)
 examined                2954         2984
 gated                   1204         1232
@@ -175,12 +174,11 @@ Note what the `skipped` column is: **53% of the corpus is outside this substrate
 because it predates emission. That fraction shrinks on its own as history advances, and reporting it
 as its own bucket rather than folding it into either verdict is the point of the four-outcome split.
 
-**A hand-confirmed `ungated` (mt#1880 AT5): mt#4264.** Created 2026-08-18T20:25:09Z, DONE by
-22:21Z — under two hours, `kind: implementation`. Two independent channels agree it was never
-gated: the event stream holds **zero** `task.status_changed` rows for it (so no transition ever went
-through `tasks.status.set`), and its spec carries **no `## Planning Audit` section** — the artifact
-`/plan-task`'s gate battery writes. That is mem#416's first path, caught at the only seam that sees
-it.
+**A hand-confirmed `ungated` example.** An implementation-kind task created after the horizon and
+DONE in under two hours. Two independent channels agree it was never gated: the event stream holds
+**zero** `task.status_changed` rows for it (so no transition ever went through `tasks.status.set`),
+and its spec carries **no `## Planning Audit` section** — the artifact `/plan-task`'s gate battery
+writes. That is the first of the four paths above, caught at the only seam that sees it.
 
 ## What this check does NOT claim
 
@@ -189,11 +187,9 @@ it.
 - **It cannot see a task GATED before 2026-06-10.** Those record `skipped`, not `ungated`.
 
   Read that bound precisely: it is about when the task was **gated**, not when it was **created**.
-  This guard's own task is the worked example, and it goes the other way from the obvious guess —
-  mt#1880 was created 2026-05-17, well before the horizon, and records **`gated`**, because it was
-  re-planned on 2026-08-19 and that `→ READY` transition went through the command. Creation date
-  selects nothing; it is consulted only when there is no row to find. (Verified live — see
-  §Live verification.)
+  A task created well before the horizon but re-planned after it records **`gated`**, because that
+  `→ READY` transition went through the command. Creation date selects nothing; it is consulted only
+  when there is no row to find.
 
 - **A `gated` record proves a `→ READY` transition happened, not that the gate battery ran
   rigorously.** The row is evidence that `/plan-task`'s status call fired, nothing more.
@@ -203,37 +199,34 @@ it.
 The unit tests are all seam-injected — they hand `classifyGateWalk` a `GateWalkFacts` literal and
 never touch a database. That validates the logic and says nothing about the BINDING: whether the
 real hook process, started by the harness, reaches the real Postgres and writes a real record.
-Exercised directly (2026-08-20), a synthetic `PreToolUse` payload piped into the shipped
-`.claude/hooks/gate-walk-provenance.ts` for three tasks chosen to hit three different verdicts:
+Exercise the binding directly with a synthetic `PreToolUse` payload piped into the shipped
+`.claude/hooks/gate-walk-provenance.ts`, using tasks chosen to hit different verdicts:
 
 ```
 $ printf '{"session_id":"live-probe","tool_name":"mcp__minsky__session_pr_merge",
            "cwd":"<session>","tool_input":{"task":"<id>"}}' | bun .claude/hooks/gate-walk-provenance.ts
-exit(mt#4320)=0   exit(mt#4264)=0   exit(mt#1880)=0
+exit(task A)=0   exit(task B)=0   exit(task C)=0
 
-{"taskId":"mt#4320","outcome":"gated",
+{"taskId":"mt#NNNN","outcome":"gated",
  "reason":"a → READY event exists (2026-08-19T06:20:08.140Z)",
  "readyEventAt":"2026-08-19T06:20:08.140Z","horizonAt":"2026-06-10T18:28:16.479Z",
  "taskCreatedAt":"2026-08-19T04:58:38.770Z"}
-{"taskId":"mt#4264","outcome":"ungated",
+{"taskId":"mt#NNNN","outcome":"ungated",
  "reason":"no → READY event, and the task was created after the emission horizon (…)",
  "readyEventAt":null,"horizonAt":"2026-06-10T18:28:16.479Z",
  "taskCreatedAt":"2026-08-18T20:25:09.987Z"}
-{"taskId":"mt#1880","outcome":"gated",
+{"taskId":"mt#NNNN","outcome":"gated",
  "reason":"a → READY event exists (2026-08-19T06:01:04.987Z)",
  "readyEventAt":"2026-08-19T06:01:04.987Z","horizonAt":"2026-06-10T18:28:16.479Z",
  "taskCreatedAt":"2026-05-17T23:31:27.571Z"}
 ```
 
 Every exit is 0 — the guard never denies — and the horizon is the same value in all three records,
-read live rather than carried.
-
-**This run corrected a false claim in this page.** §What this check does NOT claim previously said
-mt#1880 itself would record `skipped` as a pre-horizon task. It records `gated`: created
-2026-05-17, but re-planned 2026-08-19, and the ordering rule puts a found row ahead of any horizon
-reasoning. The unit test _"a found event outranks a horizon question"_ asserts exactly that, and the
-seam-injected version of it could not have caught the documentation error — only running the real
-binding against real rows did.
+read live rather than carried. The third record is a task created before the horizon and re-planned
+after it: the ordering rule puts a found row ahead of any horizon reasoning, and the unit test _"a
+found event outranks a horizon question"_ asserts exactly that. The seam-injected version of that
+test cannot catch a documentation error about it — only running the real binding against real rows
+does.
 
 ## Posture
 
@@ -251,7 +244,8 @@ verdict on it.
 - ADR-042 — the row, its seam, and its posture
 - `.minsky/hooks/enumeration-scope-check.ts` + `docs/architecture/hooks/enumeration-scope-check.md`
   — the sibling at `pr` (scope, not existence)
-- mem#416 — the four paths to shipped code with `/plan-task` never running
-- mt#2514 — the other merge-seam task-binding check (PR-task _correspondence_, vs this one's
+- the four-paths enumeration in the memory corpus — the four paths to shipped code with
+  `/plan-task` never running
+- the other merge-seam task-binding check (PR-task _correspondence_, vs this one's
   _provenance_); both parse `task/mt-N`, and `merge-gate-task-resolution.ts` is the shared parse
-- mt#2340 — the `task.status_changed` emission this reads
+- the `task.status_changed` emission this reads

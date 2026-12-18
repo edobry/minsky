@@ -91,7 +91,9 @@ function proposal(overrides: Partial<EngprodProposalRow> = {}): EngprodProposalR
   return {
     taskId: "mt#3446",
     title: "EngProd proposal: deployment_status -> deployment_status (6x/6 sessions)",
-    status: "BLOCKED",
+    // The post-mt#5130 filed shape: TODO, pending by tag.
+    status: "TODO",
+    tags: ["engprod-proposal"],
     clusterSignature: "a8f4f3cc3e9fdcaa53538cbd",
     toolSequence: ["deployment_status", "deployment_status"],
     evidenceFrequency: 6,
@@ -160,7 +162,9 @@ describe("ProposalsPage", () => {
 
   test("a proposal matching no run window renders under 'No matching run record'", async () => {
     stubFetch(() => ({
-      runs: [run({ startedAt: "2026-07-31T06:46:37.267Z", finishedAt: "2026-07-31T06:47:23.464Z" })],
+      runs: [
+        run({ startedAt: "2026-07-31T06:46:37.267Z", finishedAt: "2026-07-31T06:47:23.464Z" }),
+      ],
       proposals: [proposal({ taskId: "mt#3419", createdAt: "2026-07-31T01:29:30.288Z" })],
     }));
 

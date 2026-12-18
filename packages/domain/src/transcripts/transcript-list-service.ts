@@ -387,15 +387,11 @@ type TranscriptListBaseFields =
 
 /**
  * Resolve the best `minsky_session_links` row per `agentSessionId` — highest
- * `confidence` wins; ties break on the most recently `detectedAt`. Mirrors
- * `pickBestLinks` in `src/cockpit/widgets/context-inspector.ts` (mt#2770) —
- * that copy is a private (non-exported) helper local to the widget's own
- * DB-fetch function, so it isn't importable regardless of layer; duplicated
- * here rather than exporting-and-importing across two independently evolving
- * enrichment call sites (context-inspector's fetch shape differs from this
- * service's).
+ * `confidence` wins; ties break on the most recently `detectedAt`. Multiple
+ * rows per agent session are possible (a conversation can touch more than one
+ * Minsky workspace over its life); only the strongest link matters for a label.
  */
-function pickBestLinks(
+export function pickBestLinks(
   links: {
     agentSessionId: string;
     minskySessionId: string;

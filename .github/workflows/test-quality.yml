@@ -7,15 +7,12 @@ on:
   pull_request:
     branches: [main]
 
-env:
-  # Secondary hedge for the mt#3623 install flake: disables the streaming
-  # tarball path implicated upstream (oven-sh/bun#34821; fix PR #34827 is still
-  # unmerged, so no release carries a fix). Measured at 0 failures in 10
-  # cold-cache installs with the flag set, against a 3-in-10 unmitigated
-  # baseline -- mt#3623 records both runs and the method. The per-step retry
-  # loops remain the load-bearing mitigation.
-  # Remove both when a bun release carries the upstream fix.
-  BUN_FEATURE_FLAG_DISABLE_STREAMING_INSTALL: "1"
+# mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
+# `main` (and scheduled / manual runs) are never cancelled. Same block and same
+# reasoning as ci.yml — see the note there.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test-quality:
@@ -25,27 +22,31 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # Full history: the mt#4779 step below diffs `origin/<base>...HEAD`,
+          # which needs the merge-base. A depth-bounded fetch can silently fail
+          # to reach it on a long-lived branch, and the failure mode is a diff
+          # that looks plausible rather than an error.
+          fetch-depth: 0
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.4.2"
 
       - name: Install dependencies
-        run: for i in 1 2 3; do if bun install; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+        run: bun install
 
       - name: Detect placeholder tests
+        run: bun run lint:tests
+
+      # mt#4779 — a newly ADDED test file that executes none of the PR's changed
+      # lines is vacuous by construction. Log-only (calibration-first per
+      # ADR-032); it never fails the job, and flipping posture is
+      # operator-reserved. Records EVERY evaluation, not only fires, so a later
+      # read can tell "nothing was vacuous" from "the check never ran" — the
+      # ambiguity mt#4219 measured on a sibling surface.
+      - name: Per-test changed-line coverage (log-only)
+        if: github.event_name == 'pull_request'
         run: |
-          # Check for bare expect(true).toBe(true) placeholder assertions
-          if grep -r --exclude-dir=node_modules "expect(true)\.toBe(true)" --include="*.test.ts" --include="*.test.js" .; then
-            echo "::error::Placeholder assertions detected (expect(true).toBe(true)). Please replace with real assertions."
-            exit 1
-          fi
-
-          # Check for tests explicitly marked as placeholders via comments
-          if grep -r --exclude-dir=node_modules "// [Pp]laceholder\|// TODO.*test\|// FIXME.*test" --include="*.test.ts" --include="*.test.js" .; then
-            echo "::error::Placeholder test comments detected. Please implement proper tests."
-            exit 1
-          fi
-
-          echo "No placeholder tests detected."
+          bun scripts/check-test-changed-line-coverage.ts --base "origin/${{ github.base_ref }}"

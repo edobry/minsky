@@ -10,11 +10,14 @@ import { existsSync, readFileSync } from "fs";
 import { createHash } from "crypto";
 import { log } from "@minsky/shared/logger";
 import { logPostgresNotice } from "./postgres-notice-handler";
+import { maskConnectionString } from "./connection-string";
+import { assertPgvectorAvailableForMigration } from "./pgvector-preflight";
 // mt#4515: the drain budget for every teardown. These `end()` calls sit in
 // `finally` blocks on the migration path, which runs at boot under auto-migrate
 // and in the deploy-keyed runner — an unbounded one there stalls startup rather
 // than merely leaking, since nothing downstream of the `finally` executes.
 import { CLOSE_TIMEOUT_SECONDS } from "./providers/postgres-provider";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Where migration SQL lives in the repository, relative to the repo root.
@@ -610,7 +613,7 @@ export async function getPostgresMigrationsStatus(connectionString: string): Pro
   const journal: Journal = JSON.parse(journalRaw);
   validateJournalTimestamps(journal);
 
-  const maskedConn = connectionString.replace(/:\/\/[^:]+:[^@]+@/, "://***:***@");
+  const maskedConn = maskConnectionString(connectionString);
 
   const postgres = (await import("postgres")).default;
   const sql = postgres(connectionString, { prepare: false, onnotice: logPostgresNotice, max: 5 });
@@ -892,6 +895,16 @@ export async function runPostgresSchemaMigrations(
       appliedHashes
     );
 
+    // ── pgvector preflight (mt#5016) ────────────────────────────────────────
+    // Runs BEFORE anything is printed as "Executing", and before the bootstrap
+    // branch below, because BOTH downstream paths need it and both fail badly
+    // without it: the bootstrap snapshot dies on its own first statement with a
+    // raw `0A000`, and the numbered-migration replay dies later at `0005`'s
+    // `vector(1536)` column with a `type "vector" does not exist` that names
+    // neither the extension nor a remedy. Throws only when the server has
+    // explicitly said it cannot load pgvector; an unreadable probe proceeds.
+    await assertPgvectorAvailableForMigration(sql);
+
     {
       log.cli("=== Persistence Schema Migration (postgres) ===");
       log.cli("");
@@ -955,7 +968,7 @@ export async function runPostgresSchemaMigrations(
     // repo in a diverged state.
     if (isProdPostgresConnection(connectionString)) {
       const override = process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV];
-      const isOverrideActive = ["1", "true", "yes"].includes((override ?? "").toLowerCase());
+      const isOverrideActive = isTruthyEnvValue(override);
 
       if (isOverrideActive) {
         log.cli(

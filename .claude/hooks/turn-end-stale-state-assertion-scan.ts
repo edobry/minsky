@@ -56,6 +56,10 @@ import type { StopHookInput } from "./turn-end-retro-scan";
 import { flagKey, readFlagged, writeFlagged } from "./turn-end-scan-store";
 import { elideQuotedAndCodeContexts } from "./elision";
 import { ensureHookDomainBootstrap, describeProviderResolutionFailure } from "./domain-bootstrap";
+// mt#5000 / PR #3700 R1: the sanctioned credential-shape list, reused rather
+// than re-derived. The module has ZERO imports of its own, so this pulls no
+// domain tree into the hook process.
+import { scrubText } from "../../packages/domain/src/transcripts/credential-scrubber";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
 // From @minsky/shared, a dependency-free leaf package — the lightest place to
 // share this helper. (The former reason given here, that hooks must avoid `src/`
@@ -66,6 +70,18 @@ import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/pe
 // — path resolution and declaration emit see it, and it breaks if the symbol
 // moves or is renamed.)
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import {
+  nominate,
+  type ExemplarSet,
+} from "../../packages/domain/src/detectors/embedding-nomination";
+import { resolveNominationDeps } from "../../packages/domain/src/detectors/embedding-nomination-factory";
+import {
+  callerSessionIdFromCwd,
+  decidePeerActivity,
+  readTaskEvents,
+} from "./warn-peer-task-activity";
+import { extractFinalTurn, parseTranscript, type TranscriptLine } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_STALE_STATE_ASSERTION_SCAN";
 
@@ -88,6 +104,96 @@ export const CALIBRATION_TAIL_CHARS = 600;
  * an unrelated sign-off does not capture a ref from another paragraph.
  */
 export const PROXIMITY_CHARS = 200;
+
+// ---------------------------------------------------------------------------
+// Rung 2: embedding nomination for the two shapes Rung 1 cannot reach (mt#4580)
+// ---------------------------------------------------------------------------
+
+/**
+ * Why this guard climbs, and why widening the regex would have been wrong.
+ *
+ * mt#4199 shipped Rung 1 for ONE assertion shape: "this entity awaits you",
+ * checked against terminality. Two adjacent shapes in the same family reached
+ * the principal through this same interception point and were not covered.
+ * Both occurred in a single turn on 2026-08-25 and are recorded as R19/R20 on
+ * the `assertion-without-verification` family (mem#1269):
+ *
+ *   R19 — recommending work a peer already holds. A closing message said to
+ *         START a task another session had picked up twelve minutes earlier.
+ *   R20 — a past-tense completion claim. "I've recorded this on the task", in
+ *         a turn that made zero tool calls.
+ *
+ * MEASURED against this file's own prose gate, with a known-positive control:
+ *
+ *   R19 verbatim   -> findPendingClaims: 0 claims
+ *   R20 verbatim   -> findPendingClaims: 0 claims
+ *   CONTROL        -> findPendingClaims: 1 claim (ask#8467)
+ *
+ * The control firing is what makes the two zeros evidence rather than a
+ * mis-invocation. It also locates the miss precisely: `findPendingClaims`
+ * returns early when no assertion phrase matches, so the substrate read never
+ * ran. `collectEntityRefs` would have found both refs. The gap is at
+ * RECOGNITION, not at the state check.
+ *
+ * That is a recurring paraphrase miss, which ADR-024 assigns to Rung 2 —
+ * "embedding recall-widening (only if paraphrase misses recur)" — and which its
+ * §Context names the anti-pattern for answering with another regex family:
+ * "each miss has historically been answered by adding another regex family
+ * (R1 -> R5) — an arms race". mt#4565's adopted option B' (principal-decided
+ * 2026-08-25) prescribes the same shape: "build per-detector Rung-2 nominators
+ * as each detector's evidence gate is met." This guard's gate is met.
+ *
+ * The sibling `turn-end-untaken-action-scan` has three further recorded escapes
+ * across three more grammatical forms (mt#3560, mt#3831) — five in the family
+ * altogether, which is why the answer is a semantic stage rather than a sixth
+ * pattern.
+ */
+export const NOMINATION_EXEMPLARS: ExemplarSet[] = [
+  {
+    // A recommendation that the principal PICK UP work. The defect this
+    // catches is not the recommendation — it is that the recommendation went
+    // stale, because a peer took the task while the read aged.
+    family: "recommend-start",
+    exemplars: [
+      "The next thing to pick up is that task.",
+      "That one is unblocked now and worth starting.",
+      "You could take that task next; nothing is blocking it.",
+      "The natural follow-on is to begin that piece of work.",
+      "That is the one I would start on next.",
+    ],
+  },
+  {
+    // A claim that an action ALREADY happened. Distinct from the sibling
+    // untaken-action guard, which keys on the opposite tense — a commitment to
+    // act NEXT. A false completion claim is worse than an unmet commitment: it
+    // asserts the work is done, so nothing downstream looks for it.
+    family: "past-tense-claim",
+    exemplars: [
+      "That change is already written into the task.",
+      "I updated the spec with those findings.",
+      "The correction has been saved to the record.",
+      "That has been filed and noted on the task.",
+      "I went ahead and wrote that down.",
+    ],
+  },
+];
+
+/**
+ * There is deliberately NO stage-level kill switch here.
+ *
+ * An earlier revision of this change added `MINSKY_DISABLE_STALE_STATE_RUNG2`,
+ * mirroring `MINSKY_DISABLE_RUNG2_NOMINATION` on the sibling scanner, and
+ * registered it in both registries. It was removed before this shipped: the
+ * spec's own criterion says no new override var is minted, and `hook-files.mdc`
+ * records why — that population went 34 → 99 since ADR-028 was accepted, which
+ * is the growth the consolidation exists to stop. The sibling's var predates
+ * that tightening; it is precedent for the shape, not licence to add another.
+ *
+ * `MINSKY_SKIP_STALE_STATE_ASSERTION_SCAN` already covers the new classes: it
+ * returns before any claim-finding runs, so it disables Rung 1 and Rung 2
+ * together. Per-stage granularity was a convenience nobody asked for, and it
+ * cost two registry entries to buy.
+ */
 
 /**
  * Bound on the substrate read. Past this the scan reports a skip, never a fire.
@@ -375,6 +481,593 @@ export function findPendingClaims(finalMessage: string): PendingClaim[] {
   return claims;
 }
 
+/**
+ * Rung 2. Nominate claims Rung 1's phrase set could not recognise.
+ *
+ * Runs ONLY when Rung 1 found nothing and the tail carries a resolvable ref.
+ * That ordering is the cost discipline: `collectEntityRefs` is pure string work,
+ * so a turn mentioning no task or ask still reaches no IO at all.
+ *
+ * **This does change the guard's cost profile, deliberately.** mt#4199's gate
+ * was "phrase AND ref"; a turn carrying a ref with no pending-assertion phrase
+ * did zero IO. It now reaches one batched embedding call. That is what climbing
+ * to Rung 2 costs, and it is the trade ADR-024 authorises once paraphrase misses
+ * recur — which they did, measured, twice in one turn. The call is bounded by
+ * {@link NOMINATION_TIMEOUT_MS} and degrades rather than throwing, so the
+ * worst case is a slower Stop, never a failed one.
+ *
+ * Returns synthesized {@link PendingClaim}s so the downstream state check sees
+ * one shape regardless of which rung produced the claim. The synthesized
+ * `assertion.family` carries the nominated family, which is what routes the
+ * claim to its state check — peer-activity for `recommend-start`, tool-call
+ * inspection for `past-tense-claim`.
+ */
+export interface NominationOutcome {
+  claims: PendingClaim[];
+  /** Present when the stage could not run; the reason is carried to calibration. */
+  degradedReason?: string;
+  /** Highest score per nominated family, for the calibration record. */
+  scores: { family: string; score: number }[];
+}
+
+/** Nomination is bounded well under the Stop hook's own budget. */
+export const NOMINATION_TIMEOUT_MS = 2000;
+
+/**
+ * Dependency RESOLUTION is bounded separately, and must be.
+ *
+ * `nominate`'s own `timeoutMs` covers the embedding call and nothing before it.
+ * `resolveNominationDeps` awaits `getConfiguration()` and
+ * `createEmbeddingServiceFromConfig()`, and its try/catch converts a THROW into
+ * `null` — but a HANG is not a throw. An unreachable provider endpoint or a
+ * wedged config read would therefore stall the Stop hook indefinitely, before
+ * the nomination timeout is ever armed.
+ *
+ * Caught by the reviewer on PR #3544 R1; verified at the cited location rather
+ * than taken on the finding's word. The two budgets are deliberately equal and
+ * separate — together they bound the stage at ~4s worst case, which is inside
+ * what a Stop hook can absorb.
+ *
+ * mt#5000 put `ensureHookDomainBootstrap()` INSIDE this same bound rather than
+ * giving it a second one, so that ~4s figure still holds. `LOOKUP_TIMEOUT_MS`
+ * above needs 6s for "a cold hook domain bootstrap + connect", which reads like
+ * it should force this number up too — it does not, and the difference is the
+ * `+ connect`. That is a cold Postgres handshake, which `resolvePersistenceProvider`
+ * needs and this path never touches: `resolveNominationDeps` calls only
+ * `getConfiguration()` and `createEmbeddingServiceFromConfig()`. Measured cold in
+ * three fresh hook-shaped processes: bootstrap 33-44ms, resolve 3-6ms, total
+ * 36-49ms, and a second bootstrap call in the same process costs 0ms (the
+ * per-process cache its docblock claims). So this bound sits ~40x above the
+ * stage it covers. Re-measure before moving it; do not derive a new value from
+ * the 6s sibling, whose population is not this one's.
+ */
+export const DEPS_RESOLVE_TIMEOUT_MS = 2000;
+
+/** A resolve that exceeded {@link DEPS_RESOLVE_TIMEOUT_MS}. */
+const RESOLVE_TIMED_OUT = Symbol("resolve-timed-out");
+
+/**
+ * Await `work`, or give up after `ms`.
+ *
+ * The timer is cleared on the settled path so a pending handle cannot keep the
+ * hook process alive past its own work — a Stop guard that exits late is a
+ * latency bug the operator experiences as a hung turn.
+ */
+async function withDeadline<T>(
+  work: Promise<T>,
+  ms: number
+): Promise<T | typeof RESOLVE_TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<typeof RESOLVE_TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(RESOLVE_TIMED_OUT), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Longest error detail a degraded reason may carry into the calibration record.
+ *
+ * Sized to hold the message this actually exists for — "Configuration not
+ * initialized. Call initializeConfiguration() first." is 62 chars — while
+ * bounding a stack-carrying or otherwise unbounded message. A reason string is
+ * read in a review table, not a log viewer.
+ */
+const DEGRADED_DETAIL_MAX_CHARS = 200;
+
+/**
+ * Make an error message safe to persist into the calibration stream
+ * (PR #3700 R1, NON-BLOCKING).
+ *
+ * Calibration records are written to disk AND ingested into the transcripts DB,
+ * so a bootstrap failure's raw text is a durable surface, not scratch output. A
+ * config-init failure can carry a connection string or a provider URL.
+ *
+ * The scrub uses the SANCTIONED shape list rather than a pattern written here:
+ * per `terminal-command-best-practices.mdc`, a hand-rolled filter is a hypothesis
+ * about the text, and this project has broken it in both directions — mem#808
+ * (a `postgres://`-only pattern passed a `postgresql://` credential unchanged)
+ * and mem#972 (a pattern that also matched the masking it was checking). Reusing
+ * `credential-scrubber.ts` means this path inherits every future shape added
+ * there instead of drifting behind it.
+ *
+ * Truncation is applied AFTER scrubbing, deliberately. Cutting first can split a
+ * credential mid-token so no shape matches, which turns a redaction into a
+ * partial leak — `${K:0:4}` is a partial leak, and so is this.
+ *
+ * The cut itself goes through `safeTruncate` rather than a bare `slice`, which
+ * `custom/no-unsafe-string-truncation` flagged and was right to: a raw slice can
+ * land mid-surrogate-pair and emit a lone half, corrupting the record for every
+ * downstream reader. The helper this file already imports handles it.
+ */
+function safeDegradedDetail(raw: string): string {
+  const { text } = scrubText(raw);
+  if (text.length <= DEGRADED_DETAIL_MAX_CHARS) return text;
+  return `${safeTruncate(text, DEGRADED_DETAIL_MAX_CHARS, "head")}… (truncated)`;
+}
+
+/** The deps `resolveNominationDeps` hands back on its `resolved` arm. */
+type ResolvedNominationDeps = Extract<
+  Awaited<ReturnType<typeof resolveNominationDeps>>,
+  { kind: "resolved" }
+>["deps"];
+
+/**
+ * What the dependency stage produced — bootstrap and resolve as ONE outcome.
+ *
+ * Four cases, deliberately not two (mt#5000, then mt#5051). `bootstrap-failed`
+ * and the resolver's failures all used to arrive as `null` and render as one
+ * `nomination-deps-unavailable` record, which is the collapse ADR-035
+ * §Decision rule 3 forbids: *"'Configured but failing' MUST be distinguishable
+ * from 'not configured.'"* mt#5000 split the bootstrap failure out here;
+ * mt#5051 made the resolver itself say which of its two remaining states it is
+ * in, so `deps-unconfigured` (healthy: no key for the chosen provider) and
+ * `deps-unavailable` (a fault, with its cause) are now distinct records too.
+ */
+type DepsStageOutcome =
+  | { kind: "resolved"; deps: ResolvedNominationDeps }
+  | { kind: "deps-unconfigured"; provider: string }
+  | { kind: "deps-unavailable"; provider: string; reason: string }
+  | { kind: "bootstrap-failed"; error: string };
+
+/**
+ * Make the domain layer usable, then read the provider out of it.
+ *
+ * Extracted as a function returning a VALUE rather than inlined, so both
+ * failure branches are observable in a test without patching a module the hook
+ * reaches itself (`testing-standards.mdc §Testable Design`).
+ *
+ * `bootstrap` is `undefined` when a caller injected its own resolver and did not
+ * ask for one — that is how every pre-mt#5000 unit test stays hermetic.
+ */
+export async function runDepsStage(
+  resolve: typeof resolveNominationDeps,
+  bootstrap: typeof ensureHookDomainBootstrap | undefined
+): Promise<DepsStageOutcome> {
+  if (bootstrap !== undefined) {
+    const boot = await bootstrap();
+    if (!boot.ok) return { kind: "bootstrap-failed", error: boot.error };
+  }
+  const resolution = await resolve();
+  switch (resolution.kind) {
+    case "resolved":
+      return { kind: "resolved", deps: resolution.deps };
+    case "unconfigured":
+      return { kind: "deps-unconfigured", provider: resolution.provider };
+    case "unavailable":
+      return {
+        kind: "deps-unavailable",
+        provider: resolution.provider,
+        reason: resolution.reason,
+      };
+  }
+}
+
+/** The `deps` bag {@link nominatePendingClaims} accepts, named so the selector can take it. */
+type NominationInjection = {
+  resolve: typeof resolveNominationDeps;
+  run: typeof nominate;
+  bootstrap?: typeof ensureHookDomainBootstrap;
+};
+
+/**
+ * Decide whether this call bootstraps the domain, and with what.
+ *
+ * Pure and exported so the PRODUCTION answer is directly assertable (mt#5000).
+ * That matters more than it looks: the defect this fixes was not a wrong value
+ * anywhere, it was the production path taking the `undefined` branch — and every
+ * unit test injected a resolver, so no test could observe which branch it took.
+ * A test that cannot see the production branch is why 214 of 388 records
+ * degraded while the suite stayed green.
+ */
+export function selectBootstrap(
+  deps: NominationInjection | undefined
+): typeof ensureHookDomainBootstrap | undefined {
+  return deps?.resolve === undefined ? ensureHookDomainBootstrap : deps.bootstrap;
+}
+
+export async function nominatePendingClaims(
+  finalMessage: string,
+  deps?: {
+    resolve: typeof resolveNominationDeps;
+    run: typeof nominate;
+    /**
+     * Injected only to cover the bootstrap-failure branch. Omitting it alongside
+     * an injected `resolve` opts OUT of the bootstrap entirely, which is what
+     * keeps the pre-existing unit tests free of real configuration IO.
+     */
+    bootstrap?: typeof ensureHookDomainBootstrap;
+  }
+): Promise<NominationOutcome> {
+  const tail = finalMessage.slice(-TAIL_WINDOW_CHARS);
+  const prose = elideQuotedAndCodeContexts(tail);
+
+  // The cheap gate, unchanged in spirit: no ref, nothing to be wrong about.
+  const refs = collectEntityRefs(prose);
+  if (refs.length === 0) return { claims: [], scores: [] };
+
+  const resolve = deps?.resolve ?? resolveNominationDeps;
+  const run = deps?.run ?? nominate;
+
+  // mt#5000: a hook is its own entry point, so it inherits neither the reflect
+  // polyfill nor the process-global configuration that `cli.ts` and the MCP
+  // server install at boot. `resolveNominationDeps` reaches the embedding
+  // factory, whose first statement is `await getConfiguration()` — so with no
+  // bootstrap it throws "Configuration not initialized", its own catch reports
+  // that as `unavailable` (a bare `null` until mt#5051), and this stage records
+  // `nomination-deps-unavailable` on
+  // every cold turn while every unit test passes (the `deps` parameter below is
+  // injectable, so tests never traverse the resolver). That is the mt#3019
+  // dead-path shape, and `domain-bootstrap`'s docblock already names the
+  // embedding-factory call as one of the three this must precede.
+  //
+  // It was the sole outlier: `retrospective-trigger-scanner`,
+  // `ask-routing-deferral-detector`, `code-mechanism-assertion-detector` and
+  // `knowledge-acquisition-detector` all bootstrap within a few lines of their
+  // resolve, and this hook's only call sat downstream in `runLookup`. Measured
+  // on its own log at 388 records: 214 `nomination-deps-unavailable` against 151
+  // rung-2 records that DID resolve — the 151 being turns where a
+  // bootstrap-calling sibling guard happened to run earlier in the same
+  // dispatcher process, since the bootstrap is idempotent and per-process. That
+  // accident is what made the defect read as intermittent.
+  //
+  // Skipped when a caller injected its own resolver and no bootstrap, which
+  // keeps the pre-existing tests hermetic.
+  const bootstrap = selectBootstrap(deps);
+
+  // A SYNCHRONOUS throw from `resolve` used to happen at the CALL SITE, outside
+  // the race, and this try/catch was what contained it (PR #3544 R2). mt#5000
+  // moved the call inside `runDepsStage`, an async function, so such a throw now
+  // surfaces as a REJECTION instead — still caught here, and now also bounded by
+  // the deadline rather than bypassing it. Containing it still matters for the
+  // same reason: the shipped `resolveNominationDeps` has its own try/catch, but
+  // the parameter is injectable and the type does not forbid throwing, and this
+  // stage exists to degrade rather than crash the Stop hook.
+  //
+  // An earlier revision ALSO deferred through `Promise.resolve().then(...)` to
+  // convert the sync throw into a rejection. The negative control removed it:
+  // with the defer reverted, the sync-throw test still passed, because the call
+  // site is already inside this try block. Two mechanisms, one of them doing
+  // nothing and untestable — so the defer is gone. That is the control earning
+  // its keep, not a cosmetic simplification. The async boundary now does that
+  // conversion as a side effect of the extraction, which is why the defer stays
+  // gone rather than coming back.
+  let stage: DepsStageOutcome | typeof RESOLVE_TIMED_OUT;
+  try {
+    stage = await withDeadline(runDepsStage(resolve, bootstrap), DEPS_RESOLVE_TIMEOUT_MS);
+  } catch (err) {
+    return {
+      claims: [],
+      degradedReason: `nomination-deps-threw: ${err instanceof Error ? err.message : String(err)}`,
+      scores: [],
+    };
+  }
+  if (stage === RESOLVE_TIMED_OUT) {
+    // Distinct from `unavailable`: nothing is misconfigured, the resolve simply
+    // did not return. Kept separate so the calibration stream can tell a
+    // provider that is absent from one that is wedged — different remedies.
+    return { claims: [], degradedReason: "nomination-deps-timeout", scores: [] };
+  }
+  if (stage.kind === "bootstrap-failed") {
+    // NOT folded into `nomination-deps-unavailable`, which is the whole point of
+    // mt#5000's second half: "the process cannot read configuration" and "no
+    // provider is configured" have different remedies, and `ensureHookDomainBootstrap`
+    // hands back the actual message, so the record can carry the cause rather
+    // than a fixed label. `describeProviderResolutionFailure` in the same module
+    // is the precedent — it exists because a fixed string cost three days of
+    // misdiagnosis (mt#3750).
+    return {
+      claims: [],
+      degradedReason: `domain-bootstrap-failed: ${safeDegradedDetail(stage.error)}`,
+      scores: [],
+    };
+  }
+  if (stage.kind === "deps-unconfigured") {
+    // The healthy local/dev state: the chosen provider simply has no key. A NEW
+    // label rather than a suffix on the old one, so the sweep can tell a turn
+    // that could not check because nothing was configured from one that could
+    // not check because something broke (mt#5051; ADR-035 rule 3).
+    return {
+      claims: [],
+      degradedReason: `nomination-deps-unconfigured: ${stage.provider}`,
+      scores: [],
+    };
+  }
+  if (stage.kind === "deps-unavailable") {
+    // A fault. Keeps the `nomination-deps-unavailable` prefix the sweep and
+    // `verify-stale-state-nomination-bootstrap.ts` already key on, and carries
+    // the provider plus the scrubbed cause in `describeProviderResolutionFailure`'s
+    // `<what>: <class>: <detail>` shape — the provider name plays `errorClass`'s
+    // role, discriminating at a glance even when the reason scrubs to nothing.
+    return {
+      claims: [],
+      degradedReason: `nomination-deps-unavailable: ${stage.provider}: ${safeDegradedDetail(stage.reason)}`,
+      scores: [],
+    };
+  }
+  const nominationDeps = stage.deps;
+
+  const result = await run(prose, NOMINATION_EXEMPLARS, nominationDeps, {
+    timeoutMs: NOMINATION_TIMEOUT_MS,
+  });
+  if (result.degraded) {
+    return {
+      claims: [],
+      degradedReason: result.degradedReason
+        ? `nomination-degraded: ${result.degradedReason}${result.degradedDetail ? ` (${result.degradedDetail})` : ""}`
+        : "nomination-degraded",
+      scores: [],
+    };
+  }
+  if (result.nominations.length === 0) return { claims: [], scores: [] };
+
+  // Pair every nominated family with every ref in the tail. Unlike Rung 1 there
+  // is no proximity filter: a nominated SEGMENT is a sentence, and the ref it
+  // concerns is routinely in an adjacent sentence ("2. Start mt#4556 — its arms
+  // are unmeasurable without it"). Proximity is what Rung 1 uses to bound a
+  // phrase's reach; the semantic stage already bounds itself by meaning.
+  //
+  // mt#5008: with ONE exception, which is not a proximity rule and does not
+  // reopen the case above. When the nominated segment NAMES entity refs itself,
+  // it has identified its own subject — and a claim charged against some OTHER
+  // ref in the tail is then a misattribution the segment itself contradicts.
+  // The adjacent-sentence case the paragraph above protects is exactly the case
+  // where the segment names NOTHING, and that falls through unchanged.
+  //
+  // The measured effect on this detector's own corpus is recorded in mt#5008's
+  // `## Findings` rather than inlined here — it is a point-in-time number and
+  // this comment is not where it should go stale.
+  //
+  // Joined on `EntityRef.id`, not the raw ref text, because `collectEntityRefs`
+  // normalises `mt#N` and a `minsky://task/mt%23N` link target to the same id.
+  //
+  // PR #3648 R1 (BLOCKING, adopted): the narrowing FALLS BACK when it would
+  // select nothing. A segment's refs are drawn from the same elided prose as
+  // `refs`, so the intersection is non-empty for every fire in the corpus — but
+  // that is a measurement, not a guarantee: it holds only while the nominator
+  // returns verbatim substrings, which is its business and not ours. Without
+  // the fallback, a segmentation change that mangled a ref would silently
+  // convert a firing detection into no claims at all — the one outcome
+  // ADR-032 forbids ("a move may never silence a fire the operator acted on").
+  // Falling back to the prior all-refs pairing makes "no detection is silenced"
+  // structural instead of empirical.
+  const claims: PendingClaim[] = [];
+  for (const nomination of result.nominations) {
+    const namedIds = new Set(collectEntityRefs(nomination.segment).map((e) => e.id));
+    const narrowed = refs.filter((entity) => namedIds.has(entity.id));
+    const scoped = narrowed.length > 0 ? narrowed : refs;
+    for (const entity of scoped) {
+      claims.push({
+        entity,
+        assertion: {
+          family: nomination.family,
+          phrase: nomination.segment,
+          at: entity.at,
+        },
+      });
+    }
+  }
+
+  return {
+    claims,
+    scores: result.nominations.map((n) => ({ family: n.family, score: n.score })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// State check for `recommend-start`: peer activity, not terminality (mt#4580)
+// ---------------------------------------------------------------------------
+
+/** A recommendation whose target the ledger shows someone else already holds. */
+export interface PeerHeldClaim extends PendingClaim {
+  /** The advisory text `decidePeerActivity` produced, carried for the record. */
+  peerEvidence: string;
+}
+
+export interface PeerCheckOutcome {
+  held: PeerHeldClaim[];
+  /**
+   * One entry per ref whose ledger read could not run. Never conflated with
+   * "no peer".
+   *
+   * An ARRAY rather than one joined string (PR #3544 R1): joining N failures
+   * with `"; "` produces a single free-form calibration entry that a reviewer
+   * has to re-parse to count, and that no aggregation can group by cause. One
+   * entry per failure keeps the stream countable.
+   */
+  degradedReasons: string[];
+}
+
+/**
+ * Does the ledger show another actor on a task this message recommends STARTING?
+ *
+ * The terminality check mt#4199 ships cannot answer this: a task actively being
+ * worked is NOT terminal, so it passes that test cleanly while being exactly the
+ * thing the principal must not be sent to pick up.
+ *
+ * Reuses `decidePeerActivity` and `readTaskEvents` from the PreToolUse sibling
+ * rather than reimplementing them. That guard already fires on this signal — it
+ * simply cannot see a prose recommendation, because a recommendation is not a
+ * tool call. Two mechanisms existed; neither was wired to this junction.
+ *
+ * A failed read is `degradedReason`, never an empty `held`. "The ledger says no
+ * peer" and "I could not read the ledger" must not collapse into one value: the
+ * whole failure class this guard exists for is a negative that was never
+ * actually checked.
+ */
+export async function findPeerHeldClaims(
+  claims: PendingClaim[],
+  cwd: string | undefined,
+  deps?: { read: typeof readTaskEvents; decide: typeof decidePeerActivity }
+): Promise<PeerCheckOutcome> {
+  const read = deps?.read ?? readTaskEvents;
+  const decide = deps?.decide ?? decidePeerActivity;
+
+  // Only task refs, only the family whose defect is staleness. An ask cannot be
+  // "started by a peer session", so a recommendation naming one is out of scope.
+  const targets = claims.filter(
+    (c) => c.assertion.family === "recommend-start" && c.entity.kind === "task"
+  );
+  if (targets.length === 0) return { held: [], degradedReasons: [] };
+
+  const callerSessionId = callerSessionIdFromCwd(cwd);
+  const held: PeerHeldClaim[] = [];
+  const failures: string[] = [];
+  const seen = new Set<string>();
+
+  for (const claim of targets) {
+    if (seen.has(claim.entity.id)) continue;
+    seen.add(claim.entity.id);
+
+    let events: Awaited<ReturnType<typeof readTaskEvents>>;
+    try {
+      events = await read(claim.entity.id);
+    } catch (err) {
+      failures.push(
+        `peer-read-failed ${claim.entity.ref}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      continue;
+    }
+    if (events === null) {
+      failures.push(`peer-read-unavailable ${claim.entity.ref}: ledger read returned null`);
+      continue;
+    }
+
+    const decision = decide(claim.entity.id, events, Date.now(), callerSessionId);
+    if (decision.fired && decision.message) {
+      held.push({ ...claim, peerEvidence: decision.message });
+    }
+  }
+
+  return { held, degradedReasons: failures };
+}
+
+// ---------------------------------------------------------------------------
+// State check for `past-tense-claim`: the turn's own tool calls (mt#4580)
+// ---------------------------------------------------------------------------
+
+/**
+ * Every tool input in the turn, flattened to searchable text.
+ *
+ * Pure and value-in: the caller reads the transcript, this decides. Keeping the
+ * IO out is what lets the rule be tested without patching a collaborator the
+ * function reaches itself (`testing-standards.mdc §Testable Design`).
+ */
+export function toolInputHaystack(turnLines: TranscriptLine[]): string {
+  const parts: string[] = [];
+  for (const line of turnLines) {
+    if (line.type !== "tool_use") continue;
+    const input = (line as { input?: unknown }).input;
+    if (input === undefined || input === null) continue;
+    try {
+      parts.push(typeof input === "string" ? input : JSON.stringify(input));
+    } catch {
+      // intentional-swallow: a non-serialisable input contributes no searchable
+      // text. Dropping it can only make the check MORE conservative — the claim
+      // is reported unbacked — which is the safe direction for an advisory.
+    }
+  }
+  return parts.join("\n");
+}
+
+/**
+ * Which past-tense completion claims name an entity this turn never touched?
+ *
+ * The discriminator is positional and structural, borrowed verbatim from the
+ * sibling `turn-end-untaken-action-scan`'s own docblock: *"anything appearing in
+ * `last_assistant_message` had NO tool call after it by construction."* That
+ * sibling keys on the opposite TENSE — a commitment to act NEXT — so a claim
+ * that the work is ALREADY done escapes it entirely. Only the corpus differs;
+ * the reasoning transfers unchanged.
+ *
+ * A false completion claim is strictly worse than an unmet commitment: it
+ * asserts the work is done, so nothing downstream goes looking for it. R20 is
+ * the recorded case — "I've recorded this correction on the task", in a turn
+ * with zero tool calls; the write landed a turn later.
+ *
+ * Conservative by construction: a claim counts as BACKED whenever the entity id
+ * appears anywhere in any tool input this turn. That over-accepts (mentioning
+ * `mt#N` in an unrelated call clears it) and under-fires, which is the right
+ * direction for a record-only stage whose false positives cost operator trust.
+ *
+ * **The match is digit-bounded, not a bare substring (PR #3544 R1).** A plain
+ * `includes` makes every id a prefix of its own longer siblings: a claim about
+ * `mt#455` is cleared by any call carrying `mt#4555`, `mt#4556` or `mt#45550`.
+ * Those ids co-occur constantly — they are neighbours in the same task graph —
+ * so the collision is routine rather than theoretical, and it fails SILENTLY in
+ * the under-firing direction, which is the direction no test notices.
+ */
+function idIsBacked(haystack: string, id: string): boolean {
+  // Escape first: an id carries `#`, and a future id form could carry more.
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Trailing digit-boundary only. A LEADING boundary would be wrong: the ids
+  // appear inside JSON strings (`"taskId":"mt#4555"`), where the preceding
+  // character is a quote, not a word boundary.
+  return new RegExp(`${escaped}(?!\\d)`).test(haystack);
+}
+
+export function findUnbackedClaims(
+  claims: PendingClaim[],
+  turnLines: TranscriptLine[]
+): PendingClaim[] {
+  const targets = claims.filter((c) => c.assertion.family === "past-tense-claim");
+  if (targets.length === 0) return [];
+
+  const haystack = toolInputHaystack(turnLines);
+  const out: PendingClaim[] = [];
+  const seen = new Set<string>();
+  for (const claim of targets) {
+    const dedupe = `${claim.entity.kind}:${claim.entity.id}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    if (!idIsBacked(haystack, claim.entity.id)) out.push(claim);
+  }
+  return out;
+}
+
+/**
+ * Read the turn's tool calls, or null when the transcript is unreadable.
+ *
+ * Null is NOT an empty turn: an unreadable transcript would make every claim
+ * look unbacked, which is precisely the false-positive class that erodes trust
+ * in an advisory. The caller reports it as degraded instead.
+ */
+export function readTurnLines(transcriptPath: string | undefined): TranscriptLine[] | null {
+  if (!transcriptPath) return null;
+  try {
+    return extractFinalTurn(parseTranscript(transcriptPath)).turnLines;
+  } catch {
+    // intentional-swallow: an unreadable transcript is a degraded check, not a
+    // guard failure. The caller distinguishes it from "no tool calls".
+    return null;
+  }
+}
+
 /** What the substrate returned for one ref, plus the key that identifies the ENTITY. */
 export interface ResolvedState {
   /** The entity's live state string, verbatim from the row. */
@@ -632,10 +1325,7 @@ export async function run(
   storeDir?: string
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
@@ -647,9 +1337,46 @@ export async function run(
   const finalMessage = input.last_assistant_message ?? "";
   if (finalMessage.length === 0) return null;
 
-  // The cheap gate. No IO past this point unless it hits.
-  const claims = findPendingClaims(finalMessage);
-  if (claims.length === 0) return null;
+  // The cheap gate. Rung 1 is pure string work and stays first — a turn with a
+  // recognised phrase never pays for the semantic stage.
+  let claims = findPendingClaims(finalMessage);
+  let rung: 1 | 2 = 1;
+  let nominationScores: { family: string; score: number }[] = [];
+  let rung2Degraded: string | undefined;
+
+  if (claims.length === 0) {
+    // Rung 2. Only reached when Rung 1 recognised nothing; itself gated on a
+    // ref being present, so a turn naming no entity still does zero IO.
+    const nominated = await nominatePendingClaims(finalMessage);
+    claims = nominated.claims;
+    nominationScores = nominated.scores;
+    rung2Degraded = nominated.degradedReason;
+    rung = 2;
+
+    if (claims.length === 0) {
+      // A degradation is worth recording — a stage that silently never runs is
+      // indistinguishable from one that runs and finds nothing, which is the
+      // exact confusion this guard exists to catch. A clean no-nomination is
+      // not worth a record.
+      if (rung2Degraded === undefined) return null;
+      return {
+        calibration: {
+          source: "live",
+          channel: "stop",
+          timestamp: new Date().toISOString(),
+          session_id: input.session_id,
+          stop_hook_active: input.stop_hook_active === true,
+          fired: false,
+          rung: 2,
+          claims: [],
+          contradicted: [],
+          resolvedCount: 0,
+          final_message_tail: safeTruncate(finalMessage, CALIBRATION_TAIL_CHARS, "tail"),
+          suppressionReasons: [rung2Degraded],
+        },
+      };
+    }
+  }
 
   const sessionId = input.session_id ?? "unknown";
   // Dedup on the claimed refs, not the turn: an advisory continuation re-enters
@@ -663,6 +1390,60 @@ export async function run(
   if (flagged.has(key)) return null;
   flagged.add(key);
   writeFlagged(sessionId, flagged, storeDir);
+
+  // Rung 2's families answer to DIFFERENT substrates than terminality, so they
+  // never reach `lookupLiveStates`. Routing by family is what makes this a
+  // widening rather than a reinterpretation of the existing check: a Rung-1
+  // claim takes exactly the path it always took.
+  if (rung === 2) {
+    const peer = await findPeerHeldClaims(claims, input.cwd);
+    const turnLines = readTurnLines(input.transcript_path);
+    const unbacked = turnLines === null ? [] : findUnbackedClaims(claims, turnLines);
+
+    const suppressionReasons: string[] = [];
+    if (rung2Degraded !== undefined) suppressionReasons.push(rung2Degraded);
+    suppressionReasons.push(...peer.degradedReasons);
+    if (turnLines === null && claims.some((c) => c.assertion.family === "past-tense-claim")) {
+      suppressionReasons.push("transcript-unreadable: past-tense claims not checked");
+    }
+    if (peer.held.length === 0 && unbacked.length === 0 && suppressionReasons.length === 0) {
+      suppressionReasons.push("nominated-but-substrate-agrees");
+    }
+
+    return {
+      calibration: {
+        source: "live",
+        channel: "stop",
+        timestamp: new Date().toISOString(),
+        session_id: input.session_id,
+        stop_hook_active: input.stop_hook_active === true,
+        fired: peer.held.length > 0 || unbacked.length > 0,
+        rung: 2,
+        nominationScores,
+        claims: claims.map((c) => ({
+          ref: c.entity.ref,
+          kind: c.entity.kind,
+          assertionFamily: c.assertion.family,
+          assertionPhrase: c.assertion.phrase,
+        })),
+        contradicted: [
+          ...peer.held.map((r) => ({
+            ref: r.entity.ref,
+            assertedPending: r.assertion.phrase,
+            liveState: "peer-activity-on-ledger",
+          })),
+          ...unbacked.map((r) => ({
+            ref: r.entity.ref,
+            assertedPending: r.assertion.phrase,
+            liveState: "no-tool-call-carried-this-ref",
+          })),
+        ],
+        resolvedCount: claims.length,
+        final_message_tail: safeTruncate(finalMessage, CALIBRATION_TAIL_CHARS, "tail"),
+        suppressionReasons,
+      },
+    };
+  }
 
   const lookup = await lookupLiveStates(claims);
   // mt#4375: two independent contradiction signals — the state column, and the
@@ -688,6 +1469,10 @@ export async function run(
       session_id: input.session_id,
       stop_hook_active: input.stop_hook_active === true,
       fired: contradicted.length > 0,
+      // Tagged so the calibration stream keeps the rungs separable. Rung 1 and
+      // Rung 2 have different precision profiles by construction, and pooling
+      // their false-positive rates would make either one unreadable.
+      rung: 1,
       claims: claims.map((c) => ({
         ref: c.entity.ref,
         kind: c.entity.kind,

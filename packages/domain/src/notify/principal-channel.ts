@@ -39,6 +39,7 @@
  */
 
 import { log } from "@minsky/shared/logger";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import {
   sendTelegramMessageWithThreadFallback,
   type FetchFn,
@@ -353,15 +354,10 @@ export function isPulumiConfigKeySet(configJson: string, key: string): boolean |
     return null;
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const namespaced = new RegExp(`^[^:]+:${escapeForRegExp(key)}$`);
+  const namespaced = new RegExp(`^[^:]+:${escapeRegExp(key)}$`);
   return Object.keys(parsed as Record<string, unknown>).some(
     (k) => k === key || namespaced.test(k)
   );
-}
-
-/** Escape a literal for safe interpolation into a RegExp. */
-function escapeForRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**

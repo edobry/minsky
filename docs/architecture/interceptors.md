@@ -1,11 +1,11 @@
 # Interceptors: the ontology and vocabulary of Minsky's enforcement corpus
 
 **Type:** architecture reference (per `documentation-taxonomy`) · **Lifecycle:** living ·
-**Genus decision:** ask#7119, closed 2026-08-11 (principal) · **Source material:** mt#3754
+**Genus decision:** made by the principal (see §6)
 
 Minsky runs roughly ninety distinct entities that sit in an agent's path and act on it: merge
 gates, PreToolUse denials, Stop-event scanners, per-turn context injections, calibration
-recorders, pre-commit checks, the reviewer bot. Until 2026-08-11 they had no shared name and five
+recorders, pre-commit checks, the reviewer bot. They had no shared name, only five
 partially-overlapping ones — guard, detector, observer, hook, interlock — each of which was a
 synecdoche: true of one part of the corpus, false of the rest. This page is the durable record of
 the name that was chosen, the model beneath it, and the vocabulary that follows from both.
@@ -16,11 +16,11 @@ change](#what-this-page-does-not-change).
 
 ### Why this is a reference page and not an ADR
 
-The genus decision was made by the principal in ask#7119 and is already recorded there and in
-mt#3754's `## Naming decision`. An ADR restating it would put the same decision in a third place
-without adding a reader, and ADRs are immutable once Accepted — the wrong container for a model
+The genus decision was made by the principal and is already recorded in the ask that settled it
+and in the umbrella task's `## Naming decision`. An ADR restating it would put the same decision
+in a third place without adding a reader, and ADRs are immutable once Accepted — the wrong container for a model
 that is explicitly expected to grow as the catalog is built out over ~89 heterogeneous entities.
-The decision therefore lives in [The genus decision](#6-the-genus-decision-ask7119) below, inside
+The decision therefore lives in [The genus decision](#6-the-genus-decision) below, inside
 the ontology it governs, so a reader lands on both at once.
 
 ---
@@ -71,14 +71,14 @@ identifiers, both upstream's own**, and you will encounter each of them:
 
 - **[Issue #1763](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1763)** —
   "SEP-1763: Interceptors for Model Context Protocol", the originating proposal issue.
-- **[PR #2624](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2624)** —
+- **[Pull request 2624](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2624)** —
   "SEP-2624: Interceptors for the Model Context Protocol", open, filed from a branch literally
   named `SEP-1763`. This is the one carrying the actual SEP document (two interceptor types,
   validators and mutators; `interceptors/list` and `interceptor/invoke`).
 
 The sentence above cites **SEP-2624 because that is what the live SEP document titles itself**.
 SEP-1763 is not a stale or superseded number — it is the issue number the same effort was proposed
-under, and mt#3754's earlier field-survey sections cite it for that reason. Neither number is
+under, and the earlier field-survey sections cite it for that reason. Neither number is
 wrong; they name different upstream artifacts. Do not rewrite one into the other. The proposal is
 still open, which is the substantive caveat the disambiguation exists for.
 
@@ -107,10 +107,9 @@ identity with the field, not convergence — keep them verbatim. AspectJ's "join
 admission phases and OWASP's "control point" are the same concept in other lineages, and are
 useful as glosses only.
 
-The six from `SessionStart` onward were added by mt#4129. Hooks were registered at each of them in
-`.claude/settings.json` while the model had no value to represent them, so the point resolver
-dropped them and the catalog carried neither the hook nor a gap — this list was one of the places
-that made the omission look intentional. It is a SIXTH copy of these names: the other five are
+The six from `SessionStart` onward are points where hooks are registered in
+`.claude/settings.json`; the model must carry a value for each, or the point resolver drops them and
+the catalog carries neither the hook nor a gap. This list is a SIXTH copy of these names: the other five are
 three type unions (the hook tree cannot import from `src/`, and cockpit-web cannot import from
 `.minsky/hooks/**`, so the duplication is forced), the runtime `POINTS` gate, and `VALID_POINTS`.
 `tests/unit/interceptor-points.test.ts` pins all six to each other — including this one, via the
@@ -139,7 +138,7 @@ What the interceptor does at that point. Eight values, each defined here:
 | **ask-and-pause**     | Raise a question and block on the answer. Rung-3 confirm is the nearest live instance. The field gloss is **elicitation** (MCP 2025-06-18; LangGraph `interrupt()`); never "reask", which re-prompts a model, not a human. |
 
 Three of these — `inject`, `record`, and `notify/escalate` — have **no standard term anywhere** in
-the six lineages mt#3754 surveyed (agent harnesses, guardrails frameworks, policy-enforcement,
+the six lineages the field survey covered (agent harnesses, guardrails frameworks, policy-enforcement,
 AOP/middleware, shadow-graduation practice). `deny`/`allow`/`mutate` are exact matches for
 Kubernetes' validating and mutating admission webhooks. Beware three named false friends: XACML
 Obligation is not `record` (it is a mandatory action at enforcement time), XACML Advice is not
@@ -152,8 +151,8 @@ _How_ it decides — i.e. what classifier, if any, it contains. ADR-024's ladder
 axis: none/constant · lexical (regex) · embedding · model. An interceptor that always fires has
 the trivial constant classifier.
 
-**Amended by mt#4038: the value set carries a fifth value, `structural`.** Authoring axis 3 for
-the whole corpus made the gap unmissable. ADR-024 scopes itself, in its own Context section, to
+**The value set carries a fifth value, `structural`.** Authoring axis 3 for
+the whole corpus makes the gap unmissable. ADR-024 scopes itself, in its own Context section, to
 "`UserPromptSubmit` **guidance hooks** … that detect behavioral trigger phrases in the agent's own
 output" — so all four of its rungs describe matching PROSE. Most of this corpus is not that: a
 migration-collision check, a status-transition validator, a required-checks merge gate and every
@@ -162,7 +161,7 @@ is false (they do not always fire); calling them `lexical` claims a prose matche
 there. `structural` names the case, and neither ADR-024 nor the ladder changes — the ladder still
 governs the detector family it was written for.
 
-Measured distribution over the 86 entities carrying authored coordinates (mt#4038): **structural
+Measured distribution over the 86 entities carrying authored coordinates: **structural
 56 · lexical 24 · constant 4 · embedding 2 · model 0.** So the value ADR-024 does not define
 covers about two thirds of the corpus, `lexical` covers the guidance-hook detectors it does
 govern, `embedding` has exactly two instances (`memory-search`, `standalone-duplicate-matcher`),
@@ -174,7 +173,7 @@ Role, dimension 2 of §5, over the same 86: **judge 72 · infrastructure 8 · fe
 
 ## 3. Four amendments the axes require
 
-mt#3754's codebase audit produced seven entities the clean three-axis model mishandles. They are
+The codebase audit produced seven entities the clean three-axis model mishandles. They are
 systematic rather than one-offs, so an exceptions list is the wrong tool. The frame survives with
 four amendments, and **the amended model — not the clean three axes — is the model.**
 
@@ -183,7 +182,7 @@ four amendments, and **the amended model — not the clean three axes — is the
 The word "composable" reads as declared-at-registration. It must read as **the set of
 interventions the entity MAY produce**. The worked example this amendment was written against,
 `policy-coverage-detector`, selected deny, warn, or allow per fire at runtime; the declaration
-named its repertoire, not its outcome. (That entity was retired 2026-08-16, mt#4197, and no
+named its repertoire, not its outcome. (That entity has been retired and no
 longer appears in the catalog — the amendment it motivated stands on its own.) This matches the
 field: a Kubernetes validating webhook may allow or deny per request.
 
@@ -234,9 +233,9 @@ axes have no level distinction. The fix is a field, not a fourth axis for everyo
 - **The registry sees about 37 of ~89 entities.** Merge-time and pre-commit gates occupy declared
   interception points with no `GuardRegistration` — no tuning ownership, no attention cost, no
   canary. Anything enumerating the corpus must build from the fire log's distinct-name population,
-  **not** from `.minsky/hooks/registry.ts`, or it silently drops over half of it. (Counts are
-  mt#3754's; the 37 and the 89 were not independently recounted there and should be re-measured
-  by whatever consumes them.)
+  **not** from `.minsky/hooks/registry.ts`, or it silently drops over half of it. (The 37 and the 89
+  come from the original audit and were not independently recounted; re-measure them in
+  whatever consumes them.)
 - **Filenames disagree with axis 2.** Several `*-detector.ts` files —
   `skill-staleness-detector`, `mcp-daemon-staleness-detector`, `guard-health-escalation-detector` —
   have intervention type `inject`, not `record`. Display axis-2 truth, never the filename word.
@@ -262,10 +261,10 @@ and a constraint any genus had to satisfy.
 
 **A family word is a filter, so membership is not exclusive.** By amendment (a),
 `policy-coverage-detector` was both a guard and a detector. This is a property of the model, not a
-classification error to resolve. (That entity was retired 2026-08-16, mt#4197; the counts below
+classification error to resolve. (That entity has been retired; the counts below
 were measured while it was still in the catalog.)
 
-**The three words do not PARTITION the corpus (measured, mt#4038).** Computing the filters over
+**The three words do not PARTITION the corpus (measured).** Computing the filters over
 the authored capability sets: guard 42 · detector 27 · injector 25 — and **8 entities land in none
 of them.** The three family words filter `deny`/`allow`, `record(review)`, and `inject`; nothing
 filters `mutate` or `record(framework)`. The eight are exactly the pre-commit regeneration steps
@@ -274,11 +273,10 @@ regens) and the framework-state writers (`record-turn-anchor`, `record-agent-dis
 `auto-session-title`) — precisely the "feeders and infrastructure" §5 already names as the
 entities that surfaced as falsifiers because they do not judge.
 
-The class has since taken a ninth member: `interceptor-catalog-regen` joined at mt#4071
-(2026-08-13), a pre-commit regeneration step that had been firing since mt#4010 but carried no
-authored coordinates, so it resolved into no family for the mundane reason that nothing had
-classified it. That is the visible diff this pinning exists to produce; the counts above are
-mt#4038's measurement and are left as measured.
+The class has a ninth member: `interceptor-catalog-regen`, a pre-commit regeneration step that
+fires but carries no authored coordinates, so it resolves into no family for the mundane reason
+that nothing has classified it. That is the visible diff this pinning exists to produce; the
+counts above are left as measured.
 
 This is the corpus reporting a property of the model, not a gap to close by widening a capability
 set until something matches. **A catalog must render these as explicitly outside the family
@@ -315,7 +313,7 @@ carries the precision; the genus noun stays thin, which is the point.
 
 The three axes describe an interceptor mechanically — where it sits, what it does, how it
 decides. None of them answers the question a human actually arrives with: **"what stops me
-merging something unreviewed?"** That is mt#3754's sixth axis, and unlike the other five it is
+merging something unreviewed?"** That is the field survey's sixth axis, and unlike the other five it is
 **authored, not derived** — no field in any source states it and nothing can infer it.
 
 The list is deliberately small. It is a **filter**, not a per-entity restatement: eleven classes
@@ -344,14 +342,14 @@ in this table. Do not start a second vocabulary home.
 
 ### Where the per-entity assignments live
 
-`.minsky/hooks/interceptor-descriptions.ts` (mt#4008) carries, keyed by `guardName`, a one-to-two
+`.minsky/hooks/interceptor-descriptions.ts` carries, keyed by `guardName`, a one-to-two
 sentence description, its failure classes, and provenance pointers to the sources the description
 distills. Three properties of that store are load-bearing and easy to erode:
 
-1. **The population is the fire log's distinct-name set, not the registry.** Measured 2026-08-12:
+1. **The population is the fire log's distinct-name set, not the registry.** Measured:
    **91** distinct `guardName` values live, against **39** `GuardRegistration` entries — so
    registry-derived authoring drops **57%** of the corpus. This is §3's coverage-gap finding made
-   operational. (mt#3754 recorded 37 and 89; both have since moved, which is why the store's test
+   operational. (The original audit recorded 37 and 89; both moved, which is why the store's test
    suite recomputes rather than pinning.)
 2. **Coverage gaps are content.** An entity with no registry entry has no `tuningOwnership`, no
    `attentionCost` and no `canary`; those are computed into an explicit `coverageGaps` list at read
@@ -363,6 +361,51 @@ distills. Three properties of that store are load-bearing and easy to erode:
 The store is a **sidecar module rather than a registry field or a DB table**; the reasoning — the
 thin-hooks direction, ADR-027's scope, and why a description belongs in the commit that changes
 the behavior it describes — is recorded in that module's header.
+
+### A canary gap is now RULED, not merely reported
+
+Point 2 above says a missing `canary` is computed into `coverageGaps` rather than defaulted away.
+That reports the gap; it does not say whether the gap is **owed** or **deliberate** — and for 81 of
+154 entities the corpus could not tell those apart, which is what made "the guards are working"
+unfalsifiable for over half the corpus.
+
+Every entry therefore also carries a **`canaryDisposition`**, one of three verdicts:
+
+| Verdict             | Means                                                  | Carries  |
+| ------------------- | ------------------------------------------------------ | -------- |
+| `canary-declared`   | a canary exists on one of the two declaration surfaces | —        |
+| `canary-infeasible` | a synthetic invocation cannot exercise this entity     | `reason` |
+| `canary-pending`    | a canary is owed and somebody owns writing it          | `owner`  |
+
+Three properties of that field are load-bearing:
+
+1. **`canary-declared` is DERIVED, never authored.** It is computed from the absence of a canary
+   gap, which is itself computed from `GuardRegistration.canary` and `STANDALONE_GUARD_CANARIES`
+   (the second declaration surface). Authoring it would create a second source of truth for a fact the code
+   already knows, and it would go stale silently the moment a canary was removed — the drift class
+   the field exists to close.
+2. **`null` is a distinct state and is a test failure.** It means nobody has ruled, which is not the
+   same as ruling that no canary is possible. `scripts/build-interceptor-catalog.test.ts` asserts the
+   INVARIANT — no gapped entity is unruled — rather than a count, so it does not go stale as the
+   population drifts, and a newly merged interceptor with no canary and no ruling fails the suite.
+3. **Strata may be ruled once, entities individually.** `precommit` (27 entities), `fixture` (5) and
+   `retired` (3) carry one stratum-level ruling each rather than 35 separate markers; a per-entity
+   ruling overrides its stratum's. `standalone` and `registry` deliberately have NO stratum ruling,
+   so a new guard in either cannot inherit a verdict nobody made about it — that absence is what
+   gives the census gate its teeth.
+
+The rulings live in `.minsky/hooks/canary-dispositions.ts` and reach the resolver as DATA passed by
+the builder in `scripts/`, for the same boundary reason as the canary names themselves:
+`.minsky/hooks/**` must not import `scripts/**` (the catalog's data-access decision), and
+`interceptor-descriptions.ts` holds the dependency-free-leaf property.
+
+**Relation to the governing RFC.** _The evaluation loop — auditing the regulators_ (Accepted)
+scopes the canary to a CONDITIONAL diagnostic over an INSTRUMENTED guard — "a guard with
+zero fires over a rolling window gets its canary run." Requiring a ruling for every gapped entity is
+a deliberate EXTENSION of that, justified by the RFC's own Position 4 ("the ambiguity must be
+resolvable"), which cannot hold for an entity nobody has ever ruled on. The corollary matters for
+sequencing: for an entity with no fire-log at all, instrumentation is the RFC-ordered next step and a
+canary answers a question nothing asked.
 
 ---
 
@@ -401,9 +444,9 @@ the existing three-layer merge-protection model is that fact made explicit.
 
 ---
 
-## 6. The genus decision (ask#7119)
+## 6. The genus decision
 
-**Decided 2026-08-11 by the principal: interceptor-forward.** `interceptor` is the genus noun for
+**Decided by the principal: interceptor-forward.** `interceptor` is the genus noun for
 the corpus; guard / detector / injector remain computed family words for the precise or informal
 register; the coordinates grammar carries maximal specificity; `interception` is the activity
 noun. The catalog route is `/interceptors`, and a future catalog deeplink type follows the same
@@ -411,7 +454,7 @@ noun.
 
 Naming is principal-reserved (`principal-context.mdc §Decisions Eugene reserves`); this page
 records the call, it does not re-argue it. For the record, the three packages not chosen, one line
-each — the full comparison is in mt#3754's `## Package comparison table`:
+each — the full comparison is in the umbrella task's `## Package comparison table`:
 
 - **Families** — no umbrella noun in the UI at all; the corpus presents as three or four computed
   families. Strain: boundary entities span families.
@@ -433,9 +476,9 @@ by health tracking, the calibration sweep, threshold tuning, and the cockpit UI.
 **not** migrated. New code reaches interceptor vocabulary through a **read-side alias layer** over
 `guardName`; the persisted field name stays as it is, permanently. Renaming it is a **Tier-2** cost
 against zero behavioral gain — and the calibration sweep already carries a hand-maintained reverse
-index with a recorded desync incident (mt#2889), which is what a migration would multiply.
+index with a recorded desync incident, which is what a migration would multiply.
 
-mt#3754's adoption-cost tiers, since they are cited above and elsewhere: **Tier 0** — docs and
+The field survey's adoption-cost tiers, since they are cited above and elsewhere: **Tier 0** — docs and
 ontology only. **Tier 1** — code identifiers, no persisted data. **Tier 2** — persisted data
 (`guardName` and its readers). **Tier 3** — shipped UI, or reversing an already-DONE decision. The
 interceptor-forward choice is Tier 0–1 by construction: everything at Tier 2 and above is
@@ -446,13 +489,13 @@ explicitly out of scope, permanently, not deferred.
 ## What this page does not change
 
 - **`hook` still names registration mechanics only** — `.claude/hooks/`, `.minsky/hooks/`,
-  `.claude/settings.json` wiring — per mt#2626. mt#2626 is **not** reopened. The interceptor-forward
+  `.claude/settings.json` wiring — a scoping that is **not** reopened. The interceptor-forward
   choice reinforces it: the MCP Interceptors WG charter (primary source) explicitly rules
   "client-specific hook implementation details" out of scope, i.e. the emerging protocol layer
-  makes the same hook/interceptor split mt#2626 made.
+  makes the same hook/interceptor split.
 - **`interlock` remains the plant-UI deny noun** — the Plant Board's S2 valves, and the
-  "interlock history →" drill-down link — per mt#2626, unchanged and shipped. The
-  `/plant/interlock-history` ROUTE was absorbed into `/interceptors` by mt#4229 and now
+  "interlock history →" drill-down link — unchanged and shipped. The
+  `/plant/interlock-history` ROUTE was absorbed into `/interceptors` and now
   redirects; the vocabulary split survives the move intact, which is the point worth noting
   here: the page changed, the noun did not.
 - **`guard` and `detector` remain correct** wherever deny/allow or calibration-first-record is
@@ -477,12 +520,12 @@ detection-vs-blocking mode for the same reason.
 
 ## Cross-references
 
-- **mt#3754** — the umbrella task; `## Ontology`, `## Field-alignment synthesis`,
+- **The umbrella task for this ontology** — `## Ontology`, `## Field-alignment synthesis`,
   `## Entity strata`, `## Package comparison table`, `## Naming decision`. Carries the full
   six-workstream survey, the per-term verdict table with adoption-cost tiers, and an
   unverified-claims ledger. Read the ledger before citing any field claim onward.
-- **ask#7119** — the genus decision.
-- **mt#2626** — the hook/interlock scoping this page preserves; recorded in
+- **The genus-decision ask** — the principal's recorded decision.
+- **The hook/interlock scoping** this page preserves; recorded in
   `src/cockpit/CLAUDE.md §Guard/interlock vocabulary`.
 - **ADR-024** — the decision-mechanism ladder (axis 3), and the source of `detector`'s meaning.
 - **ADR-028** — guard/hook dispatcher consolidation; the fire log this corpus is enumerated from.

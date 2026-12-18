@@ -238,6 +238,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   // --- observability / persistence -----------------------------------------
   "observability.calibration-review": "mutates", // advances + persists watermarks
   "observability.reviewer-cost": "reads", // SELECTs over review_timing; writes nothing
+  "observability.reviewer-events": "reads", // SELECTs over reviewer_webhook_events; writes nothing
   "observability.smoke-test": "mutates", // sends a live event to Braintrust
   "persistence.migrate": "mutates",
   "persistence.check": "reads",
@@ -265,7 +266,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "rules.create": "mutates",
   "rules.disable": "mutates",
   "rules.enable": "mutates",
-  "rules.generate": "mutates",
   "rules.index-embeddings": "mutates",
   "rules.migrate": "mutates",
   "rules.update": "mutates",
@@ -345,6 +345,31 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.supervise": "mutates",
   "tasks.supervise-stop": "mutates",
   "tasks.claims.release": "mutates",
+  // Work-package claim/release (ADR-046, mt#2911): both are conditional
+  // writes on the tasks row (claim also sets identity; release also appends
+  // a transfer-log row).
+  "tasks.claim": "mutates",
+  "tasks.release": "mutates",
+  "tasks.pointings.declare": "mutates",
+  "tasks.pointings.archive": "mutates",
+  "tasks.pointings.list": "reads",
+  "tasks.pointings.candidates": "reads",
+  "tasks.expire-remainder": "mutates",
+  // mt#5132: the package-lifecycle sweep (close + release; dry-run default)
+  // and the SessionEnd hook's conversation-scoped release.
+  "tasks.packages.sweep": "mutates",
+  "tasks.release-conversation": "mutates",
+  // mt#5133: succession rewrites the held package's members/briefing, appends a
+  // transfer, and (by default) releases it — the same class as tasks.release.
+  "tasks.package.succeed": "mutates",
+  // mt#5143: one-shot `## Transfers` re-render (dry-run default; --execute rewrites specs).
+  "tasks.packages.refresh-transfers": "mutates",
+  // mt#5326: the three context commands share one handler
+  // (`context-commands.ts` `createContextCommand`) that reads the task, its spec
+  // and graph, and returns a generated prompt. Nothing is written back.
+  "tasks.analyze": "reads",
+  "tasks.decompose": "reads",
+  "tasks.estimate": "reads",
   "tasks.available": "reads",
   "tasks.children": "reads",
   "tasks.claims.list": "reads",
@@ -420,9 +445,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
  * had no way to make.
  */
 export const KNOWN_UNCLASSIFIED: readonly string[] = [
-  "tasks.analyze", // description alone does not say whether it writes analysis back
-  "tasks.decompose", // may create subtasks; handler indirection hid the call
-  "tasks.estimate", // same shape as analyze
   "tasks.dispatch-recover", // "detect/classify/prepare" — the prepare half is unclear
   "provenance.recompute", // deprecated shim; delegates somewhere unread
   "session.focus", // description is a shared constant; effect on window state unread

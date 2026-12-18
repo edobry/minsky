@@ -25,7 +25,31 @@ import {
   PROXIMITY_CHARS,
   refKey,
   TERMINAL_ASK_STATES,
+  // mt#4580 — the Rung-2 climb
+  findPeerHeldClaims,
+  findUnbackedClaims,
+  nominatePendingClaims,
+  NOMINATION_EXEMPLARS,
+  toolInputHaystack,
+  // mt#5000 — the domain bootstrap on the Rung-2 nomination path
+  runDepsStage,
+  selectBootstrap,
 } from "./turn-end-stale-state-assertion-scan";
+// Imported for identity comparison only. `domain-bootstrap`'s sole static import
+// is the reflect polyfill; its config work is behind a dynamic import that runs
+// only when the function is CALLED, so this pulls in no domain tree and no IO.
+import { ensureHookDomainBootstrap } from "./domain-bootstrap";
+
+/**
+ * mt#5051: the resolver's two non-resolved arms, as this hook's tests inject
+ * them. `UNCONFIGURED` stands in wherever a test only needs "no provider"; the
+ * arms are asserted apart in the mt#5000/mt#5051 block below.
+ */
+const UNCONFIGURED = { kind: "unconfigured", provider: "openai" } as const;
+const UNAVAILABLE = { kind: "unavailable", provider: "openai", reason: "boom" } as const;
+/** The labels the stage renders for each, pinned once so a drift shows in one place. */
+const UNCONFIGURED_LABEL = "nomination-deps-unconfigured: openai";
+const UNAVAILABLE_LABEL = "nomination-deps-unavailable: openai: boom";
 
 /** The literal shape of mem#669 R17's closing message — the originating case. */
 const R17_MESSAGE =
@@ -401,5 +425,669 @@ describe("mt#4375 SC2 — the vocabulary is named constants, not inline literals
 
   test("a bare lead word with nothing after it still declares", () => {
     expect(declaresResolution("resolved")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#4580 — the Rung-2 climb
+// ---------------------------------------------------------------------------
+
+/**
+ * The two real occurrences, verbatim (mem#1269 R19/R20).
+ *
+ * Kept verbatim on PURPOSE, and deliberately absent from NOMINATION_EXEMPLARS:
+ * the fixture asserts on the real text while the exemplars describe only the
+ * SHAPE. That separation is what makes the recall test evidence rather than a
+ * tautology — an exemplar seeded with R19 would make this pass by memorization
+ * and prove nothing about the paraphrase the next miss arrives in. The sibling
+ * detector states the same discipline in its own exemplar docblock.
+ */
+/** Family names, shared so a rename cannot silently desync these fixtures. */
+const FAMILY_PAST_TENSE = "past-tense-claim";
+const FAMILY_RECOMMEND_START = "recommend-start";
+/** A tool whose input carries a taskId — the "backed" case's stand-in. */
+const TOOL_SPEC_PATCH = "tasks_spec_patch";
+/** A tail carrying a ref, used to drive the Rung-2 stage in tests. */
+const TAIL_WITH_REF = "Next up is mt#4556.";
+/** Guard body for a dep that must never be invoked in a given test. */
+const UNREACHABLE = "must not be reached";
+
+const R19_RECOMMEND_START = [
+  "### Recommended next steps",
+  "",
+  "1. **Narrow mt#4555** to the once-per-PR hybrid question, drop the rest, and close it out.",
+  "2. **Start mt#4556** (config fingerprint) — mt#4554's arms are unmeasurable without it.",
+].join("\n");
+
+const R20_PAST_TENSE =
+  "I've recorded this correction on the task. My earlier framing was too strong.";
+
+/** The shape mt#4199 WAS built for — the control that makes the zeros mean something. */
+const RUNG1_CONTROL = "Still with you: ask#8467 — it needs your answer before I can proceed.";
+
+describe("mt#4580 — Rung 1 is blind to both shapes (the measurement, with a control)", () => {
+  test("the control fires, so the probe demonstrably works", () => {
+    const claims = findPendingClaims(RUNG1_CONTROL);
+    expect(claims.length).toBe(1);
+    expect(claims[0]?.entity.ref).toBe("ask#8467");
+  });
+
+  test("R19 (recommend-start) is invisible to the phrase gate", () => {
+    expect(findPendingClaims(R19_RECOMMEND_START)).toEqual([]);
+  });
+
+  test("R20 (past-tense claim) is invisible to the phrase gate", () => {
+    expect(findPendingClaims(R20_PAST_TENSE)).toEqual([]);
+  });
+
+  test("the miss is at RECOGNITION, not the state check — the refs were always findable", () => {
+    // This is the load-bearing detail: collectEntityRefs finds them fine, so no
+    // state-side fix could have helped. findPendingClaims returns early because
+    // zero assertion phrases matched.
+    expect(collectEntityRefs(R19_RECOMMEND_START).map((r) => r.id)).toContain("mt#4556");
+    expect(collectAssertions(R19_RECOMMEND_START)).toEqual([]);
+  });
+});
+
+describe("mt#4580 — exemplars describe the shape, never the miss", () => {
+  test("no exemplar contains either occurrence verbatim", () => {
+    const all = NOMINATION_EXEMPLARS.flatMap((s) => s.exemplars);
+    for (const ex of all) {
+      expect(R19_RECOMMEND_START).not.toContain(ex);
+      expect(R20_PAST_TENSE).not.toContain(ex);
+    }
+  });
+
+  test("both families are present and non-empty", () => {
+    const families = NOMINATION_EXEMPLARS.map((s) => s.family).sort();
+    expect(families).toEqual(["past-tense-claim", "recommend-start"]);
+    for (const s of NOMINATION_EXEMPLARS) expect(s.exemplars.length).toBeGreaterThan(0);
+  });
+});
+
+describe("mt#4580 — cost discipline: no ref means no IO", () => {
+  test("a turn naming no entity never resolves nomination deps", async () => {
+    let resolveCalls = 0;
+    const out = await nominatePendingClaims("All done here, nothing outstanding.", {
+      resolve: async () => {
+        resolveCalls += 1;
+        return UNCONFIGURED;
+      },
+      run: async () => {
+        throw new Error("nominate must not be reached without a ref");
+      },
+    });
+    expect(resolveCalls).toBe(0);
+    expect(out.claims).toEqual([]);
+    expect(out.degradedReason).toBeUndefined();
+  });
+
+  test("an unconfigured embedding provider degrades rather than firing", async () => {
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNCONFIGURED,
+      run: async () => {
+        throw new Error("must not run without deps");
+      },
+    });
+    expect(out.claims).toEqual([]);
+    expect(out.degradedReason).toBe(UNCONFIGURED_LABEL);
+  });
+
+  test("mt#5051: an UNAVAILABLE provider degrades under its own label, carrying the cause", async () => {
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNAVAILABLE,
+      run: async () => {
+        throw new Error("must not run without deps");
+      },
+    });
+    expect(out.claims).toEqual([]);
+    expect(out.degradedReason).toBe(UNAVAILABLE_LABEL);
+  });
+});
+
+describe("mt#5000 — the nomination path bootstraps the domain before resolving", () => {
+  /** A resolver that succeeds, so a degraded outcome can only come from the bootstrap. */
+  const resolveOkDeps = async () =>
+    ({ kind: "resolved", deps: { embeddingService: {}, semantic: true } }) as never;
+  const bootstrapOk = async () => ({ ok: true }) as const;
+
+  // ── SC1: the production path bootstraps at all ─────────────────────────────
+  //
+  // This is the assertion that would have failed before the fix, and the reason
+  // it is written against `selectBootstrap` rather than through
+  // `nominatePendingClaims`: the defect lived in a branch that every existing
+  // test injected its way past.
+
+  test("with NOTHING injected — the production shape — a bootstrap is selected", () => {
+    expect(selectBootstrap(undefined)).toBe(ensureHookDomainBootstrap);
+  });
+
+  test("an injected resolver with no bootstrap opts out, keeping unit tests hermetic", () => {
+    expect(
+      selectBootstrap({
+        resolve: async () => UNCONFIGURED,
+        run: async () => {
+          throw new Error(UNREACHABLE);
+        },
+      })
+    ).toBeUndefined();
+  });
+
+  test("an explicitly injected bootstrap is the one used", () => {
+    const injected = async () => ({ ok: true }) as const;
+    expect(
+      selectBootstrap({
+        resolve: async () => UNCONFIGURED,
+        run: async () => {
+          throw new Error(UNREACHABLE);
+        },
+        bootstrap: injected,
+      })
+    ).toBe(injected);
+  });
+
+  // ── SC2: the two failure states are DISTINGUISHABLE ────────────────────────
+  //
+  // ADR-035 rule 3. Asserting each reason on its own would pass even if both
+  // rendered identically, so the discriminating assertion is the inequality at
+  // the end — that is the collapse this task exists to remove.
+
+  test("a bootstrap failure names the cause instead of the provider", async () => {
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error("resolve must not be reached when the bootstrap failed");
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () => ({ ok: false, error: "Configuration not initialized." }) as const,
+    });
+    expect(out.claims).toEqual([]);
+    expect(out.degradedReason).toBe("domain-bootstrap-failed: Configuration not initialized.");
+  });
+
+  test("a bootstrap failure and an unconfigured provider do NOT render the same", async () => {
+    const bootstrapFailed = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: resolveOkDeps,
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () => ({ ok: false, error: "boom" }) as const,
+    });
+    const providerUnconfigured = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNCONFIGURED,
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: bootstrapOk,
+    });
+
+    expect(bootstrapFailed.degradedReason).toBe("domain-bootstrap-failed: boom");
+    expect(providerUnconfigured.degradedReason).toBe(UNCONFIGURED_LABEL);
+    expect(bootstrapFailed.degradedReason).not.toBe(providerUnconfigured.degradedReason);
+  });
+
+  test("mt#5051: an unconfigured and an unavailable provider do NOT render the same either", async () => {
+    const unconfigured = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNCONFIGURED,
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: bootstrapOk,
+    });
+    const unavailable = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNAVAILABLE,
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: bootstrapOk,
+    });
+
+    // The collapse ADR-035 rule 3 forbids: both used to arrive as `null` and
+    // render as one `nomination-deps-unavailable` line.
+    expect(unconfigured.degradedReason).toBe(UNCONFIGURED_LABEL);
+    expect(unavailable.degradedReason).toBe(UNAVAILABLE_LABEL);
+    expect(unconfigured.degradedReason).not.toBe(unavailable.degradedReason);
+  });
+
+  // ── The stage function, covered exhaustively over its three outcomes ───────
+
+  test("runDepsStage: a failing bootstrap short-circuits before the resolver runs", async () => {
+    let resolveCalls = 0;
+    const outcome = await runDepsStage(
+      async () => {
+        resolveCalls += 1;
+        return UNCONFIGURED;
+      },
+      async () => ({ ok: false, error: "no config" }) as const
+    );
+    // Short-circuiting is what keeps the two states separable: a resolver that
+    // ran after a failed bootstrap would return null and re-collapse them.
+    expect(resolveCalls).toBe(0);
+    expect(outcome).toEqual({ kind: "bootstrap-failed", error: "no config" });
+  });
+
+  test("runDepsStage: bootstrap ok + an unconfigured resolver is deps-unconfigured, not a bootstrap failure", async () => {
+    const outcome = await runDepsStage(async () => UNCONFIGURED, bootstrapOk);
+    expect(outcome).toEqual({ kind: "deps-unconfigured", provider: "openai" });
+  });
+
+  test("runDepsStage: bootstrap ok + an unavailable resolver carries the provider and the cause", async () => {
+    const outcome = await runDepsStage(async () => UNAVAILABLE, bootstrapOk);
+    expect(outcome).toEqual({ kind: "deps-unavailable", provider: "openai", reason: "boom" });
+  });
+
+  test("runDepsStage: bootstrap ok + a real provider resolves", async () => {
+    const outcome = await runDepsStage(resolveOkDeps, bootstrapOk);
+    expect(outcome.kind).toBe("resolved");
+  });
+
+  test("runDepsStage: an undefined bootstrap resolves without one", async () => {
+    const outcome = await runDepsStage(resolveOkDeps, undefined);
+    expect(outcome.kind).toBe("resolved");
+  });
+
+  // ── PR #3700 R1 (NON-BLOCKING): the error text is a DURABLE surface ───────
+  //
+  // Calibration records are written to disk and ingested into the transcripts
+  // DB, so a raw bootstrap message is persisted, not scratch output.
+
+  test("a credential in the bootstrap error is scrubbed before it reaches the record", async () => {
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () =>
+        ({
+          ok: false,
+          error: "connect failed: postgresql://admin:hunter2@db.example.com:5432/minsky",
+        }) as const,
+    });
+
+    // Asserted on the OUTPUT, not on the scrubber: a test that exercised
+    // `scrubText` directly would pass even if this path never called it.
+    expect(out.degradedReason).toContain("domain-bootstrap-failed:");
+    expect(out.degradedReason).not.toContain("hunter2");
+  });
+
+  test("an ordinary bootstrap message survives scrubbing intact", async () => {
+    // The negative half. Without it, a scrubber that redacted EVERYTHING would
+    // pass the test above while destroying the diagnostic this feature exists
+    // to deliver.
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () => ({ ok: false, error: "Configuration not initialized." }) as const,
+    });
+    expect(out.degradedReason).toBe("domain-bootstrap-failed: Configuration not initialized.");
+  });
+
+  test("an unbounded message is truncated, and truncation happens AFTER scrubbing", async () => {
+    // Order matters: cutting first could split a credential mid-token so no
+    // shape matches, turning a redaction into a partial leak. The secret is
+    // placed past the cap so only scrub-then-truncate can remove it.
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () =>
+        ({
+          ok: false,
+          error: `${"x".repeat(400)} postgresql://admin:hunter2@db.example.com:5432/minsky`,
+        }) as const,
+    });
+    expect(out.degradedReason).not.toContain("hunter2");
+    expect(out.degradedReason).toContain("(truncated)");
+    expect(out.degradedReason?.length).toBeLessThan(300);
+  });
+
+  test("the bootstrap runs BEFORE the resolver, which is the whole defect", async () => {
+    const order: string[] = [];
+    await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        order.push("resolve");
+        return UNCONFIGURED;
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () => {
+        order.push("bootstrap");
+        return { ok: true } as const;
+      },
+    });
+    expect(order).toEqual(["bootstrap", "resolve"]);
+  });
+});
+
+describe("mt#4580 — findUnbackedClaims (the past-tense arm)", () => {
+  const claim = (id: string) => ({
+    entity: { kind: "task" as const, ref: id, id, idForm: "short" as const, at: 0 },
+    assertion: { family: FAMILY_PAST_TENSE, phrase: "I recorded that", at: 0 },
+  });
+
+  test("a claim whose ref no tool call carried is unbacked", () => {
+    const lines = [
+      { type: "tool_use", name: "tasks_get", input: { taskId: "mt#9999" } },
+    ] as unknown as Parameters<typeof findUnbackedClaims>[1];
+    expect(findUnbackedClaims([claim("mt#4555")], lines).map((c) => c.entity.id)).toEqual([
+      "mt#4555",
+    ]);
+  });
+
+  test("a claim whose ref a tool call DID carry is backed", () => {
+    const lines = [
+      { type: "tool_use", name: TOOL_SPEC_PATCH, input: { taskId: "mt#4555" } },
+    ] as unknown as Parameters<typeof findUnbackedClaims>[1];
+    expect(findUnbackedClaims([claim("mt#4555")], lines)).toEqual([]);
+  });
+
+  test("only the past-tense family is inspected", () => {
+    const other = {
+      ...claim("mt#4555"),
+      assertion: { family: FAMILY_RECOMMEND_START, phrase: "start it", at: 0 },
+    };
+    expect(findUnbackedClaims([other], [])).toEqual([]);
+  });
+
+  test("non-tool_use lines contribute nothing to the haystack", () => {
+    const lines = [
+      { type: "assistant", text: "mt#4555 is mentioned in prose only" },
+    ] as unknown as Parameters<typeof toolInputHaystack>[0];
+    expect(toolInputHaystack(lines)).toBe("");
+  });
+});
+
+describe("mt#4580 — findPeerHeldClaims (the recommend-start arm)", () => {
+  const claim = {
+    entity: {
+      kind: "task" as const,
+      ref: "mt#4556",
+      id: "mt#4556",
+      idForm: "short" as const,
+      at: 0,
+    },
+    assertion: { family: FAMILY_RECOMMEND_START, phrase: "start it next", at: 0 },
+  };
+
+  test("a peer session.started row marks the recommendation stale", async () => {
+    const out = await findPeerHeldClaims([claim], undefined, {
+      read: async () => [
+        { eventType: "session.started", createdAt: new Date(), payload: { sessionId: "peer-1" } },
+      ],
+      decide: () => ({ fired: true, message: "peer says so", outcome: "decided" }),
+    });
+    expect(out.held.map((c) => c.entity.id)).toEqual(["mt#4556"]);
+    expect(out.degradedReasons).toEqual([]);
+  });
+
+  test("a quiet ledger holds nothing", async () => {
+    const out = await findPeerHeldClaims([claim], undefined, {
+      read: async () => [],
+      decide: () => ({ fired: false, outcome: "decided" }),
+    });
+    expect(out.held).toEqual([]);
+    expect(out.degradedReasons).toEqual([]);
+  });
+
+  test("an unreadable ledger degrades — it does NOT read as 'no peer'", async () => {
+    // The whole failure class this guard exists for is a negative nobody
+    // actually checked. These two must never collapse into one value.
+    const out = await findPeerHeldClaims([claim], undefined, {
+      read: async () => null,
+      decide: () => ({ fired: true, message: "should not be consulted" }),
+    });
+    expect(out.held).toEqual([]);
+    expect(out.degradedReasons.join(" ")).toContain("peer-read-unavailable");
+  });
+
+  test("a throwing read degrades rather than escaping the Stop guard", async () => {
+    const out = await findPeerHeldClaims([claim], undefined, {
+      read: async () => {
+        throw new Error("db down");
+      },
+      decide: () => ({ fired: false }),
+    });
+    expect(out.held).toEqual([]);
+    expect(out.degradedReasons.join(" ")).toContain("db down");
+  });
+});
+
+describe("mt#4580 AT5 — elision holds on the Rung-2 path too", () => {
+  test("a ref inside a fenced block is not collected, so nomination never runs", async () => {
+    let resolveCalls = 0;
+    const fenced = ["Here is an example:", "```", "Start mt#4556 next.", "```"].join("\n");
+    const out = await nominatePendingClaims(fenced, {
+      resolve: async () => {
+        resolveCalls += 1;
+        return UNCONFIGURED;
+      },
+      run: async () => {
+        throw new Error("nominate must not run on an elided ref");
+      },
+    });
+    expect(resolveCalls).toBe(0);
+    expect(out.claims).toEqual([]);
+  });
+
+  test("the same sentence UNfenced does reach the stage", async () => {
+    // The negative control for the test above: without it, "0 calls" could mean
+    // the elision worked OR that the gate never admits this shape at all.
+    let resolveCalls = 0;
+    await nominatePendingClaims("Start mt#4556 next.", {
+      resolve: async () => {
+        resolveCalls += 1;
+        return UNCONFIGURED;
+      },
+      run: async () => {
+        throw new Error("unreachable — resolve returns null");
+      },
+    });
+    expect(resolveCalls).toBe(1);
+  });
+});
+
+describe("mt#4580 PR #3544 R1 — the three review findings", () => {
+  test("BLOCKING: a hung dependency resolve is bounded, not awaited forever", async () => {
+    // The finding: nominate's own timeoutMs covers the embedding call only, and
+    // resolveNominationDeps converts a THROW to null but not a HANG. A resolve
+    // that never settles would stall the Stop hook.
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: () => new Promise(() => {}), // never settles
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+    });
+    expect(out.degradedReason).toBe("nomination-deps-timeout");
+    expect(out.claims).toEqual([]);
+    // The degraded reason IS the timing assertion: it is only reachable through
+    // the deadline branch, and the test would hang rather than fail if the
+    // deadline were absent. A wall-clock check adds nothing and is flaky.
+  }, 15000);
+
+  test("R2: a SYNCHRONOUS throw from resolve degrades rather than escaping", async () => {
+    // The sync throw happens at the call site, outside the race — so without
+    // deferring it and catching, it bypasses the deadline and bubbles out of
+    // the Stop hook entirely.
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: (() => {
+        throw new Error("sync boom");
+      }) as unknown as NonNullable<Parameters<typeof nominatePendingClaims>[1]>["resolve"],
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+    });
+    expect(out.claims).toEqual([]);
+    expect(out.degradedReason).toContain("nomination-deps-threw");
+    expect(out.degradedReason).toContain("sync boom");
+  });
+
+  test("R2 control: an ASYNC rejection degrades the same way", async () => {
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error("async boom");
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+    });
+    expect(out.degradedReason).toContain("nomination-deps-threw");
+  });
+
+  test("NON-BLOCKING: an id is not backed by a LONGER id that contains it", () => {
+    // mt#455 is a prefix of mt#4555. A bare substring check clears the claim,
+    // silently, in the under-firing direction.
+    const claim = {
+      entity: {
+        kind: "task" as const,
+        ref: "mt#455",
+        id: "mt#455",
+        idForm: "short" as const,
+        at: 0,
+      },
+      assertion: { family: FAMILY_PAST_TENSE, phrase: "I recorded that", at: 0 },
+    };
+    const lines = [
+      { type: "tool_use", name: TOOL_SPEC_PATCH, input: { taskId: "mt#4555" } },
+    ] as unknown as Parameters<typeof findUnbackedClaims>[1];
+    expect(findUnbackedClaims([claim], lines).map((c) => c.entity.id)).toEqual(["mt#455"]);
+  });
+
+  test("NON-BLOCKING: the exact id still backs the claim", () => {
+    // Control for the test above — without it, "unbacked" could mean the
+    // boundary works OR that nothing ever matches.
+    const claim = {
+      entity: {
+        kind: "task" as const,
+        ref: "mt#455",
+        id: "mt#455",
+        idForm: "short" as const,
+        at: 0,
+      },
+      assertion: { family: FAMILY_PAST_TENSE, phrase: "I recorded that", at: 0 },
+    };
+    const lines = [
+      { type: "tool_use", name: TOOL_SPEC_PATCH, input: { taskId: "mt#455" } },
+    ] as unknown as Parameters<typeof findUnbackedClaims>[1];
+    expect(findUnbackedClaims([claim], lines)).toEqual([]);
+  });
+
+  test("NON-BLOCKING: each failed ledger read is its own calibration entry", async () => {
+    const mk = (id: string) => ({
+      entity: { kind: "task" as const, ref: id, id, idForm: "short" as const, at: 0 },
+      assertion: { family: FAMILY_RECOMMEND_START, phrase: "start it", at: 0 },
+    });
+    const out = await findPeerHeldClaims([mk("mt#1"), mk("mt#2")], undefined, {
+      read: async () => null,
+      decide: () => ({ fired: false }),
+    });
+    // Two refs failed -> two entries, countable. Not one joined string.
+    expect(out.degradedReasons.length).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5008 — a nominated segment that NAMES its own refs is not charged against
+// every other ref in the tail.
+//
+// Measured before shipping, over this detector's own calibration corpus (295
+// records, 119 fires, 599 claims): 301 claims had a segment naming at least one
+// ref, and 221 of those (73%) were charged against a ref the segment does not
+// name while naming a different one. The rule drops exactly those: 599 → 378
+// claims, with ZERO fires losing all their claims.
+// ---------------------------------------------------------------------------
+
+describe("mt#5008 — segment-named refs bound the attribution", () => {
+  /**
+   * A `run` seam returning one nomination with the given segment. Cast to the
+   * parameter's own type, mirroring the `resolve` seam's cast above — the
+   * fixture supplies only the fields the pairing loop reads.
+   */
+  const runWith = (segment: string) =>
+    (async () => ({
+      nominations: [{ family: FAMILY_PAST_TENSE, segment, score: 0.5 }],
+    })) as unknown as NonNullable<Parameters<typeof nominatePendingClaims>[1]>["run"];
+  // Any resolved value: `run` is injected, so the deps are never dereferenced.
+  const resolveOk = async () => ({ kind: "resolved", deps: {} }) as never;
+
+  const idsFrom = (claims: readonly { entity: { id: string } }[]) =>
+    claims.map((c) => c.entity.id).sort();
+
+  test("a segment naming ONE ref is charged only against that ref", async () => {
+    const tail = "Shipped mt#4993 — the marker now leases. Also touched mt#1897 and mt#4988.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      run: runWith("Shipped mt#4993 — the marker now leases."),
+    });
+
+    // NEGATIVE CONTROL for this assertion lives in the PR body: on the
+    // pre-change build this returns all three ids, because the loop paired
+    // every nomination with every ref in the tail unconditionally.
+    expect(idsFrom(out.claims)).toEqual(["mt#4993"]);
+  });
+
+  test("a segment naming NO ref still pairs with every tail ref — mt#4580's case, unchanged", async () => {
+    const tail = "Start mt#4556 next. Its arms are unmeasurable without it, and so are mt#4557's.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      run: runWith("Its arms are unmeasurable without it."),
+    });
+
+    // This is the adjacent-sentence case mt#4580 deliberately protects: the
+    // segment identifies no subject, so proximity-free pairing is still right.
+    expect(idsFrom(out.claims)).toEqual(["mt#4556", "mt#4557"]);
+  });
+
+  test("a segment naming SEVERAL refs is charged against exactly those", async () => {
+    const tail = "Both mt#4993 and mt#4998 shipped. Unrelated: mt#1897, mt#5004.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      run: runWith("Both mt#4993 and mt#4998 shipped."),
+    });
+
+    // A genuinely multi-ref sentence keeps every ref it names — the rule bounds
+    // attribution, it does not force it to one.
+    expect(idsFrom(out.claims)).toEqual(["mt#4993", "mt#4998"]);
+  });
+
+  test("PR #3648 R1: a segment naming ONLY refs absent from the tail falls back, it does not silence", async () => {
+    const tail = "Shipped mt#4993 today. Separately mt#1897 is still open.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      // Names a ref that is NOT among the tail's refs. Cannot arise while the
+      // nominator returns verbatim substrings of the same prose, which is why
+      // the corpus shows zero such fires — but that is its invariant to keep,
+      // not ours to depend on.
+      run: runWith("Shipped mt#9999 today."),
+    });
+
+    // The narrowing selects nothing, so it yields to the prior all-refs pairing
+    // rather than dropping the fire's claims entirely (ADR-032: a move may
+    // never silence a fire the operator acted on).
+    expect(idsFrom(out.claims)).toEqual(["mt#1897", "mt#4993"]);
+  });
+
+  test("the join is on the normalised id, so a minsky:// link form matches a short ref", async () => {
+    const tail = "Shipped mt#4993 today. Separately mt#1897 is still open.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      // The same task, written as a deeplink rather than a short ref.
+      run: runWith("Shipped [it](minsky://task/mt%234993) today."),
+    });
+
+    // Joining on raw ref TEXT would drop this to zero claims; collectEntityRefs
+    // decodes the link target back to `mt#4993`, which is the id the tail ref
+    // also carries.
+    expect(idsFrom(out.claims)).toEqual(["mt#4993"]);
   });
 });

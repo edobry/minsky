@@ -36,6 +36,9 @@ function conversationMeta(
     relatedTaskIds: [],
     relatedPrNumbers: [],
     lastActivityAt: null,
+    // mt#4961 — required on the shared payload type; irrelevant to this
+    // panel's own rendering (it never reads title fields).
+    titleAttemptedAt: null,
     ...overrides,
   };
 }
@@ -56,7 +59,11 @@ function userTextBlock(index: number, text: string): SessionContextSnapshotBlock
   };
 }
 
-function assistantToolCallBlock(index: number, toolUseId: string, name: string): SessionContextSnapshotBlock {
+function assistantToolCallBlock(
+  index: number,
+  toolUseId: string,
+  name: string
+): SessionContextSnapshotBlock {
   return {
     id: `block-${index}`,
     type: "assistant-text",
@@ -93,10 +100,18 @@ function mockSnapshot(blocks: SessionContextSnapshotBlock[]) {
     const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
     if (pathname === "/api/cockpit/context-inspector/snapshot") {
       return Promise.resolve(
-        new Response(JSON.stringify({ agentSessionId: CONVERSATION_ID, harness: "claude_code", blocks, assembledAt: ts(999) }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
+        new Response(
+          JSON.stringify({
+            agentSessionId: CONVERSATION_ID,
+            harness: "claude_code",
+            blocks,
+            assembledAt: ts(999),
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
       );
     }
     return Promise.resolve(new Response("Not found", { status: 404 }));
@@ -202,7 +217,10 @@ describe("ConversationOverviewPanel — tool breakdown (acceptance test 2)", () 
         id: "block-1",
         type: "assistant-text",
         source: "observed",
-        content: { role: "assistant", content: [{ type: "text", text: "Here is the final answer." }] },
+        content: {
+          role: "assistant",
+          content: [{ type: "text", text: "Here is the final answer." }],
+        },
         timestamp: ts(1),
         turnIndex: 1,
         rawJsonlType: "assistant",

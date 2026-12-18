@@ -7,20 +7,23 @@
  * re-derive) run-tests-main.ts's file-discovery (`discoverTestFiles`) and
  * mirrors/hardens scripts/run-tests-sharded-prototype.ts's validated
  * shard-splitting / concurrency / aggregation design (mt#2981's Outcome
- * section -- read that before touching this file). NOT wired into
- * `bun run test`, `.husky/pre-push`, or `src/hooks/pre-commit.ts` -- this is
- * an ADDITIVE, OPT-IN script (`bun run test:sharded`); flipping any of those
- * defaults to use this runner is a separate, later decision (mt#2981 Outcome
- * section 6).
+ * section -- read that before touching this file).
  *
- * `bun test --help` reconfirmed at implementation time (bun 1.2.21, the
- * version pinned in this repo): no native `--shard`/`--parallel` flag exists
- * (only --timeout, -u/--update-snapshots, --rerun-each, --only, --todo,
- * --coverage[-reporter|-dir], --bail, -t/--test-name-pattern, --reporter,
- * --reporter-outfile) -- mt#2981's flagged "may exist in a later Bun" claim
- * remains unconfirmed and this hand-rolled `Bun.spawn` fan-out remains
- * necessary. Re-run `bun test --help` before extending this file further if
- * the pinned Bun version has since changed.
+ * Where it runs: CI's `test-unit` and `test-forced-tz` jobs
+ * (.github/workflows/ci.yml, mt#5296) invoke this script as
+ * `bun run test:sharded`. It is NOT wired into `bun run test`,
+ * `.husky/pre-push`, or `src/hooks/pre-commit.ts`; those still use the serial
+ * scripts/run-tests-main.ts. CI restores no duration cache, so there every
+ * file is "no history" and assignment is the round-robin fallback over the
+ * sorted file list -- a grouping that depends only on the file list. Keep it
+ * that way unless run-to-run regrouping in CI is a deliberate choice.
+ *
+ * Native alternative, not adopted: when this file was written the pinned bun
+ * (1.2.21) had no `--shard`/`--parallel` flag. The bun pinned now (1.4.2)
+ * has both (`bun test --help`), plus `--timings`. `--parallel` implies
+ * `--isolate` (a fresh global object per file), which is a different
+ * execution model from the one process per shard used here, so swapping it in
+ * is a behaviour change to evaluate on its own, not a drop-in.
  *
  * Production hardening over the prototype (mt#2981 PR #2131 review, six
  * findings deliberately deferred to this task -- see mt#2990 spec "Production-

@@ -7,6 +7,7 @@
  */
 
 import { log } from "./logger";
+import { CLAUDE_EFFORTS, type ClaudeEffort } from "./claude-effort";
 
 /**
  * The model providers the reviewer can be configured to use.
@@ -20,6 +21,38 @@ export const REVIEWER_PROVIDERS = ["openai", "google", "anthropic"] as const;
 
 export type ReviewerProvider = (typeof REVIEWER_PROVIDERS)[number];
 
+/**
+ * How the OpenAI provider authenticates. `api-key` is metered API usage. `subscription`
+ * uses the operator's ChatGPT plan through a one-time browser sign-in
+ * (`bun scripts/openai-subscription.ts login`) and needs no API key.
+ */
+export const OPENAI_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type OpenAIAuthMode = (typeof OPENAI_AUTH_MODES)[number];
+
+/**
+ * How the Anthropic provider authenticates. `api-key` is metered API usage. `subscription`
+ * runs each review through the operator's own `claude` CLI login (or a
+ * `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`) and needs no API key.
+ */
+export const ANTHROPIC_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type AnthropicAuthMode = (typeof ANTHROPIC_AUTH_MODES)[number];
+
+/** The model family that wrote a pull request, as far as its text shows. */
+export type ImplementerFamily = "anthropic" | "openai" | "unknown";
+
+/** Why a config is in a route. Carried on the config so the review can report it. */
+export interface ReviewRoute {
+  family: ImplementerFamily;
+  /** `primary` is the first choice for this pull request; `fallback` runs only after a usage limit. */
+  role: "primary" | "fallback";
+  /** False when the routed provider is not `REVIEWER_PROVIDER`; the model experiment then does not apply. */
+  isDefaultProvider: boolean;
+  /** A line for the review header. Set when a reader would otherwise assume a cross-family review. */
+  note?: string;
+}
+
 export interface ReviewerConfig {
   appId: number;
   privateKey: string;
@@ -32,6 +65,14 @@ export interface ReviewerConfig {
   provider: ReviewerProvider;
   providerApiKey: string;
   providerModel: string;
+  /** Absent means `api-key`. Only read by the OpenAI provider. */
+  openaiAuth?: OpenAIAuthMode;
+  /** Absent means `api-key`. Only read by the Anthropic provider. */
+  anthropicAuth?: AnthropicAuthMode;
+  /** Reasoning effort for `claude` CLI review runs. Absent means the provider's default. */
+  claudeEffort?: ClaudeEffort;
+  /** Set by per-PR routing (`reviewer-routing.ts`). Absent when routing is off. */
+  route?: ReviewRoute;
 
   tier2Enabled: boolean;
 
@@ -110,6 +151,24 @@ export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
    * ends the experiment with no deploy of new code.
    */
   EXPERIMENT_MODEL: "REVIEWER_EXPERIMENT_MODEL",
+  /**
+   * `"true"` chooses the reviewer per pull request: a provider from a different model
+   * family than the one that wrote the change, falling back to the other provider when
+   * a subscription plan has no usage left. Unset, every review uses `REVIEWER_PROVIDER`.
+   * Read in `reviewer-routing.ts`.
+   */
+  ROUTE_BY_AUTHOR: "REVIEWER_ROUTE_BY_AUTHOR",
+  /** Model for the OpenAI provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
+  MODEL_OPENAI: "REVIEWER_MODEL_OPENAI",
+  /** Model for the Anthropic provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
+  MODEL_ANTHROPIC: "REVIEWER_MODEL_ANTHROPIC",
+} as const;
+
+/** The model each provider uses when none is configured. */
+export const DEFAULT_PROVIDER_MODELS = {
+  openai: "gpt-5",
+  google: "gemini-2.5-pro",
+  anthropic: "claude-sonnet-4-6",
 } as const;
 
 /**
@@ -158,27 +217,40 @@ export function loadConfig(): ReviewerConfig {
     );
   }
 
+  const openaiAuth = optionalEnv("REVIEWER_OPENAI_AUTH", "api-key") as OpenAIAuthMode;
+  if (!OPENAI_AUTH_MODES.includes(openaiAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_OPENAI_AUTH must be one of ${OPENAI_AUTH_MODES.join("|")}, got "${openaiAuth}"`
+    );
+  }
+
+  const anthropicAuth = optionalEnv("REVIEWER_ANTHROPIC_AUTH", "api-key") as AnthropicAuthMode;
+  if (!ANTHROPIC_AUTH_MODES.includes(anthropicAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_ANTHROPIC_AUTH must be one of ${ANTHROPIC_AUTH_MODES.join("|")}, got "${anthropicAuth}"`
+    );
+  }
+
+  const claudeEffortRaw = process.env["REVIEWER_CLAUDE_EFFORT"];
+  if (claudeEffortRaw && !CLAUDE_EFFORTS.includes(claudeEffortRaw as ClaudeEffort)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_CLAUDE_EFFORT must be one of ${CLAUDE_EFFORTS.join("|")}, got "${claudeEffortRaw}"`
+    );
+  }
+  const claudeEffort = claudeEffortRaw ? (claudeEffortRaw as ClaudeEffort) : undefined;
+
   const providerApiKey = (() => {
     switch (provider) {
       case "openai":
-        return requireEnv("OPENAI_API_KEY");
+        return openaiAuth === "subscription" ? "" : requireEnv("OPENAI_API_KEY");
       case "google":
         return requireEnv("GOOGLE_AI_API_KEY");
       case "anthropic":
-        return requireEnv("ANTHROPIC_API_KEY");
+        return anthropicAuth === "subscription" ? "" : requireEnv("ANTHROPIC_API_KEY");
     }
   })();
 
-  const providerModel = (() => {
-    switch (provider) {
-      case "openai":
-        return optionalEnv("REVIEWER_MODEL", "gpt-5");
-      case "google":
-        return optionalEnv("REVIEWER_MODEL", "gemini-2.5-pro");
-      case "anthropic":
-        return optionalEnv("REVIEWER_MODEL", "claude-sonnet-4-6");
-    }
-  })();
+  const providerModel = optionalEnv("REVIEWER_MODEL", DEFAULT_PROVIDER_MODELS[provider]);
 
   const mcpUrl = process.env["MINSKY_MCP_URL"] ?? undefined;
   const mcpToken = process.env["MINSKY_MCP_AUTH_TOKEN"] ?? undefined;
@@ -200,6 +272,9 @@ export function loadConfig(): ReviewerConfig {
     provider,
     providerApiKey,
     providerModel,
+    openaiAuth,
+    anthropicAuth,
+    claudeEffort,
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 

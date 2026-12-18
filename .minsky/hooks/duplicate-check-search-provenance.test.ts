@@ -17,6 +17,11 @@ import {
   run,
   sessionRanASearch,
 } from "./duplicate-check-search-provenance";
+import {
+  extractNamedQueries,
+  queryTokenCoverage,
+  sessionSearchQueries,
+} from "./evidence-provenance-table";
 
 const CLAIMING_SPEC = `## Summary
 
@@ -167,5 +172,210 @@ describe("run", () => {
   test("a spec with no duplicate-check record at all is left to the deny gate", () => {
     const outcome = run(inputWith("## Summary\n\nNothing.\n"), ctxWith([toolCallLine("Bash")]));
     expect(outcome?.calibration?.outcome).toBe("clean");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#4975 — the discharge compares the NAMED query, not merely that a search ran
+// ---------------------------------------------------------------------------
+
+/** A tool_use line carrying an `input`, so a query can be asserted on. */
+function searchCallLine(name: string, query: string): TranscriptLine {
+  return {
+    type: "assistant",
+    message: { role: "assistant", content: [{ type: "tool_use", name, input: { query } }] },
+  } as unknown as TranscriptLine;
+}
+
+/** A record naming `query` as the search the author claims to have run. */
+function specNaming(query: string): string {
+  return (
+    "## Summary\n\nSomething.\n\n## Context\n\n" +
+    `Duplicate check: searched \`tasks_search\` for "${query}". Candidates: mt#1 (orthogonal).\n`
+  );
+}
+
+/** A claimed query and a strict subset of it, for the coverage-asymmetry checks. */
+const FOUR_TERMS = "alpha beta gamma delta";
+const TWO_TERMS = "alpha beta";
+
+describe("mt#4975 — named-query discharge", () => {
+  test("AT1: a named query with no matching call FLAGS, even though a search ran", () => {
+    // The whole defect: the session searched, so the old presence check cleared
+    // this. The named query has nothing behind it.
+    const outcome = run(
+      inputWith(specNaming("foo bar baz")),
+      ctxWith([searchCallLine(SEARCH_TOOL, "completely unrelated subject matter")])
+    );
+    expect(outcome?.calibration?.outcome).toBe("matched");
+    expect(outcome?.calibration?.reason).toBe(
+      "named query not found among this session's searches"
+    );
+    expect(outcome?.additionalContext).toContain("foo bar baz");
+    expect(outcome?.deny).toBeUndefined();
+  });
+
+  test("AT2: a refined query still DISCHARGES — the direction of error that matters", () => {
+    // The author quoted the query they started from; the call added a term.
+    // Flagging this would fire at someone who did the work.
+    const outcome = run(
+      inputWith(specNaming("foo bar baz")),
+      ctxWith([searchCallLine(SEARCH_TOOL, "foo bar baz qux")])
+    );
+    expect(outcome?.calibration?.outcome).toBe("clean");
+    expect(outcome?.calibration?.reason).toBe("named query matched a call");
+    expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  test("AT6 (negative control): queries are read through the MCP-PREFIXED name", () => {
+    // The trap this guards: `findToolUseInputs(lines, "tasks_search")` matches
+    // names EXACTLY, while live transcripts carry `mcp__minsky__tasks_search`.
+    // An implementation using it returns zero queries and flags every record —
+    // and every synthetic fixture written with bare names still passes. So this
+    // asserts the prefixed spelling specifically; it is the only test here that
+    // fails on that mistake.
+    expect(sessionSearchQueries([searchCallLine(SEARCH_TOOL, "prefixed name query")])).toEqual([
+      "prefixed name query",
+    ]);
+    expect(sessionSearchQueries([searchCallLine("tasks_search", "bare name query")])).toEqual([
+      "bare name query",
+    ]);
+  });
+
+  test("a quoted span that no search verb introduces is not read as a query", () => {
+    // Records quote task titles and verdict prose. Treating every quoted span as
+    // a claimed query manufactured a false positive on exactly this shape in the
+    // live log (a quoted description of a guarantee trade, 2026-09-04).
+    const spec =
+      `## Summary\n\nSomething.\n\n## Context\n\n` +
+      `Duplicate check: candidates considered. mt#1 is "a Class B guarantee trade owned by ` +
+      `mt#2718, needing a measured before/after and principal sign-off" — orthogonal.\n`;
+    expect(extractNamedQueries(extractDuplicateCheckRecord(spec) ?? "")).toEqual([]);
+  });
+
+  test("a record claiming a search but quoting none falls back to presence, unchanged", () => {
+    // "Searched for calibration coverage." — a legitimate form with nothing to
+    // compare. This is also the branch a `refs_status` cross-reference takes.
+    const spec =
+      `## Summary\n\nSomething.\n\n## Context\n\n` +
+      `Duplicate check: searched for calibration telemetry migration coverage.\n`;
+    expect(extractNamedQueries(extractDuplicateCheckRecord(spec) ?? "")).toEqual([]);
+    const outcome = run(inputWith(spec), ctxWith([toolCallLine("mcp__minsky__refs_status")]));
+    expect(outcome?.calibration?.outcome).toBe("clean");
+    expect(outcome?.calibration?.reason).toBe("search claim matched a call");
+  });
+
+  test("the tool name inside the claim is not mistaken for the query", () => {
+    // `tasks_search` is backticked right before the real query; a 1-2 word span
+    // is never a query.
+    expect(extractNamedQueries(`searched \`tasks_search\` for "${FOUR_TERMS}"`)).toEqual([
+      FOUR_TERMS,
+    ]);
+  });
+
+  test("coverage is asymmetric: extra terms in the ACTUAL query do not penalize", () => {
+    expect(queryTokenCoverage(TWO_TERMS, FOUR_TERMS)).toBe(1);
+    expect(queryTokenCoverage(FOUR_TERMS, TWO_TERMS)).toBeLessThan(1);
+  });
+
+  test("a named query with NO search at all in the session still flags", () => {
+    const outcome = run(inputWith(specNaming("foo bar baz")), ctxWith([toolCallLine("Bash")]));
+    expect(outcome?.calibration?.outcome).toBe("matched");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A subagent's create is judged against the SUBAGENT's transcript (mt#5108)
+// ---------------------------------------------------------------------------
+//
+// Same exposure as `evidence-record-provenance`, same helper: a dispatched agent
+// that ran its own `tasks_search` and then filed the task has that call in its
+// `agent-<id>.jsonl`, and `ctx.transcriptLines` is the parent's by construction
+// (mt#3293). Judged against the parent, the truthful record read as fabricated
+// — and this guard INJECTS on `matched`, so the warning reached the subagent.
+
+describe("subagent creates are judged against the writer's own transcript (mt#5108)", () => {
+  const PARENT_PATH = "/tmp/sess-mt4004.jsonl";
+  const WRITER_ID = "a07eb288e49755cf8";
+  const WRITER_PATH = `/tmp/sess-mt4004/subagents/agent-${WRITER_ID}.jsonl`;
+  /** The record field naming which transcript the verdict rests on. */
+  const JUDGED_TRANSCRIPT = "judgedTranscript";
+
+  function subagentCtx(parentLines: TranscriptLine[]): DispatchContext {
+    return {
+      transcriptLines: parentLines,
+      transcriptCandidates: [PARENT_PATH, WRITER_PATH],
+    } as unknown as DispatchContext;
+  }
+
+  function subagentInput(spec: string): ToolHookInput {
+    return { ...inputWith(spec), agent_id: WRITER_ID } as ToolHookInput;
+  }
+
+  const readerWith =
+    (writerLines: TranscriptLine[]) =>
+    (path: string): TranscriptLine[] => {
+      expect(path).toBe(WRITER_PATH);
+      return writerLines;
+    };
+
+  test("the writer ran the named query and the parent did not: clean, judged against the writer", () => {
+    const outcome = run(
+      subagentInput(specNaming("foo bar baz")),
+      subagentCtx([toolCallLine("Agent")]),
+      {
+        parseTranscript: readerWith([searchCallLine(SEARCH_TOOL, "foo bar baz")]),
+      }
+    );
+    expect(outcome?.calibration?.outcome).toBe("clean");
+    expect(outcome?.calibration?.[JUDGED_TRANSCRIPT]).toBe("writer");
+    expect(outcome?.calibration?.["writerAgentId"]).toBe(WRITER_ID);
+    expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  test("negative control: the same fixture with no agent id is judged against the parent and warns", () => {
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("a main-thread create must not read a subagent file");
+    };
+    const outcome = run(
+      inputWith(specNaming("foo bar baz")),
+      subagentCtx([toolCallLine("Agent")]),
+      {
+        parseTranscript: poisoned,
+      }
+    );
+    expect(outcome?.calibration?.outcome).toBe("matched");
+    expect(outcome?.calibration?.[JUDGED_TRANSCRIPT]).toBe("parent");
+    expect(outcome?.additionalContext).toContain("foo bar baz");
+  });
+
+  test("the PARENT ran the named query and the writer did not: still flags — writer-only", () => {
+    // The orchestrator's search is not the subagent's. The one such case in the
+    // 30-day measurement was a record claiming an unnamed search the writer
+    // never ran, cleared by an unrelated parent search — a true positive.
+    const outcome = run(
+      subagentInput(specNaming("foo bar baz")),
+      subagentCtx([searchCallLine(SEARCH_TOOL, "foo bar baz")]),
+      { parseTranscript: readerWith([toolCallLine("Bash")]) }
+    );
+    expect(outcome?.calibration?.outcome).toBe("matched");
+    expect(outcome?.calibration?.[JUDGED_TRANSCRIPT]).toBe("writer");
+  });
+
+  test("a subagent whose transcript is not among the candidates is skipped, not judged against the parent", () => {
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("nothing to parse when the writer's file is absent");
+    };
+    const outcome = run(
+      subagentInput(specNaming("foo bar baz")),
+      {
+        transcriptLines: [searchCallLine(SEARCH_TOOL, "foo bar baz")],
+        transcriptCandidates: [PARENT_PATH],
+      } as unknown as DispatchContext,
+      { parseTranscript: poisoned }
+    );
+    expect(outcome?.calibration?.outcome).toBe("skipped");
+    expect(outcome?.calibration?.reason).toContain(`agent-${WRITER_ID}.jsonl`);
+    expect(outcome?.additionalContext).toBeUndefined();
   });
 });

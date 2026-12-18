@@ -2,7 +2,7 @@
  * Session PR Get Subcommand
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { PullRequestInfo } from "../session-db";
 import type { SessionProviderInterface, SessionRecord } from "../types";
 import {
@@ -126,20 +126,7 @@ export async function sessionPrGet(
 
   try {
     // Resolve session context using existing resolver
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
-
-    // Get the session record
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
+    const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     // Check if session has PR information
     const pr = sessionRecord.pullRequest;

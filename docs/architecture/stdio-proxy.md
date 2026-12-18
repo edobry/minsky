@@ -7,22 +7,22 @@ as a child process, and the two processes communicate over `stdin`/`stdout`. Whe
 server process exits — for any reason — Claude Code observes a disconnect and presents
 the user with an `/mcp` click to reconnect.
 
-Minsky's staleness-exit mechanism (mt#1322) intentionally exits the inner server after
+Minsky's staleness-exit mechanism intentionally exits the inner server after
 detecting that its source tree has been updated since the server started. This is the
 correct design for keeping the agent's tool set coherent with the merged codebase, but
-it surfaces as a visible disconnect in Claude Code every time a PR touching `src/` is
-merged.
+it surfaces as a visible disconnect in Claude Code every time a PR touching one of the
+server's source roots — `src/` or any `packages/<pkg>/src/` (the root set is
+described in `docs/mcp-source-freshness.md §What counts as a source change`) — is merged.
 
 The root cause is structural: Claude Code's MCP reconnection logic
 (`useManageMCPConnections.ts:354–356` in the Claude Code source) does not have an
 automatic-reconnect path for server-initiated exits. This has been reported upstream
-(issue #43177) and related feature requests have been closed as "not planned" (#56937,
-2026-05-07). Waiting for upstream to solve this is not a viable path given the cadence
+and related feature requests have been closed as "not planned". Waiting for upstream to solve this is not a viable path given the cadence
 of Minsky merges.
 
 The problem, restated: the inner Minsky server needs a way to signal Claude Code to
 reload its tool list, but Claude Code's stdio transport has no mechanism for that
-signal. Every signaling surface that mt#1315 prototyped either produced visible
+signal. Every signaling surface prototyped either produced visible
 disconnects, depended on unstable private APIs, or required changes in Claude Code
 itself.
 
@@ -89,7 +89,7 @@ Claude Code
 │  │    → augment with           │   │
 │  │      __proxy_restart_server │   │
 │  │  • __proxy_ready_probe_*    │   │
-│  │    response (mt#2011)       │   │
+│  │    response                 │   │
 │  │    → swallow + emit         │   │
 │  │      tools/list_changed     │   │
 │  │  • all other frames         │   │
@@ -113,12 +113,12 @@ Paths through the proxy:
   passed through verbatim to stdout. Claude Code receives the response.
 
 - **Staleness exit / respawn path:** The inner server does NOT exit
-  immediately on detecting staleness. `triggerStaleSignal` (mt#1315 mechanism,
-  mt#2701 drain, mt#2830 idle-gap sequencing) sets a `pendingStaleExit` flag
+  immediately on detecting staleness. `triggerStaleSignal` (with the drain and
+  idle-gap sequencing) sets a `pendingStaleExit` flag
   and defers `process.exit(0)` until the first IDLE GAP — its in-flight
   request counter reaching 0 — bounded by a hard cap (`staleDrainCapMs`,
   default 30s) so a continuously-busy server cannot postpone the exit
-  indefinitely. Crucially (mt#2830), requests that ARRIVE during this drain
+  indefinitely. Crucially, requests that ARRIVE during this drain
   window are served normally on the still-loaded code, not rejected — only
   true graceful shutdown (SIGTERM/SIGINT `drain()`) rejects new admissions.
   Once the exit fires, the child's stdio closes. The proxy's
@@ -139,13 +139,12 @@ Paths through the proxy:
   inbound transform detects this, swallows the frame (does not forward to the child),
   and calls `handleProxyRestart()`. The proxy kills the current child (SIGTERM →
   SIGKILL grace), tears down pipes, spawns a fresh child, AWAITS the ping
-  readiness probe (semantic ready signal; replaces the prior blanket 300ms
-  wait), emits `notifications/tools/list_changed`, then writes the
+  readiness probe (a semantic ready signal rather than a blanket wait), emits `notifications/tools/list_changed`, then writes the
   `tools/call` success response directly to stdout. Claude Code therefore
   sees notification-then-response, refreshes its tools/list cache, and can
   immediately use the refreshed tool list.
 
-- **Ping readiness probe + tools-list-changed emission (mt#2011):** After
+- **Ping readiness probe + tools-list-changed emission:** After
   every successful `spawnChild()` call, the proxy synthesizes a JSON-RPC
   `ping` request with id `__proxy_ready_probe_<spawnCount>` and writes it
   to the fresh child's stdin. Per the MCP spec, `ping` is a transport-layer
@@ -166,7 +165,7 @@ Paths through the proxy:
      reserved `__proxy_ready_probe_` prefix is reserved by the proxy; no
      external client should ever send a request with this prefix.
 
-## Conversation-identity injection (mt#3285, ADR-006 Phase 2)
+## Conversation-identity injection (ADR-006 Phase 2)
 
 The proxy is the sending side of ADR-006's conversation-scoped agent identity. At
 construction it resolves `CLAUDE_CODE_SESSION_ID` — the conversation UUID Claude Code sets in
@@ -181,14 +180,14 @@ Rules, all enforced by `injectAgentIdMeta`:
 - Only `tools/call` requests are stamped; every other frame (initialize, ping,
   notifications, responses) passes through byte-identical.
 - An already-declared `_meta["io.minsky/agent_id"]` is preserved, never overwritten —
-  forward-compatible with subagent-grain declarations (mt#2292) that flow through the same
+  forward-compatible with subagent-grain declarations that flow through the same
   proxy.
 - Absent or non-UUID env value → no injection at all (hookless environments and manual
   invocations keep today's Layer-1 behavior).
 
 The env value is fixed at proxy spawn: an in-process conversation switch (`/clear`,
 in-process resume) attributes calls to the pre-switch conversation until the next reconnect
-respawns the proxy. See ADR-006 §Layer 3 amendment for the upgrade path. E2E verification:
+respawns the proxy. See ADR-006 §Layer 3 for the upgrade path. E2E verification:
 `scripts/verify-conv-identity-injection.ts`.
 
 ## `__proxy_restart_server` tool contract
@@ -240,7 +239,7 @@ Why raw piping:
    The inner server's output is the ground truth; the proxy is transparent to it.
 
 2. **Disconnect-tracker visibility preserved.** The inner Minsky server's disconnect
-   tracker (mt#1645/mt#1682/mt#1705) operates on `process.stdin` close events. Because
+   tracker operates on `process.stdin` close events. Because
    Claude Code talks to the inner server over the raw pipe (not a re-encoded transport),
    the inner server's disconnect tracker sees the same events it would see without the
    proxy. `incrementToolCallCount()` increments on each tool call; `processRole` is
@@ -271,7 +270,7 @@ respond:
 
 This 3-way `ExitCause` (`classifyExit`) drives the proxy's OWN respawn and
 crash-loop-protection decision only. A SEPARATE, richer classifier
-(`classifyExitForDisconnectLog`, mt#2830) maps the same `(code, signal)` pair
+(`classifyExitForDisconnectLog`) maps the same `(code, signal)` pair
 into the disconnect-tracker's full `McpDisconnectCause` taxonomy for the
 persistent log — e.g. distinguishing `signal_sigkill` from a generic
 `"signal"` bucket — since the coarse 3-way split above is sufficient for
@@ -282,25 +281,38 @@ process died. See "Disconnect-tracker integration" below.
 forwards it to the child. When `isShuttingDown = true`, the proxy does not respawn;
 it exits after the child terminates.
 
+**Upstream-EOF exits** occur when the proxy's OWN stdin ends — the MCP client
+closed its end of the pipe, either as step 1 of the spec's stdio shutdown sequence (close
+stdin, wait for the server to exit, SIGTERM only if it does not) or by dying without
+signaling. The proxy takes the same path as a signal: `isShuttingDown = true`, the memory
+bound is disarmed, the child is ended (`killChild`, which short-circuits when the child has
+already exited on its own propagated EOF), and the proxy exits 0. Without this listener the
+proxy would never observe its client leaving: the pipe propagates `end` to `child.stdin`, the
+inner server exits clean on `stdin_close`, that reads as a staleness exit, and the proxy
+respawns into the same dead stdin — without bound, because clean exits are excluded from
+the crash counter below (measured at 38 full inner-server boots in ~25 s against a client
+that died without signaling). Not handled yet: a child that exits clean immediately for any
+OTHER reason still respawns unbounded.
+
 **Crash exits** are counted in a sliding window (`FAILURE_WINDOW_MS = 60_000 ms`). If
 `MAX_CONSECUTIVE_FAILURES = 5` crashes occur in the window, the proxy gives up and
 exits with code 1. This prevents infinite restart loops for a fatally broken inner
 server. The failure window resets automatically as old timestamps age out.
 
-**Clean exits** from the staleness mechanism (mt#1322) always exit with code 0, so they
+**Clean exits** from the staleness mechanism always exit with code 0, so they
 are classified as `clean_exit` and respawn immediately, bypassing the crash counter.
 This means the staleness mechanism can trigger as many times as needed without
 eventually causing the proxy to give up.
 
-## Out-of-process memory ceiling over the child (mt#4112)
+## Out-of-process memory ceiling over the child
 
-The proxy polls its child's swap-inclusive memory (mt#4104's `readProcessMemory`, which
+The proxy polls its child's swap-inclusive memory (`readProcessMemory`, which
 takes a pid) against the same `MINSKY_MCP_MEMORY_CEILING_MB` the child applies to itself,
 and on a breach kills and respawns it.
 
-**Why the parent has to be the one doing it.** mt#3886's ceiling, mt#3764's watchers and the
-inner server's own SIGTERM handler are all timer- or event-loop-bound. On 2026-08-13 two
-`mcp start` processes reached 48.2 GB and 32 GB with every one of them armed and none of them
+**Why the parent has to be the one doing it.** The in-process ceiling, the memory watchers and the
+inner server's own SIGTERM handler are all timer- or event-loop-bound. Two
+`mcp start` processes have reached 48.2 GB and 32 GB with every one of them armed and none of them
 running — a 3s `sample` showed the event loop had stopped turning entirely. A process that has
 wedged its own event loop cannot notice that it has. This is the supervisor-below pattern applied
 to a second failure class: the proxy already absorbs the child's staleness exit, and now bounds
@@ -324,18 +336,18 @@ Four properties, each load-bearing:
 
 Worst case from crossing to gone: one poll interval plus the SIGTERM grace.
 
-The proxy writes an mt#3973-shaped artifact for the killed child with
+The proxy writes a forensics artifact for the killed child with
 `processRole: "mcp start (killed by proxy)"` and no heap snapshot — a snapshot requires code
 running inside the target. See `docs/mcp-memory-forensics.md`.
 
 **Population boundary.** This covers children of a `minsky mcp proxy`. Tray-supervised local
-daemons are mt#4105; ad-hoc test-spawned servers are reaped by mt#4098's watchdog (an orphan
+daemons are covered separately; ad-hoc test-spawned servers are reaped by a watchdog (an orphan
 reaper, not a memory bound); an `mcp start` spawned directly by a harness with no Minsky parent is
 covered by nothing, and retains the in-process ceiling only.
 
 ## Disconnect-tracker integration
 
-The inner Minsky server's disconnect-tracker (mt#1645 / mt#1682 / mt#1705) is unaffected
+The inner Minsky server's disconnect-tracker is unaffected
 by the proxy layer. The tracker discriminates:
 
 - **`cause: "staleness_exit"`** — intentional exit from the staleness mechanism. Not
@@ -352,15 +364,15 @@ by the proxy layer. The tracker discriminates:
 - **`uptimeMs`** — measured from the inner server's own process start, not the proxy's.
   Each respawned child has a fresh uptime counter.
 
-**mt#2830 — the proxy is NO LONGER invisible for non-clean exits.** The claim
-above ("the proxy is invisible") held only for the routine case. The proxy
-now ALSO records its own disconnect event — under a distinct
+**The proxy is not invisible for non-clean exits.** The claim
+above ("unaffected by the proxy") holds only for the routine case. The proxy
+ALSO records its own disconnect event — under a distinct
 `serverName: "minsky-proxy"` bucket, so it never merges into or skews the
 inner server's own cause-distribution stats — whenever a child exit is
 anything other than a clean `code === 0, signal === null` exit. This closes
 a real gap: a SIGKILL death gives the inner server zero opportunity to run
-ANY code, including its own disconnect-tracker call, so before this change
-such a death produced no log entry at all (not even `"unknown"`). The proxy,
+ANY code, including its own disconnect-tracker call, so without the proxy's record
+such a death would produce no log entry at all (not even `"unknown"`). The proxy,
 running in a separate OS process, reliably observes `code`/`signal` regardless
 of how the child died, and additionally captures a bounded stderr tail and
 the last outbound transport line as diagnostic breadcrumbs. See
@@ -397,7 +409,7 @@ available for non-default setups (e.g., pointing at a dev build or a different b
 The CLI registration lives in `src/mcp/stdio-proxy/cli.ts` (`createProxyCommand()`).
 It is mounted as `mcp proxy` in `src/commands/mcp/index.ts` alongside `mcp start`.
 
-## `minsky mcp shim` — the HTTP-daemon transport's stdio bridge (mt#3812)
+## `minsky mcp shim` — the HTTP-daemon transport's stdio bridge
 
 ADR-038 replaces the child-process-respawn model this doc otherwise describes with a
 **shared HTTP daemon**: one long-lived `minsky mcp start --http` process per machine,
@@ -437,9 +449,9 @@ logic runs, and imports a SEPARATE build artifact (`dist/mcp-shim.js`, built via
 `build:mcp-shim` package.json script) instead. `src/mcp/shim/rss-budget.test.ts` is a
 committed merge gate, not a decorative test, for exactly this reason.
 
-**Status:** built (mt#3812); not yet wired into the Claude Code config by default — that
-swap, plus one-command revert, is `minsky setup local-http` (mt#3816). The daemon itself
-(fixed port, conflict detection, bearer-token generation) is mt#3814. `minsky mcp proxy`
+**Status:** built; not wired into the Claude Code config by default — that
+swap, plus one-command revert, is `minsky setup local-http`. The daemon itself
+(fixed port, conflict detection, bearer-token generation) is a separate piece. `minsky mcp proxy`
 is unaffected and keeps working during coexistence.
 
 **Full design/rationale:** `docs/architecture/adr-038-local-shared-mcp-daemon-architecture.md`.
@@ -454,18 +466,16 @@ handles the Minsky-specific staleness-exit cause classification. A general-purpo
 reverse proxy would be a different artifact.
 
 **Not an HTTP transport migration.** The proxy operates strictly on the stdio transport
-that Claude Code uses. HTTP daemon mode (mt#1713) is a parallel effort that would
+that Claude Code uses. HTTP daemon mode is a parallel effort that would
 replace the stdio transport entirely, giving the server a persistent process regardless
-of client connections. If mt#1713 ships, the proxy becomes unnecessary for users who
-switch to the HTTP transport.
+of client connections. For users who switch to the HTTP transport, the proxy becomes unnecessary.
 
-**Not in-place hot-module reload.** mt#1713 Shape 3 (deferred design alternative) would
+**Not in-place hot-module reload.** The HTTP-daemon RFC's Shape 3 (a deferred design alternative) would
 reload Minsky's source modules in-process without restarting the server process at all.
 The proxy is a coarser mechanism: full child-process respawn with a brief gap (roughly
 `RESPAWN_DELAY_MS` plus spawn time) between the OLD process actually exiting and the
 FRESH child confirming readiness, during which no tool calls can be served. This is
-distinct from — and much shorter than — the pre-exit drain window (mt#2701/mt#2830
-above), which now serves requests normally rather than blocking them. Shape 3 would
+distinct from — and much shorter than — the pre-exit drain window (above), which now serves requests normally rather than blocking them. Shape 3 would
 eliminate the post-exit gap too but requires significantly more implementation work.
 
 **Not multi-tenant.** The proxy manages exactly one inner-server child at a time. It
@@ -474,27 +484,24 @@ Each `minsky mcp proxy` invocation manages one child process.
 
 ## Cross-references
 
-- **mt#1322** — staleness-exit mechanism: inner Minsky server's `triggerStaleSignal()`
+- **Staleness-exit mechanism** — the inner Minsky server's `triggerStaleSignal()`
   function that causes the clean `process.exit(0)` the proxy absorbs.
-- **mt#1645 / mt#1682 / mt#1705** — disconnect-tracker: measurement layer, cause
-  classification, and process-role discrimination that remain unaffected by the proxy.
-- **mt#1714** — implementation task for this proxy.
-- **mt#1717** — sibling nudge hook: a complementary mechanism that nudges the agent to
+- **Disconnect-tracker** — measurement layer, cause classification, and process-role
+  discrimination that remain unaffected by the proxy.
+- **Sibling nudge hook** — a complementary mechanism that nudges the agent to
   call `__proxy_restart_server` when it detects a staleness exit during a tool call.
-- **mt#1713** — HTTP daemon RFC: the parallel effort that would make the proxy
+- **HTTP daemon RFC** — the parallel effort that would make the proxy
   unnecessary for users willing to switch transport.
-- **mt#1716** — Gate (i) for `/plan-task`: planning-time check that catches tasks
+- **Planning-time gate** — `/plan-task` check that catches tasks
   attempting to edit Minsky source without the proxy or an HTTP-daemon in place.
-- **mt#2701** — drain-before-exit: in-flight request counter + idle-gap sequencing so a
-  staleness exit doesn't orphan a concurrent sibling call.
-- **mt#2830** — (a) fixes the drain window to serve NEW requests normally instead of
-  surfacing MCP error -32603; (b) adds this doc's proxy-side unknown-cause
+- **Drain-before-exit** — in-flight request counter + idle-gap sequencing so a
+  staleness exit doesn't orphan a concurrent sibling call; the drain window serves NEW requests
+  normally instead of surfacing MCP error -32603. The proxy-side unknown-cause
   instrumentation (`classifyExitForDisconnectLog`, stderr-tail capture, the
-  `minsky-proxy` disconnect-log bucket). Also feeds — without resolving — two
-  cause-classification cousins: mt#1576 (disconnect-after-subagent-dispatch pattern)
-  and mt#1689 (stdout-pollution-into-stdio, cause class 5); see
-  `.minsky/rules/mcp-disconnect-cadence.mdc` for detail.
-- **`docs/mcp-signaling-spike-findings.md`** — mt#1315 spike: empirical survey of
+  `minsky-proxy` disconnect-log bucket) is described above; see
+  `.minsky/rules/mcp-disconnect-cadence.mdc` for the disconnect-after-subagent-dispatch pattern
+  and the stdout-pollution-into-stdio cause class (class 5).
+- [MCP signaling spike findings](https://app.notion.com/p/439937f03cb481629fa3f047294af205) (archived in Notion) — spike: empirical survey of
   signaling surfaces and why none of them provided a clean solution without the
   supervisor-below approach.
 - **`src/mcp/stdio-proxy/proxy.ts`** — `MinskyStdioProxy` class: core supervisor

@@ -47,6 +47,13 @@ export interface TaskDetailPayload {
     status: string;
     kind: string;
     tags: string[];
+    /**
+     * The channel that created the task (mt#5136): `human` | `agent` |
+     * `automated`, or `null` for a row that predates the column. Optional so a
+     * server still serving the pre-mt#5136 shape validates; rendered only
+     * when it carries a value.
+     */
+    origin?: string | null;
   };
   spec: string | null;
   parent: TaskRef | null;
@@ -69,6 +76,13 @@ export interface TaskAction {
   /** Driven-session local id — set on "drive" (mt#3400). */
   drivenSessionId?: string;
   prNumber?: number;
+  /**
+   * Qualified changeset id (mt#4724 `owner/repo#N` form; mt#4731 added
+   * scope) — prefer this over `prNumber` when navigating, since a bare PR
+   * number is ambiguous across projects. Bare (== `String(prNumber)`) when
+   * the PR belongs to the default project.
+   */
+  changesetId?: string;
   note?: string;
 }
 
@@ -304,13 +318,22 @@ function TaskActionControl({ taskId, action }: { taskId: string; action: TaskAct
           <Link to={`/agents/${encodeURIComponent(action.sessionId)}`}>Open session</Link>
         </Button>
       );
-    case "view-pr":
+    case "view-pr": {
       if (action.prNumber === undefined || action.prNumber === null) return null;
+      // mt#4731 (added scope): prefer the server-qualified changesetId
+      // (mt#4724's `owner/repo#N` form) over the bare PR number — a bare
+      // number is ambiguous once a second project can claim the same PR
+      // number, the exact defect mt#4724's PR body flagged here. Falls back
+      // to the bare number for a payload that predates the field.
+      const changesetId = action.changesetId ?? String(action.prNumber);
       return (
         <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-xs">
-          <Link to={`/changeset/${action.prNumber}`}>View PR #{action.prNumber}</Link>
+          <Link to={`/changeset/${encodeURIComponent(changesetId)}`}>
+            View PR #{action.prNumber}
+          </Link>
         </Button>
       );
+    }
     default:
       return null;
   }
@@ -382,13 +405,7 @@ function LaunchActionButton({
   );
 }
 
-function TaskDetailInner({
-  data,
-  inPeek = false,
-}: {
-  data: TaskDetailPayload;
-  inPeek?: boolean;
-}) {
+function TaskDetailInner({ data, inPeek = false }: { data: TaskDetailPayload; inPeek?: boolean }) {
   const { task, spec, parent, children, deps, actions } = data;
 
   return (
@@ -407,6 +424,15 @@ function TaskDetailInner({
         <span className="text-xs px-1.5 py-0.5 rounded border border-border text-muted-foreground">
           {task.kind}
         </span>
+        {task.origin != null && (
+          <span
+            className="text-xs px-1.5 py-0.5 rounded border border-border text-muted-foreground"
+            title="Creation channel: who filed this task"
+            data-testid="task-origin"
+          >
+            {task.origin}-filed
+          </span>
+        )}
         {task.tags.map((tag) => (
           <span
             key={tag}

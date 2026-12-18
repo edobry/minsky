@@ -129,6 +129,57 @@ export function bunBuildArgs(opts?: {
     entryName,
     "--sourcemap=external",
     "--minify",
+    // mt#5063. NOT a flag-choice tweak — it is load-bearing for the published
+    // artifact. `bun build` replaces `__dirname` in bundled CJS with a
+    // build-time string literal, and tiktoken resolves `tiktoken_bg.wasm`
+    // through `__dirname` plus an ancestor walk rooted at it. Bundled, every
+    // candidate pointed at the BUILD machine — the published 0.2.0 carried
+    // `/home/runner/work/minsky/minsky/node_modules/tiktoken` — so
+    // `minsky --help` exited 1 with `Missing tiktoken_bg.wasm` for every user.
+    //
+    // Externalising is bun's documented mechanism ("the bundler leaves the
+    // import statement as-is, to be resolved at runtime") and is only safe
+    // because tiktoken is a DECLARED dependency, so it is installed alongside
+    // the package. Do not extend this to a transitive package without
+    // declaring it first — see mt#5067.
+    //
+    // It lives here rather than in package.json because this function is the
+    // canonical invocation for all three build sites, the Dockerfile included;
+    // fixing only the npm script would leave the container build shipping the
+    // defect. `scripts/check-bun-build-sync.ts` is what enforces that, and it
+    // is what caught the package.json-only version of this change.
+    "--external",
+    "tiktoken",
+    // mt#5063 / PR #3706 R2. Same defect, same remedy, caught by the reviewer
+    // correcting a factual error: this was registered as "transitive" and is a
+    // DECLARED dependency (`@pnpm/tabtab: ^0.5.4`), so it is externalisable on
+    // exactly tiktoken's reasoning. It drives shell-completion install and reads
+    // its own lib paths through `__dirname`, so leaving it baked left a real
+    // runtime lookup pinned to the build host.
+    //
+    "--external",
+    "@pnpm/tabtab",
+    // mt#5067. typescript is a DECLARED peer (`peerDependencies.typescript:
+    // 5.8.3`, required, no peerDependenciesMeta) — verified installed in a
+    // fresh `bun add <tarball>` consumer tree by `bun pm why typescript`, and
+    // by the production-shaped install in `scripts/verify-npm-pack-install.ts`
+    // step 4c. Bundled, typescript.js carried a baked `__filename`, and its
+    // `getDefaultLibFilePath` walks from `sys.getExecutingFilePath()` — that
+    // `__filename` — so every `ts.createProgram` in the published CLI looked for
+    // `lib.*.d.ts` on the build host. External, it resolves the consumer's own
+    // typescript, lib files included.
+    "--external",
+    "typescript",
+    // mt#5067. vite is a devDependency reached only through
+    // `cockpit start --dev` (`src/commands/cockpit/start-command.ts`), which
+    // exits with "Dev mode requires a source checkout" before the dynamic
+    // `import("vite")` from any installed layout — measured from a packed
+    // tarball. Bundling it dragged esbuild and rollup in, each with a baked
+    // `__dirname` beside its native-binary lookup. External, the dev server is
+    // resolved at runtime from the source checkout that is the only place the
+    // path can run, and the two transitive bakes leave the bundle entirely.
+    "--external",
+    "vite",
     sourceEntry,
   ];
 }

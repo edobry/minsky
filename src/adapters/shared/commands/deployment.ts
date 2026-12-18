@@ -22,7 +22,8 @@ import {
   resolveDeploymentConfig,
   type DeploymentRecord,
   type DeploymentWaitResult,
-  assessBuildIdentity,
+  assessBuildIdentityForPlatform,
+  gitCommitContains,
   type LogLine,
 } from "@minsky/domain/deployment";
 // Side-effect import registers built-in adapters with the registry.
@@ -290,6 +291,9 @@ export function registerDeploymentCommands(): void {
           timeoutSeconds: params.timeoutSeconds as number,
           pollIntervalSeconds: params.pollIntervalSeconds as number,
           notBefore: params.notBefore as string | undefined,
+          // mt#5327: enforced by adapters that cannot replace a deployment by
+          // waiting (local); ignored by platform adapters.
+          expectCommitSha,
           onStatusObserved: makeDeployBuildObserver(ctx?.container, service),
           // mt#1576: keeps the MCP transport from reading this wait as idle.
           // Separate from the observer above, which fires only once a
@@ -300,7 +304,14 @@ export function registerDeploymentCommands(): void {
         // mt#4583: the status answers "did a deploy finish?"; this answers
         // "was it MINE?". Logged alongside the status so an operator reading
         // service logs sees both, not just the half that always looks fine.
-        const identity = assessBuildIdentity(result, expectCommitSha);
+        // mt#5327: a local target runs whatever the checkout held at start-up,
+        // so a LATER commit that contains the merge is the merge deployed.
+        const identity = await assessBuildIdentityForPlatform(
+          config.platform,
+          result,
+          expectCommitSha,
+          gitCommitContains
+        );
         log.info("deployment.wait-for-latest: complete", {
           service,
           deploymentId: result.id,

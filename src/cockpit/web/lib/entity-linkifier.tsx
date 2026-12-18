@@ -103,7 +103,16 @@ export function buildEntityIndex(opts: {
   sessionIds: string[];
   askIds: string[];
   memoryIds: string[];
-  /** PR numbers (as strings) for open/draft changesets. Gates `PR #N` linkification. */
+  /**
+   * Changeset ids for open/draft PRs. Gates `PR #N` linkification.
+   *
+   * Since mt#4724 an entry is either a BARE PR number (the default project) or
+   * a QUALIFIED `owner/repo#N` (any other project). Only the bare form can be
+   * hit by the `PR #N` tokenizer, which is the intended reading: a bare `PR #N`
+   * in prose means the default project's PR N — the same rule the server's
+   * `/api/changeset/:id` applies — and a second project's PR of the same number
+   * stays plain text rather than linking to the wrong PR.
+   */
   changesetIds?: string[];
   /**
    * Harness agentSessionIds (conversation ids — distinct id-space from `sessionIds`
@@ -297,7 +306,15 @@ export function tokenizeEntities(text: string, index: EntityIndex): EntityToken[
     // reordering and self-documenting (mt#2536 R1: reviewer flagged positional
     // brittleness in the prior `match[0..6]` destructuring).
     const fullMatch = match[0];
-    const { minskyUri, taskId, uuid: uuidCandidate, httpsUrl, prRef, prNumber, shortId } = match.groups ?? {};
+    const {
+      minskyUri,
+      taskId,
+      uuid: uuidCandidate,
+      httpsUrl,
+      prRef,
+      prNumber,
+      shortId,
+    } = match.groups ?? {};
     const matchStart = match.index;
 
     if (matchStart > lastIndex) pushText(text.slice(lastIndex, matchStart));
@@ -514,8 +531,9 @@ export function pathToEntity(path: string): {
   if (path.includes("?") || path.includes("#")) return null;
   // `/<segment>/<encodedId>` — first path segment maps 1:1 to a
   // RoutableEntityType (entityToPath's switch, inverted).
-  const match =
-    /^\/(tasks|ask|memory|agents|changeset|conversation|interceptors)\/(.+)$/.exec(path);
+  const match = /^\/(tasks|ask|memory|agents|changeset|conversation|interceptors)\/(.+)$/.exec(
+    path
+  );
   if (!match) return null;
   const [, segment, encodedId] = match;
   const SEGMENT_TO_TYPE: Record<string, RoutableEntityType> = {

@@ -49,8 +49,9 @@
 // @see docs/architecture/adr-029-numeric-short-ids-foundation.md — why short ids are out of scope
 // @see mt#2565 — this task; mt#3459 — the decision
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 
 import { readInput, writeOutput } from "./types";
@@ -189,11 +190,7 @@ export const UNKNOWN_MESSAGE_ID = "(unknown)";
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
 export function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
+  return getMinskyStateDirWithOverride();
 }
 
 export function getFenceStatePath(): string {
@@ -406,9 +403,7 @@ export function readShortIdMap(): ShortIdMap | undefined {
 }
 
 function isOverrideTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const normalized = value.toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
+  return isTruthyEnvValue(value);
 }
 
 /**

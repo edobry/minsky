@@ -27,6 +27,7 @@ import {
   isSqlCapable,
 } from "@minsky/domain/persistence/types";
 import { runCredentialRequestResolutionTick } from "./credential-request-sweep";
+import { runAppGrantRequestResolutionTick } from "./app-grant-request-sweep";
 import { DEFAULT_SWEEP_INTERVAL_MS } from "@minsky/domain/ask/advancement";
 import {
   getCachedPersistenceProvider,
@@ -1236,6 +1237,16 @@ const STALE_ASK_CLOSE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
  * empty status map (parent-terminal closes nothing; supersession and TTL
  * still apply); a failed pass logs and waits for the next tick.
  *
+ * ## Deliberately NOT project-scoped (mt#4727)
+ *
+ * This is a background sweeper, not a request handler — it has no `ctx.query`
+ * to read a `?project=` selection from, and its job (reconcile every
+ * suspended ask against ground truth) is process-wide by design: an ask from
+ * ANY project can go stale, and this tick must catch all of them regardless
+ * of which project a cockpit dashboard happens to be viewing at the time.
+ * Scoping it to one project would leave the rest silently unreconciled. See
+ * this task's spec `## Outcome` for the recorded decision.
+ *
  * @returns stop function (clears the interval).
  */
 export function startStaleAskCloseSweeper(intervalMs?: number): () => void {
@@ -1302,6 +1313,13 @@ export function startStaleAskCloseSweeper(intervalMs?: number): () => void {
               }
             : undefined
         );
+
+        // App-grant requests ride the same tick, for the same reasons and with
+        // the same isolation (mt#4693). It takes no task gate: an App grant
+        // blocks onboarding rather than a task, so there is no parent to
+        // release. Its own try/catch means neither resolution pass can mask the
+        // other's failures.
+        await runAppGrantRequestResolutionTick(repo);
 
         return { ok: true };
       } catch (err) {
@@ -2497,6 +2515,8 @@ export interface ConversationTitleSweepDeps {
   runTitling: () => Promise<{
     candidates: number;
     titled: number;
+    /** Rows that already had a title and had it REPLACED this run (mt#4961) — a growth-crossing refresh. */
+    refreshed?: number;
     skipped: number;
     /** mt#4179 — why the skips happened; `skipped` alone cannot say. */
     skippedNoTurns?: number;
@@ -2591,6 +2611,11 @@ export function startConversationTitleSweeper(options?: ConversationTitleSweepOp
           log.info("cockpit: conversation title sweep complete", {
             candidates: result.candidates,
             titled: result.titled,
+            // mt#4961 — regenerated titles (the growth-crossing refresh), as
+            // distinct from `titled` (a first titling). Optional because the
+            // real TitlePipeline always sets it, but an injected test double
+            // (or an older deps shape) may not.
+            refreshed: result.refreshed ?? 0,
             skipped: result.skipped,
             // mt#4179 — a full batch of skips is the head-of-line signature, and
             // `skipped` alone reads identically to a healthy quiet tick. The
@@ -2831,8 +2856,9 @@ async function buildRealGuardEventsSweepDeps(): Promise<GuardEventsSweepDeps | n
  *
  * THE CORRECTNESS LAYER for this ingest — per ADR-017/mt#2313, the SessionEnd
  * hook (`.minsky/hooks/guard-events-ingest-on-session-end.ts`) is a latency
- * optimization only, since SessionEnd does not fire (or complete) on
- * `/exit`, `/clear`, or an async kill. This sweep runs on a fixed cadence
+ * optimization only, since SessionEnd never fires on a crash or SIGKILL, can
+ * be killed mid-run by a tab-close SIGHUP, and is unmeasured for `/exit` (it
+ * does fire on `/clear`; mt#2313). This sweep runs on a fixed cadence
  * regardless of any SessionEnd event, so completeness does not depend on how
  * a conversation happened to end. Every stream's dedupe key makes a full
  * re-scan (a dropped/invalid HWM cursor) SAFE — the same property that makes

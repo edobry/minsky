@@ -61,6 +61,7 @@
 // polyfill — without it the documented `bun scripts/...` invocation throws
 // "tsyringe requires a reflect polyfill" (mt#2768).
 import "reflect-metadata";
+import { parseIntFlag } from "./lib/backfill-common";
 import { and, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
@@ -233,24 +234,9 @@ async function getDb(): Promise<PostgresJsDatabase> {
 }
 
 /**
- * Parse an integer-valued flag. Throws rather than silently ignoring a
- * malformed value: a typo'd `--limit` that quietly became "no limit" would turn
- * a run intended to be bounded into a full-population mutation.
- *
- * `--baseline` accepts 0 (the legitimate "I have re-measured and expect none"
- * case); `--limit 0` is meaningless, so the minimum is per-flag.
+ * The operator-stated row cap. `--limit 0` is meaningless, so the minimum is 1
+ * (`--baseline` below accepts 0).
  */
-export function parseIntFlag(argv: string[], flag: string, minimum: number): number | null {
-  const index = argv.indexOf(flag);
-  if (index === -1) return null;
-  const raw = argv[index + 1];
-  const parsed = Number.parseInt(raw ?? "", 10);
-  if (!Number.isFinite(parsed) || parsed < minimum) {
-    throw new Error(`${flag} expects an integer >= ${minimum}, got: ${raw ?? "(missing)"}`);
-  }
-  return parsed;
-}
-
 export function parseLimit(argv: string[]): number | null {
   return parseIntFlag(argv, "--limit", 1);
 }

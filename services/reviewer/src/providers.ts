@@ -20,18 +20,34 @@ import {
   OUTPUT_TOOL_DEFINITIONS,
   parseToolCall,
   parseToolCallExpanded,
-  BATCHED_SPEC_VERIFICATION_TOOL,
+  BATCHED_FINDINGS_TOOL,
+  BATCHED_TOOL_EXPANSIONS,
   type ReviewToolCall,
 } from "./output-tools";
 import { withTimeout, TimeoutError } from "./with-timeout";
 import { log } from "./logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
+import { isSdkRetryableStatus } from "./openai-retry-policy";
+import { runClaudeCliReview } from "./claude-cli-provider";
+import { FILE_TOOL_DEFINITIONS } from "./file-tool-definitions";
+import {
+  sharedSubscriptionTokenSource,
+  subscriptionTokenFilePath,
+} from "./openai-subscription-auth";
+import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 import {
   evaluateConcludeReviewCall,
   DEFAULT_MAX_CONCLUDE_REVIEW_REJECTIONS,
 } from "./conclude-review-guard";
 import { evaluateSubmitFindingCall, markUntrackedDeferral } from "./resolution-note-guard";
+import {
+  evaluateForcedFindingsPass,
+  buildForcedFindingsUserMessage,
+  describeForcedFindingsOutcome,
+} from "./forced-findings-guard";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
@@ -41,6 +57,42 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
  * surface that calls callOpenAIWithClient directly doesn't load config.
  *
  * mt#1086.
+ *
+ * **The 120s value is a settled decision, not an untuned default (mt#4996,
+ * 2026-09-05). Do not move it without new evidence.** This note lives on the
+ * constant rather than only in the task spec because three passes of mt#1897
+ * re-opened this question, and two of them argued for RAISING the cap from
+ * percentiles computed over rounds that had been censored at this very cap
+ * (mem#1373). The spec is not where a reader lands; this is.
+ *
+ * Measured over 53,038 completing rounds across all reviewer history: p50 7.7s,
+ * p95 38.2s, p99 62.3s, p99.9 105.0s, max 118.0s — only 33 rounds (0.062%)
+ * exceed 110s. **The cap sits above p99.9, so it is not truncating legitimate
+ * work, and lowering it would begin to.**
+ *
+ * Those figures are a **2026-09-05 snapshot and will age**. They are recorded as
+ * the BASIS for this decision, not as a live signal, and nothing reads them at
+ * runtime — so do not refresh them casually. What to re-measure is the reopen
+ * triggers at the end of this block; their queries live in mt#4996
+ * `## DECISION 2026-09-05`. The numbers are here rather than behind a pointer on
+ * purpose: a pointer is what the three mt#1897 passes had, and each re-derived
+ * the population from scratch and got it wrong.
+ *
+ * Nor should it be raised: a round that hits this cap is not a slow round, it is
+ * a request that returned NOTHING. Every observed failure is at round 0, and a
+ * retry on a fresh connection has succeeded in as little as 2.7s. PR #3625
+ * burned four consecutive 120s attempts across two retry layers and completed no
+ * round. Recovery is the retry layers' job and they do it: 133 of 134 timeout
+ * events recovered, 1 unrecovered in 103 days.
+ *
+ * Stall detection (a time-to-first-token budget) is the remedy the failure shape
+ * points at and is NOT reachable from here — the toolloop calls
+ * `chat.completions.create` non-streaming, so no byte arrives before the whole
+ * completion does. Adopting it means converting this loop to streaming.
+ *
+ * Reopen only on mt#4996's recorded triggers: >=2 `timeout-unrecovered` rows in
+ * a rolling 30 days, event-level recovery below 95%, or completing-round p99.9
+ * crossing 115s.
  */
 const DEFAULT_MODEL_TIMEOUT_MS = 120_000;
 
@@ -275,6 +327,11 @@ export interface ReviewOutput {
   provider: ReviewerConfig["provider"];
   model: string;
   /**
+   * True when the run was served by a subscription plan rather than metered API usage.
+   * Such a run has no per-token price, so its recorded cost is null.
+   */
+  subscriptionBilled?: boolean;
+  /**
    * Structured output tool calls emitted by the model during review. Each
    * entry is a parsed, validated discriminated-union call: submit_finding,
    * submit_inline_comment, submit_spec_verification, submit_documentation_impact,
@@ -376,8 +433,8 @@ export interface CallReviewerOptions {
 export function isReasoningModel(model: string): boolean {
   // o1, o3, o4 and future o-series reasoning models
   if (/^o\d/.test(model)) return true;
-  // gpt-5 family (gpt-5, gpt-5-turbo, gpt-5-mini, etc.)
-  if (/^gpt-5(\b|-)/.test(model)) return true;
+  // gpt-5 and gpt-6 families (gpt-5, gpt-5-mini, gpt-5.6-luna, gpt-6.3-astra, etc.)
+  if (/^gpt-[56](\b|-)/.test(model)) return true;
   return false;
 }
 
@@ -682,54 +739,133 @@ export function buildListDirectoryEnvelope(entries: DirEntry[] | null): ListDire
   return { ok: true, entries };
 }
 
+/**
+ * Run one read-only file tool call and return the JSON envelope the model sees.
+ *
+ * Shared by the OpenAI tool loop and the Claude CLI relay, so both paths apply the same
+ * per-call timeout, the same read window and size caps, and emit the same log line.
+ * Throws on timeout or a GitHub failure; callers turn that into an error envelope.
+ */
+export async function executeFileTool(
+  tools: ReviewerToolContext,
+  fnName: string,
+  args: Record<string, unknown>,
+  timeoutMs: number
+): Promise<string> {
+  const path = typeof args.path === "string" ? args.path : "";
+
+  if (fnName === "read_file") {
+    // mt#1086 PR #969 R1 BLOCKING #2 + R2 BLOCKING #2:
+    // Defense-in-depth wrap around the tool call AND propagate
+    // the AbortSignal into the inner function so abort actually
+    // cancels the underlying GitHub request (the R1 wrap by itself
+    // only short-circuited locally). The signal flows:
+    //   withTimeout → tools.readFile → readFileAtRef.callerSignal
+    //   → Octokit `request: { signal }`.
+    const content = await withTimeout("tools.read_file", timeoutMs, (signal) =>
+      tools.readFile(path, signal)
+    );
+    // mt#3544: the model may pass a 1-based offset to continue reading a
+    // previously windowed file. A non-numeric or absent value degrades to
+    // "from the top" rather than erroring — the argument is model-supplied.
+    const rawOffset = args.offset;
+    const offset =
+      typeof rawOffset === "number" && Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 1;
+    const envelope = buildReadFileEnvelope(content, offset);
+    const resultContent = JSON.stringify(envelope);
+    // mt#3544 SC4: per-read size logging. Three distinct measurements,
+    // kept separate because conflating them makes the distribution
+    // useless: `preCapChars` is the file as fetched, `postCapChars` is
+    // the content field the model actually receives (window + notice),
+    // and `envelopeChars` is the full serialized tool result — the true
+    // wire cost, which also carries JSON escaping and the window object.
+    // PR #2530 R1: `postCapChars` previously held the envelope's JSON
+    // length, which is not comparable to `preCapChars` and would have
+    // silently corrupted the reduction ratio this log exists to measure.
+    const windowed = "window" in envelope && envelope.window !== undefined;
+    log.info("reviewer.read_file_result", {
+      event: "reviewer.read_file_result",
+      path,
+      offset,
+      preCapChars: content !== null && content.kind === "text" ? content.content.length : 0,
+      postCapChars: "content" in envelope ? envelope.content.length : 0,
+      envelopeChars: resultContent.length,
+      windowed,
+      ...(windowed && envelope.window !== undefined
+        ? { totalLines: envelope.window.totalLines }
+        : {}),
+    });
+    return resultContent;
+  } else if (fnName === "list_directory") {
+    const entries = await withTimeout("tools.list_directory", timeoutMs, (signal) =>
+      tools.listDirectory(path, signal)
+    );
+    return JSON.stringify(buildListDirectoryEnvelope(entries));
+  } else {
+    return JSON.stringify({ ok: false, error: `unknown_tool: ${fnName}` });
+  }
+}
+
 /** OpenAI function definitions for the reviewer read-only tools. */
-const REVIEWER_TOOL_DEFINITIONS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
-  {
-    type: "function",
-    function: {
-      name: "read_file",
-      description:
-        'Read the content of a file from the PR\'s HEAD ref. Returns a JSON envelope: {"ok":true,"content":string,"truncated":boolean} for text, {"ok":true,"content":string,"truncated":false,"binary":true,"size":number} for binary (not decoded), {"ok":false,"error":"not_found"} when the file does not exist, or {"ok":false,"error":string} on other failures. Large files are returned one window at a time: the envelope then carries a "window" object {startLine,endLine,totalLines,nextOffset?} and the content begins with a "[Showing lines X-Y of Z...]" notice. When "window" is present you have NOT seen the whole file — call read_file again with offset=nextOffset to read on. See the system prompt for full envelope semantics.',
-      parameters: {
-        type: "object",
-        properties: {
-          path: {
-            type: "string",
-            description: "Path to the file, relative to the repository root (e.g. src/foo/bar.ts)",
-          },
-          offset: {
-            type: "integer",
-            description:
-              "1-based line number to start reading from. Omit to start at the beginning. Pass the nextOffset from a previous windowed result to continue reading a large file.",
-          },
-        },
-        required: ["path"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "list_directory",
-      description:
-        'List immediate children of a directory at the PR\'s HEAD ref. Returns a JSON envelope: {"ok":true,"entries":[{"name":string,"type":"file"|"dir"|"symlink"|"submodule"},…]} on success, {"ok":false,"error":"not_found"} when the directory does not exist, or {"ok":false,"error":string} on other failures. See the system prompt for full envelope semantics.',
-      parameters: {
-        type: "object",
-        properties: {
-          path: {
-            type: "string",
-            description:
-              'Path to the directory, relative to the repository root (e.g. src/foo). Use an empty string "" for the repository root.',
-          },
-        },
-        required: ["path"],
-      },
-    },
-  },
-];
+const REVIEWER_TOOL_DEFINITIONS: OpenAI.Chat.Completions.ChatCompletionTool[] =
+  FILE_TOOL_DEFINITIONS;
 
 /** Set of output tool names for fast membership checks in the tool-use loop. */
 const OUTPUT_TOOL_NAMES = new Set<string>(OUTPUT_TOOL_DEFINITIONS.map((t) => t.function.name));
+
+/**
+ * Tool names whose args carry a BATCH that expands to N singular calls
+ * (mt#3545, extended mt#4979). Derived from the expansion registry rather than
+ * listed here, so a third batch tool needs no edit in this file.
+ */
+const BATCH_TOOL_NAMES = new Set<string>(Object.keys(BATCHED_TOOL_EXPANSIONS));
+
+/**
+ * Apply the mt#2863 / mt#3300 resolution-note guard to one parsed
+ * `submit_finding`, mutating its args in place and logging the decision.
+ *
+ * Extracted (mt#4979) because there are now THREE emission paths for a
+ * `submit_finding` — the main loop's singular branch, the main loop's BATCH
+ * branch via `submit_findings`, and mt#2926's post-loop forced pass — and a
+ * guard applied at only some of them is a route around it. That is the exact
+ * gap class mt#2926 was filed to close, so re-creating it while adding the
+ * batch tool would be self-defeating.
+ *
+ * Note this is precisely where mt#3545's "the blast radius is nil" stops
+ * generalising: it held for `submit_spec_verifications` because NO emission
+ * guard applies to a spec verification, which is why the batch branch could
+ * bypass the singular path wholesale. Findings are the case that breaks that
+ * assumption.
+ */
+function applyResolutionNoteGuard(
+  parsed: Extract<ReviewToolCall, { name: "submit_finding" }>,
+  logFields: Record<string, unknown>
+): void {
+  const evaluation = evaluateSubmitFindingCall({ args: parsed.args });
+  if (evaluation.decision === "reclassify") {
+    log.info("reviewer.submit_finding_resolution_note_reclassified", {
+      event: "reviewer.submit_finding_resolution_note_reclassified",
+      provider: "openai",
+      ...logFields,
+      file: parsed.args.file,
+      line: parsed.args.line,
+      argumentKind: evaluation.argumentKind,
+      reason: evaluation.reason,
+    });
+    parsed.args.severity = evaluation.newSeverity;
+  } else if (evaluation.decision === "reject") {
+    log.info("reviewer.submit_finding_resolution_note_rejected", {
+      event: "reviewer.submit_finding_resolution_note_rejected",
+      provider: "openai",
+      ...logFields,
+      file: parsed.args.file,
+      line: parsed.args.line,
+      argumentKind: evaluation.argumentKind,
+      reason: evaluation.reason,
+    });
+    parsed.args.details = markUntrackedDeferral(parsed.args.details);
+  }
+}
 
 /**
  * All tools registered with the model in the tool-use loop: the two
@@ -743,7 +879,12 @@ const OUTPUT_TOOL_NAMES = new Set<string>(OUTPUT_TOOL_DEFINITIONS.map((t) => t.f
  * Record<string, unknown>. We map each definition to rebuild the object with the
  * OpenAI-SDK-compatible parameter type instead of casting.
  */
-const ALL_TOOL_DEFINITIONS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
+// Exported (mt#2926) so the forced-findings live smoke sends the SAME tools
+// array production sends. Rebuilding it in the script would make the smoke's
+// request diverge from the real one on exactly the axis mem#614 measured —
+// array width against a pinned tool_choice — which is the axis the smoke
+// exists to keep honest.
+export const ALL_TOOL_DEFINITIONS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
   ...REVIEWER_TOOL_DEFINITIONS,
   ...OUTPUT_TOOL_DEFINITIONS.map((def) => ({
     type: "function" as const,
@@ -819,6 +960,38 @@ const CONCLUDE_REVIEW_REMINDER_USER_MSG =
   "Your review is incomplete. Emit conclude_review(event, summary) now as your final tool call.";
 
 /**
+ * The BATCHED `submit_findings` tool definition extracted from
+ * OUTPUT_TOOL_DEFINITIONS, adapted to the OpenAI SDK's tool-shape. Used by the
+ * post-loop forced findings pass (mt#2926) to constrain the model via
+ * tool_choice.
+ *
+ * Named for the batch, not the singular (PR #3640 R1): mt#4979 changed which
+ * tool this pins, and a `SUBMIT_FINDING_*` name would have kept asserting the
+ * old referent to every later reader. Same runtime-guard-not-module-throw pattern as its two
+ * siblings above: if submit_finding is somehow absent (refactor slip), only
+ * this pass is disabled and the mt#2685 recovery synthesis takes over.
+ */
+// mt#4979: the forced pass pins the BATCHED tool, not the singular one. A
+// pinned tool_choice returns exactly ONE call (measured 3/3 on live gpt-5 in
+// mt#2926's smoke), so pinning `submit_finding` capped recovery at one finding
+// however many the conclusion named. One call carrying N findings lifts that
+// ceiling without loosening the pin that guarantees emission at all.
+const SUBMIT_FINDINGS_BATCH_RAW_DEF = OUTPUT_TOOL_DEFINITIONS.find(
+  (t) => t.function.name === BATCHED_FINDINGS_TOOL
+);
+const SUBMIT_FINDINGS_BATCH_TOOL_DEF: OpenAI.Chat.Completions.ChatCompletionTool | null =
+  SUBMIT_FINDINGS_BATCH_RAW_DEF
+    ? {
+        type: "function" as const,
+        function: {
+          name: SUBMIT_FINDINGS_BATCH_RAW_DEF.function.name,
+          description: SUBMIT_FINDINGS_BATCH_RAW_DEF.function.description,
+          parameters: SUBMIT_FINDINGS_BATCH_RAW_DEF.function.parameters as Record<string, unknown>,
+        },
+      }
+    : null;
+
+/**
  * Subset of the model invocation parameters preserved across the main loop and
  * the post-loop forced pass. Typed explicitly so `client.chat.completions.create`
  * sees `model` as a required field — `Record<string, unknown>` widens it away
@@ -858,7 +1031,7 @@ interface ChatCreateBaseParams {
  *          was actually appended to accumulatedToolCalls.
  */
 async function forceConcludeReview(
-  client: OpenAI,
+  client: ReviewerChatClient,
   baseParams: ChatCreateBaseParams,
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
@@ -997,7 +1170,7 @@ async function forceConcludeReview(
  * assessment is available when the model formulates its conclusion.
  */
 async function forceDocumentationImpact(
-  client: OpenAI,
+  client: ReviewerChatClient,
   baseParams: ChatCreateBaseParams,
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
   exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
@@ -1098,12 +1271,196 @@ async function forceDocumentationImpact(
 }
 
 /**
+ * Run a single forced `submit_finding` API call and append every parseable
+ * finding it returns to `accumulatedToolCalls` (mt#2926).
+ *
+ * Same pattern as `forceConcludeReview` / `forceDocumentationImpact` — full
+ * `tools` array for prompt-cache continuity (mt#2722), `tool_choice` pinned
+ * to the one function we require. Fires AFTER `forceConcludeReview`, because
+ * its trigger is a property of the CONCLUSION: we cannot know the verdict is
+ * an incoherent REQUEST_CHANGES until the conclusion exists. See
+ * `forced-findings-guard.ts` for the trigger predicate and why it is keyed on
+ * final accumulated state rather than on which path produced it.
+ *
+ * Two deliberate differences from its two siblings:
+ *
+ * 1. **Every returned call is appended, not just the first.** Those passes
+ *    require exactly one artifact (one conclusion, one doc-impact verdict) so
+ *    they return on the first match; a review can have several blocking
+ *    findings, and a pinned `tool_choice` does not forbid the model from
+ *    emitting more than one call to the pinned function. Dropping the rest
+ *    would silently re-create a lossy channel — the defect this pass exists
+ *    to close.
+ * 2. **The mt#2863 / mt#3300 resolution-note guard is applied** to each
+ *    finding, exactly as the main loop applies it at its own parse site.
+ *    Without this, the forced path would be a second `submit_finding`
+ *    emission route that bypasses an emission guard — the same shape of gap
+ *    that made this task necessary.
+ *
+ * Conversation history is NOT mutated: a shallow-copied `forcedMessages`
+ * array is passed to the API, so the caller's `messages` array is unaffected.
+ *
+ * @returns Token usage, whether a provider call was actually ATTEMPTED, and how
+ *          many findings were appended. `attempted` is separate from a zero
+ *          count on purpose (PR #3627 R1): the missing-tool-def branch returns
+ *          before any call, and a caller that sees only `emittedCount: 0`
+ *          cannot tell that apart from a call that came back empty.
+ */
+async function forceFindings(
+  client: ReviewerChatClient,
+  baseParams: ChatCreateBaseParams,
+  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+  exitMessage: OpenAI.Chat.Completions.ChatCompletionMessage | null,
+  accumulatedToolCalls: ReviewToolCall[],
+  conclusionSummary: string,
+  timeoutMs: number
+): Promise<{
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  attempted: boolean;
+  emittedCount: number;
+}> {
+  if (!SUBMIT_FINDINGS_BATCH_TOOL_DEF) {
+    log.info("reviewer.submit_finding_tool_def_missing", {
+      event: "reviewer.submit_finding_tool_def_missing",
+      provider: "openai",
+      severity: "error",
+    });
+    return {
+      promptTokens: 0,
+      completionTokens: 0,
+      reasoningTokens: 0,
+      cachedTokens: 0,
+      attempted: false,
+      emittedCount: 0,
+    };
+  }
+
+  const forcedMessages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
+    ...messages,
+    ...(exitMessage ? [exitMessage] : []),
+    { role: "user", content: buildForcedFindingsUserMessage(conclusionSummary) },
+  ];
+
+  const response = await withTimeout(
+    "openai.chat.completions.create.forceFindings",
+    timeoutMs,
+    (signal) =>
+      client.chat.completions.create(
+        {
+          ...baseParams,
+          messages: forcedMessages,
+          tools: ALL_TOOL_DEFINITIONS,
+          tool_choice: {
+            type: "function",
+            function: { name: SUBMIT_FINDINGS_BATCH_TOOL_DEF.function.name },
+          },
+        },
+        { signal }
+      )
+  );
+
+  const usage = response.usage;
+  const tokenUsage = {
+    promptTokens: usage?.prompt_tokens ?? 0,
+    completionTokens: usage?.completion_tokens ?? 0,
+    reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? 0,
+    cachedTokens: usage?.prompt_tokens_details?.cached_tokens ?? 0,
+  };
+
+  const message = response.choices[0]?.message;
+  const rawToolCalls = message?.tool_calls;
+  if (!rawToolCalls || rawToolCalls.length === 0) {
+    return { ...tokenUsage, attempted: true, emittedCount: 0 };
+  }
+
+  let emittedCount = 0;
+  const seenFindingKeys = new Set<string>();
+  for (const toolCall of rawToolCalls) {
+    // mt#4979: the pinned tool is the BATCH form, so one returned call carries
+    // N findings. The singular name is still accepted — the model may emit it
+    // despite the pin, and dropping a well-formed finding because it arrived
+    // under the other name would re-create the lossy channel this pass exists
+    // to close.
+    const fnName = toolCall.function.name;
+    if (fnName !== BATCHED_FINDINGS_TOOL && fnName !== "submit_finding") continue;
+    try {
+      const expanded = parseToolCallExpanded(fnName, toolCall.function.arguments);
+      for (const parsed of expanded) {
+        // The expansion of either accepted name yields only submit_finding
+        // entries; the check keeps the discriminated union honest.
+        if (parsed.name !== "submit_finding") continue;
+
+        // PR #3640 R1: accepting BOTH the batch and singular names means a
+        // response carrying both could append the same finding twice, which
+        // reaches the review body as a visible duplicate. The pin makes that
+        // shape unlikely, not impossible — and a dedupe is cheaper than the
+        // report. Keyed on the fields that identify a finding to a reader;
+        // `details` is excluded so a re-worded restatement of the same anchor
+        // still collapses.
+        const dedupeKey = [
+          parsed.args.severity,
+          parsed.args.file,
+          String(parsed.args.line),
+          parsed.args.summary,
+        ].join("\u0000");
+        if (seenFindingKeys.has(dedupeKey)) {
+          log.info("reviewer.forced_findings_duplicate_skipped", {
+            event: "reviewer.forced_findings_duplicate_skipped",
+            provider: "openai",
+            phase: "post_loop_forced_findings",
+            file: parsed.args.file,
+            line: parsed.args.line,
+          });
+          continue;
+        }
+        seenFindingKeys.add(dedupeKey);
+
+        // mt#2863 / mt#3300 emission guard, applied on this path for the same
+        // reason it is applied in the main loop: a BLOCKING finding whose text
+        // reads as a completed resolution note is self-contradictory, and this
+        // pass must not become a route around that.
+        applyResolutionNoteGuard(parsed, { phase: "post_loop_forced_findings" });
+
+        accumulatedToolCalls.push(parsed);
+        emittedCount += 1;
+      }
+      log.info("reviewer.output_tool_call", {
+        event: "reviewer.output_tool_call",
+        provider: "openai",
+        tool: fnName,
+        count: accumulatedToolCalls.length,
+        expandedTo: expanded.length,
+        phase: "post_loop_forced_findings",
+      });
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      log.info("reviewer.output_tool_call_parse_error", {
+        event: "reviewer.output_tool_call_parse_error",
+        provider: "openai",
+        tool: fnName,
+        phase: "post_loop_forced_findings",
+        error: errMsg,
+      });
+      // Malformed finding: skip it and keep going — one bad call must not
+      // discard its well-formed siblings from the same response. If NONE
+      // parse, emittedCount stays 0 and the mt#2685 recovery pass supplies
+      // the placeholder downstream, exactly as it does today.
+    }
+  }
+
+  return { ...tokenUsage, attempted: true, emittedCount };
+}
+
+/**
  * Internal implementation of the OpenAI provider, split out so tests can
  * inject a fake client without module mocking (no-global-module-mocks rule).
  * Exported for tests only — production code should call callOpenAI.
  */
 export async function callOpenAIWithClient(
-  client: OpenAI,
+  client: ReviewerChatClient,
   model: string,
   systemPrompt: string,
   userPrompt: string,
@@ -1388,15 +1745,25 @@ export async function callOpenAIWithClient(
       const fnName = toolCall.function.name;
       let resultContent: string;
 
-      if (fnName === BATCHED_SPEC_VERIFICATION_TOOL) {
-        // mt#3545: the batched form expands to N singular
-        // submit_spec_verification calls. Handled in its own branch rather than
-        // threading a list through the singular path, because none of that
-        // path's guards (conclude_review coherence, finding resolution notes)
-        // apply to spec verifications — and a list-shaped `parsed` would have
-        // reordered entries relative to the spec.
+      if (BATCH_TOOL_NAMES.has(fnName)) {
+        // mt#3545: the batched form expands to N singular calls. Handled in its
+        // own branch rather than threading a list through the singular path,
+        // because a list-shaped `parsed` would have reordered entries relative
+        // to the spec.
+        //
+        // mt#3545's other reason — "none of that path's guards apply" — was
+        // true of spec verifications and is NOT true of the mt#4979
+        // `submit_findings` batch: the resolution-note guard applies to every
+        // finding regardless of which tool carried it. So the guard runs per
+        // expanded entry below. The conclude_review coherence guard still does
+        // not apply here, because no batch tool carries a conclusion.
         try {
           const expanded = parseToolCallExpanded(fnName, toolCall.function.arguments);
+          for (const call of expanded) {
+            if (call.name === "submit_finding") {
+              applyResolutionNoteGuard(call, { round, phase: "batch", tool: fnName });
+            }
+          }
           accumulatedToolCalls.push(...expanded);
           log.info("reviewer.output_tool_call", {
             event: "reviewer.output_tool_call",
@@ -1485,34 +1852,7 @@ export async function callOpenAIWithClient(
           // persisted finding body, forcing a genuine fix, a named spec
           // amendment, or a task-id-tracked deferral before it can converge.
           if (parsed.name === "submit_finding") {
-            const evaluation = evaluateSubmitFindingCall({ args: parsed.args });
-            if (evaluation.decision === "reclassify") {
-              log.info("reviewer.submit_finding_resolution_note_reclassified", {
-                event: "reviewer.submit_finding_resolution_note_reclassified",
-                provider: "openai",
-                round,
-                file: parsed.args.file,
-                line: parsed.args.line,
-                argumentKind: evaluation.argumentKind,
-                reason: evaluation.reason,
-              });
-              parsed.args.severity = evaluation.newSeverity;
-            } else if (evaluation.decision === "reject") {
-              log.info("reviewer.submit_finding_resolution_note_rejected", {
-                event: "reviewer.submit_finding_resolution_note_rejected",
-                provider: "openai",
-                round,
-                file: parsed.args.file,
-                line: parsed.args.line,
-                argumentKind: evaluation.argumentKind,
-                reason: evaluation.reason,
-              });
-              // mt#3300 R1 non-blocking: idempotent prepend — a re-raised
-              // finding can carry its own prior (already-marked) text
-              // forward across rounds; markUntrackedDeferral avoids
-              // accumulating duplicate markers on retries.
-              parsed.args.details = markUntrackedDeferral(parsed.args.details);
-            }
+            applyResolutionNoteGuard(parsed, { round });
           }
 
           accumulatedToolCalls.push(parsed);
@@ -1548,59 +1888,7 @@ export async function callOpenAIWithClient(
         // Read-only tool (read_file, list_directory) or unknown tool.
         try {
           const args = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
-          const path = typeof args.path === "string" ? args.path : "";
-
-          if (fnName === "read_file") {
-            // mt#1086 PR #969 R1 BLOCKING #2 + R2 BLOCKING #2:
-            // Defense-in-depth wrap around the tool call AND propagate
-            // the AbortSignal into the inner function so abort actually
-            // cancels the underlying GitHub request (the R1 wrap by itself
-            // only short-circuited locally). The signal flows:
-            //   withTimeout → tools.readFile → readFileAtRef.callerSignal
-            //   → Octokit `request: { signal }`.
-            const content = await withTimeout("tools.read_file", timeoutMs, (signal) =>
-              tools.readFile(path, signal)
-            );
-            // mt#3544: the model may pass a 1-based offset to continue reading a
-            // previously windowed file. A non-numeric or absent value degrades to
-            // "from the top" rather than erroring — the argument is model-supplied.
-            const rawOffset = args.offset;
-            const offset =
-              typeof rawOffset === "number" && Number.isFinite(rawOffset)
-                ? Math.trunc(rawOffset)
-                : 1;
-            const envelope = buildReadFileEnvelope(content, offset);
-            resultContent = JSON.stringify(envelope);
-            // mt#3544 SC4: per-read size logging. Three distinct measurements,
-            // kept separate because conflating them makes the distribution
-            // useless: `preCapChars` is the file as fetched, `postCapChars` is
-            // the content field the model actually receives (window + notice),
-            // and `envelopeChars` is the full serialized tool result — the true
-            // wire cost, which also carries JSON escaping and the window object.
-            // PR #2530 R1: `postCapChars` previously held the envelope's JSON
-            // length, which is not comparable to `preCapChars` and would have
-            // silently corrupted the reduction ratio this log exists to measure.
-            const windowed = "window" in envelope && envelope.window !== undefined;
-            log.info("reviewer.read_file_result", {
-              event: "reviewer.read_file_result",
-              path,
-              offset,
-              preCapChars: content !== null && content.kind === "text" ? content.content.length : 0,
-              postCapChars: "content" in envelope ? envelope.content.length : 0,
-              envelopeChars: resultContent.length,
-              windowed,
-              ...(windowed && envelope.window !== undefined
-                ? { totalLines: envelope.window.totalLines }
-                : {}),
-            });
-          } else if (fnName === "list_directory") {
-            const entries = await withTimeout("tools.list_directory", timeoutMs, (signal) =>
-              tools.listDirectory(path, signal)
-            );
-            resultContent = JSON.stringify(buildListDirectoryEnvelope(entries));
-          } else {
-            resultContent = JSON.stringify({ ok: false, error: `unknown_tool: ${fnName}` });
-          }
+          resultContent = await executeFileTool(tools, fnName, args, timeoutMs);
         } catch (err: unknown) {
           resultContent = JSON.stringify({
             ok: false,
@@ -1669,6 +1957,9 @@ export async function callOpenAIWithClient(
         finally_emitted: forced.emitted,
       });
     } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
       log.info("reviewer.doc_impact_reminder", {
         event: "reviewer.doc_impact_reminder",
         provider: "openai",
@@ -1699,13 +1990,23 @@ export async function callOpenAIWithClient(
   //     the `&& hasEmittedOutputCalls` clause so both cases reach the forced
   //     pass. Live instance: PR #973 (mt#1618, 2026-05-07 18:54Z).
   //
-  // Tool-list scope for the empty-case forced pass: narrow to conclude_review
-  // only, matching mt#1471's behavior for consistency. Alternative not taken:
-  // include the full ALL_TOOL_DEFINITIONS list so the model could retroactively
-  // emit findings before concluding. Rejected because the forced pass is a
-  // last-resort structural backstop — retroactive findings from an otherwise-
-  // empty pass would be unanchored from the read_file / list_directory evidence
-  // the model never gathered, producing hallucinated severity assessments.
+  // Tool-list scope for the forced pass (CORRECTED mt#2926 — this comment
+  // described mt#1471's original narrow array long after mt#2722 replaced it).
+  // What actually ships: the FULL ALL_TOOL_DEFINITIONS array, for prompt-cache
+  // continuity, with `tool_choice` pinned to conclude_review. The pin is what
+  // constrains emission — array width does not (mem#614: 6/6 emission on gpt-5
+  // after the widening) — so submit_finding is present in the array and
+  // unreachable on this call regardless.
+  //
+  // The alternative mt#1471 recorded as rejected — let the model retroactively
+  // emit findings before concluding, because findings from an otherwise-empty
+  // pass would be unanchored from read_file / list_directory evidence it never
+  // gathered — is a claim about the `emitted_nothing` branch, where the model
+  // produced no output calls at all. It does not carry to `emitted_no_conclude`,
+  // where the model spent the full round budget gathering evidence and wrote
+  // substantive prose. mt#2926's forced-findings pass therefore runs AFTER this
+  // one rather than widening it, and only on an incoherent REQUEST_CHANGES
+  // conclusion the model has already reached itself.
   //
   // The `gate_branch` discriminator on the audit log distinguishes the two
   // branches for downstream segmentation without a separate event name.
@@ -1744,6 +2045,9 @@ export async function callOpenAIWithClient(
         gate_branch: gateBranch,
       });
     } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
       // API error (network, rate limit, etc.) on the forced call. Log and
       // fall through; composition-side recovery handles the missing event.
       log.info("reviewer.conclude_review_reminder", {
@@ -1757,6 +2061,89 @@ export async function callOpenAIWithClient(
         error: getLoggableErrorSummary(err),
       });
     }
+  }
+
+  // mt#2926: post-loop forced FINDINGS pass. Runs unconditionally — not
+  // inside the `!hasConcludeReview` branch above — because its trigger is a
+  // property of the final accumulated state, and it must cover BOTH residual
+  // paths mt#2828's in-loop guard cannot reach: the forced-conclude pass
+  // right above (which pins tool_choice to conclude_review, so submit_finding
+  // is unreachable there) and the guard's own bound-exhausted fall-through
+  // (which emits an in-loop conclude_review and so never enters that branch).
+  // Keying on final state rather than on the gate branch is what makes one
+  // predicate cover both. See forced-findings-guard.ts.
+  const forcedFindingsEvaluation = evaluateForcedFindingsPass({ accumulatedToolCalls });
+  if (forcedFindingsEvaluation.decision === "run") {
+    try {
+      const forcedFindings = await forceFindings(
+        client,
+        baseParams,
+        messages,
+        exitMessage,
+        accumulatedToolCalls,
+        forcedFindingsEvaluation.conclusionSummary,
+        timeoutMs
+      );
+      totalPromptTokens += forcedFindings.promptTokens;
+      totalCompletionTokens += forcedFindings.completionTokens;
+      totalReasoningTokens += forcedFindings.reasoningTokens;
+      totalCachedTokens += forcedFindings.cachedTokens;
+
+      // PR #3627 R1: `fired` is derived from whether a provider call was
+      // actually ATTEMPTED, not from having reached this branch. The
+      // missing-tool-def path returns here having called nothing, and counting
+      // it as a fire would inflate exactly the numerator mt#4980 measures —
+      // and inflate the "fired and did not help" bucket specifically, since
+      // that path also emits nothing.
+      const fields = describeForcedFindingsOutcome(
+        forcedFindings.attempted
+          ? { kind: "attempted", emittedCount: forcedFindings.emittedCount }
+          : { kind: "not-attempted", reason: "tool-def-missing" }
+      );
+      log.info("reviewer.forced_findings_pass", {
+        event: "reviewer.forced_findings_pass",
+        provider: "openai",
+        fired: fields.fired,
+        fired_at_turn: totalRoundsUsed,
+        emitted_count: fields.emittedCount,
+        // Separates "did not need to fire" from "fired and did not help" —
+        // the two produce the same downstream artifact (mt#2685's synthesized
+        // finding) and must be distinguishable on a dashboard.
+        fell_back_to_recovery_synth: fields.fellBackToRecoverySynth,
+        ...(fields.skipReason ? { skip_reason: fields.skipReason } : {}),
+      });
+    } catch (err: unknown) {
+      // An exhausted plan is not a recoverable forced-pass miss: a review completed without
+      // this pass would post as if it were whole.
+      if (err instanceof SubscriptionUsageLimitError) throw err;
+      // API error (network, rate limit, timeout) on the forced call. Log and
+      // fall through; the mt#2685 recovery pass supplies the placeholder
+      // finding downstream exactly as it does today.
+      const failedFields = describeForcedFindingsOutcome({
+        kind: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      log.info("reviewer.forced_findings_pass", {
+        event: "reviewer.forced_findings_pass",
+        provider: "openai",
+        fired: failedFields.fired,
+        fired_at_turn: totalRoundsUsed,
+        emitted_count: failedFields.emittedCount,
+        fell_back_to_recovery_synth: failedFields.fellBackToRecoverySynth,
+        error: failedFields.error,
+      });
+    }
+  } else {
+    // Unconditional no-fire record, so the pass's fire RATE is computable from
+    // this one event stream without a separately-tracked denominator — the
+    // same reason reviewer.empty_findings_recovery_summary fires on every
+    // review (mt#2828).
+    log.info("reviewer.forced_findings_pass", {
+      event: "reviewer.forced_findings_pass",
+      provider: "openai",
+      fired: false,
+      skip_reason: forcedFindingsEvaluation.reason,
+    });
   }
 
   const totalTokens = totalPromptTokens + totalCompletionTokens;
@@ -1825,16 +2212,7 @@ export const OPENAI_SDK_TIMEOUT_MS = 10 * 60 * 1000;
  */
 type FetchLike = OpenAICore.Fetch;
 
-/**
- * Statuses the OpenAI SDK retries internally, verified against the installed
- * openai@4.104.0 `core.js#shouldRetry` rather than taken from the docs: 408
- * (request timeout), 409 (lock timeout), 429 (rate limit), and any >= 500.
- * Connection errors are retried too, on a separate branch that never yields a
- * response and so cannot be observed here.
- */
-export function isSdkRetryableStatus(status: number): boolean {
-  return status === 408 || status === 409 || status === 429 || status >= 500;
-}
+export { isSdkRetryableStatus };
 
 /**
  * Render the fetch target for a log line.
@@ -1867,10 +2245,36 @@ function describeFetchTarget(input: unknown): string {
  * `chat.completions.create()` call, emitting nothing this service logs. So a
  * 429 storm and one genuinely slow model call are indistinguishable from
  * outside: both present as the 120s wrapper firing, with no error in between.
- * That is the specific ambiguity mt#1897 has been unable to resolve for three
- * months — its latency percentiles show the failures sit at ~2x p99, off the
- * distribution rather than in its tail, which is the shape a hidden retry chain
- * produces.
+ * Disambiguating those two is what this wrapper is for.
+ *
+ * ANSWERED 2026-09-04, and it is NOT the retry chain. On the first timeout
+ * burst since this shipped (6 timeouts / 82 reviews, plus the first
+ * `timeout-unrecovered` row ever written), `openai.sdk_retryable_response`
+ * fired ZERO times across all five deployments that covered those timeouts
+ * (matched on each review's START time, not its end — the service redeployed
+ * 15 times that day, so a review can span a redeploy) — while `toolloop.timeout_retry`,
+ * a `log.warn` from this same file, fired in every one of them, so the channel
+ * was demonstrably live rather than silently blind. No retryable HTTP status
+ * was returned. What the failures look like instead: four consecutive attempts
+ * each burning the full 120s at round 0, on a day whose 1,090 completing rounds
+ * ran p50 12.6s / p99 104.4s / max 117.7s — a request that returns nothing,
+ * not one that returns slowly.
+ *
+ * This docblock previously argued the opposite ("the failures sit at ~2x p99 …
+ * which is the shape a hidden retry chain produces"). That reasoning was
+ * retired by mt#4284 — it pooled a healthy and a degraded regime — and the
+ * conclusion it supported is now falsified by measurement. Do not reinstate it.
+ * Note the percentiles it rested on could not have supported it either way: a
+ * round that hits the cap is recorded at `120000 + retry`, an artifact of the
+ * cap rather than a latency, so any percentile computed over timing-out rounds
+ * is pulled toward the cap by construction.
+ *
+ * The wrapper stays. Ruling the hypothesis out IS its job, and it can only keep
+ * doing that if it is still installed the next time someone asks. Its blind
+ * spot is the standing one below: it observes RESPONSES, so a request that
+ * never yields one — which is what the 2026-09-04 failures were — is invisible
+ * to it, and our `withTimeout` aborts before any response arrives. Full
+ * measurement: mt#1897 §BURST 2026-09-04.
  *
  * Observes only; the response is passed through untouched, so retry semantics
  * are unchanged. Logs the status and the request target — never headers, which
@@ -1987,8 +2391,32 @@ async function callOpenAI(
   tools?: ReviewerToolContext,
   options?: CallReviewerOptions
 ): Promise<ReviewOutput> {
-  const client = createReviewerOpenAIClient(config.providerApiKey);
-  return callOpenAIWithClient(
+  const onSubscription = config.openaiAuth === "subscription";
+  const client: ReviewerChatClient = onSubscription
+    ? createResponsesChatClient(
+        sharedSubscriptionTokenSource(subscriptionTokenFilePath(process.env, homedir())),
+        undefined,
+        {
+          maxRetries: OPENAI_SDK_MAX_RETRIES,
+          onFirstResponse: ({ turnStateReceived }) => {
+            log.info("openai.subscription_session", {
+              event: "openai.subscription_session",
+              turnStateReceived,
+            });
+          },
+          onRetry: ({ retry, status, delayMs }) => {
+            log.warn("openai.subscription_retry", {
+              event: "openai.subscription_retry",
+              retry,
+              status,
+              delayMs: Math.round(delayMs),
+              maxRetries: OPENAI_SDK_MAX_RETRIES,
+            });
+          },
+        }
+      )
+    : createReviewerOpenAIClient(config.providerApiKey);
+  const output = await callOpenAIWithClient(
     client,
     config.providerModel,
     systemPrompt,
@@ -1997,6 +2425,7 @@ async function callOpenAI(
     options,
     config.modelTimeoutMs
   );
+  return onSubscription ? { ...output, subscriptionBilled: true } : output;
 }
 
 async function callGoogle(
@@ -2051,15 +2480,63 @@ async function callGoogle(
   };
 }
 
+/**
+ * Ceiling for one `claude` CLI review run. A run's length grows with the diff and with the
+ * effort level, so this is a backstop against a hung process, not a budget: a run stopped
+ * here has already spent its plan usage and posts nothing. 30 minutes is a chosen value,
+ * not a measured one. The longest observed run was over 10 minutes, on a full pull request
+ * at the CLI's default effort; it was stopped by the previous 10-minute ceiling.
+ */
+const CLAUDE_CLI_REVIEW_TIMEOUT_MS = 30 * 60 * 1000;
+
 async function callAnthropic(
   config: ReviewerConfig,
   systemPrompt: string,
   userPrompt: string,
   tools?: ReviewerToolContext
 ): Promise<ReviewOutput> {
+  if (config.anthropicAuth === "subscription") {
+    const review = await runClaudeCliReview({
+      model: config.providerModel,
+      systemPrompt,
+      userPrompt,
+      timeoutMs: CLAUDE_CLI_REVIEW_TIMEOUT_MS,
+      effort: config.claudeEffort,
+      ...(tools
+        ? {
+            // Per-call bound, the same value the OpenAI loop passes for each tool call
+            // (REVIEWER_MODEL_TIMEOUT_MS). The whole CLI run has its own, longer backstop.
+            fileTools: (name: string, args: Record<string, unknown>) =>
+              executeFileTool(tools, name, args, config.modelTimeoutMs),
+          }
+        : {}),
+    });
+    log.info("reviewer.claude_cli_review", {
+      event: "reviewer.claude_cli_review",
+      fileToolsActive: tools !== undefined,
+      fileToolCalls: review.fileToolCalls ?? 0,
+      runs: review.runLatenciesMs.length,
+    });
+    return {
+      text: review.text,
+      tokensUsed: review.usage.totalTokens,
+      usage: review.usage,
+      provider: "anthropic",
+      model: config.providerModel,
+      subscriptionBilled: true,
+      toolCalls: review.toolCalls,
+      concludeReviewGuard: review.concludeReviewGuard,
+      timing: {
+        roundLatenciesMs: review.runLatenciesMs,
+        timeoutCount: 0,
+        retryOutcomes: [],
+      },
+    };
+  }
+
   if (tools) {
     log.warn(
-      "provider anthropic does not yet support reviewer tools (mt#1126 MVP is OpenAI-only); falling back to no-tools path"
+      "provider anthropic in api-key mode does not support reviewer tools; falling back to no-tools path"
     );
   }
 

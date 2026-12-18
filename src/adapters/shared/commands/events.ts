@@ -26,35 +26,7 @@ import { listEvents, countEvents } from "@minsky/domain/events/query";
 import { DrizzleEventEmitter } from "@minsky/domain/events/emitter";
 import type { SystemEventInput } from "@minsky/domain/events/emitter";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
-
-// ---------------------------------------------------------------------------
-// DB connection helper (mirrors asks.ts pattern)
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve a Drizzle DB connection from the DI container.
- * Returns null when the provider does not support SQL capability or when no
- * DB connection is available.
- */
-async function getDb(
-  container: AppContainerInterface | undefined
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-): Promise<any | null> {
-  if (!container?.has("persistence")) return null;
-  try {
-    const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-    if (!persistenceProvider.getDatabaseConnection) return null;
-    const db = await persistenceProvider.getDatabaseConnection();
-    return db ?? null;
-  } catch (err: unknown) {
-    log.warn("events: could not resolve DB connection", {
-      error: getLoggableErrorSummary(err),
-    });
-    return null;
-  }
-}
+import { trySqlDatabase } from "./resolve-sql-database";
 
 // ---------------------------------------------------------------------------
 // events.list
@@ -171,7 +143,7 @@ export function registerEventsCommands(container?: AppContainerInterface): void 
       requiresSetup: true,
       parameters: eventsListParams,
       execute: async (params): Promise<EventsListResult> => {
-        const db = await getDb(container);
+        const db = await trySqlDatabase(container, "events: could not resolve DB connection");
         if (!db) {
           log.warn("events.list: DB connection unavailable — returning empty results");
           return {
@@ -222,7 +194,7 @@ export function registerEventsCommands(container?: AppContainerInterface): void 
       requiresSetup: true,
       parameters: eventsEmitParams,
       execute: async (params): Promise<EventsEmitResult> => {
-        const db = await getDb(container);
+        const db = await trySqlDatabase(container, "events: could not resolve DB connection");
         if (!db) {
           log.warn("events.emit: DB connection unavailable — event silently dropped (best-effort)");
           return {

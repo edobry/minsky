@@ -28,6 +28,8 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { EntityRef } from "../components/EntityRef";
+import { useProject } from "../lib/project-context";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Types — inline mirrors of server AttentionPayload / AttentionAsk.
@@ -112,42 +114,6 @@ function isAttentionPayload(payload: unknown): payload is AttentionPayload {
     Array.isArray((payload as { cohort?: unknown }).cohort) &&
     typeof (payload as { totalPending?: unknown }).totalPending === "number"
   );
-}
-
-// ---------------------------------------------------------------------------
-// Relative time helper — no external dep
-// ---------------------------------------------------------------------------
-
-function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
-
-/** Time remaining until deadline — returns null if no deadline or past. */
-function formatDeadlineRemaining(isoDeadline: string | undefined): string | null {
-  if (!isoDeadline) return null;
-  const deadline = new Date(isoDeadline).getTime();
-  const now = Date.now();
-  const diffMs = deadline - now;
-  if (diffMs <= 0) return "overdue";
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 60) return `${diffMin}m left`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h left`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d left`;
 }
 
 // ---------------------------------------------------------------------------
@@ -399,8 +365,8 @@ function AttentionBody({ query }: AttentionBodyProps) {
 // Main widget component — self-fetching via TanStack Query (mt#2373)
 // ---------------------------------------------------------------------------
 
-async function fetchAttention(): Promise<WidgetData> {
-  return fetchWidgetData("attention");
+async function fetchAttention(queryParam?: { project: string }): Promise<WidgetData> {
+  return fetchWidgetData("attention", queryParam);
 }
 
 interface AttentionProps {
@@ -411,9 +377,14 @@ interface AttentionProps {
 }
 
 export function Attention({ variant = "card", title = "Attention" }: AttentionProps) {
+  const { selectedSlug, queryParam } = useProject();
   const query = useQuery<WidgetData, Error>({
-    queryKey: ["attention"],
-    queryFn: fetchAttention,
+    // mt#4731: selectedSlug in the key — a DIFFERENT cache entry from the
+    // bare ["attention"] key entity-labels.ts's ask-label channel reads,
+    // which stays deliberately global (a bare `ask#N` reference must
+    // linkify regardless of the selected project).
+    queryKey: ["attention", selectedSlug],
+    queryFn: () => fetchAttention(queryParam),
     staleTime: 10_000,
     refetchInterval: 10_000,
   });

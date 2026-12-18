@@ -110,7 +110,7 @@
 //      `./dispatch-userpromptsubmit.ts`; `main()` / the CLI entrypoint below
 //      is unchanged.
 
-import { readInput, readHostCap, deriveBudgets, findRepoRoot } from "./types";
+import { readInput, readHostCap, deriveBudgets } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -118,8 +118,7 @@ import {
   extractAssistantText,
   type TranscriptLine,
 } from "./transcript";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { claimSetSignature, shouldInjectClaimSet } from "./code-mechanism-assertion-dedup-store";
 import { readAuthoredSpecText, readSpecFileFromDisk } from "./authored-spec-text";
@@ -138,6 +137,7 @@ import type {
 } from "../../packages/domain/src/detectors/embedding-nomination";
 import { resolveNominationDeps } from "../../packages/domain/src/detectors/embedding-nomination-factory";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
@@ -161,7 +161,7 @@ export const INJECTION_ENABLED = true;
 /** Override env var: set to "1"/"true"/"yes" to suppress detection and emit audit. */
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_CODE_MECHANISM_ASSERTION";
 
-const CALIBRATION_LOG = ".minsky/code-mechanism-assertion-calibration.jsonl";
+const CALIBRATION_LOG_NAME = "code-mechanism-assertion";
 
 // ---------------------------------------------------------------------------
 // Behavioral-predicate patterns — the claim asserts what a symbol DOES
@@ -2056,7 +2056,7 @@ export const SYMBOL_FREE_SKIP_ENV_VAR = "MINSKY_SKIP_SYMBOL_FREE_CLAIMS";
 /** True when the operator has turned the symbol-free cohort off. */
 export function isSymbolFreeCohortDisabled(): boolean {
   const raw = process.env[SYMBOL_FREE_SKIP_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /** The exemplar sets a nomination pass should score this turn. */
@@ -2083,7 +2083,7 @@ export const RUNG2_NOMINATION_ENV_VAR = "MINSKY_CMA_RUNG2_NOMINATION";
 /** True when the operator has opted into the Rung-2 nomination path. */
 export function isRung2NominationEnabled(): boolean {
   const raw = process.env[RUNG2_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /**
@@ -2303,28 +2303,37 @@ export function dedupeSymbolFreeClaims(
  * verdict — the silent skip ADR-024 forbids — instead of degrading visibly.
  */
 export function createIdentityClaimNominator(): IdentityClaimNominator {
-  let deps: NominationDeps | null | undefined;
+  let deps: NominationDeps | undefined;
   let latchedFailure: string | undefined;
 
   return async (prose: string): Promise<IdentityNominationOutcome> => {
     if (latchedFailure !== undefined) return { kind: "degraded", reason: latchedFailure };
 
     if (deps === undefined) {
+      let resolution: Awaited<ReturnType<typeof resolveNominationDeps>>;
       try {
         const bootstrap = await ensureHookDomainBootstrap();
         if (!bootstrap.ok) {
           latchedFailure = "bootstrap-failed";
           return { kind: "degraded", reason: latchedFailure };
         }
-        deps = await resolveNominationDeps();
+        resolution = await resolveNominationDeps();
       } catch (err) {
         latchedFailure = `resolve-threw: ${err instanceof Error ? err.message : String(err)}`;
         return { kind: "degraded", reason: latchedFailure };
       }
-    }
-    if (deps === null) {
-      latchedFailure = "provider-unconfigured";
-      return { kind: "degraded", reason: latchedFailure };
+      // mt#5051: `provider-unconfigured` is the healthy no-key state;
+      // `provider-unavailable` is a fault carrying the provider and the
+      // resolver's already-scrubbed cause. Distinct labels per ADR-035 rule 3.
+      if (resolution.kind === "unconfigured") {
+        latchedFailure = "provider-unconfigured";
+        return { kind: "degraded", reason: latchedFailure };
+      }
+      if (resolution.kind === "unavailable") {
+        latchedFailure = `provider-unavailable: ${resolution.provider}: ${resolution.reason}`;
+        return { kind: "degraded", reason: latchedFailure };
+      }
+      deps = resolution.deps;
     }
 
     // mt#3726: every ACTIVE family in one call, not just the identity set.
@@ -2347,20 +2356,11 @@ export function createIdentityClaimNominator(): IdentityClaimNominator {
 // ---------------------------------------------------------------------------
 
 function appendCalibrationRecord(cwd: string, record: Record<string, unknown>): void {
-  try {
-    // mt#2710: resolve the actual repo ROOT, not the raw shell cwd — `cwd` is
-    // routinely a repo subdirectory, and a bare `resolve(cwd, ...)` would
-    // scatter this calibration log into a stray subdirectory `.minsky/`.
-    const logPath = resolve(findRepoRoot(cwd), CALIBRATION_LOG);
-    const dir = dirname(logPath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    appendFileSync(logPath, `${JSON.stringify(record)}\n`, "utf-8");
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(
-      `[code-mechanism-assertion-detector] calibration log write failed: ${msg}\n`
-    );
-  }
+  // mt#4752: the shared helper derives the path from the stream NAME, so the
+  // filename cannot drift from the convention the .gitignore globs encode.
+  // `cwd` is the guard's raw input cwd — a FALLBACK, never an authoritative
+  // root (see `calibrationLogPath`'s docblock for why the two ranks differ).
+  logCalibrationRecord(CALIBRATION_LOG_NAME, record, { fallbackCwd: cwd });
 }
 
 // ---------------------------------------------------------------------------
@@ -2606,10 +2606,7 @@ export async function run(
   deps: RunDeps = {}
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -2871,10 +2868,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {

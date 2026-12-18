@@ -72,7 +72,8 @@ import "reflect-metadata";
 import {
   resolveDeploymentConfig,
   resolveAdapter,
-  assessBuildIdentity,
+  assessBuildIdentityForPlatform,
+  gitCommitContains,
   NoDeploymentSinceError,
 } from "@minsky/domain/deployment";
 import {
@@ -80,6 +81,7 @@ import {
   describeHealthIdentityResult,
   identityForServiceDir,
 } from "@minsky/domain/deployment/health-identity";
+import { isRailwayCredentialError } from "./lib/deploy-credential-error";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const EXIT_OK = 0;
@@ -198,11 +200,6 @@ function parseArgs(argv: string[]): Args | { error: string } {
  * store), so "unconfigured" surfaces as a throw from deep inside the adapter
  * rather than a missing env var we can test up front. Recognise it by shape.
  */
-function looksLikeMissingCredentials(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
-  return /not authoriz|unauthorized|no railway token|config\.json|not logged in|401/i.test(message);
-}
-
 function fail(message: string): never {
   console.error(`FAIL: ${message}`);
   process.exit(EXIT_CHECK_FAILED);
@@ -249,6 +246,9 @@ async function main(): Promise<void> {
     record = await adapter.waitForLatestDeployment({
       timeoutSeconds,
       notBefore: mergedAt,
+      // Enforced by a local target (which cannot be replaced by waiting);
+      // ignored by platform adapters.
+      expectCommitSha: commit,
       onProgress: (message: string) => console.log(`      ...${message}`),
     });
   } catch (err) {
@@ -258,7 +258,7 @@ async function main(): Promise<void> {
           `triggered — NOT that a deploy is still building. Go find out why it did not fire.`
       );
     }
-    if (looksLikeMissingCredentials(err)) {
+    if (isRailwayCredentialError(config.platform, err)) {
       const detail = err instanceof Error ? err.message : String(err);
       if (skipIfUnconfigured) {
         console.log(`SKIP: Railway credentials not configured (${detail})`);
@@ -283,7 +283,15 @@ async function main(): Promise<void> {
   // Step 2b — WHICH change deployed. Time does not answer this: a neighbouring
   // merge's deployment satisfies the notBefore bound just as well (mt#4583).
   // ---------------------------------------------------------------------
-  const identity = assessBuildIdentity(record, commit);
+  // A local target runs whatever its checkout held at start-up, so a running
+  // descendant of the merge IS the merge deployed; the shared helper is what
+  // keeps this verdict identical to `deployment_wait-for-latest`'s.
+  const identity = await assessBuildIdentityForPlatform(
+    config.platform,
+    record,
+    commit,
+    gitCommitContains
+  );
   if (identity.identity === "mismatch") {
     fail(
       `a deploy happened, but it is not yours — ${identity.reason} ` +

@@ -4,13 +4,14 @@
 **Source:** `.minsky/hooks/block-git-gh-cli.ts` · **Tests:** `.minsky/hooks/block-git-gh-cli.test.ts`
 
 Denies `git` and `gh` CLI invocations that have a Minsky MCP equivalent, naming the replacement
-in the denial message. Origin: mt#1019 (Bash), extended to `session_exec` by mt#1196.
+in the denial message. It covers both `Bash` and `session_exec`.
 
 ## Why it exists
 
 MCP tools enforce invariants the raw CLI bypasses — rebase-before-push, session state tracking,
 task-linked commits, the PR-freeze invariant. `session_commit` is not a convenience wrapper
-around `git commit`; it is the only path that keeps session provenance intact. See mem#263.
+around `git commit`; it is the only path that keeps session provenance intact. The guard
+enforces the rule that Minsky work goes through MCP tools only.
 
 There is no `MINSKY_SKIP_*` / `MINSKY_ACK_*` override. Denials are absolute; when the hook blocks
 something it should not, the fix is to correct the denial table, not to route around it.
@@ -26,19 +27,18 @@ their denial reason OFFERS `session_exec` as a fallback — denying it there wou
 path the message just handed the caller. Four rules are carved out this way: `git status`,
 `git stash`, `git reset`, `git restore`.
 
-**What those four messages say, and why it changed (mt#4226).** Until 2026-08-18 they read "for
-sessions, use `session_exec`", which framed the choice as a WORKSPACE boundary — MCP tool for main,
-CLI for sessions. That boundary stopped existing once `git_status`, `git_reset`, `git_stash` and
-`git_restore` all took a `session` parameter, and nothing re-read the guard when they did. Each
-message now names its MCP tool WITH that argument first and offers `session_exec` as the fallback
-for what the tool does not cover. Only one of the four has a real capability gap to point at:
-`git_restore` has no `source` parameter, so `git restore --source=<ref> -- <path>` still needs
-`session_exec` (tracked as mt#1297) — and that spelling specifically, because the equivalent
-`git checkout <ref> -- <path>` is caught by the `checkout` rule, which has no carve-out.
+**What those four messages say.** Each message names its MCP tool WITH the `session` argument
+first (`git_status`, `git_reset`, `git_stash` and `git_restore` all take a `session` parameter)
+and offers `session_exec` as the fallback for what the tool does not cover. There is no
+workspace boundary of the form "MCP tool for main, CLI for sessions". Only one of the four has a
+real capability gap to point at: `git_restore` has no `source` parameter, so
+`git restore --source=<ref> -- <path>` still needs `session_exec` — and that spelling
+specifically, because the equivalent `git checkout <ref> -- <path>` is caught by the `checkout`
+rule, which has no carve-out.
 
-The durable lesson, since this will age again: a denial string is an instruction carrying hook
-authority, and it ages independently of the tool surface it names. When you ship an MCP tool
-covering a carved-out command, update the matching `reason` in the same PR (mem#1078).
+A denial string is an instruction carrying hook authority, and it ages independently of the tool
+surface it names. When you ship an MCP tool covering a carved-out command, update the matching
+`reason` in the same PR.
 
 `git -C` is denied on both tools for different reasons: on Bash it redirects to `session_exec`
 (which sets cwd itself); on `session_exec` it is both redundant and dangerous, since `-C` could
@@ -46,14 +46,14 @@ point git outside the session root.
 
 ## Carve-outs
 
-### Conflict-resolution `git add` (mt#1806)
+### Conflict-resolution `git add`
 
 `git add <paths>` is permitted when every explicitly-named path is in git's unmerged set
 (`git diff --name-only --diff-filter=U`). Flags (`-A`, `-u`, `-p`) and `.` count as broad-staging
 intent and are never carved out. Fail-closed: if the unmerged set cannot be read, the add is
 denied. An audit line goes to stderr on every carve-out.
 
-### Foreign repositories (mt#3788)
+### Foreign repositories
 
 On the `Bash` tool only, the guard classifies the repository the command is standing in via
 `classifyRepoScope(input.cwd)`:
@@ -67,7 +67,8 @@ On the `Bash` tool only, the guard classifies the repository the command is stan
 
 The rationale is that every denial message redirects to a Minsky operation against a
 Minsky-managed repo. In a repository Minsky does not manage there is nothing to redirect to, so
-the denial blocks work while protecting nothing.
+the denial blocks work while protecting nothing. A throwaway git repo in a scratch directory, for
+example, must be seedable with `git add`.
 
 The carve-out is applied **per parsed command**, and only to invocations whose target repository
 actually IS the cwd — `isCwdScopedInvocation`. Four details are load-bearing:
@@ -75,8 +76,8 @@ actually IS the cwd — `isCwdScopedInvocation`. Four details are load-bearing:
 - **`gh` is never carved out.** `gh api PUT /repos/edobry/minsky/pulls/N/merge` names its target
   repository in the URL and behaves identically from any directory. Scoping `gh` by cwd would let
   every gh-policy denial — including the merge surfaces — be bypassed by first `cd`-ing to a
-  scratch repo. (Caught in PR #2685 R1: the first implementation exited early over the whole
-  invocation, which had exactly this effect.)
+  scratch repo, so the carve-out is decided per parsed command rather than over the whole
+  invocation.
 - **Path-redirecting git flags are never carved out.** `git -C <path>`, `--git-dir`, and
   `--work-tree` point git at a repository other than the one the shell stands in, so cwd answers
   the wrong question. `git -C` is separately denied unconditionally by design.
@@ -93,49 +94,42 @@ actually IS the cwd — `isCwdScopedInvocation`. Four details are load-bearing:
   - `commandMayRelocateCwd` is the veto. The scope is resolved once, from the cwd reported at
     invocation, which only describes where a git command runs if nothing moves first. The bypass is
     in the permissive direction: with `input.cwd` in a scratch repo, `cd <project> && git push`
-    would otherwise be carved out on a scope computed for a directory the push never happens in
-    (PR #2685 R2). It covers `cd` / `pushd` / `popd` / `chdir`, `env -C`, a nested `sh -c`, and any
+    would otherwise be carved out on a scope computed for a directory the push never happens in.
+    It covers `cd` / `pushd` / `popd` / `chdir`, `env -C`, a nested `sh -c`, and any
     subshell or command substitution.
-  - `resolveLeadingCdTarget` is the narrow exemption (mt#3798). Vetoing on relocation ALONE made
-    the carve-out unreachable in practice: in the Bash tool `cd` is the only way to reach a foreign
-    directory at all, so every invocation the carve-out existed for necessarily contained the
-    construct that disabled it — mt#3788's Acceptance Test 1 was unmet by what merged. So when the
-    FIRST segment is exactly `cd <literal-path>` and nothing relocates again, the scope is
-    classified against THAT path instead of `input.cwd`. It returns null — keeping the veto — for a
-    variable, a substitution, a glob, a `~`, a `cd` with flags, a `cd` that is not first, a second
-    relocation, or any subshell. The resolved path is only a CANDIDATE: `classifyRepoScope` still
-    has to find a real repo root there, so a `cd` into a nonexistent or non-repo directory lands on
-    `indeterminate` and denies.
+  - `resolveLeadingCdTarget` is the narrow exemption. Vetoing on relocation ALONE would make the
+    carve-out unreachable in practice: in the Bash tool `cd` is the only way to reach a foreign
+    directory at all, so every invocation the carve-out exists for necessarily contains the
+    construct that would disable it. So when the FIRST segment is exactly `cd <literal-path>` and
+    nothing relocates again, the scope is classified against THAT path instead of `input.cwd`. It
+    returns null — keeping the veto — for a variable, a substitution, a glob, a `~`, a `cd` with
+    flags, a `cd` that is not first, a second relocation, or any subshell. The resolved path is
+    only a CANDIDATE: `classifyRepoScope` still has to find a real repo root there, so a `cd` into
+    a nonexistent or non-repo directory lands on `indeterminate` and denies.
 
   Both remain deliberately conservative — a false veto costs a denial, which is the safe direction.
-
-Originating incident: a throwaway git repo in the agent scratchpad, created to reproduce a bun
-`--changed` defect in isolation for mt#3562, could not be seeded because `git add` was denied at a
-path with no relationship to the project.
 
 ## Command parsing
 
 `splitOnShellOperators` splits on `&&`, `||`, `;`, and `|`, **ignoring operators inside single or
-double quotes** (mt#3788). Each segment is tokenized on whitespace; leading `VAR=value`
+double quotes**. Each segment is tokenized on whitespace; leading `VAR=value`
 assignments are stripped; a segment whose first remaining token is not `git` or `gh` is ignored.
 
-Quote-awareness was previously an accepted limitation, on the reasoning that a mis-split could
-only cost a contrived false positive. It could not: a `|` inside a regex is the ordinary way to
-write an alternation, so `grep -E 'block-git-gh-cli|git add|guard matcher' docs/` split into a
-segment that literally read `git add` and was denied — with no git command being run at all.
-An argument VALUE that merely mentions a denied command is not an invocation of it.
+Quote-awareness matters because a `|` inside a regex is the ordinary way to write an alternation:
+without it, `grep -E 'block-git-gh-cli|git add|guard matcher' docs/` would split into a segment
+that literally reads `git add` and be denied, with no git command being run at all. An argument
+VALUE that merely mentions a denied command is not an invocation of it.
 
 Unbalanced quotes fall back to the quote-blind splitter (`splitOnShellOperatorsUnquoted`) rather
 than swallowing the remainder into one segment: over-splitting can only produce a spurious
 denial, never a missed one, which is the direction to fail in.
 
 **Still not a shell lexer, and not a security boundary.** `$(git ...)` subshells and
-`sh -c "git push"` are not parsed. Both predate mt#3788 and are unaffected by it — that change
-narrowed false positives without widening what slips through.
+`sh -c "git push"` are not parsed.
 
 ## Related
 
-- mem#263 — the MCP-tools-only rule this guard enforces.
+- The MCP-tools-only rule this guard enforces.
 - `hook-files.mdc` — the guard index.
-- mt#3703 — `block-secret-file-read` denying greps over source that merely mention a trigger
-  token. Same over-fire family, different guard; fixed independently.
+- `block-secret-file-read` — a sibling guard in the same over-fire family (denying greps over
+  source that merely mention a trigger token); its matcher is separate.

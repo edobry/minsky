@@ -1,20 +1,19 @@
 # MCP daemon source freshness (`debug_systemInfo.sourceFreshness`)
 
 The `mcp__minsky__debug_systemInfo` response includes a `sourceFreshness` object
-(mt#2335) that reports whether the running MCP daemon's code is current with the
+that reports whether the running MCP daemon's code is current with the
 repository's `HEAD`. It exists to distinguish two states that otherwise look
 identical from the outside:
 
 - **Rebuild latency (benign, self-healing).** Just after a merge, a tool whose
   code just changed can still return pre-merge behavior. The `minsky` binary runs
-  the bundled `dist/minsky.js` via `scripts/cli-entry.ts` (mt#1740), which rebuilds
-  the bundle lazily on the next staleness-respawn (mt#1714). Until that rebuild
+  the bundled `dist/minsky.js` via `scripts/cli-entry.ts`, which rebuilds
+  the bundle lazily on the next staleness-respawn. Until that rebuild
   completes, the daemon serves the old bundle. This resolves itself.
 - **Permanent staleness (a real bug).** The loaded code is genuinely wrong and will
   not self-heal.
 
-Before this field, the only way to tell them apart was a prose diagnostic ladder
-(operator memory: "post-merge MCP staleness") requiring a multi-step shell probe
+Without this field, telling them apart takes a multi-step shell probe
 (`cat dist/.build-stamp` vs `git rev-parse HEAD`). `sourceFreshness` collapses that
 into one field on a tool agents already call.
 
@@ -45,16 +44,42 @@ into one field on a tool agents already call.
   `MINSKY_PACKAGE_ROOT` into process env **before** it `import()`s the bundle (it
   cannot call into a module inside the bundle before importing it). The three vars
   are registered in `HOOK_ONLY_ENV_VARS` so the env-var-to-config parser skips them
-  at boot (mt#1785 class).
+  at boot.
 - `src/mcp/source-freshness.ts` reads those vars and computes `currentHead` at call
   time (short-circuiting the git call when `loadedCommit` is unknown, with a short
   TTL cache so repeated `systemInfo` calls do not re-spawn git).
 - `src/adapters/shared/commands/debug.ts` adds the field to the `systemInfo` payload.
 
+## What counts as a source change (the staleness exit's root set)
+
+`sourceFreshness` above REPORTS drift; the `staleness_exit` mechanism ACTS on it.
+`StalenessDetector` (`src/mcp/staleness-detector.ts`) records `HEAD` at startup and, on each
+tool call (debounced to once a minute), checks whether `HEAD` moved AND whether the diff between
+the two commits touches any of the server's **source roots**:
+
+- `src/` — the entry tree. The daemon is spawned as `bun run src/cli.ts` (or the bundle built
+  from it), so a relative import from the entry resolves inside `src/`.
+- every `packages/<pkg>/src/` that exists — the `@minsky/*` workspace packages the entry
+  imports (`packages/domain`, `packages/shared` today).
+
+The packages roots are **discovered** by listing `packages/` at check time
+(`discoverSourceRoots`), never named in code. A hard-coded pair would drift from the real import
+closure the day a third package appeared, silently — the same defect one level up. A checkout
+without a `packages/` directory degrades to `src/` alone.
+
+**Why it is wider than `src/`.** Diffing `-- src/` only would cover the whole closure only if
+all served code lived under `src/`. Most of the domain code lives under `packages/*/src`, so a
+merge confined to `packages/**` would leave the tray-supervised daemon serving the OLD build until
+some unrelated `src/` change landed, with no `staleness_exit` firing until a manual `mcp_restart`.
+`cockpit_backend_roots()` in `cockpit-tray/src-tauri/src/watcher_backend.rs` is the sibling list
+for the cockpit daemon's tray watcher; the two are kept in the same shape deliberately.
+
+Trees outside the closure — `docs/`, `.minsky/hooks/` (the hook tree is a separate module
+graph; `src/` does not import it), `services/*` (nothing under `src/` or `packages/`
+imports them) — do not trigger the exit. A change confined to one of them never invalidates the
+running server.
+
 ## Cross-references
 
-- mt#1740 — `cli-entry.ts` lazy bundle-rebuild-on-startup.
-- mt#1714 — stdio respawn proxy (absorbs `staleness_exit`, triggers the rebuild).
-- mt#1322 — daemon `staleness_exit` mechanism.
 - `.minsky/rules/mcp-disconnect-cadence.mdc` — sibling `systemInfo` diagnostic
   (`mcpDisconnects`).

@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { sign } from "@octokit/webhooks-methods";
 import type { ReviewerConfig } from "./config";
 import type { ReviewResult } from "./review-worker";
-import { createApp, type RunReviewFn } from "./server";
+import { createApp, type RunReviewFn, type TerminalCheckRunPublication } from "./server";
 import type { AlertSink } from "./alert-sink";
 import { recoverPendingReviews } from "./boot-recovery";
 
@@ -57,11 +57,13 @@ const STUB_REVIEW_RESULT: ReviewResult = {
   tier: 3,
 };
 
-/** Build a minimal pull_request.opened payload. */
-function buildPRPayload(overrides: Partial<{ draft: boolean; prNumber: number }> = {}): string {
-  const { draft = false, prNumber = 42 } = overrides;
+/** Build a minimal pull_request payload. */
+function buildPRPayload(
+  overrides: Partial<{ action: string; draft: boolean; prNumber: number }> = {}
+): string {
+  const { action = "opened", draft = false, prNumber = 42 } = overrides;
   return JSON.stringify({
-    action: "opened",
+    action,
     pull_request: {
       number: prNumber,
       user: { login: "author" },
@@ -214,6 +216,42 @@ describe("webhook handler", () => {
     await reviewStarted;
   });
 
+  async function deliverReadiness(draft: boolean, headSha = "abc123") {
+    const reviews: Array<{ pr: number; sha?: string }> = [];
+    const { server: reviewer } = createApp(
+      BASE_CONFIG,
+      async (_cfg, _owner, _repo, pr, _author, _id, sha) => {
+        reviews.push({ pr, sha });
+        return STUB_REVIEW_RESULT;
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ state: "open", draft, headSha })
+    );
+    try {
+      const url = `http://localhost:${reviewer.port}`;
+      const response = await sendWebhook(url, buildPRPayload({ action: "ready_for_review" }));
+      expect(response.status).toBe(200);
+      return reviews;
+    } finally {
+      reviewer.stop(true);
+    }
+  }
+
+  test("reviews the existing head exactly once when a draft becomes ready without a push", async () => {
+    expect(await deliverReadiness(false)).toEqual([{ pr: 42, sha: "abc123" }]);
+  });
+
+  test("ignores a delayed readiness event after conversion back to draft on the same head", async () => {
+    expect(await deliverReadiness(true)).toEqual([]);
+  });
+
+  test("ignores a delayed readiness event for a superseded head", async () => {
+    expect(await deliverReadiness(false, "def456")).toEqual([]);
+  });
+
   test("responds 400 when signature header is absent", async () => {
     const body = buildPRPayload();
     const res = await fetch(`${baseUrl}/webhook`, {
@@ -348,11 +386,93 @@ describe("webhook handler", () => {
 
     await webhookPromise;
   });
+
+  test("/health reports which build is answering (mt#5327)", async () => {
+    const healthRes = await fetch(`${baseUrl}/health`);
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as Record<string, unknown>;
+    expect(healthBody["service"]).toBe("minsky-reviewer");
+    // The test runs inside a git checkout, so HEAD resolves to a full SHA.
+    expect(healthBody["commit"]).toMatch(/^[0-9a-f]{40}$/);
+    expect(Number.isNaN(Date.parse(String(healthBody["startedAt"])))).toBe(false);
+    expect(typeof healthBody["host"]).toBe("string");
+    expect((healthBody["host"] as string).length > 0).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
 // Graceful shutdown
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Terminal check-run publication wiring (mt#4271, PR #3563 R1)
+//
+// The payload builder is unit-tested in check-run-publisher.test.ts. This
+// covers the half those tests structurally cannot reach: whether the server's
+// skip branch actually CALLS the publisher. A publisher that is never invoked
+// produces exactly the `reviewerCheckRunState: "absent"` this change exists to
+// end — with every payload test still green, which is why the reviewer flagged
+// its absence as blocking rather than cosmetic.
+//
+// Drain rather than sleep: `gracefulShutdown()` awaits the in-flight review
+// promise, and the injected publisher records synchronously before its first
+// await, so the assertion is deterministic instead of timing-dependent.
+// ---------------------------------------------------------------------------
+
+describe("terminal check-run publication wiring (mt#4271)", () => {
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  let shutdown: (() => Promise<void>) | undefined;
+  let published: TerminalCheckRunPublication[];
+  let baseUrl: string;
+
+  function startWithResult(result: ReviewResult): void {
+    published = [];
+    const runReviewFn: RunReviewFn = async () => result;
+    const app = createApp(BASE_CONFIG, runReviewFn, undefined, undefined, undefined, async (p) => {
+      published.push(p);
+    });
+    server = app.server;
+    shutdown = app.gracefulShutdown;
+    baseUrl = `http://localhost:${server.port}`;
+  }
+
+  afterEach(() => {
+    server?.stop(true);
+    server = undefined;
+    shutdown = undefined;
+  });
+
+  test("a DECLINED review publishes a skip check-run carrying the reason", async () => {
+    startWithResult({ status: "skipped", reason: "concurrent_inflight", tier: 3 });
+
+    const res = await sendWebhook(baseUrl, buildPRPayload({ prNumber: 4271 }));
+    expect(res.status).toBe(200);
+    await shutdown?.();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      kind: "skip",
+      detail: "concurrent_inflight",
+      prNumber: 4271,
+      headSha: "abc123",
+      owner: "edobry",
+      repo: "minsky",
+    });
+  });
+
+  test("a REVIEWED review publishes no terminal check-run — finalize owns that path", async () => {
+    // The control for the test above: without it, a wiring that fired on every
+    // outcome would pass the skip assertion while overwriting the real findings
+    // conclusion on every successful review.
+    startWithResult(STUB_REVIEW_RESULT);
+
+    const res = await sendWebhook(baseUrl, buildPRPayload({ prNumber: 4272 }));
+    expect(res.status).toBe(200);
+    await shutdown?.();
+
+    expect(published).toHaveLength(0);
+  });
+});
 
 describe("gracefulShutdown", () => {
   test("logs shutdown_drain_start with correct inflightCount, then shutdown_drain_complete", async () => {
@@ -515,6 +635,48 @@ describe("drain gate rejects new webhook work (mt#2799 SC#2)", () => {
 // ---------------------------------------------------------------------------
 
 describe("pre-ACK webhook persistence (mt#2799 SC#3)", () => {
+  test("leaves a signed readiness delivery recoverable when the GitHub lookup fails", async () => {
+    const outcomes: string[] = [];
+    const db = {
+      insert: () => ({
+        values: ({ outcome }: { outcome: string }) => ({
+          onConflictDoNothing: async () => outcomes.push(outcome),
+        }),
+      }),
+      update: () => ({
+        set: ({ outcome }: { outcome: string }) => ({
+          where: async () => outcomes.push(outcome),
+        }),
+      }),
+    };
+    let reviews = 0;
+    const { server } = createApp(
+      BASE_CONFIG,
+      async () => {
+        reviews++;
+        return STUB_REVIEW_RESULT;
+      },
+      db as unknown as Parameters<typeof createApp>[2],
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error("GitHub 502");
+      }
+    );
+    try {
+      const res = await sendWebhook(
+        `http://localhost:${server.port}`,
+        buildPRPayload({ action: "ready_for_review" })
+      );
+      expect(outcomes).toEqual(["received"]);
+      expect(reviews).toBe(0);
+      expect(res.status).toBe(503);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("recordWebhookReceipt is AWAITED before the 200 response returns", async () => {
     let insertSettled = false;
 

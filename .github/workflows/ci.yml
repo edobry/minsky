@@ -11,39 +11,131 @@ on:
   # explicitly; without it, this dispatches against `main`. mt#1469.
   workflow_dispatch:
 
+# mt#5285: cancel a run that a newer push to the same PR has superseded. Until
+# this block existed, every push ran its full battery to completion — measured
+# 2026-12-16: `task/mt-5281` pushed 4 times in 9 minutes and all 4 runs finished,
+# and two bursts of ~20 PR branches pushed in the same minute (17:19Z, 20:14Z)
+# stretched CI from its uncontended 7-10 min to 15-33 min of mostly queueing.
+#
+# Only the HEAD of a PR can be merged or reviewed, so a superseded run's result
+# is consumed by nothing. Runs on `main` are NEVER cancelled: the group falls
+# back to the commit SHA for non-PR events, so each main push is alone in its
+# group, and `cancel-in-progress` is false for every event but `pull_request`
+# (main-watch.yml reads those conclusions). `github.event_name` is in the group
+# so a manual `workflow_dispatch` on a SHA cannot queue behind that SHA's push run.
+#
+# Cancellation only frees the runner if no step insists on running anyway, which
+# is why the step conditions below are `!cancelled()` and not `always()`:
+# `always()` is true on a cancelled run too, so every such step would still
+# execute after the cancel. The two are identical on a run that is not cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# mt#5346: SHA-256 of the ripgrep .deb the CI legs may install from the Actions
+# cache. It is the `SHA256` field apt reads from the Ubuntu archive's signed
+# package index, so the trust root is still apt's own signature check; the cache
+# only saves a download. A restored file that does not match is never installed,
+# and only a file matching it is ever saved, so a cache entry cannot carry
+# anything else. The cache key includes the ISO week, so the first run of each
+# week takes the apt path and compares apt's current SHA256 with this pin: once
+# Ubuntu ships a new ripgrep build, that run warns that the pin is stale, nothing
+# is cached, and every leg installs from apt (as before this cache) until this is
+# updated from the "ripgrep .deb: ... apt index SHA256=" line it prints. A cached
+# build is therefore at most about a week older than what apt would install.
+#
+# Pinned file: ripgrep_15.1.0-1ubuntu1_amd64v3.deb, read on 2026-12-17 from both
+# runner images then in rotation (20261129.15.1, 20261214.36.1), whose apt index
+# and downloaded file agreed. `amd64v3` is Ubuntu's build for x86-64-v3 CPUs,
+# which apt picks when the runner's CPU supports it; a runner without that
+# support may restore this build and be unable to run it, which is why the
+# install step runs `rg --version` before accepting the cached copy.
 env:
-  # Secondary hedge for the mt#3623 install flake: disables the streaming
-  # tarball path implicated upstream (oven-sh/bun#34821; fix PR #34827 is still
-  # unmerged, so no release carries a fix). Measured at 0 failures in 10
-  # cold-cache installs with the flag set, against a 3-in-10 unmitigated
-  # baseline -- mt#3623 records both runs and the method. The per-step retry
-  # loops remain the load-bearing mitigation.
-  # Remove both when a bun release carries the upstream fix.
-  BUN_FEATURE_FLAG_DISABLE_STREAMING_INSTALL: "1"
+  RG_DEB_SHA256: "32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569"
 
 jobs:
-  build:
+  # ── Layout (mt#5285) ───────────────────────────────────────────────────────
+  # Until mt#5285 this file had ONE serial `build` job: format, lint, six
+  # typechecks, two invariants and seven test suites back to back, 9m29s on run
+  # 49940453046 (2026-12-17). None of those groups consumes another's output, so
+  # they now run as three parallel legs (first split run, 49945580717: 4m14s from
+  # run creation to `build` concluding, with the same 32,998 tests across 1,799
+  # files as the parent commit's serial run 49941997623):
+  #
+  #   static-checks  typechecks, the two coverage invariants
+  #   lint           format check and ESLint (split from static-checks, mt#5330)
+  #   test-unit      the main unit suite (the long pole)
+  #   test-suites    reviewer, src/mcp, hooks, cockpit components, eslint-rules,
+  #                  the interceptor audit, the bundle build
+  #
+  # `build` survives as the LAST job and is the branch-protection required check
+  # (see the note on `workflow_dispatch` above): it succeeds only when all three
+  # legs did. Nothing that ran per-PR before stops running — steps moved between
+  # jobs, none was dropped — and each leg is still one runner doing its steps in
+  # the order they had before.
+  #
+  # Independence was checked, not assumed: `test-forced-tz` below has always run
+  # `bun run test` and `bun run test:hooks` on a runner that never ran format,
+  # lint, any typecheck or the reviewer install, which is the same starting
+  # state `test-unit` now has.
+  static-checks:
     runs-on: ubuntu-latest
-    # mt#4300: without this, GitHub's 6-hour default applies, and a hung network
-    # step holds a REQUIRED check `in_progress` — indistinguishable from a slow
-    # build at the check-list level — for up to 6 hours. Measured healthy run
-    # 2026-08-19: 9m28s (run 32284790015).
-    #
-    # Sizing rule for every job cap in this file (PR #3164 R1): observed healthy
-    # duration + the LARGEST single step-level cap in the job. A job cap tighter
-    # than that fires before the step cap does, which loses the whole benefit of
-    # the step caps — the job-level error says only "job timed out" while the step
-    # cap names the step that hung. Here: 9.5 + 15 = 24.5, so 30.
-    timeout-minutes: 30
+    # mt#4300 sizing rule (observed healthy duration + the LARGEST single
+    # step-level cap in the job; see the note that used to head the serial job,
+    # kept on `test-unit` below). Measured healthy run 2026-12-17, COLD Prettier
+    # cache (the slow case): 4m04s (run 49945580717). Largest step cap is 15 (bun
+    # install), so 4 + 15 = 19 -> 20. That measurement included format and lint,
+    # which moved to `lint` (mt#5330), so the cap is now generous; kept rather
+    # than re-derived from runs of the new layout.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.4.2"
+
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -58,7 +150,340 @@ jobs:
       # step-level backstop is the right granularity for this one.
       - name: Install dependencies
         timeout-minutes: 15
-        run: for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+        run: bun install --frozen-lockfile --no-progress
+
+      # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
+      # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
+      # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`
+      # transpiles it without type-checking.
+      # mt#3476: the injected skill listing is charged against a shared cumulative
+      # budget, and going over it silently drops descriptions — a skill listed
+      # name-only cannot be routed to. Fails on an OWNED description over the cap or
+      # on the listing total; vendored descriptions are reported, not gated (their
+      # text is upstream-owned and reverts on refetch, per ADR-015).
+      - name: Skill listing description budget
+        run: bun run skills:budget:check
+
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Type check (hooks)
+        run: bun run typecheck:hooks
+
+      - name: Type check (scripts)
+        run: bun run typecheck:scripts
+
+      # mt#3102: `packages/**` test files were in NO tsconfig program — the root
+      # `include` omits `packages`, and package SOURCE only entered a program via
+      # import reachability from `src/` (which never reaches a test file, nor a
+      # source file exported only through a barrel). A compile-time assertion
+      # written there was therefore inert. `if: !cancelled()` mirrors the reviewer
+      # steps so the gate holds regardless of earlier-step failures.
+      - name: Type check (packages)
+        if: ${{ !cancelled() }}
+        run: bun run typecheck:packages
+
+      # mt#3780: the steps above each run ONE project; nothing asserted the set
+      # of projects is COMPLETE. Four trees had been found checked-by-nothing
+      # (mt#3082/mt#3088, mt#2900, mt#3498, mt#3102), three of them only because
+      # someone hand-ran a negative control. This step fails when a tracked
+      # .ts/.tsx file is claimed by no project CI runs and is not explicitly
+      # allowlisted with a reason.
+      - name: Typecheck coverage invariant
+        if: ${{ !cancelled() }}
+        run: bun run check:typecheck-coverage
+
+      # mt#3935: the sibling invariant for EXECUTION. A test file can be
+      # committed, reviewed and merged while running in no suite at all — four
+      # such holes were found before this step, every one of them by a person
+      # who happened to look rather than by any mechanism. This step fails when
+      # a tracked *.test.ts/.tsx file is executed by no PR-gating suite and is
+      # not allowlisted with a reason and an owning task.
+      - name: Test-reachability invariant
+        if: ${{ !cancelled() }}
+        run: bun run check:test-reachability
+
+      # Run reviewer typecheck even if earlier steps fail so AT-1/AT-2
+      # ("step always runs regardless of which paths changed or which
+      # earlier checks fail") hold structurally, not just by step ordering.
+      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
+      # `bun install` steps — retry without a bound left it on the job budget alone.
+      - name: Type check (services/reviewer)
+        timeout-minutes: 15
+        if: ${{ !cancelled() }}
+        working-directory: services/reviewer
+        run: |
+          bun install --frozen-lockfile --no-progress
+          bun run typecheck
+
+      # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
+      # no CI step, so five .ts files (astro.config, the Bun static server and
+      # its logger, the og-cover tool) were checked by nothing. `astro check`
+      # rather than `tsgo -p` because Astro's docs are explicit that `tsc`
+      # "ignores .astro files entirely" while `astro check` checks both .astro
+      # and .ts (https://docs.astro.build/en/guides/typescript/); it also runs
+      # its own content sync, so no separate `astro sync` step is needed.
+      # No install step: services/site is a root workspace, so the root
+      # `bun install` above already hoisted its deps.
+      - name: Type check (services/site)
+        if: ${{ !cancelled() }}
+        working-directory: services/site
+        run: bun run typecheck
+
+      # Reviewer-image module-resolution smoke (mt#2453): replicates the
+      # reviewer Dockerfile's COPY set in a temp dir and fails if any relative
+      # import reachable from the boot entry points escapes into root src/
+      # (the class that crashed bootDomainContainer in deploy 8128911c).
+      # Needs only bun + the checkout (~2s); no install, env vars, or DB.
+      - name: Smoke (reviewer image module resolution)
+        if: ${{ !cancelled() }}
+        run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
+
+  # Format check + ESLint, split out of `static-checks` (mt#5330). Both legs
+  # ran serially on one runner, and with lint at 30-51s and the typecheck steps
+  # at about 50s, `static-checks` had become the longest leg after mt#5296 and
+  # mt#5315 shortened the test legs. Nothing in either half reads the other's
+  # output: the Prettier steps only feed `format:check`, and the mtime pin is
+  # read by nothing after it. Setup steps are identical to `static-checks`; the
+  # node_modules notes live there.
+  #
+  # Sizing rule (see `test-unit`): format check cold is about 70s (mt#5308's
+  # measurements), lint at most 51s observed, setup about 20s: 2.5 + 15 (bun
+  # install cap) -> 20.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
+      - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
+      # mt#4300 (PR #3164 R1): the mt#3623 loop retries but never bounded an
+      # attempt, so a hung registry connection held this step open on the job's
+      # budget alone. No per-attempt `timeout` here — `bun install` is resumable and
+      # cache-warm, so killing it mid-fetch is worse than letting it finish; the
+      # step-level backstop is the right granularity for this one.
+      - name: Install dependencies
+        timeout-minutes: 15
+        run: bun install --frozen-lockfile --no-progress
+
+      # mt#5285: Prettier's own result cache, restored across runs. `format:check`
+      # passes `--cache --cache-strategy content`. Measured locally 2026-12-16:
+      # 36s cold, 4s warm, same exit status.
+      #
+      # The key discards the cache whenever something Prettier's own key cannot
+      # see might have changed: bun.lock (a plugin or transitive version), the
+      # config, and both ignore files. The trailing run id makes it a rolling
+      # cache — `restore-keys` picks the newest entry for this config, and this
+      # run then saves its own. The tsx prefix starts a fresh cache for the
+      # expanded file set without invalidating it on every component edit.
+      #
+      # Restored AFTER `bun install` so the install cannot disturb node_modules/.cache.
+      #
+      # mt#5308: the Node version is part of the key because it is part of every
+      # cache ENTRY. Prettier 3.5.3 stores with each entry a hash of
+      # `${prettierVersion}_${nodeVersion}_${options}` and treats a differing
+      # hash as "changed" (node_modules/prettier/internal/cli.mjs,
+      # `getHashOfOptions`; `nodeVersion` is `process.version`). The `prettier`
+      # bin has a `node` shebang, so `bun run format:check` runs it under the
+      # runner image's own Node, which this workflow does not pin.
+      #
+      # Without the version in the key, two runner images share one rolling
+      # cache and each invalidates the other's. Observed 2026-12-17 while GitHub
+      # was rolling out image 20261214.36.1 alongside 20261129.15.1:
+      #
+      #   run 50042339085, old image, cache from an old-image run:   7.5s
+      #   run 50045038874, NEW image, cache from an old-image run:  64.6s
+      #   run 50045576802, old image, cache from that new-image run: 69.1s
+      #
+      # With it, each Node version keeps its own rolling cache: the first run on
+      # a new image is cold once, and runs on the other image are unaffected.
+      - name: Read the Node version Prettier runs under
+        id: prettier-node
+        run: |
+          set -euo pipefail
+          version=$(node --version)
+          # An empty version would put every image back into one shared cache.
+          if [ -z "$version" ]; then
+            echo "::error::could not read the Node version for the Prettier cache key (mt#5308)."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Prettier cache key uses Node $version"
+
+      - name: Cache Prettier results
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/prettier
+          key: prettier-tsx-${{ runner.os }}-node${{ steps.prettier-node.outputs.version }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-${{ github.run_id }}
+          restore-keys: |
+            prettier-tsx-${{ runner.os }}-node${{ steps.prettier-node.outputs.version }}-${{ hashFiles('bun.lock', '.prettierrc.json', '.prettierignore', '.gitignore') }}-
+
+      # mt#5285: without this step the cache above is restored and then matches
+      # NOTHING. Observed on run 49946747376: "Cache restored from key …" followed
+      # by an 87.8s `format:check`, the same as a cold run.
+      #
+      # Cause, read from the installed source and not from the docs: Prettier
+      # 3.5.3's bundled file-entry-cache marks an entry changed when
+      #   mtime differs  OR  size differs  OR  (content strategy) hash differs
+      # (node_modules/prettier/internal/cli.mjs, `getFileDescriptor`). So
+      # `--cache-strategy content` ADDS the hash to the mtime comparison rather
+      # than replacing it, and a fresh checkout gives every file a new mtime.
+      # Reproduced locally: re-`touch`ing the tracked files between two runs took
+      # the warm run from 4s back to 36s.
+      #
+      # Pinning mtime to a constant leaves `size OR hash` as the whole test, which
+      # is what "content strategy" is supposed to mean. It cannot hide a change:
+      # the hash is still compared. Negative control, run locally with a warm
+      # cache: an import line's quotes swapped (same byte size) and the file's
+      # mtime re-pinned still failed `format:check`. (A first attempt at that
+      # control swapped quotes inside a comment, which Prettier does not
+      # normalize, and so could not have failed — the import-line one can.)
+      #
+      # Scoped to the tracked files matching the `format:check` glob,
+      # and placed immediately before it. Nothing later in this job reads mtimes:
+      # ESLint runs uncached, tsgo runs non-incremental, and the invariants read
+      # `git ls-files`.
+      #
+      # Retire this step when the pinned Prettier stops comparing mtime under the
+      # content strategy: a run with this step removed whose `format:check` is
+      # still fast on a restored cache is the evidence.
+      - name: Pin mtimes so the Prettier cache can match on a fresh checkout
+        # pipefail: GitHub's default shell is `bash -e` without it, so a failed
+        # `git ls-files` would otherwise be masked by xargs' own status.
+        run: |
+          set -o pipefail
+          git ls-files -z -- '*.ts' '*.tsx' '*.js' '*.json' '*.md' | xargs -0 touch -d '2000-01-01T00:00:00Z'
+
+      - name: Check formatting
+        run: bun run format:check
+
+      # mt#5285: `prettier/prettier` is switched off for THIS invocation only. It
+      # stays on in eslint.config.js for editors, `bun run lint`, `lint:fix` and
+      # lint-staged. Here it was a second full Prettier pass: a local
+      # `TIMING=30 eslint .` attributed 80.9% of rule time to it (56s -> 24s
+      # without), and `Check formatting` above has just run Prettier over a
+      # strict superset of the same files — enumerated 2026-12-16, not read off
+      # the globs: 4,289 tracked .ts/.js files have the rule applied and are not
+      # skipped by .prettierignore; all 4,289 are among the 4,779 files
+      # `format:check` processed, plus 19 .ts/.js files only it covers (ESLint
+      # ignores `build/` and the rule fixtures) and every .json/.md.
+      #
+      # If the rule is ever enabled for a file `format:check` does not glob
+      # (the rule covers `**/*.ts` and `**/*.js` today), widen
+      # `format:check` in the same change or drop this flag.
+      - name: Lint (strict — fails on any warning)
+        # Block scalar on purpose: the rule argument contains `: `, which ends a
+        # plain YAML scalar.
+        run: |
+          bun run lint:strict --concurrency 4 --rule 'prettier/prettier: off'
+
+  # The main unit suite, alone on its runner because it is the long pole: 204s
+  # of run 49940453046's 569s. mt#4300: without a cap, GitHub's 6-hour default
+  # applies, and a hung network step holds a REQUIRED check `in_progress` —
+  # indistinguishable from a slow build at the check-list level — for up to 6
+  # hours.
+  #
+  # Sizing rule for every job cap in this file (PR #3164 R1): observed healthy
+  # duration + the LARGEST single step-level cap in the job. A job cap tighter
+  # than that fires before the step cap does, which loses the whole benefit of
+  # the step caps — the job-level error says only "job timed out" while the step
+  # cap names the step that hung. Measured healthy run 2026-12-17: 3m57s (run
+  # 49945580717). Largest step cap is 15 (bun install), so 4 + 15 = 19 -> 25, the
+  # same figure `test-forced-tz` carries for the same shape of job.
+  #
+  # mt#5296 re-measurement with the sharded `Test` step, 2026-12-17: 1m29s and
+  # 1m24s (runs 50037688314 and 50038956534), down from 2m36s serial (run
+  # 49977396625). The rule now gives 2 + 15 = 17; the cap stays at 25, which
+  # still satisfies it. The sharded runner also bounds each shard at 5 minutes
+  # on its own (DEFAULT_SHARD_TIMEOUT_MS), well inside this cap.
+  test-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # Setup steps are kept identical to `static-checks` above on purpose; see
+      # the mt#4300 notes there for why `bun install` carries a step-level bound
+      # and no per-attempt timeout.
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
+      - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
+      - name: Install dependencies
+        timeout-minutes: 15
+        run: bun install --frozen-lockfile --no-progress
 
       # ripgrep is a RUNTIME dependency of session.grep_search (mt#3163), which
       # spawns `rg` directly — it is not a test-only convenience. ubuntu-latest
@@ -89,113 +514,96 @@ jobs:
       # could never have run. Observed on this PR's own CI: a degraded mirror took
       # the step to 2m53s, so the margin is not hypothetical.) It is a true backstop
       # — it only fires if a process escapes its inner `timeout`.
+      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
+      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
+      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
+      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # The ISO week is part of the key so the cached .deb is rechecked against
+      # Ubuntu's current package at least weekly: the first run of each week
+      # misses, takes the apt path, and saves only if apt still serves the
+      # pinned file (see RG_DEB_SHA256).
+      - name: ripgrep cache week
+        id: rg-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached ripgrep package
+        id: rg-deb
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
+
       - name: Install ripgrep (required by session.grep_search)
+        id: rg-install
         timeout-minutes: 12
+        env:
+          RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
         run: |
-          for i in 1 2 3; do
-            if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
-            if [ "$i" = 3 ]; then exit 1; fi
-            echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
-          done
+          set -euo pipefail
+          deb="$HOME/rg-deb/ripgrep.deb"
+          source=""
+          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
+            actual=$(sha256sum "$deb" | cut -d' ' -f1)
+            if [ "$actual" != "$RG_DEB_SHA256" ]; then
+              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
+            elif sudo timeout 90 dpkg -i "$deb"; then
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
+            else
+              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
+            fi
+          fi
+          if [ -z "$source" ]; then
+            for i in 1 2 3; do
+              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+              if [ "$i" = 3 ]; then exit 1; fi
+              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+            done
+            source="apt"
+            # Offer the file apt just verified to the cache, but only if it is the
+            # pinned one: a cache entry can then only ever hold the pinned file.
+            # Best-effort: ripgrep is already installed, so a failure here skips
+            # the save and must not fail the step. Called from an `if`, where
+            # `set -e` does not apply, so each command checks its own result.
+            stage_for_cache() {
+              local index_sha downloaded file_sha
+              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
+              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
+              if [ -z "$downloaded" ]; then
+                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
+                return 0
+              fi
+              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
+              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
+              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
+                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
+                return 0
+              fi
+              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
+                mkdir -p "$HOME/rg-deb" || return 1
+                cp "$downloaded" "$deb" || return 1
+                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
+              fi
+            }
+            if ! stage_for_cache; then
+              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
+            fi
+          fi
+          echo "ripgrep installed from: $source"
+          rg --version
 
-      - name: Check formatting
-        run: bun run format:check
-
-      - name: Lint (strict — fails on any warning)
-        run: bun run lint:strict
-
-      # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
-      # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
-      # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`
-      # transpiles it without type-checking.
-      # mt#3476: the injected skill listing is charged against a shared cumulative
-      # budget, and going over it silently drops descriptions — a skill listed
-      # name-only cannot be routed to. Fails on an OWNED description over the cap or
-      # on the listing total; vendored descriptions are reported, not gated (their
-      # text is upstream-owned and reverts on refetch, per ADR-015).
-      - name: Skill listing description budget
-        run: bun run skills:budget:check
-
-      - name: Type check
-        run: bun run typecheck
-
-      - name: Type check (hooks)
-        run: bun run typecheck:hooks
-
-      - name: Type check (scripts)
-        run: bun run typecheck:scripts
-
-      # mt#3102: `packages/**` test files were in NO tsconfig program — the root
-      # `include` omits `packages`, and package SOURCE only entered a program via
-      # import reachability from `src/` (which never reaches a test file, nor a
-      # source file exported only through a barrel). A compile-time assertion
-      # written there was therefore inert. `if: always()` mirrors the reviewer
-      # steps so the gate holds regardless of earlier-step failures.
-      - name: Type check (packages)
-        if: ${{ always() }}
-        run: bun run typecheck:packages
-
-      # mt#3780: the steps above each run ONE project; nothing asserted the set
-      # of projects is COMPLETE. Four trees had been found checked-by-nothing
-      # (mt#3082/mt#3088, mt#2900, mt#3498, mt#3102), three of them only because
-      # someone hand-ran a negative control. This step fails when a tracked
-      # .ts/.tsx file is claimed by no project CI runs and is not explicitly
-      # allowlisted with a reason.
-      - name: Typecheck coverage invariant
-        if: ${{ always() }}
-        run: bun run check:typecheck-coverage
-
-      # Run reviewer typecheck even if earlier steps fail so AT-1/AT-2
-      # ("step always runs regardless of which paths changed or which
-      # earlier checks fail") hold structurally, not just by step ordering.
-      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
-      # `bun install` steps — retry without a bound left it on the job budget alone.
-      - name: Type check (services/reviewer)
-        timeout-minutes: 15
-        if: ${{ always() }}
-        working-directory: services/reviewer
-        run: |
-          for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
-          bun run typecheck
-
-      # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
-      # no CI step, so five .ts files (astro.config, the Bun static server and
-      # its logger, the og-cover tool) were checked by nothing. `astro check`
-      # rather than `tsgo -p` because Astro's docs are explicit that `tsc`
-      # "ignores .astro files entirely" while `astro check` checks both .astro
-      # and .ts (https://docs.astro.build/en/guides/typescript/); it also runs
-      # its own content sync, so no separate `astro sync` step is needed.
-      # No install step: services/site is a root workspace, so the root
-      # `bun install` above already hoisted its deps.
-      - name: Type check (services/site)
-        if: ${{ always() }}
-        working-directory: services/site
-        run: bun run typecheck
-
-      # Run the reviewer unit suite (mt#2367). It lives in
-      # services/reviewer/src/*.test.ts and ran nowhere else in CI before this
-      # step existed — only the reviewer typecheck ran, so reviewer test
-      # regressions merged undetected (mt#2346 / mt#2350 each shipped 4 red
-      # /retrigger tests). if: always() + a self-contained install mirror the
-      # reviewer typecheck step so the gate holds regardless of step ordering
-      # or earlier-step failures.
-      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
-      # `bun install` steps.
-      - name: Test (services/reviewer)
-        timeout-minutes: 15
-        if: ${{ always() }}
-        run: |
-          for i in 1 2 3; do if bun install --cwd services/reviewer --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
-          bun run test:reviewer
-
-      # Reviewer-image module-resolution smoke (mt#2453): replicates the
-      # reviewer Dockerfile's COPY set in a temp dir and fails if any relative
-      # import reachable from the boot entry points escapes into root src/
-      # (the class that crashed bootDomainContainer in deploy 8128911c).
-      # Needs only bun + the checkout (~2s); no install, env vars, or DB.
-      - name: Smoke (reviewer image module resolution)
-        if: ${{ always() }}
-        run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
+      - name: Save ripgrep package
+        if: steps.rg-install.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
       # mt#2665: `bun test` 1.2.21 can silently truncate a large
       # multi-directory/many-file invocation — exiting 0 with NO completion
@@ -216,10 +624,29 @@ jobs:
       # ("Ran N tests across M file(s)") is missing, or whenever its own
       # "<N> fail" summary line reports N > 0 — both independent of the
       # process exit code.
+      #
+      # mt#5296: this step runs the suite through scripts/run-tests-main-sharded.ts
+      # (`test:sharded`), which splits the SAME file list `bun run test` uses
+      # (it imports `discoverTestFiles` from run-tests-main.ts) across one
+      # `bun test` process per core. The serial step was 127.8s of this job's
+      # 156s on run 49977396625, on one of the runner's four cores.
+      #
+      # The greps below are unchanged and still gate the step. The sharded
+      # runner applies the same two checks to every shard on its own (a shard
+      # with no completion summary, or an unparseable fail count, fails the
+      # run), then prints one aggregate `<N> fail` line and one aggregate
+      # `Ran N tests across M files.` line last, in bun's own shape, so
+      # `tail -1` below reads the aggregate.
+      #
+      # No duration cache is restored here, on purpose: without one the runner
+      # assigns files round-robin over the sorted file list, so which files
+      # share a process depends only on the file list. A restored cache would
+      # rebalance shards from the previous run's timings and change that
+      # grouping from run to run.
       - name: Test
         run: |
           set -o pipefail
-          bun run test 2>&1 | tee test-output.log
+          bun run test:sharded 2>&1 | tee test-output.log
           TEST_EXIT=${PIPESTATUS[0]}
 
           # Note: bun prints singular "1 file" (no trailing "s") when exactly
@@ -268,6 +695,188 @@ jobs:
 
           exit "$TEST_EXIT"
 
+  # Every other per-PR test suite, plus the interceptor audit and the bundle
+  # build. Step order is unchanged from the serial job: the reviewer suite
+  # (which does the services/reviewer install) still comes first.
+  # mt#4300 sizing rule, see `test-unit`. Measured healthy run 2026-12-17:
+  # 1m34s (run 49945580717); largest step cap 15, so 2 + 15 = 17 -> 20.
+  test-suites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Setup steps are kept identical to `static-checks` above on purpose; see
+      # the mt#4300 notes there for why `bun install` carries a step-level bound
+      # and no per-attempt timeout.
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+
+      - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
+      - name: Install dependencies
+        timeout-minutes: 15
+        run: bun install --frozen-lockfile --no-progress
+
+      # ripgrep is a runtime dependency of session.grep_search (mt#3163); see the
+      # identical step in `test-unit` for the rationale, including the mt#4300
+      # bound-and-retry note and the 12-minute backstop arithmetic. Kept identical
+      # to that step on purpose. Installed here as well because the suites below
+      # ran on a runner that had it before mt#5285 split the job.
+      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
+      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
+      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
+      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # The ISO week is part of the key so the cached .deb is rechecked against
+      # Ubuntu's current package at least weekly: the first run of each week
+      # misses, takes the apt path, and saves only if apt still serves the
+      # pinned file (see RG_DEB_SHA256).
+      - name: ripgrep cache week
+        id: rg-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached ripgrep package
+        id: rg-deb
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
+
+      - name: Install ripgrep (required by session.grep_search)
+        id: rg-install
+        timeout-minutes: 12
+        env:
+          RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          deb="$HOME/rg-deb/ripgrep.deb"
+          source=""
+          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
+            actual=$(sha256sum "$deb" | cut -d' ' -f1)
+            if [ "$actual" != "$RG_DEB_SHA256" ]; then
+              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
+            elif sudo timeout 90 dpkg -i "$deb"; then
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
+            else
+              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
+            fi
+          fi
+          if [ -z "$source" ]; then
+            for i in 1 2 3; do
+              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+              if [ "$i" = 3 ]; then exit 1; fi
+              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+            done
+            source="apt"
+            # Offer the file apt just verified to the cache, but only if it is the
+            # pinned one: a cache entry can then only ever hold the pinned file.
+            # Best-effort: ripgrep is already installed, so a failure here skips
+            # the save and must not fail the step. Called from an `if`, where
+            # `set -e` does not apply, so each command checks its own result.
+            stage_for_cache() {
+              local index_sha downloaded file_sha
+              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
+              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
+              if [ -z "$downloaded" ]; then
+                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
+                return 0
+              fi
+              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
+              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
+              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
+                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
+                return 0
+              fi
+              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
+                mkdir -p "$HOME/rg-deb" || return 1
+                cp "$downloaded" "$deb" || return 1
+                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
+              fi
+            }
+            if ! stage_for_cache; then
+              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
+            fi
+          fi
+          echo "ripgrep installed from: $source"
+          rg --version
+
+      - name: Save ripgrep package
+        if: steps.rg-install.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
+
+      # Run the reviewer unit suite (mt#2367). It lives in
+      # services/reviewer/src/*.test.ts and ran nowhere else in CI before this
+      # step existed — only the reviewer typecheck ran, so reviewer test
+      # regressions merged undetected (mt#2346 / mt#2350 each shipped 4 red
+      # /retrigger tests). if: !cancelled() + a self-contained install mirror the
+      # reviewer typecheck step so the gate holds regardless of step ordering
+      # or earlier-step failures.
+      # mt#4300 (PR #3164 R1): step-level backstop, same reasoning as the other
+      # `bun install` steps.
+      - name: Test (services/reviewer)
+        timeout-minutes: 15
+        if: ${{ !cancelled() }}
+        run: |
+          bun install --cwd services/reviewer --frozen-lockfile --no-progress
+          bun run test:reviewer
+
       # mt#2665: src/mcp/**.test.ts is excluded from the "Test" step above
       # (see the comment there) because bun test 1.2.21 silently truncates
       # when several of these real-MCP-subprocess files run together --
@@ -277,16 +886,16 @@ jobs:
       # mt#2665 investigation was healthy at n=1) and applies the same
       # completion-summary hardening per file internally.
       - name: Test (src/mcp, isolated per file)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run test:mcp-isolated
 
       # mt#2608: the guard system (.claude/hooks/*.test.ts, ~39 files) had no
       # CI wiring at all before this step existed — hook regressions merged
-      # undetected. if: always() mirrors the other independent test gates
+      # undetected. if: !cancelled() mirrors the other independent test gates
       # above (services/reviewer, eslint-rules) so this always runs
       # regardless of earlier-step outcome.
       - name: Test (.claude/hooks)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run test:hooks
 
       # mt#2608: src/cockpit/web (33 files) is excluded from the default
@@ -299,11 +908,11 @@ jobs:
       # see the `test:components` script (package.json) and the docblock
       # atop tests/dom-setup.ts for why it stays isolated to this one path.
       - name: Test (cockpit components)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run test:components
 
       - name: Test (ESLint rules)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run test:eslint-rules
 
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
@@ -322,13 +931,52 @@ jobs:
       # them into CI would have turned this PR red on `claim-provenance-scan`,
       # a guard name from unrelated in-flight work.
       #
-      # if: always() matches the other independent gates above.
+      # if: !cancelled() matches the other independent gates above.
       - name: Audit (interceptor settings coverage)
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
         run: bun run audit:interceptors
 
       - name: Build
         run: bun build src/cli.ts --outdir dist --target bun
+
+  # The required check (mt#5285). Branch protection requires a check named
+  # `build`; this job keeps that name and that meaning — "everything the serial
+  # job ran has passed" — now that the work is spread over the legs in `needs`.
+  #
+  # `if: always()` is load-bearing and is NOT the step-level `always()` the
+  # concurrency note above warns about. Without it, a failed or cancelled leg
+  # makes GitHub SKIP this job, and a skipped required check does not block a
+  # merge. With it the job always runs and fails closed: any leg whose result is
+  # not exactly `success` — failure, cancelled, skipped — fails `build`, and so
+  # does an empty `needs` (a leg list someone emptied would otherwise pass
+  # vacuously). It reads `toJSON(needs)` so a leg added to `needs` is enforced
+  # without touching the script.
+  #
+  # No checkout and no network: the only way this job hangs is a stuck runner,
+  # so the cap is a plain backstop rather than the sizing rule's sum.
+  build:
+    runs-on: ubuntu-latest
+    needs: [static-checks, lint, test-unit, test-suites]
+    if: ${{ always() }}
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI leg to have succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          LEGS=$(echo "$NEEDS_JSON" | jq 'length')
+          NOT_OK=$(echo "$NEEDS_JSON" | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")')
+          if [ "$LEGS" -lt 1 ]; then
+            echo "::error::build has no legs to check — refusing to pass vacuously (mt#5285)."
+            exit 1
+          fi
+          if [ -n "$NOT_OK" ]; then
+            echo "::error::CI leg(s) did not succeed: $NOT_OK"
+            exit 1
+          fi
+          echo "All $LEGS legs succeeded."
 
   # Infra typecheck leg (mt#3817). `infra/index.ts` is the Pulumi program and was
   # checked by nothing: infra ships a tsconfig but declares no `typecheck` script
@@ -349,7 +997,7 @@ jobs:
   # could not see.
   typecheck-infra:
     runs-on: ubuntu-latest
-    # mt#4300: see the `build` job's note, including the sizing rule. Measured
+    # mt#4300: see the `test-unit` job's note, including the sizing rule. Measured
     # healthy run 2026-08-19: 49s (run 32284790015). This job carries THREE bounded
     # network steps (bun install, Pulumi CLI, provider SDK), the largest capped at
     # 15, so 1 + 15 = 16 → 25. Raised from 15 in PR #3164 R1: at 15 the job cap
@@ -362,9 +1010,48 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.4.2"
+
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -379,11 +1066,66 @@ jobs:
       # step-level backstop is the right granularity for this one.
       - name: Install dependencies
         timeout-minutes: 15
-        run: for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+        run: bun install --frozen-lockfile --no-progress
+
+      # mt#5315: the ONE leg that saves the installed tree, on a miss, immediately
+      # after the install so the entry is exactly what `bun install` produced. Only
+      # one leg saves because building the archive costs 3.5-6.6s and GitHub keeps
+      # the first save of a key and refuses the rest: when every leg saved, four of
+      # five paid that cost for a refused save. This leg is the shortest and never
+      # the critical path, so a cold run adds nothing to the slowest job. Its tree
+      # is the same root install every leg runs. Restore steps in the other legs
+      # must keep the same path list: a different list is a different cache entry.
+      - name: Drop node_modules/.cache before saving the installed tree
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        run: rm -rf node_modules/.cache
+
+      - name: Save installed node_modules
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+
+      # mt#4950: cache the Pulumi plugin store. This is the vendor-canonical
+      # pattern — Pulumi's GitHub Actions guide and pulumi/actions#804 both say a
+      # clean runner re-downloads provider plugins every run, and to cache
+      # `~/.pulumi/plugins` — and until now this workflow cached nothing on the
+      # Pulumi path at all (the only cache here is `~/.bun/install/cache`).
+      #
+      # Keyed on Pulumi.yaml because that is where the provider and its version
+      # are declared (`packages.railway.version`), so a version bump misses the
+      # cache and re-downloads, which is the behaviour you want.
+      #
+      # Sizing note, so this is not mistaken for the fix to the timeout below:
+      # the plugin download is the SMALL half. Measured on run 33851833179
+      # (2026-09-04), "Downloading provider terraform-provider" through
+      # "Unpacking provider" took ~3s of a ~90s step. This cache is worth having
+      # and is close to free; the step's actual cost is the npm install cached
+      # below it.
+      # PR #3617 R1/R3, class check — the rule this job now follows: cache only
+      # DOWNLOADED artifacts, never GENERATED ones. Plugins are downloaded
+      # binaries in a version-namespaced directory
+      # (`~/.pulumi/plugins/<name>-v<version>/`), so a CLI upgrade cannot make a
+      # restored plugin wrong — at worst the new CLI wants a version that is not
+      # there, misses, and downloads it. The same reasoning covers `Cache Bun
+      # install` above and the npm cache below, and it is why `infra/sdks` (which
+      # `pulumi install` GENERATES) is deliberately not cached at all.
+      - name: Cache Pulumi plugins
+        uses: actions/cache@v4
+        with:
+          path: ~/.pulumi/plugins
+          key: pulumi-plugins-${{ runner.os }}-${{ hashFiles('infra/Pulumi.yaml') }}
+          restore-keys: |
+            pulumi-plugins-${{ runner.os }}-
 
       # mt#4300: the third unprotected raw-network step in this file, bounded and
       # retried like the two ripgrep installs above.
@@ -417,16 +1159,120 @@ jobs:
       # matches none of the patterns (`apt-get`, `curl`, `npm install`,
       # `bun install`) the enumeration searched for. Named-tool-plus-bare-`install`
       # is the shape that slipped through; the reviewer caught it.
-      # 120s is ~12x the measured healthy duration (10s, run 32287929281
-      # 2026-08-19T18:33:34→18:33:44Z). Backstop: 3 x 120s + 2 x 10s = 380s, so 8.
+      # mt#4950: cache what `pulumi install` actually spends its time on. The
+      # step below is TWO operations and only the second is slow: (1) download +
+      # unpack the provider plugin, ~3s, cached above; (2) `npm install` in
+      # infra/, which regenerates nothing but installs the generated local SDK
+      # and its deps — measured at ~87s on run 33851833179 ("added 3 packages in
+      # 1m"). `infra/sdks` is cached alongside `infra/node_modules` because
+      # package.json declares `"@pulumi/railway": "file:sdks/railway"`, so
+      # restoring node_modules without sdks/ would leave a dangling file: link.
+      #
+      # PR #3617 R1/R3, both BLOCKING on the same artifact — cache npm's DOWNLOAD
+      # cache, never `infra/sdks` or `infra/node_modules`.
+      #
+      # The first version of this PR cached `infra/node_modules` + `infra/sdks`.
+      # Two independent review rounds flagged the same hazard from different
+      # angles: R1 that the key omitted the floating Pulumi CLI version, R3 that
+      # no key can be trusted to cover every input to a GENERATED artifact. R1
+      # was answered by adding the CLI version to the key; R3 is the deeper
+      # objection and it is right — `infra/sdks` is generated by `pulumi
+      # install`, so caching it means reasoning about what regeneration depends
+      # on, forever, and a stale restore surfaces as a confusing type error in
+      # `typecheck:infra` rather than as a cache problem.
+      #
+      # `~/.npm` has none of that: it holds content-addressed tarballs keyed by
+      # integrity hash, so a stale entry is not a thing that exists. `pulumi
+      # install` then ALWAYS regenerates the SDK and ALWAYS runs npm install —
+      # the cold path is never skipped, only its network fetches are served
+      # locally. That is most of the ~109s (228 packages) at none of the risk.
+      #
+      # This also dissolves R1's non-blocking sdks<->node_modules coupling note
+      # and R4's missing-restore-keys note: nothing is coupled any more, and the
+      # prefix below allows partial restores.
+      - name: Cache npm download cache (for pulumi install's npm step)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: infra-npm-${{ runner.os }}-${{ hashFiles('infra/package-lock.json') }}
+          restore-keys: |
+            infra-npm-${{ runner.os }}-
+
+      # mt#4950: the 120s bound is re-derived, and the comment it replaced was
+      # the reason it looked safe. That comment read "120s is ~12x the measured
+      # healthy duration (10s, run 32287929281 2026-08-19T18:33:34→18:33:44Z)."
+      # The 10s figure was accurate when written and is now 16 days stale: on run
+      # 33851833179 (2026-09-04) a SUCCEEDING attempt took ~87s, so 120s was 1.4x
+      # the healthy duration, not 12x — and the attempt before it on that same
+      # run hit the timeout at exactly 120.0s and was rescued only by the retry
+      # below. That is the whole mechanism of mt#4950: nothing broke, the install
+      # grew until ordinary variance started crossing a bound sized for a much
+      # smaller operation.
+      #
+      # 240s is ~2.2x a measured COLD install. Two figures, and the difference
+      # between them is the point:
+      #
+      #   run 33851833179, attempt 2:  87s, "added 3 packages in 1m"
+      #   run 33854882366, attempt 1: 109s, "added 228 packages ... in 2m"
+      #
+      # The 87s is NOT a cold install and must not be used to size this. That
+      # attempt ran after attempt 1 had been killed at 120s having already
+      # installed 225 of the 228 packages — it is a RESUME, and its own log line
+      # says so ("3 packages"). Sizing a cold-path bound on it would repeat this
+      # comment's own history: a correct measurement of the wrong population.
+      # The 109s figure is the first attempt on a run where BOTH caches above
+      # missed and were written, which is the condition this bound has to
+      # survive. Backstop: 3 x 240s + 2 x 10s = 740s = 12.3 min, so 13; the
+      # job's 25-min cap still leaves room for the ~4 min the other steps take.
+      #
+      # Note how little headroom the OLD bound had against the real figure: 120s
+      # against a 109s cold install is 1.1x, so roughly half of cold runs would
+      # cross it. That is the failure mt#4950 was filed on, quantified.
+      #
+      # What would falsify this bound: a cache-MISS run whose attempt still
+      # exceeds 240s. The caches make a miss rare, which also makes a miss the
+      # run that matters — read the duration on one before trusting this number.
+      #
+      # PR #3617 R4 raised the job's own 25-min cap as blocking, on the
+      # arithmetic 15 + 8 + 13 = 36 > 25. That is not this file's sizing rule.
+      # The rule is stated in the job header and is about the LARGEST SINGLE step
+      # cap, not their sum: "the largest capped at 15, so 1 + 15 = 16 -> 25". It
+      # exists so that ONE pathological step hits its own bound first and reports
+      # a cause-specific diagnosis instead of a bare "job timed out". 13 < 15, so
+      # the largest step cap is unchanged by this PR and 25 still satisfies the
+      # rule. Three steps simultaneously pegged at their caps is a different
+      # scenario the rule deliberately does not cover (mt#4300 / PR #3164 R1);
+      # raising the job cap for it would trade a real property for a speculative
+      # one. Left at 25 knowingly.
       - name: Install infra dependencies + provider SDK
         working-directory: infra
-        timeout-minutes: 8
+        timeout-minutes: 13
         run: |
           for i in 1 2 3; do
-            if timeout 120 pulumi install; then break; fi
-            if [ "$i" = 3 ]; then exit 1; fi
-            echo "pulumi install failed or hung (mt#4300) - retry $i"; sleep 10
+            set +e
+            timeout 240 pulumi install
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then break; fi
+            # mt#4950 criterion 2: a retry-exhaustion exit 1 told the reader
+            # nothing about WHY. `timeout` exits 124 specifically when it killed
+            # the command, so the two causes are separable at no cost — and they
+            # call for opposite responses (a hang wants a bigger bound or a
+            # cache; a non-124 exit wants the install error read).
+            if [ "$rc" -eq 124 ]; then
+              echo "pulumi install HUNG - killed by the 240s per-attempt bound (attempt $i/3, mt#4950)"
+            else
+              echo "pulumi install FAILED with exit $rc - this is an install error, not a hang (attempt $i/3, mt#4950)"
+            fi
+            if [ "$i" = 3 ]; then
+              if [ "$rc" -eq 124 ]; then
+                echo "::error::pulumi install hung on all 3 attempts (240s each). The bound may be too tight for a cold install — see mt#4950 before raising it blindly."
+              else
+                echo "::error::pulumi install failed with exit $rc on all 3 attempts. This is NOT a timeout; read the install output above for the real cause."
+              fi
+              exit "$rc"
+            fi
+            sleep 10
           done
         env:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
@@ -447,11 +1293,14 @@ jobs:
   # critical path.
   test-forced-tz:
     runs-on: ubuntu-latest
-    # mt#4300: see the `build` job's note, including the sizing rule. This job
+    # mt#4300: see the `test-unit` job's note, including the sizing rule. This job
     # carries the SECOND copy of the ripgrep install, so it can hang exactly the
     # same way. Measured healthy run 2026-08-19: 3m58s (run 32284790015). Largest
     # step cap here is 15 (bun install), so 4 + 15 = 19 → 25. Raised from 20 in
     # PR #3164 R1, which left only 1 minute of headroom over the rule.
+    # mt#5296 re-measurement with the sharded step, 2026-12-17: 1m48s on both
+    # runs 50037688314 and 50038956534 (3m01s serial, run 49977396625). 25 still
+    # satisfies the rule (2 + 15 = 17).
     timeout-minutes: 25
     env:
       TZ: Pacific/Kiritimati
@@ -461,9 +1310,48 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.4.2"
+
+      # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
+      # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
+      # runs) linking ~1,500 packages into node_modules on every leg. The install
+      # below still runs either way: over a restored tree it checks it against the
+      # lockfile (`--frozen-lockfile`) and repairs or fails exactly as it would on
+      # a cold one, so a stale or partial restore cannot get past it.
+      #
+      # Exact key only (no restore-keys), on `bun.lock` alone: it records every
+      # workspace's dependency list and the root `overrides`, and bunfig.toml sets
+      # nothing for install, so it determines the tree. A package.json edit that
+      # changes dependencies without the lockfile already fails `--frozen-lockfile`.
+      # Keying on the package.json files too measured 13 key changes on main in 30
+      # days, mostly new `exports` subpaths that do not change node_modules, against
+      # 1 for bun.lock. `services/reviewer` has its own lockfile and its own install
+      # step, so its tree is left out. The cache is SAVED only by `typecheck-infra`,
+      # right after its install, never at job end, so nothing a later step writes into
+      # node_modules (Prettier's cache, build output) can land in it, and that
+      # step deletes `node_modules/.cache` first. A `!node_modules/.cache` path
+      # line would NOT do it: the action matches `node_modules` as one directory
+      # (implicitDescendants: false) and tar archives everything under it, so a
+      # negation of an unmatched descendant excludes nothing.
+      #
+      # Bun's package cache (next step) is restored only on a miss. On a hit the
+      # root install and both later `services/reviewer` installs need nothing from
+      # it: measured on the first run of this change, a hit's install added 12
+      # local workspace links in under 0.5s, and the reviewer installs reported
+      # "no changes" in about 0.1s. Restoring it anyway cost 7-10s per leg.
+      - name: Restore installed node_modules
+        id: node-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
+        if: steps.node-modules.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -478,23 +1366,107 @@ jobs:
       # step-level backstop is the right granularity for this one.
       - name: Install dependencies
         timeout-minutes: 15
-        run: for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+        run: bun install --frozen-lockfile --no-progress
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see
-      # the identical step in the `build` job above for rationale, including the
+      # the identical step in the `test-unit` job above for rationale, including the
       # mt#4300 bound-and-retry note and the 12-minute backstop arithmetic. Kept
       # identical to that step on purpose.
-      - name: Install ripgrep (required by session.grep_search)
-        timeout-minutes: 12
-        run: |
-          for i in 1 2 3; do
-            if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
-            if [ "$i" = 3 ]; then exit 1; fi
-            echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
-          done
+      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
+      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
+      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
+      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # The ISO week is part of the key so the cached .deb is rechecked against
+      # Ubuntu's current package at least weekly: the first run of each week
+      # misses, takes the apt path, and saves only if apt still serves the
+      # pinned file (see RG_DEB_SHA256).
+      - name: ripgrep cache week
+        id: rg-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
 
+      - name: Restore cached ripgrep package
+        id: rg-deb
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
+
+      - name: Install ripgrep (required by session.grep_search)
+        id: rg-install
+        timeout-minutes: 12
+        env:
+          RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          deb="$HOME/rg-deb/ripgrep.deb"
+          source=""
+          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
+            actual=$(sha256sum "$deb" | cut -d' ' -f1)
+            if [ "$actual" != "$RG_DEB_SHA256" ]; then
+              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
+            elif sudo timeout 90 dpkg -i "$deb"; then
+              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
+              # confirm it runs here before accepting it.
+              if rg --version > /dev/null 2>&1; then
+                source="cache"
+              else
+                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
+                sudo timeout 90 dpkg -r ripgrep || true
+              fi
+            else
+              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
+            fi
+          fi
+          if [ -z "$source" ]; then
+            for i in 1 2 3; do
+              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+              if [ "$i" = 3 ]; then exit 1; fi
+              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+            done
+            source="apt"
+            # Offer the file apt just verified to the cache, but only if it is the
+            # pinned one: a cache entry can then only ever hold the pinned file.
+            # Best-effort: ripgrep is already installed, so a failure here skips
+            # the save and must not fail the step. Called from an `if`, where
+            # `set -e` does not apply, so each command checks its own result.
+            stage_for_cache() {
+              local index_sha downloaded file_sha
+              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
+              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
+              if [ -z "$downloaded" ]; then
+                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
+                return 0
+              fi
+              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
+              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
+              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
+                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
+                return 0
+              fi
+              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
+                mkdir -p "$HOME/rg-deb" || return 1
+                cp "$downloaded" "$deb" || return 1
+                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
+              fi
+            }
+            if ! stage_for_cache; then
+              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
+            fi
+          fi
+          echo "ripgrep installed from: $source"
+          rg --version
+
+      - name: Save ripgrep package
+        if: steps.rg-install.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/rg-deb
+          key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
+
+      # mt#5296: same sharded runner as `test-unit`'s `Test` step (see the note
+      # there). TZ is inherited by every shard process from the job env.
       - name: Test (forced TZ=Pacific/Kiritimati)
-        run: bun run test
+        run: bun run test:sharded
 
       - name: Test hooks (forced TZ=Pacific/Kiritimati)
         run: bun run test:hooks

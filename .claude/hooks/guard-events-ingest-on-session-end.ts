@@ -6,9 +6,10 @@
 // phase 3) so the guard/calibration exhaust becomes queryable promptly.
 //
 // THE SWEEP IS THE CORRECTNESS LAYER; THIS HOOK IS A LATENCY OPTIMIZATION
-// ONLY. Per ADR-017 and mt#2313, SessionEnd does not fire (or complete) on
-// `/exit`, `/clear`, or an async kill — so this hook covers only the subset
-// of turns that end cleanly. Completeness comes from the periodic cockpit
+// ONLY. Per ADR-017 as amended by mt#2313, SessionEnd never fires on a crash
+// or SIGKILL, can be killed mid-run by a tab-close SIGHUP, and is unmeasured
+// for `/exit` (it does fire on `/clear`) — so this hook covers only the
+// conversations whose end delivers the event. Completeness comes from the periodic cockpit
 // sweeper (`startGuardEventsSweepBackstop`, `src/cockpit/sweepers.ts`), which
 // calls the exact same `guard-events.ingest` command on a fixed cadence
 // regardless of whether any SessionEnd event ever fires. Mirrors
@@ -40,7 +41,10 @@ import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { readInput } from "./types";
+import { resolveStateDir } from "./session-end-common";
 import type { ClaudeHookInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { truncateWithMarker } from "@minsky/shared/truncate-with-marker";
 
 export const GUARD_EVENTS_INGEST_OVERRIDE_ENV = "MINSKY_SKIP_GUARD_EVENTS_INGEST_HOOK";
 export const HOOK_LOG_FILENAME = "guard-events-ingest-hook-log.jsonl";
@@ -59,16 +63,6 @@ export interface IngestDeps {
   resolveLogPath: () => string;
   now: () => Date;
   minskyBin: string;
-}
-
-export function isTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
-}
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max)}…[truncated]` : s;
 }
 
 export interface IngestOutcome {
@@ -114,7 +108,7 @@ export function runGuardEventsIngestOnSessionEnd(
     ingest: {
       exitCode: ingest.exitCode,
       timedOut: ingest.timedOut ?? false,
-      ...(ingestOk ? {} : { stderr: truncate(ingest.stderr || ingest.stdout, 2000) }),
+      ...(ingestOk ? {} : { stderr: truncateWithMarker(ingest.stderr || ingest.stdout, 2000) }),
     },
   });
 
@@ -122,13 +116,6 @@ export function runGuardEventsIngestOnSessionEnd(
 }
 
 // ── Real dependency wiring ──────────────────────────────────────────────────
-
-function resolveStateDir(env: Record<string, string | undefined>): string {
-  const stateDir = env.MINSKY_STATE_DIR;
-  return stateDir && stateDir.trim().length > 0
-    ? stateDir
-    : join(homedir(), ".local", "state", "minsky");
-}
 
 function realRunCommand(cmd: string[], opts: { timeoutMs: number }): CommandResult {
   const pathPrefix = `${join(homedir(), ".bun", "bin")}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH ?? ""}`;
@@ -166,7 +153,7 @@ function realRunCommand(cmd: string[], opts: { timeoutMs: number }): CommandResu
 async function main(): Promise<void> {
   const env = process.env;
 
-  if (isTruthy(env[GUARD_EVENTS_INGEST_OVERRIDE_ENV])) {
+  if (isTruthyEnvValue(env[GUARD_EVENTS_INGEST_OVERRIDE_ENV])) {
     process.stdout.write(
       `[guard-events-ingest-on-session-end] override active: ${GUARD_EVENTS_INGEST_OVERRIDE_ENV}=${env[GUARD_EVENTS_INGEST_OVERRIDE_ENV]} at ${new Date().toISOString()}\n`
     );

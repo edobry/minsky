@@ -18,11 +18,7 @@ import type { SessionContextSnapshot } from "@minsky/domain/context/types";
  * is the common case, and an empty "not spawned by anything" placeholder would
  * be noise on every root conversation.
  */
-export function SpawnParentBacklink({
-  parent,
-}: {
-  parent: SessionContextSnapshot["spawnParent"];
-}) {
+export function SpawnParentBacklink({ parent }: { parent: SessionContextSnapshot["spawnParent"] }) {
   if (!parent) return null;
 
   return (

@@ -20,9 +20,8 @@
  *    container at all.
  *
  * Geometry is deliberately absent: happy-dom has no layout engine, so the
- * two-column chevron alignment this produces is measured over CDP instead and
- * recorded in `docs/evidence/mt-4348/`. What these tests pin is the DOM shape
- * that produced it.
+ * two-column chevron alignment this produces has to be checked in a real
+ * browser. What these tests pin is the DOM shape that produced it.
  */
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
@@ -105,7 +104,8 @@ describe("disclosure controls are one system (mt#4348)", () => {
     },
     {
       name: "thinking summary",
-      render: () => wrap(<ThinkingBlock thinking="reasoning" entityIndex={EMPTY_INDEX} />).container,
+      render: () =>
+        wrap(<ThinkingBlock thinking="reasoning" entityIndex={EMPTY_INDEX} />).container,
     },
     {
       name: "command",

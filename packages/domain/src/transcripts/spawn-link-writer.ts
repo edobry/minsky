@@ -43,6 +43,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
@@ -60,20 +61,6 @@ export const SUBAGENT_SPAWN_LINK_TYPE = "subagent_spawn";
  * link gets the same confidence.
  */
 export const SUBAGENT_SPAWN_CONFIDENCE = 1.0;
-
-/**
- * Escape every regex metacharacter in a literal string so it can be embedded
- * verbatim inside a dynamically-constructed `RegExp` pattern. This is the
- * standard MDN-documented `escapeRegExp` form
- * (developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions) —
- * named and isolated here (rather than inlined) so a reader doesn't have to
- * re-derive that the character class covers every metacharacter, including
- * `[` and `]` (see the `escapes regex special characters` test cases in
- * spawn-link-writer.test.ts for explicit `[`/`]` coverage).
- */
-function escapeRegExpLiteral(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 /**
  * Extract the Minsky workspace session id embedded in a subagent dispatch
@@ -102,7 +89,7 @@ export function extractMinskySessionIdFromPrompt(
   if (!prompt || typeof prompt !== "string") return null;
 
   const normalizedRoot = sessionsDir.endsWith("/") ? sessionsDir.slice(0, -1) : sessionsDir;
-  const escapedRoot = escapeRegExpLiteral(normalizedRoot);
+  const escapedRoot = escapeRegExp(normalizedRoot);
   const match = prompt.match(new RegExp(`${escapedRoot}/([A-Za-z0-9-]+)`));
   return match?.[1] || null;
 }

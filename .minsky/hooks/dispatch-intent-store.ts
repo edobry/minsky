@@ -16,8 +16,9 @@
 // abstracted into a shared generic — per this pattern's own precedent
 // (`guard-grant-store.ts`'s header explicitly generalized ONE prior
 // instance, not built a framework ahead of need) each store stays a small,
-// self-contained, independently auditable file. A fifth instance appearing
-// would be the trigger to extract a shared base, not this one.
+// independently auditable file. The one piece extracted since is the store
+// lock (mt#3651, `@minsky/shared/sync-file-lock`), because its constants had
+// begun to drift between copies.
 //
 // ## Motivation (mt#2865 — fork scope-violation incident)
 //
@@ -90,8 +91,13 @@
 // @see docs/architecture/hooks/dispatch-intent-write-gate.md
 
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import {
+  defaultSyncFileLockDeps,
+  withSyncFileLock,
+  type SyncFileLockDeps,
+} from "@minsky/shared/sync-file-lock";
 
 // ---------------------------------------------------------------------------
 // State-dir + store-path resolution
@@ -100,13 +106,7 @@ import * as path from "path";
 const DISPATCH_INTENT_STORE_FILENAME = "dispatch-intents.json";
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-export function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
-}
+export const getStateDir = getMinskyStateDirWithOverride;
 
 /** Absolute path to the shared dispatch-intent store file. */
 export function getDispatchIntentStorePath(): string {
@@ -320,10 +320,10 @@ export function readDispatchIntentStore(
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Store lock (PR #2033 R1 NON-BLOCKING #6 — mirrors ask-grant-store.ts's
-// `withAskGrantStoreLock` EXACTLY, per the review's explicit instruction to
-// reuse that proven shape rather than invent a new one. ask-grant-store.ts
-// gained this lock in its own review round (PR #2015 R1) for the identical
+// Store lock (PR #2033 R1 NON-BLOCKING #6 — the same lock as
+// ask-grant-store.ts's `withAskGrantStoreLock`: both delegate to
+// `@minsky/shared/sync-file-lock`. ask-grant-store.ts gained its lock in its
+// own review round (PR #2015 R1) for the identical
 // weakness: `appendDispatchIntentDeclaration` below is a read-modify-write,
 // and without mutual exclusion two near-simultaneous dispatches (e.g. an
 // orchestrator issuing read-only declarations for two parallel subagent
@@ -331,50 +331,7 @@ export function readDispatchIntentStore(
 // and one's append could be lost when the other's write lands after it.)
 // ---------------------------------------------------------------------------
 
-const LOCK_SUFFIX = ".lock";
-const LOCK_STALE_MS = 10_000;
-const LOCK_RETRIES = 40;
-const LOCK_RETRY_DELAY_MS = 25;
-
-export interface DispatchIntentLockDeps {
-  /** Atomically create the lock file; false when it already exists. */
-  tryExclusiveCreate: (path: string, content: string) => boolean;
-  unlinkSync: (path: string) => void;
-  /** Age of the lock file in ms, or null when missing/unreadable. */
-  lockAgeMs: (path: string) => number | null;
-  sleepMs: (ms: number) => void;
-}
-
-const defaultLockDeps: DispatchIntentLockDeps = {
-  tryExclusiveCreate: (p: string, content: string): boolean => {
-    try {
-      const fd = fs.openSync(p, "wx");
-      fs.writeSync(fd, content);
-      fs.closeSync(fd);
-      return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EEXIST") return false;
-      throw err;
-    }
-  },
-  unlinkSync: (p: string): void => {
-    try {
-      fs.unlinkSync(p);
-    } catch {
-      // Already gone — fine.
-    }
-  },
-  lockAgeMs: (p: string): number | null => {
-    try {
-      return Date.now() - fs.statSync(p).mtimeMs;
-    } catch {
-      return null;
-    }
-  },
-  sleepMs: (ms: number): void => {
-    Bun.sleepSync(ms);
-  },
-};
+export type DispatchIntentLockDeps = SyncFileLockDeps;
 
 /**
  * Run `fn` holding the store's sibling lock file. Throws when the lock
@@ -384,25 +341,9 @@ const defaultLockDeps: DispatchIntentLockDeps = {
 export function withDispatchIntentStoreLock<T>(
   storePath: string,
   fn: () => T,
-  lockDeps: DispatchIntentLockDeps = defaultLockDeps
+  lockDeps: DispatchIntentLockDeps = defaultSyncFileLockDeps
 ): T {
-  const lockPath = `${storePath}${LOCK_SUFFIX}`;
-  for (let attempt = 0; attempt < LOCK_RETRIES; attempt++) {
-    if (lockDeps.tryExclusiveCreate(lockPath, `${process.pid} ${new Date().toISOString()}`)) {
-      try {
-        return fn();
-      } finally {
-        lockDeps.unlinkSync(lockPath);
-      }
-    }
-    const age = lockDeps.lockAgeMs(lockPath);
-    if (age !== null && age > LOCK_STALE_MS) {
-      lockDeps.unlinkSync(lockPath);
-      continue;
-    }
-    lockDeps.sleepMs(LOCK_RETRY_DELAY_MS);
-  }
-  throw new Error(`could not acquire dispatch-intent store lock at ${lockPath}`);
+  return withSyncFileLock(storePath, fn, { label: "dispatch-intent store" }, lockDeps);
 }
 
 // ---------------------------------------------------------------------------
@@ -440,7 +381,7 @@ export function appendDispatchIntentDeclaration(
   declaration: DispatchIntentDeclaration,
   fsDeps: DispatchIntentStoreFsDeps = defaultFsDeps,
   nowMs: number = Date.now(),
-  lockDeps: DispatchIntentLockDeps = defaultLockDeps
+  lockDeps: DispatchIntentLockDeps = defaultSyncFileLockDeps
 ): void {
   fsDeps.mkdirSync(path.dirname(storePath));
 

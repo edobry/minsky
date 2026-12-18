@@ -19,6 +19,8 @@ import { render, screen, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { VitalsPage } from "./VitalsPage";
+import { ProjectProvider } from "../lib/project-context";
+import { stubProjectsRoute } from "../lib/test-support/projects";
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -38,7 +40,9 @@ function renderVitalsPage() {
   return render(
     <MemoryRouter initialEntries={["/vitals"]}>
       <QueryClientProvider client={queryClient}>
-        <VitalsPage />
+        <ProjectProvider>
+          <VitalsPage />
+        </ProjectProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -95,7 +99,12 @@ const CREDENTIALS_OK = { credentials: [{ provider: "anthropic", configured: true
 const MCP_SERVER_STATUS_PAYLOAD = {
   state: "ok",
   payload: {
-    health: { ok: true, statusCode: 200, lastProbeAt: new Date().toISOString(), consecutiveFailureMs: 0 },
+    health: {
+      ok: true,
+      statusCode: 200,
+      lastProbeAt: new Date().toISOString(),
+      consecutiveFailureMs: 0,
+    },
     lastDowntimeAt: null,
     uptime24hPct: 99.9,
     deploy: {
@@ -122,9 +131,12 @@ const MCP_SERVER_STATUS_PAYLOAD = {
  */
 function mockVitalsFetch(overrides: Record<string, () => Promise<Response>> = {}) {
   const defaults: Record<string, () => Promise<Response>> = {
-    "/api/tasks": () => Promise.resolve(new Response(JSON.stringify(TASKS_PAYLOAD), { status: 200 })),
-    "/api/asks": () => Promise.resolve(new Response(JSON.stringify(ASKS_PAYLOAD_EMPTY), { status: 200 })),
-    "/api/health": () => Promise.resolve(new Response(JSON.stringify(API_HEALTH_OK), { status: 200 })),
+    "/api/tasks": () =>
+      Promise.resolve(new Response(JSON.stringify(TASKS_PAYLOAD), { status: 200 })),
+    "/api/asks": () =>
+      Promise.resolve(new Response(JSON.stringify(ASKS_PAYLOAD_EMPTY), { status: 200 })),
+    "/api/health": () =>
+      Promise.resolve(new Response(JSON.stringify(API_HEALTH_OK), { status: 200 })),
     "/api/credentials": () =>
       Promise.resolve(new Response(JSON.stringify(CREDENTIALS_OK), { status: 200 })),
     "/api/widget/basic-health/data": () =>
@@ -132,7 +144,9 @@ function mockVitalsFetch(overrides: Record<string, () => Promise<Response>> = {}
     "/api/widget/embeddings-health/data": () =>
       Promise.resolve(new Response(JSON.stringify(EMBEDDINGS_HEALTH_OK), { status: 200 })),
     "/api/widget/attention/data": () =>
-      Promise.resolve(new Response(JSON.stringify(ATTENTION_WIDGET_PAYLOAD_EMPTY), { status: 200 })),
+      Promise.resolve(
+        new Response(JSON.stringify(ATTENTION_WIDGET_PAYLOAD_EMPTY), { status: 200 })
+      ),
     "/api/widget/mcp-server-status/data": () =>
       Promise.resolve(new Response(JSON.stringify(MCP_SERVER_STATUS_PAYLOAD), { status: 200 })),
   };
@@ -145,12 +159,15 @@ function mockVitalsFetch(overrides: Record<string, () => Promise<Response>> = {}
       const eventType = new URL(url, "http://localhost").searchParams.get("eventType") ?? "";
       const handler = overrides[`/api/activity:${eventType}`];
       if (handler) return handler();
-      return Promise.resolve(new Response(JSON.stringify(activityPayload(eventType, 0)), { status: 200 }));
+      return Promise.resolve(
+        new Response(JSON.stringify(activityPayload(eventType, 0)), { status: 200 })
+      );
     }
     const handler = merged[pathname];
     if (handler) return handler();
     return Promise.resolve(new Response("Not found", { status: 404 }));
   }) as unknown as typeof globalThis.fetch;
+  stubProjectsRoute();
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +199,9 @@ describe("VitalsPage — live data", () => {
   test("learning loop card shows a live memory-creation count from /api/activity", async () => {
     mockVitalsFetch({
       "/api/activity:memory.created": () =>
-        Promise.resolve(new Response(JSON.stringify(activityPayload("memory.created", 3)), { status: 200 })),
+        Promise.resolve(
+          new Response(JSON.stringify(activityPayload("memory.created", 3)), { status: 200 })
+        ),
     });
     renderVitalsPage();
     await waitFor(() => {
@@ -212,7 +231,10 @@ describe("VitalsPage — live data", () => {
       "/api/asks": () =>
         Promise.resolve(
           new Response(
-            JSON.stringify({ asks: [{ createdAt: new Date(Date.now() - 3_600_000).toISOString() }], total: 1 }),
+            JSON.stringify({
+              asks: [{ createdAt: new Date(Date.now() - 3_600_000).toISOString() }],
+              total: 1,
+            }),
             { status: 200 }
           )
         ),
@@ -420,7 +442,9 @@ describe("VitalsPage — error handling", () => {
     mockVitalsFetch({
       "/api/widget/mcp-server-status/data": () =>
         Promise.resolve(
-          new Response(JSON.stringify({ state: "degraded", reason: "unreachable" }), { status: 200 })
+          new Response(JSON.stringify({ state: "degraded", reason: "unreachable" }), {
+            status: 200,
+          })
         ),
     });
     renderVitalsPage();

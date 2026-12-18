@@ -16,9 +16,7 @@ import { sessionPrChecksCommandParams } from "./session-parameters";
 import { sessionPrChecks, trimChecksResult } from "@minsky/domain/session/commands/pr-subcommands";
 import type { TrimmedChecksResult } from "@minsky/domain/session/commands/pr-subcommands";
 import type { CheckRunResult, ChecksResult } from "@minsky/domain/repository/github-pr-checks";
-import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
-import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
-import { classifyOctokitOriginReadError, withOriginalMessage } from "./merge-error-classification";
+import { throwIfOctokitTransportError } from "./merge-error-classification";
 
 // ── Formatting helpers ───────────────────────────────────────────────────
 
@@ -180,7 +178,7 @@ export function createSessionPrChecksCommand(getDeps: LazySessionDeps): CommandD
         // limit" for unrelated reasons can never be reclassified into a
         // transport-error shape. Then classify what's LEFT using a TIGHT
         // match on handleOctokitError's exact headline text
-        // (classifyOctokitOriginReadError — see merge-error-
+        // (throwIfOctokitTransportError → classifyOctokitOriginReadError — see merge-error-
         // classification.ts's module doc for why this is narrower than
         // classifyMergeError). Anything that doesn't match either headline
         // falls through to the original generic MinskyError wrap, matching
@@ -189,30 +187,7 @@ export function createSessionPrChecksCommand(getDeps: LazySessionDeps): CommandD
           throw error;
         }
 
-        const errorClass = classifyOctokitOriginReadError(error);
-        const originalMessage = error instanceof Error ? error.message : String(error);
-
-        if (errorClass.kind === "rate-limit") {
-          throw mcpStructuredError({
-            code: McpErrorCode.RATE_LIMITED,
-            summary: withOriginalMessage(
-              "GitHub API rate limit exceeded while fetching PR checks — wait a few minutes before retrying",
-              originalMessage
-            ),
-            details: { originalMessage },
-          });
-        }
-        if (errorClass.kind === "degraded") {
-          const statusSuffix = errorClass.status ? ` (HTTP ${errorClass.status})` : "";
-          throw mcpStructuredError({
-            code: McpErrorCode.SERVICE_DEGRADED,
-            summary: withOriginalMessage(
-              `GitHub API degraded/unavailable while fetching PR checks${statusSuffix}`,
-              originalMessage
-            ),
-            details: { originalMessage },
-          });
-        }
+        throwIfOctokitTransportError(error, "fetching PR checks");
 
         throw new MinskyError(`Failed to get session PR checks: ${getErrorMessage(error)}`);
       }

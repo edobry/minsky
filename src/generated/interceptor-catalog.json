@@ -66,6 +66,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -92,7 +97,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -126,6 +135,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -151,7 +164,7 @@
     },
     {
       "guardName": "auto-session-title",
-      "description": "Emits a derived title for the conversation. Outputs a scalar rather than a decision about the trajectory.",
+      "description": "Emits a derived title for the conversation, at most once per conversation and only from a turn that started a single workspace. Outputs a scalar rather than a decision about the trajectory.",
       "failureClasses": ["lost-signal"],
       "provenance": [".minsky/hooks/auto-session-title.ts"],
       "stratum": "registry",
@@ -159,6 +172,10 @@
       "note": "The ontology (§3c) records this as the entity the genus definition fits worst: it is in the corpus because it occupies an interception point and fires on the same machinery, not because it decides anything.",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -190,7 +207,11 @@
       "subject": "trajectory",
       "filenameNote": "The fire-log key is `bare-prohibition`; the module is `warn-bare-prohibition-dispatch.ts`. Name and file diverge, so a filename-derived lookup misses it.",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -223,6 +244,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -253,6 +278,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -279,7 +308,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -306,7 +339,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -333,7 +370,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -360,7 +401,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -388,6 +433,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -417,7 +466,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -447,7 +500,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -475,6 +532,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -503,6 +565,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -531,6 +597,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -562,6 +633,10 @@
       "filenameNote": "Named `*-detector` but its declared effect is `additionalContext` (injector) — it injects, it does not record.",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -593,6 +668,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -624,6 +703,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -652,6 +735,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Its real evaluation has side effects a synthetic invocation cannot safely trigger: a live `git fetch`, an actual `git merge` on the blocked-plus-clean-tree auto-merge path (mt#2815), and a CAS-marker write on allow. Reason carried over verbatim from `docs/architecture/evaluation-loop-fire-log.md`, which already documents it as fire-log-only.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -678,7 +766,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -706,6 +798,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -732,7 +828,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -759,7 +859,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -780,13 +884,17 @@
     },
     {
       "guardName": "claim-provenance-scan",
-      "description": "Records when a task spec asserts a file-level COLLISION with named other work, or a NEGATIVE OWNERSHIP claim (\"unowned\", \"no task covers this\"), and no call in the session could have established it — a `pull_request_read` for the cited PR, a path-filtered `git_log`, or a `tasks_search` preceding the write. Fires at the spec-WRITE seam, where both originating incidents wrote and where no PreToolUse guard existed before. Record-only: measured at one true positive in 16 fires (mt#4190 tunes it).",
+      "description": "Records when a task spec makes a claim ABOUT OTHER WORK that no call in the session could have established. Four classes, each with its own discharge: a file-level COLLISION with named other work (a `pull_request_read` for the cited PR, or a path-filtered `git_log`); a NEGATIVE OWNERSHIP claim — \"unowned\", \"no task covers this\" (a preceding `tasks_search`); a REMAINING-WORK assertion about a named task, mt#4299 (a STATUS read of that task); and a CAUSAL ATTRIBUTION to a named task — \"consistent with mt#X\", \"because mt#X\" — mt#4876, whose discharge is deliberately narrower than the third's: a CONTENT read (`tasks_spec_get`, or `tasks_get` with `includeSpec`) or authorship, never a status read, because a status says where a task sits in the lifecycle and only its body says what it claims. Every join is per-paragraph (per-sentence for the fourth) and per-subject, so reading one cited task never discharges a claim about another. Fires at the spec-WRITE seam, where the originating incidents wrote and where no PreToolUse guard existed before. Record-only: measured at one true positive in 16 fires (mt#4190 tunes it).",
       "failureClasses": ["unfounded-claim"],
       "provenance": [".minsky/hooks/claim-provenance-scan.ts", ".minsky/rules/hook-observers.mdc"],
       "stratum": "registry",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -815,6 +923,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -845,6 +958,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -873,6 +990,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -903,6 +1025,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -928,13 +1054,22 @@
     },
     {
       "guardName": "compile-check",
-      "description": "Blocks a commit where any compile target's generated output is out of sync with its source.",
+      "description": "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder).",
       "failureClasses": ["broken-main"],
-      "provenance": ["src/hooks/pre-commit.ts", "src/hooks/compile-check-targets.test.ts"],
+      "provenance": [
+        "src/hooks/pre-commit.ts",
+        "src/hooks/compile-check-targets.test.ts",
+        "src/hooks/compile-check.test.ts"
+      ],
       "stratum": "precommit",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -962,6 +1097,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -989,6 +1129,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1019,6 +1164,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -1047,6 +1196,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -1077,7 +1230,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1098,6 +1255,76 @@
       "sourceFile": "coverage-claim-path-detector"
     },
     {
+      "guardName": "criterion-reconciliation-scan",
+      "description": "Records when a spec write EXPLAINS that a Success Criterion or Acceptance Test is unmet — \"is not satisfied\", \"cannot be satisfied\", \"unsatisfiable\" — names that criterion, and leaves the criterion's own normative text untouched in the same revision. Fires at the spec-WRITE seam, one round earlier than the reviewer that caught this four times in eight days (mt#4038, mt#4162, mt#4320; mt#4076 wrote only to the PR body and never reaches this seam). Both halves of the join are sections of the SAME document, so it needs no database and no transcript. Unlike its seam siblings it IS on ADR-024's ladder and says so: the discharging action is structural but cannot be the trigger, so the nominating half is a phrase set by necessity — Rung 1 only, and a recall bound is answered by a rung climb rather than a widened list. Record-only at ship; the evaluation stream carries the miss denominator.",
+      "failureClasses": ["unfounded-claim"],
+      "provenance": [
+        ".minsky/hooks/criterion-reconciliation-scan.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "criterion-reconciliation-scan"
+    },
+    {
+      "guardName": "cross-turn-hedge-detector",
+      "description": "Records a claim the agent HEDGED in an earlier turn and then restated as fact in a later one, with no tool call naming that subject in between. Gives claim-confidence.mdc's warrant vocabulary a falsifier — until now nothing matched on it. Subjects are decidable entity refs only; the hedge turn's OWN lookup is deliberately not counted as resolving, since it is usually what produced the hedge. Log-only.",
+      "failureClasses": ["unfounded-claim"],
+      "provenance": [
+        ".minsky/hooks/cross-turn-hedge-detector.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "cross-turn-hedge-detector"
+    },
+    {
       "guardName": "denier",
       "description": "Not an interceptor. A synthetic name from a deny-path scenario in a hand-rolled live-verification harness that wrote into the REAL fire log; it corresponds to no enforcement point in this repo.",
       "failureClasses": ["blind-enforcement"],
@@ -1107,6 +1334,11 @@
       "note": "No source module exists — a fixture name corresponds to no enforcement point, so the oracle's declaration is the only honest pointer. mt#3756 incident, 2026-08-03. The contained replacement is `scripts/run-dispatcher-scenario.ts`, which runs the real dispatcher against synthetic registrations inside an isolated state dir. These records skew override counts and deny-rate distributions until they are purged.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Dispatcher test fixtures (`denier`, `first-guard`, `second-guard`, `overridden-guard`, `mt3612-live-rewrite`), not production interceptors. A canary over a fixture verifies the test harness rather than any enforcement the operator relies on, and the fixtures are already exercised directly by `dispatcher.test.ts`.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": null,
@@ -1130,6 +1362,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1157,6 +1394,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -1184,7 +1426,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1217,6 +1463,11 @@
       "filenameNote": "Named for the event, not an intervention — it delegates, and the family filters must read its delegates rather than this entry.",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "A dispatcher entry point, not a guard. It routes to the registered guards and records their fire-log rows under the ROUTED guard's name (`dispatcher.ts:1089`), so a canary keyed to this name would assert on a name nothing ever writes. The routing itself is what the 73 passing canaries exercise on every run.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1248,6 +1499,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Dispatcher entry point for the Stop event — same reason as `dispatch-pretooluse`: it records under the routed guard's name, never its own.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "Stop",
@@ -1279,6 +1535,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Dispatcher entry point for UserPromptSubmit — same reason as `dispatch-pretooluse`. Note mt#3531 reports this entry point's own e2e canaries failing on main; that is a defect in an EXISTING end-to-end canary, not evidence that a per-name canary is feasible here.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -1298,6 +1559,38 @@
       "sourceFile": "dispatch-userpromptsubmit"
     },
     {
+      "guardName": "doc-task-id-check",
+      "description": "Blocks a commit that adds a task-ID citation to a README, DEPLOY.md or docs/ file, which should describe current behavior rather than point at the task that produced it.",
+      "failureClasses": ["corrupt-record"],
+      "provenance": ["src/hooks/pre-commit.ts", "src/hooks/doc-task-id-detector.ts"],
+      "stratum": "precommit",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "pre-commit",
+      "pointSource": "stratum",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": null
+    },
+    {
       "guardName": "dockerfile-bun-build-regen",
       "description": "Keeps the Dockerfile's bun-build invocation in sync with the build configuration.",
       "failureClasses": ["broken-main"],
@@ -1306,6 +1599,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1333,6 +1631,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1360,6 +1663,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -1387,7 +1695,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -1416,6 +1728,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1441,13 +1757,17 @@
     },
     {
       "guardName": "duplicate-check-search-provenance",
-      "description": "Records whether the search a `Duplicate check:` line claims to have run was actually run in the turn, and injects when it was not.",
+      "description": "Records whether the search a `Duplicate check:` line claims to have run was actually run in the turn, and injects when it was not. When the record NAMES its query, that query is compared against the session's actual search arguments (mt#4975); when it only claims a search without quoting one, any search discharges it.",
       "failureClasses": ["duplicate-work", "unfounded-claim"],
       "provenance": [".minsky/hooks/duplicate-check-search-provenance.ts"],
       "stratum": "registry",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1483,6 +1803,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1510,6 +1835,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1541,6 +1870,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1569,6 +1902,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1596,6 +1934,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1626,6 +1969,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1654,6 +2001,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1682,6 +2034,11 @@
       "note": "No source module exists — a fixture name corresponds to no enforcement point, so the oracle's declaration is the only honest pointer. mt#3756 incident, 2026-08-03. The contained replacement is `scripts/run-dispatcher-scenario.ts`, which runs the real dispatcher against synthetic registrations inside an isolated state dir. These records skew override counts and deny-rate distributions until they are purged.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Dispatcher test fixtures (`denier`, `first-guard`, `second-guard`, `overridden-guard`, `mt3612-live-rewrite`), not production interceptors. A canary over a fixture verifies the test harness rather than any enforcement the operator relies on, and the fixtures are already exercised directly by `dispatcher.test.ts`.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": null,
@@ -1708,6 +2065,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1739,7 +2100,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -1761,13 +2126,18 @@
     },
     {
       "guardName": "guard-events-ingest-on-session-end",
-      "description": "Runs one guard-events ingest tick at SessionEnd so the guard and calibration exhaust becomes queryable promptly. Latency only — SessionEnd does not fire on `/exit`, `/clear` or a kill, so the cockpit's periodic sweep is the layer that makes ingest complete.",
+      "description": "Runs one guard-events ingest tick at SessionEnd so the guard and calibration exhaust becomes queryable promptly. Latency only — SessionEnd never fires on a crash or kill and is unmeasured for `/exit` (it does fire on `/clear`; mt#2313), so the cockpit's periodic sweep is the layer that makes ingest complete.",
       "failureClasses": ["lost-signal"],
       "provenance": [".minsky/hooks/guard-events-ingest-on-session-end.ts"],
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "SessionEnd",
@@ -1800,6 +2170,10 @@
       "filenameNote": "Named `*-detector` but its declared effect is `additionalContext` (injector) — it injects, it does not record.",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -1820,6 +2194,41 @@
       "sourceFile": "guard-health-escalation-detector"
     },
     {
+      "guardName": "handoff-at-work-boundary",
+      "description": "Records context fill at a WORK BOUNDARY — a merge, a PR landing, a status_set to DONE — and whether a trigger at the pre-registered 650K threshold would have fired. Auto-compaction is resource-triggered, so it fires at the point of maximum re-upload and lands mid-narrative; a boundary is where a handoff would be cheap. Adds the boundary conjunction to context-fill-gauge's reading, which forces a LOWER threshold because boundaries are sparse. Log-only: it records and acts on nothing.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/handoff-at-work-boundary.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "handoff-at-work-boundary"
+    },
+    {
       "guardName": "hook-permission-check",
       "description": "Verifies every generated hook file is executable, since a hook without the execute bit silently never runs.",
       "failureClasses": ["broken-main", "blind-enforcement"],
@@ -1828,6 +2237,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1855,6 +2269,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -1882,6 +2301,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -1910,6 +2333,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -1938,6 +2365,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -1966,6 +2397,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -1994,6 +2429,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -2022,6 +2461,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -2050,6 +2493,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2078,6 +2526,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -2108,6 +2561,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "Stop",
@@ -2139,6 +2596,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Writes no fire-log record by design per ADR-028 D1/D7(5), stated in its own docblock at `.minsky/hooks/linkify-message-display.ts:67`; it keeps a separate `linkify-fire-log.jsonl`. Its contract is a rewritten message rather than a decision, so there is no allow/deny/inject outcome for `expects` to assert.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "MessageDisplay",
@@ -2166,6 +2628,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Narrow trigger — it fires only inside a `/loop` preflight on a merge call, a context a synthetic input cannot reconstruct without standing up the loop harness. Reason carried over from `docs/architecture/evaluation-loop-fire-log.md`.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2194,6 +2661,10 @@
       "filenameNote": "Named `*-detector` but its declared effect is `additionalContext` (injector) — it injects, it does not record.",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -2222,6 +2693,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -2250,6 +2725,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -2278,6 +2758,11 @@
       "note": "Last seen 2026-07-29. No source module exists — the step was split into its two successors, so the oracle's declaration is the only honest pointer.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Retired entities kept in the catalog so historical fire-log and canary rows still resolve to a name. There is no live mechanism to exercise. `policy-coverage` was retired by mt#4197 and its `guard_canary_runs` rows predate that; `unit-tests` and `migration-guard-and-duplicate-content-check` were superseded by successor steps.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -2305,6 +2790,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -2332,6 +2822,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -2360,6 +2855,11 @@
       "note": "No source module exists — a fixture name corresponds to no enforcement point, so the oracle's declaration is the only honest pointer. mt#3756 incident, 2026-08-03. The contained replacement is `scripts/run-dispatcher-scenario.ts`, which runs the real dispatcher against synthetic registrations inside an isolated state dir. These records skew override counts and deny-rate distributions until they are purged.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Dispatcher test fixtures (`denier`, `first-guard`, `second-guard`, `overridden-guard`, `mt3612-live-rewrite`), not production interceptors. A canary over a fixture verifies the test harness rather than any enforcement the operator relies on, and the fixtures are already exercised directly by `dispatcher.test.ts`.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": null,
@@ -2386,6 +2886,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -2417,6 +2921,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2445,6 +2953,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -2475,6 +2988,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2503,6 +3020,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -2522,6 +3044,70 @@
       "sourceFile": null
     },
     {
+      "guardName": "operator-deferral-artifact-surface-pr",
+      "description": "The PR-body half of the operator-deferral evaluation: records a deferral written into a PR body at create or edit time — the surface `user-preferences.mdc §Probe before deferring` names FIRST, and the one the detector's chat-prose and AskUserQuestion surfaces structurally could not read.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/operator-deferral-detector.ts"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "operator-deferral-detector"
+    },
+    {
+      "guardName": "operator-deferral-artifact-surface-spec",
+      "description": "The task-spec half of the same evaluation: records a deferral written into a spec via `tasks_spec_patch`. Split from its PR-body twin only because a guard's matcher tokens must be filed under the registry family that owns them.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/operator-deferral-detector.ts"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "operator-deferral-detector"
+    },
+    {
       "guardName": "operator-deferral-ask-surface",
       "description": "The `AskUserQuestion` half of the operator-deferral evaluation: records option labels that defer an action the agent could have probed for itself.",
       "failureClasses": ["lost-signal"],
@@ -2530,6 +3116,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2561,6 +3151,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -2590,6 +3184,11 @@
       "note": "No source module exists — a fixture name corresponds to no enforcement point, so the oracle's declaration is the only honest pointer. mt#3756 incident, 2026-08-03. The contained replacement is `scripts/run-dispatcher-scenario.ts`, which runs the real dispatcher against synthetic registrations inside an isolated state dir. These records skew override counts and deny-rate distributions until they are purged.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Dispatcher test fixtures (`denier`, `first-guard`, `second-guard`, `overridden-guard`, `mt3612-live-rewrite`), not production interceptors. A canary over a fixture verifies the test harness rather than any enforcement the operator relies on, and the fixtures are already exercised directly by `dispatcher.test.ts`.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": null,
@@ -2613,6 +3212,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Its `tasks_create` duplicate-child path (`runTasksCreateGuardInner`) resolves its decision via an internal `switch` with no return value bubbled to the call site, so there is no injectable decision function to call. Attributing an outcome would require restructuring that void return into a decision-returning one — a larger change than a canary declaration. Reason carried over from `docs/architecture/evaluation-loop-fire-log.md`. Note its embedding-backed sibling `standalone-duplicate-matcher` (`parallel-work-guard-standalone.ts`) IS separately instrumented and is ruled pending.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2641,6 +3245,11 @@
       "note": "Retired 2026-08-16 by mt#4197 (ask#8752). Ran log-only for its entire life and blocked nothing; measured over its 1,760-record log it classified 97.7% of actions 'covered' on incidental keyword matches, and its target problem was postulated from LLM training dynamics rather than observed (mt#1035 cites zero incidents). No source module exists — the oracle's declaration is the only honest pointer. The fire log is append-only history, so its 12,135 records persist under this name permanently.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Retired entities kept in the catalog so historical fire-log and canary rows still resolve to a name. There is no live mechanism to exercise. `policy-coverage` was retired by mt#4197 and its `guard_canary_runs` rows predate that; `unit-tests` and `migration-guard-and-duplicate-content-check` were superseded by successor steps.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2676,6 +3285,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -2704,6 +3318,11 @@
       "note": "The corpus's only entity with an AI classifier — `mechanism: \"model\"`, ADR-024's rung 3. mt#4038 measured that rung as unexercised across the fire-log population, a population this hook is absent from because it never fire-logs.",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -2725,13 +3344,18 @@
     },
     {
       "guardName": "post-session-start",
-      "description": "Labels and colors the iTerm tab for the task a new session is bound to, and writes the session-label state file. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
+      "description": "Labels and colors the iTerm tab for the task a new session is bound to, and appends to the session-label state file; a subagent's session_start writes neither. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
       "failureClasses": ["lost-signal"],
       "provenance": [".minsky/hooks/post-session-start.ts"],
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -2763,6 +3387,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -2796,6 +3424,11 @@
       "note": "No source module exists. UNVERIFIED — description deliberately withheld rather than inferred. `rationalization-review` appears only in `known-guard-names.ts`'s STANDALONE_GUARD_NAMES and in one fire-log record; a repo-wide grep finds no implementing module. Either it is a retired name that belongs in RETIRED_GUARD_NAMES, or its module is named something this search did not reach. Resolve before the catalog renders it as a live interceptor.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Not an interceptor: a corpus NAME for the RFC's periodic rationalization-review pass, carried in `known-guard-names.ts` with `deliberatelyUnauthored: true`, no interception point, no role and no implementing module. There is nothing to invoke.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": null,
@@ -2819,6 +3452,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2855,6 +3492,12 @@
       "note": "Fail-open is a hard contract: it is git-tracked and reaches every dispatched-subagent workspace, so a conversation whose events do not land degrades to UNKNOWN in the cockpit rather than failing a turn.",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Fires on PostCompact, which a canary must simulate rather than observe.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostCompact",
@@ -2883,6 +3526,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "SubagentStop",
@@ -2912,6 +3560,12 @@
       "note": "Ontology §3c calls this the `record(framework)` case, distinct from `record(review)`: nothing in `/calibration-review` consumes it.",
       "provenanceStatus": "implementation",
       "coverageGaps": ["canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "One of the two entities in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": true,
       "undescribed": false,
       "point": "Stop",
@@ -2932,6 +3586,39 @@
       "sourceFile": "record-turn-anchor"
     },
     {
+      "guardName": "release-work-package-claims-on-session-end",
+      "description": "Releases the work-package claims a conversation holds when it ends, by spawning one `tasks release-conversation` call with the SessionEnd payload's session_id and reason. Matches only claims recorded under that conversation's own `conv:` identity — a daemon-scoped `proc:` id is shared across conversations and is left to the lifecycle sweep's staleness backstop. Skips `clear` and `resume`, under which the conversation's claim survives.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/release-work-package-claims-on-session-end.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "SessionEnd",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "constant",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "release-work-package-claims-on-session-end"
+    },
+    {
       "guardName": "require-checks-on-bypass-merge",
       "description": "Denies a bypass merge whose required status checks have not passed.",
       "failureClasses": ["unreviewed-merge"],
@@ -2942,7 +3629,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -2972,7 +3663,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3003,6 +3698,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3032,7 +3731,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3066,7 +3769,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3096,7 +3803,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3126,7 +3837,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3157,6 +3872,12 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "The other entity in the runner's MISSING set — registered with no `canary`, so the registry canary path applies directly.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -3188,6 +3909,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -3213,17 +3938,23 @@
     },
     {
       "guardName": "rules-compile-check",
-      "description": "Blocks a commit where a `.minsky/rules/*.mdc` source changed but its generated outputs did not — the exact gap that ships a rule edit no agent ever reads.",
+      "description": "Retired pre-commit step (Step 9) that ran the legacy `rules compile --check` over CLAUDE.md / AGENTS.md / .claude/rules; those targets moved to `compile-check` at the mt#3058 cutover, which left this a no-op, and mt#2993 deleted the remainder.",
       "failureClasses": ["broken-main"],
-      "provenance": ["src/hooks/pre-commit.ts", "src/hooks/rules-compile-check.test.ts"],
-      "stratum": "precommit",
+      "provenance": [".minsky/hooks/known-guard-names.ts"],
+      "stratum": "retired",
       "subject": "trajectory",
-      "provenanceStatus": "implementation",
+      "note": "Last seen 2026-09-11. Every record after the 2026-07-23 cutover is the no-op shell's unconditional success. No source module exists — the oracle's declaration is the only honest pointer; the fire log is append-only history, so its records persist under this name permanently.",
+      "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Retired entities kept in the catalog so historical fire-log and canary rows still resolve to a name. There is no live mechanism to exercise. `policy-coverage` was retired by mt#4197 and its `guard_canary_runs` rows predate that; `unit-tests` and `migration-guard-and-duplicate-content-check` were superseded by successor steps.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
-      "pointSource": "stratum",
+      "pointSource": "authored",
       "trajectory": null,
       "interventions": [
         {
@@ -3248,6 +3979,11 @@
       "note": "No source module exists — a fixture name corresponds to no enforcement point, so the oracle's declaration is the only honest pointer. mt#3756 incident, 2026-08-03. The contained replacement is `scripts/run-dispatcher-scenario.ts`, which runs the real dispatcher against synthetic registrations inside an isolated state dir. These records skew override counts and deny-rate distributions until they are purged.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Dispatcher test fixtures (`denier`, `first-guard`, `second-guard`, `overridden-guard`, `mt3612-live-rewrite`), not production interceptors. A canary over a fixture verifies the test harness rather than any enforcement the operator relies on, and the fixtures are already exercised directly by `dispatcher.test.ts`.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": null,
@@ -3274,6 +4010,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -3302,6 +4042,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -3329,6 +4074,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "SessionStart",
@@ -3363,6 +4113,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -3399,6 +4153,10 @@
       "filenameNote": "Named `*-detector` but its declared effect is `additionalContext` (injector) — it injects, it does not record. Axis 2 is inject, not record.",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -3430,6 +4188,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3465,6 +4227,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3493,6 +4259,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -3520,6 +4291,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3548,6 +4323,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -3576,6 +4356,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -3604,6 +4389,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -3636,6 +4426,12 @@
       "note": "Live in the fire log (87 records) but ABSENT from `known-guard-names.ts`'s `STANDALONE_GUARD_NAMES` snapshot until mt#4008 added it — so `scripts/audit-fire-log.ts` was reporting a legitimate enforcement point as an actionable unknown, exactly the false-positive failure mode that module's staleness note warns about.",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Embedding-backed (`mechanism: \"embedding\"`), so a canary needs a fixture corpus with stable vectors rather than a single synthetic payload. Feasible, but a different shape from the structural guards — and mem#819 records that this matcher cannot discriminate at the distances real duplicates sit at, which is a tuning question a canary would not settle either way.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3656,34 +4452,6 @@
       "sourceFile": "parallel-work-guard-standalone"
     },
     {
-      "guardName": "stop-at-decision-scan",
-      "description": "Records the silent stop at a ripe decision: a turn whose mutations are all evidence-writes, ending having minted nothing and said nothing. Log-only.",
-      "failureClasses": ["lost-signal"],
-      "provenance": [".minsky/hooks/stop-at-decision-scan.ts", ".minsky/rules/hook-observers.mdc"],
-      "stratum": "registry",
-      "subject": "trajectory",
-      "provenanceStatus": "implementation",
-      "coverageGaps": ["attentionCost", "canary"],
-      "registered": true,
-      "undescribed": false,
-      "point": "Stop",
-      "pointSource": "registry",
-      "trajectory": null,
-      "interventions": [
-        {
-          "type": "record",
-          "audience": "review"
-        }
-      ],
-      "mechanism": "structural",
-      "role": "judge",
-      "coordinateGaps": [],
-      "families": ["detector"],
-      "familyState": "classified",
-      "deliberatelyUnauthored": false,
-      "sourceFile": "stop-at-decision-scan"
-    },
-    {
       "guardName": "substrate-bypass-detector",
       "description": "Injects when a turn makes a commitment, writes retrospective prose, or reaches around the substrate instead of encoding the result in it; the post-merge-instruction leg is log-only.",
       "failureClasses": ["unrecorded-learning", "lost-signal"],
@@ -3695,6 +4463,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -3726,7 +4498,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3754,6 +4530,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "SessionEnd",
@@ -3785,6 +4566,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -3817,6 +4602,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "Stop",
@@ -3849,6 +4638,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "Stop",
@@ -3884,6 +4677,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "Stop",
@@ -3915,6 +4712,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "Stop",
@@ -3950,6 +4751,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "Stop",
@@ -3985,6 +4790,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "Stop",
@@ -4017,6 +4826,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -4045,6 +4859,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -4072,6 +4891,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -4104,6 +4928,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Ruled by mt#5080 rather than extracted. The module is top-level script code with no `import.meta.main` guard, so importing it runs `main()` against stdin; and its decision is the one-line predicate `failedRoots.length > 0` over results that only a state-file read plus a `tsgo --noEmit` subprocess per touched root can produce. A pure extraction of that predicate would pass while every failure mode this hook actually has — binary resolution, the state file, the subprocess — stayed unexercised, and a canary that drives the subprocess is outside the declaration convention (mt#5080 SC2: no subprocess spawn). Same class as `check-branch-fresh`: the real evaluation IS the side effect.",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "SubagentStop",
@@ -4132,6 +4961,11 @@
       "note": "Last seen 2026-07-20. No source module exists — a retired step's implementation is gone by definition, so the oracle's declaration is the only honest pointer. The fire log is append-only history, so its records persist under this name permanently.",
       "provenanceStatus": "declaration-only",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Retired entities kept in the catalog so historical fire-log and canary rows still resolve to a name. There is no live mechanism to exercise. `policy-coverage` was retired by mt#4197 and its `guard_canary_runs` rows predate that; `unit-tests` and `migration-guard-and-duplicate-content-check` were superseded by successor steps.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -4159,6 +4993,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -4190,6 +5029,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",
@@ -4217,7 +5060,11 @@
       "stratum": "standalone",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -4245,6 +5092,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
       "registered": false,
       "undescribed": false,
       "point": "pre-commit",
@@ -4272,6 +5124,12 @@
       "subject": "system",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Records to its own flat state file rather than the guard fire-log, so its shipping state is currently checkable only through that file; a canary is the instrument that would make it checkable from outside.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -4300,6 +5158,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "UserPromptSubmit",
@@ -4331,6 +5193,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -4362,6 +5229,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PreToolUse",
@@ -4393,6 +5265,11 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
       "registered": false,
       "undescribed": false,
       "point": "PostToolUse",
@@ -4424,6 +5301,10 @@
       "subject": "trajectory",
       "provenanceStatus": "implementation",
       "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
       "registered": true,
       "undescribed": false,
       "point": "PreToolUse",

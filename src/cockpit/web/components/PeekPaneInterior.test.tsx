@@ -39,24 +39,25 @@ afterEach(() => {
 const SPEC_TEXT = "Summary paragraph that stands in for a long task spec.";
 
 function stubTaskDetail(): void {
-  globalThis.fetch = mock(async () =>
-    new Response(
-      JSON.stringify({
-        task: {
-          id: "mt#4123",
-          title: "Peek pane interior",
-          status: "IN-PROGRESS",
-          kind: "implementation",
-          tags: [],
-        },
-        spec: `## Summary\n\n${SPEC_TEXT}\n`,
-        parent: null,
-        children: [],
-        deps: { outgoing: [], incoming: [] },
-        actions: [],
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } }
-    )
+  globalThis.fetch = mock(
+    async () =>
+      new Response(
+        JSON.stringify({
+          task: {
+            id: "mt#4123",
+            title: "Peek pane interior",
+            status: "IN-PROGRESS",
+            kind: "implementation",
+            tags: [],
+          },
+          spec: `## Summary\n\n${SPEC_TEXT}\n`,
+          parent: null,
+          children: [],
+          deps: { outgoing: [], incoming: [] },
+          actions: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
   ) as unknown as typeof globalThis.fetch;
 }
 

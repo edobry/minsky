@@ -12,8 +12,9 @@
  */
 
 import { log } from "@minsky/shared/logger";
-import { ValidationError, ResourceNotFoundError, getLoggableErrorSummary } from "../errors/index";
+import { ValidationError, getLoggableErrorSummary } from "../errors/index";
 import { type SessionProviderInterface } from "./types";
+import { resolveSessionByIdOrTask } from "./resolve-session-by-id-or-task";
 import {
   detectRepositoryBackendTypeFromUrl,
   extractGitHubInfoFromUrl,
@@ -242,34 +243,10 @@ export async function mergeSessionPr(
 
   const sessionDB = deps.sessionDB;
 
-  // Resolve session ID
-  let sessionIdToUse = params.session;
-
-  if (params.task && !sessionIdToUse) {
-    const sessionByTask = await sessionDB.getSessionByTaskId(params.task);
-    if (!sessionByTask) {
-      throw new ResourceNotFoundError(
-        `No session found for task ${params.task}`,
-        "session",
-        params.task
-      );
-    }
-    sessionIdToUse = sessionByTask.sessionId;
-  }
-
-  if (!sessionIdToUse) {
-    throw new ValidationError("No session detected. Please provide a session ID or task ID");
-  }
-
-  // Get session record
-  const sessionRecord = await sessionDB.getSession(sessionIdToUse);
-  if (!sessionRecord) {
-    throw new ResourceNotFoundError(
-      `Session "${sessionIdToUse}" not found`,
-      "session",
-      sessionIdToUse
-    );
-  }
+  const { sessionId: sessionIdToUse, sessionRecord } = await resolveSessionByIdOrTask(
+    params,
+    sessionDB
+  );
 
   // CRITICAL SECURITY VALIDATION: Use centralized approval validation
   // This ensures consistent security enforcement across all merge operations

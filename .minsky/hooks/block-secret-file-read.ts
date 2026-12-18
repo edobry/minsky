@@ -69,6 +69,7 @@
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1/D2
 
 import { readInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -1313,9 +1314,7 @@ function cliDumpSpecsFor(hits: SecretReadHit[]): SecretDumpingCliSpec[] {
 
 /** True when the override env var is set to an affirmative value. */
 export function isOverrideSet(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(value);
 }
 
 // ---------------------------------------------------------------------------

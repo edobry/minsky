@@ -6,7 +6,8 @@
  * (or the timeout is reached).
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
 import {
   MinskyError,
@@ -178,8 +179,7 @@ export async function sessionPrChecks(
 ): Promise<ChecksResult> {
   const { sessionDB } = deps;
   const now = deps.now ?? (() => Date.now());
-  const sleep =
-    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep ?? defaultSleep;
   const createBackend = deps.createBackend ?? createRepositoryBackendFromSession;
   const timeoutMs = (params.timeoutSeconds ?? 600) * 1000;
   const intervalMs = (params.intervalSeconds ?? 30) * 1000;
@@ -188,8 +188,8 @@ export async function sessionPrChecks(
   // any setup work runs — so `timeoutSeconds` bounds session resolution and
   // backend construction too, not just the poll loop below. mt#2677 bounded
   // every fetchChecks() call inside the loop to a deadline computed AFTER
-  // setup completed; that left setup itself (resolveSessionContextWithFeedback
-  // and sessionDB.getSession — both unbounded DB round-trips; createBackend's
+  // setup completed; that left setup itself (resolveSessionRecord's
+  // session resolution and getSession — both unbounded DB round-trips; createBackend's
   // GitHubBackend construction is synchronous and was ruled out by reading
   // it) able to hang with no bound and no onProgress reachable at all. The
   // observed incident (PR #2891) sat silent for 1824s against a 900s
@@ -207,18 +207,7 @@ export async function sessionPrChecks(
      * fetchChecks() calls, not a separate unbounded budget.
      */
     async function runSetup(): Promise<{ prNumber: number; backend: RepositoryBackend }> {
-      const resolvedContext = await resolveSessionContextWithFeedback({
-        sessionId: params.sessionId,
-        task: params.task,
-        repo: params.repo,
-        sessionProvider: sessionDB,
-        allowAutoDetection: true,
-      });
-
-      const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-      if (!sessionRecord) {
-        throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-      }
+      const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
       // Require an existing PR
       const prNumber = sessionRecord.pullRequest?.number;

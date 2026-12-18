@@ -61,7 +61,7 @@ export async function stageFilesImpl(
 ): Promise<void> {
   if (files.length === 0) return;
   const workdir = repoPath || process.cwd();
-  const quoted = files.map((f) => `'${f.replace(/'/g, "'\\''")}'`).join(" ");
+  const quoted = files.map(safeShellQuote).join(" ");
   await execAsync(`git -C ${safeShellQuote(workdir)} add -- ${quoted}`);
 }
 

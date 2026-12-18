@@ -10,9 +10,11 @@ import {
   resolveCompletedTurn,
   resolveParentTranscriptLines,
   resolveParentTranscriptLinesForPath,
+  resolveWriterTranscriptLines,
   readLogTailText,
   sessionHasLoggedKey,
   collectShortIdBindings,
+  windowSlice,
   DEFAULT_MAX_DEDUPE_READ_BYTES,
   type TranscriptLine,
 } from "./transcript";
@@ -702,6 +704,97 @@ describe("resolveParentTranscriptLinesForPath", () => {
 });
 
 // ---------------------------------------------------------------------------
+// resolveWriterTranscriptLines (mt#5108) — the writer's lines, not the parent's
+// ---------------------------------------------------------------------------
+//
+// The provenance guards judge a claim against the runs that back it, and the
+// runs backing a SUBAGENT's write live in its own agent-<id>.jsonl — the file
+// `resolveParentTranscriptLines` above deliberately excludes. Same candidate
+// list, opposite selection.
+
+describe("resolveWriterTranscriptLines", () => {
+  const PARENT_PATH = "/tmp/session-1.jsonl";
+  const WRITER_ID = "a37322f8fd759001b";
+  const WRITER_PATH = `/tmp/session-1/subagents/agent-${WRITER_ID}.jsonl`;
+  const SIBLING_PATH = "/tmp/session-1/subagents/agent-ad6f00096d8a7a4d7.jsonl";
+  const parentLines = [userPrompt("orchestrate"), assistantText("dispatching")];
+  const writerLines = [userPrompt("implement mt#4029"), assistantText("ran format:check")];
+
+  test("no agent id -> the parent's lines, untouched, and nothing is parsed", () => {
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("parseTranscriptFn must not be called for a main-thread write");
+    };
+    const resolved = resolveWriterTranscriptLines(
+      undefined,
+      [PARENT_PATH, WRITER_PATH],
+      parentLines,
+      poisoned
+    );
+    expect(resolved.source).toBe("parent");
+    // The SAME array, not a copy — SC2's byte-identical main-thread behaviour.
+    expect(resolved.lines).toBe(parentLines);
+  });
+
+  test("agent id present -> ITS per-agent file, parsed alone, never a sibling's", () => {
+    const parseTranscriptFn = (path: string): TranscriptLine[] => {
+      expect(path).toBe(WRITER_PATH);
+      return writerLines;
+    };
+    const resolved = resolveWriterTranscriptLines(
+      WRITER_ID,
+      [PARENT_PATH, SIBLING_PATH, WRITER_PATH],
+      parentLines,
+      parseTranscriptFn
+    );
+    expect(resolved.source).toBe("writer");
+    expect(resolved.lines).toBe(writerLines);
+  });
+
+  test("agent id present but no matching candidate -> writer-missing, NOT the parent", () => {
+    // The fallback that must not exist: judging a subagent's write against the
+    // parent is the pre-mt#5108 miss, and returning the parent here would put
+    // it back under a verdict. The caller records `skipped` instead.
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("nothing to parse when the writer's file is absent");
+    };
+    const resolved = resolveWriterTranscriptLines(
+      WRITER_ID,
+      [PARENT_PATH, SIBLING_PATH],
+      parentLines,
+      poisoned
+    );
+    expect(resolved.source).toBe("writer-missing");
+    expect(resolved.lines).toEqual([]);
+  });
+
+  test("the match is directory-qualified — a same-named file outside subagents/ is not the writer", () => {
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("a bare-basename match must not be parsed");
+    };
+    const resolved = resolveWriterTranscriptLines(
+      WRITER_ID,
+      [PARENT_PATH, "/elsewhere/agent-a37322f8fd759001b.jsonl"],
+      parentLines,
+      poisoned
+    );
+    expect(resolved.source).toBe("writer-missing");
+  });
+
+  test("an agent id that is a PREFIX of another's does not match the longer file", () => {
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("a prefix must not select a different agent's file");
+    };
+    const resolved = resolveWriterTranscriptLines(
+      "a37322f8",
+      [PARENT_PATH, WRITER_PATH],
+      parentLines,
+      poisoned
+    );
+    expect(resolved.source).toBe("writer-missing");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // readLogTailText / sessionHasLoggedKey (mt#3003) — shared dedup helpers
 // ---------------------------------------------------------------------------
 
@@ -1097,5 +1190,71 @@ describe("collectShortIdBindings (mt#4160)", () => {
       ),
     ] as never);
     expect(bindings.get("mem#1041")).toBe("536e44cb-7234-4f7a-a7f2-bef92ef1371d");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// windowSlice (mt#4701) — the trailing-turn window, hoisted from
+// pre-narration-detector.ts so a second consumer need not copy it.
+// ---------------------------------------------------------------------------
+
+describe("windowSlice", () => {
+  const threeTurns = (): TranscriptLine[] => [
+    userPrompt("turn 1"),
+    assistantText("a1"),
+    userPrompt("turn 2"),
+    assistantText("a2"),
+    userPrompt("turn 3"),
+    assistantText("a3"),
+  ];
+
+  test("returns the trailing N turns including the current one", () => {
+    const sliced = windowSlice(threeTurns(), 2);
+    expect(extractLastUserMessage(sliced)).toBe("turn 3");
+    expect(sliced).toHaveLength(4);
+    expect(findRealPromptIndices(sliced)).toHaveLength(2);
+  });
+
+  test("a window of 1 keeps only the current turn", () => {
+    expect(findRealPromptIndices(windowSlice(threeTurns(), 1))).toHaveLength(1);
+  });
+
+  test("a window larger than the transcript yields the whole transcript", () => {
+    const lines = threeTurns();
+    expect(windowSlice(lines, 99)).toHaveLength(lines.length);
+  });
+
+  test("tool_result lines do not split a turn", () => {
+    // The mt#2255 boundary rule: a tool_result is role=user but is not a prompt, so
+    // a turn spanning several tool round-trips stays one turn.
+    const lines: TranscriptLine[] = [
+      userPrompt("turn 1"),
+      assistantText("a1"),
+      userPrompt("turn 2"),
+      assistantText("calling"),
+      toolResult("t1"),
+      assistantText("more"),
+      toolResult("t2"),
+      assistantText("done"),
+    ];
+    const sliced = windowSlice(lines, 1);
+    expect(findRealPromptIndices(sliced)).toHaveLength(1);
+    expect(sliced).toHaveLength(6);
+  });
+
+  test("an empty transcript yields an empty slice", () => {
+    expect(windowSlice([], 3)).toEqual([]);
+  });
+
+  test("a non-positive window collapses to the LAST turn — the documented sharp edge", () => {
+    // Not the safe direction, and pinned deliberately rather than fixed. `boundaries
+    // >= windowTurns` is satisfied by the first boundary found walking backwards, so
+    // 0 and negatives return one turn, not the whole transcript. Behaviour is
+    // verbatim from the pre-narration original so the pending migration stays a
+    // deletion; callers pass >= 1, and this test is what stops a future reader from
+    // "fixing" it without noticing that it changes the other consumer.
+    const lines = threeTurns();
+    expect(findRealPromptIndices(windowSlice(lines, 0))).toHaveLength(1);
+    expect(findRealPromptIndices(windowSlice(lines, -5))).toHaveLength(1);
   });
 });

@@ -7,12 +7,14 @@
 - **Runtime**: Bun (not Node.js)
 - **Type checking**: Automated by hooks (`tsgo`). Use `mcp__minsky__validate_typecheck` for explicit checks. **Never run `bun run tsc` manually.**
 - **Lint**: Automated by hooks. Use `mcp__minsky__validate_lint` for explicit checks.
-- **Tests**: `bun scripts/run-tests-gated.ts` — the full suite, and the ONLY invocation that
+- **Tests**: `bun scripts/run-tests-gated.ts` — the full suite, and the ONLY local invocation that
   fail-closes on a truncated run. Do NOT hand-type `bun test <directories>` for a broad run:
   passing `./src` recurses into `src/mcp`, which triggers a Bun 1.2.21 defect that silently
   stops the runner mid-stream and exits **0 with no summary at all** — a green signal backed by
   zero executed tests (mt#2632; mechanism in `docs/testing-patterns.md`). The gated runner is
-  what `.husky/pre-push` and CI already use: it runs `scripts/run-tests-main.ts` (explicit file
+  what `.husky/pre-push` uses (CI runs the same two file sets as separate steps, the main list
+  through `scripts/run-tests-main-sharded.ts`: one process per core, each held to the same
+  missing-summary check): it runs `scripts/run-tests-main.ts` (explicit file
   list walked from that file's `ROOTS` — `src/`, `packages/`, the gated `tests/` subdirectories,
   and `scripts/` since mt#1084 — with `src/mcp/**` excluded) then
   `scripts/run-tests-mcp-isolated.ts` (each `src/mcp` file in its own process), and treats a
@@ -351,8 +353,12 @@ answers (mt#3985)`.
 
 When the principal's subject is **your own communication** — too long, wrong register, "why are you
 talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
-**Any live advisory loses to the principal's words** (the deferral detectors push toward action; a
-concision complaint asks for none). Incident + mechanics:
+**A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
+X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
+only what the message also asks to change. **A message that arrives mid-turn, beside a tool
+result, carries the same weight as one that opens a turn.**
+**Any live advisory loses to the principal's words** (the deferral detectors push toward action;
+a question asks for none). Incident + mechanics:
 `docs/rules-rationale/communication-contract.md §A message about how you are communicating`.
 
 ## The channel model
@@ -478,12 +484,8 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-Also pass `forceImmediate: true`, but understand it as a **separate, independent** setting: the
-two fields do different jobs and neither gates the other. `severity` controls whether the
-principal is NOTIFIED; `forceImmediate` controls whether the ask waits for the next service
-window before landing in the inbox. A severity ask without `forceImmediate` still notifies
-immediately — you just get an inbox entry that is queued when the principal goes looking for it.
-Set both: the notification should not lead to an ask that is not there yet.
+**`forceImmediate` is a stored no-op** — every ask lands in the inbox at creation. It is still
+accepted, so a call passing it does not fail.
 
 **What the substrate guarantees**, so you neither repeat nor second-guess it: exactly one
 notification per ask (the claim is a conditional write, so a repeat create or a later edit cannot
@@ -495,15 +497,8 @@ failure never fails ask creation — the ask is the decision record.
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
 inbox.
 
-**The marker now ROUTES, not just notifies (mt#3851).** This paragraph used to warn that marking
-a non-operator-routed ask is inert — the notification fires only for operator-routed asks. That
-warning described a defect, not a design: `severity: "incident"` set a flag the router read to
-skip its policy phase and then ignored when picking a target, so five of the seven kinds
-(`capability.escalate`, `stuck.unblock`, `information.retrieve`, `coordination.notify`,
-`quality.review`) went to a subagent / retriever / peer / reviewer and no human was ever reached
-— which is the opposite of what the marker is for. The router now forces `operator` + inbox for
-EVERY kind carrying the marker, so there is no longer such a thing as a marked-but-unroutable
-ask. Pick the kind that fits the question; the marker decides who sees it.
+**The marker ROUTES, not just notifies.** The router forces `operator` + inbox for every ask kind
+carrying it. Pick the kind that fits the question; the marker decides who sees it.
 
 **Dedupe carve-out — now the only transport judgment left to you.** When the principal is
 actively responding in the same conversation, a notification is redundant; omit the marker and
@@ -512,9 +507,8 @@ walked-away case. Do not omit it merely because the principal spoke recently —
 recurrence the last message was 39 minutes earlier, which is the walked-away case, not an active
 exchange.
 
-An ask on default routing (`serviceStrategy: deadline-bound`, `transport: inbox`) is not an
-escalation — it lands in the chat log and the inbox, both of which the principal has to go look
-at. Originating incidents: mt#3433 and mem#779 — a correctly diagnosed, correctly filed,
+An ask on default routing (`transport: inbox`) is not an escalation — it lands in the chat log
+and the inbox, both of which the principal has to go look at. Originating incidents: mt#3433 and mem#779 — a correctly diagnosed, correctly filed,
 correctly severity-reported incident still cost ~4h of avoidable downtime because no
 notification was sent. Full detail:
 `docs/rules-rationale/communication-contract.md §Severity transport binding`.
@@ -569,7 +563,7 @@ Full cross-reference index:
 
 # Compact Instructions
 
-When compacting, preserve: current task ID and the workspace session path (the `session_start` clone dir), file paths being edited, architectural decisions made in this conversation, test failure details, and the current plan. Drop: full tool outputs (keep summaries), resolved debugging steps, verbose error messages already fixed.
+When compacting, preserve: current task ID and the workspace session path (the `session_start` clone dir), file paths being edited, architectural decisions made in this conversation and the warrant each rests on (`claim-confidence.mdc`), test failure details, causes ruled out and what ruled them out, and the current plan. Drop: full tool outputs (keep summaries), debugging steps whose conclusion is now recorded outside the conversation, verbose error messages already fixed.
 
 # Decision Defaults
 
@@ -667,6 +661,17 @@ which is the growth the consolidation exists to stop.
 - **Generated-file edit** — edits to generated files. `MINSKY_FORCE_EDIT_GENERATED`.
 - **Branch-freshness** — commit/PR whose diff OVERLAPS main's new commits (mt#3484: ahead-count alone no longer blocks; a failed overlap probe fails closed). `MINSKY_SKIP_FRESHNESS`.
 - **Bundle-boot smoke** — merge w/o smoke pass. `MINSKY_SKIP_BUNDLE_SMOKE`.
+- **typecheck-infra red** (mt#4950) — a merge whose HEAD has `typecheck-infra` CONCLUDED
+  non-success. Same file and the same shared `check-runs` response as bundle-boot smoke, one
+  check name over, and **deliberately narrower than it**: it denies ONLY on an explicit
+  non-success conclusion — absent, pending and an unparseable API response all PASS, where the
+  bundle gate denies on all four. The measured finding was PRs merging over a RED check
+  (`infra/` silently untypechecked), not a webhook miss, so denying on absence would add a
+  merge-stopper for a failure this never measured. A red X here means NO COVERAGE rather than a
+  type error — the job dies in `pulumi install` before `tsgo` runs — and the denial says so,
+  because the job name implies the opposite. Branch protection would be the more general home
+  (`evaluateRequiredChecksStatus` already reads it) and is NOT used: `forge_branch_protection_get`
+  returns `Resource not accessible by integration` for the App token. `MINSKY_SKIP_TYPECHECK_INFRA`.
 - **Required-checks** — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
 - **Merge-review REQUEST_CHANGES override** — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
 - **Execution-evidence** — new tests/scripts w/o evid (BLOCKS). `[unverified-tests]`. Five log-only calibration surfaces ride along. Four have their own override; the fifth, consumer-account (mt#4493), deliberately has NONE — a log-only surface has no decision to bypass, and minting a 100th `MINSKY_*` name is what ADR-028 D3 exists to stop, so `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge` covers it. It fires when a diff REMOVES a signal-producing call (`process.exit(`, `.emit(`, `.close(`, a state-file write) under `src`/`packages`/`cockpit-tray` and the body carries no `Consumer account:` section naming what consumed it and what replaces it; the finding is the missing account, never the removal, which is often right. The only surface reading diff HUNKS rather than the file list, so it alone makes a second `gh api` call — prefiltered to PRs touching a scanned root. `scripts/` is out: a one-shot script's exit is its own status code, supervised by nobody. The four with overrides: per-AT `MINSKY_SKIP_AT_COVERAGE`, per-criterion `MINSKY_SKIP_SC_COVERAGE`, test-first `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (mt#3244 — a bugfix-shaped PR MODIFYING an existing test must record a negative control: the test observed FAILING pre-fix), and render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (mt#2421 — a PR touching a user-facing render path should carry a URL or image the principal can open; trigger is test-INDEPENDENT, because mt#3810 shipped an unlooked-at render WITH passing happy-dom tests). The blocking floor covers `.test.tsx`/`.spec.tsx` as of mt#3868 — until then `isTestFile` matched `.ts` only, so none of the 92 cockpit-web test files could reach it. Measured before widening over 699 merged PRs in the prior 60 days: 23 newly in scope, of which **2** would newly have been denied (PRs #2339 and #2253, both lacking the evidence block). 21 of 23 already carried it, which is why this shipped straight to blocking rather than calibration-first.
@@ -680,6 +685,7 @@ which is the growth the consolidation exists to stop.
   indistinguishable. In Markdown-family files an isolated marker inside a fenced block is exempt so
   docs can quote one, but a COMPLETE block fires even fenced.
   `MINSKY_SKIP_CONFLICT_MARKER_CHECK`.
+- **Doc task-ID** (mt#5268) — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`, with no document-type exclusions. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
 - **False `[no-deploy-impact]` claim** (mt#4397) — a COMMIT-MSG hook, not pre-commit: git gives the
   message only to `commit-msg`, which also runs AFTER the regeneration-and-re-stage steps, so the
   staged set it reads is the one that ships. Denies when the message asserts the tag and
@@ -823,8 +829,8 @@ expensive", because an agent proposing work has an interest in its cost reading 
 
 Correct shape: the figure, its assumptions, and its sensitivity, then stop — *"$100/month, assuming
 ~2,000 input tokens per call; ±50% on that moves it to $50–$150."* Compare only to another MEASURED
-figure ("~1/6th of the reviewer's current bill"), never to a threshold you invented. When the cost
-is decision-relevant, surface it with the decision it bears on and ask; do not pre-resolve it.
+figure ("~1/6th of the reviewer's current bill"), never to a threshold you invented. When any
+trigger below fires, surface the cost with the decision it bears on and ask; do not pre-resolve it.
 **A relayed verdict is still a verdict** — an advisor saying "self-financing" is that agent's
 judgment, and repeating it unmarked adopts it (`claim-confidence.mdc §A relayed claim is never
 verified`).
@@ -832,7 +838,47 @@ verified`).
 This does not weaken `communication-contract.mdc §Judgment calls are load-bearing`: that governs a
 call you HAD to make and must surface; this governs one that was never yours. Reservation:
 `principal-context.mdc §Decisions Eugene reserves` (vendor commitments), applied to spend at
-mem#625. Incident: mt#4564 (2026-08-25).
+mem#625. Incidents: mt#4564 (2026-08-25), mt#5019 (2026-09-05).
+
+#### When to ask: enumerated triggers, because "decision-relevant" is self-assessed
+
+This clause used to read *"when the cost is decision-relevant, ask."* **That is a predicate the
+agent about to overspend evaluates about itself**, and it fails the way
+`communication-contract.mdc §Severity pierces the register` already says its own predicate fails:
+*"severity is not agent self-assessed."* Neither is this. **Ask when ANY of these holds, whatever
+your reading of relevance:**
+
+- **(a) A non-metered path may cover the same work** — a subscription, an already-paid plan, an
+  in-repo gateway. **Look before you bill**, and ask when the look finds one. Having looked and
+  found none is a passing answer; not having looked is not. Check at decision time rather than
+  trusting what is written here or in a memory — a vendor's billing terms change, and this rule
+  cannot track them.
+- **(b) The spend follows from a design choice YOU made**, rather than one the task specified. The
+  task asked for an outcome; the price tag on the means is yours, and so is surfacing it.
+- **(c) The spend is avoidable by accepting a documented residual** — a limitation the artifact
+  already has somewhere to record. If the free version of the work ships with one more line in a
+  known-limitations list, that is a trade the principal makes.
+
+**Zero marginal cost is a different KIND of cost, not a smaller one.** Work absorbed by a plan
+already paid for and work that mints a new charge are not two points on one scale — so "$8 is
+small" answers the wrong question when the alternative is $0. Say which kind before you say how
+much.
+
+**Write the purchase sentence, both halves.** A price with no benefit beside it can only be felt,
+and small numbers feel affordable: *"$X buys <this>; $0 buys <that>."* Write both and the sentence
+often answers itself — in mt#5019's case the metered path bought one documented residual in place
+of another, which is not something a price alone would have shown.
+
+**Consent to an OUTCOME is not consent to a MEANS with a price.** *"The principal proposed this
+task"* authorizes the result, not a resource commitment they never saw — the same split
+`/plan-task` draws when it says selecting an option endorses its LABEL, not a side-commitment
+buried in the preview text. If the price was not in what they agreed to, their agreement does not
+cover it.
+
+**Standing preference, stated by the principal twice:** *"use the subscription if possible"*
+(2026-07-13, mem#618) and *"you really should have been using the Claude subscription"*
+(2026-09-05). Prefer the non-metered path; when only the metered one is available, that is the
+choice to surface.
 
 ## Escalation packaging
 
@@ -1374,17 +1420,21 @@ Recipes + leak-containment runbook: same doc, `§Secret-bearing output`.
 three-way overload of "session". Stage-1 convention — NEW code, docs, UI copy only; does NOT
 rename the existing `session_*` tool/API surface (stage 2, mt#2527, separately scheduled).
 
-## The three senses
+## The four senses
 
 | Term (use this) | What it names | Old/ecosystem name | Example surface |
 | --- | --- | --- | --- |
 | **workspace** | The Minsky per-task isolated git-clone + branch (`SessionRecord`, `~/.local/state/minsky/sessions/`, ~59 `session_*` tools) | "session" | cockpit `/agents/:id` detail page (workspace-session id-space) |
 | **conversation** | A harness chat (Claude Code conversation UUID, `agent_session_id`, transcripts, `claude --resume`) | "session" (ecosystem-dominant term) | cockpit `/conversation/:id`, `transcripts_*` MCP tools |
-| **transport session** | The MCP client↔server connection (`Mcp-Session-Id`) | "session" (MCP-spec term) | disconnect tracker, `processRole` |
+| **drive** (noun decided 2026-09-11 — ask#11428, ask#12011) | Cockpit subject-surface that spawns/reconnects a harness process across a series of conversations (`DrivenSessionRecord`) | none — new sense | driven-session host |
+| **transport session** — legacy artifact, do not propagate; frozen pending mt#4608 | The MCP client↔server connection (`Mcp-Session-Id`); spec referent retired 2026-07-28 | "session" (MCP-spec term, pre-2026-07-28) | disconnect tracker, `processRole` |
 
-Use **workspace** and **conversation** in new prose, comments, variable/type names, and UI copy.
-Reserve bare **session** for the MCP-transport sense only — the one place it's the authoritative
-external-spec term (`Mcp-Session-Id`) with no better word.
+Use **workspace**, **conversation**, and **drive** in new prose, comments,
+variable/type names, and UI copy. Bare **session** is not a Minsky vocabulary word for any sense
+— it survives only as quoted foreign vocabulary, at four boundaries: harness field names
+(`agent_session_id`, stream-json `session_id`), the frozen `minsky://session/<uuid>` deeplink URI
+type, historical migrations, and the frozen MCP transport artifact (`mcp-session-id` header
+handling, the `McpSessionId` brand — disposition: mt#4608). See ADR-022 §Amendment (2026-09-04).
 
 ## What this rule does NOT change (stage 2 scope, mt#2527)
 
@@ -1414,7 +1464,9 @@ sense it shows, not blend the words.
 
 `docs/architecture/adr-022-session-vs-conversation-terminology.md` · `cockpit-deeplinks.mdc` (the
 `session` URI-type/route divergence this generalizes) · mt#2522 (epic) · mt#2686 (this rule's
-origin) · mt#2527 (stage 2). Full index: `docs/rules-rationale/terminology-workspace-conversation.md`.
+origin) · mt#2527 (stage 2) · mt#4838 (2026-09-04 amendment: transport row retired, drive row
+added) · ask#11428 / ask#12011 (the drive's noun, decided 2026-09-11 as "drive"). Full index:
+`docs/rules-rationale/terminology-workspace-conversation.md`.
 
 # User Preferences
 
@@ -1485,7 +1537,7 @@ Incidents, worked examples, and extended rationale live in
 - **Probe before claiming a shared resource (mt#1965 → mt#1990).** Before recommending or taking action on a shared resource — a task, a branch, a deployed environment, a PR — probe for active claims by other actors. A status of `READY`, an empty PR-list filter, or any other "looks unclaimed" surface only means "no claim is currently visible to me" — not "nobody is working on it." Agents mid-planning or about-to-start surface on no single status read.
 
   **Canonical probe sequence** (run in order; first hit indicates a collision):
-  0. **Presence probe (mt#2562)** — `mcp__minsky__tasks_claims_list taskId:"mt#<id>"` is the cheapest first check: it returns live task-grain presence claims. Treat it as a **signal, not proof** — confirm any hit with probes 1–4. It says *when* to do the forensics, never *who* holds the task: an unfamiliar `actorId` may be your own, and an empty result is "no claim visible," not "nobody." How to read each output without over-reading it: `docs/rules-rationale/user-preferences.md §Reading the presence probe`.
+  0. **Presence probe (mt#2562)** — `mcp__minsky__tasks_claims_list taskId:"mt#<id>"` is the cheapest first check: it returns live task-grain presence claims. Treat it as a **signal, not proof** — confirm any hit with probes 1–4. It says *when* to do the forensics, never *who* holds the task: an unfamiliar `actorId` may be your own, and an empty result is "no claim visible," not "nobody." Since mt#5326 only a write claims: reading or previewing a task does not, nor does a conversation-attributed filer's spec edit just after `tasks_create`. How to read each output without over-reading it: `docs/rules-rationale/user-preferences.md §Reading the presence probe`.
      - **PRECEDENCE when signals disagree: a fresh claim outranks a stale transcript.** A claim says a PROCESS IS RUNNING; the id only labels WHO IT THINKS IT IS, which is what goes stale. So a transcript's mtime tests whether the ID IS TRUSTWORTHY, never whether a peer EXISTS: **an unconfirmable id means "unknown actor", never "no actor."** Redispatching on one is the mt#3086/mt#3958 double-dispatch (mt#3812: refused 2026-08-10, peer then finished the work).
      - **One named cause, not the class (mt#3958):** a dispatched subagent writes to `<session-dir>/subagents/agent-<id>.jsonl`, not the parent's transcript — look there, or message it. An instance of the precedence, which also covers the causes nobody has hit.
      - **Measured, and it misreads in BOTH directions.** The mtime check cannot separate "stale id stamped by a live caller" from "genuinely dead sibling" (mem#952), and a claim can carry ANOTHER conversation's id for YOUR OWN read (mem#1231, measured under control 2026-08-24). So it can hide a peer AND invent one.
@@ -1567,10 +1619,12 @@ Full rationale, family kinship, and origin incident: `docs/rules-rationale/work-
 
 ## Temporary mechanism budget
 
-When a memory entry, skill, doc, or comment encodes a mechanism as **"temporary," "escape hatch," "workaround," "interim,"** or **"until X ships,"** it MUST cite both:
+When a memory entry, skill, rule, spec, or code comment encodes a mechanism as **"temporary," "escape hatch," "workaround," "interim,"** or **"until X ships,"** it MUST cite both:
 
 1. A **tracking task** (the structural fix that retires the mechanism), AND
 2. An **escalation threshold** — a count, time window, or both — at which the mechanism's continued use indicates the temporary framing has failed.
+
+Reader-facing docs (READMEs, `DEPLOY.md`, `docs/**`) carry no task IDs: they state the limitation plainly ("not handled yet: …") and the task system holds the tracking link.
 
 When the threshold is exceeded, surface a reprioritization prompt (escalation packaging per `humility.mdc`) rather than continuing to apply the workaround silently. Memory describing the world is not a substitute for memory acting on it: an "escape hatch fires once a quarter" memory and an "escape hatch fires daily" memory have the same shape unless the budget is encoded.
 
@@ -1605,10 +1659,11 @@ How to apply: `docs/rules-rationale/work-completion.md §Recovery layer spec dis
 
 When a task spec introduces an **event-driven or polling mechanism** — webhook handler, scheduled job, cron, sweeper, watcher, poller — it MUST name the **concrete invocation path**: what starts it, what calls it, how it is wired in.
 
-These fail silently in two shapes, identical from outside: the feature exists, its tests pass, it produces nothing.
+These fail silently in three shapes. The first two are identical from outside: the feature exists, its tests pass, it produces nothing. The third inverts them — the mechanism was working, and a change stops it.
 
 - **Nothing calls it.** No scheduler, no registration, no production callsite — or the only caller is a stub (mt#1618).
 - **It runs; a dependency inside it is dead.** The failure is caught and converted into the same value a legitimately empty result produces — no missing caller to grep for, no error to find (mt#3019, mt#3046).
+- **The change REMOVES the signal a consumer depended on.** The inverse of the first shape, and invisible to it: nothing new is uninvoked — an existing invoker is deleted, or newly guarded so it stops running. A process exit, an emitted event, a closed connection, a state file another process polls: each is rarely only cleanup, and something downstream is usually watching for it. So when a design stops a behavior, enumerate what CONSUMED it before calling the design complete (mt#4493).
 
 **Trigger keywords:** "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler". Never swallow a dependency failure into a "nothing to do" value — log the actual error.
 

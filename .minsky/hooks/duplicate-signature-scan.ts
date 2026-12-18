@@ -57,6 +57,7 @@
 // deny is explicitly NOT in mt#3722.
 
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
 import { CANARY_MODE_ENV } from "./types";
 import type { ToolHookInput } from "./types";
@@ -433,8 +434,7 @@ export function buildSignatureWarning(result: ScanResult): string {
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_DUPLICATE_SIGNATURE_SCAN";
 
 function isOverridden(): boolean {
-  const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(process.env[OVERRIDE_ENV_VAR]);
 }
 
 /**
@@ -479,7 +479,7 @@ export async function run(
   if (process.env[CANARY_MODE_ENV] === "1") {
     return {
       calibration: {
-        ts: new Date().toISOString(),
+        timestamp: new Date().toISOString(),
         sessionId: input.session_id ?? null,
         title,
         tokensTried: [],
@@ -493,7 +493,7 @@ export async function run(
   const result = await scanForSignatureMatches(title, spec);
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     title,
     tokensTried: result.tokensTried.map((t) => `${t.rule}:${t.text}`),

@@ -34,7 +34,10 @@
 // @see .minsky/hooks/duplicate-check-search-provenance.ts — the tasks_create guard
 // @see mem#966 — the incident and the general rule
 
-import type { ToolCallWithResult } from "./transcript";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { ToolCallWithResult, TranscriptLine } from "./transcript";
+import { findToolUseInputsMatching } from "./transcript";
 import { nonFlagOperands, suppliesPattern } from "./command-shape";
 
 // ---------------------------------------------------------------------------
@@ -81,6 +84,186 @@ export const SEARCH_TOOL_NAMES: readonly string[] = [
 /** True when any search tool was invoked in the transcript given. */
 export function sessionRanASearch(toolNames: readonly string[]): boolean {
   return toolNames.some((raw) => SEARCH_TOOL_NAMES.includes(normalizeToolName(raw)));
+}
+
+// ---------------------------------------------------------------------------
+// Discharge: the claimed search's QUERY, not merely its occurrence (mt#4975)
+// ---------------------------------------------------------------------------
+
+/**
+ * The subset of {@link SEARCH_TOOL_NAMES} that carries a natural-language
+ * `query` argument.
+ *
+ * Two of {@link SEARCH_TOOL_NAMES}'s three members are deliberately absent,
+ * for the same reason: they take no query, so there is nothing for a query
+ * comparison to read.
+ *
+ *  - `refs_status` takes `refs`, an id array. A record whose claim is a
+ *    cross-reference rather than a query names no quoted query either, so it
+ *    takes the presence branch — exactly today's behavior, preserved on purpose.
+ *  - `tasks_similar` takes `taskId`: it finds tasks similar to a GIVEN TASK,
+ *    and its schema has no `query` parameter at all. Listing it here would be
+ *    dead weight that reads as coverage — PR #3642 R1 caught it. Verified
+ *    against the tool schema and against 19 live calls in the transcript
+ *    corpus: 16 pass `taskId`, none passes a `query` the boundary would accept.
+ *
+ * So this list is `tasks_search` alone today. It stays a list because the
+ * question is per-tool ("does this one carry a query?"), not a special case.
+ *
+ * See {@link namedQueryWasRun}.
+ */
+export const QUERY_BEARING_SEARCH_TOOLS: readonly string[] = ["tasks_search"];
+
+/**
+ * Verbs that introduce a claimed query, and the window after one in which a
+ * quoted span is read AS that query.
+ *
+ * The window is what makes this a query extractor rather than a quote
+ * extractor, and it is load-bearing. Duplicate-check records quote plenty of
+ * things that are not queries — task titles, verdict prose, criteria. Measured
+ * over the live log (2026-09-04), taking EVERY quoted span misread a record
+ * whose only quote was the prose `"a Class B guarantee trade owned by mt#2718 /
+ * mt#3526, needing a measured before/after and principal sign-off"` as a query
+ * that had never been run, i.e. it manufactured the exact false positive this
+ * guard's stated direction of error forbids.
+ */
+const NAMED_QUERY_VERB_RE =
+  /\b(?:searched|queried|grepped|cross-referenced|ran\s+(?:a\s+)?(?:`?tasks[_.]s(?:earch|imilar)`?|search))\b/gi;
+const QUOTED_SPAN_RE = /"([^"]{10,300})"|“([^”]{10,300})”|`([^`]{10,300})`/g;
+const NAMED_QUERY_WINDOW = 250;
+
+/** Words carrying no discriminating power in a task-search query. */
+const QUERY_STOPWORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "and",
+  "or",
+  "for",
+  "to",
+  "of",
+  "in",
+  "on",
+  "is",
+  "it",
+  "that",
+  "this",
+  "with",
+  "as",
+  "at",
+  "by",
+  "from",
+  "not",
+]);
+
+/**
+ * The record's claimed queries: quoted spans of 3+ words that a search verb
+ * introduces within {@link NAMED_QUERY_WINDOW} characters.
+ *
+ * Returns empty when the record claims a search without quoting one — a common
+ * and legitimate form ("Searched for calibration/telemetry migration
+ * coverage."). An empty result means "nothing to compare", never "no search
+ * was claimed"; the caller falls back to presence rather than flagging.
+ *
+ * **Short spans are deliberately ignored** (PR #3642 R1 asked): a span under 10
+ * characters or 3 words is far more often the tool name — `` `tasks_search` ``
+ * sits immediately before the real query in the sanctioned form — than a query.
+ * Dropping one costs a fallback to the presence branch, which is this guard's
+ * pre-mt#4975 behavior; mis-reading one as a query would flag an author whose
+ * real query ran. Both errors resolve in the safe direction, and the cheaper of
+ * the two is chosen deliberately.
+ */
+export function extractNamedQueries(record: string): string[] {
+  const out: string[] = [];
+  NAMED_QUERY_VERB_RE.lastIndex = 0;
+  let verb: RegExpExecArray | null;
+  while ((verb = NAMED_QUERY_VERB_RE.exec(record)) !== null) {
+    const window = record.slice(verb.index, verb.index + NAMED_QUERY_WINDOW);
+    QUOTED_SPAN_RE.lastIndex = 0;
+    let quoted: RegExpExecArray | null;
+    while ((quoted = QUOTED_SPAN_RE.exec(window)) !== null) {
+      const span = (quoted[1] ?? quoted[2] ?? quoted[3] ?? "").replace(/\s+/g, " ").trim();
+      // A 1-2 word span is the tool name itself (`tasks_search`), not a query.
+      if (span.split(/\s+/).length >= 3 && !out.includes(span)) out.push(span);
+    }
+  }
+  return out;
+}
+
+/** Normalize a query to its discriminating tokens (case, punctuation, stopwords). */
+function queryTokens(query: string): Set<string> {
+  return new Set(
+    query
+      .toLowerCase()
+      .replace(/[^a-z0-9\s#_-]/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length > 2 && !QUERY_STOPWORDS.has(t))
+  );
+}
+
+/**
+ * Fraction of the NAMED query's tokens present in an actual one.
+ *
+ * Deliberately asymmetric — it asks whether the claim is COVERED by a real
+ * call, so an author who refined a query by ADDING terms still discharges at
+ * 1.0. That is the direction that matters: a missed match fires at someone who
+ * did the work.
+ */
+export function queryTokenCoverage(named: string, actual: string): number {
+  const a = queryTokens(named);
+  if (a.size === 0) return 0;
+  const b = queryTokens(actual);
+  let hit = 0;
+  for (const t of a) if (b.has(t)) hit++;
+  return hit / a.size;
+}
+
+/**
+ * Coverage at or above which a named query counts as having been run.
+ *
+ * **Measured, not chosen round** (`decision-defaults.mdc §Thresholds`). Replaying
+ * all 30 `search claim matched a call` records in the live log on 2026-09-04,
+ * 23 named a query and their best-coverage scores were strongly bimodal:
+ *
+ *   21 records at 1.00 — the author quoted the query verbatim
+ *    1 record  at 0.67 — the 19:02:20 incident (queries composed, never run)
+ *    1 record  at 0.33 — a second, independently verified fabrication
+ *
+ * Nothing landed between 0.67 and 1.00, so every threshold in that open band
+ * yields the identical split (2 flagged / 21 cleared) and the value is not
+ * knife-edge. 0.75 is taken at the PERMISSIVE end of the empty band rather than
+ * its midpoint, so that dropping one token from a four-token query still
+ * discharges — again the safe direction.
+ */
+export const NAMED_QUERY_COVERAGE_THRESHOLD = 0.75;
+
+/** Every `query` argument passed to a query-bearing search tool this session. */
+export function sessionSearchQueries(lines: readonly TranscriptLine[]): string[] {
+  const inputs = findToolUseInputsMatching(lines as TranscriptLine[], (raw) =>
+    QUERY_BEARING_SEARCH_TOOLS.includes(normalizeToolName(raw))
+  );
+  return inputs
+    .map((input) => input["query"])
+    .filter((q): q is string => typeof q === "string" && q.trim() !== "");
+}
+
+/**
+ * True when at least one claimed query is covered by at least one actual one.
+ *
+ * A record naming several queries discharges on ANY of them matching: partial
+ * provenance is a record-quality issue, not the fabrication this guard exists
+ * to catch, and flagging it would fire at authors who ran most of what they
+ * wrote.
+ */
+export function namedQueryWasRun(
+  namedQueries: readonly string[],
+  actualQueries: readonly string[]
+): boolean {
+  return namedQueries.some((named) =>
+    actualQueries.some(
+      (actual) => queryTokenCoverage(named, actual) >= NAMED_QUERY_COVERAGE_THRESHOLD
+    )
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -168,6 +351,141 @@ export function taskIdsWithStatusRead(calls: readonly ToolCallWithResult[]): Set
     }
     add(call.input["taskId"]);
   }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Discharge: a claim about what another task's RECORD SAYS (mt#4876)
+// ---------------------------------------------------------------------------
+
+/**
+ * Tool spellings that surface a task's SPEC BODY.
+ *
+ * Deliberately a STRICT SUBSET of {@link STATUS_READ_TOOL_NAMES}, and the
+ * difference is the entire point of the class this serves. That set answers
+ * "was this task's current STATE read?" and correctly counts `tasks_status_get`
+ * and `refs_status`, both of which return a lifecycle position and no prose. A
+ * claim about what a task's record SAYS cannot rest on either.
+ *
+ * The originating incident is exactly this gap, not a hypothetical: on
+ * 2026-09-01 an agent wrote *"consistent with mt#4753 being BLOCKED"* into
+ * mt#4864's spec, sourced from mt#4753's TITLE — whose own text carries the
+ * disclaimer *"(not the same-account case this was filed for)"*. mt#4753's BODY
+ * records the opposite: its premise was falsified 2026-08-29 and its §Experiment
+ * concludes *"No code change is needed for a same-account repo."* A title plus a
+ * status is what `tasks_get` returns without `includeSpec`, and `tasks_get` is in
+ * the status set — so the wider join would have DISCHARGED the claim it exists to
+ * catch. This is `check-task-spec-read.ts`'s own principle applied to a join:
+ * *"A status field says where a task sits in the lifecycle. Only its BODY says
+ * whether it is still worth doing."*
+ *
+ * `tasks_get` appears here too, but conditionally — see {@link taskIdsWithSpecRead}.
+ */
+export const SPEC_CONTENT_READ_TOOL_NAMES: readonly string[] = ["tasks_spec_get", "tasks_get"];
+
+/**
+ * Tool spellings whose call AUTHORS a task's spec body, keyed by the input field
+ * whose presence makes the call a spec write.
+ *
+ * Authorship counts as content engagement for the same reason `specWasAuthored`
+ * credits it in `check-task-spec-read.ts` (mt#2814): writing a spec addressed to a
+ * task id requires having its content in hand, and is at least as strong a signal
+ * as reading it. Without this, a session that amends mt#X's spec and then explains
+ * something by reference to mt#X fires — at an author who demonstrably engaged the
+ * record.
+ *
+ * `tasks_edit` is gated on a spec-writing field rather than counted outright: a
+ * metadata-only edit (`--kind`, `--title`, `--tag`) touches no prose, which mirrors
+ * `editHasSpecContent` in the spec-read guard. `tasks_create` is absent because a
+ * task being born carries no id anyone could have engaged with.
+ */
+const SPEC_AUTHOR_FIELD_BY_TOOL: Readonly<Record<string, readonly string[]>> = {
+  tasks_spec_patch: ["content"],
+  tasks_spec_search_replace: ["replace"],
+  tasks_edit: ["specContent", "spec", "specFile"],
+};
+
+/**
+ * An affirmative flag value, accepting the spellings a flag actually arrives in.
+ *
+ * NOT bare truthiness (PR #3554 R1, BLOCKING). `!input["includeSpec"]` credits any
+ * non-empty string, so `includeSpec: "false"` and `includeSpec: "0"` would both
+ * count as a spec read. The error direction is what makes this worth a helper
+ * rather than a cast: an over-credited read FALSELY DISCHARGES a claim, silencing
+ * the guard on exactly the case it exists to catch, and it does so silently.
+ *
+ * `tasks_edit`'s `--spec` is a boolean flag on the CLI, and a shell-shaped caller
+ * spells booleans as strings, so the string forms are accepted deliberately rather
+ * than defensively — but only the affirmative ones.
+ */
+function isAffirmative(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value === 1;
+  if (typeof value !== "string") return false;
+  const v = value.trim().toLowerCase();
+  return v === "true" || v === "1" || v === "yes";
+}
+
+/**
+ * A spec-writing field that actually carries a spec.
+ *
+ * `!== undefined` is not enough (PR #3554 R1, BLOCKING): `specContent: null` and
+ * `specContent: ""` both pass a presence test while writing no prose, and would
+ * grant content-read credit for a call that engaged nothing. `spec` is the one
+ * boolean member of the set — it opens the spec for an interactive edit — so it is
+ * judged by {@link isAffirmative} rather than by length.
+ */
+function carriesAuthoredSpec(field: string, value: unknown): boolean {
+  if (field === "spec") return isAffirmative(value);
+  return typeof value === "string" && value.trim() !== "";
+}
+
+/**
+ * Task ids whose spec BODY was read or authored in this session.
+ *
+ * Returning a SET, per {@link taskIdsWithStatusRead}'s reasoning: the claim is
+ * about ONE task, and engaging a DIFFERENT task's body is not evidence about it.
+ *
+ * `tasks_get` counts ONLY with a truthy `includeSpec`. That is not defensive
+ * coding — a bare `tasks_get` returns title, status, kind and tags, which is
+ * precisely the surface the originating incident mistook for the record. The MCP
+ * gate and the CLI's `--include-spec` are the same gate, and
+ * `check-task-spec-read.ts` already draws the line in the same place.
+ *
+ * KNOWN RECALL GAP, named rather than guessed at: the CLI spellings
+ * (`minsky tasks spec get …` / `minsky tasks get --include-spec` through `Bash` or
+ * `session_exec`) are NOT matched here. This module's own note on
+ * `STATUS_READ_TOOL_NAMES` sets the discipline for that omission — the CLI channel
+ * is left out because it is UNMEASURED, and should be added "on measured fires, not
+ * on anticipation." The direction of error is a FALSE FIRE at an author who read
+ * the spec through the CLI, which is the dangerous direction, so this gap is the
+ * first thing to check when classifying calibration records. Recovering it needs
+ * the command-manifest resolution `check-task-spec-read.ts` performs
+ * (`cliSpecEngagements`), which is why it is not a one-line addition.
+ */
+export function taskIdsWithSpecRead(calls: readonly ToolCallWithResult[]): Set<string> {
+  const out = new Set<string>();
+  const add = (value: unknown): void => {
+    if (typeof value !== "string") return;
+    const id = normalizeTaskId(value);
+    if (id !== "") out.add(id);
+  };
+
+  for (const call of calls) {
+    const name = normalizeToolName(call.toolName);
+
+    if (SPEC_CONTENT_READ_TOOL_NAMES.includes(name)) {
+      if (name === "tasks_get" && !isAffirmative(call.input["includeSpec"])) continue;
+      add(call.input["taskId"]);
+      continue;
+    }
+
+    const authorFields = SPEC_AUTHOR_FIELD_BY_TOOL[name];
+    if (authorFields && authorFields.some((f) => carriesAuthoredSpec(f, call.input[f]))) {
+      add(call.input["taskId"]);
+    }
+  }
+
   return out;
 }
 
@@ -330,9 +648,18 @@ const COMMAND_TOOL_NAMES: readonly string[] = ["bash", "session_exec"];
  * tests. The `\b(?:bun|npm|…)\s` prefix requirement is the one narrowing kept,
  * because without it `grep -n "test:components" package.json` — a real call from
  * the originating session — reads as a test run.
+ *
+ * Two spellings this repo actually uses were missed until mt#4309, and each was
+ * a real control observed red that could never discharge: `bun --cwd
+ * services/reviewer test …` (`--cwd` sits between `bun` and `test`) and
+ * `bun scripts/run-related-tests.ts …` (the pre-commit fast gate; the pattern
+ * matched `run-tests*` only). 6 of 123 undischarged claims in a 21-day window.
+ * Both are test runners, so recognizing them carries no false-discharge risk,
+ * and `run-related-tests` now also counts as the "last test run" the
+ * stale-evidence ordering (mt#4236) compares against.
  */
 const TEST_RUN_COMMAND_RE =
-  /\b(?:bun|bunx|npm|pnpm|yarn|npx|deno)\s+(?:run\s+)?(?:test\b|test:[\w-]+|vitest\b|jest\b|scripts\/run-tests[\w-]*)|\b(?:vitest|jest|pytest|mocha|ava)\b|\bgo\s+test\b|\bcargo\s+test\b/i;
+  /\b(?:bun|bunx|npm|pnpm|yarn|npx|deno)\s+(?:--cwd\s+\S+\s+)?(?:run\s+)?(?:test\b|test:[\w-]+|vitest\b|jest\b|scripts\/run-(?:related-)?tests[\w-]*)|\b(?:vitest|jest|pytest|mocha|ava)\b|\bgo\s+test\b|\bcargo\s+test\b/i;
 
 /**
  * A test run that FAILED, read off the run's own output.
@@ -361,6 +688,515 @@ export function sessionRanTests(calls: readonly ToolCallWithResult[]): boolean {
 /** Test runs whose OUTPUT reports at least one failure. */
 export function failingTestRuns(calls: readonly ToolCallWithResult[]): ToolCallWithResult[] {
   return calls.filter((c) => isTestRunningCall(c) && FAILURE_MARKER_RE.test(c.resultText));
+}
+
+// ---------------------------------------------------------------------------
+// Discharge, part 1b: a control run WITHOUT a test runner (mt#4309)
+// ---------------------------------------------------------------------------
+//
+// A negative control is a run observed failing against the un-fixed tree, and
+// nothing about that requires a test runner: a verify script reporting `13/14`
+// and `exit=1`, a CLI probe against a scratch database, an in-process probe
+// importing the pre-fix module, a bundle-install probe in a temp dir, a scratch
+// module pushed through `tsgo --noEmit`. Every one of those is a run that can
+// fail, and until mt#4309 none could enter the join above, so the record fired
+// no matter what it pasted or named. Measured over 21 days (parent and subagent
+// writes, judged against the writer's own prefix): 12 of 123 undischarged claims
+// were such runs, and 2 more were typecheck-shaped.
+//
+// WHAT MAKES A CALL A RUN THAT CAN FAIL IS THE SHAPE, NOT A SCRIPT LIST — an
+// invocation plus result-shaped output — and the load-bearing half is the
+// RUN-vs-READ distinction. The same measurement tried the obvious widening,
+// "any command whose output carries a failure marker and names the subject":
+// 45 candidates, of which 22 were `sed -n` of a source file, `cat` of a script,
+// `grep -rn` over the tree or `tail` of a log whose TEXT happened to contain
+// `FAIL` or `Error:` beside the subject's name. Each of those would have been a
+// false DISCHARGE — the direction this module's header forbids, because a
+// provenance guard that discharges on a file read is silently useless rather
+// than merely noisy. So a candidate must INVOKE something: an interpreter, a
+// script, a CLI. A read that displays a failure is not the failure.
+//
+// Left unrecognized HERE, and recorded as such so it was not re-proposed as a
+// plain widening: a read of a log the run wrote (`tail -30 /tmp/related.log`, a
+// saved CI job log) — 6 of the 123. The run was backgrounded or ran in CI and
+// its output reached the transcript through a read, which is indistinguishable
+// in shape from the 22 false candidates above WHEN THE READ IS JUDGED ALONE.
+// Part 1c below recognizes the half of that class a transcript CAN vouch for —
+// the read of a file an earlier run in the same transcript redirected into —
+// and leaves the CI-log half a miss, correctly.
+
+/**
+ * Shell-statement prefixes that carry no program of their own: `VAR=value`,
+ * `VAR=$(…)`, `cd <dir> &&`, `timeout N`, `sleep N;`, `nohup`, `env`,
+ * `export …;`. Stripped repeatedly until the statement's first word is the
+ * program that actually runs — `D=$(mktemp -d); cd "$D" && timeout 240 bun add
+ * …` resolves to `bun`.
+ */
+const STATEMENT_PREFIX_RE =
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\$\([^)]*\)|\S*)\s*;?\s*|cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)?\s*|(?:timeout|sleep)\s+\d+[smh]?\s*;?\s*|nohup\s+|env\s+|export\s+\S+\s*;?\s*|set\s+-[a-z]+\s*;?\s*)/;
+
+/** Where one shell statement ends and the next begins. A pipe does NOT split — `bun test | tail` is one run. */
+const STATEMENT_SPLIT_RE = /\s*(?:&&|\|\||;|\n)\s*/;
+
+/**
+ * A command's statements, split where {@link STATEMENT_SPLIT_RE} splits them.
+ * Exported so a consumer classifying commands beside this module (the
+ * measurement script) splits the same way it does (PR #3755 R1).
+ */
+export function splitShellStatements(command: string): string[] {
+  return command.split(STATEMENT_SPLIT_RE);
+}
+
+/**
+ * Programs whose output is a DISPLAY of something, never a result of running
+ * it. A command whose statements all start here is a read, whatever its output
+ * says. `echo`/`printf` are here because an author's own banner is not a run.
+ */
+const READ_PROGRAMS: ReadonlySet<string> = new Set([
+  "sed",
+  "cat",
+  "grep",
+  "rg",
+  "head",
+  "tail",
+  "wc",
+  "ls",
+  "less",
+  "more",
+  "awk",
+  "cut",
+  "find",
+  "stat",
+  "file",
+  "diff",
+  "echo",
+  "printf",
+  "jq",
+  "sort",
+  "uniq",
+  "tr",
+  "cp",
+  "mv",
+  "rm",
+  "mkdir",
+  "touch",
+  "true",
+  "false",
+]);
+
+/**
+ * Programs that RUN something: an interpreter, a package runner, this repo's
+ * own CLI, or a script invoked by path. `bun add …` in a scratch dir is a run
+ * (an install that fails IS the control, 864fea65); `bun run x --help` is not,
+ * see {@link isHelpInvocation}.
+ */
+const RUN_PROGRAM_RE =
+  /^(?:bun|bunx|node|npx|deno|minsky|python3?|tsx|ts-node|sh|bash|zsh|\.\/\S+|\S+\/[\w.-]+\.(?:ts|js|mjs|cjs|sh|py))$/;
+
+/** One statement with its prefixes exhausted, so its first word is the program that runs. */
+function stripStatementPrefixes(rawStatement: string): string {
+  let statement = rawStatement.trim();
+  let previous: string;
+  do {
+    previous = statement;
+    statement = statement.replace(STATEMENT_PREFIX_RE, "").trim();
+  } while (statement !== previous && statement.length > 0);
+  return statement;
+}
+
+/** Every statement's leading program, after {@link STATEMENT_PREFIX_RE} is exhausted. */
+export function leadingPrograms(command: string): string[] {
+  const out: string[] = [];
+  for (const rawStatement of command.split(STATEMENT_SPLIT_RE)) {
+    const program = stripStatementPrefixes(rawStatement).split(/\s+/)[0] ?? "";
+    if (program.length > 0) out.push(program);
+  }
+  return out;
+}
+
+/**
+ * A `--help` / `-h` invocation prints documentation, which routinely contains
+ * the word FAIL. Tested per STATEMENT, not per command (PR #3742 R1): a
+ * `--help` in one segment must not suppress a real run in another, and a pipe
+ * is one statement — `bun test | tail --help` is a help invocation of the whole
+ * pipeline's output, which is fine to call not-a-run, while `echo --help; bun
+ * scripts/verify.ts` still has a run in its second statement.
+ */
+function isHelpInvocation(statement: string): boolean {
+  return /(?:^|\s)(?:--help|-h)(?:\s|$)/.test(statement);
+}
+
+/**
+ * True when at least one statement of the command INVOKES something rather than
+ * displaying it. A command that is reads end to end — `sed -n … ; grep …` — is
+ * not a run, whatever its output happens to contain.
+ */
+export function isRunShapedCommand(command: string): boolean {
+  return command.split(STATEMENT_SPLIT_RE).some((raw) => isRunShapedStatement(raw) !== null);
+}
+
+/**
+ * One statement's prefix-stripped form when it INVOKES something, else null —
+ * the per-statement half of {@link isRunShapedCommand}, shared with part 1c
+ * below so "which statement's output landed in that file" is answered by the
+ * same rule that decides what a run is.
+ */
+function isRunShapedStatement(rawStatement: string): string | null {
+  const statement = stripStatementPrefixes(rawStatement);
+  const program = statement.split(/\s+/)[0] ?? "";
+  const runs =
+    program.length > 0 &&
+    RUN_PROGRAM_RE.test(program) &&
+    !READ_PROGRAMS.has(program) &&
+    !isHelpInvocation(statement);
+  return runs ? statement : null;
+}
+
+/**
+ * How a script harness or a probe says it failed — its own vocabulary, not a
+ * test runner's: an explicit exit status the author echoed (`exit=1`,
+ * `EXIT_CODE=1`, `exit 1`), a PASS/FAIL table's verdict, a tick/cross table,
+ * an `N/M` tally with N < M, or an uncaught `Error:`. ` 0 fail` and `14/14` are
+ * green and must not match; the tally check is done in code because a regex
+ * cannot compare the two numbers.
+ */
+const HARNESS_FAILURE_MARKER_RE =
+  /\b(?:exit(?:_code|ed)?|EXIT(?:_CODE)?|status)\s*[=:]\s*[1-9]\d*\b|\bexit(?:ed)?\s+(?:code\s+|status\s+)?[1-9]\d*\b|\bFAIL(?:ED|URE|S)?\b|✗|✘|\bError:/;
+/**
+ * Held as a SOURCE string and compiled per call, like this module's other
+ * `g`-flagged patterns (PR #3742 R1): a shared global-flag instance carries
+ * `lastIndex` between callers. `matchAll` happens to clone its argument, so
+ * this one was never live — the convention is kept so the next reader does not
+ * have to know that.
+ */
+const TALLY_SRC = String.raw`\b(\d{1,4})\/(\d{1,4})\b`;
+
+/** True when the output carries a harness failure marker, or a short tally. */
+export function outputReportsHarnessFailure(resultText: string): boolean {
+  if (HARNESS_FAILURE_MARKER_RE.test(resultText)) return true;
+  for (const m of resultText.matchAll(new RegExp(TALLY_SRC, "g"))) {
+    const passed = Number(m[1]);
+    const total = Number(m[2]);
+    if (total > 0 && passed < total) return true;
+  }
+  return false;
+}
+
+/**
+ * A run-shaped command (see {@link isRunShapedCommand}) whose output reports a
+ * failure in a harness's own vocabulary, EXCLUDING test-runner invocations —
+ * those are {@link failingTestRuns}'s, judged by the runner's markers, and
+ * counting them twice would not change a verdict but would blur the
+ * attribution the measurement script reports.
+ */
+export function isFailingHarnessRun(call: ToolCallWithResult): boolean {
+  if (!COMMAND_TOOL_NAMES.includes(normalizeToolName(call.toolName))) return false;
+  if (isTestRunningCall(call)) return false;
+  const command = typeof call.input["command"] === "string" ? call.input["command"] : "";
+  return isRunShapedCommand(command) && outputReportsHarnessFailure(call.resultText);
+}
+
+/** Harness and probe runs whose output reports a failure. */
+export function failingHarnessRuns(calls: readonly ToolCallWithResult[]): ToolCallWithResult[] {
+  return calls.filter(isFailingHarnessRun);
+}
+
+/** `error TS2345: …` — the compiler's own failure line. */
+const TYPECHECK_FAILURE_RE = /\berror TS\d+\b/;
+const TYPECHECK_COMMAND_RE = /\b(?:tsgo|tsc)\b/;
+
+/**
+ * A TYPECHECK-shaped control: a scratch module asserting the shapes the OLD
+ * interface accepted, pushed through `bunx tsgo --noEmit` and observed failing.
+ * Two of the 123, both genuine. The join is the same subject join as every
+ * other red run.
+ *
+ * COMMAND invocations only — deliberately NOT the `validate_typecheck` tool.
+ * The first cut accepted that tool's `errorCount > 0` results too, and the
+ * replay sweep showed what it bought: 8 discharges, every one a TRANSIENT type
+ * error from mid-implementation editing that happened to name the record's
+ * subject (a file under edit, a symbol being renamed). Those are not controls;
+ * they are the ordinary noise of writing code, and a control that runs the
+ * tool rather than the compiler is not a shape the corpus has produced. The two
+ * genuine cases both wrote a scratch module and invoked the compiler on it —
+ * a deliberate act with a command, which is what this recognizes.
+ */
+export function isFailingTypecheckRun(call: ToolCallWithResult): boolean {
+  if (!COMMAND_TOOL_NAMES.includes(normalizeToolName(call.toolName))) return false;
+  const command = typeof call.input["command"] === "string" ? call.input["command"] : "";
+  return TYPECHECK_COMMAND_RE.test(command) && TYPECHECK_FAILURE_RE.test(call.resultText);
+}
+
+/** Typecheck invocations whose output reports at least one error. */
+export function failingTypecheckRuns(calls: readonly ToolCallWithResult[]): ToolCallWithResult[] {
+  return calls.filter(isFailingTypecheckRun);
+}
+
+// ---------------------------------------------------------------------------
+// Discharge, part 1c: a detached run, read back through its own log (mt#5140)
+// ---------------------------------------------------------------------------
+//
+// The half of part 1b's unrecognized class that a transcript CAN vouch for. A
+// control that would outrun `session_exec`'s 120 s cap is run with its output
+// redirected — `bun test … > …/mt5131-negctl.log 2>&1; echo exit=$?` — and its
+// failure vocabulary reaches the transcript through a LATER read of that file:
+// `grep -E '^\(fail\)|…' …/mt5131-negctl.log | head -30`. Judged one call at a
+// time neither is a red run: the invocation's own result is `exit=1` and
+// nothing else (stdout went to the file, and a runner invocation is judged by
+// the runner's markers, which never arrive), and the read is a `grep`, which
+// part 1b excludes on purpose. Judged as a transcript the pair is one run: the
+// file the read displays is the file the run wrote. THE JOIN IS THE FILE PATH,
+// exact and in order — a run-shaped statement redirected into it earlier, a
+// read program displayed it later — which none of the 22 read-shaped false
+// candidates could claim, since none displayed a file an in-transcript run had
+// written. The subject/quoted/count joins then run over the READ's output
+// with the RUN's command beside it, exactly as they would over a single call.
+//
+// Live instance: mt#5131's control (calibration 2026-09-13T11:52:51Z), the one
+// undischarged real control of the post-mt#4306 window. Still unrecognized,
+// and correctly: a read of a CI job log, or of any file no run in the
+// transcript redirected into. A read alone is never evidence.
+
+/**
+ * A redirect naming the file a statement's output lands in: `> f`, `>> f`,
+ * `2> f`, `&> f`, `1>f`. Quotes are stripped so `"$DIR/x.log"` joins to the
+ * bare `$DIR/x.log` a later read names — the variable is never expanded on
+ * either side, so the exact text IS the join. `2>&1` cannot match (the operand
+ * class excludes `&`), and the device files are dropped below.
+ */
+const REDIRECT_TARGET_SRC = String.raw`(?:^|\s)(?:[12&]?>>?)\s*(?:"([^"]+)"|'([^']+)'|([^\s"'|;&<>]+))`;
+/**
+ * `| tee f`, `| tee -a f g …` — every operand after the flags is a target, so
+ * the operand run is captured whole and split below (PR #3755 R1: the single-
+ * operand form under-captured `tee a.log b.log`).
+ */
+const TEE_OPERANDS_SRC = String.raw`\|\s*tee\s+(?:-[ai]+\s+)*((?:(?:"[^"]+"|'[^']+'|[^\s"'|;&<>]+)\s*)+)`;
+const OPERAND_SRC = String.raw`"([^"]+)"|'([^']+)'|([^\s"'|;&<>]+)`;
+const DEVICE_TARGET_RE = /^\/dev\//;
+
+/** The files a run-shaped statement of `command` redirected its output into. */
+export function runOutputTargets(command: string): string[] {
+  const out: string[] = [];
+  const push = (target: string): void => {
+    if (target.length > 0 && !DEVICE_TARGET_RE.test(target) && !out.includes(target)) {
+      out.push(target);
+    }
+  };
+  for (const raw of splitShellStatements(command)) {
+    const statement = isRunShapedStatement(raw);
+    if (statement === null) continue;
+    for (const m of statement.matchAll(new RegExp(REDIRECT_TARGET_SRC, "g"))) {
+      push(m[1] ?? m[2] ?? m[3] ?? "");
+    }
+    for (const tee of statement.matchAll(new RegExp(TEE_OPERANDS_SRC, "g"))) {
+      for (const m of (tee[1] ?? "").matchAll(new RegExp(OPERAND_SRC, "g"))) {
+        push(m[1] ?? m[2] ?? m[3] ?? "");
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * A path the shell resolves the same way wherever it runs: absolute, `~`, or
+ * variable-rooted (the variable text is the join, and `$CLAUDE_JOB_DIR` names
+ * one directory for a whole conversation). Everything else is relative to a
+ * working directory this module cannot see.
+ */
+function isRootedPath(path: string): boolean {
+  return /^[/~$]/.test(path);
+}
+
+/**
+ * The context a RELATIVE path resolves in, as far as a transcript shows it
+ * (PR #3755 R1). A `session_exec` runs in the workspace its `task` /
+ * `sessionId` names; a `Bash` runs in the harness's cwd. Two calls in
+ * different contexts can write and read the same `./x.log` and mean two files,
+ * so a relative target joins only within one context. A call that changes
+ * directory itself (`cd …`) has left even that behind: its relative paths are
+ * treated as unresolvable and never join.
+ */
+function relativePathContext(call: ToolCallWithResult, command: string): string | null {
+  if (/(?:^|[\s;&|(])cd\s/.test(command)) return null;
+  const tool = normalizeToolName(call.toolName);
+  if (tool === "session_exec") {
+    const scope = call.input["sessionId"] ?? call.input["task"];
+    return `session_exec:${typeof scope === "string" ? scope : ""}`;
+  }
+  return tool;
+}
+
+/** The map key a target joins under: the path alone when rooted, else path-in-context. */
+function targetKey(path: string, context: string | null): string | null {
+  if (isRootedPath(path)) return path;
+  return context === null ? null : `${context} :: ${path}`;
+}
+
+/** Programs a detached run's log is read back through. A subset of {@link READ_PROGRAMS}. */
+const LOG_READ_PROGRAMS: ReadonlySet<string> = new Set([
+  "cat",
+  "sed",
+  "grep",
+  "rg",
+  "head",
+  "tail",
+  "less",
+  "more",
+  "awk",
+]);
+
+/** Where an operand ends: whitespace, a quote, or a shell control character. */
+const OPERAND_BOUNDARY = /[\s"'|;&<>()]/;
+
+/** True when `path` appears in `statement` as a whole operand, quoted or bare. */
+function statementNamesPath(statement: string, path: string): boolean {
+  let from = 0;
+  for (;;) {
+    const at = statement.indexOf(path, from);
+    if (at === -1) return false;
+    const before = at === 0 ? " " : statement.charAt(at - 1);
+    const after = statement.charAt(at + path.length) || " ";
+    if (OPERAND_BOUNDARY.test(before) && OPERAND_BOUNDARY.test(after)) return true;
+    from = at + 1;
+  }
+}
+
+/**
+ * True when some statement of `command` DISPLAYS `path` through a log-read
+ * program — `cat`/`sed`/`grep`/`tail`/`head` … naming it as a whole operand.
+ * A pipe is one statement, so `cat f | grep fail` reads `f`.
+ */
+export function isLogReadOf(command: string, path: string): boolean {
+  return splitShellStatements(command).some((raw) => {
+    const statement = stripStatementPrefixes(raw);
+    const program = statement.split(/\s+/)[0] ?? "";
+    return LOG_READ_PROGRAMS.has(program) && statementNamesPath(statement, path);
+  });
+}
+
+/** One detached run and the later read that displayed its log. */
+export interface LogReadPair {
+  /** The run-shaped call that redirected into `path`. */
+  run: ToolCallWithResult;
+  /** The later read-only call whose result displays `path`, and reports failure. */
+  read: ToolCallWithResult;
+  path: string;
+}
+
+/**
+ * Every (run, read) pair in `calls` where the run redirected its output into a
+ * file, a later read-only command displayed that file, and the read's result
+ * reports failure in a runner's, a harness's, or the compiler's vocabulary.
+ *
+ * Three rules bound it. ORDER: the run must precede the read, and the LATEST
+ * run into that path before the read is the one paired — a file rewritten by a
+ * later run shows the later run's output. READ-ONLY: a call that is itself
+ * run-shaped is never a read here; its own result already carries what it
+ * displayed, and parts 1a/1b judge it as the run it is. CONTEXT: a rooted path
+ * (`/…`, `~…`, `$VAR/…`) joins on its text alone; a relative one joins only
+ * between calls in the same {@link relativePathContext}, and never through a
+ * call that `cd`s (PR #3755 R1).
+ */
+export function logReadsOfRedirectedRuns(calls: readonly ToolCallWithResult[]): LogReadPair[] {
+  const latestRunByKey = new Map<string, { run: ToolCallWithResult; path: string }>();
+  const pairs: LogReadPair[] = [];
+  for (const call of calls) {
+    if (!COMMAND_TOOL_NAMES.includes(normalizeToolName(call.toolName))) continue;
+    const command = typeof call.input["command"] === "string" ? call.input["command"] : "";
+    const context = relativePathContext(call, command);
+    if (isRunShapedCommand(command)) {
+      for (const path of runOutputTargets(command)) {
+        const key = targetKey(path, context);
+        if (key !== null) latestRunByKey.set(key, { run: call, path });
+      }
+      continue;
+    }
+    if (latestRunByKey.size === 0 || !resultReportsFailure(call.resultText)) continue;
+    for (const [key, { run, path }] of latestRunByKey) {
+      // The read must resolve the path under the SAME key the run registered.
+      if (targetKey(path, context) !== key) continue;
+      if (isLogReadOf(command, path)) pairs.push({ run, read: call, path });
+    }
+  }
+  return pairs;
+}
+
+/** Failure in any vocabulary the three run shapes above read. */
+function resultReportsFailure(resultText: string): boolean {
+  return (
+    FAILURE_MARKER_RE.test(resultText) ||
+    outputReportsHarnessFailure(resultText) ||
+    TYPECHECK_FAILURE_RE.test(resultText)
+  );
+}
+
+/**
+ * How a call {@link failingLogReads} synthesizes declares itself, under
+ * `input[SYNTHESIZED_FROM_KEY]`: the pair it was built from, by transcript
+ * index. A consumer that must not treat the call as a literal transcript entry
+ * branches on the key rather than on the shape of `command`.
+ */
+export const SYNTHESIZED_FROM_KEY = "synthesizedFrom";
+
+/** What `input[SYNTHESIZED_FROM_KEY]` carries on a synthesized log-read call. */
+export interface SynthesizedFrom {
+  shape: "log-read";
+  path: string;
+  runIndex: number;
+  readIndex: number;
+}
+
+/**
+ * The pairs of {@link logReadsOfRedirectedRuns} as calls the joins can consume.
+ *
+ * THESE ARE NOT LITERAL TRANSCRIPT CALLS. Each is the READ's call (index, id,
+ * result — the result is where the failure vocabulary is) with ONE change:
+ * `input.command` is the RUN's command, a newline, then the read's, so the
+ * subject join sees what was invoked — a control routinely names the test
+ * file the run took as its argument, and that is in the run's command, not
+ * the read's output. A consumer that splits statements sees the two commands
+ * as consecutive statements, which is what the newline is for. The
+ * provenance is declared under {@link SYNTHESIZED_FROM_KEY} so nothing has to
+ * infer it from the embedded newline.
+ */
+export function failingLogReads(calls: readonly ToolCallWithResult[]): ToolCallWithResult[] {
+  return logReadsOfRedirectedRuns(calls).map(({ run, read, path }) => {
+    const runCommand = typeof run.input["command"] === "string" ? run.input["command"] : "";
+    const readCommand = typeof read.input["command"] === "string" ? read.input["command"] : "";
+    const synthesizedFrom: SynthesizedFrom = {
+      shape: "log-read",
+      path,
+      runIndex: run.index,
+      readIndex: read.index,
+    };
+    return {
+      ...read,
+      input: {
+        ...read.input,
+        command: `${runCommand}\n${readCommand}`,
+        [SYNTHESIZED_FROM_KEY]: synthesizedFrom,
+      },
+    };
+  });
+}
+
+/**
+ * Every run a negative control can join against: test runners observed red,
+ * harness/probe runs reporting failure, typecheck-shaped controls, and a
+ * detached run read back through its own log. This is the set `judgeClaims`
+ * hands the joins; the four parts are exported separately so the replay sweep
+ * can attribute a discharge to the shape that produced it.
+ */
+export function failingControlRuns(calls: readonly ToolCallWithResult[]): ToolCallWithResult[] {
+  return [
+    ...calls.filter(
+      (c) =>
+        (isTestRunningCall(c) && FAILURE_MARKER_RE.test(c.resultText)) ||
+        isFailingHarnessRun(c) ||
+        isFailingTypecheckRun(c)
+    ),
+    ...failingLogReads(calls),
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -628,15 +1464,111 @@ export interface FileWrite {
   path: string;
 }
 
-/** Every file write in the transcript given, in order. */
-export function fileWrites(calls: readonly ToolCallWithResult[]): FileWrite[] {
+/**
+ * Where the tree being shipped lives, so a write to it can be told from a
+ * write somewhere else (mt#5087).
+ *
+ * The ordering join asks whether a file THE RUN READS was written after the
+ * run. Before this, the write side was bounded by extension only, so a
+ * scratchpad script — `<scratchpad>/sc3b.ts`, written by the same conversation
+ * to probe a calibration log — invalidated a test run of the repo it never
+ * touched. The originating record (calibration log, 2026-09-10T08:00:13.534Z,
+ * conversation `a0ad857d`) had five writes after its last test run, all of them
+ * to the scratchpad, and reported `stale-evidence` on evidence that was current.
+ *
+ * A SET of roots rather than one path, because at the seam the tool input names
+ * a `task`, not a directory, and resolving task → session dir would need a DB
+ * read inside a hook. Measured over every transcript modified in the 14 days to
+ * 2026-09-11 (198 transcripts, 6,182 writes): 6,000 relative; 82 absolute into
+ * a session workspace; 87 absolute into a scratchpad, 1 into `/tmp`, 9 into
+ * `~/.claude/jobs` or `~/Desktop`; 3 absolute into the main repo. Of the 19
+ * commit/PR seams preceded by absolute session-workspace writes, none saw writes
+ * into more than one session workspace — so accepting ANY session workspace
+ * rather than THIS one costs nothing measured, and needs no lookup.
+ */
+export interface WorkspaceScope {
+  /**
+   * The repo root the harness shell is standing in — `findRepoRoot(input.cwd)`
+   * — or null when the hook was given no cwd. Covers a subagent whose cwd IS
+   * the session workspace, and the main-repo case.
+   */
+  repoRoot: string | null;
+  /** The directory every Minsky session workspace lives under. */
+  sessionsDir: string;
+}
+
+/**
+ * `<state-dir>/sessions`, mirroring the `getStateDir()` precedent the grant
+ * stores share: `MINSKY_STATE_DIR`, else `XDG_STATE_HOME`/minsky, else
+ * `~/.local/state/minsky`. An env read, not an fs probe — this module stays
+ * value-only.
+ */
+export function defaultSessionsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env["MINSKY_STATE_DIR"];
+  const stateDir =
+    override && override !== ""
+      ? override
+      : join(env["XDG_STATE_HOME"] || join(env["HOME"] || homedir(), ".local/state"), "minsky");
+  return join(stateDir, "sessions");
+}
+
+/** True when `child` is `root` itself or lies beneath it. Both absolute. */
+function isUnder(child: string, root: string): boolean {
+  const rel = relative(root, child);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Whether a write lands in a tree a run could have observed.
+ *
+ * - A RELATIVE path is inside, always. Only a session tool emits one, and it
+ *   resolves against the session workspace; the harness's `Write`/`Edit` require
+ *   an absolute path. (A `~`-prefixed path is not absolute and falls here too —
+ *   measured zero in the population above.)
+ * - An absolute path is inside when it lies under `repoRoot`, or under ANY
+ *   `<sessionsDir>/<id>/`. Relative to `sessionsDir` that is at least two
+ *   segments, `<id>/<file>` — so a file at the workspace ROOT
+ *   (`<sessionsDir>/<id>/file.ts`) is inside, and only a file sitting directly
+ *   in the sessions directory (`<sessionsDir>/file.ts`, one segment, in no
+ *   workspace) is not. PR #3729 R1 read the count as excluding the root case;
+ *   the `file at the workspace root` test pins it.
+ * - Anything else — a scratchpad, `/tmp`, a jobs directory — is outside. With no
+ *   `repoRoot` known, an absolute path outside every session workspace is
+ *   outside too: the header's direction of error, since counting it could only
+ *   manufacture a fire.
+ */
+export function isWorkspaceWrite(path: string, scope: WorkspaceScope): boolean {
+  if (!isAbsolute(path)) return true;
+  const target = resolve(path);
+  if (scope.repoRoot !== null && isUnder(target, resolve(scope.repoRoot))) return true;
+  const fromSessions = relative(resolve(scope.sessionsDir), target);
+  if (fromSessions === "" || fromSessions.startsWith("..") || isAbsolute(fromSessions)) {
+    return false;
+  }
+  return fromSessions.split(sep).length >= 2;
+}
+
+/**
+ * Every file write in the transcript given that lands inside the workspace, in
+ * order. A write outside it ({@link isWorkspaceWrite}) is dropped here rather
+ * than at the comparison, so no consumer of the write set can count one by
+ * forgetting to filter.
+ */
+export function fileWrites(
+  calls: readonly ToolCallWithResult[],
+  scope: WorkspaceScope
+): FileWrite[] {
   const out: FileWrite[] = [];
   for (const call of calls) {
     const fields = WRITE_TOOL_PATH_FIELDS[normalizeToolName(call.toolName)];
     if (!fields) continue;
     for (const field of fields) {
       const value = call.input[field];
-      if (typeof value === "string" && value.trim() !== "") {
+      if (
+        typeof value === "string" &&
+        value.trim() !== "" &&
+        isWorkspaceWrite(value.trim(), scope)
+      ) {
         out.push({ index: call.index, path: value.trim() });
       }
     }
@@ -783,6 +1715,52 @@ export function extractSubjectTokens(record: string): string[] {
   return [...paths, ...spans].slice(0, MAX_SUBJECT_TOKENS);
 }
 
+/**
+ * Identifiers the record names WITHOUT backticks — `removing
+ * SESSION_START_TOOL_NAME from the set fails it` — as a DISCHARGE-ONLY key
+ * (mt#4306).
+ *
+ * {@link extractSubjectTokens} reads backticked spans and paths, which is the
+ * right recall bound for a key that also decides ADJUDICABILITY: a token that
+ * makes a record judgeable must be something the author marked as a subject.
+ * But an author who writes the subject bare and then backticks the incidental
+ * identifiers of the NEXT sentence hands that extractor the wrong tokens — the
+ * `e151405d` record (calibration 2026-09-11T01:41:02Z) named its subject in
+ * plain prose, the failing run's own `sed` command and output both carried it
+ * verbatim, and the join still missed because the tokens it held were
+ * `collectMcpHiddenParamKeys | sessionStartCommandParams | …` from the "Also:"
+ * sentence. mt#5078 read that as tokens BLEEDING; the cause is the bare
+ * identifier.
+ *
+ * So these are matched the same way {@link callNamesSubject} matches, and only
+ * on the discharge side: a bare identifier that names no run leaves the verdict
+ * exactly where it was. Measured over the frozen population after the count and
+ * abbreviated-line joins: 14 of the remaining 128 undischarged claims recover;
+ * 13 of the 14 are the control's own run on reading, the 14th a genuine control
+ * credited to an adjacent red run; none of the four known true positives moves.
+ * SCREAMING_CASE alone recovered 5 — camelCase is what carries the rest, and its
+ * false-match risk is bounded by the run having to name the same identifier.
+ */
+export function extractBareIdentifiers(record: string): string[] {
+  // Not the backticked spans — those are the subject extractor's, and a token
+  // in both would let a bare mention change adjudicability through the back.
+  const prose = record.replace(BACKTICK_RE, " ");
+  const out: string[] = [];
+  for (const re of [SCREAMING_CASE_SRC, CAMEL_CASE_SRC]) {
+    for (const m of prose.matchAll(new RegExp(re, "g"))) {
+      const token = m[0] ?? "";
+      if (token.length >= MIN_SUBJECT_TOKEN_LENGTH && !out.includes(token)) out.push(token);
+      if (out.length >= MAX_SUBJECT_TOKENS) return out;
+    }
+  }
+  return out;
+}
+
+/** `SESSION_START_TOOL_NAME`, `MINSKY_STATE_DIR` — at least one underscore. */
+const SCREAMING_CASE_SRC = String.raw`\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b`;
+/** `relateSessionActor`, `parseMcpServerNames` — a lowercase head and at least one hump. */
+const CAMEL_CASE_SRC = String.raw`\b[a-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+\b`;
+
 /** True when the call's command or its output names one of `tokens`. */
 export function callNamesSubject(call: ToolCallWithResult, tokens: readonly string[]): boolean {
   const command = typeof call.input["command"] === "string" ? call.input["command"] : "";
@@ -911,7 +1889,15 @@ export function extractStrictQuotedFailures(record: string): string[] {
 /** Run-output lines the record quotes, as literal strings to look for. */
 export function extractQuotedFailures(record: string): string[] {
   const out: string[] = [];
-  for (const raw of record.split("\n")) {
+  for (const rawLine of record.split("\n")) {
+    // Normalized ONCE, here, before the markers see it (mt#4309, from PR #3143's
+    // approving review): the comparison below already strips escapes from both
+    // sides, but an anchored marker like `^\s*(?:PASS|FAIL)\b` tested against the
+    // RAW line never matched `<ESC>[31mFAIL<ESC>[0m …` — the escape sat between
+    // line-start and the word — so such a line was never extracted and the
+    // comparison-time stripping never got its chance. Same normalization, one
+    // step earlier, and the extracted line is what the comparison reuses.
+    const raw = normalizeForComparison(rawLine);
     if (!QUOTED_RESULT_LINE_MARKERS.some((re) => re.test(raw))) continue;
     // Drop the runner's per-test duration: the paste and the live result agree
     // on the name but a re-run's timing differs, and the timing is the tail of
@@ -942,7 +1928,176 @@ export function callContainsQuotedFailure(
   quoted: readonly string[]
 ): boolean {
   const haystack = normalizeForComparison(call.resultText);
-  return quoted.some((line) => haystack.includes(normalizeForComparison(line)));
+  return quoted.some((line) => {
+    const needle = normalizeForComparison(line);
+    return haystack.includes(needle) || abbreviatedLineAppears(needle, haystack);
+  });
+}
+
+/** The marks an author abbreviates a long runner line with. */
+const ELLIPSIS_RE = /…|\.\.\./;
+
+/**
+ * Below this a segment of an abbreviated line is too short to be a join key on
+ * its own — `(fail)` alone is eleven characters and appears in every red run.
+ */
+const MIN_ABBREVIATED_SEGMENT_LENGTH = 12;
+
+/**
+ * An ABBREVIATED paste — `(fail) A > B … the path i…` — matches when every
+ * segment the author kept appears in the output, in order (mt#4306).
+ *
+ * Measured before shipping: the exact join above missed a real control whose
+ * author had cut the middle of a 160-character `(fail)` line with `…` (calibration
+ * record 2026-09-11T00:07:40Z, conversation `ab17be6f`), and the same shape
+ * recovered 5 of 154 undischarged claims on the frozen population with none of
+ * the four known true positives touched. Only a line that CARRIES an ellipsis
+ * takes this path; an exact line is still matched exactly, so nothing about the
+ * precise join is loosened. The in-order requirement is what keeps a two-segment
+ * paste from matching two unrelated lines.
+ */
+function abbreviatedLineAppears(line: string, haystack: string): boolean {
+  if (!ELLIPSIS_RE.test(line)) return false;
+  const segments = line
+    .split(ELLIPSIS_RE)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= MIN_ABBREVIATED_SEGMENT_LENGTH);
+  if (segments.length === 0) return false;
+  let from = 0;
+  for (const segment of segments) {
+    const at = haystack.indexOf(segment, from);
+    if (at < 0) return false;
+    from = at + segment.length;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// The count-pair join (mt#4306)
+// ---------------------------------------------------------------------------
+
+/**
+ * A run's summary counts, as a record states them or as the runner prints them.
+ * Each field is null when that side did not state it.
+ */
+export interface RunCounts {
+  pass: number | null;
+  fail: number | null;
+  ran: number | null;
+}
+
+/**
+ * The count pairs a record claims for its control's red run — `17 pass / 7
+ * fail`, `0 pass, 5 fail`, `7 failed, 17 passed`, `5 of 10 failed`.
+ *
+ * MEASURED, not anticipated (mt#5078, 2026-09-11): three of eight labelled
+ * join-misses in the newest window were records whose author wrote the
+ * runner's two summary lines as ONE phrase, with a slash or a comma between
+ * them, where the output has a newline — so neither the subject join nor the
+ * quoted-line join could see a paste that was, in substance, there.
+ *
+ * A pair, never a lone count. `1 fail` on its own matches most red runs; two
+ * numbers that both agree with one run's summary is the join key. The
+ * degenerate `0 pass, 1 fail` pair — "one test, it failed" — is dropped for the
+ * same reason: measured over the frozen population it matched an unrelated
+ * single-test failure 240 lines earlier in four of four cases (conversation
+ * `6c8ba4e5`), the only false discharges the first cut produced. With it
+ * excluded, 21 of 154 undischarged claims recover and none of the four known
+ * true positives do.
+ */
+export function extractCountClaims(record: string): RunCounts[] {
+  const out: RunCounts[] = [];
+  const push = (counts: RunCounts): void => {
+    if (counts.pass === 0 && counts.fail === 1) return;
+    if (counts.ran === 1 && counts.fail === 1) return;
+    if (
+      !out.some((c) => c.pass === counts.pass && c.fail === counts.fail && c.ran === counts.ran)
+    ) {
+      out.push(counts);
+    }
+  };
+  // Built per call rather than held as `g`-flagged module constants — the
+  // shared-`lastIndex` hazard PR #3139 R1 removed from this module's other
+  // recognizers (and mt#4357 tracks for the two that remain).
+  for (const m of record.matchAll(new RegExp(COUNT_PASS_THEN_FAIL_SRC, "gi"))) {
+    push({ pass: Number(m[1]), fail: Number(m[2]), ran: null });
+  }
+  for (const m of record.matchAll(new RegExp(COUNT_FAIL_THEN_PASS_SRC, "gi"))) {
+    push({ pass: Number(m[2]), fail: Number(m[1]), ran: null });
+  }
+  for (const m of record.matchAll(new RegExp(COUNT_N_OF_M_FAILED_SRC, "gi"))) {
+    push({ pass: null, fail: Number(m[1]), ran: Number(m[2]) });
+  }
+  return out;
+}
+
+/** `17 pass / 7 fail`, `0 pass, 5 fail`, `17 passed 7 failed`. */
+const COUNT_PASS_THEN_FAIL_SRC = String.raw`(\d+)\s*pass(?:ed|ing)?\b[^\n\d]{0,12}(\d+)\s*fail(?:ed|ing|ures?)?\b`;
+/** `7 fail / 17 pass`. */
+const COUNT_FAIL_THEN_PASS_SRC = String.raw`(\d+)\s*fail(?:ed|ing|ures?)?\b[^\n\d]{0,12}(\d+)\s*pass(?:ed|ing)?\b`;
+/** `5 of 10 failed`, `5 of 10 tests failed`. */
+const COUNT_N_OF_M_FAILED_SRC = String.raw`(\d+)\s+of\s+(\d+)\s+(?:tests?\s+)?fail(?:ed|ing)?\b`;
+
+/**
+ * The runner's summary BLOCKS in a result — ` 17 pass`, then ` 7 fail` on a
+ * following line (a ` 1 skip` / ` 2 todo` line may sit between), then `Ran 24
+ * tests` — one {@link RunCounts} per block, in order.
+ *
+ * Per block, not first-`pass`-anywhere plus first-`fail`-anywhere (PR #3733
+ * R1): an output that prints several summaries — a `for` loop over three test
+ * files, a runner with retries — would otherwise hand back a `pass` from one
+ * block beside a `fail` from another, and a record's pair could match a
+ * summary no single run printed. Each block is its own candidate; the loop
+ * case is then three real pairs rather than one invented one.
+ */
+export function runCountBlocks(output: string): RunCounts[] {
+  const text = normalizeForComparison(output);
+  const blocks: RunCounts[] = [];
+  for (const m of text.matchAll(new RegExp(SUMMARY_BLOCK_SRC, "g"))) {
+    blocks.push({
+      pass: Number(m[1]),
+      fail: Number(m[2]),
+      ran: m[3] === undefined ? null : Number(m[3]),
+    });
+  }
+  return blocks;
+}
+
+/**
+ * A line break as a tool result carries it: a real newline, or the two
+ * characters `\n` — a `session_exec` result is a JSON envelope whose `stdout`
+ * field is still escaped in the transcript text, and that is most of them.
+ */
+const RESULT_LINE_BREAK_SRC = String.raw`\s*(?:\n|\\n)\s*`;
+
+/**
+ * ` N pass` … ` M fail` on following lines, optionally followed by `Ran K
+ * tests`. Only skip/todo count lines may sit between pass and fail, and only
+ * the `expect() calls` line between fail and `Ran`.
+ */
+const SUMMARY_BLOCK_SRC =
+  String.raw`(\d+)\s+pass\b` +
+  String.raw`(?:${RESULT_LINE_BREAK_SRC}\d+\s+(?:skip|todo)\b)*` +
+  String.raw`${RESULT_LINE_BREAK_SRC}(\d+)\s+fail\b` +
+  String.raw`(?:(?:${RESULT_LINE_BREAK_SRC}\d+\s+expect\(\)\s+calls?)?${RESULT_LINE_BREAK_SRC}Ran\s+(\d+)\s+tests?\b)?`;
+
+/**
+ * True when ONE of the call's summary blocks carries BOTH numbers of one of the
+ * record's count pairs. A discharge SIGNAL only: a pair that matches no run
+ * says nothing about the record, exactly as the widened quoted shapes above.
+ */
+export function callMatchesCountClaim(
+  call: ToolCallWithResult,
+  claims: readonly RunCounts[]
+): boolean {
+  if (claims.length === 0) return false;
+  const blocks = runCountBlocks(call.resultText);
+  return claims.some((claim) =>
+    blocks.some((block) => {
+      if (claim.ran !== null) return block.fail === claim.fail && block.ran === claim.ran;
+      return block.pass === claim.pass && block.fail === claim.fail;
+    })
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -356,6 +356,75 @@ export function resolveParentTranscriptLinesForPath(
 }
 
 // ---------------------------------------------------------------------------
+// Writer-scoped line resolution (mt#5108 — provenance guards)
+// ---------------------------------------------------------------------------
+
+/**
+ * Where {@link resolveWriterTranscriptLines} found the writer's lines.
+ *
+ * `writer-missing` is a distinct value rather than a fallback to `parent`
+ * because the two mean different things to a provenance guard: `parent` is a
+ * main-thread write judged against its own conversation; `writer-missing` is a
+ * subagent write whose transcript could not be located, and a guard that quietly
+ * judged it against the parent would be reproducing the miss this helper exists
+ * to close — under a verdict, where nobody would look for it.
+ */
+export type WriterTranscriptSource = "parent" | "writer" | "writer-missing";
+
+export interface WriterTranscriptLines {
+  lines: TranscriptLine[];
+  source: WriterTranscriptSource;
+}
+
+/**
+ * Resolve the lines of the transcript that recorded the CALLING agent's own
+ * tool calls — the WRITER of the artifact a provenance guard is about to judge.
+ *
+ * `ctx.transcriptLines` is the PARENT conversation's lines by construction
+ * (mt#3293; see `registry.ts`). That is right for the turn-extraction consumers
+ * the field was hoisted for, and wrong for a guard adjudicating a writer's
+ * CLAIM against the runs that back it: when a dispatched subagent runs the
+ * tests, runs the negative control, and calls `session_pr_create` itself — the
+ * `implementer` pattern — every run the record describes is in
+ * `<session-dir>/subagents/agent-<agent_id>.jsonl`, and the parent holds none
+ * of it. Measured over 30 days of subagent writes (306 records on 371 writes):
+ * judged against the parent, 201 undischarged; against the writer, 27.
+ *
+ * WRITER-ONLY, not parent+writer, and that was measured rather than reasoned
+ * out. The union bought nothing on the same population: every record it
+ * discharged beyond writer-only was either a parent run that happened AFTER the
+ * subagent's write (which a PreToolUse guard could never have seen) or a parent
+ * test run on a different task, hours earlier, discharging a block that was not
+ * about it. The orchestrator's runs are not the subagent's evidence.
+ *
+ * - No `agentId` → `parent`: `parentLines` returned unchanged, so a main-thread
+ *   write is judged exactly as before mt#5108.
+ * - `agentId` present and a candidate ends in `subagents/agent-<agentId>.jsonl`
+ *   → `writer`: that file parsed alone. The match is the directory-qualified
+ *   suffix `record-subagent-invocation.ts` uses, never a bare basename — a
+ *   similarly-named file outside a `subagents/` directory is not the writer.
+ * - `agentId` present and no such candidate → `writer-missing`, no lines. The
+ *   caller records `skipped`; see {@link WriterTranscriptSource} for why this
+ *   does not fall back to the parent.
+ *
+ * `resolveTranscriptCandidates` already places the per-agent file in the
+ * candidate list whenever `agent_id` is present (its third entry), so the path
+ * is known to every dispatched guard; this helper is the consumption side.
+ */
+export function resolveWriterTranscriptLines(
+  agentId: string | undefined,
+  transcriptCandidates: readonly string[] | undefined,
+  parentLines: TranscriptLine[],
+  parseTranscriptFn: (path: string) => TranscriptLine[] = parseTranscript
+): WriterTranscriptLines {
+  if (!agentId) return { lines: parentLines, source: "parent" };
+  const writerSuffix = join("subagents", `agent-${agentId}.jsonl`);
+  const writerPath = transcriptCandidates?.find((candidate) => candidate.endsWith(writerSuffix));
+  if (!writerPath) return { lines: [], source: "writer-missing" };
+  return { lines: parseTranscriptFn(writerPath), source: "writer" };
+}
+
+// ---------------------------------------------------------------------------
 // Per-session dedupe-log primitives (mt#3003 — shared dedup helpers)
 // ---------------------------------------------------------------------------
 
@@ -576,6 +645,52 @@ export function findRealPromptIndices(lines: TranscriptLine[]): number[] {
     if (isRealUserPrompt(line)) promptIndices.push(i);
   }
   return promptIndices;
+}
+
+/**
+ * The trailing `windowTurns` turns of the transcript, INCLUDING the current one.
+ *
+ * Walks backwards counting real-user-prompt boundaries and returns everything from
+ * the cutoff onward. A "turn" is the mt#2255 segment — `tool_result` lines do not
+ * split one — so this composes with {@link isRealUserPrompt} rather than
+ * re-deriving a boundary rule.
+ *
+ * ## Why it lives here (mt#4701)
+ *
+ * This module's own header calls it "the single definition of the turn-boundary
+ * logic", and a trailing-turn window is exactly that. The implementation was written
+ * for `pre-narration-detector.ts` (mt#2671, cross-turn suppression) and stayed
+ * private there, so the second detector needing a window would otherwise have had to
+ * copy it. Hoisting rather than copying is what keeps the boundary rule single.
+ *
+ * `pre-narration-detector.ts` consumes this export (its former private copy was
+ * deleted once it could be migrated, mt#5266).
+ *
+ * @param windowTurns turns to include. **Pass `>= 1`.** A window LARGER than the
+ *                    transcript yields the whole transcript, which is the safe
+ *                    direction for a caller looking back for evidence — but `0` and
+ *                    negatives do NOT: `boundaries >= windowTurns` is satisfied by
+ *                    the first boundary found walking backwards, so they collapse to
+ *                    the single most recent turn. That is the opposite of the safe
+ *                    direction, and a suppressor built on it would silently stop
+ *                    suppressing. Behaviour is preserved verbatim from the
+ *                    original `pre-narration-detector.ts` implementation rather than
+ *                    "fixed" here; pinned by a test.
+ */
+export function windowSlice(lines: TranscriptLine[], windowTurns: number): TranscriptLine[] {
+  let boundaries = 0;
+  let start = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line !== undefined && isRealUserPrompt(line)) {
+      boundaries++;
+      if (boundaries >= windowTurns) {
+        start = i;
+        break;
+      }
+    }
+  }
+  return lines.slice(start);
 }
 
 /** The just-completed turn plus the boundary a caller should treat as its start. */
@@ -876,6 +991,35 @@ export function findToolUseInputs(
   lines: TranscriptLine[],
   toolName: string
 ): Array<Record<string, unknown>> {
+  return findToolUseInputsMatching(lines, (name) => name === toolName);
+}
+
+/**
+ * {@link findToolUseInputs} with the name test supplied by the caller, so a
+ * caller that NORMALIZES names can reach the same inputs.
+ *
+ * This exists because the exact-match form above is a trap for exactly that
+ * caller. Live transcripts carry the MCP-prefixed spelling
+ * (`mcp__minsky__tasks_search`), so `findToolUseInputs(lines, "tasks_search")`
+ * returns ZERO on real data while returning the expected rows on a synthetic
+ * fixture written with bare names — the failure is invisible to a unit test and
+ * total in production. `normalizeToolName` in `./evidence-provenance-table`
+ * already owns that normalization for the membership tests; this lets the
+ * inputs be fetched through the same predicate rather than a second, divergent
+ * spelling rule.
+ *
+ * The predicate is passed the RAW name; normalize inside it.
+ *
+ * The `typeof n === "string"` guards are not a behavior change for
+ * {@link findToolUseInputs} (PR #3642 R1 asked): its predicate is `n === toolName`
+ * against a `string`, and no non-string value is ever `===` a string. The guards
+ * exist so an arbitrary caller predicate is handed a `string` rather than
+ * `unknown`.
+ */
+export function findToolUseInputsMatching(
+  lines: TranscriptLine[],
+  matches: (toolName: string) => boolean
+): Array<Record<string, unknown>> {
   const inputs: Array<Record<string, unknown>> = [];
   const pushInput = (raw: unknown): void => {
     inputs.push(raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {});
@@ -883,12 +1027,13 @@ export function findToolUseInputs(
   for (const line of lines) {
     if (line.type === "tool_use") {
       const n = line.name ?? line.tool_name;
-      if (n === toolName) pushInput(line.input);
+      if (typeof n === "string" && matches(n)) pushInput(line.input);
     }
     const content = line.message?.content;
     if (Array.isArray(content)) {
       for (const block of content as Array<Record<string, unknown>>) {
-        if (block && block["type"] === "tool_use" && block["name"] === toolName) {
+        const n = block?.["name"];
+        if (block && block["type"] === "tool_use" && typeof n === "string" && matches(n)) {
           pushInput(block["input"]);
         }
       }

@@ -2,17 +2,16 @@
 
 ## Status
 
-**Proposed** — 2026-08-14. Decided under mt#2430, whose deliverable was set by ask#8467 ("Short
-ADR, then subtasks") after ask#7665 declined the RFC that would have re-weighed buy-vs-build.
+**Proposed** — 2026-08-14. The operator set the deliverable as a short ADR followed by subtasks, after
+declining the RFC that would have re-weighed buy-vs-build.
 
-**Proposed is a merge-able state in this corpus** — ADR-037 and ADR-040 are both on main in it,
-ADR-040 as of 2026-08-13. Acceptance is a separate operator step on the merged document, recorded
-in this Status line when it happens (the pattern ADR-038 §Status shows). mt#2430's success criteria
-were amended on 2026-08-14 to say so explicitly.
+**Proposed is a merge-able state in this corpus** — ADR-037 and ADR-040 are both on main in it.
+Acceptance is a separate operator step on the merged document, recorded in this Status line when it
+happens (the pattern ADR-038 §Status shows).
 
-Two prior operator decisions bind this ADR and are not re-opened here: **ask#7583** — the shared
-local MCP daemon (ADR-038), not the cockpit daemon and not a third process, is the owner;
-**ask#7665** — build it rather than benchmark a localhost connection pooler first.
+Two prior operator decisions bind this ADR and are not re-opened here: the shared
+local MCP daemon (ADR-038), not the cockpit daemon and not a third process, is the owner; and to build it
+rather than benchmark a localhost connection pooler first.
 
 ## The call
 
@@ -27,7 +26,7 @@ fleet down.**
 - The gateway exposes **domain operations**, not SQL, so ADR-002's provider abstraction stays the
   only way to reach the database.
 - PGlite becomes topologically possible for the first time, and is still not authorized —
-  ADR-027 gates it at mt#434.
+  ADR-027 gates it behind demand.
 - The hosted deployment is untouched: Supavisor already multiplexes there, so the owner is a
   **local-only** optimization.
 
@@ -42,8 +41,7 @@ tsyringe reflect polyfill, initializes the domain configuration system
 (`ensureHookDomainBootstrap`, `.minsky/hooks/domain-bootstrap.ts`), and then opens a fresh
 Postgres connection through `resolvePersistenceProviderOrError()`.
 
-Measured from a cold hook-shaped process against the hosted Supavisor endpoint (mt#3090, recorded
-on mt#2430's `## Demand signal`):
+Measured from a cold hook-shaped process against the hosted Supavisor endpoint:
 
 | Stage                               | Cost                           |
 | ----------------------------------- | ------------------------------ |
@@ -55,7 +53,7 @@ on mt#2430's `## Demand signal`):
 
 None of that work is reusable. The process exits immediately afterward and the next fire repeats
 it. This is the cost the ADR exists to remove, and `domain-bootstrap.ts`'s own doc comment already
-names this topology as the structural fix — the 2s connect timeout removed in mt#3879 was a
+names this topology as the structural fix — the 2s connect timeout that was later removed was a
 symptom-level attempt at the same problem, and it made things worse: the cap sat below the floor,
 so every DB-backed hook failed open deterministically for weeks.
 
@@ -119,7 +117,7 @@ Concretely:
   observes). The gateway adds one more way to reach the DB; it does not add a way to fail.
 - **One attempt, then fall back.** No retry loop against a dead daemon: a hook budget measured in
   tens of milliseconds cannot absorb backoff. Retry belongs to the daemon's own supervision
-  (ADR-014, and mt#3815's generalization to N daemons in PR #2953), not to the caller.
+  (ADR-014, and its generalization to N daemons), not to the caller.
 - **A restart costs a re-dial, not state.** The daemon holds no durable state of its own; Postgres
   is still the system of record. ADR-038 measured MCP clients re-initializing transparently in
   8–14ms after a session reap, which bounds the analogous cost here.
@@ -156,9 +154,9 @@ directly rather than on the domain, which is the coupling ADR-002 exists to prev
 
 The surface is therefore derived from the enumerated consumers below, not designed in the
 abstract. That enumeration is also this ADR's discharge of the contract-propagation obligation
-mt#2430's 2026-08-13 gate recorded as deferred.
+that was deferred to it.
 
-**Persistence-seam consumers (verified 2026-08-14 by grep, not inferred).** Fourteen non-test hook
+**Persistence-seam consumers (verified by grep, not inferred).** Fourteen non-test hook
 modules reach persistence through `ensureHookDomainBootstrap` + `resolvePersistenceProviderOrError`:
 
 `calibration-review-cadence-detector` · `constructed-identifier-batch-detector` ·
@@ -178,7 +176,7 @@ a session-oriented protocol unnecessary.
 ## Question 5 — PGlite behind the owner
 
 **Decision: this ADR makes PGlite topologically possible and does not authorize it. It stays
-gated at mt#434.**
+demand-gated.**
 
 The original motivation for a single owner was that PGlite is single-process: multiple OS
 processes cannot open the same data directory, so PGlite was incompatible with today's
@@ -188,16 +186,16 @@ topology, not about whether PGlite is a good idea.
 Two things bound it, and both are quotations rather than readings:
 
 **ADR-027** (Accepted, and this ADR **matches** it): _"If a zero-dependency embedded
-local-Postgres option is ever wanted … the vehicle is PGlite (mt#434) … mt#434 remains
+local-Postgres option is ever wanted … the vehicle is PGlite … [the PGlite task] remains
 deferred/demand-gated; it is not authorized by this ADR."_
 
-**The vendor's own docs**, read 2026-08-14 for `@electric-sql/pglite-socket` (Apache-2.0, v0.2.8):
+**The vendor's own docs** for `@electric-sql/pglite-socket` (Apache-2.0, v0.2.8):
 _"Although PGlite is a single-connection database, it is possible to open and use multiple
 simultaneous connections with pglite-server"_ — but _"Multiple concurrent connections are supported
 through a **multiplexer** over the single conn, therefore not all cases might be covered,"_ and the
 package is scoped to development rather than production.
 
-Note what that does and does not mean for mt#2430's prior-art section, which speculated that
+Note what that does and does not mean for the earlier prior-art survey, which speculated that
 pglite-socket "could remove the strongest reason to build." It does not. Serving PGlite over a
 socket **is** the single-owner topology — one process holds the directory and serves the rest.
 pglite-socket is a candidate for what the owner uses underneath, not an alternative to having an
@@ -238,13 +236,13 @@ latency — which is what makes this safe to ship one consumer at a time.
   provider abstraction, not beside it. Question 4's refusal to expose SQL is what keeps this an
   extension rather than a bypass.
 - **ADR-027 (Postgres-only persistence) — MATCH.** Postgres remains the only authorized backend;
-  PGlite stays gated at mt#434, quoted verbatim in Question 5.
+  PGlite stays demand-gated, quoted in Question 5.
 - **ADR-038 (local shared MCP daemon) — EXTEND.** Same process, same fixed port, same token, same
   discovery file. This adds a non-MCP consumer that ADR-038's discovery-file format was already
   written to serve, and Question 1 records why that consumer needs no shim.
-- **ADR-014 (cockpit-daemon lifecycle) — considered, does not govern.** ask#7583 moved ownership
-  off the cockpit daemon. Supervision of the MCP daemon is ADR-014's model as generalized by
-  mt#3815 (PR #2953, open at time of writing), and this ADR consumes that rather than restating it.
+- **ADR-014 (cockpit-daemon lifecycle) — considered, does not govern.** The operator decision moved ownership
+  off the cockpit daemon. Supervision of the MCP daemon is ADR-014's model as generalized to N
+  daemons (ADR-038 §Question 3), and this ADR consumes that rather than restating it.
 
 ## Consequences
 
@@ -257,14 +255,14 @@ long-lived.
 `0600` token becomes a slightly more valuable local secret. A caller that silently falls back
 every time looks identical to one that is working, so the gateway needs a counter that
 distinguishes "used" from "fell back," or its own failure will be invisible in exactly the way
-mt#3879's timeout was.
+the old 2s connect-timeout failure was.
 
 **Deferred.** The measured round-trip (Question 1), the in-flight limit's actual value (Question
-3), and the PGlite evaluation (Question 5, mt#434).
+3), and the PGlite evaluation (Question 5).
 
 ## Follow-up subtasks
 
-Filed against mt#2430 once this ADR is accepted, per its success criteria: the gateway endpoint on
+Filed against the originating task once this ADR is accepted: the gateway endpoint on
 the daemon; the client-side provider binding with fallback plus the used-vs-fell-back counter; and
 conversion of the first hook consumer with a before/after measurement against the table in
 `## Context`.

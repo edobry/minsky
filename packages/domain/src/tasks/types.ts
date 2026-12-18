@@ -7,6 +7,7 @@
 import type { GitServiceInterface } from "../git/types";
 import type { FsLike } from "../interfaces/fs-like";
 import type { ProjectScope } from "../project/scope";
+import type { TaskOrigin } from "../provenance/types";
 
 /**
  * What a status write actually did, as reported by the backend's own store (mt#4457).
@@ -114,6 +115,20 @@ export interface Task {
   backend?: string;
   /** Parent task ID if this is a subtask (populated from task graph, not stored in backend) */
   parentTaskId?: string;
+  /**
+   * Owning project's uuid (ADR-021, mt#2416) — null for a legacy/unscoped
+   * row. Populated by DB-backed backends from `tasksTable.projectId`;
+   * consumers resolve it to a slug/displayName via the cockpit's
+   * `/api/projects` list (mt#4729) rather than a second join here.
+   */
+  projectId?: string | null;
+  /**
+   * The channel that created the task (mt#5136): `human`, `agent`, or
+   * `automated`, stamped by the creating code path. `null` for a row that
+   * predates the column (unknown, which the autonomy classifier reads as
+   * not-human); absent on backends that do not store it (GitHub Issues).
+   */
+  origin?: TaskOrigin | null;
   metadata?: Record<string, unknown>;
   spec?: string;
   tags?: string[];
@@ -192,6 +207,28 @@ export interface CreateTaskOptions {
    * not registered, the call fails with a clear error (mt#2572 Bug 4).
    */
   backend?: string;
+  /**
+   * Project to stamp on the new row, resolved PER CALL (mt#4808).
+   *
+   * Overrides the backend's construction-time `currentProjectId`, which comes
+   * from whatever context the service was built in. That value is right for the
+   * ordinary same-project case and wrong whenever the task's subject belongs
+   * elsewhere — and it cannot be corrected after construction, because the MCP
+   * path injects a boot singleton. Omit to keep the constructed value.
+   *
+   * Resolved by `project/new-task-project.ts`: explicit location → parent
+   * task's project → filing context.
+   */
+  projectId?: string;
+  /**
+   * The channel creating the task (mt#5136). Set by the CODE PATH that files
+   * it — the shared `tasks.create` command stamps `agent`, a loop stamps
+   * `automated` — never forwarded from a caller's payload: the shared
+   * command declares no `origin` parameter, so the MCP boundary rejects one
+   * (mt#2778). Omitted → NULL on the row ("unknown"), which the autonomy
+   * classifier already treats as not-human, so a forgotten site fails safe.
+   */
+  origin?: TaskOrigin;
 }
 
 /**

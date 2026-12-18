@@ -26,6 +26,14 @@ import {
   annotateSessionWithAttachment,
 } from "./attachment-annotation";
 import { resolveInterfaceBinding } from "@minsky/domain/interface-binding/index";
+import {
+  readScopeToProjectScope,
+  resolveReadScope,
+  summarizeReadScope,
+  type ReadScopeSummary,
+} from "@minsky/domain/project/read-scope";
+import { isAllProjects } from "@minsky/domain/project/scope";
+import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export function createSessionListCommand(
@@ -71,26 +79,35 @@ export function createSessionListCommand(
       // exactly the divergence that broke the probe protocol during the
       // 2026-07-08 incident. A task-filtered query is already maximally
       // specific — project scoping adds no precision, only a false-negative risk.
+      //
+      // mt#5155: the scope comes from the caller's `workspace` / `repo` argument
+      // before the process cwd (the shared daemon's cwd is the spawner's, ADR-038).
+      // `repo` used to be accepted and then dropped by listSessionsImpl; it now
+      // selects the project — a path, or an owner/name slug.
       const hasTaskFilter = typeof params.task === "string" && params.task.length > 0;
       let projectScope: string | undefined;
+      let scopeSummary: ReadScopeSummary | undefined;
       if (!allProjects && !hasTaskFilter) {
         const provider = getPersistenceProvider?.();
         const sqlProvider = provider as SqlCapablePersistenceProvider | undefined;
         if (sqlProvider?.getDatabaseConnection) {
           try {
-            const { resolveProjectIdentity } = await import("@minsky/domain/project/identity");
-            const { resolveProjectScope } = await import("@minsky/domain/project/scope-resolver");
-            const identity = resolveProjectIdentity({ repoPath: process.cwd() });
-            if (identity.kind === "resolved") {
-              const db = await sqlProvider.getDatabaseConnection();
-              if (db) {
-                const scope = await resolveProjectScope(identity, db, "session.list");
-                // Only pass a uuid scope; ALL_PROJECTS (sentinel) means no filter — omit it
-                const { isAllProjects } = await import("@minsky/domain/project/scope");
-                if (!isAllProjects(scope)) {
-                  projectScope = scope;
-                }
-              }
+            // Null handle included: the helper classifies it, so an explicit
+            // repo/workspace with no DB reads nothing rather than everything.
+            const db = await sqlProvider.getDatabaseConnection();
+            const resolution = await resolveReadScope(
+              {
+                workspace: params.workspace as string | undefined,
+                repo: params.repo as string | undefined,
+              },
+              db,
+              "session.list"
+            );
+            scopeSummary = summarizeReadScope(resolution);
+            const scope = readScopeToProjectScope(resolution);
+            // Only pass a uuid scope; ALL_PROJECTS (sentinel) means no filter — omit it
+            if (!isAllProjects(scope)) {
+              projectScope = scope;
             }
           } catch (err: unknown) {
             log.debug(
@@ -135,7 +152,12 @@ export function createSessionListCommand(
         interfaceBinding: resolveInterfaceBinding(session),
       }));
 
-      return { success: true, sessions: boundSessions, verbose };
+      return {
+        success: true,
+        sessions: boundSessions,
+        verbose,
+        ...(scopeSummary && { projectScope: scopeSummary }),
+      };
     }),
   };
 }
@@ -204,10 +226,19 @@ export function createSessionGetCommand(
  * SQL-capable persistence provider and skips silently when none is available
  * (e.g., CLI without a DB) — never fabricating a provider (no DI fallback).
  * Never throws — event emission must not affect the session-start outcome.
+ *
+ * `actor` (mt#5086) is the creating process's resolved agentId, or null when no
+ * source names one. The row used to carry no actor at all, so
+ * `warn-peer-task-activity` could only say "a session you may not have caused"
+ * — and on 2026-09-10 a conversation read that as its own subagent's doing when
+ * a different, principal-launched conversation had started the session (the
+ * mt#5055 retraction). A null is written as null, never as a fabricated id: the
+ * advisory says when it could not compare, rather than guessing.
  */
 async function emitSessionStartedEvent(
   provider: PersistenceProvider | undefined,
-  payload: { sessionId: string; taskId?: string }
+  payload: { sessionId: string; taskId?: string },
+  actor: string | null
 ): Promise<void> {
   try {
     const sqlProvider = provider as SqlCapablePersistenceProvider | undefined;
@@ -220,6 +251,9 @@ async function emitSessionStartedEvent(
       payload,
       relatedTaskId: payload.taskId,
       relatedSessionId: payload.sessionId,
+      // Present only when resolved: a null is left OFF the row (the emitter then
+      // persists `actor: null`), never coerced into a placeholder string.
+      ...(actor !== null ? { actor } : {}),
     });
   } catch (err: unknown) {
     log.warn("session.started: event emission failed (best-effort, swallowed)", {
@@ -290,10 +324,17 @@ export function createSessionStartCommand(
       });
 
       // Best-effort informational event (mt#2487). Never blocks session start.
-      await emitSessionStartedEvent(getPersistenceProvider?.(), {
-        sessionId: session.sessionId,
-        taskId: session.taskId,
-      });
+      // The actor is the server-injected `callerActorId` over MCP (mt#5086 —
+      // `CALLER_ACTOR_ID_TOOL_NAMES`), falling back to the harness env on the CLI
+      // path; `resolveCallerActorId` returns null rather than inventing one.
+      await emitSessionStartedEvent(
+        getPersistenceProvider?.(),
+        {
+          sessionId: session.sessionId,
+          taskId: session.taskId,
+        },
+        resolveCallerActorId(params.callerActorId as string | undefined)
+      );
 
       return {
         success: true,

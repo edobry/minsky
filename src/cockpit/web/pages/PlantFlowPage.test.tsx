@@ -28,6 +28,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Routes, useLocation } from "react-router-dom";
 import { PlantFlowPage } from "./PlantFlowPage";
 import { plantRoutes } from "../App";
+import { ProjectProvider } from "../lib/project-context";
+import { stubProjectsRoute } from "../lib/test-support/projects";
 
 // ---------------------------------------------------------------------------
 // Suppress known JSDOM/react-flow canvas compat errors
@@ -88,7 +90,9 @@ function renderPlantFlow() {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <PlantFlowPage />
+        <ProjectProvider>
+          <PlantFlowPage />
+        </ProjectProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -121,6 +125,7 @@ function mockTasksFetch(tasks: Array<{ id: string; title: string; status: string
     }
     return Promise.resolve(new Response("Not found", { status: 404 }));
   }) as unknown as typeof globalThis.fetch;
+  stubProjectsRoute();
 }
 
 /**
@@ -211,7 +216,10 @@ function mockPlantBoardFetch(overrides: PlantBoardFetchOverrides = {}) {
 
     if (pathname === "/api/widget/basic-health/data") {
       if (overrides.basicHealthFails) return json({ error: "not found" }, 404);
-      return json({ state: "ok", payload: { uptimeSec: 10, version: "test", loadedWidgetCount: 1 } });
+      return json({
+        state: "ok",
+        payload: { uptimeSec: 10, version: "test", loadedWidgetCount: 1 },
+      });
     }
 
     if (pathname === "/api/widget/mcp-server-status/data") {
@@ -253,6 +261,7 @@ function mockPlantBoardFetch(overrides: PlantBoardFetchOverrides = {}) {
 
     return Promise.resolve(new Response("Not found", { status: 404 }));
   }) as unknown as typeof globalThis.fetch;
+  stubProjectsRoute();
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +375,7 @@ describe("PlantFlowPage", () => {
     globalThis.fetch = mock(
       () => new Promise(() => {}) // never resolves — keeps query in loading state
     ) as unknown as typeof globalThis.fetch;
+    stubProjectsRoute();
 
     renderPlantFlow();
     expect(screen.getByText("…")).toBeDefined();
@@ -794,10 +804,12 @@ describe("plant route convergence (App.tsx plantRoutes)", () => {
     return render(
       <MemoryRouter initialEntries={[initialPath]}>
         <QueryClientProvider client={queryClient}>
-          <LocationProbe />
-          <Suspense fallback={null}>
-            <Routes>{plantRoutes}</Routes>
-          </Suspense>
+          <ProjectProvider>
+            <LocationProbe />
+            <Suspense fallback={null}>
+              <Routes>{plantRoutes}</Routes>
+            </Suspense>
+          </ProjectProvider>
         </QueryClientProvider>
       </MemoryRouter>
     );

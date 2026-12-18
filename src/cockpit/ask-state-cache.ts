@@ -51,8 +51,13 @@ import * as path from "path";
 import { getStateDir, atomicWriteJSON } from "./lifecycle";
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import {
+  calibrationReviewStorePath,
+  WATERMARK_STORE_FILENAME,
+} from "@minsky/shared/calibration-review-store-paths";
 // mt#4014: type-only, erased at build — see OPEN_ASK_STATES below.
 import type { AskState } from "@minsky/domain/ask/types";
+import { UUID_RE } from "@minsky/shared/constants";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
@@ -67,12 +72,18 @@ export function getAskStateCachePath(): string {
   return path.join(getStateDir(), ASK_STATE_CACHE_FILENAME);
 }
 
-/**
- * Repo-relative path of the watermark store the ask ids come from. Same literal
- * the detector uses (`WATERMARK_STORE_PATH` there); duplicated for the same
- * separate-module-graph reason as the cache filename above.
- */
-export const WATERMARK_STORE_RELPATH = ".minsky/calibration-review-watermarks.json";
+// mt#4880: `WATERMARK_STORE_RELPATH` is gone. It was a repo-relative literal
+// "duplicated for the same separate-module-graph reason as the cache filename
+// above" — and duplication is exactly what a reader must not do for a store two
+// other modules WRITE. This file resolves through
+// `@minsky/shared/calibration-review-store-paths`, which the cadence detector and
+// the calibration command import too, so a reader/writer path disagreement is no
+// longer expressible. That disagreement IS the mt#4811 failure: 17,187 bytes on
+// disk and nothing where the sweep looked, read as "this guard never fired."
+//
+// The separate-module-graph convention still holds for the `.minsky/hooks` ↔
+// `src` boundary; `@minsky/shared` is the sanctioned layer BOTH sides already
+// import, so this crosses nothing.
 
 /**
  * Ask states in which the operator genuinely still owes a response. MUST match
@@ -224,7 +235,8 @@ export function collectAttributedAskIds(parsed: unknown): string[] {
   const ids = new Set<string>();
   for (const askId of Object.keys(entries as Record<string, unknown>)) {
     const trimmed = askId.trim();
-    if (UUID_PATTERN.test(trimmed)) ids.add(trimmed);
+    // Reject anything that would fail the `::uuid[]` cast.
+    if (UUID_RE.test(trimmed)) ids.add(trimmed);
   }
   return [...ids];
 }
@@ -269,9 +281,6 @@ export interface UnsafeSql {
   unsafe: (query: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>>;
 }
 
-/** Canonical UUID shape, used to reject anything that would fail the `::uuid[]` cast. */
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * Collect the distinct `openAskId` values out of a parsed watermark store. Pure
  * over the parsed value so it unit-tests without a filesystem, and tolerant of
@@ -290,7 +299,8 @@ export function collectWatermarkAskIds(parsed: unknown): string[] {
     const askId = (value as { openAskId?: unknown }).openAskId;
     if (typeof askId !== "string") continue;
     const trimmed = askId.trim();
-    if (UUID_PATTERN.test(trimmed)) ids.add(trimmed);
+    // Reject anything that would fail the `::uuid[]` cast.
+    if (UUID_RE.test(trimmed)) ids.add(trimmed);
   }
   return [...ids];
 }
@@ -302,7 +312,7 @@ export function collectWatermarkAskIds(parsed: unknown): string[] {
  * carries `openAskId` only between a calibration review and its disposition).
  */
 export function readWatermarkAskIds(repoRoot: string): string[] {
-  const watermarkPath = path.join(repoRoot, WATERMARK_STORE_RELPATH);
+  const watermarkPath = calibrationReviewStorePath(WATERMARK_STORE_FILENAME, repoRoot);
   try {
     if (!fs.existsSync(watermarkPath)) return [];
     // `String(...)` around the read: the root tsconfig's fs typings widen every readFileSync

@@ -70,7 +70,18 @@ export const commonSessionParams = {
  * Session list command parameters
  */
 export const sessionListCommandParams = {
-  repo: commonSessionParams.repo,
+  repo: {
+    schema: z.string().optional(),
+    description:
+      "Project whose sessions to list: an absolute (or ~/ or ./) repository path, or an owner/name slug (mt#5155). Defaults to the current directory's project.",
+    required: false,
+  },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project's sessions to list; outranks `repo` (mt#5155). Defaults to the current directory.",
+    required: false,
+  },
   json: commonSessionParams.json,
   task: {
     schema: z.string(),
@@ -158,7 +169,21 @@ export const sessionStartCommandParams = {
     description: "Git branch to use",
     required: false,
   },
-  repo: commonSessionParams.repo,
+  // mt#4758: overridden locally rather than in `commonSessionParams.repo`,
+  // which ~20 other session commands share and where none of this applies.
+  // The old shared text ("Repository path") read as though this selected the
+  // repository; it never did, and the gap between what it implied and what it
+  // controlled is what let a cross-project call succeed silently.
+  repo: {
+    schema: z.string(),
+    description:
+      "Local checkout to clone FROM (a fetch source, not the repository this session is for). " +
+      "The session's identity — its repo URL, name and project — comes from the TASK's project, " +
+      "not from this argument. For a GitHub-backed project the clone's `origin` is always the " +
+      "forge URL, so passing a local path here only speeds the clone up. Naming a DIFFERENT " +
+      "repository than the task's project is refused rather than silently honored.",
+    required: false,
+  },
   json: commonSessionParams.json,
   quiet: commonSessionParams.quiet,
   noStatusUpdate: {
@@ -185,6 +210,23 @@ export const sessionStartCommandParams = {
       "Recover abandoned session: if existing session for this task is stale/orphaned, delete it and create a fresh one",
     required: false,
     defaultValue: false,
+  },
+  // mt#5086: the `session.started` event carries the creating process's actor id, so
+  // `warn-peer-task-activity` can say "another process" instead of leaving the reader to
+  // infer it from timing. Same shape as `tasks.claims.release`'s parameter: server-injected
+  // from the resolved MCP identity (`CALLER_ACTOR_ID_TOOL_NAMES` in src/mcp/server.ts),
+  // hidden from both advertised surfaces, and never hand-passable.
+  callerActorId: {
+    schema: z.string(),
+    description:
+      "The caller's resolved agentId (ADR-006), stamped as `actor` on the `session.started` " +
+      "event so the task event ledger records WHICH process created the session. " +
+      "Server-injected from the resolved MCP identity (src/mcp/server.ts) — not supplied by " +
+      "hand, and any hand-supplied value is overwritten there. Absent on the CLI path, which " +
+      "resolves identity from the harness environment instead.",
+    required: false,
+    cliHidden: true,
+    mcpHidden: true,
   },
 };
 
@@ -900,11 +942,16 @@ export const sessionPrWaitForReviewCommandParams = {
       "the filter meant to exclude it. The window is routine — session_commit regularly " +
       "exceeds the 120s tool timeout, is backgrounded, and finishes its push a minute later. " +
       "On timeout the result carries expectedHeadShaUnreached naming the sha the remote " +
-      "never reached. Ignored on backends without HEAD-sha support, or with " +
-      "requireCurrentHead: false. ABBREVIATED shas are matched as a prefix (mt#4039), so " +
-      "session_commit's short commitHash can be passed through verbatim; values under 7 " +
-      "characters, or non-hex values, are rejected with an error rather than silently " +
-      "matching nothing.",
+      "never reached, plus a classification field saying which of the two causes it is " +
+      "(mt#4995): push-pending, where the commit may still arrive and the wait polls on as " +
+      "before; or divergent-prefix, where the value shares a 7+-character prefix with the " +
+      "observed head and then diverges — the signature of an abbreviated sha padded out to " +
+      "look full. That one names no commit, so the wait RETURNS EARLY rather than spending " +
+      "the rest of timeoutSeconds on it. Ignored on backends without HEAD-sha support, or " +
+      "with requireCurrentHead: false. ABBREVIATED shas are matched as a prefix (mt#4039), " +
+      "so session_commit's short commitHash can be passed through verbatim and must NOT be " +
+      "extended by hand; values under 7 characters, or non-hex values, are rejected with an " +
+      "error rather than silently matching nothing.",
     required: false,
   },
   fullBody: {

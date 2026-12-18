@@ -26,8 +26,8 @@ import { sql, eq, and, asc, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
-import { log } from "@minsky/shared/logger";
-import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
+import { getErrorMessage } from "../errors/index";
+import { getMessageCounts } from "./agent-session-message-counts";
 import { buildTurnDateRangeConditions } from "./transcript-search-filters";
 import type { AgentSessionId } from "./transcript-source";
 import {
@@ -399,30 +399,8 @@ export class TranscriptFtsService {
   /**
    * Fetch the turn count for each of the given agent session IDs in a single query.
    */
-  private async getMessageCounts(sessionIds: string[]): Promise<Map<string, number>> {
-    if (sessionIds.length === 0) return new Map();
-
-    try {
-      const countRows = await this.db
-        .select({
-          agentSessionId: agentTranscriptTurnsTable.agentSessionId,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(agentTranscriptTurnsTable)
-        .where(
-          sql`${agentTranscriptTurnsTable.agentSessionId} = ANY(${sql.raw(
-            `ARRAY[${sessionIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(",")}]`
-          )})`
-        )
-        .groupBy(agentTranscriptTurnsTable.agentSessionId);
-
-      return new Map(countRows.map((r) => [r.agentSessionId, r.count]));
-    } catch (err) {
-      log.warn(
-        `TranscriptFtsService.getMessageCounts: failed to fetch counts: ${getLoggableErrorSummary(err)}`
-      );
-      return new Map();
-    }
+  private getMessageCounts(sessionIds: string[]): Promise<Map<string, number>> {
+    return getMessageCounts(this.db, sessionIds, "TranscriptFtsService.getMessageCounts");
   }
 
   /**

@@ -48,6 +48,8 @@ import {
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
 import { toilMinerOpsTick } from "./toil-miner-tick";
+import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
+import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -784,7 +786,8 @@ export async function adoptionSweeperTick(
                 const newTask = await taskService.createTaskFromTitleAndSpec(
                   targetTitle,
                   followUpSpec,
-                  { status: "TODO" }
+                  // mt#5136: an ops loop filing a follow-up is an automated channel.
+                  { status: "TODO", origin: "automated" }
                 );
                 totalGapsFiled++;
                 log.info("adoption_sweeper.gap_filed", {
@@ -1033,6 +1036,36 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         "TOIL_MINER",
         432_000_000, // 5 days
         toilMinerOpsTick
+      );
+
+      // Remainder disposition (mt#5131, RFC 3ae937f0 Phase 1): parks open
+      // tasks untouched 90+ days that no live standing pointing matches, and
+      // reopens parked tasks a pointing now matches. Daily; disabled by
+      // default and SHADOW by default (REMAINDER_EXPIRY_EXECUTE unset logs the
+      // plan and writes nothing) — enablement and the first execute are
+      // mt#5138's operator steps.
+      registerLoop(
+        loops,
+        initializedContainer,
+        "remainder-expiry",
+        "REMAINDER_EXPIRY",
+        86_400_000, // 24 hours
+        remainderExpiryOpsTick
+      );
+
+      // Package-lifecycle sweep (mt#5132, mt#5122 SC1/SC2/SC4): closes a work
+      // package whose every member is terminal and releases a claim whose
+      // holder has shown no presence for 24h. Every 15 minutes; SHADOW by
+      // default (PACKAGE_LIFECYCLE_EXECUTE unset logs the plan and writes
+      // nothing) — the first execute is the CLI's under mt#5132, and flipping
+      // the loop to execute is mt#5139's operator step.
+      registerLoop(
+        loops,
+        initializedContainer,
+        "package-lifecycle",
+        "PACKAGE_LIFECYCLE",
+        900_000, // 15 minutes
+        packageLifecycleOpsTick
       );
 
       // Start the HTTP health server.

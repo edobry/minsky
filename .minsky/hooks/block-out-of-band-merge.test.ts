@@ -7,6 +7,7 @@ import {
   buildRepoDerivationFailureWarning,
   isOverrideSet,
   emitOverrideAuditLog,
+  decideOutOfBandMerge,
   type PhraseMatch,
 } from "./block-out-of-band-merge";
 
@@ -463,8 +464,14 @@ describe("elideMarkdownNonProse", () => {
   it("blanks an inline code span but preserves the surrounding text", () => {
     const body = "Use the `foo` value here.";
     const out = elideMarkdownNonProse(body);
-    expect(out).toBe("Use the       value here.");
+    // Asserts the PROPERTY (span content gone, surroundings and length intact) rather than the
+    // filler character — the filler is not whitespace as of mt#4792, and pinning it here made a
+    // filler change look like three behavioural regressions.
     expect(out.length).toBe(body.length);
+    expect(out.startsWith("Use the ")).toBe(true);
+    expect(out.endsWith(" value here.")).toBe(true);
+    expect(out).not.toContain("foo");
+    expect(out).not.toContain("`");
   });
 
   it("blanks a fenced code block but preserves newlines for line-anchored passes", () => {
@@ -474,10 +481,12 @@ describe("elideMarkdownNonProse", () => {
     expect(out.length).toBe(body.length);
     expect(out.startsWith("before\n")).toBe(true);
     expect(out.endsWith("\nafter")).toBe(true);
-    // The fence content lines are all whitespace
+    // The fence content lines carry no original content. Asserted as "no word characters and
+    // no backticks" rather than "all whitespace": the filler is deliberately non-whitespace
+    // (mt#4792), and what this test cares about is that nothing scannable survived.
     const fenceLines = out.split("\n").slice(1, 4);
     for (const line of fenceLines) {
-      expect(line).toMatch(/^\s*$/);
+      expect(line).not.toMatch(/[\w`]/);
     }
   });
 
@@ -487,9 +496,10 @@ describe("elideMarkdownNonProse", () => {
     expect(out.length).toBe(body.length);
     expect(out.startsWith("before\n")).toBe(true);
     expect(out.endsWith("\nafter")).toBe(true);
-    // The blockquote line is all whitespace (no `>` or content remains)
+    // No `>` and no content remains. The original assertion was `/^ +$/`, which pinned the
+    // filler as a space; what it MEANT is what is asserted now (mt#4792).
     const blockquoteLine = out.split("\n")[1] as string;
-    expect(blockquoteLine).toMatch(/^ +$/);
+    expect(blockquoteLine).not.toMatch(/[\w>]/);
     expect(blockquoteLine.length).toBe("> quoted note here".length);
   });
 
@@ -830,5 +840,34 @@ to set the new environment variable.`;
     const matches = scanForTriggerPhrases(body);
     const phrases = new Set(matches.map((m) => m.phrase));
     expect(phrases.has(PHRASE_ROOT_DIRECTORY)).toBe(true);
+  });
+});
+
+// mt#5080 — the post-fetch decision, extracted so the entry point and the
+// canary share one function. The env is a parameter.
+describe("decideOutOfBandMerge", () => {
+  const COUPLED_BODY =
+    "Railway config change required post-merge config flip: set rootDirectory after merge.";
+
+  it("DENIES a body with trigger phrases when the override is unset", () => {
+    const d = decideOutOfBandMerge(42, COUPLED_BODY, {});
+    expect(d.decision).toBe("deny");
+    if (d.decision === "deny") {
+      expect(d.matches.length).toBeGreaterThan(0);
+      expect(d.reason).toContain("PR #42");
+    }
+  });
+
+  it("allows the same body under the override, carrying the matches for the audit log", () => {
+    const d = decideOutOfBandMerge(42, COUPLED_BODY, { MINSKY_ACK_OOB_MERGE: "1" });
+    expect(d.decision).toBe("allow");
+    if (d.decision === "allow") expect(d.why).toBe("override");
+  });
+
+  it("allows a body with no trigger phrases", () => {
+    expect(decideOutOfBandMerge(42, "## Summary\n\nA docs fix.", {})).toEqual({
+      decision: "allow",
+      why: "no-trigger-phrases",
+    });
   });
 });

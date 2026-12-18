@@ -14,6 +14,20 @@ import { TaskRoutingService } from "./task-routing-service";
 import type { TaskGraphService } from "./task-graph-service";
 import type { TaskServiceInterface } from "./taskService";
 import type { Task } from "./types";
+import type { AutonomySignalSource } from "./autonomy-class-store";
+
+/**
+ * mt#5130: without a signal source every candidate not gated by its row is
+ * `unknown` and withheld — the default-deny under test in containment.test.ts.
+ * These tests are about the kind filter and dependency terminality, so give
+ * every id a well-formed (empty-section) spec and let them resolve pull-only.
+ */
+function stubSignalSource(): AutonomySignalSource {
+  return {
+    loadSpecSignals: async (ids) =>
+      new Map(ids.map((id) => [id, { scope: null, summary: null, origin: null }])),
+  };
+}
 
 function makeStubTaskGraphService(): TaskGraphService {
   return {
@@ -29,7 +43,11 @@ describe("TaskRoutingService.findAvailableTasks kind filter (mt#2762)", () => {
       getTask: async () => null,
     } as unknown as TaskServiceInterface;
 
-    const service = new TaskRoutingService(makeStubTaskGraphService(), taskService);
+    const service = new TaskRoutingService(
+      makeStubTaskGraphService(),
+      taskService,
+      stubSignalSource()
+    );
 
     await service.findAvailableTasks({
       statusFilter: ["TODO"],
@@ -48,7 +66,11 @@ describe("TaskRoutingService.findAvailableTasks kind filter (mt#2762)", () => {
       getTask: async () => null,
     } as unknown as TaskServiceInterface;
 
-    const service = new TaskRoutingService(makeStubTaskGraphService(), taskService);
+    const service = new TaskRoutingService(
+      makeStubTaskGraphService(),
+      taskService,
+      stubSignalSource()
+    );
 
     await service.findAvailableTasks({ statusFilter: ["TODO"] });
 
@@ -68,14 +90,25 @@ describe("TaskRoutingService.findAvailableTasks kind filter (mt#2762)", () => {
       getTask: async (id: string) => umbrellaTasks.find((t) => t.id === id) ?? null,
     } as unknown as TaskServiceInterface;
 
-    const service = new TaskRoutingService(makeStubTaskGraphService(), taskService);
+    const service = new TaskRoutingService(
+      makeStubTaskGraphService(),
+      taskService,
+      stubSignalSource()
+    );
 
-    const result = await service.findAvailableTasks({
+    const result = await service.findAvailableTasksWithClass({
       statusFilter: ["TODO", "IN-PROGRESS"],
       kind: "umbrella",
     });
 
-    expect(result.map((t) => t.taskId).sort()).toEqual(["mt#1552", "mt#2230"]);
+    // The kind reached listTasks (the forwarding contract this file is about)…
+    expect(listTasksMock).toHaveBeenCalledWith(expect.objectContaining({ kind: "umbrella" }));
+    // …and then the computed autonomy class withheld both (mt#5130): an
+    // umbrella is principal-gated however it was asked for. Unlike ADR-046's
+    // work-package carve-out, an explicit kind does not bypass the class —
+    // the exclusion is reported, not silent.
+    expect(result.tasks).toEqual([]);
+    expect(result.excludedByClass).toEqual({ principalGated: 2, unknown: 0 });
   });
 });
 
@@ -103,7 +136,7 @@ describe("TaskRoutingService dependency-completeness treats CLOSED as terminal (
       getTask: async (id: string) => (id === closedDep.id ? closedDep : null),
     } as unknown as TaskServiceInterface;
 
-    const service = new TaskRoutingService(taskGraphService, taskService);
+    const service = new TaskRoutingService(taskGraphService, taskService, stubSignalSource());
 
     const result = await service.findAvailableTasks({ statusFilter: ["TODO"] });
 
@@ -128,12 +161,57 @@ describe("TaskRoutingService dependency-completeness treats CLOSED as terminal (
       },
     } as unknown as TaskServiceInterface;
 
-    const service = new TaskRoutingService(taskGraphService, taskService);
+    const service = new TaskRoutingService(taskGraphService, taskService, stubSignalSource());
 
     const route = await service.generateRoute(target.id);
 
     expect(route.totalTasks).toBe(2);
     expect(route.blockedTasks).toBe(0);
     expect(route.readyTasks).toBe(2);
+  });
+});
+
+/**
+ * ADR-046 (mt#2911): tasks_available excludes kind "work-package" by default —
+ * a package is claimed deliberately, never auto-served (consumer-side
+ * default-deny). An explicit kind filter includes it (AT6).
+ */
+describe("TaskRoutingService.findAvailableTasks work-package default-deny (ADR-046)", () => {
+  const fixture: Task[] = [
+    { id: "mt#900", title: "Cockpit polish bundle", status: "READY", kind: "work-package" },
+    { id: "mt#901", title: "Ordinary task", status: "TODO", kind: "implementation" },
+  ];
+
+  function makeService(tasks: Task[]) {
+    const taskService = {
+      listTasks: mock((opts: { kind?: string }) =>
+        Promise.resolve(opts?.kind ? tasks.filter((t) => t.kind === opts.kind) : tasks)
+      ),
+      getTask: async (id: string) => tasks.find((t) => t.id === id) ?? null,
+    } as unknown as TaskServiceInterface;
+    return new TaskRoutingService(makeStubTaskGraphService(), taskService, stubSignalSource());
+  }
+
+  test("no kind filter: zero work-packages in the result (AT6 first half)", async () => {
+    const result = await makeService(fixture).findAvailableTasks({
+      statusFilter: ["TODO", "READY"],
+    });
+    expect(result.map((t) => t.taskId)).toEqual(["mt#901"]);
+  });
+
+  test('explicit kind "work-package" returns the package (AT6 second half)', async () => {
+    const result = await makeService(fixture).findAvailableTasks({
+      statusFilter: ["TODO", "READY"],
+      kind: "work-package",
+    });
+    expect(result.map((t) => t.taskId)).toEqual(["mt#900"]);
+  });
+
+  test("another explicit kind is untouched by the exclusion branch", async () => {
+    const result = await makeService(fixture).findAvailableTasks({
+      statusFilter: ["TODO", "READY"],
+      kind: "implementation",
+    });
+    expect(result.map((t) => t.taskId)).toEqual(["mt#901"]);
   });
 });

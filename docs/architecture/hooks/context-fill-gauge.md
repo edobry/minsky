@@ -1,8 +1,8 @@
-# Context-fill gauge (mt#4291)
+# Context-fill gauge
 
 `UserPromptSubmit` observer. Reads the last assistant record's `usage` from the transcript,
-computes the session's context fill against the model's window, records it, and — once graduated —
-reports it back to the agent as one line.
+computes the session's context fill against the model's window, records it, and reports it back to
+the agent as one line.
 
 ## Why it exists
 
@@ -16,11 +16,11 @@ compute the number, and hand it back as text.
 ## What it does NOT claim
 
 **Fill does not predict quality decay, and this guard does not assert that it does.** Measured over
-545 local sessions (mt#2531 `## Findings`): user-correction markers sit at ~37.8% median fill while
-sessions routinely pass 60% uneventfully. The literature agrees — the strongest measured
-degradation driver is turn structure (Laban et al. 2025: 39% drop from splitting the same
-information across turns at equal token count), not token volume, and two long-horizon agent
-benchmarks find their collapse modes uncorrelated with window fill.
+545 local sessions: user-correction markers sit at ~37.8% median fill while sessions routinely pass
+60% uneventfully. The literature agrees — the strongest measured degradation driver is turn
+structure (Laban et al. 2025: 39% drop from splitting the same information across turns at equal
+token count), not token volume, and two long-horizon agent benchmarks find their collapse modes
+uncorrelated with window fill.
 
 What fill DOES predict, by construction rather than by inference, is the harness's own
 auto-compaction — that event triggers ON a token count, so predicting it is arithmetic, not
@@ -43,11 +43,12 @@ a bounded turn window. Context size is a point reading — the last record wins.
 **The declared type omits both fields it reads.** `TranscriptLine.message` declares only
 `role`/`content`, while `parseTranscript` casts each line rather than validating it, so `usage` and
 `model` survive at runtime. The guard casts locally at its read site. Widening the shared type is a
-separate change, deliberately not made here (`transcript.ts` was in flight on mt#2544 / mt#3650).
+separate change, deliberately not made here.
 
 ## Denominator
 
-A small hardcoded `KNOWN_MODEL_WINDOWS` keyed on `message.model`, with a conservative fallback.
+A small hardcoded `KNOWN_MODEL_WINDOWS` keyed on `message.model` — matched on the exact id first,
+then on the id with trailing numeric segments stripped — with a conservative fallback.
 
 Deliberately NOT `packages/domain/src/ai/model-cache/model-limits-catalog.ts`: that module fetches
 ~1.6MB over the network with a 20s timeout. Correct for AI-completion routing, far outside the
@@ -57,6 +58,30 @@ The 1M figures are **empirical, not vendor-documented** — `claude-opus-5`, `cl
 `claude-fable-5` each cluster against a ~999K ceiling before a hard reset across 553 local
 transcripts. `claude-sonnet-5` was never observed above 222,427 locally, too small a sample to pin,
 so it is absent and takes the fallback.
+
+**The suffix retry.** The table is keyed on a FAMILY id, but a shipped model id often carries a
+release suffix on top of one — `claude-fable-5-1`, or a dated `claude-opus-5-20260101`.
+Exact-match alone would miss a model whose family is already in the table, and it would miss
+SILENTLY: the fallback returns a number, not an error, so the reading looks ordinary. It costs more
+than the "one noticeable line" the paragraph below budgets for — an unrecognized `claude-fable-5-1`
+ran a conversation to 308,060 tokens and the gauge reported 154% of a 200K window, which an agent
+relays to the principal as fact.
+
+`resolveWindow` therefore retries after stripping trailing all-digits segments, one at a time,
+until the id has none left. Every value it can return still comes from a key already in the table,
+so it cannot invent a window for an unmeasured family: `claude-sonnet-5-1` strips to the
+deliberately absent `claude-sonnet-5` and still takes the fallback, and `claude-zeta-9` strips to
+`claude-zeta` and does the same. Only a fully numeric final segment is stripped, so a
+`-preview`-style variant falls back rather than inheriting a window it may not share. A resolution
+reached by stripping is reported as `known-model`, because the WINDOW is measured — `windowSource`
+is about the denominator's provenance, not the id's spelling.
+
+`claude-fable-5-1` is also in the table outright, on the same empirical basis as the other entries:
+max observed fill **980,707** across 1,284 records — a direct measurement of the id, not an
+inheritance from its family. The same measurement put `claude-opus-4-7` at 227,887 over 169 records
+and `claude-sonnet-5` at 157,325 over 55; both remain absent for the sample-size reason above, and
+both figures come from a smaller corpus than the 553 transcripts cited earlier (reaped
+conversations are gone from disk), so they are a second reading rather than a correction of it.
 
 **The fallback is small on purpose.** The two errors are not symmetric: under-estimating the window
 over-reports fill, costing one noticeable line; over-estimating it under-reports fill, costing the
@@ -70,8 +95,8 @@ reflects the post-compaction state, so the sum resets on its own (observed ~996K
 That reset is the correct reading of **headroom**. It is not a statement about session health — a
 session that has already compacted has already taken the loss. The transcript file itself is
 append-only; the pre-compaction records remain on disk, and a synthetic
-`{"type":"user","isCompactSummary":true}` record marks the boundary (see mt#4289 for the ingest-side
-consequence of that record being retained unmarked).
+`{"type":"user","isCompactSummary":true}` record marks the boundary (ingest retains that record
+unmarked).
 
 ## Thresholds
 
@@ -95,8 +120,8 @@ hand-set until one does.
 
 An evaluation record on **every** turn with a resolvable usage record, not only above threshold —
 carrying fill, window, window source, ratio, turn count and tier. A fire-only stream can say "it
-happened again" and never "it stopped happening" (mt#3583), and here the non-firing rows are the
-more valuable half: they are the distribution the thresholds have to be checked against.
+happened again" and never "it stopped happening", and here the non-firing rows are the more
+valuable half: they are the distribution the thresholds have to be checked against.
 
 **Turn count is recorded and triggered on by nobody.** It is instrumentation for the question the
 evidence says matters most (turn structure) and that we cannot yet answer locally — logging it now
@@ -109,19 +134,18 @@ Ships `INJECTION_ENABLED = true` — **live, against the family's calibration-fi
 That default exists to hold back an unproven PHRASE MATCHER while its false-positive rate is
 unknown, and neither half of the reasoning transfers here. There is no paraphrase axis: the signal
 is a sum compared against a table lookup, so a badly-placed threshold changes WHEN a true number
-appears, never WHETHER a false one does. And log-only would have defeated the requirement outright —
-a gauge writing to a file the agent never reads leaves it exactly as blind as before, which is the
+appears, never WHETHER a false one does. And log-only would defeat the requirement outright — a
+gauge writing to a file the agent never reads leaves it exactly as blind as before, which is the
 "feature exists, tests pass, produces nothing" shape `work-completion.mdc §Invocation path` names.
 
 Blast radius is bounded by the tiers rather than by a flag: ~18% of observed sessions ever cross
 WARN, below it the guard emits nothing, and the emission is one line.
 
 **Display-only is a DIFFERENT axis from that flag, and it still holds.** The guard reports; it acts
-on nothing. The constraint is a principal decision: ask#8878 (closed 2026-08-18) took the
-gauge and explicitly held the automatic-handoff half. The rendered line states a number and names
-`/handoff` as available; it does not direct the agent to hand off, to stop, or to wind down. The
-`work-completion.mdc` amendment that would authorize autonomous action is analysed in mt#2531
-`## Authorization` and deliberately not landed.
+on nothing. The constraint is a principal decision: the principal took the gauge and explicitly held
+the automatic-handoff half. The rendered line states a number and names `/handoff` as available; it
+does not direct the agent to hand off, to stop, or to wind down. The `work-completion.mdc`
+amendment that would authorize autonomous action is not landed.
 
 `context-fill-gauge.test.ts` asserts the ABSENCE of an imperative, so a future edit that turns the
 reading into an instruction fails a test rather than passing review.
@@ -150,7 +174,7 @@ imminent — far too late to be useful for anything but a post-hoc marker.
 
 ## Tuning it
 
-It already ships live, so there is no graduation step. What remains is threshold tuning, and the
+It ships live, so there is no graduation step. What remains is threshold tuning, and the
 evaluation stream is the instrument: it records EVERY turn, so the fill distribution and the
 turn-count distribution are both available without waiting for fires.
 
@@ -158,27 +182,29 @@ The first question to ask of it is whether WARN at 80% is landing anywhere usefu
 observed quality failure — only to a distributional inflection — so if the stream shows it firing on
 sessions that were fine, lower the signal rather than defending the number.
 
-Done at ship, recorded here so a later reader does not redo them:
+Registration facts, recorded so a later reader does not redo them:
 
 - **Registered in both `guard-feedback-shape.test.ts` receipts** — the producing-guard list and the
-  growth-shape map, classified `"capped"` rather than `"fixed"`. Measured 2026-08-18: 269 chars on a
-  known model, 355 on the unknown-model path, which appends `assumed (model <id> not in the window
-table)` and therefore grows with the MODEL ID's length. Every other interpolation is a number, so
-  the declared `attentionCost: 400` is a measured ceiling against a realistic id rather than a proved
-  bound. If a longer id ever becomes plausible, cap the id in the render or declare a `renderProbe`;
-
+  growth-shape map, classified `"capped"` rather than `"fixed"`. The rendered id of an unknown model
+  is the one unbounded axis (it appends `assumed (model <id> not in the window table)`), so the id is
+  capped at `MAX_RENDERED_MODEL_ID_CHARS` (40) and `renderWorstCase()` is wired as the entry's
+  `renderProbe`. The declared `attentionCost` is **450** against a probe-measured worst case of
+  **422** (271 on the ordinary known-model path). The fallback branch is long enough that the
+  ESTIMATED marker reaches the PERCENTAGE rather than sitting on the denominator. 450 was checked
+  against the shared per-turn budget rather than assumed safe — the guard does not enter the
+  top-five conditional bucket `MERGED_CONTEXT_BUDGET_CHARS` is derived from, and the per-turn budget
+  test passes at 450.
 - **Canary `expects: "warn"`**, not `"calibration"`. That is the stronger assertion: `"calibration"`
   passes on both sides of the `INJECTION_ENABLED` branch, so it could not catch injection silently
   stopping — which for this guard means the agent going blind again with every test still green.
 - **`MERGED_CONTEXT_BUDGET_CHARS` deliberately UNCHANGED.** It is hand-derived and does not
   auto-propagate, so this was checked rather than assumed: the bucket holds the five heaviest ACTUAL
-  injectors, whose current floor is 600, and this guard's measured ceiling is 400. It does not enter
-  the top five, so the constant must not move.
+  injectors, whose current floor is 600, and this guard's measured ceiling is below that. It does not
+  enter the top five, so the constant must not move.
 
 ## Cross-references
 
-mt#2531 (the research pass and its `## Findings`) · ask#8878 (the display-only decision) ·
-mt#4289 (compact-summary records ingest unmarked) · ADR-031 (lifecycle event) · ADR-024 (this is a
+The research pass behind the `## Findings` above · ADR-031 (lifecycle event) · ADR-024 (this is a
 Rung-1 numeric comparison with no paraphrase axis, so the ladder does not apply) · ADR-032
-(threshold tuning) · mt#3383 (per-turn usage on the DB extraction path — orthogonal; that one makes
-usage queryable, this one reads it live).
+(threshold tuning). Per-turn usage on the DB extraction path is orthogonal: that makes usage
+queryable, this reads it live.

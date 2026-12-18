@@ -28,7 +28,7 @@
  * only path (b) — a full project restart — or a pause→resume cycle will
  * reset it. Attempting a fast reboot first wastes a ~30-minute window.
  *
- * Incident reference: docs/incidents/2026-06-28-supabase-connectivity-breaker.md
+ * Incident reference: https://app.notion.com/p/439937f03cb4810d80f9ddcf2fef7537
  * Memory: a436cdba (Supabase incident diagnostics)
  *
  * Token resolution (in priority order):
@@ -114,7 +114,7 @@ Environment variables:
 
 IMPORTANT: A full project restart is required to reset the Supavisor
 auth-failure circuit breaker. A fast DB reboot is NOT sufficient.
-See docs/incidents/2026-06-28-supabase-connectivity-breaker.md for details.
+See https://app.notion.com/p/439937f03cb4810d80f9ddcf2fef7537 for details.
 `);
   process.exit(0);
 }

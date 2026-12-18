@@ -39,6 +39,7 @@
  * Exits non-zero only on a real vocabulary violation. Sibling whose CDP shape
  * this follows: `scripts/verify-cockpit-shell-scroll.ts`.
  */
+import { cdp, openTab, sleep } from "./lib/cdp-tab";
 import { preflightCockpit } from "./lib/verify-preflight";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
@@ -69,38 +70,8 @@ const BANNED_TERMS = [
   "tuning ownership",
 ];
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-type CdpResult = { result?: { value?: unknown }; exceptionDetails?: unknown };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
+// Kept local rather than using the shared `evaluate`: that one maps an absent
+// value to "", and an empty page here would read as "no banned terms" and pass.
 async function evaluate<T>(ws: WebSocket, expression: string): Promise<T> {
   const r = await cdp(ws, "Runtime.evaluate", {
     expression,
@@ -135,22 +106,9 @@ const teardown: Array<() => Promise<unknown>> = [];
 let ws: WebSocket;
 try {
   const url = `${COCKPIT}${ROUTE}`;
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   for (const step of teardown.reverse()) await step().catch(() => {});
   console.error(`FAIL: ${getLoggableErrorSummary(err)}`);

@@ -11,15 +11,15 @@ import realFs from "fs/promises";
 import matter from "gray-matter";
 import { agentDefinitionSchema } from "../../definitions/schemas";
 import type { AgentDefinition } from "../../definitions/types";
+import { createSkipRecorder } from "./skip-recorder";
+import type { DynamicImportFn } from "../shared-seams";
+import { COMPILE_GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import type {
   MinskyCompileTarget,
   MinskyCompileResult,
   MinskyTargetOptions,
   MinskyCompileFsDeps,
 } from "../types";
-
-/** Injectable dynamic import — overridden in tests. */
-export type DynamicImportFn = (path: string) => Promise<unknown>;
 
 const realDynamicImport: DynamicImportFn = (path: string) => import(path);
 
@@ -89,7 +89,15 @@ export function buildAgentMd(agent: AgentDefinition): string {
   // content starts with "\n". Hand-authored .md files always have this blank
   // line, so we normalise here for stable output.
   const body = agent.prompt.startsWith("\n") ? agent.prompt : `\n${agent.prompt}`;
-  return matter.stringify(body, frontmatterData);
+  const compiled = matter.stringify(body, frontmatterData);
+  // mt#5065: the generation banner on LINE 2, inside the frontmatter as a YAML
+  // comment — the same placement `claude-skills` uses. Agents were the one
+  // per-file output with no banner at all, which left `.claude/agents/*.md`
+  // outside `check-generated-file-edit.ts`'s hand-edit guard AND made every
+  // regenerated agent read as a foreign file to the compile-time ownership
+  // guard (`foreign-file-guard.ts`). Within the first 5 lines is what both
+  // predicates scan; after a multi-line `description` it would be invisible.
+  return compiled.replace(/^---\n/, `---\n${COMPILE_GENERATED_BANNER}\n`);
 }
 
 /**
@@ -189,6 +197,11 @@ function makeClaudeAgentsTarget(
       const filesWritten: string[] = [];
       const definitionsIncluded: string[] = [];
       const definitionsSkipped: string[] = [];
+      // mt#3119: this target was the only one skipping with NO message on any channel —
+      // the `catch {}` below discarded the error outright, which is the exact shape mt#2182
+      // was filed against. It has no `onSkip` parameter, so the recorder's default sink
+      // (log.warn) supplies the warn half and `skipReasons` supplies the visible half.
+      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder();
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];
 
@@ -198,13 +211,18 @@ function makeClaudeAgentsTarget(
         let mod: unknown;
         try {
           mod = await dynamicImport(sourcePath);
-        } catch {
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          recordSkip(
+            `[compile:claude-agents] skipping "${dirName}": failed to import ${sourcePath}: ${reason}`
+          );
           definitionsSkipped.push(dirName);
           continue;
         }
 
         const extracted = extractAgentDefinition(mod, sourcePath);
         if ("error" in extracted) {
+          recordSkip(`[compile:claude-agents] skipping "${dirName}": ${extracted.error}`);
           definitionsSkipped.push(dirName);
           continue;
         }
@@ -217,6 +235,10 @@ function makeClaudeAgentsTarget(
         // lockstep is simpler than making listOutputFiles load every definition
         // just to discover the real name.
         if (dirName !== agent.name) {
+          recordSkip(
+            `[compile:claude-agents] skipping "${dirName}": directory name does not match ` +
+              `agent.name "${agent.name}" — rename one so they match`
+          );
           definitionsSkipped.push(dirName);
           continue;
         }
@@ -240,6 +262,7 @@ function makeClaudeAgentsTarget(
         filesWritten,
         definitionsIncluded,
         definitionsSkipped,
+        skipReasons,
         content: options.dryRun ? dryRunParts.join("\n\n") : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
       };

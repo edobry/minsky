@@ -11,8 +11,8 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 - **Purpose**: Tests that run in isolation with mocked dependencies
 - **Speed**: ~2 minutes for the full suite; a single file is sub-second
 - **Dependencies**: No external APIs, no real filesystem operations
-- **CI/Pre-commit**: **Not** the full suite at commit time. Three tiers, deliberately (mt#2716,
-  mt#2932): pre-commit runs only the tests _related to the staged files_
+- **CI/Pre-commit**: **Not** the full suite at commit time. Three tiers, deliberately:
+  pre-commit runs only the tests _related to the staged files_
   (`scripts/run-related-tests.ts`); `.husky/pre-push` runs the full truncation-safe suite
   (`scripts/run-tests-gated.ts`); CI is authoritative. A ~4-minute per-commit gate is the
   documented "slow hook → developers `--no-verify` it" anti-pattern, which is why it was moved.
@@ -84,7 +84,7 @@ merges), so **a failure there does not turn the workflow run red**: the signal l
 own conclusion and annotations, and nothing notifies. Someone has to open the run. Budget your
 expectations accordingly — this suite tells you about a regression the morning after, if you look.
 
-**The repo-wide reachability check does not cover this tree.** mt#3935's check reports test files
+**The repo-wide reachability check does not cover this tree.** The repo-wide check reports test files
 that no configured suite would execute, but its scope explicitly excludes `tests/integration` —
 "reached on purpose by a different path, not a hole." A mis-suffixed file is therefore invisible to
 it as well. This naming convention is precisely what keeps that carve-out true, which is why it is
@@ -137,9 +137,9 @@ The enhanced pre-commit hook system includes multiple validation layers:
 - Fail-closed: reuses `evaluateBunTestSummary` from `scripts/run-tests-gated.ts`, so a truncated
   run counts as a failure rather than a pass
 - **Blocks the commit** if a related test fails
-- The full suite runs one tier later, in `.husky/pre-push` — moved there by mt#2716 because a
-  ~4-minute per-commit gate gets bypassed wholesale. mt#2932 added this fast tier back, closing
-  the zero-signal-at-commit-time gap that move left.
+- The full suite runs one tier later, in `.husky/pre-push`, because a
+  ~4-minute per-commit gate gets bypassed wholesale. The related-tests tier at commit time closes
+  the zero-signal-at-commit-time gap that move would otherwise leave.
 
 #### 3. **Code Quality** (ESLint)
 
@@ -188,7 +188,7 @@ Under `bun test`, module state and configuration are shared across every file in
 process. Once _any_ test initializes configuration, the cockpit's production database
 resolution path returns the real configured connection — which in this repo is
 **production**. That is not theoretical: it wrote 31 rows into production tables across
-four test runs before it was caught (mt#3254).
+four test runs before it was caught.
 
 So `createCachedSqlDbGetter` (`src/cockpit/db-providers.ts`) refuses to resolve a database
 when **all** of these hold:
@@ -234,7 +234,7 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 **Expected shape**: the related-test tier is scoped to your staged files, so its duration scales
 with what you staged rather than with the size of the suite. It is designed to stay well under the
-60–90s threshold at which developers start reaching for `--no-verify` (mt#2932).
+60–90s threshold at which developers start reaching for `--no-verify`.
 
 If taking longer:
 

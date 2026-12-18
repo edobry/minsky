@@ -2,17 +2,17 @@
 
 ## Status
 
-Accepted (2026-06-12 — substrate convergence, mt#2423). The operator compared all
+Accepted (2026-06-12 — substrate convergence). The operator compared all
 three routes live and picked the node-link board. The SVG schematic and CSS
-panel-grid comparison routes are retired (sources in git history); `/plant` now
-serves the node-link board, and the old paths redirect. The operator's
+panel-grid comparison routes are retired (sources in git history); `/plant` serves
+the node-link board, and the old paths redirect. The operator's
 acceptance carries one caveat: the node-link board must regain the SVG board's
 instrument-style metric representations (S2 valves, vessel tanks, memory
-reservoir, seam line, scan sweep, legend) — tracked as mt#2466.
+reservoir, seam line, scan sweep, legend); that port is separate follow-up work.
 
 ## Context
 
-The cockpit whole-system view (mt#2375) is a live schematic of all of Minsky rendered on
+The cockpit whole-system view is a live schematic of all of Minsky rendered on
 the VSM five-organ skeleton: five organs, a lifecycle spine, an attention seam, a learning
 loop. The view must fill an arbitrary-aspect viewport responsively, maintain spatial
 stability as a "memory palace" operators internalize, carry relational legibility
@@ -20,7 +20,7 @@ stability as a "memory palace" operators internalize, carry relational legibilit
 
 **Two prior approaches hit complementary ceilings:**
 
-### Alternative 1: Single SVG schematic (`/plant`, mt#2376/2380/2383/2387)
+### Alternative 1: Single SVG schematic (`/plant`)
 
 The SVG schematic renders the full plant in one fixed-aspect SVG `viewBox` (initially 1280×840).
 
@@ -30,10 +30,10 @@ living-plant aesthetic; SVG dots-on-edges for v2 motion requires no extra layer.
 Ceiling: a fixed-aspect `viewBox` with `preserveAspectRatio` cannot fill an
 arbitrary-aspect container without distorting the layout or introducing letterbox voids.
 At tall-narrow viewport configurations the schematic letterboxes into large dead regions.
-After four implementation attempts (mt#2376, mt#2380, mt#2383, mt#2387) this was confirmed
+After four implementation attempts this was confirmed
 as a structural ceiling, not an implementation gap: the geometry is overconstrained.
 
-### Alternative 2: CSS panel grid (`/plant-grid`, mt#2388)
+### Alternative 2: CSS panel grid (`/plant-grid`)
 
 The CSS grid layout renders each organ as a rich HTML panel; the grid engine fills the
 container responsively at any aspect ratio.
@@ -47,7 +47,7 @@ a separate cross-panel SVG overlay layer, and visual reflow breaks spatial stabi
 connected system. The schematic aesthetic — the thing that makes the plant feel like an
 organism — does not survive the transition.
 
-### Research synthesis (memory `82c7a58e-3917-4cf3-8b7c-9a488c28e846`)
+### Research synthesis
 
 Research on 2026-06-09 examined three bodies of prior art:
 
@@ -81,7 +81,7 @@ A node-link canvas with rich HTML nodes and SVG edges threads both needles:
   positions; the grid's responsive fill via pan/zoom).
 
 `@xyflow/react` (https://github.com/xyflow/xyflow) is purpose-built for this pattern.
-Gate-(k) verification (license, maintenance, install, canonical URL):
+License, maintenance, install and canonical URL:
 
 - **License:** MIT.
 - **Maintenance:** Active — 37 k GitHub stars; latest release v12.11.0 (2025).
@@ -94,8 +94,8 @@ We will render the plant board as a **node-link canvas** using `@xyflow/react` �
 custom rich HTML nodes, inter-organ relationships as animatable SVG edges — on a pan/zoom
 canvas with a fixed initial node layout. The route `/plant-flow` implements this substrate
 in parallel with `/plant` (SVG schematic) and `/plant-grid` (CSS panel grid) for side-by-side
-operator comparison. A later ADR will retire the two comparison routes once the operator
-chooses a winner.
+operator comparison; the operator then chose the node-link board and the two comparison routes
+were retired (see Routes).
 
 ### The HMI-bones / lush-skin stance (load-bearing design principle)
 
@@ -143,7 +143,7 @@ coherent and readable, not cluttered. Data-ink ratio (Tufte) applies at the node
 - **Component reuse**: existing cockpit widget logic (gauges, sparklines, tank levels,
   the `useReadyCount` hook) composes into node panels without adaptation.
 - **Auto-layout optional**: dagre or elk can replace the fixed layout for future topology
-  derivation (slow-clock auto-topology, mt#2375 v3).
+  derivation (slow-clock auto-topology, the whole-system view's v3).
 
 ### Harder / newly committed
 
@@ -155,26 +155,24 @@ coherent and readable, not cluttered. Data-ink ratio (Tufte) applies at the node
   The panel-grid's approach (every organ gets equal panel space) is simpler to maintain.
 - **`prefers-reduced-motion`**: animated edges must be disabled under the reduced-motion
   media query; this is a per-edge concern, not automatic.
-- **The two comparison routes remain alive** until the operator chooses; three parallel
-  implementations add maintenance surface.
+- **Parallel comparison routes** added maintenance surface while three implementations
+  coexisted; that surface is gone now that the comparison routes are retired.
 
 ### Routes
 
 - `/plant` — **the node-link canvas board (this ADR)** — canonical since the
-  mt#2423 convergence.
+  substrate convergence.
 - `/plant-grid`, `/plant-flow` — retired comparison routes; both redirect to
   `/plant`. Pre-retirement sources recoverable from git history.
 
 ## Cross-references
 
 - **ADR-019** — Transcript pipeline staging (sibling; illustrates the Michael-Nygard format).
-- **mt#2375** — Cockpit whole-system view (parent task; v1/v2/v3 phased plan).
-- **mt#2376 / mt#2380 / mt#2383 / mt#2387** — SVG-schematic implementation line.
-- **mt#2388** — CSS panel-grid implementation.
-- **mt#2389** — This ADR and the `/plant-flow` prototype (implementation task).
-- **mt#2423** — Substrate convergence (this ADR's acceptance; route retirement).
-- **mt#2466** — Instrument-parity port (the acceptance caveat's tracking task).
-- **Memory `82c7a58e-3917-4cf3-8b7c-9a488c28e846`** — Thread-the-needle research
+- The cockpit whole-system view (parent work; v1/v2/v3 phased plan).
+- The SVG-schematic and CSS panel-grid implementation lines (retired).
+- The substrate convergence (this ADR's acceptance; route retirement) and the
+  instrument-parity port (the acceptance caveat).
+- **Memory** — Thread-the-needle research
   (Tufte, ISA-101 HMI, Shneiderman, react-flow).
 - **`docs/brand-system.md`** — Token palette (VSM organ colors, typography, motion budget).
 - **`minsky-brand` skill** — Brand register (cyberbrain/Section-9 aesthetic frame).

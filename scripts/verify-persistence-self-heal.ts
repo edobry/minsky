@@ -21,12 +21,14 @@
  *
  *   bun scripts/verify-persistence-self-heal.ts
  */
+import { sleep } from "@minsky/shared/sleep";
 import "reflect-metadata";
 import { TsyringeContainer, RETRY_MIN_INTERVAL_MS } from "@minsky/domain/composition/container";
 import { PersistenceService } from "@minsky/domain/persistence/service";
 import { UnconfiguredPersistenceProvider } from "@minsky/domain/persistence/unconfigured-provider";
 import { assessPersistenceHealth } from "@minsky/domain/persistence/health";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
+import { maskConnectionString } from "@minsky/domain/persistence/connection-string";
 
 // No credentials in the DSN: the host is unresolvable, so DNS fails before any
 // authentication is attempted, and a credential-shaped literal here would trip
@@ -75,11 +77,6 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-
 /** Gate: is the live database reachable at all? If not, skip rather than fail. */
 async function liveDbReachable(): Promise<boolean> {
   // Guarded import (PR #2603 R1): a missing driver throws BEFORE the
@@ -108,7 +105,7 @@ async function liveDbReachable(): Promise<boolean> {
 
 async function main(): Promise<void> {
   if (!(await liveDbReachable())) {
-    console.log(`SKIP: no reachable Postgres at ${LIVE.replace(/:\/\/[^@]*@/, "://***@")}`);
+    console.log(`SKIP: no reachable Postgres at ${maskConnectionString(LIVE)}`);
     console.log("      set INTEGRATION_POSTGRES_URL to run this verification");
     process.exit(0);
   }

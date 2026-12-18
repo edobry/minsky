@@ -22,11 +22,14 @@ import {
   detectMissingReview,
   listOpenPRs,
   loadSweeperConfig,
+  retriggerViaRunReview,
   runSweep,
   startSweeper,
+  type MissingReviewPR,
   type SweeperConfig,
   type SweeperDeps,
 } from "./sweeper";
+import type { ReviewDomainDeps } from "./domain-container";
 import { submissionFailureKey, type OpenCircuit } from "./submission-failure-tracker";
 import { DomainAskEmitter, type CircuitBreakerAlertContext } from "./ask-emitter";
 import { WebhookAlertSink } from "./alert-sink";
@@ -70,6 +73,19 @@ const SWEEPER_CONFIG: SweeperConfig = {
 
 const BOT_LOGIN = "minsky-reviewer[bot]";
 const HEAD_SHA = "abc123def456";
+
+/**
+ * mt#4881: the sweeper owns the circuit-breaker emit point only, so the
+ * `AskEmitter` method added for the pre-submission failure path is never
+ * reached from here. Satisfies the interface without pretending to exercise it;
+ * `failure-alert.test.ts` covers that path.
+ */
+const unusedFailureAlert = () => Promise.resolve("created" as const);
+// mt#2719 added a third method (the operator paging tier). The sweeper owns only
+// the circuit-breaker emit point, so this is an unused stub for the same reason
+// as the one above; the paging tier's own tests live in ask-emitter.test.ts,
+// failure-alert.test.ts and auth-health.test.ts.
+const unusedOperatorIncident = () => Promise.resolve("created" as const);
 const OLD_SHA = "000000000000";
 const TIER3_BODY = "<!-- minsky:tier=3 -->";
 const TIER1_BODY = "<!-- minsky:tier=1 -->";
@@ -77,6 +93,7 @@ const TIER2_BODY = "<!-- minsky:tier=2 -->";
 const REASON_NO_REVIEW = "no_review_by_bot" as const;
 const PR_AUTHOR = "test-author";
 const EVENT_CYCLE_END = "sweeper.cycle_end";
+const PEEZOMBIE_FULL_NAME = "edobry/peezombie.me";
 
 // ---------------------------------------------------------------------------
 // Fake Octokit builder
@@ -625,7 +642,17 @@ describe("runSweep", () => {
     expect(runReviewFn).toHaveBeenCalledTimes(1);
     // runReview is called with (config, owner, repo, prNumber, authorLogin, deliveryId,
     // headSha, deps). deliveryId is "sweeper-{timestamp}", headSha comes from the PR,
-    // and deps is undefined when no db is available.
+    // and deps is an EMPTY OBJECT here because this fixture supplies neither a db
+    // nor domain deps.
+    //
+    // mt#4998 changed this line from `expect(callDeps).toBeUndefined()`. That
+    // assertion was not merely describing the shape — it pinned the defect: the
+    // sweeper passed NO deps at all, so every sweeper-initiated review ran with no
+    // tier resolution and no bound-task spec. `{}` and `undefined` are
+    // interchangeable to runReview (`deps: RunReviewDeps = {}`), so nothing about
+    // behaviour changed for this fixture; what changed is that the sweeper now has
+    // somewhere to put the deps, and production fills it. The forwarding itself is
+    // asserted in the mt#4998 describe block at the bottom of this file.
     const [
       callConfig,
       callOwner,
@@ -644,7 +671,7 @@ describe("runSweep", () => {
     expect(typeof callDeliveryId).toBe("string");
     expect((callDeliveryId as string).startsWith("sweeper-")).toBe(true);
     expect(callSha).toBe(HEAD_SHA);
-    expect(callDeps).toBeUndefined();
+    expect(callDeps).toEqual({});
   });
 
   test("no open PRs: prsScanned=0, missing=[], retriggeredCount=0", async () => {
@@ -1199,7 +1226,14 @@ describe("runSweep — circuit breaker (mt#2350)", () => {
       captured = c;
       return Promise.resolve("created" as const);
     });
-    const askEmitter = { emitCircuitBreakerAlert };
+    // mt#4881 added a second method to the AskEmitter interface. The sweeper
+    // owns only the circuit-breaker emit point, so this is an unused stub;
+    // the pre-submission path has its own tests in failure-alert.test.ts.
+    const askEmitter = {
+      emitCircuitBreakerAlert,
+      emitReviewFailureAlert: unusedFailureAlert,
+      emitOperatorIncidentAlert: unusedOperatorIncident,
+    };
     const openMap = new Map<string, OpenCircuit>([
       [
         submissionFailureKey(SWEEPER_CONFIG.owner, SWEEPER_CONFIG.repo, prNumber, HEAD_SHA),
@@ -1232,7 +1266,14 @@ describe("runSweep — circuit breaker (mt#2350)", () => {
     );
     const markCircuitAlertedFn = mock(() => Promise.resolve());
     const emitCircuitBreakerAlert = mock(() => Promise.resolve("created" as const));
-    const askEmitter = { emitCircuitBreakerAlert };
+    // mt#4881 added a second method to the AskEmitter interface. The sweeper
+    // owns only the circuit-breaker emit point, so this is an unused stub;
+    // the pre-submission path has its own tests in failure-alert.test.ts.
+    const askEmitter = {
+      emitCircuitBreakerAlert,
+      emitReviewFailureAlert: unusedFailureAlert,
+      emitOperatorIncidentAlert: unusedOperatorIncident,
+    };
     const openMap = new Map<string, OpenCircuit>([
       [
         submissionFailureKey(SWEEPER_CONFIG.owner, SWEEPER_CONFIG.repo, prNumber, HEAD_SHA),
@@ -1378,7 +1419,14 @@ describe("runSweep — circuit breaker (mt#2350)", () => {
     const notify = mock(() => Promise.resolve());
     const alertSink = { notify };
     const emitCircuitBreakerAlert = mock(() => Promise.resolve("created" as const));
-    const askEmitter = { emitCircuitBreakerAlert };
+    // mt#4881 added a second method to the AskEmitter interface. The sweeper
+    // owns only the circuit-breaker emit point, so this is an unused stub;
+    // the pre-submission path has its own tests in failure-alert.test.ts.
+    const askEmitter = {
+      emitCircuitBreakerAlert,
+      emitReviewFailureAlert: unusedFailureAlert,
+      emitOperatorIncidentAlert: unusedOperatorIncident,
+    };
     const openMap = new Map<string, OpenCircuit>([
       [
         submissionFailureKey(SWEEPER_CONFIG.owner, SWEEPER_CONFIG.repo, prNumber, HEAD_SHA),
@@ -1434,5 +1482,484 @@ describe("runSweep — circuit breaker (mt#2350)", () => {
 
     expect(result.retriggeredCount).toBe(0);
     expect(result.missing).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runSweep — multi-repo target resolution (mt#4759)
+// ---------------------------------------------------------------------------
+
+describe("runSweep — multi-repo target resolution (mt#4759)", () => {
+  /**
+   * A SweeperConfig representing "no explicit SWEEPER_REPO_OWNER/NAME set" —
+   * both *Defaulted flags true, which is what triggers installation-coverage
+   * resolution instead of the single-pair short-circuit. Mirrors production
+   * today: verified in the mt#4759 spec's Planning Audit that no
+   * SWEEPER_REPO_* Railway var is set.
+   */
+  const NO_OVERRIDE_CONFIG: SweeperConfig = {
+    ...SWEEPER_CONFIG,
+    ownerDefaulted: true,
+    repoDefaulted: true,
+  };
+
+  /**
+   * A fake Octokit whose PR/review datasets are keyed by `repo`, so a
+   * multi-repo sweep can be exercised against genuinely different data per
+   * target — the single-repo `makeFakeOctokit` above ignores `owner`/`repo`
+   * entirely, which is fine for every single-target test above but cannot
+   * distinguish two repos.
+   */
+  function makeMultiRepoFakeOctokit(byRepo: Record<string, FakeOctokitOptions>): Octokit {
+    const paginateFn = mock((endpoint: unknown, params?: unknown) => {
+      const p = params as Record<string, unknown> | undefined;
+      const repo = (p?.["repo"] as string | undefined) ?? "";
+      const options = byRepo[repo] ?? {};
+
+      if (p && "pull_number" in p) {
+        const prNumber = p["pull_number"] as number;
+        return Promise.resolve(options.reviews?.[prNumber] ?? []);
+      }
+      if (p && "state" in p) {
+        return Promise.resolve(options.openPRs ?? []);
+      }
+      return Promise.resolve([]);
+    });
+
+    return {
+      paginate: paginateFn,
+      rest: {
+        pulls: {
+          list: {} as unknown,
+          listReviews: {} as unknown,
+        },
+      },
+    } as unknown as Octokit;
+  }
+
+  test("multi-repo enumeration: both resolved repos are swept, each PR carries its own owner/repo", async () => {
+    const octokit = makeMultiRepoFakeOctokit({
+      minsky: {
+        openPRs: [
+          { number: 1, head: { sha: HEAD_SHA }, body: TIER3_BODY, user: { login: PR_AUTHOR } },
+        ],
+        reviews: { 1: [] },
+      },
+      "peezombie.me": {
+        openPRs: [
+          { number: 1, head: { sha: HEAD_SHA }, body: TIER3_BODY, user: { login: PR_AUTHOR } },
+        ],
+        reviews: { 1: [] },
+      },
+    });
+    const getInstallationCoverage = () =>
+      Promise.resolve({
+        selection: "selected" as const,
+        repositories: ["edobry/minsky", PEEZOMBIE_FULL_NAME],
+      });
+
+    const deps: SweeperDeps = {
+      octokit,
+      botLogin: BOT_LOGIN,
+      getInstallationCoverage,
+    };
+
+    const result = await runSweep(BASE_CONFIG, NO_OVERRIDE_CONFIG, deps);
+
+    expect(result.prsScanned).toBe(2);
+    expect(result.missing).toHaveLength(2);
+    const byRepo = new Map(result.missing.map((m) => [m.repo, m]));
+    expect(byRepo.get("minsky")?.owner).toBe("edobry");
+    expect(byRepo.get("peezombie.me")?.owner).toBe("edobry");
+  });
+
+  test('selection: "all" branch: the full repository list is swept', async () => {
+    const octokit = makeMultiRepoFakeOctokit({
+      minsky: { openPRs: [], reviews: {} },
+      "peezombie.me": { openPRs: [], reviews: {} },
+      "third-repo": {
+        openPRs: [
+          { number: 7, head: { sha: HEAD_SHA }, body: TIER3_BODY, user: { login: PR_AUTHOR } },
+        ],
+        reviews: { 7: [] },
+      },
+    });
+    const getInstallationCoverage = () =>
+      Promise.resolve({
+        selection: "all" as const,
+        repositories: ["edobry/minsky", PEEZOMBIE_FULL_NAME, "edobry/third-repo"],
+      });
+
+    const deps: SweeperDeps = { octokit, botLogin: BOT_LOGIN, getInstallationCoverage };
+    const result = await runSweep(BASE_CONFIG, NO_OVERRIDE_CONFIG, deps);
+
+    expect(result.prsScanned).toBe(1);
+    expect(result.missing).toHaveLength(1);
+    expect(result.missing[0]?.repo).toBe("third-repo");
+  });
+
+  test("explicit-env-override branch: getInstallationCoverage is never called when SWEEPER_REPO_OWNER/NAME are set", async () => {
+    const getInstallationCoverage = mock(() =>
+      Promise.reject(new Error("should not be called"))
+    ) as unknown as SweeperDeps["getInstallationCoverage"];
+
+    const deps: SweeperDeps = {
+      octokit: makeFakeOctokit({ openPRs: [], reviews: {} }),
+      botLogin: BOT_LOGIN,
+      getInstallationCoverage,
+    };
+
+    // SWEEPER_CONFIG has ownerDefaulted:false, repoDefaulted:false — the
+    // explicit-override case.
+    const result = await runSweep(BASE_CONFIG, SWEEPER_CONFIG, deps);
+
+    expect(result.prsScanned).toBe(0);
+    expect(getInstallationCoverage).not.toHaveBeenCalled();
+  });
+
+  test("coverage-call-failure fallback: sweep still runs against the default pair, never sweeps zero repos", async () => {
+    const octokit = makeFakeOctokit({
+      openPRs: [
+        { number: 55, head: { sha: HEAD_SHA }, body: TIER3_BODY, user: { login: PR_AUTHOR } },
+      ],
+      reviews: { 55: [] },
+    });
+    const getInstallationCoverage = () => Promise.reject(new Error("GitHub 500"));
+
+    const deps: SweeperDeps = { octokit, botLogin: BOT_LOGIN, getInstallationCoverage };
+    const { logs, restore } = captureConsoleLogs();
+    let result;
+    try {
+      result = await runSweep(BASE_CONFIG, NO_OVERRIDE_CONFIG, deps);
+    } finally {
+      restore();
+    }
+
+    // Fell back to the single default pair (edobry/minsky) rather than
+    // sweeping zero repos — the load-bearing FAIL SAFE property.
+    expect(result.prsScanned).toBe(1);
+    expect(result.missing).toHaveLength(1);
+    expect(result.missing[0]?.owner).toBe("edobry");
+    expect(result.missing[0]?.repo).toBe("minsky");
+    expect(findLogEvent(logs, "sweeper.repo_target_resolution_failed")).not.toBeNull();
+  });
+
+  // -------------------------------------------------------------------------
+  // AT5/SC4: with no new configuration set AND no test-injected coverage
+  // override, the sweep target is still edobry/minsky. This deliberately
+  // does NOT inject `getInstallationCoverage` — it lets `runSweep` build the
+  // real `defaultGetInstallationCoverage(config)`, which fails hermetically
+  // (BASE_CONFIG carries no real GitHub App credentials), exercising the
+  // exact fallback path a genuinely unconfigured deployment would hit.
+  // -------------------------------------------------------------------------
+  test("AT5/SC4: with no new configuration and no injected override, the target is still edobry/minsky", async () => {
+    const octokit = makeFakeOctokit({
+      openPRs: [
+        { number: 9, head: { sha: HEAD_SHA }, body: TIER3_BODY, user: { login: PR_AUTHOR } },
+      ],
+      reviews: { 9: [] },
+    });
+
+    // No getInstallationCoverage override — the real defaultGetInstallationCoverage
+    // is built from BASE_CONFIG, which has no usable GitHub App credentials.
+    const deps: SweeperDeps = { octokit, botLogin: BOT_LOGIN };
+
+    const { restore } = captureConsoleLogs();
+    let result;
+    try {
+      result = await runSweep(BASE_CONFIG, NO_OVERRIDE_CONFIG, deps);
+    } finally {
+      restore();
+    }
+
+    expect(result.missing).toHaveLength(1);
+    expect(result.missing[0]?.owner).toBe("edobry");
+    expect(result.missing[0]?.repo).toBe("minsky");
+  });
+
+  // -------------------------------------------------------------------------
+  // AT4 / SC3: a second repo's PR that received NO webhook is SURFACED by a
+  // sweep pass — the property the task exists for, not merely enumeration.
+  // -------------------------------------------------------------------------
+  test("AT4/SC3: a second repo's webhook-less PR is retriggered by the missed-review sweeper", async () => {
+    // Repo "minsky" (the original, webhook-covered repo): its PR already has
+    // a bot review at HEAD — simulating the normal webhook path having
+    // already handled it. It must NOT be retriggered.
+    //
+    // Repo "peezombie.me" (the second, newly-covered repo): its PR has NO
+    // bot review at all — simulating a webhook that was dropped for this
+    // repo, which per the task's Summary is otherwise a PERMANENT silent
+    // no-review, because peezombie.me has no fallback sweep today. This is
+    // exactly the failure the multi-repo resolution exists to close.
+    const octokit = makeMultiRepoFakeOctokit({
+      minsky: {
+        openPRs: [
+          { number: 100, head: { sha: HEAD_SHA }, body: TIER3_BODY, user: { login: PR_AUTHOR } },
+        ],
+        reviews: {
+          100: [{ user: { login: BOT_LOGIN }, commit_id: HEAD_SHA, state: "COMMENTED" }],
+        },
+      },
+      "peezombie.me": {
+        openPRs: [
+          { number: 1, head: { sha: HEAD_SHA }, body: TIER3_BODY, user: { login: PR_AUTHOR } },
+        ],
+        reviews: { 1: [] }, // no webhook ever reviewed this PR
+      },
+    });
+    const getInstallationCoverage = () =>
+      Promise.resolve({
+        selection: "selected" as const,
+        repositories: ["edobry/minsky", PEEZOMBIE_FULL_NAME],
+      });
+
+    const runReviewFn = mock(() =>
+      Promise.resolve({ status: "reviewed" as const, reason: "ok", tier: 3 as const })
+    );
+
+    const deps: SweeperDeps = {
+      octokit,
+      botLogin: BOT_LOGIN,
+      runReviewFn,
+      getInstallationCoverage,
+    };
+
+    const result = await runSweep(BASE_CONFIG, NO_OVERRIDE_CONFIG, deps);
+
+    // Only peezombie.me's PR is missing/retriggered — minsky's already-reviewed
+    // PR is correctly left alone.
+    expect(result.missing).toHaveLength(1);
+    expect(result.missing[0]?.owner).toBe("edobry");
+    expect(result.missing[0]?.repo).toBe("peezombie.me");
+    expect(result.missing[0]?.number).toBe(1);
+    expect(result.retriggeredCount).toBe(1);
+
+    // The actual retrigger call — proving the sweep didn't just ENUMERATE
+    // the second repo's PR but genuinely re-invoked review for it.
+    expect(runReviewFn).toHaveBeenCalledTimes(1);
+    const [, callOwner, callRepo, callPrNumber] = runReviewFn.mock.calls[0] as unknown[];
+    expect(callOwner).toBe("edobry");
+    expect(callRepo).toBe("peezombie.me");
+    expect(callPrNumber).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#4998: a sweeper-initiated review gets the SAME domain context a
+// webhook-initiated one gets.
+//
+// The defect: `retriggerViaRunReview` passed only `{ db }` to `runReview`,
+// while the webhook path passed five domain deps besides. Nothing failed —
+// each dep degrades quietly by design — so every sweeper review posted
+// `Tier: unknown` with an empty `specVerification` and otherwise looked
+// normal. Observed in production on PR #3633 @ 5c56ffc22 (2026-09-04).
+// ---------------------------------------------------------------------------
+
+describe("mt#4998: retrigger forwards domain context to runReview", () => {
+  const MISSING_PR: MissingReviewPR = {
+    number: 3633,
+    headSha: "5c56ffc22c5809d4c9bac960c0cc3954b9f8731d",
+    authorLogin: "minsky-ai[bot]",
+    reason: "no_review_by_bot",
+    owner: "edobry",
+    repo: "minsky",
+  };
+
+  const EVENT_DEGRADED_CONTEXT = "sweeper.retrigger_degraded_context";
+
+  // The one dep whose CAPABILITY is checked as well as its presence, so it is
+  // referenced from three places below.
+  const PERSISTENCE_KEY = "persistenceProvider" as const;
+
+  // Declared independently of the production `MISSING_DOMAIN_DEP_KEYS`, so a
+  // change to that constant's contents or ORDER still fails these tests.
+  const ALL_DOMAIN_DEP_KEYS = [
+    "taskService",
+    PERSISTENCE_KEY,
+    "memoryLookup",
+    "askLookup",
+    "sessionLookup",
+  ] as const satisfies readonly (keyof ReviewDomainDeps)[];
+
+  // Opaque sentinels: this test asserts the deps are FORWARDED, not that they
+  // work. Their behaviour is review-worker's concern and is covered there.
+  const DOMAIN_DEPS = Object.fromEntries(
+    ALL_DOMAIN_DEP_KEYS.map((key) => [
+      key,
+      // `persistenceProvider` is the one dep whose CAPABILITY is checked as well
+      // as its presence (PR #3645 R1): `resolveTier`'s ProvenanceService lookup
+      // needs SQL, so a non-SQL provider degrades the review exactly as a null
+      // one does. A fully-healthy fixture must therefore report sql:true.
+      key === PERSISTENCE_KEY
+        ? { __sentinel: key, capabilities: { sql: true } }
+        : { __sentinel: key },
+    ])
+  ) as unknown as ReviewDomainDeps;
+
+  const okReview = () =>
+    Promise.resolve({ status: "reviewed" as const, reason: "ok", tier: 3 as const });
+
+  test("forwards all five domain deps, alongside db, to runReview", async () => {
+    const runReviewFn = mock(okReview);
+    const db = { __sentinel: "db" } as unknown as ReviewerDb;
+
+    await retriggerViaRunReview(
+      BASE_CONFIG,
+      "edobry",
+      "minsky",
+      MISSING_PR,
+      runReviewFn,
+      db,
+      DOMAIN_DEPS
+    );
+
+    expect(runReviewFn).toHaveBeenCalledTimes(1);
+    // The deps object is runReview's 8th positional argument.
+    const deps = (runReviewFn.mock.calls[0] as unknown[])[7] as Record<string, unknown>;
+
+    // NEGATIVE CONTROL for this assertion lives in the PR body: on the
+    // pre-change build this object is exactly `{ db }`, so every one of the
+    // five below is undefined and this test fails five times over.
+    expect(deps.taskService).toBe(DOMAIN_DEPS.taskService);
+    expect(deps.persistenceProvider).toBe(DOMAIN_DEPS.persistenceProvider);
+    expect(deps.memoryLookup).toBe(DOMAIN_DEPS.memoryLookup);
+    expect(deps.askLookup).toBe(DOMAIN_DEPS.askLookup);
+    expect(deps.sessionLookup).toBe(DOMAIN_DEPS.sessionLookup);
+    // db must still be threaded — the pre-change behaviour is preserved, not
+    // replaced.
+    expect(deps.db).toBe(db);
+  });
+
+  test("no domain deps → still runs, and names every missing dep on a distinct event (SC3)", async () => {
+    const { logs, restore } = captureConsoleLogs();
+    const runReviewFn = mock(okReview);
+    try {
+      await retriggerViaRunReview(BASE_CONFIG, "edobry", "minsky", MISSING_PR, runReviewFn);
+    } finally {
+      restore();
+    }
+
+    // Degraded, not blocked: the sweeper is a best-effort safety net and must
+    // still review when the container never booted.
+    expect(runReviewFn).toHaveBeenCalledTimes(1);
+
+    const degraded = findLogEvent(logs, EVENT_DEGRADED_CONTEXT);
+    expect(degraded).not.toBeNull();
+    expect(degraded?.missingDomainDeps).toEqual([...ALL_DOMAIN_DEP_KEYS]);
+    expect(degraded?.pr).toBe(3633);
+  });
+
+  test("domain deps present → NO degraded-context event, so an empty specVerification means 'no bound task' rather than 'no taskService' (SC3)", async () => {
+    const { logs, restore } = captureConsoleLogs();
+    const runReviewFn = mock(okReview);
+    try {
+      await retriggerViaRunReview(
+        BASE_CONFIG,
+        "edobry",
+        "minsky",
+        MISSING_PR,
+        runReviewFn,
+        undefined,
+        DOMAIN_DEPS
+      );
+    } finally {
+      restore();
+    }
+
+    // This is the discrimination SC3 asks for. Without it the two causes of an
+    // empty `specVerification` array are indistinguishable from the outside:
+    // the PR genuinely has no bound task (correct, and pinned by mt#2153 AT2),
+    // versus the review had no `taskService` to look one up with (the defect).
+    expect(findLogEvent(logs, EVENT_DEGRADED_CONTEXT)).toBeNull();
+    expect(runReviewFn).toHaveBeenCalledTimes(1);
+  });
+
+  test("a PARTIAL dep set names only what is actually missing", async () => {
+    const { logs, restore } = captureConsoleLogs();
+    const runReviewFn = mock(okReview);
+    try {
+      await retriggerViaRunReview(
+        BASE_CONFIG,
+        "edobry",
+        "minsky",
+        MISSING_PR,
+        runReviewFn,
+        undefined,
+        { taskService: DOMAIN_DEPS.taskService } as ReviewDomainDeps
+      );
+    } finally {
+      restore();
+    }
+
+    const degraded = findLogEvent(logs, EVENT_DEGRADED_CONTEXT);
+    // Everything except the one dep that WAS supplied — derived, so this stays
+    // correct if the dep set grows.
+    expect(degraded?.missingDomainDeps).toEqual(
+      ALL_DOMAIN_DEP_KEYS.filter((key) => key !== "taskService")
+    );
+  });
+
+  test("a PRESENT but non-SQL persistenceProvider is reported as capability-degraded (PR #3645 R1)", async () => {
+    const { logs, restore } = captureConsoleLogs();
+    const runReviewFn = mock(okReview);
+    try {
+      await retriggerViaRunReview(
+        BASE_CONFIG,
+        "edobry",
+        "minsky",
+        MISSING_PR,
+        runReviewFn,
+        undefined,
+        {
+          ...DOMAIN_DEPS,
+          [PERSISTENCE_KEY]: {
+            __sentinel: PERSISTENCE_KEY,
+            capabilities: { sql: false },
+          },
+        } as unknown as ReviewDomainDeps
+      );
+    } finally {
+      restore();
+    }
+
+    const degraded = findLogEvent(logs, EVENT_DEGRADED_CONTEXT);
+    expect(degraded).not.toBeNull();
+    // The null check cannot see this — every dep IS present. Without the
+    // capability check the review would post `Tier: unknown` with nothing
+    // saying why, which is the exact silent degradation this task exists to end.
+    expect(degraded?.missingDomainDeps).toEqual([]);
+    expect(degraded?.capabilityDegradedDeps).toEqual(["persistenceProvider:no-sql-capability"]);
+  });
+
+  test("runSweep threads SweeperDeps.reviewDomainDeps through to the retrigger", async () => {
+    const runReviewFn = mock(okReview);
+    const deps: SweeperDeps = {
+      ...makeFakeDeps(
+        {
+          openPRs: [
+            {
+              number: 3633,
+              head: { sha: HEAD_SHA },
+              body: TIER3_BODY,
+              user: { login: PR_AUTHOR },
+            },
+          ],
+          reviews: { 3633: [] },
+        },
+        BOT_LOGIN,
+        runReviewFn
+      ),
+      reviewDomainDeps: DOMAIN_DEPS,
+    };
+
+    const result = await runSweep(BASE_CONFIG, SWEEPER_CONFIG, deps);
+
+    expect(result.retriggeredCount).toBe(1);
+    expect(runReviewFn).toHaveBeenCalledTimes(1);
+    // Proves the wiring survives the whole sweep cycle, not just the leaf
+    // function — the sweep is where production actually calls it.
+    const runDeps = (runReviewFn.mock.calls[0] as unknown[])[7] as Record<string, unknown>;
+    expect(runDeps.taskService).toBe(DOMAIN_DEPS.taskService);
+    expect(runDeps.sessionLookup).toBe(DOMAIN_DEPS.sessionLookup);
   });
 });

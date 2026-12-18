@@ -36,7 +36,23 @@
         },
         {
           "name": "ci_run_view_log",
-          "description": "Download and decode the logs for a specific CI workflow run. Returns the log content as text (ZIP entries are extracted inline). Falls back to base64 if DEFLATE-compressed entries cannot be inflated without a native ZIP library.",
+          "description": "View CI workflow run logs, bounded by default (mt#4749). Pass `jobId` to fetch ONLY that job's log via GitHub's native per-job endpoint (no ZIP, no other jobs' output) — the preferred call once you know which job failed. Pass `failedOnly: true` to fetch logs for every job on the run that did NOT succeed, without a separate list-then-fetch round trip. `tailLines` keeps only the last N lines of each returned log. With neither jobId nor failedOnly, returns the WHOLE RUN's log (every job, ZIP-decoded and concatenated, falling back to base64 if a DEFLATE entry cannot be inflated) — this is the unbounded form; prefer jobId or failedOnly for the common diagnose-a-red-check case. Regardless of these options, an oversized result is spooled to a server-side file and replaced with a truncated pointer rather than returned inline.",
+          "options": [
+            {
+              "flags": ["--job-id"],
+              "description": "Numeric job ID to fetch ONLY that job's log (GitHub's native per-job log endpoint — bounded to that job, no ZIP). Mutually exclusive with failedOnly (jobId wins if both are given). Find a run's job IDs via the GitHub Actions UI or by omitting both jobId and failedOnly once to inspect the whole-run log's job headers.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--failed-only"],
+              "description": "When true (and jobId is not given), fetch logs only for the jobs on this run that did not succeed — no separate job-listing round trip needed."
+            },
+            {
+              "flags": ["--tail-lines"],
+              "description": "Keep only the last N lines of each returned log. Applies to the job log (jobId), each failed job's log (failedOnly), or the whole-run concatenated log — not to the base64 fallback, which has no meaningful line structure.",
+              "takesValue": true
+            }
+          ],
           "arguments": [
             {
               "name": "runId",
@@ -1199,7 +1215,7 @@
                 },
                 {
                   "flags": ["--backend"],
-                  "description": "Backend type (available: github, minsky)",
+                  "description": "Backend type (available: minsky, github-issues)",
                   "takesValue": true
                 },
                 {
@@ -1237,7 +1253,7 @@
                 },
                 {
                   "flags": ["--backend"],
-                  "description": "Backend type (available: github, minsky)",
+                  "description": "Backend type (available: minsky, github-issues)",
                   "takesValue": true
                 },
                 {
@@ -1291,7 +1307,7 @@
                 },
                 {
                   "flags": ["--backend"],
-                  "description": "Backend type (available: github, minsky)",
+                  "description": "Backend type (available: minsky, github-issues)",
                   "takesValue": true
                 },
                 {
@@ -1329,7 +1345,7 @@
                 },
                 {
                   "flags": ["--backend"],
-                  "description": "Backend type (available: github, minsky)",
+                  "description": "Backend type (available: minsky, github-issues)",
                   "takesValue": true
                 },
                 {
@@ -1383,9 +1399,9 @@
             },
             {
               "flags": ["--kind"],
-              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops)",
+              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops, work-package)",
               "takesValue": true,
-              "values": ["implementation", "umbrella", "state-ops"]
+              "values": ["implementation", "umbrella", "state-ops", "work-package"]
             },
             {
               "flags": ["--tag"],
@@ -1435,7 +1451,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -1466,7 +1482,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -1535,9 +1551,9 @@
             },
             {
               "flags": ["--kind"],
-              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops)",
+              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops, work-package)",
               "takesValue": true,
-              "values": ["implementation", "umbrella", "state-ops"]
+              "values": ["implementation", "umbrella", "state-ops", "work-package"]
             },
             {
               "flags": ["--repo"],
@@ -1556,7 +1572,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -1596,9 +1612,9 @@
             },
             {
               "flags": ["--kind"],
-              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops)",
+              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops, work-package)",
               "takesValue": true,
-              "values": ["implementation", "umbrella", "state-ops"]
+              "values": ["implementation", "umbrella", "state-ops", "work-package"]
             },
             {
               "flags": ["--execute"],
@@ -1621,7 +1637,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -1644,9 +1660,9 @@
           "options": [
             {
               "flags": ["--kind"],
-              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops)",
+              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops, work-package)",
               "takesValue": true,
-              "values": ["implementation", "umbrella", "state-ops"]
+              "values": ["implementation", "umbrella", "state-ops", "work-package"]
             },
             {
               "flags": ["--add-tag"],
@@ -1684,7 +1700,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -1726,7 +1742,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -1754,7 +1770,7 @@
             },
             {
               "flags": ["--threshold"],
-              "description": "Optional distance threshold (lower is closer)",
+              "description": "Optional similarity threshold (higher is more similar)",
               "takesValue": true
             },
             {
@@ -1782,9 +1798,9 @@
             },
             {
               "flags": ["--kind"],
-              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops)",
+              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops, work-package)",
               "takesValue": true,
-              "values": ["implementation", "umbrella", "state-ops"]
+              "values": ["implementation", "umbrella", "state-ops", "work-package"]
             },
             {
               "flags": ["--quiet"],
@@ -1811,7 +1827,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -1839,7 +1855,7 @@
             },
             {
               "flags": ["--threshold"],
-              "description": "Optional distance threshold (lower is closer)",
+              "description": "Optional similarity threshold (higher is more similar)",
               "takesValue": true
             },
             {
@@ -1867,9 +1883,9 @@
             },
             {
               "flags": ["--kind"],
-              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops)",
+              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops, work-package)",
               "takesValue": true,
-              "values": ["implementation", "umbrella", "state-ops"]
+              "values": ["implementation", "umbrella", "state-ops", "work-package"]
             },
             {
               "flags": ["--quiet"],
@@ -1896,7 +1912,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -1958,7 +1974,7 @@
             },
             {
               "flags": ["--backend"],
-              "description": "Backend type (available: github, minsky)",
+              "description": "Backend type (available: minsky, github-issues)",
               "takesValue": true
             },
             {
@@ -2275,9 +2291,9 @@
             },
             {
               "flags": ["--kind"],
-              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops)",
+              "description": "Task workflow kind — selects the state machine (implementation, umbrella, state-ops, work-package)",
               "takesValue": true,
-              "values": ["implementation", "umbrella", "state-ops"]
+              "values": ["implementation", "umbrella", "state-ops", "work-package"]
             },
             {
               "flags": ["--limit"],
@@ -2583,6 +2599,254 @@
               "commandId": "tasks.claims.release"
             }
           ]
+        },
+        {
+          "name": "claim",
+          "description": "Claim a READY work package: one conditional write sets IN-PROGRESS and records claimed_by/claimed_at atomically, so concurrent claims get exactly one winner. The only legal READY→IN-PROGRESS path for kind work-package.",
+          "options": [
+            {
+              "flags": ["--claimed-by"],
+              "description": "Override the recorded claimant identity. Defaults to the resolved caller (MCP identity or harness environment); pass only when claiming on behalf of another actor deliberately.",
+              "takesValue": true
+            }
+          ],
+          "arguments": [
+            {
+              "name": "taskId",
+              "required": true,
+              "description": "Work-package task id (e.g. \"mt#2911\")"
+            }
+          ],
+          "commandId": "tasks.claim"
+        },
+        {
+          "name": "release",
+          "description": "Release a claimed work package back to READY, clearing claimed_by/claimed_at and appending a transfer-log entry (origin release) that re-offers it. Any caller may release — the releaser is recorded, so freeing a dead conversation's claim is auditable rather than forbidden.",
+          "options": [
+            {
+              "flags": ["--notes"],
+              "description": "Transfer notes recorded on the release entry: what is done, what remains, judgment the next claimant needs.",
+              "takesValue": true
+            }
+          ],
+          "arguments": [
+            {
+              "name": "taskId",
+              "required": true,
+              "description": "Work-package task id (e.g. \"mt#2911\")"
+            }
+          ],
+          "commandId": "tasks.release"
+        },
+        {
+          "name": "packages",
+          "description": "packages commands",
+          "subcommands": [
+            {
+              "name": "sweep",
+              "description": "Work-package lifecycle sweep (mt#5132): close every READY / IN-PROGRESS package whose members are all terminal (DONE, `completed` transfer naming the members), and release every IN-PROGRESS claim older than the staleness window whose holder has shown no presence inside it (READY, `release` transfer). Zero-member packages are reported, never closed. Dry-run by default.",
+              "options": [
+                {
+                  "flags": ["--execute"],
+                  "description": "Apply the plan. Default is a dry-run that prints the close / release / keep lists and writes nothing. The first --execute against production is a bulk shared-state mutation: compare the dry-run against the count recorded on mt#5132 before applying."
+                },
+                {
+                  "flags": ["--stale-hours"],
+                  "description": "Claim staleness window in hours (default 24): a claim older than this whose holder has shown no presence inside it is released.",
+                  "takesValue": true
+                }
+              ],
+              "commandId": "tasks.packages.sweep"
+            },
+            {
+              "name": "refresh-transfers",
+              "description": "One-shot repair of the `## Transfers` projection (mt#5143): for every work package with a transfer log, re-render the spec section from the log when it is missing, behind or ahead. Every transfer writer re-renders on its own; this covers packages written before that shipped and any best-effort re-render that failed. Terminal packages included. Dry-run by default.",
+              "options": [
+                {
+                  "flags": ["--execute"],
+                  "description": "Rewrite the `## Transfers` section of every package whose rendering is missing, behind or ahead of its transfer log. Default is a dry-run that lists them and writes nothing. The first --execute against production is a bulk spec mutation: compare the dry-run's count against the population recorded on mt#5143 before applying."
+                }
+              ],
+              "commandId": "tasks.packages.refresh-transfers"
+            }
+          ]
+        },
+        {
+          "name": "release-conversation",
+          "description": "Release every IN-PROGRESS work package claimed by a conversation that has ended — the SessionEnd hook's write (mt#5132). Matches claims whose identity is exactly `<kind>:conv:<conversationId>`; a `proc:`-scoped or free-text claim is never matched (that identity is shared or unattributable) and is left to the lifecycle sweep's staleness backstop. Skips reasons `clear` and `resume`.",
+          "options": [
+            {
+              "flags": ["--reason"],
+              "description": "The SessionEnd payload's `reason`. `clear` and `resume` release nothing: the conversation's identity outlives the event. Any other value (logout, prompt_input_exit, other, or none) releases.",
+              "takesValue": true
+            }
+          ],
+          "arguments": [
+            {
+              "name": "conversationId",
+              "required": true,
+              "description": "The ending conversation's id — the SessionEnd payload's `session_id` (a uuid)."
+            }
+          ],
+          "commandId": "tasks.release-conversation"
+        },
+        {
+          "name": "package",
+          "description": "package commands",
+          "subcommands": [
+            {
+              "name": "succeed",
+              "description": "Succeed the work package this conversation holds (ADR-046 mutate-plus-log): replace its member set and briefing, append a `succession` transfer carrying the outcome, render the transfer log into the spec's ## Transfers section, and release the claim so the SAME package returns to READY — no new package is minted. Refuses a package that is not IN-PROGRESS, a member ref that does not exist, and an empty resulting member set (close that package instead; the lifecycle sweep completes it).",
+              "options": [
+                {
+                  "flags": ["--notes"],
+                  "description": "The outcome, recorded on the succession transfer: what shipped, what remains, judgment that must survive the fold.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--spec"],
+                  "description": "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, ## Provenance; ## Members as an ordered list of task refs). Validated exactly as a create is; its ## Members becomes the member set. Mutually exclusive with --members.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--members"],
+                  "description": "Comma-separated member task refs in queue order (e.g. \"mt#12,mt#34\"). Each must resolve. Rewrites only the briefing's ## Members section. Mutually exclusive with --spec.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--release-claim"],
+                  "description": "Release the claim after the succession so the package returns to READY (default). `releaseClaim: false` on the MCP tool records the succession and keeps the package held; the CLI flag is boolean and cannot be negated — on the CLI, re-claim after the release instead."
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "The work package THIS conversation holds (e.g. \"mt#5119\")."
+                }
+              ],
+              "commandId": "tasks.package.succeed"
+            }
+          ]
+        },
+        {
+          "name": "pointings",
+          "description": "pointings commands",
+          "subcommands": [
+            {
+              "name": "declare",
+              "description": "Declare a standing pointing: a saved query (tags, parent subtrees, explicit ids — unioned) plus an autonomy class and a WIP limit. Pointings are the principal's to declare. Refuses an empty query.",
+              "options": [
+                {
+                  "flags": ["--workspace"],
+                  "description": "Workspace path whose project this applies to; defaults to the process cwd (mt#5155)",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--tags"],
+                  "description": "Comma-separated tags; a task matches if it carries ANY of them",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--parent-ids"],
+                  "description": "Comma-separated task ids; a task matches if it sits anywhere under any of them (e.g. \"mt#3483\")",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--task-ids"],
+                  "description": "Comma-separated explicit task ids to include",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--autonomy-class"],
+                  "description": "The class agents may pull at (Phase 2). One of principal-gated, pull-only, contained; default pull-only",
+                  "takesValue": true,
+                  "values": ["principal-gated", "pull-only", "contained"]
+                },
+                {
+                  "flags": ["--wip-limit"],
+                  "description": "Pull-time WIP bound (Phase 2 admission control); default 1",
+                  "takesValue": true
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "name",
+                  "required": true,
+                  "description": "Short name for the pointing; unique among live pointings in the project"
+                }
+              ],
+              "commandId": "tasks.pointings.declare"
+            },
+            {
+              "name": "list",
+              "description": "List the project's standing pointings (live by default).",
+              "options": [
+                {
+                  "flags": ["--workspace"],
+                  "description": "Workspace path whose project this applies to; defaults to the process cwd (mt#5155)",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--include-archived"],
+                  "description": "Include archived pointings (hidden by default)"
+                }
+              ],
+              "commandId": "tasks.pointings.list"
+            },
+            {
+              "name": "archive",
+              "description": "Archive a standing pointing. The row is kept (never deleted) so its history stays citable.",
+              "arguments": [
+                {
+                  "name": "id",
+                  "required": true,
+                  "description": "Pointing id (uuid) as returned by tasks.pointings.declare / list"
+                }
+              ],
+              "commandId": "tasks.pointings.archive"
+            },
+            {
+              "name": "candidates",
+              "description": "The capped, UNORDERED candidate set for a pointing: open tasks its query matches, each carrying four flags — readiness, unblockCount, incidentLineage, daysSinceTouched — plus its computed autonomyClass (principal-gated / pull-only / contained / unknown; a principal-gated candidate is the principal's to pick, never auto-selected). The order is a shuffle and means nothing (ordering: \"arbitrary\"); an empty set is the signal a pointing is done.",
+              "options": [
+                {
+                  "flags": ["--cap"],
+                  "description": "Maximum items returned; default 10, and larger values are clamped to 10",
+                  "takesValue": true
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "id",
+                  "required": true,
+                  "description": "Pointing id (uuid) as returned by tasks.pointings.declare / list"
+                }
+              ],
+              "commandId": "tasks.pointings.candidates"
+            }
+          ]
+        },
+        {
+          "name": "expire-remainder",
+          "description": "The backlog remainder's disposition (RFC 3ae937f0 Phase 1, mt#5131): open tasks untouched 90+ days and matching NO live standing pointing are parked — CLOSED, tagged auto-expired, spec annotated — and parked tasks a live pointing now matches are reopened (CLOSED -> TODO). Dry-run by default. With zero live pointings nothing is parked: the plan reports what WOULD park under parkingSuspended.",
+          "options": [
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path whose project this applies to; defaults to the process cwd (mt#5155)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--execute"],
+              "description": "Apply the plan. Default is a dry-run that prints the park and resurrect id lists and writes nothing. The first --execute is a bulk shared-state mutation: run it under its wrapper task (mt#5138) after comparing the dry-run against the recorded count."
+            },
+            {
+              "flags": ["--cap"],
+              "description": "Maximum parks this run (resurrection is never capped). Omitted = uncapped; the ops loop passes its own cap.",
+              "takesValue": true
+            }
+          ],
+          "commandId": "tasks.expire-remainder"
         }
       ]
     },
@@ -2596,7 +2860,12 @@
           "options": [
             {
               "flags": ["--repo"],
-              "description": "Repository path",
+              "description": "Project whose sessions to list: an absolute (or ~/ or ./) repository path, or an owner/name slug (mt#5155). Defaults to the current directory's project.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path whose project's sessions to list; outranks `repo` (mt#5155). Defaults to the current directory.",
               "takesValue": true
             },
             {
@@ -2698,7 +2967,7 @@
             },
             {
               "flags": ["--repo"],
-              "description": "Repository path",
+              "description": "Local checkout to clone FROM (a fetch source, not the repository this session is for). The session's identity — its repo URL, name and project — comes from the TASK's project, not from this argument. For a GitHub-backed project the clone's `origin` is always the forge URL, so passing a local path here only speeds the clone up. Naming a DIFFERENT repository than the task's project is refused rather than silently honored.",
               "takesValue": true
             },
             {
@@ -3749,7 +4018,7 @@
                 },
                 {
                   "flags": ["--expected-head-sha"],
-                  "description": "The commit you expect the REMOTE to be serving — read it off whichever call LAST PUSHED: session_pr_create's headSha for the first wait on a new PR, session_commit's commitHash for every wait after a fix-push (mt#3877, mt#4046). Passing the preceding session_commit's hash on the FIRST wait is wrong and silent: PR creation pushes a head of its own, so the sha you hold is already superseded and the wait burns its whole timeout suppressing a real review. While the remote head differs from it, NO review is considered and the wait keeps polling, so arming the watcher before a push lands no longer returns a review of the pre-fix tree. requireCurrentHead cannot cover this: in that window the superseded commit IS the current head, so it is admitted by exactly the filter meant to exclude it. The window is routine — session_commit regularly exceeds the 120s tool timeout, is backgrounded, and finishes its push a minute later. On timeout the result carries expectedHeadShaUnreached naming the sha the remote never reached. Ignored on backends without HEAD-sha support, or with requireCurrentHead: false. ABBREVIATED shas are matched as a prefix (mt#4039), so session_commit's short commitHash can be passed through verbatim; values under 7 characters, or non-hex values, are rejected with an error rather than silently matching nothing.",
+                  "description": "The commit you expect the REMOTE to be serving — read it off whichever call LAST PUSHED: session_pr_create's headSha for the first wait on a new PR, session_commit's commitHash for every wait after a fix-push (mt#3877, mt#4046). Passing the preceding session_commit's hash on the FIRST wait is wrong and silent: PR creation pushes a head of its own, so the sha you hold is already superseded and the wait burns its whole timeout suppressing a real review. While the remote head differs from it, NO review is considered and the wait keeps polling, so arming the watcher before a push lands no longer returns a review of the pre-fix tree. requireCurrentHead cannot cover this: in that window the superseded commit IS the current head, so it is admitted by exactly the filter meant to exclude it. The window is routine — session_commit regularly exceeds the 120s tool timeout, is backgrounded, and finishes its push a minute later. On timeout the result carries expectedHeadShaUnreached naming the sha the remote never reached, plus a classification field saying which of the two causes it is (mt#4995): push-pending, where the commit may still arrive and the wait polls on as before; or divergent-prefix, where the value shares a 7+-character prefix with the observed head and then diverges — the signature of an abbreviated sha padded out to look full. That one names no commit, so the wait RETURNS EARLY rather than spending the rest of timeoutSeconds on it. Ignored on backends without HEAD-sha support, or with requireCurrentHead: false. ABBREVIATED shas are matched as a prefix (mt#4039), so session_commit's short commitHash can be passed through verbatim and must NOT be extended by hand; values under 7 characters, or non-hex values, are rejected with an error rather than silently matching nothing.",
                   "takesValue": true
                 },
                 {
@@ -4354,7 +4623,7 @@
           "options": [
             {
               "flags": ["--format"],
-              "description": "Rule format (cursor or generic)",
+              "description": "Format of the rule file (cursor, generic, minsky)",
               "takesValue": true
             },
             {
@@ -4394,7 +4663,7 @@
             },
             {
               "flags": ["--format"],
-              "description": "Rule format (cursor or generic)",
+              "description": "Format of the rule file (cursor, generic, minsky)",
               "takesValue": true
             },
             {
@@ -4434,7 +4703,7 @@
           "options": [
             {
               "flags": ["--format"],
-              "description": "Rule format (cursor or generic)",
+              "description": "Format of the rule file (cursor, generic, minsky)",
               "takesValue": true
             },
             {
@@ -4454,61 +4723,6 @@
             }
           ],
           "commandId": "rules.get"
-        },
-        {
-          "name": "generate",
-          "description": "Generate new rules from templates",
-          "options": [
-            {
-              "flags": ["--interface"],
-              "description": "Interface preference for generated rules (cli, mcp, or hybrid)",
-              "takesValue": true,
-              "values": ["cli", "mcp", "hybrid"]
-            },
-            {
-              "flags": ["--rules"],
-              "description": "Comma-separated list of specific rule templates to generate (if not specified, generates all available templates)",
-              "takesValue": true
-            },
-            {
-              "flags": ["--output-dir"],
-              "description": "Output directory for generated rules (defaults to .cursor/rules for cursor format, .ai/rules for openai format)",
-              "takesValue": true
-            },
-            {
-              "flags": ["--dry-run"],
-              "description": "Show what would be generated without actually creating files"
-            },
-            {
-              "flags": ["--overwrite"],
-              "description": "Overwrite existing resources if they exist"
-            },
-            {
-              "flags": ["--format"],
-              "description": "Rule format for file system organization (cursor or generic)",
-              "takesValue": true,
-              "values": ["cursor", "generic", "minsky"]
-            },
-            {
-              "flags": ["--prefer-mcp"],
-              "description": "In hybrid mode, prefer MCP commands over CLI commands"
-            },
-            {
-              "flags": ["--mcp-transport"],
-              "description": "MCP transport method (only relevant when interface is mcp or hybrid)",
-              "takesValue": true,
-              "values": ["stdio", "http"]
-            },
-            {
-              "flags": ["--json"],
-              "description": "Output in JSON format"
-            },
-            {
-              "flags": ["--debug"],
-              "description": "Enable debug output"
-            }
-          ],
-          "commandId": "rules.generate"
         },
         {
           "name": "create",
@@ -4541,7 +4755,7 @@
             },
             {
               "flags": ["--format"],
-              "description": "Rule format (cursor or generic)",
+              "description": "Format of the rule file (cursor, generic, minsky)",
               "takesValue": true
             },
             {
@@ -4593,7 +4807,7 @@
             },
             {
               "flags": ["--format"],
-              "description": "Rule format (cursor or generic)",
+              "description": "Format of the rule file (cursor, generic, minsky)",
               "takesValue": true
             },
             {
@@ -4705,7 +4919,7 @@
         },
         {
           "name": "presets",
-          "description": "List available rule presets with their rule counts",
+          "description": "List the rule presets this project can offer, with their rule counts",
           "commandId": "rules.presets"
         }
       ]
@@ -4985,7 +5199,7 @@
                     {
                       "name": "provider",
                       "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | railway | google | telegram)"
+                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
                     }
                   ]
                 }
@@ -5026,7 +5240,7 @@
                     {
                       "name": "provider",
                       "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | railway | google | telegram)"
+                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
                     }
                   ]
                 }
@@ -5047,7 +5261,7 @@
                     },
                     {
                       "flags": ["--provider"],
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | railway | google | telegram). Omit to recheck all configured providers.",
+                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram). Omit to recheck all configured providers.",
                       "takesValue": true
                     }
                   ]
@@ -5082,7 +5296,7 @@
                     {
                       "name": "provider",
                       "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | railway | google | telegram)"
+                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
                     }
                   ]
                 }
@@ -5596,6 +5810,11 @@
                   "description": "Return asks from all projects (disable project-scope filtering; ADR-021, mt#2416)"
                 },
                 {
+                  "flags": ["--workspace"],
+                  "description": "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--summary"],
                   "description": "When true, return compact rows (id, kind, state, title, routingTarget, parentTaskId, createdAt, routedAt) with no question/options/contextRefs/metadata body (mt#2748). Default false preserves full ask records for back-compat — pass `summary: true` to browse/filter cheaply, or use `asks_get` to fetch one full record by id. The result echoes `summary` (mt#2748 R1 review) so callers can branch safely: `summary: true` on the result means `asks` is `AskSummaryRow[]`; absent/false means `asks` is the full `Ask[]`."
                 }
@@ -5723,18 +5942,18 @@
                 },
                 {
                   "flags": ["--service-strategy"],
-                  "description": "Routing strategy: 'asap' (default) | 'scheduled' | 'deadline-bound'. When absent, per-kind defaults apply.",
+                  "description": "Recorded on the ask; does not affect routing (mt#4427 — every value dispatches immediately). Accepted values: 'asap' (the default for every kind) | 'scheduled' | 'deadline-bound'.",
                   "takesValue": true,
                   "values": ["asap", "scheduled", "deadline-bound"]
                 },
                 {
                   "flags": ["--window-key"],
-                  "description": "Named service window (e.g. 'ask-hours'). Only used when serviceStrategy='scheduled'.",
+                  "description": "Recorded on the ask; does not affect routing (mt#4427). Only ever meaningful with serviceStrategy='scheduled'; rejected when serviceStrategy is explicitly set to another value, accepted (and ignored) when serviceStrategy is omitted.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--force-immediate"],
-                  "description": "When true, bypass the window check and route immediately. Use only for critical-path unblocking."
+                  "description": "No-op since mt#4427: every ask already routes immediately, so there is nothing to bypass. Recorded on the ask. To page the principal, use severity='incident'."
                 },
                 {
                   "flags": ["--severity"],
@@ -6194,7 +6413,7 @@
           "options": [
             {
               "flags": ["--ack"],
-              "description": "Advance the watermark for every review-due log — any reason: past-threshold, time-stale, never-reviewed or never-fired — marking them as reviewed (mt#2878). Without this flag the command is read-only."
+              "description": "Advance the watermark for every review-due log — any reason: past-threshold, time-stale, never-reviewed, never-fired, watermark-stranded or all-suppressed — marking them as reviewed (mt#2878, mt#4904). Without this flag the command is read-only."
             },
             {
               "flags": ["--json"],
@@ -6202,7 +6421,7 @@
             },
             {
               "flags": ["--review-token"],
-              "description": "The `reviewToken` returned by the READ-ONLY sweep whose records you classified (mt#3906). REQUIRED with ack:true. It carries the per-log fire counts as of that read, so the watermark records what was actually reviewed instead of whatever the log has grown to by ack time — records that arrive mid-pass stay unreviewed and are reported as `midPassArrivals` rather than silently marked seen. A token that is malformed, or that claims more records than the log holds, is REJECTED (no watermark moves); one whose count sits below an existing watermark is raised to it.",
+              "description": "The `reviewToken` returned by the READ-ONLY sweep whose records you classified (mt#3906). REQUIRED with ack:true. It carries the per-log fire counts as of that read, so the watermark records what was actually reviewed instead of whatever the log has grown to by ack time — records that arrive mid-pass stay unreviewed and are reported as `midPassArrivals` rather than silently marked seen. A token that is malformed, or that claims more records than the log holds, is REJECTED (no watermark moves); one whose count sits below an existing watermark is raised to it — UNLESS that watermark is stranded above the log's own record count, in which case it is reset to 0 and the log's records go back in the review queue (mt#4941).",
               "takesValue": true
             },
             {
@@ -6224,7 +6443,7 @@
           "subcommands": [
             {
               "name": "ingest",
-              "description": "Run one sweep tick of the guard/calibration exhaust ingest (mt#3334 phase 3): reads new content since each stream's persisted high-water mark and batch-inserts into guard_events (ON CONFLICT dedupe_key DO NOTHING). Incremental and idempotent — safe to re-run over an already-ingested span. Called by the SessionEnd hook (latency) and the cockpit sweep (correctness — SessionEnd does not reliably fire, per ADR-017/mt#2313).",
+              "description": "Run one sweep tick of the guard/calibration exhaust ingest (mt#3334 phase 3): reads new content since each stream's persisted high-water mark and batch-inserts into guard_events (ON CONFLICT dedupe_key DO NOTHING). Incremental and idempotent — safe to re-run over an already-ingested span. Called by the SessionEnd hook (latency) and the cockpit sweep (correctness — SessionEnd never fires on a crash and can be killed mid-run, per ADR-017/mt#2313).",
               "options": [
                 {
                   "flags": ["--max-records-per-stream-per-tick"],
@@ -6256,6 +6475,42 @@
             }
           ],
           "commandId": "observability.reviewer-cost"
+        },
+        {
+          "name": "reviewer-events",
+          "description": "Read the reviewer service's per-delivery outcome record (`reviewer_webhook_events`) to distinguish 'the reviewer never ran' from 'the reviewer ran and failed'. Both look identical to session_pr_wait-for-review, which reports reviewerCheckRunState 'absent' for each — and 'absent' is a bypass-merge condition. Returns a per-PR verdict, the classified delivery rows, repo-wide failure classes in the window (systemic vs one PR), and the coverage bounds that stop an empty result being read as proof of silence. Reads through the daemon's existing database connection; no credential is passed by the caller and none appears in the output. SELECTs only.",
+          "options": [
+            {
+              "flags": ["--owner"],
+              "description": "GitHub repo owner (e.g. 'edobry'). Required to scope to a repo.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--repo"],
+              "description": "GitHub repo name (e.g. 'minsky').",
+              "takesValue": true
+            },
+            {
+              "flags": ["--pr"],
+              "description": "PR number. Matched across every event shape that carries one — pull_request, issue_comment (comment-triggered reviews), check_run and check_suite — because the PR number lives at a different JSON path in each.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--since"],
+              "description": "Lower bound on received_at (ISO 8601). Defaults to 7 days ago. A bound is always applied and the effective value is echoed in the result, so \"no record\" is never ambiguous about its window.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--limit"],
+              "description": "Maximum delivery rows to return, newest first (default 20, max 200).",
+              "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Return the structured report instead of the human-readable summary."
+            }
+          ],
+          "commandId": "observability.reviewer-events"
         },
         {
           "name": "smoke-test",
@@ -6367,12 +6622,17 @@
             },
             {
               "flags": ["--project-id"],
-              "description": "Filter by project identifier",
+              "description": "Filter by project identifier (uuid)",
               "takesValue": true
             },
             {
               "flags": ["--exclude-superseded"],
               "description": "When true, exclude superseded memories from results"
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+              "takesValue": true
             },
             {
               "flags": ["--all-projects"],
@@ -6402,7 +6662,7 @@
         },
         {
           "name": "list",
-          "description": "Browse memory records with optional type/scope/project filters.",
+          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match).",
           "options": [
             {
               "flags": ["--type"],
@@ -6418,7 +6678,7 @@
             },
             {
               "flags": ["--project-id"],
-              "description": "Filter by project identifier",
+              "description": "Filter by project identifier (uuid)",
               "takesValue": true
             },
             {
@@ -6426,13 +6686,43 @@
               "description": "When true, exclude superseded memories"
             },
             {
+              "flags": ["--unread-or-cold"],
+              "description": "When true, filter to memories never read OR last read longer ago than the threshold"
+            },
+            {
+              "flags": ["--unread-or-cold-days"],
+              "description": "Threshold (in days) for the --unread-or-cold filter; defaults to 90",
+              "takesValue": true
+            },
+            {
               "flags": ["--stale"],
-              "description": "When true, filter to memories never accessed or older than the staleness threshold"
+              "description": "DEPRECATED alias for --unread-or-cold (mt#4799)."
             },
             {
               "flags": ["--staleness-days"],
-              "description": "Threshold (in days) for the --stale filter; defaults to 90",
+              "description": "DEPRECATED alias for --unread-or-cold-days (mt#4799).",
               "takesValue": true
+            },
+            {
+              "flags": ["--untagged"],
+              "description": "When true, filter to memories carrying no tags at all"
+            },
+            {
+              "flags": ["--never-accessed"],
+              "description": "When true, filter to memories never read since creation. Narrower than --unread-or-cold, which also matches records that WERE read but not recently"
+            },
+            {
+              "flags": ["--cold"],
+              "description": "When true, filter to memories that were read at least once but not within --cold-days. Disjoint from --never-accessed; --unread-or-cold is the union of the two"
+            },
+            {
+              "flags": ["--cold-days"],
+              "description": "Threshold (in days) for the --cold filter; defaults to 14",
+              "takesValue": true
+            },
+            {
+              "flags": ["--only-superseded"],
+              "description": "When true, return ONLY superseded memories. Not the inverse of --exclude-superseded, which can exclude them but never restrict to them"
             },
             {
               "flags": ["--limit"],
@@ -6450,6 +6740,11 @@
               "takesValue": true
             },
             {
+              "flags": ["--workspace"],
+              "description": "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+              "takesValue": true
+            },
+            {
               "flags": ["--all-projects"],
               "description": "Return memories from all projects (disable project-scope filtering; ADR-021, mt#2416)"
             },
@@ -6461,6 +6756,33 @@
             {
               "flags": ["--until"],
               "description": "Only include memories created on/before this time (YYYY-MM-DD or 7d/24h/30m)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--sort"],
+              "description": "Sort field, applied in SQL. Defaults to 'created' (ignored when unreadOrCold:true)",
+              "takesValue": true,
+              "values": ["created", "updated", "lastAccessed", "accessCount", "shortId", "name"]
+            },
+            {
+              "flags": ["--dir"],
+              "description": "Sort direction. Defaults to 'desc' (ignored when unreadOrCold:true)",
+              "takesValue": true,
+              "values": ["asc", "desc"]
+            },
+            {
+              "flags": ["--offset"],
+              "description": "Rows to skip, applied via SQL OFFSET. Defaults to 0",
+              "takesValue": true
+            },
+            {
+              "flags": ["--tags"],
+              "description": "Filter by tags — AND semantics: a matching record must carry EVERY listed tag",
+              "takesValue": true
+            },
+            {
+              "flags": ["--name-contains"],
+              "description": "Case-insensitive substring filter over name",
               "takesValue": true
             },
             {
@@ -6497,7 +6819,7 @@
             },
             {
               "flags": ["--project-id"],
-              "description": "Project identifier (required when scope=project)",
+              "description": "Project identifier (uuid; required when scope=project)",
               "takesValue": true
             },
             {
@@ -6572,7 +6894,7 @@
             },
             {
               "flags": ["--project-id"],
-              "description": "New project identifier",
+              "description": "New project identifier (uuid)",
               "takesValue": true
             },
             {
@@ -6667,6 +6989,11 @@
               "takesValue": true
             },
             {
+              "flags": ["--workspace"],
+              "description": "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+              "takesValue": true
+            },
+            {
               "flags": ["--all-projects"],
               "description": "Return similar memories from all projects (disable project-scope filtering; ADR-021, mt#2939)"
             }
@@ -6713,7 +7040,7 @@
             },
             {
               "flags": ["--project-id"],
-              "description": "Project identifier for the replacement",
+              "description": "Project identifier for the replacement (uuid)",
               "takesValue": true
             },
             {
@@ -6918,7 +7245,7 @@
         },
         {
           "name": "search",
-          "description": "Search agent transcript turns by semantic similarity. Embeds the query text and returns the nearest-neighbor turns ranked by vector distance (pgvector). Optionally filter by role (user/assistant), date range, or session UUID. Date filters bind the turn's own timestamp, so turns from long-running sessions are matched by when the turn happened, not when the session started. Returns { results, coverage }: when a date window contains sessions not yet indexed into searchable turns, `coverage` reports the gap instead of a silent empty result (those turns become searchable after `transcripts index-embeddings`).",
+          "description": "Search agent transcript turns by semantic similarity. Embeds the query text and returns the nearest-neighbor turns ranked by vector distance (pgvector). Each result carries a `snippet` — the turn's leading text, stripped and truncated. Unlike full-text search it marks no matched spans, because a vector match has no matched terms to cut around. By default each hit returns its `snippet` and coordinates WITHOUT the full turn text (`projection: \"full\"` restores it); to read one hit in full, pass its `agentSessionId` to transcripts_get as `conversationId`, with `turnRange` set to its `turnIndex`. Optionally filter by role (user/assistant), date range, or session UUID. Date filters bind the turn's own timestamp, so turns from long-running sessions are matched by when the turn happened, not when the session started. Returns { results, coverage }: when a date window contains sessions not yet indexed into searchable turns, `coverage` reports the gap instead of a silent empty result (those turns become searchable after `transcripts index-embeddings`).",
           "options": [
             {
               "flags": ["--limit"],
@@ -6959,6 +7286,17 @@
             {
               "flags": ["--all-projects"],
               "description": "Return results across all projects (default: scoped to the resolved current project, mt#2417)"
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--projection"],
+              "description": "How much of each matching turn to return. 'snippet' (the DEFAULT) returns the bounded excerpt plus the turn's coordinates (agentSessionId, turnIndex, role, timestamps, score) and OMITS the full userText/assistantText, reporting how many characters it dropped as `omittedTextChars`. 'full' additionally returns the complete turn text. Prefer the default: a transcript turn can run to hundreds of kilobytes, so a full-projection search of ~10 hits routinely exceeds the MCP response limit and spools to disk. To read one hit in full, call transcripts_get passing the hit's `agentSessionId` as its `conversationId` (the two name the same harness conversation — the result field and the parameter simply differ per ADR-022), with `turnRange` set to the hit's `turnIndex`.",
+              "takesValue": true,
+              "values": ["snippet", "full"]
             }
           ],
           "arguments": [
@@ -6997,6 +7335,11 @@
             {
               "flags": ["--all-projects"],
               "description": "Return results across all projects (default: scoped to the resolved current project, mt#2417)"
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+              "takesValue": true
             }
           ],
           "commandId": "transcripts.similar"
@@ -7024,7 +7367,7 @@
         },
         {
           "name": "search-text",
-          "description": "Search agent transcript turns by full-text search (FTS) against the fts_text column. Set mode to control matching: \"websearch\" (default) supports \"quoted phrases\" (matched by adjacency), or, and -negation; \"plain\" ANDs the words with no adjacency; \"exact\" matches a literal substring with no stemming, for identifiers and punctuation-bearing strings. Results are ranked by ts_rank (higher = more relevant), except in exact mode which orders by recency. Each result carries a `snippet` — a bounded excerpt with matched spans in [brackets] — so a hit can be read without pulling the whole turn. Optionally filter by role (user/assistant), date range, or session UUID. Scoped to the current project by default; pass allProjects to search every project. Date filters bind the turn's own timestamp, so turns from long-running sessions are matched by when the turn happened, not when the session started. Returns { results, coverage }: when a date window contains sessions not yet indexed into searchable turns, `coverage` reports the gap instead of a silent empty result (those turns become searchable after `transcripts index-embeddings`).",
+          "description": "Search agent transcript turns by full-text search (FTS) against the fts_text column. Set mode to control matching: \"websearch\" (default) supports \"quoted phrases\" (matched by adjacency), or, and -negation; \"plain\" ANDs the words with no adjacency; \"exact\" matches a literal substring with no stemming, for identifiers and punctuation-bearing strings. Results are ranked by ts_rank (higher = more relevant), except in exact mode which orders by recency. Each result carries a `snippet` — a bounded excerpt with matched spans in [brackets] — so a hit can be read without pulling the whole turn. By default each hit returns its `snippet` and coordinates WITHOUT the full turn text (`projection: \"full\"` restores it); to read one hit in full, pass its `agentSessionId` to transcripts_get as `conversationId`, with `turnRange` set to its `turnIndex`. Optionally filter by role (user/assistant), date range, or session UUID. Scoped to the current project by default; pass allProjects to search every project. Date filters bind the turn's own timestamp, so turns from long-running sessions are matched by when the turn happened, not when the session started. Returns { results, coverage }: when a date window contains sessions not yet indexed into searchable turns, `coverage` reports the gap instead of a silent empty result (those turns become searchable after `transcripts index-embeddings`).",
           "options": [
             {
               "flags": ["--limit"],
@@ -7071,6 +7414,17 @@
             {
               "flags": ["--all-projects"],
               "description": "Return results across all projects (default: scoped to the resolved current project, mt#2417)"
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--projection"],
+              "description": "How much of each matching turn to return. 'snippet' (the DEFAULT) returns the bounded excerpt plus the turn's coordinates (agentSessionId, turnIndex, role, timestamps, score) and OMITS the full userText/assistantText, reporting how many characters it dropped as `omittedTextChars`. 'full' additionally returns the complete turn text. Prefer the default: a transcript turn can run to hundreds of kilobytes, so a full-projection search of ~10 hits routinely exceeds the MCP response limit and spools to disk. To read one hit in full, call transcripts_get passing the hit's `agentSessionId` as its `conversationId` (the two name the same harness conversation — the result field and the parameter simply differ per ADR-022), with `turnRange` set to the hit's `turnIndex`.",
+              "takesValue": true,
+              "values": ["snippet", "full"]
             }
           ],
           "arguments": [
@@ -7084,7 +7438,7 @@
         },
         {
           "name": "get",
-          "description": "Return all turns for a harness conversation in turn_index order. Optionally slice to a turn range using the turnRange parameter (format: 'start-end', e.g. '10-20'). Optionally filter to a role ('user' or 'assistant', mt#2818) and/or request a lean text-only projection (projection: 'text') that excludes tool-call payloads (already excluded from userText/assistantText by construction) and strips/flags detectable harness-injected markup (system-reminder / command wrappers — heuristic, see docs). Throws if the conversation is not found. Coverage: conversations are auto-ingested on MCP server boot; if a conversation is missing, run `transcripts_ingest --all` to force a full sweep.",
+          "description": "Return all turns for a harness conversation in turn_index order. Optionally slice to a turn range using the turnRange parameter (format: 'start-end', e.g. '10-20'). Optionally filter to a role ('user' or 'assistant', mt#2818) and/or request a lean text-only projection (projection: 'text') that excludes tool-call payloads (already excluded from userText/assistantText by construction) and strips/flags detectable harness-injected markup (system-reminder / command wrappers — heuristic, see docs). On USER entries it additionally strips Minsky's own prompt watermarks and reports `userOrigin`, so a generated dispatch prompt is not returned as operator prose (mt#4072); the human-paste watermark is deliberately left in place. Throws if the conversation is not found. Coverage: conversations are auto-ingested on MCP server boot; if a conversation is missing, run `transcripts_ingest --all` to force a full sweep.",
           "options": [
             {
               "flags": ["--conversation-id"],
@@ -7109,7 +7463,7 @@
             },
             {
               "flags": ["--projection"],
-              "description": "'full' (default) returns the structured TranscriptTurnResult[] shape (session metadata, timestamps, spawn-boundary flag). 'text' returns a lean { turnIndex, role, text, injected }[] — see the command description for the injected-markup heuristic and its documented limits.",
+              "description": "'full' (default) returns the structured TranscriptTurnResult[] shape (session metadata, timestamps, spawn-boundary flag). 'text' returns a lean { turnIndex, role, text, injected, userOrigin? }[] — see the command description for the injected-markup heuristic and its documented limits. `userOrigin` is present on USER entries only and names who authored the text (mt#4072); 'human' is a fail-open default, so only a non-'human' value carries information.",
               "takesValue": true,
               "values": ["full", "text"]
             }
@@ -7429,7 +7783,7 @@
           "options": [
             {
               "flags": ["--event-type"],
-              "description": "Filter by event type (ask.created | task.auto_created | pr.review_posted | subagent.failed | embeddings.provider_degraded | principal.message_rejected | principal.message_failed | ask.page_failed | task.status_changed | pr.merged | subagent.completed | session.started | memory.created | ask.answered | changeset.created | hook.fired | mcp.disconnect | retrospective.fired | deploy.build | deploy.smoke | deploy.live | deploy.fail | ask.policy_closed | authorization.policy_covered | task.bulk_edit.dry_run | task.bulk_edit.executed | guard.overridden | principal.message_received | principal.poll_advanced | cockpit.port_displaced)",
+              "description": "Filter by event type (ask.created | task.auto_created | pr.review_posted | subagent.failed | embeddings.provider_degraded | principal.message_rejected | principal.message_failed | ask.page_failed | task.status_changed | pr.merged | subagent.completed | session.started | memory.created | ask.answered | changeset.created | hook.fired | mcp.disconnect | retrospective.fired | deploy.build | deploy.smoke | deploy.live | deploy.fail | ask.policy_closed | authorization.policy_covered | task.bulk_edit.dry_run | task.bulk_edit.executed | guard.overridden | principal.message_received | principal.poll_advanced | cockpit.port_displaced | remainder.expiry.run)",
               "takesValue": true,
               "values": [
                 "ask.created",
@@ -7461,7 +7815,8 @@
                 "guard.overridden",
                 "principal.message_received",
                 "principal.poll_advanced",
-                "cockpit.port_displaced"
+                "cockpit.port_displaced",
+                "remainder.expiry.run"
               ]
             },
             {
@@ -7522,7 +7877,7 @@
             {
               "name": "eventType",
               "required": true,
-              "description": "Event type (one of: ask.created, task.auto_created, pr.review_posted, subagent.failed, embeddings.provider_degraded, principal.message_rejected, principal.message_failed, ask.page_failed, task.status_changed, pr.merged, subagent.completed, session.started, memory.created, ask.answered, changeset.created, hook.fired, mcp.disconnect, retrospective.fired, deploy.build, deploy.smoke, deploy.live, deploy.fail, ask.policy_closed, authorization.policy_covered, task.bulk_edit.dry_run, task.bulk_edit.executed, guard.overridden, principal.message_received, principal.poll_advanced, cockpit.port_displaced)"
+              "description": "Event type (one of: ask.created, task.auto_created, pr.review_posted, subagent.failed, embeddings.provider_degraded, principal.message_rejected, principal.message_failed, ask.page_failed, task.status_changed, pr.merged, subagent.completed, session.started, memory.created, ask.answered, changeset.created, hook.fired, mcp.disconnect, retrospective.fired, deploy.build, deploy.smoke, deploy.live, deploy.fail, ask.policy_closed, authorization.policy_covered, task.bulk_edit.dry_run, task.bulk_edit.executed, guard.overridden, principal.message_received, principal.poll_advanced, cockpit.port_displaced, remainder.expiry.run)"
             }
           ],
           "commandId": "events.emit"
@@ -8001,7 +8356,7 @@
         },
         {
           "flags": ["--backend"],
-          "description": "Backend type (available: github, minsky)",
+          "description": "Backend type (available: minsky, github-issues)",
           "takesValue": true
         },
         {
@@ -8025,7 +8380,7 @@
         },
         {
           "flags": ["--rule-format"],
-          "description": "Rule format (cursor or generic)",
+          "description": "Format of the rule file (cursor, generic, minsky)",
           "takesValue": true
         },
         {
@@ -8046,6 +8401,31 @@
         {
           "flags": ["--mcp-host"],
           "description": "Host for MCP network transports",
+          "takesValue": true
+        },
+        {
+          "flags": ["--client"],
+          "description": "MCP client / agent harness to set this project up for (cursor, claude-code, ...). Optional: detected from the environment or the MCP caller when possible; init refuses and names this flag when it cannot tell",
+          "takesValue": true,
+          "values": [
+            "cursor",
+            "claude-desktop",
+            "claude-code",
+            "vscode",
+            "windsurf",
+            "junie",
+            "codex",
+            "openhands"
+          ]
+        },
+        {
+          "flags": ["--enable"],
+          "description": "Rule ids to enable, comma-separated (non-interactive selection; see `minsky rules list`)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--disable"],
+          "description": "Rule ids to decline, comma-separated (non-interactive selection; base rules cannot be declined)",
           "takesValue": true
         }
       ],
@@ -8174,7 +8554,17 @@
         {
           "flags": ["--client"],
           "description": "MCP client to register with (e.g. cursor)",
-          "takesValue": true
+          "takesValue": true,
+          "values": [
+            "cursor",
+            "claude-desktop",
+            "claude-code",
+            "vscode",
+            "windsurf",
+            "junie",
+            "codex",
+            "openhands"
+          ]
         },
         {
           "flags": ["--overwrite"],
@@ -8233,6 +8623,10 @@
           "flags": ["--fail-chars"],
           "description": "Override the target's default FAIL size-budget threshold (chars, --check mode hard-fails on it). mt#2992 — only claude.md and agents.md enforce a size budget; other targets ignore this.",
           "takesValue": true
+        },
+        {
+          "flags": ["--overwrite"],
+          "description": "Replace output files that exist without a generation banner — i.e. files that are yours, not Minsky's. Without it such a file is left alone and named in the output (mt#5065)."
         }
       ],
       "commandId": "compile"
