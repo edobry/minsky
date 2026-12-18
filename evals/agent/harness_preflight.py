@@ -543,6 +543,7 @@ def live_trial(provider, arm, work: Path, tsgo: Path):
     level = PROVIDERS[provider]
     trial = work/f'live-{provider}-{arm}'
     d = trial/'sessions/task'
+    d.mkdir(parents=True)
     calls = fixture(d, tsgo)
     (d/'.gitignore').write_text('node_modules/\n.compiler-calls\n')
     for c in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=preflight', '-c', 'user.email=preflight@localhost', 'commit', '-qm', 'fixture']):
