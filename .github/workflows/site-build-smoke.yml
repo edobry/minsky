@@ -31,6 +31,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # PR-only filter: the build runs on a copy of services/site/ alone (see the
+    # isolated-context step below), so nothing outside it can change the result.
+    # Not required for merge; push-to-main runs stay unfiltered as the backstop.
+    paths:
+      - "services/site/**"
+      - ".github/workflows/site-build-smoke.yml"
   workflow_dispatch:
 
 # mt#5285: cancel a run that a newer push to the same PR has superseded; runs on

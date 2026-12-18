@@ -27,6 +27,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # PR-only filter: a PR changing only Markdown cannot change this check's
+    # result — the bundle under test is built from code, and no build step reads
+    # a .md file (npm pack ships the root README.md, but its text cannot affect
+    # packing, installing or booting). Not required for merge; push-to-main runs
+    # above stay unfiltered as the backstop for a filter that turns out too narrow.
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   workflow_dispatch:
 
 # mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
