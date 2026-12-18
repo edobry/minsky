@@ -222,15 +222,26 @@ export function ThreadPositionPill({
   readoutRef,
   totalTurns,
   hiddenBefore,
+  unfetchedTurns = 0,
   onRevealFromStart,
 }: {
   fillRef: RefObject<HTMLSpanElement>;
   readoutRef: RefObject<HTMLSpanElement>;
+  /** Turns in the WHOLE conversation — fetched or not (mt#5358). */
   totalTurns: number;
+  /** Turns the client holds and has not mounted; what `↑ start` can reveal. */
   hiddenBefore: number;
+  /**
+   * Turns the server holds that were never fetched (mt#5358). Part of the
+   * ghosted "not rendered" segment, which is about the reader's whole
+   * conversation; NOT part of what enables `↑ start`, which mounts what the
+   * client already has and cannot reach a turn that was never fetched.
+   */
+  unfetchedTurns?: number;
   onRevealFromStart: () => void;
 }) {
-  const unrenderedPercent = totalTurns > 0 ? (hiddenBefore / totalTurns) * 100 : 0;
+  const unrenderedPercent =
+    totalTurns > 0 ? ((hiddenBefore + unfetchedTurns) / totalTurns) * 100 : 0;
   return (
     <div
       // Pointer-events off so the pill never eats a click meant for the turn it

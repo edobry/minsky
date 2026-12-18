@@ -347,6 +347,43 @@ describe("ConversationView thread position readout (mt#3688)", () => {
     expect(screen.getByTestId("thread-position").textContent).toContain("/ 200");
   });
 
+  /**
+   * A tail-first PAGE (mt#4263): the client holds 50 turns of a 600-turn
+   * conversation, and `window.nextBefore` says the rest are still on the server.
+   */
+  function pagedSnapshot(held: number, total: number): SessionContextSnapshot {
+    return {
+      ...syntheticSnapshot(held),
+      window: {
+        totalTurns: total,
+        returnedTurns: held,
+        oldestTurnIndex: total - held,
+        nextBefore: total - held,
+        hasMore: true,
+      },
+    };
+  }
+
+  test("a windowed first page still shows the readout (mt#5358)", () => {
+    // One page is exactly INITIAL_TURNS long, so a readout gated on "more turns
+    // held than one window" never appeared for any paged conversation.
+    renderCV(pagedSnapshot(50, 600));
+    expect(screen.getByTestId("thread-position")).toBeDefined();
+  });
+
+  test("a windowed page's denominator is the WHOLE conversation, not the fetched pages (mt#5358)", () => {
+    renderCV(pagedSnapshot(50, 600));
+    expect(screen.getByTestId("thread-position").textContent).toContain("/ 600");
+  });
+
+  test("unfetched turns count toward the unrendered region (mt#5358)", () => {
+    renderCV(pagedSnapshot(50, 200));
+    // 150 of 200 turns are on the server → the ghosted segment covers 75%,
+    // the same as 150 held-but-unmounted turns would.
+    const unrendered = screen.getByTestId("thread-position-unrendered");
+    expect((unrendered as HTMLElement).style.width).toBe("75.00%");
+  });
+
   test("a transcript short enough to render whole shows no readout", () => {
     // Below INITIAL_TURNS every turn is mounted, so the native scrollbar is
     // already honest and a floating readout would be chrome for its own sake.
