@@ -51,9 +51,13 @@ import { logCalibrationRecord, logEvaluationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { elideQuotedContexts, elideDoubleQuotedSpans } from "./elision";
 import { captureFields, extractMatchContext } from "./judged-input-capture";
-import { createHash } from "node:crypto";
 import { cappedEvidenceLines, truncateToRenderedLength } from "./guard-feedback-format";
-import { STOP_INJECTED_OVERLAP_FAMILY, overlapTurnKey, readFlagged } from "./turn-end-scan-store";
+import {
+  STOP_INJECTED_OVERLAP_FAMILY,
+  overlapTurnKey,
+  readFlagged,
+  sha1Short,
+} from "./turn-end-scan-store";
 import { nominate } from "../../packages/domain/src/detectors/embedding-nomination";
 import type {
   ExemplarSet,
@@ -753,11 +757,6 @@ export type ActionablesEvaluationWriter = (record: Record<string, unknown>, cwd?
 export const defaultActionablesEvaluationWriter: ActionablesEvaluationWriter = (record, cwd) => {
   logEvaluationRecord(CALIBRATION_LOG_NAME, record, { fallbackCwd: cwd });
 };
-
-/** Short sha1, matching the Stop guard's key derivation. */
-function sha1Short(input: string): string {
-  return createHash("sha1").update(input).digest("hex").slice(0, 16);
-}
 
 // ---------------------------------------------------------------------------
 // Sub-class types

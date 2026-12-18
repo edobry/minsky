@@ -75,6 +75,7 @@ import {
   splitOutsideQuotes,
   splitPipeline,
   splitStatements,
+  stripSurroundingQuotes,
   suppliesPattern,
 } from "./command-shape";
 
@@ -188,16 +189,7 @@ export const DEFAULT_SEARCH_PATH_FS: SearchPathFs = {
 
 /** Split a command stage into quote-aware whitespace tokens, then strip one layer of quoting. */
 export function tokenize(stage: string): string[] {
-  return splitOutsideQuotes(stage, (ch) => (/\s/.test(ch) ? 1 : 0)).map(stripQuotes);
-}
-
-function stripQuotes(token: string): string {
-  if (token.length >= 2) {
-    const first = token[0];
-    const last = token[token.length - 1];
-    if ((first === '"' || first === "'") && first === last) return token.slice(1, -1);
-  }
-  return token;
+  return splitOutsideQuotes(stage, (ch) => (/\s/.test(ch) ? 1 : 0)).map(stripSurroundingQuotes);
 }
 
 /** A shell redirection token (`2>/dev/null`, `>out`, `<in`), which is never a search target. */

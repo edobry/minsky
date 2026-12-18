@@ -39,9 +39,9 @@ import {
   flagKey,
   overlapTurnKey,
   readFlagged,
+  sha1Short,
   writeFlagged,
 } from "./turn-end-scan-store";
-import { createHash } from "node:crypto";
 import { cappedEvidenceLines } from "./guard-feedback-format";
 import { elideQuotedAndCodeContexts } from "./elision";
 import { detectDeferralPhrases } from "./ask-routing-deferral-detector";
@@ -1095,12 +1095,7 @@ function buildReminder(matches: UntakenActionMatch[], deferralShaped: boolean): 
  * Residual, accepted: two DIFFERENT turns ending with byte-identical text
  * dedup to one warning. That is the right call — identical sign-off, identical
  * advice — and is bounded to a single suppressed beat rather than a session.
- */
-function sha1Short(input: string): string {
-  return createHash("sha1").update(input).digest("hex").slice(0, 16);
-}
-
-/**
+ *
  * Exported as a test seam (PR #2994 R1), alongside `storeDir` below: seeding a PARTIALLY-flagged
  * dedup state is the only way to pin that a suppression DECISION does not read the dedup filter.
  */

@@ -29,7 +29,7 @@
 // @see packages/domain/src/transcripts/pr-author-link-writer.ts — the write it performs
 
 import { readInput } from "./types";
-import { resolveWorkspaceSessionId } from "./stamp-session-creator-link";
+import { resolveConversationId, resolveWorkspaceSessionId } from "./stamp-session-creator-link";
 import type { ToolHookInput } from "./types";
 // mt#3046: STATIC — installs the tsyringe reflect polyfill before any domain
 // module loads. The dynamic persistence import below needs it, and a dynamic
@@ -55,17 +55,7 @@ const LOG_PREFIX = "[stamp-pr-author-link]";
  */
 const DB_DEADLINE_MS = 8000;
 
-/**
- * The harness conversation id — the id the transcript is stored under.
- *
- * Exported for tests. The `as ConversationId` at the call site is a brand mint
- * at the harness boundary (the documented `ids.ts` "re-mint on inbound parse"
- * case), not a cross-space cast.
- */
-export function resolveConversationId(input: ToolHookInput): string | null {
-  const raw = input.session_id;
-  return typeof raw === "string" && raw.length > 0 ? raw : null;
-}
+export { resolveConversationId };
 
 if (import.meta.main) {
   const input = await readInput<ToolHookInput>();

@@ -39,7 +39,7 @@ import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { readInput } from "./types";
 import { resolveStateDir } from "./session-end-common";
-import type { ClaudeHookInput } from "./types";
+import type { ClaudeHookInput, ExecResult } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { truncateWithMarker } from "@minsky/shared/truncate-with-marker";
 
@@ -47,12 +47,7 @@ export const GUARD_EVENTS_INGEST_OVERRIDE_ENV = "MINSKY_SKIP_GUARD_EVENTS_INGEST
 export const HOOK_LOG_FILENAME = "guard-events-ingest-hook-log.jsonl";
 export const INGEST_TIMEOUT_MS = 20_000;
 
-export interface CommandResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  timedOut?: boolean;
-}
+export type CommandResult = ExecResult;
 
 export interface IngestDeps {
   runCommand: (cmd: string[], opts: { timeoutMs: number }) => CommandResult;

@@ -46,6 +46,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { storePath } from "./turn-end-scan-store";
 
 const DEFAULT_STORE_DIR = join(homedir(), ".local", "state", "minsky", "turn-anchor");
 
@@ -67,12 +68,6 @@ export interface RecordedTurnAnchor {
    * `undefined` from {@link readAnchor}.
    */
   lastAssistantMessage: string;
-}
-
-function storePath(sessionId: string, dir: string): string {
-  // session_id is a UUID in practice; sanitize defensively for path safety.
-  const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
-  return join(dir, `${safe}.json`);
 }
 
 /**
