@@ -144,11 +144,14 @@ export {
   normalizeSessionId,
   isDeclarationValid,
   findLiveReadOnlyDeclaration,
+  MAX_REASON_LENGTH,
+  sanitizeReason,
 } from "@minsky/domain/detectors/dispatch-intent-gate";
 
-import type {
-  DispatchIntent,
-  DispatchIntentDeclaration,
+import {
+  sanitizeReason,
+  type DispatchIntent,
+  type DispatchIntentDeclaration,
 } from "@minsky/domain/detectors/dispatch-intent-gate";
 
 // ---------------------------------------------------------------------------
@@ -157,32 +160,8 @@ import type {
 
 const VALID_INTENTS: ReadonlySet<string> = new Set(["read-only", "implementation"]);
 
-/**
- * Cap on `reason`'s persisted length (PR #2033 R1 BLOCKING #2). `reason` is
- * free-form caller-supplied text (often a slice of a dispatch's
- * `instructions`) — an unbounded value could bloat the store file
- * indefinitely across repeated dispatches. 300 matches the cap the dispatch
- * surfaces (`session.generate_prompt` / `tasks.dispatch`) already used at
- * their own call sites before this fix centralized the cap here instead.
- */
-export const MAX_REASON_LENGTH = 300;
-
-/**
- * Sanitize a `reason` value for storage: collapse any CR/LF sequences to a
- * single space (PR #2033 R1 BLOCKING #2 — "strip/reject newlines so the
- * store's line-oriented integrity holds": a `reason` embedding raw
- * newlines could break a future single-line audit/log consumer, e.g. a
- * denial message rendered as one stdout line, the way sibling guards'
- * audit lines are), trim, and cap to `MAX_REASON_LENGTH`. Returns
- * `undefined` for an absent/empty/whitespace-only input (mirrors the
- * optional-field shape every sibling store uses).
- */
-export function sanitizeReason(reason: string | undefined): string | undefined {
-  if (reason === undefined) return undefined;
-  const collapsed = reason.replace(/[\r\n]+/g, " ").trim();
-  if (collapsed.length === 0) return undefined;
-  return collapsed.length > MAX_REASON_LENGTH ? collapsed.slice(0, MAX_REASON_LENGTH) : collapsed;
-}
+// `MAX_REASON_LENGTH` and `sanitizeReason` live in the domain gate module
+// (mt#4414) and are re-exported above, like the record and predicates.
 
 function validateDeclaration(item: unknown): DispatchIntentDeclaration | null {
   if (!item || typeof item !== "object") return null;
