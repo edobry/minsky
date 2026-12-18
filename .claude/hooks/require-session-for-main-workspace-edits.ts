@@ -37,7 +37,7 @@
 
 import { readFileSync } from "fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 import { readInput, writeOutput, findRepoRoot, DEFAULT_FS } from "./types";
 import type { ToolHookInput, MergeDetectFs } from "./types";
 import { recordFireLogEntry } from "./fire-log";
@@ -168,6 +168,9 @@ export function checkFilePathDenial(
   if (!FILE_EDITING_TOOLS.has(toolName)) return { denied: false };
   if (!filePath) return { denied: false };
   if (!filePath.startsWith("/")) return { denied: false };
+  // The checks below are path-prefix comparisons, so collapse `.`/`..` segments
+  // first: `<sessions>/x/../../<main>/f` must classify as the main workspace.
+  filePath = normalize(filePath);
 
   // Session workspaces live under sessionWorkspaceRoot. Allow anything there.
   if (filePath.startsWith(`${sessionWorkspaceRoot}/`)) return { denied: false };

@@ -470,6 +470,24 @@ describe("checkEditDenial — Codex apply_patch (mt#5425)", () => {
     expect(r.reason).toContain(`${MAIN}/src/a.ts`);
   });
 
+  it("denies absolute targets that reach the main workspace through `..` segments", () => {
+    // SESSION is four levels below /opt: abc-123 -> sessions -> minsky -> state.
+    const viaSession = `${SESSION}/../../../../checkouts/minsky-fork/README.md`;
+    const viaSibling = "/opt/checkouts/other/../minsky-fork/README.md";
+    expect(decide(patch(`*** Update File: ${viaSession}`), SESSION).denied).toBe(true);
+    expect(decide(patch(`*** Update File: ${viaSibling}`), SESSION).denied).toBe(true);
+    expect(
+      checkEditDenial(
+        "Edit",
+        { file_path: viaSession },
+        SESSION,
+        fakeReadFile(CLEAN_CONTENT),
+        MAIN,
+        SESSIONS
+      ).denied
+    ).toBe(true);
+  });
+
   it("allows a patch with no file headers (Codex rejects it before writing)", () => {
     expect(decide({ command: "not a patch" }, MAIN).denied).toBe(false);
     expect(decide({}, MAIN).denied).toBe(false);
