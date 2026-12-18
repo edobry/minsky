@@ -47,9 +47,13 @@ import {
   checkCallsitesInSnapshot,
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
+import { parsePositiveIntEnv } from "./env";
 import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
+
+// Kept resolvable from here for existing importers; the reader lives in ./env.
+export { parsePositiveIntEnv };
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -86,28 +90,6 @@ interface OpsLoopSlot {
   tick: (container: AppContainerInterface) => Promise<void>;
   handle: ReturnType<typeof setInterval> | null;
   isRunning: boolean;
-}
-
-// ---------------------------------------------------------------------------
-// Env var utility (local, to avoid importing from the reviewer service)
-// ---------------------------------------------------------------------------
-
-/**
- * Parse a strictly-positive integer from an env var.
- * Throws at boot time on malformed values so they surface immediately.
- * Returns `fallback` when the var is absent or empty.
- */
-export function parsePositiveIntEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw === "") return fallback;
-  if (!/^\+?\d+$/.test(raw)) {
-    throw new Error(`minsky-ops: ${name} must be a positive integer (got "${raw}")`);
-  }
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`minsky-ops: ${name} must be a positive integer (got "${raw}")`);
-  }
-  return value;
 }
 
 // ---------------------------------------------------------------------------
