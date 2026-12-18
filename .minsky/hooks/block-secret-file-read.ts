@@ -72,6 +72,7 @@ import { readInput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { stripSurroundingQuotes } from "./command-shape";
 
 /** Override env var: set to "1"/"true"/"yes" to allow reading a secret-bearing file. */
 export const OVERRIDE_ENV_VAR = "MINSKY_ALLOW_SECRET_FILE_READ";
@@ -1035,15 +1036,6 @@ const VALUE_REDUCING_JQ_TOKENS: ReadonlySet<string> = new Set([
   "length",
 ]);
 
-/** Strip one layer of surrounding quotes left by {@link tokenize}. */
-function unquote(token: string): string {
-  const first = token[0];
-  if ((first === '"' || first === "'") && token.length >= 2 && token.endsWith(first)) {
-    return token.slice(1, -1);
-  }
-  return token;
-}
-
 /**
  * Does this `jq` stage render only key NAMES?
  *
@@ -1056,7 +1048,7 @@ export function isKeyOnlyJqStage(program: string, tokens: string[]): boolean {
   const filters = tokens
     .slice(1)
     .filter((t) => !t.startsWith("-"))
-    .map(unquote);
+    .map(stripSurroundingQuotes);
   if (filters.length === 0) return false;
   return filters.every((filter) => {
     const parts = filter

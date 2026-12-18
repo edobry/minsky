@@ -81,7 +81,7 @@
 // @see mt#2617 — this module's tracking task
 // @see mt#2607 finding F3 — originating audit finding (duplicated PR-data fetch)
 
-import { execWithPath } from "./types";
+import { execWithPath, type ExecResult } from "./types";
 
 // ---------------------------------------------------------------------------
 // Shared types
@@ -127,7 +127,7 @@ export interface PrMeta {
   baseBranch: string;
 }
 
-export type ExecResult = { exitCode: number; stdout: string; stderr: string; timedOut?: boolean };
+export type { ExecResult };
 export type ExecFn = (cmd: string[], opts?: { cwd?: string; timeout?: number }) => ExecResult;
 
 export interface FetchOpts {

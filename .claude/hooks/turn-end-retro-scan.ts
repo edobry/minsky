@@ -37,7 +37,7 @@
 // @see docs/architecture/hooks/turn-end-retro-scan.md — full doc
 // @see mt#2357 — originating task; mt#2467 (subsumed) — the boundary-bug FP this task's transcript.ts fix resolves
 
-import type { ClaudeHookInput } from "./types";
+import type { StopHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { extractAssistantText, extractFinalTurn } from "./transcript";
 import { elideQuotedAndCodeContexts } from "./elision";
@@ -59,10 +59,7 @@ import { isTruthyEnvValue } from "@minsky/shared/env-flag";
  * continuing because of a Stop hook; `last_assistant_message` carries the
  * final response text directly (the transcript may not include it yet).
  */
-export interface StopHookInput extends ClaudeHookInput {
-  stop_hook_active?: boolean;
-  last_assistant_message?: string;
-}
+export type { StopHookInput };
 
 /** Characters of surrounding turn text kept on each side of the anchored phrase. */
 const EXCERPT_CONTEXT_CHARS = 80;

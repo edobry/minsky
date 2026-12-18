@@ -190,7 +190,6 @@ import {
   DEFAULT_MAX_DEDUPE_READ_BYTES,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
-import { createHash } from "node:crypto";
 import { calibrationLogPath, logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -233,7 +232,7 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_WALL_OF_TEXT";
 // others while the judged-text capture never changed. Whether this writer
 // should join the scheme for its judged text is mt#4001's census question,
 // not this task's.
-import { captureArtifact } from "./judged-input-capture";
+import { captureArtifact, hashJudgedText } from "./judged-input-capture";
 // The same elision every turn-text capture uses. Imported rather than
 // re-implemented, as `negative-existence-claim-detector.ts` already does.
 import { elideBlocksAndQuotes } from "./code-mechanism-assertion-detector";
@@ -1457,9 +1456,7 @@ export function resolveQuestionAnswerCheck(lines: TranscriptLine[]): QuestionAns
  * would require two DIFFERENT reports for the same session, within the same
  * bounded window, sharing a hash purely by chance (PR #2165 R1 non-blocking).
  */
-export function hashText(text: string): string {
-  return createHash("sha256").update(text).digest("hex").slice(0, 16);
-}
+export const hashText = hashJudgedText;
 
 /**
  * Bounds how much of the calibration log the dedupe check reads, regardless

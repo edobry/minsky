@@ -52,7 +52,7 @@ import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { readInput } from "./types";
 import { resolveStateDir } from "./session-end-common";
-import type { ClaudeHookInput } from "./types";
+import type { ClaudeHookInput, ExecResult } from "./types";
 import { truncateWithMarker } from "@minsky/shared/truncate-with-marker";
 
 /** Guard name for MINSKY_HOOK_OVERRIDE. */
@@ -79,12 +79,7 @@ export interface SessionEndHookInput extends ClaudeHookInput {
   reason?: string;
 }
 
-export interface CommandResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  timedOut?: boolean;
-}
+export type CommandResult = ExecResult;
 
 export interface ReleaseClaimsDeps {
   runCommand: (cmd: string[], opts: { timeoutMs: number }) => CommandResult;
