@@ -9,7 +9,6 @@
  * @see ./event-mapping.ts — the pure event -> column-patch function this applies
  * @see packages/domain/src/storage/schemas/conversation-run-state-schema.ts
  */
-import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { conversationRunStateTable } from "../storage/schemas/conversation-run-state-schema";
 import { resolveProjectIdentity } from "../project/identity";
@@ -105,14 +104,6 @@ export async function recordRunStateEvent(
     .onConflictDoUpdate({
       target: conversationRunStateTable.conversationId,
       set: { ...base, ...projectPatch, ...patch },
-      // Order by OBSERVATION time, not arrival (mt#5419). The run-state hook
-      // runs `async` (background, unblocking), so two events of one
-      // conversation can land out of order — e.g. a late PreToolUse after the
-      // turn's Stop. Last-write-wins by arrival would then show a finished
-      // conversation as mid-tool. An event older than the stored heartbeat is
-      // dropped; equal timestamps still apply (same-millisecond events keep
-      // the previous arrival-order behaviour).
-      setWhere: sql`${conversationRunStateTable.lastEventAt} <= excluded.last_event_at`,
     });
 
   return { applied: true };

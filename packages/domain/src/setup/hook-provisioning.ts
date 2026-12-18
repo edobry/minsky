@@ -162,8 +162,6 @@ interface HookCommandEntry {
   type: "command";
   command: string;
   timeout: number;
-  /** Run in the background without blocking; Claude Code ignores `timeout` for it. */
-  async?: boolean;
 }
 
 interface HookGroup {
@@ -187,20 +185,10 @@ export function buildBaselineRegistration(installDir: string): Record<string, Ho
 
   const registration: Record<string, HookGroup[]> = {};
 
-  // The run-state writer is pure telemetry, so it runs `async` (mt#5419): it
-  // never holds up a tool call, and Claude Code does not enforce `timeout` on
-  // a background hook, so a loaded machine no longer surfaces it as a
-  // "hook didn't answer in time" cancellation. The ingest side orders events
-  // by observation time, which is what makes out-of-order arrival safe.
-  const runStateHook: HookCommandEntry = {
-    ...commandFor("record-conversation-run-state.ts"),
-    async: true,
-  };
-
   for (const event of OBSERVED_HOOK_EVENTS) {
     const group: HookGroup = TOOL_SCOPED_EVENTS.has(event)
-      ? { matcher: "*", hooks: [runStateHook] }
-      : { hooks: [runStateHook] };
+      ? { matcher: "*", hooks: [commandFor("record-conversation-run-state.ts")] }
+      : { hooks: [commandFor("record-conversation-run-state.ts")] };
     registration[event] = [group];
   }
 

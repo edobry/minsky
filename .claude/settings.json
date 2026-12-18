@@ -356,8 +356,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
@@ -396,8 +395,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
@@ -448,8 +446,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       },
@@ -634,8 +631,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
@@ -658,8 +654,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
@@ -671,8 +666,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
@@ -684,8 +678,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
@@ -698,8 +691,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
@@ -711,8 +703,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
@@ -724,8 +715,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
