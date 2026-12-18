@@ -11,6 +11,9 @@ import { z } from "zod";
 // — stays loadable by drizzle-kit's CJS loader, which cannot parse tsyringe decorators (mt#2276).
 import { TaskBackend } from "../backend-types";
 
+/** PostgreSQL connection string format (scheme, credentials, host, port, database, query). */
+export const POSTGRES_URL_REGEX = /^postgresql:\/\/[^:]+:[^@]+@[^:]+:\d+\/[^?]+(\?.*)?$/;
+
 /**
  * Common string validation patterns
  */
@@ -42,10 +45,7 @@ export const baseSchemas = {
   // PostgreSQL connection string with format validation
   postgresConnectionString: z
     .string()
-    .regex(
-      /^postgresql:\/\/[^:]+:[^@]+@[^:]+:\d+\/[^?]+(\?.*)?$/,
-      "Must be a valid PostgreSQL connection string"
-    ),
+    .regex(POSTGRES_URL_REGEX, "Must be a valid PostgreSQL connection string"),
 
   // API key pattern (typically alphanumeric with some special chars)
   apiKey: z.string().min(1, "API key cannot be empty"),

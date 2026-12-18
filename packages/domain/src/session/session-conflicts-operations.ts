@@ -10,9 +10,8 @@ import { getCurrentSessionContext } from "../workspace";
 import type { SessionProviderInterface } from "./index";
 import { getSessionDirImpl } from "./session-lifecycle-operations";
 import { getCurrentWorkingDirectory } from "@minsky/shared/process";
-import { execAsync } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
-import { isTextFile } from "../git/is-text-file";
+import { findFilesToScan } from "../git/find-files-to-scan";
 
 export interface SessionConflictScanOptions {
   format?: "json" | "text";
@@ -171,38 +170,6 @@ export async function scanSessionConflicts(
     // Otherwise, let the descriptive error message speak for itself without intermediate logs
 
     throw error;
-  }
-}
-
-/**
- * Find files to scan based on pattern or default git files
- */
-async function findFilesToScan(repoPath: string, pattern?: string): Promise<string[]> {
-  try {
-    let command: string;
-
-    if (pattern) {
-      // Use find with pattern
-      command = `find . -name "${pattern}" -type f`;
-    } else {
-      // Use git ls-files to get tracked files
-      command = "git ls-files";
-    }
-
-    const { stdout } = await execAsync(command, { cwd: repoPath });
-    const files = stdout
-      .toString()
-      .trim()
-      .split("\n")
-      .filter((file) => file.length > 0)
-      .filter((file) => !file.startsWith(".git/"))
-      .filter((file) => isTextFile(file));
-
-    log.debug("Found files to scan", { count: files.length, pattern });
-    return files;
-  } catch (error) {
-    log.error("Error finding files to scan", { error, repoPath, pattern });
-    return [];
   }
 }
 

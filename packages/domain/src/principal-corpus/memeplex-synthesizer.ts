@@ -14,9 +14,8 @@
  */
 
 import { z } from "zod";
-import { createCompletionService } from "../ai/service-factory";
+import { createCompletionService, projectToResolvedConfig } from "../ai/service-factory";
 import { getConfiguration } from "../configuration";
-import type { ResolvedConfig, BackendConfig } from "../configuration/types";
 import type { TweetRecord, TweetMetadata } from "./types";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
@@ -103,14 +102,7 @@ export async function synthesizeMemeplexes(
   opts: SynthesizeOptions = {}
 ): Promise<MemeplexEntry[]> {
   const cfg = await getConfiguration();
-  const resolvedConfig: ResolvedConfig = {
-    backendConfig: cfg.backendConfig as BackendConfig,
-    persistence: cfg.persistence,
-    github: cfg.github,
-    ai: cfg.ai,
-    logger: cfg.logger,
-    tasks: cfg.tasks as Record<string, unknown> | undefined,
-  };
+  const resolvedConfig = projectToResolvedConfig(cfg);
   const completionService = createCompletionService(resolvedConfig);
 
   const relevanceFloor = typeof opts.relevanceFloor === "number" ? opts.relevanceFloor : 0.7;

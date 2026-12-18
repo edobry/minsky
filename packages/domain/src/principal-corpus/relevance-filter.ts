@@ -11,9 +11,8 @@
 
 import { z } from "zod";
 import type { TweetRecord } from "./types";
-import { createCompletionService } from "../ai/service-factory";
+import { createCompletionService, projectToResolvedConfig } from "../ai/service-factory";
 import { getConfiguration } from "../configuration";
-import type { ResolvedConfig, BackendConfig } from "../configuration/types";
 import { log } from "@minsky/shared/logger";
 import { sleep } from "@minsky/shared/sleep";
 
@@ -86,14 +85,7 @@ export async function classifyAndFilterTweets(
   const slice = tweets.slice(0, limit);
 
   const cfg = await getConfiguration();
-  const resolvedConfig: ResolvedConfig = {
-    backendConfig: cfg.backendConfig as BackendConfig,
-    persistence: cfg.persistence,
-    github: cfg.github,
-    ai: cfg.ai,
-    logger: cfg.logger,
-    tasks: cfg.tasks as Record<string, unknown> | undefined,
-  };
+  const resolvedConfig = projectToResolvedConfig(cfg);
   const completionService = createCompletionService(resolvedConfig);
 
   const classifications = new Map<string, TweetClassification>();

@@ -8,7 +8,7 @@ import type { ConflictRegion } from "../../conflict-detection-types";
 import { log as defaultLog } from "@minsky/shared/logger";
 import { getCurrentWorkingDirectory as defaultGetCwd } from "@minsky/shared/process";
 import { execAsync as defaultExecAsync } from "@minsky/shared/exec";
-import { isTextFile } from "../../is-text-file";
+import { findFilesToScan } from "../../find-files-to-scan";
 
 /**
  * Dependencies for the conflicts subcommand, injectable for testing
@@ -200,42 +200,6 @@ function formatConflictResults(result: {
   }
 
   return output.join("\n");
-}
-
-/**
- * Find files to scan based on pattern or default git files
- */
-async function findFilesToScan(
-  repoPath: string,
-  pattern?: string,
-  deps: ConflictsSubcommandDeps = defaultDeps
-): Promise<string[]> {
-  try {
-    let command: string;
-
-    if (pattern) {
-      // Use find with pattern
-      command = `find . -name "${pattern}" -type f`;
-    } else {
-      // Use git ls-files to get tracked files
-      command = "git ls-files";
-    }
-
-    const { stdout } = await deps.execAsync(command, { cwd: repoPath });
-    const files = stdout
-      .toString()
-      .trim()
-      .split("\n")
-      .filter((file) => file.length > 0)
-      .filter((file) => !file.startsWith(".git/"))
-      .filter((file) => isTextFile(file));
-
-    deps.log.debug("Found files to scan", { count: files.length, pattern });
-    return files;
-  } catch (error) {
-    deps.log.error("Error finding files to scan", { error, repoPath, pattern });
-    return [];
-  }
 }
 
 /**
