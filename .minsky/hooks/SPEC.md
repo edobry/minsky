@@ -170,9 +170,9 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 ### Interface
 
 - **Event**: Stop, SubagentStop
-- **Input (stdin JSON)**: `session_id`, `agent_id`, `hook_event_name`, `cwd`
-- **Output (stdout JSON)**: `hookSpecificOutput` with error details on failure
-- **Exit code**: 0 (pass) or 2 (fail — forces Claude to continue)
+- **Input (stdin JSON)**: `session_id`, `agent_id`, `hook_event_name`, `cwd`, `stop_hook_active`
+- **Output (stdout JSON)**: a block (`decision: "block"` + `reason`) or, at the repeat bound, an unresolved end (`continue: false` + `stopReason` + `systemMessage`)
+- **Exit code**: 0 (pass, or unresolved end) or 2 (block — forces Claude to continue)
 - **Timeout**: 60s
 
 ### Behavior
@@ -180,29 +180,34 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 1. Reads stdin JSON, determines state file path from `session_id` and `agent_id`
 2. Reads unique project roots from state file (deduplication via `Set`)
 3. Falls back to `cwd` then `CLAUDE_PROJECT_DIR` if no state file
-4. For each root:
-   - Skips if directory doesn't exist
-   - Skips if no `tsconfig.json`
-   - Runs `bunx @typescript/native-preview --noEmit` (tsgo, full check) and captures output
-   - Counts errors matching `): error TS`
-   - Collects errors with `=== ${root} ===` header
-5. If any root failed: outputs JSON with first 60 lines of errors + total count, exits 2
-6. If all passed: deletes state file, exits 0
+4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise runs the local `tsgo --noEmit` and collects `): error TS` lines
+5. If any root failed, computes a signature (sha256 over the sorted roots and their normalized diagnostics) and reads `<stateFile>.repeat.json` (`{signature, count}`):
+   - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
+   - `count < REPEAT_BOUND` (3): writes the repeat file, emits a block, fire-logs `deny`, exits 2. From the second check on, the reason says "Unchanged error set — check k of 3"
+   - `count >= REPEAT_BOUND`: deletes the repeat file (keeps the roots file), emits the unresolved end, fire-logs `warn`, exits 0
+6. If all passed: deletes the roots file and the repeat file, fire-logs `allow`, exits 0
 
-### Output format (on failure)
+### Output format
+
+Block:
+
+```json
+{ "decision": "block", "reason": "TypeScript errors must be fixed before completing: ..." }
+```
+
+Unresolved end (mt#5424):
 
 ```json
 {
-  "hookSpecificOutput": {
-    "hookEventName": "Stop|SubagentStop",
-    "additionalContext": "TypeScript errors must be fixed before completing:\n<first 60 lines>\n\nTotal: N error(s). Fix all type errors before returning."
-  }
+  "continue": false,
+  "stopReason": "UNRESOLVED: N TypeScript error(s) remain in <roots> after 3 identical checks with no change. ... <first 5 errors>",
+  "systemMessage": "UNRESOLVED: ..."
 }
 ```
 
-### Critical: exit 2 semantics
+### Why the bound
 
-Exit code 2 is a **blocking error** in Claude Code — the agent is forced to continue and fix the errors. This is the correctness gate.
+Exit 2 is a **blocking error** — the agent is forced to continue. When the agent cannot or will not change the error set (e.g. the error is in a file it was told not to edit), repeated blocks only burn turns, and Claude Code's own consecutive-continuation cap eventually overrides the block silently. The bound replaces that silent override with a loud, explicit UNRESOLVED end. It is never reported as a pass: the roots file is kept, so the next turn's Stop re-checks the same roots.
 
 ---
 

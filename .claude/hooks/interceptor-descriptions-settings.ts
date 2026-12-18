@@ -340,7 +340,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "typecheck-on-stop",
     {
       description:
-        "Blocks the end of a turn — main agent or subagent — while any project root edited during it still has type errors. The correctness gate the informational edit-time sibling deliberately is not.",
+        "Blocks the end of a turn — main agent or subagent — while any project root edited during it still has type errors. The correctness gate the informational edit-time sibling deliberately is not. When the same error set survives 3 consecutive checks it ends the turn as UNRESOLVED rather than blocking indefinitely.",
       failureClasses: ["broken-main"],
       provenance: [hook("typecheck-on-stop")],
       stratum: "standalone",

@@ -402,7 +402,7 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "Stop/SubagentStop: typecheck-on-stop.ts",
         description:
-          "Runs tsgo on Stop and SubagentStop events; blocks task/subagent completion if TypeScript errors are present, ensuring no type regressions are left behind",
+          "Runs tsgo on Stop and SubagentStop events; blocks task/subagent completion if TypeScript errors are present, ensuring no type regressions are left behind. After 3 consecutive identical checks with no change (mt#5424) it ends the turn as UNRESOLVED (continue:false + stopReason) instead of blocking again — never a pass",
         configPath: ".claude/hooks/typecheck-on-stop.ts",
         portability: "harness-trapped",
       },

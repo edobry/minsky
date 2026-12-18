@@ -4,9 +4,20 @@
 // This is the correctness/truthfulness gate — Claude cannot stop with
 // type errors. Exit 2 forces Claude to continue and fix the errors.
 //
+// Repeat bound (mt#5424): every stop re-runs the compiler, but when the SAME set of
+// diagnostics comes back on REPEAT_BOUND consecutive stops, the hook stops blocking and
+// ends the turn LOUDLY instead — `continue: false` + `stopReason` + `systemMessage`, and a
+// `warn` fire-log row — never a clean pass. Claude Code already overrides the 9th
+// consecutive block and ends the turn with a success exit and no message
+// (https://code.claude.com/docs/en/hooks, "8-consecutive-continuation cap"); in the Element
+// Web pilot that cost eight no-progress responses (1,063,433 cache-read tokens) before the
+// harness gave up silently. This bound fires earlier and says so. A changed error set, a
+// fresh user turn (`stop_hook_active === false`) or a clean run resets the count.
+//
 // Consolidates: typecheck-on-stop.sh, typecheck-on-subagent-stop.sh, typecheck-tracked-roots.sh
 
-import { existsSync, readFileSync, unlinkSync } from "fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { readInput, execSync, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { StopHookInput } from "./types";
 import { recordFireLogEntry } from "./fire-log";
@@ -14,102 +25,297 @@ import { recordFireLogEntry } from "./fire-log";
 /** This guard's fire-log identifier (mt#5081). */
 const GUARD_NAME = "typecheck-on-stop";
 
-const startMs = Date.now();
-const input = await readInput<StopHookInput>();
+/**
+ * Consecutive identical failing checks after which the hook ends the turn as UNRESOLVED
+ * instead of blocking again (mt#5424). Deliberately well under Claude Code's own
+ * 8-continuation cap so the bound is ours and loud, not the harness's and silent.
+ */
+export const REPEAT_BOUND = 3;
 
-const sessionId = input.session_id ?? "default";
-const agentId = input.agent_id;
-// Registered on both Stop and SubagentStop; the agent_id is what tells them apart.
-const FIRE_LOG_EVENT = agentId ? "SubagentStop" : "Stop";
-// Determine state file: keyed by session_id and (if subagent) agent_id
-const stateFile = typecheckRootsStateFile(sessionId, agentId);
+/** Lines of compiler output carried into a block reason or unresolved message. */
+const PREVIEW_LINES = 60;
 
-// Collect unique project roots from state file
-let roots: string[] = [];
-if (existsSync(stateFile)) {
-  const content = readFileSync(stateFile, "utf-8");
-  const lines = content.split("\n").filter(Boolean);
-  roots = [...new Set(lines)];
+/** One failing project root and the compiler output it produced. */
+export interface RootFailure {
+  root: string;
+  output: string;
 }
 
-// Fallback: if no tracked roots, use cwd or CLAUDE_PROJECT_DIR
-if (roots.length === 0) {
-  const fallback = input.cwd || process.env.CLAUDE_PROJECT_DIR;
-  if (fallback) roots = [fallback];
+/** Persisted repeat state: which diagnostic set was last reported, and how many times in a row. */
+export interface RepeatState {
+  signature: string;
+  count: number;
 }
 
-// Per-root timeout: 15s each — prevents one hung check from consuming the entire hook budget
-const PER_ROOT_TIMEOUT_MS = 15_000;
+/** What the hook should do with a failing check. */
+export interface StopDecision {
+  kind: "block" | "unresolved";
+  signature: string;
+  count: number;
+}
 
-// Check each root
-let allErrors = "";
-let totalCount = 0;
-const failedRoots: string[] = [];
+/**
+ * The diagnostic lines of one root's output, normalized for comparison: only `error TS`
+ * lines, with the absolute root prefix stripped, sorted. Timing, ordering and summary lines
+ * therefore cannot make an unchanged error set look new.
+ */
+export function extractDiagnostics(root: string, output: string): string[] {
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  return output
+    .split("\n")
+    .filter((line) => line.includes("): error TS"))
+    .map((line) => line.trim())
+    .map((line) => (line.startsWith(prefix) ? line.slice(prefix.length) : line))
+    .sort();
+}
 
-for (const root of roots) {
-  if (!existsSync(root)) continue;
-  if (!existsSync(`${root}/tsconfig.json`)) continue;
+/** Total `error TS` count across failures. */
+export function countErrors(failures: RootFailure[]): number {
+  return failures.reduce((n, f) => n + extractDiagnostics(f.root, f.output).length, 0);
+}
 
-  // Use the local tsgo binary directly to avoid bunx package resolution overhead
-  // and nested process spawning (bunx → node → native binary).
-  //
-  // mt#3657 moved the resolution into `./types` (shared with typecheck-on-edit) and DROPPED
-  // the `bunx` fallback this site used to carry. That fallback looked harmless and was not:
-  // bunx does not resolve the pinned dependency at all — it fetches `@latest`, a compiler
-  // three months newer than the pin as measured on 2026-08-04 — so falling back silently
-  // reintroduced the drift this whole task exists to remove, on the one path where the local
-  // install was already known to be missing. Nothing to run now means skip the root.
-  const localBinary = resolveTsgoBinary(root);
-  if (!localBinary) continue;
+/**
+ * Stable identity of a failing check: the sorted failing roots plus each root's normalized
+ * diagnostics. Two checks with the same signature reported exactly the same errors.
+ */
+export function computeSignature(failures: RootFailure[]): string {
+  const canonical = [...failures]
+    .sort((a, b) => a.root.localeCompare(b.root))
+    .map((f) => `${f.root}\n${extractDiagnostics(f.root, f.output).join("\n")}`)
+    .join("\n\n");
+  return createHash("sha256").update(canonical).digest("hex");
+}
 
-  const result = execSync([localBinary, "--noEmit"], { cwd: root, timeout: PER_ROOT_TIMEOUT_MS });
-
-  if (result.timedOut) {
-    // Skip this root — don't block the hook on a hung check
-    continue;
+/** Parse persisted repeat state; anything malformed reads as "no prior state". */
+export function parseRepeatState(raw: string | undefined): RepeatState | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof (parsed as RepeatState).signature === "string" &&
+      typeof (parsed as RepeatState).count === "number" &&
+      Number.isInteger((parsed as RepeatState).count) &&
+      (parsed as RepeatState).count >= 1
+    ) {
+      return { signature: (parsed as RepeatState).signature, count: (parsed as RepeatState).count };
+    }
+  } catch {
+    // intentional-swallow: corrupt state degrades to a fresh count, never to a skipped check
   }
-
-  if (result.exitCode !== 0) {
-    const output = result.stdout || result.stderr;
-    const count = output.split("\n").filter((line) => line.includes("): error TS")).length;
-    totalCount += count;
-    failedRoots.push(root);
-    allErrors = allErrors
-      ? `${allErrors}\n\n=== ${root} ===\n${output}`
-      : `=== ${root} ===\n${output}`;
-  }
+  return null;
 }
 
-if (failedRoots.length > 0) {
-  const preview = allErrors.split("\n").slice(0, 60).join("\n");
-  // Stop hooks use decision/reason schema, NOT hookSpecificOutput
-  const output = {
+/**
+ * Decide block vs unresolved for a failing check. The count advances only when the
+ * diagnostics are unchanged AND this stop is a hook-driven continuation — a fresh user turn
+ * (`stopHookActive === false`) starts over. `undefined` (a harness that does not send the
+ * field) does not reset, so the bound still holds there.
+ */
+export function decideStop(params: {
+  failures: RootFailure[];
+  prior: RepeatState | null;
+  stopHookActive: boolean | undefined;
+  bound?: number;
+}): StopDecision {
+  const bound = params.bound ?? REPEAT_BOUND;
+  const signature = computeSignature(params.failures);
+  const continues =
+    params.prior !== null &&
+    params.prior.signature === signature &&
+    params.stopHookActive !== false;
+  const count = continues && params.prior ? params.prior.count + 1 : 1;
+  return { kind: count >= bound ? "unresolved" : "block", signature, count };
+}
+
+/** The labelled compiler output, truncated to PREVIEW_LINES. */
+export function renderPreview(failures: RootFailure[]): string {
+  return failures
+    .map((f) => `=== ${f.root} ===\n${f.output}`)
+    .join("\n\n")
+    .split("\n")
+    .slice(0, PREVIEW_LINES)
+    .join("\n");
+}
+
+/** Stdout payload for a check that should block the stop. */
+export function renderBlock(
+  failures: RootFailure[],
+  decision: StopDecision,
+  bound: number = REPEAT_BOUND
+): { decision: "block"; reason: string } {
+  const total = countErrors(failures);
+  const repeatLine =
+    decision.count > 1
+      ? `\n\nUnchanged error set — check ${decision.count} of ${bound}. On check ${bound} the turn ` +
+        `ends as UNRESOLVED instead of blocking again. Change the code or explain why you cannot.`
+      : "";
+  return {
     decision: "block",
-    reason: `TypeScript errors must be fixed before completing:\n${preview}\n\nTotal: ${totalCount} error(s). Fix all type errors before returning.`,
+    reason:
+      `TypeScript errors must be fixed before completing:\n${renderPreview(failures)}\n\n` +
+      `Total: ${total} error(s). Fix all type errors before returning.${repeatLine}`,
   };
-  process.stdout.write(JSON.stringify(output));
-  // mt#5081: fire-log every evaluation, exactly once.
+}
+
+/**
+ * Stdout payload for a check that is still failing after the bound. `continue: false` ends
+ * the turn (it takes precedence over exit 2 on Stop/SubagentStop); `stopReason` and
+ * `systemMessage` are both shown to the user, and `systemMessage` also reaches stream-json
+ * callers. Neither claims the check passed.
+ */
+export function renderUnresolved(
+  failures: RootFailure[],
+  decision: StopDecision
+): { continue: false; stopReason: string; systemMessage: string } {
+  const total = countErrors(failures);
+  const roots = failures.map((f) => f.root).join(", ");
+  const firstErrors = failures
+    .flatMap((f) => extractDiagnostics(f.root, f.output))
+    .slice(0, 5)
+    .join("\n");
+  const headline =
+    `UNRESOLVED: ${total} TypeScript error(s) remain in ${roots} after ${decision.count} ` +
+    `identical checks with no change. The type check did NOT pass; the turn was ended ` +
+    `instead of blocking again.`;
+  return {
+    continue: false,
+    stopReason: `${headline}\n${firstErrors}`,
+    systemMessage: headline,
+  };
+}
+
+/** Path of the repeat-state file beside the tracked-roots state file. */
+export function repeatStateFile(stateFile: string): string {
+  return `${stateFile}.repeat.json`;
+}
+
+function removeIfPresent(path: string): void {
+  try {
+    if (existsSync(path)) unlinkSync(path);
+  } catch {
+    // intentional-swallow: a leftover state file only affects the next count, never the check
+  }
+}
+
+async function main(): Promise<void> {
+  const startMs = Date.now();
+  const input = await readInput<StopHookInput>();
+
+  const sessionId = input.session_id ?? "default";
+  const agentId = input.agent_id;
+  // Registered on both Stop and SubagentStop; the agent_id is what tells them apart.
+  const fireLogEvent = agentId ? "SubagentStop" : "Stop";
+  // Determine state file: keyed by session_id and (if subagent) agent_id
+  const stateFile = typecheckRootsStateFile(sessionId, agentId);
+  const repeatFile = repeatStateFile(stateFile);
+
+  // Collect unique project roots from state file
+  let roots: string[] = [];
+  if (existsSync(stateFile)) {
+    const content = readFileSync(stateFile, "utf-8");
+    roots = [...new Set(content.split("\n").filter(Boolean))];
+  }
+
+  // Fallback: if no tracked roots, use cwd or CLAUDE_PROJECT_DIR
+  if (roots.length === 0) {
+    const fallback = input.cwd || process.env.CLAUDE_PROJECT_DIR;
+    if (fallback) roots = [fallback];
+  }
+
+  // Per-root timeout: 15s each — prevents one hung check from consuming the entire hook budget
+  const PER_ROOT_TIMEOUT_MS = 15_000;
+  const failures: RootFailure[] = [];
+
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    if (!existsSync(`${root}/tsconfig.json`)) continue;
+
+    // Use the local tsgo binary directly. mt#3657 dropped the `bunx` fallback this site used
+    // to carry: bunx fetches `@latest`, not the pinned dependency, so falling back silently
+    // reintroduced compiler drift. Nothing to run now means skip the root.
+    const localBinary = resolveTsgoBinary(root);
+    if (!localBinary) continue;
+
+    const result = execSync([localBinary, "--noEmit"], {
+      cwd: root,
+      timeout: PER_ROOT_TIMEOUT_MS,
+    });
+
+    // Skip a hung root — don't block the hook on it
+    if (result.timedOut) continue;
+
+    if (result.exitCode !== 0) {
+      failures.push({ root, output: result.stdout || result.stderr });
+    }
+  }
+
+  if (failures.length > 0) {
+    let priorRaw: string | undefined;
+    try {
+      priorRaw = existsSync(repeatFile) ? readFileSync(repeatFile, "utf-8") : undefined;
+    } catch {
+      // intentional-swallow: unreadable state means a fresh count, the check still blocks
+      priorRaw = undefined;
+    }
+    const decision = decideStop({
+      failures,
+      prior: parseRepeatState(priorRaw),
+      stopHookActive: input.stop_hook_active,
+    });
+
+    if (decision.kind === "unresolved") {
+      // Reset so a later stop starts a fresh count; keep the roots so it re-checks them.
+      removeIfPresent(repeatFile);
+      process.stdout.write(JSON.stringify(renderUnresolved(failures, decision)));
+      // mt#5081: fire-log every evaluation, exactly once. `warn`, never `allow`: the check failed.
+      recordFireLogEntry({
+        guardName: GUARD_NAME,
+        event: fireLogEvent,
+        decision: "warn",
+        guardOutcome: "decided",
+        durationMs: Date.now() - startMs,
+        sessionId: input.session_id,
+      });
+      process.exit(0);
+    }
+
+    try {
+      writeFileSync(
+        repeatFile,
+        JSON.stringify({ signature: decision.signature, count: decision.count })
+      );
+    } catch {
+      // intentional-swallow: losing the count only delays the bound; the block itself stands
+    }
+    // Stop hooks use decision/reason schema, NOT hookSpecificOutput
+    process.stdout.write(JSON.stringify(renderBlock(failures, decision)));
+    recordFireLogEntry({
+      guardName: GUARD_NAME,
+      event: fireLogEvent,
+      decision: "deny",
+      guardOutcome: "decided",
+      durationMs: Date.now() - startMs,
+      sessionId: input.session_id,
+    });
+    process.exit(2);
+  }
+
+  // All checks passed — clean up both state files
+  removeIfPresent(stateFile);
+  removeIfPresent(repeatFile);
   recordFireLogEntry({
     guardName: GUARD_NAME,
-    event: FIRE_LOG_EVENT,
-    decision: "deny",
+    event: fireLogEvent,
+    decision: "allow",
     guardOutcome: "decided",
     durationMs: Date.now() - startMs,
     sessionId: input.session_id,
   });
-  process.exit(2);
+  process.exit(0);
 }
 
-// All checks passed — clean up state file
-if (existsSync(stateFile)) {
-  unlinkSync(stateFile);
+if (import.meta.main) {
+  await main();
 }
-recordFireLogEntry({
-  guardName: GUARD_NAME,
-  event: FIRE_LOG_EVENT,
-  decision: "allow",
-  guardOutcome: "decided",
-  durationMs: Date.now() - startMs,
-  sessionId: input.session_id,
-});
-process.exit(0);
