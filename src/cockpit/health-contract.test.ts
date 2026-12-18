@@ -24,7 +24,8 @@ import { createCockpitServer } from "./server";
 // the contract under test, so no fs access is needed (and the
 // custom/no-real-fs-in-tests rule stays satisfied without an exception).
 import healthShapeFixtureJson from "../../contract/cockpit-health-shape.json";
-import { refreshProdStateCache, type UnsafeSql } from "./prod-state-cache";
+import { refreshProdStateCache } from "./prod-state-cache";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 import {
   refreshDbReachability,
   getDbStatus,

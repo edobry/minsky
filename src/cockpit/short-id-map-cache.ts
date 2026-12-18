@@ -35,6 +35,7 @@ import * as path from "path";
 import { getStateDir, atomicWriteJSON } from "./lifecycle";
 import { describeQueryFailure, describeSourceFailure } from "./source-failure-log";
 import { log } from "@minsky/shared/logger";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 
 /**
  * Cache filename under the Minsky state dir. The CONSUMER hook hard-codes this
@@ -82,11 +83,6 @@ export interface ShortIdMapRecord {
   /** Epoch-ms of the refresh that produced these entries. */
   refreshedAt: number;
   entries: ShortIdEntries;
-}
-
-/** Minimal raw-SQL surface (matches the persistence provider's `getRawSqlConnection()`). */
-export interface UnsafeSql {
-  unsafe: (query: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>>;
 }
 
 /**
