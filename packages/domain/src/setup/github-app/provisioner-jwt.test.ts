@@ -10,8 +10,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { setupTestMocks } from "../../../../../src/utils/test-utils/mocking";
 import { GuidedWizardProvisioner, type WizardPrompts } from "./guided-wizard-provisioner";
-import { ManifestFlowProvisioner } from "./manifest-flow-provisioner";
-import net from "node:net";
+import { startProvisionerOnFreePort } from "./manifest-flow-provisioner.test-helpers";
 import type { AppManifestSpec } from "./types";
 
 setupTestMocks();
@@ -35,24 +34,6 @@ const SPEC: AppManifestSpec = {
   events: [],
   inactive: true,
 };
-
-/** Bind an OS-assigned port and release it so the provisioner can bind it. */
-async function getFreePort(): Promise<number> {
-  const server = net.createServer();
-  const port = await new Promise<number>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        reject(new Error("listener has no address"));
-        return;
-      }
-      resolve(addr.port);
-    });
-  });
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
 
 function nowSeconds(): number {
   return Math.floor(new Date().getTime() / 1000);
@@ -145,7 +126,7 @@ describe("provisioner app JWTs", () => {
           status: 200,
         });
       }
-      return originalFetchRef(input as Parameters<typeof fetch>[0], init);
+      throw new Error(`unexpected network request in test: ${url}`);
     }) as unknown as typeof fetch;
 
     const originalSpawn = Bun.spawn;
@@ -157,9 +138,11 @@ describe("provisioner app JWTs", () => {
       }) as unknown as ReturnType<typeof Bun.spawn>) as typeof Bun.spawn;
 
     try {
-      const port = await getFreePort();
       const before = nowSeconds();
-      const pending = new ManifestFlowProvisioner({ port, timeoutMs: 30_000 }).provision(SPEC);
+      const { port, result: pending } = await startProvisionerOnFreePort(
+        { timeoutMs: 30_000 },
+        SPEC
+      );
       await new Promise((r) => setTimeout(r, 50));
       await originalFetchRef(`http://localhost:${port}/callback?code=abc123`);
       const creds = await pending;
