@@ -2,6 +2,7 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
+import { formatRelative } from "../lib/format";
 
 // Mirrors ReviewerBotStatusPayload in src/cockpit/widgets/reviewer-bot-status.ts.
 // No server imports on the frontend (cockpit web is a separate module graph).
@@ -65,17 +66,10 @@ interface ReviewerBotStatusPayload {
 // Utility helpers
 // ---------------------------------------------------------------------------
 
-function formatRelative(isoTimestamp: string | null): string {
+/** Relative time; "—" for null, "unknown" for an unparseable timestamp (the shared helper's string). */
+export function formatTimestampAgo(isoTimestamp: string | null): string {
   if (!isoTimestamp) return "—";
-  const diffMs = Date.now() - new Date(isoTimestamp).getTime();
-  if (isNaN(diffMs)) return "unknown";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
+  return formatRelative(isoTimestamp);
 }
 
 function formatLatencyMs(ms: number | null): string {
@@ -267,7 +261,7 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
               <span className="text-destructive">{health.statusCode ?? "no response"}</span>
             )}
             <span className="text-xs text-muted-foreground" title={health.lastProbeAt}>
-              probed {formatRelative(health.lastProbeAt)}
+              probed {formatTimestampAgo(health.lastProbeAt)}
             </span>
           </span>
         </Row>
@@ -390,7 +384,9 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         {/* Field 14: Last webhook received */}
         <Row label="Last webhook">
           {db !== null && db.lastWebhookReceivedAt ? (
-            <span title={db.lastWebhookReceivedAt}>{formatRelative(db.lastWebhookReceivedAt)}</span>
+            <span title={db.lastWebhookReceivedAt}>
+              {formatTimestampAgo(db.lastWebhookReceivedAt)}
+            </span>
           ) : (
             <span className="text-muted-foreground">—</span>
           )}
