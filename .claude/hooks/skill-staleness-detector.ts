@@ -40,7 +40,7 @@
 // @see feedback_skill_copy_staleness_in_running_sessions — bridge memory
 // @see memory record b0b056f8-7fb8-493d-8cda-0945488b086d — synthesis frame
 
-import { writeLog, readInput, writeOutput, findRepoRoot, encodeProjectDir } from "./types";
+import { readInput, writeOutput, findRepoRoot, encodeProjectDir } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   appendFileSync,
@@ -443,6 +443,31 @@ export interface LogEntry {
   error?: string;
 }
 
+function rotateLogIfNeeded(path: string, maxBytes: number, fs: FsDeps): void {
+  if (!fs.existsSync(path)) return;
+  try {
+    const size = fs.statSync(path).size;
+    if (size <= maxBytes) return;
+    const rotatedPath = `${path}.1`;
+    if (fs.existsSync(rotatedPath)) {
+      fs.unlinkSync(rotatedPath);
+    }
+    fs.renameSync(path, rotatedPath);
+  } catch {
+    // Rotation failures are silent — logging is best-effort.
+  }
+}
+
+export function writeLog(entry: LogEntry, path: string = LOG_PATH, fs: FsDeps = REAL_FS): void {
+  try {
+    rotateLogIfNeeded(path, LOG_ROTATE_BYTES, fs);
+    const stamped: LogEntry = { v: HOOK_VERSION, ...entry };
+    fs.appendFileSync(path, `${JSON.stringify(stamped)}\n`, "utf8");
+  } catch {
+    // Logging is best-effort.
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Hook entry point
 // ---------------------------------------------------------------------------
@@ -592,18 +617,12 @@ if (import.meta.main) {
   const projectDir = input.cwd ? findRepoRoot(input.cwd) : input.cwd;
 
   if (!projectDir) {
-    writeLog(
-      {
-        ts: new Date().toISOString(),
-        sessionId,
-        skipped: true,
-        skipReason: "no-cwd",
-      },
-      LOG_PATH,
-      REAL_FS,
-      HOOK_VERSION,
-      LOG_ROTATE_BYTES
-    );
+    writeLog({
+      ts: new Date().toISOString(),
+      sessionId,
+      skipped: true,
+      skipReason: "no-cwd",
+    });
     process.exit(0);
   }
 
@@ -627,12 +646,6 @@ if (import.meta.main) {
     writeOutput(output);
   }
 
-  writeLog(
-    { ts: new Date().toISOString(), ...decision.log },
-    LOG_PATH,
-    REAL_FS,
-    HOOK_VERSION,
-    LOG_ROTATE_BYTES
-  );
+  writeLog({ ts: new Date().toISOString(), ...decision.log });
   process.exit(0);
 }

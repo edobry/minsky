@@ -31,16 +31,8 @@
 // @see mt#1012 — Phase 1 memory-system migration (bridge-policy b)
 // @see feedback_temporary_mechanism_budget — discipline this hook is bound by
 
-import {
-  execWithPath,
-  readHostCap,
-  readInput,
-  rotateLogIfNeeded,
-  writeLog,
-  writeOutput,
-  CANARY_MODE_ENV,
-} from "./types";
-import type { ClaudeHookInput, HookOutput, LogFsDeps } from "./types";
+import { execWithPath, readHostCap, readInput, writeOutput, CANARY_MODE_ENV } from "./types";
+import type { ClaudeHookInput, HookOutput } from "./types";
 import { emitBraintrustEvent } from "../../packages/domain/src/observability/braintrust";
 import {
   appendFileSync,
@@ -522,6 +514,19 @@ export interface LogEntry {
   warning?: string;
 }
 
+/**
+ * Filesystem dependency surface for log rotation and append. Defaults to the
+ * real `node:fs` functions; tests pass an in-memory mock to avoid touching
+ * disk (per `custom/no-real-fs-in-tests`).
+ */
+export interface LogFsDeps {
+  existsSync: (path: string) => boolean;
+  statSync: (path: string) => { size: number };
+  renameSync: (from: string, to: string) => void;
+  appendFileSync: (path: string, data: string, encoding: "utf8") => void;
+  unlinkSync: (path: string) => void;
+}
+
 const REAL_FS_DEPS: LogFsDeps = {
   existsSync,
   statSync,
@@ -530,10 +535,53 @@ const REAL_FS_DEPS: LogFsDeps = {
   unlinkSync,
 };
 
-// `LogFsDeps` and `rotateLogIfNeeded` live in `types.ts`; re-exported because the test imports
-// them from here.
-export type { LogFsDeps };
-export { rotateLogIfNeeded, writeLog };
+/**
+ * Single-generation log rotation. When the file exceeds `LOG_ROTATE_BYTES`,
+ * rename it to `<path>.1` and start fresh. Pre-deletes any existing `.1`
+ * before the rename for cross-platform parity: POSIX `rename(2)` overwrites
+ * an existing destination, but Windows `rename` throws `EEXIST`. Without
+ * the pre-delete, the rotation would silently fail on Windows and the log
+ * would grow past the threshold.
+ *
+ * All operations are best-effort; failures are swallowed so the hook never
+ * blocks the user prompt on log housekeeping.
+ */
+export function rotateLogIfNeeded(
+  path: string = LOG_PATH,
+  maxBytes: number = LOG_ROTATE_BYTES,
+  fs: LogFsDeps = REAL_FS_DEPS
+): void {
+  if (!fs.existsSync(path)) return;
+  try {
+    const size = fs.statSync(path).size;
+    if (size <= maxBytes) return;
+    const rotatedPath = `${path}.1`;
+    if (fs.existsSync(rotatedPath)) {
+      fs.unlinkSync(rotatedPath);
+    }
+    fs.renameSync(path, rotatedPath);
+  } catch {
+    // Rotation failures are silent — logging is best-effort.
+  }
+}
+
+/**
+ * Append a log entry as one JSON line. Failures are silent so log issues
+ * never propagate to the user prompt.
+ */
+export function writeLog(
+  entry: LogEntry,
+  path: string = LOG_PATH,
+  fs: LogFsDeps = REAL_FS_DEPS
+): void {
+  try {
+    rotateLogIfNeeded(path, LOG_ROTATE_BYTES, fs);
+    const stamped: LogEntry = { v: HOOK_VERSION, ...entry };
+    fs.appendFileSync(path, `${JSON.stringify(stamped)}\n`, "utf8");
+  } catch {
+    // Logging is best-effort.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Braintrust emission (mt#1813 — Phase 1a of the trace-shape RFC)
@@ -837,7 +885,7 @@ export async function run(
     entry: LogEntry,
     outcome: GuardOutcome | null
   ): Promise<GuardOutcome | null> => {
-    writeLog(entry, LOG_PATH, REAL_FS_DEPS, HOOK_VERSION, LOG_ROTATE_BYTES);
+    writeLog(entry);
     await emitBraintrust(entry);
     return outcome;
   };
@@ -976,7 +1024,7 @@ if (import.meta.main) {
     // Braintrust emission is fire-and-await with internal failure swallowed; the
     // local log is the source of truth and is never blocked by instrumentation.
     const recordAndExit = async (entry: LogEntry): Promise<never> => {
-      writeLog(entry, LOG_PATH, REAL_FS_DEPS, HOOK_VERSION, LOG_ROTATE_BYTES);
+      writeLog(entry);
       await emitBraintrust(entry);
       process.exit(0);
     };
@@ -1026,24 +1074,18 @@ if (import.meta.main) {
       };
       writeOutput(degradedOutput);
 
-      writeLog(
-        {
-          ts: new Date().toISOString(),
-          sessionId,
-          promptPrefix,
-          promptLength: prompt.length,
-          skipped: true,
-          skipReason: "degraded",
-          degraded: true,
-          backend: response.backend,
-          latencyMs,
-          warning,
-        },
-        LOG_PATH,
-        REAL_FS_DEPS,
-        HOOK_VERSION,
-        LOG_ROTATE_BYTES
-      );
+      writeLog({
+        ts: new Date().toISOString(),
+        sessionId,
+        promptPrefix,
+        promptLength: prompt.length,
+        skipped: true,
+        skipReason: "degraded",
+        degraded: true,
+        backend: response.backend,
+        latencyMs,
+        warning,
+      });
       await emitBraintrust({
         ts: new Date().toISOString(),
         sessionId,
