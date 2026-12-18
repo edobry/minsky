@@ -117,23 +117,23 @@ catches fixture names reaching the real log.
 ### Interface
 
 - **Event**: PostToolUse (Write, Edit, session_write_file, session_edit_file, session_search_replace)
-- **Input (stdin JSON)**: `tool_input.file_path`, `tool_input.path`, `tool_result.filePath`, `session_id`, `agent_id`
+- **Input (stdin JSON)**: `tool_input.file_path`, `tool_input.path`, `tool_result.filePath`, and — for a Codex `apply_patch` — the patch text in `tool_input.command` (also `input` / `patch`, as a string or argv array); plus `cwd`, `session_id`, `agent_id`
 - **Output (stdout JSON)**: `hookSpecificOutput` with `additionalContext` on type errors
 - **Exit code**: Always 0 (informational only, never blocks)
 - **Timeout**: 30s
 
 ### Behavior
 
-1. Reads stdin JSON via `Bun.stdin.json()`
-2. Extracts file path from `tool_input.file_path`, falling back to `tool_input.path`, then `tool_result.filePath`
-3. Exits silently if file is not `.ts` or `.tsx`
-4. **Session-aware root detection**: if file path starts with `$HOME/.local/state/minsky/sessions/`, extracts session root; otherwise uses `$CLAUDE_PROJECT_DIR`
-5. **State tracking**: appends `project_root` to `/tmp/claude-typecheck-roots-${session_id}-${agent_id}.txt` (or `-main.txt` if no agent_id)
-6. Runs `bunx @typescript/native-preview --noEmit` (tsgo) in the project root
-7. On tsgo failure, filters errors into two categories:
-   - **File errors**: lines starting with `${relative_path}(` — errors in the edited file
+1. Reads stdin JSON via `readInput`; unparseable input, or valid JSON that is not an object (`null`, a number, an array), exits 0 silently
+2. Collects every edited path (`edited-file-paths.ts`): the direct path from `tool_input.file_path` → `tool_input.path` → `tool_result.filePath`, plus every file header of a Codex patch (`*** Add File:` / `Delete File:` / `Update File:` / `Move to:`, at column 0, only after a `*** Begin Patch` line). Relative paths resolve against `cwd`. De-duplicated
+3. Keeps only `.ts` / `.tsx` paths; with none left, exits silently before any spawn
+4. **Per-file root detection** (`projectRootFor`): a file under `$HOME/.local/state/minsky/sessions/<uuid>/` roots at that session; a file inside the project dir (`$CLAUDE_PROJECT_DIR`, else the payload `cwd`) roots at the project dir, nested tsconfigs notwithstanding; any other file roots at its nearest ancestor holding a `tsconfig.json`, falling back to the project dir when there is none
+5. Groups the files by root. **State tracking**: appends each root once to `/tmp/claude-typecheck-roots-${session_id}-${agent_id}.txt` (or `-main.txt` if no agent_id)
+6. Runs the pinned `<root>/node_modules/.bin/tsgo --noEmit` once per root; a missing binary skips that root's check and says so in the output
+7. On tsgo failure, filters that root's errors into two categories:
+   - **File errors**: lines starting with `${relative_path}(` for each edited file in the root
    - **Cascade errors**: remaining errors in other files
-8. Outputs structured JSON with error preview (first 10 lines of file errors) and cascade count
+8. Outputs one `additionalContext` joining each root's message. The file-error preview is a 10-line budget split across the edited files that have errors (at least 2 lines each), with `(+ N more in <file>)` for any file's overflow, so every affected file is named
 
 ### Output format (on errors in edited file)
 
@@ -379,7 +379,7 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 2. **JSON output schema**: `hookSpecificOutput` structure must match exactly — Claude Code parses it
 3. **State file paths**: `/tmp/claude-typecheck-roots-${session_id}-${agent_id|main}.txt` — edit writes, stop reads+deletes
 4. **Session root detection**: `$HOME/.local/state/minsky/sessions/<uuid>/` prefix check
-5. **tsgo**: `--noEmit` for both edit and stop; edit checks single root (fast feedback), stop checks all tracked roots (correctness gate)
+5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
 6. **Error filtering**: edit hook separates file-local vs cascade errors; stop hook aggregates all
 7. **Review gate**: five gates in fixed order — review presence → spec verification → documentation impact → review freshness (covers HEAD) → CI check_runs presence (mt#1309). API/parse failures on the CI gate produce a distinct deny reason from the webhook-miss case.
 8. **Post-merge pull**: ff-only, warns only if src/ changed
