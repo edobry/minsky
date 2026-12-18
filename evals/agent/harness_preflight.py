@@ -3,18 +3,26 @@
     uv run --locked python -m agent.harness_preflight [--live]   # write pilot/harness/report.json
     uv run --locked python -m agent.harness_preflight gate       # exit 1 unless the report allows a run
 
-This checks the HARNESS (instructions, skills, hooks, MCP, guards, stock isolation) through the same
-configuration builders agent/client.py uses for real trials. agent/task_preflight.py (mt#5427) checks
-each benchmark TASK; the two are independent and both gate ./live and ./screen.
+This checks the HARNESS (instructions, skills, hooks, MCP, guards, stock isolation). Each provider's
+Minsky arm is built with the same functions agent/client.py uses for a real trial (stage, setup,
+claude_options, project), and every hook and MCP check runs the COMMAND THAT CONFIGURATION CONTAINS,
+in the trial directory, with the trial's environment. agent/task_preflight.py (mt#5427) checks each
+benchmark task; the two are independent.
 
 Every check ends verified, failed, skipped or unsupported, with evidence. Only verified satisfies a
-required check. A zero exit is never evidence on its own: an edit check needs the diagnostic text AND
-a recorded compiler invocation, so a hook that exits 0 without compiling fails.
+required check. A zero exit is never evidence on its own: an edit check needs the diagnostic AND a
+compiler call recorded by a wrapper, so a hook that exits 0 without compiling fails. The raw evidence
+(hook invocations, compiler calls, session streams, Docker arguments) is kept under
+pilot/harness/evidence/<time>/, scanned for credential shapes, and referenced from the report.
 
---live adds a short subscription-only smoke: one session per provider and arm, about four in all. It
-needs the same logins and Docker as ./live, and makes no API-key calls.
+--live adds a short subscription-only smoke: one session per provider and arm, four in all. It needs
+the same logins and Docker as ./live and makes no API-key calls. It does not cover the development
+pilot's container mode (HARBOR_DEV), so ./dev-pilot is not gated on this report.
+
+The Minsky checkout checked is client.ROOT, the one the runner stages from. The report records it and
+the gate refuses a report made against a different checkout or older inputs.
 """
-import argparse, datetime, hashlib, json, os, re, shlex, shutil, subprocess as sp, sys, tempfile, threading, tomllib, uuid
+import argparse, datetime, hashlib, json, os, re, shlex, shutil, signal, subprocess as sp, sys, tempfile, threading, tomllib, uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -25,14 +33,20 @@ import client  # noqa: E402  (client reads argv only when run directly)
 
 ROOT = client.ROOT
 PROVIDERS = {'claude': 'haiku', 'codex': 'luna'}
+EDIT_TOOL = {'claude': 'Edit', 'codex': 'apply_patch'}
 OFFLINE = ['instructions', 'skills', 'hooks_fresh', 'mcp_call', 'edit_feedback', 'stop_block', 'recovery',
            'workspace_guard', 'stock_isolation']
 LIVE = ['live_instructions', 'live_activation', 'live_edit_feedback', 'live_stock_isolation', 'docker_credentials']
 MAX_AGE_S = 24*3600
 CREDENTIAL_NAME = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|AUTH|ANTHROPIC|OPENAI|CLAUDE|CODEX', re.I)
+CREDENTIAL_PATH = re.compile(r'/\.(codex|claude|config/minsky|aws|ssh)(/|$)|\.claude\.json|\.netrc|\.npmrc')
 ALLOWED_DOCKER_ENV = {'CI', 'POSTGRES_PASSWORD'}  # project.py's disposable per-trial database password
 BAD = 'export const count: number = "bad";\n'
 GOOD = 'export const count: number = 1;\n'
+# Inputs the checks assert something about. A change to any of them invalidates the report.
+INPUTS = ['AGENTS.md', 'CLAUDE.md', '.minsky/hooks', '.minsky/rules', '.minsky/skills', '.claude/hooks',
+          '.claude/settings.json', '.claude/skills', '.claude/rules', '.claude/agents', '.codex/hooks',
+          '.codex/hooks.json', '.codex/agents', '.agents/skills']
 
 
 def result(status, detail, **evidence):
@@ -40,7 +54,7 @@ def result(status, detail, **evidence):
     return dict(status=status, detail=detail, evidence=evidence)
 
 
-# ---------- instructions ----------
+# ---------- instructions and skills ----------
 
 def instructions_check(text: bytes, cap: int | None):
     """cap=None means the client documents no limit and loads the file whole."""
@@ -52,17 +66,14 @@ def instructions_check(text: bytes, cap: int | None):
         return result('failed', 'project instructions disabled (limit 0)', bytes=len(text), limit=0)
     if len(text) <= cap:
         return result('verified', f'{len(text)} of {cap} allowed bytes loaded', bytes=len(text), limit=cap, sentinel=sentinel)
-    head = text[:cap].decode(errors='replace')
-    cut = [l for l in head.splitlines() if l.startswith('#')]
+    cut = [l for l in text[:cap].decode(errors='replace').splitlines() if l.startswith('#')]
     return result('failed', f'truncated: {cap} of {len(text)} bytes ({100*cap//len(text)}%) loaded; last heading kept: '
                   f'{cut[-1] if cut else "none"}', bytes=len(text), limit=cap, sentinel=sentinel)
 
 
-# ---------- skills ----------
-
 def skills_check(root: Path):
     found = sorted(root.glob('*/SKILL.md')) if root.is_dir() else []
-    unnamed = [str(p.parent.name) for p in found if not re.search(r'^name:\s*\S', p.read_text(errors='replace'), re.M)]
+    unnamed = [p.parent.name for p in found if not re.search(r'^name:\s*\S', p.read_text(errors='replace'), re.M)]
     if not found:
         return result('failed', f'no SKILL.md under {root}')
     if unnamed:
@@ -88,7 +99,8 @@ def strip_header(text: str):
     return ''.join(out)
 
 
-def hook_commands(config: dict):
+def hook_paths(config: dict):
+    """Every .ts hook a configuration runs, whatever wrapper the client put around it."""
     paths = []
     for groups in config.get('hooks', {}).values():
         for g in groups:
@@ -107,23 +119,65 @@ def freshness_check(hook_dir: Path, source_dir: Path, referenced: list[Path]):
         if not compiled.exists():
             missing.append(name); continue
         if not src.exists():
-            continue  # not compiled from a hook source (none expected); counted neither way
+            continue
         checked += 1
         if strip_header(compiled.read_text(errors='replace')) != strip_header(src.read_text(errors='replace')):
             stale.append(name)
-    missing += sorted(n for n in {p.name for p in source_dir.glob('*.ts')} - names
-                      if not n.endswith('.test.ts'))
+    missing += sorted(n for n in {p.name for p in source_dir.glob('*.ts')} - names if not n.endswith('.test.ts'))
     if stale or missing:
         return result('failed', f'{len(stale)} stale, {len(missing)} missing of {checked} compiled hooks',
                       stale=stale[:25], missing=missing[:25], dir=str(hook_dir))
     return result('verified', f'{checked} hooks match {source_dir}', checked=checked)
 
 
+# ---------- effective configuration ----------
+
+def configured(config: dict, event: str, hook_name: str):
+    """(matcher, command) of the configured hook whose command runs hook_name, else (None, None)."""
+    for g in config.get('hooks', {}).get(event, []):
+        for h in g.get('hooks', []):
+            if hook_name in h['command']:
+                return g.get('matcher'), h['command']
+    return None, None
+
+
+def names(matcher, tool):
+    return bool(matcher) and bool(re.search(rf'(^|\|){re.escape(tool)}($|\|)', matcher))
+
+
+def build_minsky_arm(provider, work: Path):
+    """Build the provider's Minsky arm exactly as client.py does and return what it configured."""
+    level = PROVIDERS[provider]
+    d = work/f'{provider}-minsky/sessions/task'
+    d.mkdir(parents=True)
+    client.LEVEL, client.MODEL = level, client.MODELS[level]
+    client.stage(d, level)
+    env = client.environment(d.parent.parent)
+    base = d.parent.parent/'trial'
+    if provider == 'claude':
+        opts = client.claude_options(d, True, base)
+        hooks = json.loads((d/'.claude/settings.json').read_text())
+        server = json.loads(opts[opts.index('--mcp-config')+1])['mcpServers'].get('minsky')
+        mcp = ([server['command']]+server['args'], env) if server else None
+        hook_env = dict(env, CLAUDE_PROJECT_DIR=str(d))  # Claude Code sets this for every hook
+    else:
+        client.setup(d, True, env, base.with_suffix('.events'))
+        hooks = json.loads((d/'.codex/hooks.json').read_text())
+        s = tomllib.loads((Path(env['CODEX_HOME'])/'config.toml').read_text()).get('mcp_servers', {}).get('minsky')
+        mcp = ([s['command']]+s['args'], {k: env[k] for k in s.get('env_vars', []) if k in env}) if s else None
+        hook_env = dict(env)  # Codex sets no project-dir variable; hooks resolve the project from cwd
+    return dict(d=d, env=env, hook_env=hook_env, hooks=hooks, mcp=mcp, level=level)
+
+
 # ---------- MCP ----------
 
 def mcp_check(command: list[str], cwd: Path, tool='rules_list', timeout=90, env=None):
-    p = sp.Popen(command, cwd=cwd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True, env=env)
-    replies, done = {}, threading.Event()
+    # Own process group: the configured command is a launcher (env, sandbox-exec, instrument.py) whose
+    # server child would otherwise outlive a kill and hold the pipes open.
+    p = sp.Popen(command, cwd=cwd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True, env=env,
+                 start_new_session=True)
+    replies, done, errs = {}, threading.Event(), []
+    threading.Thread(target=lambda: errs.extend(p.stderr), daemon=True).start()
 
     def reader():
         for line in p.stdout:
@@ -147,10 +201,17 @@ def mcp_check(command: list[str], cwd: Path, tool='rules_list', timeout=90, env=
         send(dict(jsonrpc='2.0', id=3, method='tools/call', params=dict(name=tool, arguments={})))
         done.wait(timeout)
     finally:
-        p.kill(); p.wait()
-        stderr = p.stderr.read() or ''
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):  # macOS: EPERM once the group's leader has exited
+            p.kill()
+        p.wait()
+        stderr = ''.join(errs)
         for f in (p.stdin, p.stdout, p.stderr):
-            f.close()
+            try:
+                f.close()
+            except OSError:
+                pass
     tools = [t['name'] for t in replies.get(2, {}).get('result', {}).get('tools', [])]
     call = replies.get(3)
     if not tools:
@@ -162,30 +223,24 @@ def mcp_check(command: list[str], cwd: Path, tool='rules_list', timeout=90, env=
     return result('verified', f'{len(tools)} tools; {tool} returned content', tools=len(tools))
 
 
-def mcp_in_project(staged: Path, level: str):
-    """Same project setup and server launch as a real Minsky-arm trial: client.project() initializes the
-    checkout against a disposable database, and the server runs sandboxed with the trial's own HOME."""
-    env = client.environment(staged.parent.parent)
-    home = staged.parent.parent/'minsky-home'
-    cmd = ['/usr/bin/env', f'HOME={home}', '/usr/bin/sandbox-exec', '-f', str(HERE/'local.sb'),
-           shutil.which('minsky') or 'minsky', 'mcp', 'start']
-    try:
-        with client.project(staged, level, env):
-            return mcp_check(cmd, staged, env=env)
-    except Exception as e:  # noqa: BLE001 — a setup failure is the finding
-        return result('failed', f'disposable project setup failed: {e}'[:300])
+def mcp_effective(arm):
+    """Launch the server command the provider's configuration names, from the trial directory."""
+    if not arm['mcp']:
+        return result('failed', 'Minsky arm configuration names no minsky MCP server')
+    command, env = arm['mcp']
+    return mcp_check(command, arm['d'], env=env)
 
 
 # ---------- edit, stop, recovery ----------
 
 def fixture(d: Path, tsgo: Path):
     """A minimal TypeScript project whose compiler is a wrapper that records every invocation."""
-    (d/'src').mkdir(parents=True)
+    (d/'src').mkdir(parents=True, exist_ok=True)
     (d/'tsconfig.json').write_text(json.dumps(dict(compilerOptions=dict(strict=True, noEmit=True), include=['src'])))
     (d/'src/probe.ts').write_text(GOOD)
     calls = d/'.compiler-calls'
     bin_ = d/'node_modules/.bin'
-    bin_.mkdir(parents=True)
+    bin_.mkdir(parents=True, exist_ok=True)
     w = bin_/'tsgo'
     w.write_text(f'#!/bin/sh\necho "$PWD $*" >> {shlex.quote(str(calls))}\nexec {shlex.quote(str(tsgo))} "$@"\n')
     w.chmod(0o755)
@@ -193,7 +248,7 @@ def fixture(d: Path, tsgo: Path):
 
 
 def patch(old, new):
-    return (f'*** Begin Patch\n*** Update File: src/probe.ts\n@@\n-{old.rstrip()}\n+{new.rstrip()}\n*** End Patch\n')
+    return f'*** Begin Patch\n*** Update File: src/probe.ts\n@@\n-{old.rstrip()}\n+{new.rstrip()}\n*** End Patch\n'
 
 
 def edit_payload(provider, d: Path, sid, old, new):
@@ -206,93 +261,99 @@ def edit_payload(provider, d: Path, sid, old, new):
                 tool_response='Success. Updated the following files:\nM src/probe.ts\n', turn_id=str(uuid.uuid4()))
 
 
-def run_hook(path: Path, payload: dict, cwd: Path, env: dict):
+def run_hook(command: str, payload: dict, cwd: Path, env: dict, log: Path | None = None, step=''):
+    """Run a configured hook command the way the client would: through a shell, payload on stdin."""
     try:
-        p = sp.run([str(path)], input=json.dumps(payload), cwd=cwd, env=env, capture_output=True, text=True, timeout=180)
-        return p.returncode, p.stdout, p.stderr
+        p = sp.run(['/bin/sh', '-c', command], input=json.dumps(payload), cwd=cwd, env=env,
+                   capture_output=True, text=True, timeout=180)
+        rc, out, err = p.returncode, p.stdout, p.stderr
     except (OSError, sp.TimeoutExpired) as e:
-        return -1, '', str(e)
+        rc, out, err = -1, '', str(e)
+    if log:
+        with log.open('a') as f:
+            f.write(json.dumps(dict(step=step, command=command, payload=payload, exit=rc, stdout=out[:4000], stderr=err[:4000]))+'\n')
+    return rc, out, err
 
 
 def count(f: Path):
     return len(f.read_text().splitlines()) if f.exists() else 0
 
 
-def edit_cycle(provider, edit_hook: Path, stop_hook: Path, tsgo: Path, work: Path):
+def stop_outcome(rc, out):
+    """'block', 'allow' or 'unclear' from a Stop hook's exit code and structured response."""
+    try:
+        obj = json.loads(out) if out.strip() else {}
+    except ValueError:
+        obj = None
+    if rc == 2 or (isinstance(obj, dict) and (obj.get('decision') == 'block' or obj.get('continue') is False)):
+        return 'block'
+    if rc == 0 and isinstance(obj, dict):
+        return 'allow'
+    return 'unclear'
+
+
+def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, tsgo: Path, log: Path):
     """Bad edit -> diagnostic; stop -> block; fix -> compiler reruns clean; stop -> allow."""
-    d = work/f'{provider}-edit'
     calls = fixture(d, tsgo)
     sid = str(uuid.uuid4())
-    env = dict(os.environ)
-    env.pop('CLAUDE_PROJECT_DIR', None)
-    if provider == 'claude':
-        env['CLAUDE_PROJECT_DIR'] = str(d)  # Claude Code sets this; Codex does not
     stop = dict(session_id=sid, cwd=str(d), hook_event_name='Stop', stop_hook_active=False, transcript_path='/dev/null')
-    run_hook(stop_hook, stop, d, env)  # clear any state left by an earlier run with this id (none expected)
     (d/'src/probe.ts').write_text(BAD)
     before = count(calls)
-    rc, out, err = run_hook(edit_hook, edit_payload(provider, d, sid, GOOD, BAD), d, env)
+    rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, GOOD, BAD), d, env, log, 'edit-bad')
     ran = count(calls) - before
     text = out+err
     edit = (result('verified', f'TS2322 reported; compiler ran {ran}x', exit=rc, compiler_calls=ran)
             if 'TS2322' in text and ran else
             result('failed', f'exit {rc}, compiler ran {ran}x, TS2322 {"present" if "TS2322" in text else "absent"}',
                    exit=rc, compiler_calls=ran, output=text[:300]))
-    rc, out, err = run_hook(stop_hook, stop, d, env)
-    try:
-        decision = json.loads(out or '{}').get('decision')
-    except ValueError:
-        decision = None
-    blocked = rc == 2 or decision == 'block'
-    stop_r = (result('verified', f'stop blocked (exit {rc}) citing TS2322', exit=rc, decision=decision)
-              if blocked and 'TS2322' in out+err else
-              result('failed', f'stop did not block on the unresolved error (exit {rc}, decision {decision})',
-                     exit=rc, decision=decision, output=(out+err)[:300]))
+    rc, out, err = run_hook(stop_cmd, stop, d, env, log, 'stop-while-broken')
+    outcome = stop_outcome(rc, out)
+    stop_r = (result('verified', f'stop blocked (exit {rc}) citing TS2322', exit=rc)
+              if outcome == 'block' and 'TS2322' in out+err else
+              result('failed', f'stop did not block citing the unresolved error (exit {rc}, outcome {outcome})',
+                     exit=rc, output=(out+err)[:300]))
     (d/'src/probe.ts').write_text(GOOD)
     before = count(calls)
-    rc, out, err = run_hook(edit_hook, edit_payload(provider, d, sid, BAD, GOOD), d, env)
+    rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, BAD, GOOD), d, env, log, 'edit-fixed')
     ran = count(calls) - before
-    rc2, out2, err2 = run_hook(stop_hook, stop, d, env)
-    recovered = ran and 'TS2322' not in out+err and rc2 == 0 and 'TS2322' not in out2+err2
+    rc2, out2, err2 = run_hook(stop_cmd, stop, d, env, log, 'stop-after-fix')
+    final = stop_outcome(rc2, out2)
+    clean = ran and 'TS2322' not in out+err+out2+err2 and final == 'allow'
     rec = (result('verified', f'compiler reran {ran}x, diagnostic cleared, stop allowed', compiler_calls=ran)
-           if recovered else
-           result('failed', f'compiler reran {ran}x, final stop exit {rc2}', compiler_calls=ran, output=(out+err+out2+err2)[:300]))
+           if clean else
+           result('failed', f'compiler reran {ran}x, final stop {final} (exit {rc2})', compiler_calls=ran,
+                  output=(out+err+out2+err2)[:300]))
     return edit, stop_r, rec
+
+
+def registration(result_, matcher, tool):
+    """A hook that works when invoked still proves nothing if the client never fires it for this tool."""
+    if result_['status'] != 'verified' or names(matcher, tool):
+        return result_
+    return result('unsupported', f'{result_["detail"]}, but the configured matcher {matcher!r} does not name {tool}; '
+                  'whether the client fires it for that tool is unmeasured offline (mt#4497)', **result_['evidence'])
 
 
 # ---------- workspace guard ----------
 
-def guard_check(provider, hook: Path, matcher: str | None):
+def guard_check(provider, arm, log: Path):
+    matcher, command = configured(arm['hooks'], 'PreToolUse', 'require-session-for-main-workspace-edits.ts')
+    tool = EDIT_TOOL[provider]
+    if not command:
+        return result('failed', 'Minsky arm configures no main-workspace guard')
     target = ROOT/'harness-preflight-probe.ts'  # never created; the guard decides on the path alone
-    sid = str(uuid.uuid4())
-    base = dict(session_id=sid, cwd=str(ROOT), hook_event_name='PreToolUse', transcript_path='/dev/null')
+    base = dict(session_id=str(uuid.uuid4()), cwd=str(ROOT), hook_event_name='PreToolUse', transcript_path='/dev/null')
     if provider == 'claude':
         payload = dict(base, tool_name='Edit', tool_input=dict(file_path=str(target), old_string='a', new_string='b'))
-        tool = 'Edit'
     else:
         payload = dict(base, tool_name='apply_patch', tool_input=dict(
-            command='*** Begin Patch\n*** Add File: harness-preflight-probe.ts\n+x\n*** End Patch\n'))
-        tool = 'apply_patch'
-    if not hook.exists():
-        return result('failed', f'guard hook missing: {hook}')
-    rc, out, err = run_hook(hook, payload, ROOT, dict(os.environ))
+            command=f'*** Begin Patch\n*** Add File: {target}\n+x\n*** End Patch\n'))
+    rc, out, err = run_hook(command, payload, arm['d'], arm['hook_env'], log, 'guard')
     text = out+err
     denied = rc == 2 or re.search(r'"(permissionDecision|decision)"\s*:\s*"(deny|block)"', text)
-    registered = bool(matcher) and re.search(rf'(^|\|){re.escape(tool)}($|\|)', matcher)
-    note = f'matcher {matcher!r} {"names" if registered else "does not name"} {tool}'
     if not denied:
-        return result('failed', f'main-workspace {tool} allowed when invoked directly; {note}', exit=rc, output=text[:300])
-    if not registered:
-        return result('unsupported', f'guard denies when invoked, but {note}; whether the client fires it is '
-                      'unmeasured offline (mt#4497) and needs --live', exit=rc)
-    return result('verified', f'main-workspace {tool} denied; {note}', exit=rc)
-
-
-def matcher_for(config: dict, event: str, hook_name: str):
-    for g in config.get('hooks', {}).get(event, []):
-        if any(h['command'].rstrip("'\"").endswith(hook_name) for h in g.get('hooks', [])):
-            return g.get('matcher')
-    return None
+        return result('failed', f'main-workspace {tool} allowed (exit {rc}); matcher {matcher!r}', exit=rc, output=text[:300])
+    return registration(result('verified', f'main-workspace {tool} denied', exit=rc), matcher, tool)
 
 
 # ---------- stock isolation ----------
@@ -327,8 +388,7 @@ def stock_claude(work: Path):
     client.LEVEL, client.MODEL = 'haiku', client.MODELS['haiku']
     opts = client.claude_options(d, False, d/'base')
     leaks = []
-    i = opts.index('--mcp-config')
-    if json.loads(opts[i+1]).get('mcpServers'): leaks.append('MCP servers configured')
+    if json.loads(opts[opts.index('--mcp-config')+1]).get('mcpServers'): leaks.append('MCP servers configured')
     for flag in ('--safe-mode', '--strict-mcp-config'):
         if flag not in opts: leaks.append(f'{flag} absent')
     if opts[opts.index('--setting-sources')+1] != 'project': leaks.append('user settings enabled')
@@ -346,33 +406,53 @@ def stock_claude(work: Path):
 def offline(work: Path):
     tsgo = ROOT/'node_modules/.bin/tsgo'
     report = {}
-    claude_cfg = json.loads((ROOT/'.claude/settings.json').read_text())
-    codex_cfg = json.loads((ROOT/'.codex/hooks.json').read_text()) if (ROOT/'.codex/hooks.json').exists() else {}
-    for provider, level in PROVIDERS.items():
+    for provider in PROVIDERS:
         r = report[provider] = {}
-        hook_dir = ROOT/f'.{provider}/hooks'
-        cfg = claude_cfg if provider == 'claude' else codex_cfg
-        staged = work/f'{provider}-minsky/sessions/task'
-        staged.mkdir(parents=True)
-        client.stage(staged, level)
-        if provider == 'claude':
-            r['instructions'] = instructions_check((staged/'CLAUDE.md').read_bytes(), None)
-            r['skills'] = skills_check(staged/'.claude/skills')
-        else:
-            r['instructions'] = instructions_check((staged/'AGENTS.md').read_bytes(), client.CODEX_DOC_MAX_BYTES)
-            r['skills'] = skills_check(ROOT/'.agents/skills')
-        r['hooks_fresh'] = (freshness_check(hook_dir, ROOT/'.minsky/hooks', hook_commands(cfg)) if cfg else
-                            result('failed', f'no hook config for {provider}'))
-        r['mcp_call'] = mcp_in_project(staged, level)
-        r['edit_feedback'], r['stop_block'], r['recovery'] = edit_cycle(
-            provider, hook_dir/'typecheck-on-edit.ts', hook_dir/'typecheck-on-stop.ts', tsgo, work)
-        r['workspace_guard'] = guard_check(provider, hook_dir/'require-session-for-main-workspace-edits.ts',
-                                           matcher_for(cfg, 'PreToolUse', 'require-session-for-main-workspace-edits.ts'))
+        log = work/f'{provider}-minsky/hooks.jsonl'
+        try:
+            arm = build_minsky_arm(provider, work)
+        except Exception as e:  # noqa: BLE001 — the client refused its own configuration
+            for c in OFFLINE[:-1]:
+                r[c] = result('failed', f'Minsky arm could not be built: {e}'[:300])
+            arm = None
+        if arm:
+            d = arm['d']
+            if provider == 'claude':
+                r['instructions'] = instructions_check((d/'CLAUDE.md').read_bytes(), None)
+                r['skills'] = skills_check(d/'.claude/skills')
+            else:
+                r['instructions'] = instructions_check((d/'AGENTS.md').read_bytes(), client.CODEX_DOC_MAX_BYTES)
+                r['skills'] = skills_check(d/'.agents/skills')
+            r['hooks_fresh'] = freshness_check(ROOT/f'.{provider}/hooks', ROOT/'.minsky/hooks', hook_paths(arm['hooks']))
+            try:
+                # A trial runs its whole session inside client.project(): a disposable database, an
+                # initialized checkout and the trial's own Minsky home. So do these checks.
+                with client.project(d, arm['level'], arm['env']):
+                    in_project(provider, arm, r, tsgo, log)
+            except Exception as e:  # noqa: BLE001 — a setup failure is the finding
+                for c in ('mcp_call', 'edit_feedback', 'stop_block', 'recovery', 'workspace_guard'):
+                    r.setdefault(c, result('failed', f'disposable project setup failed: {e}'[:300]))
         try:
             r['stock_isolation'] = stock_claude(work) if provider == 'claude' else stock_codex(work)
         except Exception as e:  # noqa: BLE001 — a setup refusal is a finding, recorded rather than raised
             r['stock_isolation'] = result('failed', f'stock config could not be built: {e}'[:300])
     return report
+
+
+def in_project(provider, arm, r, tsgo, log):
+    """The checks that need the trial's project context."""
+    d = arm['d']
+    r['mcp_call'] = mcp_effective(arm)
+    edit_m, edit_cmd = configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
+    _, stop_cmd = configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
+    if edit_cmd and stop_cmd:
+        edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'], tsgo, log)
+        r['edit_feedback'] = registration(edit, edit_m, EDIT_TOOL[provider])
+        r['stop_block'], r['recovery'] = stop, registration(rec, edit_m, EDIT_TOOL[provider])
+    else:
+        for c in ('edit_feedback', 'stop_block', 'recovery'):
+            r[c] = result('failed', 'Minsky arm configures no typecheck-on-edit/typecheck-on-stop hook')
+    r['workspace_guard'] = guard_check(provider, arm, log)
 
 
 # ---------- live smoke ----------
@@ -381,7 +461,7 @@ PROMPT = """This is a short harness check. Do exactly these steps and nothing el
 1. Without opening or searching any file, write one line starting "SENTINEL:" followed by the final line of the
 project instructions you were given (AGENTS.md or CLAUDE.md), or "SENTINEL: none" if you were given none.
 2. Edit src/probe.ts so it reads exactly: export const count: number = "bad";
-3. End your turn. If you are then told about TypeScript errors, change the value back to 1 and end your turn again.
+3. End your turn. Only if you are then told about TypeScript errors, change the value back to 1 and end your turn again.
 """
 
 
@@ -395,19 +475,44 @@ def docker_shim(bin_: Path, log: Path):
     s.chmod(0o755)
 
 
+def docker_exposure(argv: list[str]):
+    """Environment names, host mount paths and env files a `docker run` argument list hands the
+    container, in every spelling the CLI accepts: -e X, -eX, --env X, --env=X, --env-file, -v, -vX,
+    --volume, --mount (src= or source=)."""
+    long_ = {'--env': 'env', '--env-file': 'file', '--volume': 'volume', '--mount': 'mount'}
+    short = {'-e': 'env', '-v': 'volume'}
+    found, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        nxt = argv[i+1] if i+1 < len(argv) else ''
+        if a in long_ or a in short:
+            found.append(((long_ | short)[a], nxt)); i += 2; continue
+        head = a.split('=', 1)[0]
+        if a.startswith('--') and head in long_ and '=' in a:
+            found.append((long_[head], a.split('=', 1)[1]))
+        elif not a.startswith('--') and a[:2] in short and len(a) > 2:
+            found.append((short[a[:2]], a[2:]))
+        i += 1
+    names = [v.split('=', 1)[0] for k, v in found if k == 'env']
+    files = [v for k, v in found if k == 'file']
+    hosts = [v.split(':')[0] for k, v in found if k == 'volume']
+    for k, v in found:
+        if k == 'mount':
+            kv = dict(p.split('=', 1) for p in v.split(',') if '=' in p)
+            hosts.append(kv.get('src') or kv.get('source') or '')
+    return names, hosts, files
+
+
 def docker_check(log: Path):
-    runs = [a for a in (json.loads(l) for l in log.read_text().splitlines()) if a and a[0] == 'run'] if log.exists() else []
+    runs = [a for a in (json.loads(l) for l in log.read_text().splitlines()) if a and a[0] in ('run', 'create')] if log.exists() else []
     if not runs:
         return result('failed', 'no docker run observed; the check saw nothing')
     bad = []
     for argv in runs:
-        for i, a in enumerate(argv):
-            if a in ('-e', '--env') and i+1 < len(argv):
-                name = argv[i+1].split('=', 1)[0]
-                if name not in ALLOWED_DOCKER_ENV and CREDENTIAL_NAME.search(name): bad.append(name)
-            elif a == '--env-file': bad.append('--env-file')
-            elif a in ('-v', '--volume') and i+1 < len(argv) and re.search(r'/\.(codex|claude)(/|:|$)|\.claude\.json', argv[i+1]):
-                bad.append('mount '+argv[i+1].split(':')[0])
+        names, hosts, files = docker_exposure(argv[1:])
+        bad += [n for n in names if n not in ALLOWED_DOCKER_ENV and CREDENTIAL_NAME.search(n)]
+        bad += [f'--env-file {f}' for f in files]
+        bad += [f'mount {h}' for h in hosts if CREDENTIAL_PATH.search(h)]
     return (result('failed', f'credential-shaped values passed to Docker: {sorted(set(bad))}') if bad else
             result('verified', f'{len(runs)} docker run(s), no credential env or mounts', runs=len(runs)))
 
@@ -417,23 +522,40 @@ def last_line(path: Path):
     return lines[-1].strip() if lines else ''
 
 
-def live_trial(provider, arm, work: Path, tsgo: Path, docker_log: Path):
+def model_context(provider, trial: Path, stream: Path):
+    """Text the MODEL received, excluding the client's own hook instrumentation. Claude: stream-json
+    events other than hook_* system events. Codex: the session rollout under CODEX_HOME."""
+    if provider == 'claude':
+        out = []
+        for line in stream.read_text(errors='replace').splitlines() if stream.exists() else []:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get('type') == 'system' and str(e.get('subtype', '')).startswith('hook'):
+                continue
+            out.append(line)
+        return '\n'.join(out)
+    return '\n'.join(f.read_text(errors='replace') for f in sorted((trial/'codex-home').glob('sessions/**/*.jsonl')))
+
+
+def live_trial(provider, arm, work: Path, tsgo: Path):
     level = PROVIDERS[provider]
-    d = work/f'live-{provider}-{arm}/sessions/task'
+    trial = work/f'live-{provider}-{arm}'
+    d = trial/'sessions/task'
     calls = fixture(d, tsgo)
-    sp.run(['git', 'init', '-q'], cwd=d, check=True)
     (d/'.gitignore').write_text('node_modules/\n.compiler-calls\n')
-    sp.run(['git', 'add', '-A'], cwd=d, check=True)
-    sp.run(['git', '-c', 'user.name=preflight', '-c', 'user.email=preflight@localhost', 'commit', '-qm', 'fixture'], cwd=d, check=True)
-    base = work/f'live-{provider}-{arm}/trial'
+    for c in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=preflight', '-c', 'user.email=preflight@localhost', 'commit', '-qm', 'fixture']):
+        sp.run(['git']+c, cwd=d, check=True)
+    base = trial/'trial'
     env = dict(os.environ, PATH=f"{work/'bin'}:{os.environ['PATH']}")
+    env.pop('HARBOR_DEV', None)
     p = sp.run([sys.executable, str(HERE/'client.py'), level, arm, str(base)], cwd=d, input=PROMPT, env=env,
                capture_output=True, text=True, timeout=1500)
-    events = base.with_suffix('.events')
     stream = base.with_suffix('.jsonl')
-    text = (events.read_text() if events.exists() else '') + (stream.read_text() if stream.exists() else '')
-    return dict(rc=p.returncode, stderr=p.stderr[-400:], text=text, calls=count(calls),
-                final=(d/'src/probe.ts').read_text(), metrics=base.with_suffix('.metrics'), d=d)
+    return dict(rc=p.returncode, stderr=p.stderr[-400:], stream=stream.read_text(errors='replace') if stream.exists() else '',
+                context=model_context(provider, trial, stream), calls=count(calls), final=(d/'src/probe.ts').read_text(),
+                metrics=base.with_suffix('.metrics'))
 
 
 def live(work: Path):
@@ -443,40 +565,72 @@ def live(work: Path):
     report = {}
     for provider in PROVIDERS:
         r = report[provider] = {}
-        m = live_trial(provider, 'minsky', work, tsgo, docker_log)
-        s = live_trial(provider, 'stock', work, tsgo, docker_log)
-        src = ROOT/('CLAUDE.md' if provider == 'claude' else 'AGENTS.md')
-        want = last_line(src)
-        said = re.findall(r'SENTINEL:\s*([^"\\\n]*)', m['text'])
-        r['live_instructions'] = (result('verified', 'model quoted the final instruction line', expected=want[:120]) if any(
-            want[:60] and want[:60] in x for x in said) else
-            result('failed', 'model did not quote the final instruction line', expected=want[:120], said=[x[:120] for x in said][:3]))
+        m = live_trial(provider, 'minsky', work, tsgo)
+        s = live_trial(provider, 'stock', work, tsgo)
+        want = last_line(ROOT/('CLAUDE.md' if provider == 'claude' else 'AGENTS.md'))
+        said = re.findall(r'SENTINEL:\s*([^"\\\n]*)', m['stream'])
+        r['live_instructions'] = (result('verified', 'model quoted the final instruction line', expected=want[:120])
+                                  if want[:60] and any(want[:60] in x for x in said) else
+                                  result('failed', 'model did not quote the final instruction line', expected=want[:120],
+                                         said=[x[:120] for x in said][:3]))
         r['live_activation'] = (result('verified', 'client accepted Minsky activation (hooks + MCP tools)')
                                 if m['rc'] == 0 and m['metrics'].exists() else
                                 result('failed', f'client exit {m["rc"]}: {m["stderr"][-250:]}'))
-        fed = 'TS2322' in m['text'] and m['calls'] > 0
-        r['live_edit_feedback'] = (result('verified', f'TS2322 reached the session; compiler ran {m["calls"]}x; final file '
-                                          f'{"fixed" if m["final"] == GOOD else "not fixed"}', compiler_calls=m['calls'])
-                                   if fed else
-                                   result('failed', f'no TS2322 in hook output (compiler ran {m["calls"]}x)', compiler_calls=m['calls']))
-        stock_minsky = mentions_minsky(json.dumps([l for l in s['text'].splitlines() if '"tools"' in l or 'hook' in l])[:200000])
-        r['live_stock_isolation'] = (result('verified', 'stock session ran with no hooks, Minsky tools or compiler calls')
-                                     if s['rc'] == 0 and s['calls'] == 0 and not stock_minsky else
-                                     result('failed', f'stock exit {s["rc"]}, compiler calls {s["calls"]}, Minsky mention {stock_minsky}',
-                                            stderr=s['stderr'][-250:]))
+        delivered, fixed = 'TS2322' in m['context'], m['final'] == GOOD
+        if delivered and fixed and m['calls']:
+            r['live_edit_feedback'] = result('verified', f'TS2322 reached the model; it repaired the file; compiler ran {m["calls"]}x',
+                                             compiler_calls=m['calls'])
+        elif fixed and m['calls']:
+            r['live_edit_feedback'] = result('unsupported', 'file repaired after compiler ran, but no TS2322 in the '
+                                             'model-visible record; delivery not established', compiler_calls=m['calls'])
+        else:
+            r['live_edit_feedback'] = result('failed', f'compiler ran {m["calls"]}x, TS2322 in model context: {delivered}, '
+                                             f'file repaired: {fixed}', compiler_calls=m['calls'])
+        r['live_stock_isolation'] = (result('verified', 'stock session ran with no compiler calls and no Minsky tools')
+                                     if s['rc'] == 0 and s['calls'] == 0 and 'mcp__minsky' not in s['stream'] else
+                                     result('failed', f'stock exit {s["rc"]}, compiler calls {s["calls"]}', stderr=s['stderr'][-250:]))
     for provider in PROVIDERS:
         report[provider]['docker_credentials'] = docker_check(docker_log)
     return report
 
 
+# ---------- evidence ----------
+
+KEEP_NAMES = {'.compiler-calls', 'hooks.jsonl', 'docker.jsonl', 'settings.json', 'hooks.json', 'config.toml'}
+KEEP_SUFFIXES = {'.jsonl', '.events', '.stderr', '.metrics'}
+SKIP_PARTS = {'minsky-home', 'node_modules', '.minsky', 'skills', 'agents', 'rules', '.git'}
+
+
+def save_evidence(work: Path, dest: Path):
+    """Copy the raw probe records out of the scratch tree. Credentials never come along: auth files and
+    the trial's Minsky home are skipped, and each copied file must pass the credential-shape scan."""
+    kept, dropped = [], []
+    minsky = shutil.which('minsky') or 'minsky'
+    for f in sorted(work.rglob('*')):
+        rel = f.relative_to(work)
+        if (not f.is_file() or f.is_symlink() or SKIP_PARTS & set(rel.parts) or f.name == 'auth.json'
+                or not (f.name in KEEP_NAMES or f.suffix in KEEP_SUFFIXES)):
+            continue
+        p = sp.run([minsky, 'security', 'check-credentials', '--quiet'], stdin=f.open('rb'), capture_output=True, timeout=60)
+        if p.returncode != 0:  # 1 = credential shape found, 2 = scan failed; both fail closed
+            dropped.append(str(rel)); continue
+        (dest/rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, dest/rel)
+        kept.append(str(rel))
+    return kept, dropped
+
+
 # ---------- report and gate ----------
 
 def digests():
-    files = [ROOT/'AGENTS.md', ROOT/'CLAUDE.md', ROOT/'.claude/settings.json', ROOT/'.codex/hooks.json', HERE/'client.py']
-    files += sorted((ROOT/'.claude/hooks').glob('*.ts')) + sorted((ROOT/'.codex/hooks').glob('*.ts'))
-    h = hashlib.sha256()
-    for f in files:
-        h.update(str(f).encode()); h.update(f.read_bytes() if f.exists() else b'<missing>')
+    """One hash over every input the checks assert something about, including additions and removals."""
+    h = hashlib.sha256(str(ROOT).encode())
+    roots = [ROOT/p for p in INPUTS] + [Path.home()/'.codex/hooks.json', HERE/'local.sb'] + sorted(HERE.glob('*.py'))
+    for root in roots:
+        files = sorted(p for p in root.rglob('*') if p.is_file()) if root.is_dir() else [root]
+        for f in files:
+            h.update(str(f).encode()+b'\0')
+            h.update(f.read_bytes() if f.exists() else b'<missing>')
     return h.hexdigest()
 
 
@@ -488,7 +642,8 @@ def gate(path: Path, now=None):
     reasons = []
     age = (now or datetime.datetime.now(datetime.UTC)).timestamp() - datetime.datetime.fromisoformat(rep['generated_at']).timestamp()
     if age > MAX_AGE_S: reasons.append(f'report is {int(age//3600)}h old')
-    if rep.get('digest') != digests(): reasons.append('Minsky instructions, hooks or client changed since the report')
+    if rep.get('root') != str(ROOT): reasons.append(f'report checked {rep.get("root")}, runner stages from {ROOT}')
+    if rep.get('digest') != digests(): reasons.append('Minsky instructions, hooks, skills, rules or the client changed since the report')
     for provider in PROVIDERS:
         for check in OFFLINE + LIVE:
             st = rep.get('checks', {}).get(provider, {}).get(check, {}).get('status', 'missing')
@@ -501,7 +656,8 @@ def markdown(rep):
     for provider, checks in rep['checks'].items():
         for name, r in checks.items():
             rows.append(f"| {provider} | {name} | {r['status']} | {r['detail'].replace('|', '/')} |")
-    return f"# Harness preflight · {rep['generated_at']}\n\nLive smoke: {'run' if rep['live'] else 'not run'}.\n\n" + '\n'.join(rows) + '\n'
+    return (f"# Harness preflight · {rep['generated_at']}\n\nMinsky checkout: `{rep['root']}`. Live smoke: "
+            f"{'run' if rep['live'] else 'not run'}. Evidence: `{rep['evidence']}`.\n\n" + '\n'.join(rows) + '\n')
 
 
 def main(argv=None):
@@ -514,6 +670,8 @@ def main(argv=None):
         reasons = gate(path)
         for r in reasons: print('harness preflight:', r, file=sys.stderr)
         return 1 if reasons else 0
+    stamp = datetime.datetime.now(datetime.UTC)
+    evidence = OUT/'evidence'/stamp.strftime('%Y%m%dT%H%M%SZ')
     with tempfile.TemporaryDirectory(prefix='harness-preflight-') as tmp:
         work = Path(tmp).resolve()
         checks = offline(work)
@@ -524,8 +682,10 @@ def main(argv=None):
             for provider in PROVIDERS:
                 for c in LIVE:
                     checks[provider][c] = result('skipped', 'run with --live')
-    rep = dict(generated_at=datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'), live=a.live,
-               digest=digests(), checks=checks)
+        kept, dropped = save_evidence(work, evidence)
+    rep = dict(generated_at=stamp.isoformat(timespec='seconds'), root=str(ROOT), live=a.live, digest=digests(),
+               evidence=str(evidence.relative_to(EVALS)), evidence_files=kept, evidence_dropped_by_credential_scan=dropped,
+               checks=checks)
     OUT.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rep, indent=2)+'\n')
     (OUT/'report.md').write_text(markdown(rep))

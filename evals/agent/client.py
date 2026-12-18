@@ -242,10 +242,14 @@ def parse_claude(seconds,ev,full,started):
  use=acct.claude_usage(ev)
  models=sorted(set(obs['message_models'])|set(use['model_usage']))
  r=next((e for e in ev if e.get('type')=='result'),None)
+ # usage_fields() carries its own turn count; the result event's num_turns is the authoritative one when
+ # present. Passing both as keywords raised TypeError on every Claude trial (found by mt#5426's live smoke).
+ fields=usage_fields(use)
+ if r:fields['turns']=r.get('num_turns')
  RECORD.update(session=next((e.get('session_id') for e in ev if e.get('subtype')=='init'),None),
                models_observed=models,init_model=obs['init_model'],effort_observed=obs['effort'],
-               model_fallback=acct.model_fallback(MODEL,models),**usage_fields(use),
-               turns=r.get('num_turns') if r else None,denials=len(r.get('permission_denials',[])) if r else None)
+               model_fallback=acct.model_fallback(MODEL,models),**fields,
+               denials=len(r.get('permission_denials',[])) if r else None)
  if obs['client_version']:RECORD['client_version_init']=obs['client_version']
  init=next((e for e in ev if e.get('subtype')=='init'),None)
  check(init is not None,'Claude emitted no init event')

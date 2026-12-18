@@ -1,5 +1,5 @@
 """Offline tests for agent/harness_preflight.py. No model calls, no Docker, no Minsky checkout writes."""
-import datetime, json, shutil, sys, tempfile, unittest
+import datetime, json, os, shutil, sys, tempfile, unittest
 from pathlib import Path
 from agent import harness_preflight as hp
 
@@ -83,20 +83,52 @@ for line in sys.stdin:
 class EditCycle(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.tmp)
+        self.d, self.log = self.tmp/'task', self.tmp/'hooks.jsonl'
+
+    def cycle(self, edit, stop):
+        return hp.edit_cycle('codex', self.d, str(edit), str(stop), dict(os.environ), TSGO, self.log)
 
     def test_hook_exiting_zero_without_compiling_fails_every_check(self):
         quiet = script(self.tmp/'quiet.sh', '#!/bin/sh\ncat >/dev/null\nexit 0\n')
-        edit, stop, rec = hp.edit_cycle('codex', quiet, quiet, TSGO, self.tmp)
+        edit, stop, rec = self.cycle(quiet, quiet)
         self.assertEqual(edit['status'], 'failed')
         self.assertEqual(edit['evidence']['compiler_calls'], 0)
         self.assertEqual(stop['status'], 'failed')
         self.assertEqual(rec['status'], 'failed')
+        self.assertEqual(len(self.log.read_text().splitlines()), 4)  # every invocation is kept as evidence
 
     def test_diagnostic_without_compiler_call_fails(self):
         # Echoing the expected text is not evidence: the compiler wrapper must record a call.
         liar = script(self.tmp/'liar.sh', '#!/bin/sh\ncat >/dev/null\necho "error TS2322"\nexit 0\n')
-        edit, _, _ = hp.edit_cycle('claude', liar, liar, TSGO, self.tmp)
+        edit, _, _ = self.cycle(liar, liar)
         self.assertEqual(edit['status'], 'failed')
+
+    def test_structured_block_after_fix_is_not_recovery(self):
+        # Compiles and reports honestly on edit, but the Stop hook keeps blocking via JSON with exit 0.
+        edit = script(self.tmp/'edit.sh', '#!/bin/sh\ncat >/dev/null\n./node_modules/.bin/tsgo --version >/dev/null\n'
+                      'grep -q bad src/probe.ts && echo "error TS2322"\nexit 0\n')
+        stop = script(self.tmp/'stop.sh', '#!/bin/sh\ncat >/dev/null\necho \'{"decision":"block","reason":"TS2322"}\'\nexit 0\n')
+        e, st, rec = self.cycle(edit, stop)
+        self.assertEqual(e['status'], 'verified')
+        self.assertEqual(st['status'], 'verified')
+        self.assertEqual(rec['status'], 'failed')
+        self.assertIn('final stop block', rec['detail'])
+
+
+class StopOutcome(unittest.TestCase):
+    def test_outcomes(self):
+        self.assertEqual(hp.stop_outcome(2, ''), 'block')
+        self.assertEqual(hp.stop_outcome(0, '{"decision":"block"}'), 'block')
+        self.assertEqual(hp.stop_outcome(0, '{"continue":false}'), 'block')
+        self.assertEqual(hp.stop_outcome(0, ''), 'allow')
+        self.assertEqual(hp.stop_outcome(1, ''), 'unclear')
+
+
+class Registration(unittest.TestCase):
+    def test_unregistered_tool_is_unsupported_not_verified(self):
+        r = hp.registration(hp.result('verified', 'ok'), 'Write|Edit', 'apply_patch')
+        self.assertEqual(r['status'], 'unsupported')
+        self.assertEqual(hp.registration(hp.result('verified', 'ok'), 'Write|Edit', 'Edit')['status'], 'verified')
 
 
 class Docker(unittest.TestCase):
@@ -114,6 +146,13 @@ class Docker(unittest.TestCase):
         r = hp.docker_check(self.log(['run', '-v', '/Users/x/.codex:/root/.codex:ro', 'img']))
         self.assertEqual(r['status'], 'failed')
 
+    def test_alternate_flag_spellings_are_caught(self):
+        for argv in (['run', '--env=OPENAI_API_KEY=x', 'img'], ['run', '-eANTHROPIC_API_KEY', 'img'],
+                     ['run', '--mount=type=bind,src=/Users/me/.codex,dst=/root/.codex', 'img'],
+                     ['run', '--mount', 'type=bind,source=/Users/me/.claude,target=/c', 'img'],
+                     ['run', '--volume=/Users/me/.config/minsky:/m', 'img'], ['run', '--env-file=.env', 'img']):
+            self.assertEqual(hp.docker_check(self.log(argv))['status'], 'failed', argv)
+
     def test_disposable_db_password_is_allowed(self):
         r = hp.docker_check(self.log(['run', '-e', 'POSTGRES_PASSWORD', '-e', 'CI=true', 'pgvector']))
         self.assertEqual(r['status'], 'verified')
@@ -122,13 +161,20 @@ class Docker(unittest.TestCase):
         self.assertEqual(hp.docker_check(self.log())['status'], 'failed')
 
 
+class Digest(unittest.TestCase):
+    def test_covers_hook_sources_and_skills_not_only_compiled_hooks(self):
+        self.assertIn('.minsky/hooks', hp.INPUTS)
+        for p in ('.minsky/skills', '.minsky/rules', '.claude/skills', '.agents/skills', 'AGENTS.md', 'CLAUDE.md'):
+            self.assertIn(p, hp.INPUTS)
+
+
 class Gate(unittest.TestCase):
-    def report(self, status='verified', age_h=0, digest=None):
+    def report(self, status='verified', age_h=0, digest=None, root=None):
         tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
         when = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=age_h)
         checks = {p: {c: hp.result(status, 'x') for c in hp.OFFLINE + hp.LIVE} for p in hp.PROVIDERS}
         f = tmp/'report.json'
-        f.write_text(json.dumps(dict(generated_at=when.isoformat(), digest=digest or hp.digests(), checks=checks)))
+        f.write_text(json.dumps(dict(generated_at=when.isoformat(), root=root or str(hp.ROOT), digest=digest or hp.digests(), checks=checks)))
         return f
 
     def test_all_verified_passes(self):
@@ -141,6 +187,7 @@ class Gate(unittest.TestCase):
     def test_stale_or_changed_report_blocks(self):
         self.assertTrue(any('old' in r for r in hp.gate(self.report(age_h=30))))
         self.assertTrue(any('changed' in r for r in hp.gate(self.report(digest='0'*64))))
+        self.assertTrue(any('runner stages' in r for r in hp.gate(self.report(root='/elsewhere'))))
 
     def test_missing_report_blocks(self):
         self.assertTrue(hp.gate(Path('/nonexistent/report.json')))
