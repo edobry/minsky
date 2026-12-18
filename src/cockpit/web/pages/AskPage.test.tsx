@@ -18,9 +18,10 @@
  *   bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/AskPage.test.tsx
  */
 
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -30,15 +31,6 @@ import { TabsProvider } from "../lib/tabs";
 import type { AskItem } from "../widgets/AskDetail";
 import { RESOLVE_PROPOSAL_FENCE } from "../lib/resolve-proposal";
 import { RESOLVE_PROPOSAL_SURFACE } from "../components/ResolveProposalCard";
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
 
 function makeAsk(overrides: Partial<AskItem> = {}): AskItem {
   return {
@@ -57,7 +49,10 @@ function makeAsk(overrides: Partial<AskItem> = {}): AskItem {
   };
 }
 
-function renderAskPage(askId: string, queryClient = createTestQueryClient()) {
+function renderAskPage(
+  askId: string,
+  queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true })
+) {
   return render(
     <MemoryRouter initialEntries={[`/ask/${askId}`]}>
       <QueryClientProvider client={queryClient}>
@@ -207,7 +202,7 @@ describe("AskPage deeplink resolution (mt#2669)", () => {
 
   test("live ask already in the list cache renders immediately (seeded initialData)", async () => {
     const ask = makeAsk();
-    const queryClient = createTestQueryClient();
+    const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
     queryClient.setQueryData(["asks"], { asks: [ask], total: 1 });
 
     globalThis.fetch = mock(async (input: RequestInfo | URL) => {
@@ -791,7 +786,9 @@ describe("mt#4503: a failed resolve keeps the ask on screen and says why", () =>
     // condition and no race.
     render(
       <MemoryRouter initialEntries={[`/ask/${ID}`]}>
-        <QueryClientProvider client={createTestQueryClient()}>
+        <QueryClientProvider
+          client={createTestQueryClient({ gcTime: 0, disableMutationRetry: true })}
+        >
           <TabsProvider>
             <Routes>
               <Route path="/ask/:id" element={<AskPage />} />

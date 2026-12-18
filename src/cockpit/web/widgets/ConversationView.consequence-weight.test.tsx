@@ -21,19 +21,16 @@
  * happy-dom, which has no layout engine (`src/cockpit/CLAUDE.md` §"Asserting
  * layout geometry").
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, cleanup } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ConversationView } from "./ConversationView";
 import type {
   SessionContextSnapshot,
   SessionContextSnapshotBlock,
 } from "@minsky/domain/context/types";
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
 
 function renderCV(snapshot: SessionContextSnapshot) {
   return render(

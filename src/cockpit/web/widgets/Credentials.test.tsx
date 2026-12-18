@@ -7,27 +7,19 @@
  *
  * Run via: bun run test:components
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, within, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { CredentialsManager } from "./Credentials";
 
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
-
 function renderWithQuery(ui: React.ReactElement) {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
   return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 }
 

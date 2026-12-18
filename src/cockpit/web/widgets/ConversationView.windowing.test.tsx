@@ -15,6 +15,7 @@
  * `scripts/verify-conversation-orientation.ts`, which drives a real browser over
  * CDP. Everything below is state, not geometry, and belongs here.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -30,10 +31,6 @@ import type {
 // must be in scope. The synthetic snapshots contain no entity refs, so the
 // index stays empty and the queries' (failed) fetches are inert. Mirrors
 // ConversationView.errors.test.tsx's provider wrapper.
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
-
 function renderCV(snapshot: SessionContextSnapshot) {
   const client = createTestQueryClient();
   const utils = render(

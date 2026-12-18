@@ -12,9 +12,10 @@
  *
  * Run via `bun run test:components`.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { PeekBody } from "./PeekBody";
 import { ROUTABLE_ENTITY_TYPES } from "../lib/entity-codec";
@@ -23,16 +24,10 @@ import type { WorkspaceDetailPayload } from "../widgets/RunDetail";
 
 const originalFetch = globalThis.fetch;
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-}
-
 function renderPeek(type: Parameters<typeof PeekBody>[0]["type"], id: string) {
   return render(
     <MemoryRouter>
-      <QueryClientProvider client={createTestQueryClient()}>
+      <QueryClientProvider client={createTestQueryClient({ gcTime: 0 })}>
         <PeekBody type={type} id={id} />
       </QueryClientProvider>
     </MemoryRouter>

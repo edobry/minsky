@@ -8,25 +8,20 @@
  * surface). A genuine 404 still renders the "no transcript yet" empty state and
  * (mt#2769) reports the miss to the host via `onNotFound`.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ConversationView } from "./ConversationView";
 import type { ConversationId } from "@minsky/domain/ids";
 
 const originalFetch = global.fetch;
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-}
-
 function renderWithQuery(ui: React.ReactElement) {
   return render(
     <MemoryRouter>
-      <QueryClientProvider client={createTestQueryClient()}>{ui}</QueryClientProvider>
+      <QueryClientProvider client={createTestQueryClient({ gcTime: 0 })}>{ui}</QueryClientProvider>
     </MemoryRouter>
   );
 }

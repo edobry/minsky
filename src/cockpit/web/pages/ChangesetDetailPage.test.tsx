@@ -11,6 +11,7 @@
  *   bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/ChangesetDetailPage.test.tsx
  */
 
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,21 +23,12 @@ import type { ChangesetDetailPayload } from "../widgets/ChangesetDetail";
 // Test helpers
 // ---------------------------------------------------------------------------
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
-
 /**
  * Render ChangesetDetailPage at the given changesetId (URL param).
  * Wraps in MemoryRouter at /changeset/:id and provides a QueryClient.
  */
 function renderChangesetPage(changesetId: string) {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
   return render(
     <MemoryRouter initialEntries={[`/changeset/${changesetId}`]}>
       <QueryClientProvider client={queryClient}>

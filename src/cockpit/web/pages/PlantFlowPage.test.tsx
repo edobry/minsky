@@ -21,10 +21,11 @@
  * Run via: bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/PlantFlowPage.test.tsx
  */
 
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { Suspense } from "react";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Routes, useLocation } from "react-router-dom";
 import { PlantFlowPage } from "./PlantFlowPage";
 import { plantRoutes } from "../App";
@@ -76,17 +77,8 @@ afterEach(() => {
 // Test helpers
 // ---------------------------------------------------------------------------
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
-
 function renderPlantFlow() {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -800,7 +792,7 @@ describe("plant route convergence (App.tsx plantRoutes)", () => {
   }
 
   function renderPlantRoutesAt(initialPath: string) {
-    const queryClient = createTestQueryClient();
+    const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
     return render(
       <MemoryRouter initialEntries={[initialPath]}>
         <QueryClientProvider client={queryClient}>

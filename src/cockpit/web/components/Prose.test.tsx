@@ -7,6 +7,7 @@
  * round-trips. Rendered with @testing-library/react under happy-dom (run via
  * `bun run test:components`).
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -28,10 +29,6 @@ function makeIndex() {
 // in scope, mirroring ConversationView.windowing.test.tsx's provider
 // wrapper. `retry: false` keeps a failing/absent fetch from retrying and
 // dragging out the test.
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
-
 function renderProse(ui: React.ReactElement) {
   const client = createTestQueryClient();
   return render(

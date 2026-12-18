@@ -14,6 +14,7 @@
  *
  * Run via: bun run test:components
  */
+import { jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, waitFor, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -27,10 +28,6 @@ afterEach(() => {
   cleanup();
   global.fetch = originalFetch;
 });
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as Response;
-}
 
 function fallback(): Response {
   return jsonResponse({ state: "degraded", reason: "not mocked" });

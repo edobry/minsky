@@ -15,9 +15,10 @@
  *   (or) bun test --preload ./tests/dom-setup.ts --preload ./tests/setup.ts
  *        --timeout=15000 src/cockpit/web/pages/ConversationPage.chrome.test.tsx
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, waitFor, cleanup } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ConversationPage } from "./ConversationPage";
 import { TabsProvider } from "../lib/tabs";
@@ -55,10 +56,6 @@ afterEach(() => {
   globalThis.EventSource = originalEventSource;
   globalThis.fetch = originalFetch;
 });
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-}
 
 /**
  * A LIVE presence payload mid-tool-call — the one state that produces BOTH a
@@ -131,7 +128,7 @@ function mockFetches(
 }
 
 function renderConversationPage() {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0 });
   return render(
     <MemoryRouter initialEntries={[`/conversation/${CONVERSATION_ID}`]}>
       <QueryClientProvider client={queryClient}>
