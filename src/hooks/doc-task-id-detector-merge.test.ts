@@ -98,6 +98,21 @@ describe("doc-task-id check during a merge (mt#5381)", () => {
   });
 });
 
+describe("a ref named MERGE_HEAD is not a merge (mt#5381 R1)", () => {
+  test("an ordinary commit still blocks a line that a `MERGE_HEAD` branch also carries", async () => {
+    git("merge", "--abort");
+    // A branch literally named MERGE_HEAD, pointing at main — which carries the
+    // very line the ordinary commit below adds, at the same line number.
+    git("branch", "MERGE_HEAD", "main");
+    write("docs/guide.md", "# Guide\n\nIntro.\n\nShipped by mt#1.\n");
+    git("add", "docs/guide.md");
+
+    const result = await runDocTaskIdCheck(repo);
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("1 added line(s)");
+  });
+});
+
 describe("keepViolationsAddedVsBothParents (mt#5381)", () => {
   test("AT1: keeps a line added against both parents, drops one only HEAD lacks", () => {
     const shared = { filePath: "docs/a.md", line: 4, ids: ["mt#2"] };

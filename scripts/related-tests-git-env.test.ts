@@ -9,7 +9,8 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the runner spawns a real `bun test` on a real file; a per-run mkdtemp keeps the rule's fixed-path race from applying. */
 import { describe, test, expect, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { execFileSync } from "child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { mergeChildEnv, spawnWithWatchdog } from "./spawn-with-watchdog";
@@ -62,6 +63,34 @@ describe("related-test child environment (mt#5381)", () => {
       const result = await runBunTest([probeTest], preload, undefined, dir, 30000);
       expect(result.combined).toContain("1 pass");
       expect(result.exitCode).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("AT2: the gate runs real-git tests without touching a leaked temporary index", async () => {
+    // The spec's acceptance test: a hook-style temporary index, the gate's own
+    // runner, and a test file that builds real repositories (`a.txt` among them).
+    const dir = mkdtempSync(join(tmpdir(), "mt5381-temp-index-"));
+    try {
+      const indexFile = join(dir, "index");
+      const env = { ...process.env, GIT_INDEX_FILE: indexFile };
+      execFileSync("git", ["init", "-q", join(dir, "repo")]);
+      writeFileSync(join(dir, "repo", "staged.txt"), "staged\n");
+      execFileSync("git", ["-C", join(dir, "repo"), "add", "staged.txt"], { env });
+      const before = readFileSync(indexFile);
+
+      process.env.GIT_INDEX_FILE = indexFile;
+      const result = await runBunTest(
+        ["./packages/domain/src/git/status-operations.test.ts"],
+        "./tests/setup.ts",
+        undefined,
+        undefined,
+        120000
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(indexFile).equals(before)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

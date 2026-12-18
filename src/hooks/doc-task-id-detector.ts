@@ -36,6 +36,8 @@
 
 import { execGitWithTimeout } from "@minsky/domain/utils/git-exec";
 import { log } from "@minsky/shared/logger";
+import { readFile } from "fs/promises";
+import { isAbsolute, join } from "path";
 
 export const DOC_TASK_ID_CHECK_GUARD_NAME = "doc-task-id-check";
 export const DOC_TASK_ID_CHECK_OVERRIDE_ENV = "MINSKY_HOOK_OVERRIDE";
@@ -129,20 +131,30 @@ export function keepViolationsAddedVsBothParents(
 const DOC_DIFF_ARGS =
   "-U0 --no-color --no-renames --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/ -- '*.md'";
 
-/** True when the repository at `projectRoot` is in the middle of a merge. */
-async function isMergeInProgress(projectRoot: string): Promise<boolean> {
+/**
+ * The commit being merged in, or null when no merge is in progress.
+ *
+ * Read from the `MERGE_HEAD` FILE in the git directory, never by resolving the
+ * name `MERGE_HEAD` as a revision: a branch or tag of that name would resolve
+ * too, and an ordinary commit would then be judged as a merge against it.
+ */
+async function readMergeHead(projectRoot: string): Promise<string | null> {
+  const gitPath = await execGitWithTimeout("rev-parse", "rev-parse --git-path MERGE_HEAD", {
+    workdir: projectRoot,
+    timeout: 15000,
+  });
+  const relative = gitPath.stdout.toString().trim();
+  const file = isAbsolute(relative) ? relative : join(projectRoot, relative);
+  let content: string;
   try {
-    const result = await execGitWithTimeout("rev-parse", "rev-parse -q --verify MERGE_HEAD", {
-      workdir: projectRoot,
-      timeout: 15000,
-    });
-    return result.stdout.toString().trim().length > 0;
+    content = String(await readFile(file, "utf-8"));
   } catch {
-    // intentional-swallow: `--verify` exits non-zero when MERGE_HEAD is absent,
-    // which is the ordinary non-merge commit. Treating any failure as "not a
-    // merge" keeps the stricter HEAD-only check, never a weaker one.
-    return false;
+    // intentional-swallow: no MERGE_HEAD file is the ordinary non-merge commit,
+    // which keeps the stricter HEAD-only check.
+    return null;
   }
+  const sha = content.split("\n")[0]?.trim() ?? "";
+  return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha) ? sha : null;
 }
 
 export interface DocTaskIdCheckResult {
@@ -172,10 +184,11 @@ export async function runDocTaskIdCheck(projectRoot: string): Promise<DocTaskIdC
       timeout: 15000,
     });
     let violations = findAddedTaskIds(diff.stdout.toString());
-    if (violations.length > 0 && (await isMergeInProgress(projectRoot))) {
+    const mergeHead = violations.length > 0 ? await readMergeHead(projectRoot) : null;
+    if (mergeHead) {
       const vsMergeHead = await execGitWithTimeout(
         "diff",
-        `diff --cached MERGE_HEAD ${DOC_DIFF_ARGS}`,
+        `diff --cached ${mergeHead} ${DOC_DIFF_ARGS}`,
         { workdir: projectRoot, timeout: 15000 }
       );
       violations = keepViolationsAddedVsBothParents(
