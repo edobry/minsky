@@ -51,12 +51,12 @@ import "reflect-metadata";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import type {
   GuardEventsIngestDeps,
   GuardEventsIngestSummary,
 } from "@minsky/domain/guard-events/ingest-service";
 import type { GuardEventStreamSource } from "@minsky/domain/guard-events/stream-sources";
+import { bootstrapDb } from "./lib/backfill-common";
 
 /** Families that ever lived in the working tree. Others were always state-dir or flat. */
 const LEGACY_FAMILIES = new Set(["calibration", "evaluation"]);
@@ -108,30 +108,7 @@ export function parseArgs(argv: string[]): Options {
 }
 
 async function getDb() {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-
-  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("This backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("This backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await (persistence as SqlCapablePersistenceProvider).getDatabaseConnection();
-  if (!connection) {
-    throw new Error("This backfill requires an initialized Postgres database connection.");
-  }
-  return connection;
+  return bootstrapDb("This backfill");
 }
 
 /** The pre-cutover path for a stream — `.minsky/<relativePath>`, repo-rooted. */
