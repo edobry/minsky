@@ -258,6 +258,62 @@ describe.skipIf(!isDarwin)("producer: where session_id comes from", () => {
     expect(forPid(stub.pid).session_id).toBe("");
   });
 
+  // The listing is another program's output. Whatever it prints, the cycle must still write a
+  // snapshot: a watcher that dies on a malformed reply records nothing at all, which is worse
+  // than the ids it was trying to improve. `runWatcher` throws on a non-zero exit, so each of
+  // these also asserts the run survived.
+  test.each([
+    ["bytes that are not UTF-8", "printf '\\377\\376\\200[]'"],
+    ["JSON nested past the parser's depth", "printf '%*s' 200000 '' | tr ' ' '['"],
+    ["a JSON value that is not a list", "echo '{\"pid\": 1}'"],
+    ["nothing at all", "true"],
+  ])("treats %s from the listing as unavailable and still falls back to argv", async (_, body) => {
+    const launchedWith = uuid();
+    const resumed = await spawnStub(launchedWith);
+
+    const { snapshot, forPid } = runWatcher(fakeClaude(body));
+
+    expect(snapshot.session_listing).toBe("unavailable");
+    expect(forPid(resumed.pid).session_id).toBe(launchedWith);
+    expect(forPid(resumed.pid).session_id_source).toBe("argv");
+  });
+
+  test("reads a good listing even when the command also writes non-UTF-8 to stderr", async () => {
+    const stub = await spawnStub();
+    const sessionId = uuid();
+    writeFileSync(join(scratch, "listing.json"), JSON.stringify([listed(stub, sessionId)]));
+
+    const { snapshot, forPid } = runWatcher(
+      fakeClaude("printf '\\377\\376 warning\\n' >&2\ncat \"$TW_LISTING\"")
+    );
+
+    expect(snapshot.session_listing).toBe("ok");
+    expect(forPid(stub.pid).session_id).toBe(sessionId);
+  });
+
+  test("ignores listing rows of the wrong shape without discarding the good ones", async () => {
+    const good = await spawnStub();
+    const bad = await spawnStub();
+    const sessionId = uuid();
+
+    const { snapshot, forPid } = runWatcher(
+      claudeListing([
+        null,
+        7,
+        "row",
+        { ...listed(bad, uuid()), pid: String(bad.pid) },
+        { ...listed(bad, uuid()), sessionId: "$(touch /tmp/x)" },
+        { ...listed(bad, uuid()), startedAt: "just now" },
+        { ...listed(bad, uuid()), startedAt: null },
+        listed(good, sessionId),
+      ])
+    );
+
+    expect(snapshot.session_listing).toBe("ok");
+    expect(forPid(good.pid).session_id).toBe(sessionId);
+    expect(forPid(bad.pid).session_id).toBe("");
+  });
+
   test("never assigns one id to two processes: argv twins are both blanked", async () => {
     const shared = uuid();
     const a = await spawnStub(shared);

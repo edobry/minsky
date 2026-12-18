@@ -271,16 +271,22 @@ def _session_listing(binary):
     """
     if not binary:
         return None
+    # Bytes, not text: with text=True the decode of stdout AND stderr happens inside run(), and
+    # one non-UTF-8 byte on either raises past this function and ends the whole cycle with no
+    # snapshot written. stderr is never read, so it is discarded instead of captured.
     try:
         done = subprocess.run([binary, "agents", "--json"], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=LISTING_TIMEOUT_SEC)
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=LISTING_TIMEOUT_SEC)
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
         return None
+    # ValueError covers a bad decode and bad JSON; RecursionError is what the parser raises on
+    # input nested past its depth limit, and is not a ValueError.
     try:
-        entries = json.loads(done.stdout)
-    except ValueError:
+        entries = json.loads(done.stdout.decode("utf-8"))
+    except (ValueError, RecursionError):
         return None
     if not isinstance(entries, list):
         return None
@@ -291,8 +297,10 @@ def _session_listing(binary):
         pid, sid, started_ms = entry.get("pid"), entry.get("sessionId"), entry.get("startedAt")
         # The id ends up inside a shell command the consumer types into a terminal, so only a
         # well-formed uuid is accepted from a source this script does not control.
-        if (isinstance(pid, int) and isinstance(sid, str) and uuid_re.fullmatch(sid)
-                and isinstance(started_ms, (int, float))):
+        # bool is an int subclass in Python, so `true` would otherwise pass as pid 1 or 1 ms.
+        if (isinstance(pid, int) and not isinstance(pid, bool)
+                and isinstance(sid, str) and uuid_re.fullmatch(sid)
+                and isinstance(started_ms, (int, float)) and not isinstance(started_ms, bool)):
             by_pid[pid] = (sid, started_ms)
     return by_pid
 
