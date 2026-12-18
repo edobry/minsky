@@ -70,6 +70,16 @@ describe("selectRoots", () => {
     expect([...fallbackOrigin]).toEqual(["/r"]);
   });
 
+  test("a retained root that is also edit-tracked is checked once and stays fallback-origin", () => {
+    const { roots, fallbackOrigin } = selectRoots({
+      tracked: ["/x"],
+      retained: ["/x"],
+      fallback: "/cwd",
+    });
+    expect(roots).toEqual(["/x"]);
+    expect(rootsToRetain({ fallbackOrigin, failed: [], inconclusive: ["/x"] })).toEqual(["/x"]);
+  });
+
   test("with nothing edit-tracked, both the retained and the current fallback are checked", () => {
     expect(selectRoots({ tracked: [], retained: ["/a"], fallback: "/b" }).roots).toEqual([
       "/a",

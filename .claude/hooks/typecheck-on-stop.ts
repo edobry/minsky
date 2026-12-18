@@ -231,6 +231,8 @@ export function retainedRootsFile(stateFile: string): string {
 /**
  * Roots to check this Stop: edit-tracked roots, plus retained failing fallback roots, plus —
  * only when nothing was edit-tracked — the current fallback. Deduplicated, order kept.
+ * `fallbackOrigin` is independent of edit-tracking: a retained root that was also edited
+ * this turn stays retained until a check of it passes.
  */
 export function selectRoots(params: {
   tracked: string[];
@@ -239,7 +241,6 @@ export function selectRoots(params: {
 }): { roots: string[]; fallbackOrigin: Set<string> } {
   const fallbackOrigin = new Set(params.retained);
   if (params.tracked.length === 0 && params.fallback) fallbackOrigin.add(params.fallback);
-  for (const root of params.tracked) fallbackOrigin.delete(root);
   return { roots: [...new Set([...params.tracked, ...fallbackOrigin])], fallbackOrigin };
 }
 
@@ -395,8 +396,9 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  // All checks passed — clean up both state files
-  removeIfPresent(stateFile);
+  // No root failed. Clear the tracked roots only if every check actually completed: a root
+  // whose check timed out was not verified, so it stays tracked for the next Stop.
+  if (inconclusive.length === 0) removeIfPresent(stateFile);
   removeIfPresent(repeatFile);
   recordFireLogEntry({
     guardName: GUARD_NAME,

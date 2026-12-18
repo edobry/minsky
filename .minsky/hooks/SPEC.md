@@ -186,7 +186,7 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
    - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
    - `count < REPEAT_BOUND` (3): writes the repeat file, emits a block, fire-logs `deny`, exits 2. From the second check on, the reason says "Unchanged error set — check k of 3"
    - `count >= REPEAT_BOUND`: deletes the repeat file (keeps the roots file), emits the unresolved end, fire-logs `warn`, exits 0
-6. If all passed: deletes the roots file, the repeat file and the retained-fallback file, fire-logs `allow`, exits 0
+6. If no root failed: deletes the repeat file and the retained-fallback file (unless a fallback root timed out), and deletes the roots file only if no check timed out — an unverified root stays tracked, fire-logs `allow`, exits 0
 
 ### Output format
 
