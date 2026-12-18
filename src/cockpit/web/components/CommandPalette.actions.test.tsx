@@ -9,24 +9,19 @@
  * Entity queries are mocked to empty payloads: they are irrelevant here, and
  * an unmocked fetch would leave the palette perpetually loading.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { CommandPalette } from "./CommandPalette";
 import { NewConversationProvider } from "../hooks/useNewConversation";
 import { ProjectProvider } from "../lib/project-context";
 import { stubProjectsRoute } from "../lib/test-support/projects";
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
-  });
-}
-
 function renderPalette() {
   return render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={createTestQueryClient({ gcTime: 0, disableMutationRetry: true })}>
       <MemoryRouter>
         <ProjectProvider>
           <NewConversationProvider>

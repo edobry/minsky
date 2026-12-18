@@ -9,9 +9,10 @@
  *   3. A conversation with none of the optional fields still renders cleanly
  *      (no crash, no empty labels — everything absent renders nothing).
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ConversationOverviewPanel } from "./ConversationOverviewPanel";
 import type { ConversationOverviewPayload, WorkspaceOverviewFields } from "./RunDetail";
@@ -129,17 +130,13 @@ function mockSnapshot404() {
   ) as unknown as typeof globalThis.fetch;
 }
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-}
-
 function renderPanel(props: {
   conversationMeta: ConversationOverviewPayload["conversationMeta"];
   workspace: WorkspaceOverviewFields | null;
 }) {
   return render(
     <MemoryRouter>
-      <QueryClientProvider client={createTestQueryClient()}>
+      <QueryClientProvider client={createTestQueryClient({ gcTime: 0 })}>
         <ConversationOverviewPanel
           agentSessionId={CONVERSATION_ID}
           conversationMeta={props.conversationMeta}

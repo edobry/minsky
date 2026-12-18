@@ -9,6 +9,7 @@
  *
  * Run via: bun run test:components
  */
+import { jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -43,10 +44,6 @@ afterEach(() => {
   global.fetch = originalFetch;
   setDocumentUrl(originalHref);
 });
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as Response;
-}
 
 // ---------------------------------------------------------------------------
 // Pure helpers

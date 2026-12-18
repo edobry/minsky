@@ -11,26 +11,23 @@
  *   3. An empty-but-covered result set still renders a clean empty state.
  *   4. A non-OK response surfaces its error message.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { ConversationSearchPanel } from "./ConversationSearchPanel";
 import { ProjectProvider } from "../lib/project-context";
 import { stubProjectsRoute } from "../lib/test-support/projects";
 
 const originalFetch = global.fetch;
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-}
-
 function renderPanel() {
   // MemoryRouter is required as of mt#3187: result rows now route
   // turn.agentSessionId through <EntityRef>, which renders a react-router
   // <Link> — that throws without a Router context ancestor.
   return render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={createTestQueryClient({ gcTime: 0 })}>
       <MemoryRouter>
         <ProjectProvider>
           <ConversationSearchPanel />

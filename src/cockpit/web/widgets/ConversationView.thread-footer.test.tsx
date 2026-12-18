@@ -22,9 +22,10 @@
  * `scripts/verify-conversation-footer-stack.ts`, which drives a real browser
  * over CDP.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { ConversationView } from "./ConversationView";
 import { INITIAL_TURNS } from "../hooks/useThreadWindow";
 import type {
@@ -34,10 +35,6 @@ import type {
 
 /** Stands in for the host's activity strip; identity is all these tests need. */
 const TAIL = <div data-testid="test-tail">Running some_tool · 12s</div>;
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
 
 function turnBlock(i: number, role: "user" | "assistant"): SessionContextSnapshotBlock {
   return {

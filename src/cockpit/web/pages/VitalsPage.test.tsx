@@ -14,9 +14,10 @@
  * Run via:
  *   bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/VitalsPage.test.tsx
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { VitalsPage } from "./VitalsPage";
 import { ProjectProvider } from "../lib/project-context";
@@ -26,17 +27,8 @@ import { stubProjectsRoute } from "../lib/test-support/projects";
 // Test helpers
 // ---------------------------------------------------------------------------
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
-
 function renderVitalsPage() {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
   return render(
     <MemoryRouter initialEntries={["/vitals"]}>
       <QueryClientProvider client={queryClient}>

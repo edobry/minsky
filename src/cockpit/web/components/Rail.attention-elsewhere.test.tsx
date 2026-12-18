@@ -9,9 +9,10 @@
  * Criteria enumerate: scoped 0/unscoped N (leak renders), scoped N/unscoped N
  * (no leak — equal), and All-projects (never renders, regardless of count).
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { Rail } from "./Rail";
 import { NewConversationProvider } from "../hooks/useNewConversation";
@@ -19,15 +20,9 @@ import { ProjectProvider } from "../lib/project-context";
 
 const STORAGE_KEY = "cockpit.project.v1";
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
-  });
-}
-
 function renderRail() {
   return render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={createTestQueryClient({ gcTime: 0, disableMutationRetry: true })}>
       <MemoryRouter initialEntries={["/tasks"]}>
         {/* ProjectProvider is Rail's other required ancestor — see
             Rail.newConversation.test.tsx's precedent. */}
