@@ -58,6 +58,7 @@
  */
 
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 import { extractCriteria } from "./spec-criterion-claim";
 
@@ -109,7 +110,7 @@ export const UNMET_ASSERTIONS: readonly string[] = [
 const ASSERTION_RE = new RegExp(
   [...UNMET_ASSERTIONS]
     .sort((a, b) => b.length - a.length)
-    .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .map((p) => escapeRegExp(p))
     .join("|"),
   "gi"
 );

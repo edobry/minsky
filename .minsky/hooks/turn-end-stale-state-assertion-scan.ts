@@ -67,6 +67,7 @@ import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/pe
 // — path resolution and declaration emit see it, and it breaks if the symbol
 // moves or is renamed.)
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import {
   nominate,
   type ExemplarSet,
@@ -1021,7 +1022,7 @@ export function toolInputHaystack(turnLines: TranscriptLine[]): string {
  */
 function idIsBacked(haystack: string, id: string): boolean {
   // Escape first: an id carries `#`, and a future id form could carry more.
-  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = escapeRegExp(id);
   // Trailing digit-boundary only. A LEADING boundary would be wrong: the ids
   // appear inside JSON strings (`"taskId":"mt#4555"`), where the preceding
   // character is a quote, not a word boundary.

@@ -82,6 +82,7 @@
 // @see docs/architecture/adr-029-* — full UUID as the sole deeplink target
 // @see mem#623 — the linked-reference-actionability family (R1-R6)
 
+import { UUID_RE } from "@minsky/shared/constants";
 import { elideMarkdownContexts } from "./pre-narration-detector";
 import {
   resolveShortId,
@@ -89,9 +90,6 @@ import {
   type ShortIdKind,
   type ShortIdMap,
 } from "./entity-linkify";
-
-/** A full 36-char canonical UUID, the only legal ask/memory/session target. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * `decodeURIComponent` that returns null instead of throwing.
