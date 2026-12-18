@@ -45,6 +45,29 @@ export interface DispatchIntentDeclaration {
   reason?: string;
 }
 
+/**
+ * Cap on `reason`'s persisted length (PR #2033 R1 BLOCKING #2). `reason` is
+ * free-form caller-supplied text (often a slice of a dispatch's
+ * `instructions`) — an unbounded value could bloat the store file
+ * indefinitely across repeated dispatches. Single definition shared by the
+ * `src/`-side writer and the hooks-tree store (mt#4414).
+ */
+export const MAX_REASON_LENGTH = 300;
+
+/**
+ * Sanitize a `reason` value for storage: collapse any CR/LF sequences to a
+ * single space (so the store's line-oriented integrity holds — a `reason`
+ * embedding raw newlines could break a single-line audit/log consumer), trim,
+ * and cap to `MAX_REASON_LENGTH`. Returns `undefined` for an
+ * absent/empty/whitespace-only input.
+ */
+export function sanitizeReason(reason: string | undefined): string | undefined {
+  if (reason === undefined) return undefined;
+  const collapsed = reason.replace(/[\r\n]+/g, " ").trim();
+  if (collapsed.length === 0) return undefined;
+  return collapsed.length > MAX_REASON_LENGTH ? collapsed.slice(0, MAX_REASON_LENGTH) : collapsed;
+}
+
 export interface DispatchIntentMatchContext {
   /** Resolved session id for the current tool call, or null if unresolvable. */
   sessionId: string | null;
