@@ -50,6 +50,7 @@ import {
 import type { TranscriptSampling } from "../packages/domain/src/detectors/unasked-direction-analyzer";
 import type { ConversationId } from "../packages/domain/src/ids";
 import { extractSchemaIssuePaths } from "./lib/generate-object-failure";
+import { parseIntArg } from "./lib/long-flag-args";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 interface ReplayRow {
@@ -110,14 +111,6 @@ interface ReplayRow {
    * (rate limit, transport reset). `error` alone cannot distinguish those.
    */
   missingFields: string[] | null;
-}
-
-function parseIntArg(flag: string, fallback: number): number {
-  const idx = process.argv.indexOf(flag);
-  if (idx === -1) return fallback;
-  const raw = process.argv[idx + 1];
-  const parsed = raw === undefined ? Number.NaN : Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 /** Mean of a sample, rounded to 4dp. Returns 0 for an empty sample. */

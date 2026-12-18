@@ -26,8 +26,7 @@ import { serve } from "bun";
 import type { AppProvisioner } from "./provisioner";
 import { BrowserCancelledError } from "./provisioner";
 import type { AppManifestSpec, AppCredentials } from "./types";
-import { pemToPkcs8ArrayBuffer } from "./pem-utils";
-import { arrayBufferToBase64Url } from "./base64url";
+import { buildAppJwt } from "./app-jwt";
 import { escapeHtmlAttribute } from "../../html/escape";
 import { trustedGitHubUrl } from "../../github/trusted-url";
 
@@ -358,26 +357,7 @@ async function lookupInstallationId(
   owner: string,
   appName: string
 ): Promise<number | undefined> {
-  const now = Math.floor(Date.now() / 1000);
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" })).replace(/=/g, "");
-  const payload = btoa(
-    JSON.stringify({ iat: now - 60, exp: now + 300, iss: String(appId) })
-  ).replace(/=/g, "");
-  const signingInput = `${header}.${payload}`;
-
-  const key = await crypto.subtle.importKey(
-    "pkcs8",
-    pemToPkcs8ArrayBuffer(pem),
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sig = await crypto.subtle.sign(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    new TextEncoder().encode(signingInput)
-  );
-  const jwt = `${signingInput}.${arrayBufferToBase64Url(sig)}`;
+  const jwt = await buildAppJwt(appId, pem);
 
   const resp = await fetch("https://api.github.com/app/installations", {
     headers: {

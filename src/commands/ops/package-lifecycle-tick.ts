@@ -27,11 +27,7 @@ import { isSqlCapable } from "@minsky/domain/persistence/types";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
 import { log } from "@minsky/shared/logger";
-
-function envFlag(name: string): boolean {
-  const raw = process.env[name];
-  return raw === "true" || raw === "1";
-}
+import { envFlag } from "./env";
 
 /** Positive number of hours, or the fallback; a malformed value is a startup error, not a silent default. */
 function envPositiveHours(name: string, fallback: number): number {

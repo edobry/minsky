@@ -1,5 +1,5 @@
 /**
- * Minimal `--key value` / `--flag` argv parser shared by the grant-* scripts.
+ * Minimal `--key value` / `--flag` argv helpers shared by the grant-* and verify/measure scripts.
  *
  * A `--key` followed by a token that does not start with `--` takes that token
  * as its value; otherwise the key is a boolean flag recorded as `"true"`.
@@ -20,4 +20,24 @@ export function parseArgs(argv: string[]): Record<string, string> {
     }
   }
   return out;
+}
+
+/**
+ * Value of `flag` read from `process.argv` (the token after it), or `undefined`
+ * when the flag is absent or is the last token.
+ */
+export function argValue(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  return idx === -1 ? undefined : process.argv[idx + 1];
+}
+
+/**
+ * Positive-integer value of `flag` read from `process.argv`; `fallback` when the
+ * flag is absent, has no value, or does not parse to a positive integer.
+ */
+export function parseIntArg(flag: string, fallback: number): number {
+  const raw = argValue(flag);
+  if (raw === undefined) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }

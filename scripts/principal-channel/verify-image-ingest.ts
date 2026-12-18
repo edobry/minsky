@@ -29,6 +29,7 @@ import { deflateSync } from "node:zlib";
 
 import { createDrivenSessionDriver } from "../../src/cockpit/principal-channel-driver";
 import { DrivenSessionRegistry } from "../../src/cockpit/driven-session-host";
+import { argValue } from "../lib/long-flag-args";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
@@ -141,11 +142,6 @@ const PROMPT =
 
 /** Colour words that count as recognizing magenta. */
 const ACCEPTED = ["magenta", "pink", "fuchsia", "purple"];
-
-function argValue(flag: string): string | undefined {
-  const index = process.argv.indexOf(flag);
-  return index === -1 ? undefined : process.argv[index + 1];
-}
 
 async function main(): Promise<void> {
   const cwd = argValue("--cwd") ?? process.cwd();

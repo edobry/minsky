@@ -47,6 +47,10 @@ import { readInput, writeOutput, findRepoRoot, deriveHookRepoRoot } from "./type
 import type { ToolHookInput } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
 import { recordGuardDenial } from "./two-strikes-record";
+import { ENV_VAR_RE, stripEnvVarAssignments, stripSurroundingQuotes } from "./command-shape";
+
+// Re-exported so existing importers (and the test suite) keep resolving these names here.
+export { stripEnvVarAssignments, stripSurroundingQuotes };
 
 /** This guard's fire-log identifier (mt#2597, evaluation-loop Phase 1). */
 const GUARD_NAME = "block-git-gh-cli";
@@ -752,25 +756,6 @@ export const ghDenials: DenialRule[] = [
 // Parsing logic (exported for tests)
 // ---------------------------------------------------------------------------
 
-// ENV_VAR_PREFIX matches leading `FOO=bar` assignments (possibly multiple).
-const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]*=\S*/;
-
-/**
- * Strip leading shell env-var assignments from a token list and return the
- * remaining tokens.
- *
- * e.g. ["FOO=bar", "BAZ=qux", "git", "status"] → ["git", "status"]
- */
-export function stripEnvVarAssignments(tokens: string[]): string[] {
-  let i = 0;
-  while (i < tokens.length) {
-    const token = tokens[i];
-    if (token === undefined || !ENV_VAR_RE.test(token)) break;
-    i++;
-  }
-  return tokens.slice(i);
-}
-
 /**
  * Quote-blind operator split — the original implementation, retained as the
  * fail-closed fallback for a command whose quotes do not balance (see
@@ -1002,23 +987,6 @@ const GH_API_VALUE_FLAGS = new Set([
   "--hostname",
   "--cache",
 ]);
-
-/**
- * Strip a single surrounding matched pair of single- or double-quotes from a
- * token. Needed because the upstream tokenizer is intentionally not quote-
- * aware (see splitOnShellOperators), so tokens like `"merge_method=merge"`
- * arrive with the quotes still on them.
- */
-export function stripSurroundingQuotes(token: string): string {
-  if (token.length >= 2) {
-    const first = token[0];
-    const last = token[token.length - 1];
-    if ((first === '"' || first === "'") && first === last) {
-      return token.slice(1, -1);
-    }
-  }
-  return token;
-}
 
 /**
  * Extract the HTTP method from `gh api` args. Defaults to "GET" when neither

@@ -525,3 +525,39 @@ export function nonFlagOperands(
 
   return operands;
 }
+
+/**
+ * Strip a single surrounding matched pair of single- or double-quotes from a
+ * token. Needed by guards whose tokenizer splits on whitespace without being
+ * quote-aware, so tokens like `"merge_method=merge"` arrive with the quotes
+ * still on them.
+ */
+export function stripSurroundingQuotes(token: string): string {
+  if (token.length >= 2) {
+    const first = token[0];
+    const last = token[token.length - 1];
+    if ((first === '"' || first === "'") && first === last) {
+      return token.slice(1, -1);
+    }
+  }
+  return token;
+}
+
+/** Matches a leading `FOO=bar` shell env-var assignment token. */
+export const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]*=\S*/;
+
+/**
+ * Strip leading shell env-var assignments from a token list and return the
+ * remaining tokens.
+ *
+ * e.g. ["FOO=bar", "BAZ=qux", "git", "status"] -> ["git", "status"]
+ */
+export function stripEnvVarAssignments(tokens: string[]): string[] {
+  let i = 0;
+  while (i < tokens.length) {
+    const token = tokens[i];
+    if (token === undefined || !ENV_VAR_RE.test(token)) break;
+    i++;
+  }
+  return tokens.slice(i);
+}
