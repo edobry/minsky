@@ -32,6 +32,7 @@ import {
 } from "@minsky/domain/tasks/githubBackendConfig";
 import { processCwd } from "@minsky/shared/process";
 import { makeProductionMissedReviewClient } from "./reviewer-watch-github-client";
+import { buildTokenProviderFromConfig } from "./watch-wiring";
 
 // ---------------------------------------------------------------------------
 // Constants & defaults
@@ -251,28 +252,6 @@ function productionWatchConfigDeps(): ResolveWatchConfigDeps {
   };
 }
 
-/** Build a TokenProvider from the project's standard configuration. */
-async function buildTokenProviderFromConfig(): Promise<{
-  tokenProvider: import("@minsky/domain/auth").TokenProvider;
-}> {
-  try {
-    const { getConfiguration } = await import("@minsky/domain/configuration/index");
-    const { createTokenProvider } = await import("@minsky/domain/auth");
-    const cfg = getConfiguration();
-    const userToken = cfg.github?.token ?? "";
-    const tokenProvider = createTokenProvider(cfg.github ?? {}, userToken);
-    return { tokenProvider };
-  } catch (err: unknown) {
-    const cause = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      "reviewer.watch requires Minsky configuration to be initialized. " +
-        "Run `minsky setup` (or the appropriate init step) before calling reviewer.watch.run / reviewer.watch.start. " +
-        `Cause: ${cause}`,
-      { cause: err instanceof Error ? err : new Error(String(err)) }
-    );
-  }
-}
-
 // ---------------------------------------------------------------------------
 // reviewer.watch.run
 // ---------------------------------------------------------------------------
@@ -351,7 +330,10 @@ export function registerReviewerWatchCommands(): void {
           productionWatchConfigDeps()
         );
 
-        const { tokenProvider } = await buildTokenProviderFromConfig();
+        const { tokenProvider } = await buildTokenProviderFromConfig(
+          "reviewer.watch",
+          "reviewer.watch.run / reviewer.watch.start"
+        );
         const client = makeProductionMissedReviewClient(tokenProvider);
         const operatorNotify = new SystemOperatorNotify();
         const dedupState = new MissedReviewDedupState();
@@ -391,7 +373,10 @@ export function registerReviewerWatchCommands(): void {
           ) ||
             DEFAULT_INTERVAL_MS);
 
-        const { tokenProvider } = await buildTokenProviderFromConfig();
+        const { tokenProvider } = await buildTokenProviderFromConfig(
+          "reviewer.watch",
+          "reviewer.watch.run / reviewer.watch.start"
+        );
         const client = makeProductionMissedReviewClient(tokenProvider);
         const operatorNotify = new SystemOperatorNotify();
         const dedupState = new MissedReviewDedupState();
