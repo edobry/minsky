@@ -1,6 +1,7 @@
 import { asc, eq, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import { getLoggableErrorSummary } from "../errors/index";
 import { tasksTable, taskSpecsTable } from "../storage/schemas/task-embeddings";
 import {
@@ -38,10 +39,7 @@ export type ProjectionDb = PostgresJsDatabase | Tx;
 
 const RENDERED_ITEM_RE = /^- #\d+ /gm;
 // Built from the heading constant, so the constant is escaped rather than trusted (PR #3752 R1).
-const TRANSFERS_HEADING_LINE_RE = new RegExp(
-  `^${TRANSFERS_HEADING.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`,
-  "m"
-);
+const TRANSFERS_HEADING_LINE_RE = new RegExp(`^${escapeRegExp(TRANSFERS_HEADING)}\\s*$`, "m");
 
 export async function readTransferLog(
   db: ProjectionDb,
