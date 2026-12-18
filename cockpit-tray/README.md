@@ -280,6 +280,11 @@ that daemon's own name — `Cockpit daemon: …`, `MCP daemon: …` and
 instruction like "the daemon entry → Restart" cannot send an operator to the
 wrong process.
 
+The dropdown groups each daemon's lines with its controls. Open Cockpit and
+Open in Browser come first. Then each daemon gets a block of its own, set off by
+separators: its status line, its uptime line (plus **Last build** for the
+cockpit), and its Start / Stop / Restart submenu. Quit comes last.
+
 The cockpit daemon's line shows one of:
 
 | Label                                                         | Meaning                                                                                                                                          | Remediation                                                                                                                                              |

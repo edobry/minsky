@@ -150,6 +150,42 @@ pub(crate) fn init_zoom_state(app: &tauri::App<Wry>) {
     app.manage(ZoomLevel(Mutex::new(1.0)));
 }
 
+/// One position in the tray dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuSlot {
+    OpenWindow,
+    OpenBrowser,
+    Separator,
+    Status(DaemonId),
+    /// The cockpit's Last build line.
+    Build,
+    Uptime(DaemonId),
+    /// The daemon's Start/Stop/Restart submenu.
+    Lifecycle(DaemonId),
+    Quit,
+}
+
+/// The dropdown's order. Each daemon's status and uptime lines sit directly
+/// above its own Start/Stop/Restart submenu, one group per daemon (mt#5422):
+/// with every status line in one block and every submenu in another, acting
+/// on a daemon meant reading its state in one place and finding its controls
+/// in another.
+fn menu_layout() -> Vec<MenuSlot> {
+    let mut slots = vec![MenuSlot::OpenWindow, MenuSlot::OpenBrowser];
+    for id in DaemonId::ALL {
+        slots.push(MenuSlot::Separator);
+        slots.push(MenuSlot::Status(id));
+        if id == DaemonId::Cockpit {
+            slots.push(MenuSlot::Build);
+        }
+        slots.push(MenuSlot::Uptime(id));
+        slots.push(MenuSlot::Lifecycle(id));
+    }
+    slots.push(MenuSlot::Separator);
+    slots.push(MenuSlot::Quit);
+    slots
+}
+
 /// Build the tray dropdown menu + macOS application menu and wire their event
 /// handlers. Registers `StatusMenuItem`, `BuildMenuItem`, and `UptimeMenuItem`
 /// as managed state so the supervisor loop (which runs on a separate OS
@@ -166,7 +202,6 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
     // supervisor is actually watching.
     let mut status_items = Vec::new();
     let mut uptime_items = Vec::new();
-    let mut status_lines = Vec::new();
     for id in DaemonId::ALL {
         let name = display_name_for(id);
         let status_item =
@@ -176,21 +211,18 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
         let uptime_item = MenuItemBuilder::with_id(uptime_menu_id(id), format!("{name} uptime: —"))
             .enabled(false)
             .build(app)?;
-        status_lines.push(status_item.clone());
-        status_lines.push(uptime_item.clone());
         status_items.push((id, status_item));
         uptime_items.push((id, uptime_item));
     }
     // The build line is cockpit-only and sits with the cockpit's own lines —
-    // between its status and uptime rows, where it has always been.
+    // between its status and uptime rows (see `menu_layout`).
     let build_item = MenuItemBuilder::with_id(BUILD_MENU_ID, "Last build: never")
         .enabled(false)
         .build(app)?;
     app.manage(BuildMenuItem(build_item.clone()));
-    status_lines.insert(1, build_item.clone());
     app.manage(DaemonMenuItems {
-        status: status_items,
-        uptime: uptime_items,
+        status: status_items.clone(),
+        uptime: uptime_items.clone(),
     });
     // Best-effort: request notification permission so build-failure
     // toasts can appear (mt#2306). Ignored if denied/unavailable.
@@ -202,7 +234,6 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
     };
     let open_window_item = MenuItemBuilder::with_id("open_window", open_window_label).build(app)?;
     let open_item = MenuItemBuilder::with_id("open", "Open in Browser").build(app)?;
-    let separator1 = tauri::menu::PredefinedMenuItem::separator(app)?;
     // Start/Stop/Restart PER DAEMON, grouped in a submenu named for it
     // (mt#3815). A flat list of six verbs would not say which daemon each
     // one acts on, and the ids the handler parses carry the daemon
@@ -216,29 +247,38 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
             MenuItemBuilder::with_id(lifecycle_menu_id("stop", id), "Stop").build(app)?;
         let restart_item =
             MenuItemBuilder::with_id(lifecycle_menu_id("restart", id), "Restart").build(app)?;
-        lifecycle_submenus.push(
+        lifecycle_submenus.push((
+            id,
             SubmenuBuilder::new(app, name)
                 .item(&start_item)
                 .item(&stop_item)
                 .item(&restart_item)
                 .build()?,
-        );
+        ));
     }
-    let separator2 = tauri::menu::PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Quit Cockpit Tray").build(app)?;
 
+    fn for_daemon<T>(items: &[(DaemonId, T)], id: DaemonId) -> &T {
+        &items
+            .iter()
+            .find(|(d, _)| *d == id)
+            .expect("every DaemonId::ALL entry has its menu items")
+            .1
+    }
     let mut menu_builder = MenuBuilder::new(app);
-    for item in &status_lines {
-        menu_builder = menu_builder.item(item);
+    for slot in menu_layout() {
+        menu_builder = match slot {
+            MenuSlot::OpenWindow => menu_builder.item(&open_window_item),
+            MenuSlot::OpenBrowser => menu_builder.item(&open_item),
+            MenuSlot::Separator => menu_builder.separator(),
+            MenuSlot::Status(id) => menu_builder.item(for_daemon(&status_items, id)),
+            MenuSlot::Build => menu_builder.item(&build_item),
+            MenuSlot::Uptime(id) => menu_builder.item(for_daemon(&uptime_items, id)),
+            MenuSlot::Lifecycle(id) => menu_builder.item(for_daemon(&lifecycle_submenus, id)),
+            MenuSlot::Quit => menu_builder.item(&quit_item),
+        };
     }
-    menu_builder = menu_builder
-        .item(&separator1)
-        .item(&open_window_item)
-        .item(&open_item);
-    for submenu in &lifecycle_submenus {
-        menu_builder = menu_builder.item(submenu);
-    }
-    let menu = menu_builder.item(&separator2).item(&quit_item).build()?;
+    let menu = menu_builder.build()?;
 
     let _tray = TrayIconBuilder::with_id("main")
         .tooltip("Minsky Cockpit")
@@ -771,6 +811,35 @@ mod tests {
                 "every lifecycle entry must carry the class word, got: {name}"
             );
         }
+    }
+
+    /// The whole dropdown, slot for slot, built independently of `menu_layout`
+    /// from `DaemonId::ALL` order: the Open items, one separated group per
+    /// daemon in registry order, then a separator and Quit (mt#5422). Asserting
+    /// the full sequence, rather than finding each group on its own, also
+    /// catches groups emitted out of registry order and a dropped header,
+    /// footer or separator.
+    #[test]
+    fn each_daemon_has_its_lines_and_controls_together() {
+        let mut expected = vec![MenuSlot::OpenWindow, MenuSlot::OpenBrowser];
+        for id in DaemonId::ALL {
+            expected.push(MenuSlot::Separator);
+            expected.push(MenuSlot::Status(id));
+            if id == DaemonId::Cockpit {
+                expected.push(MenuSlot::Build);
+            }
+            expected.push(MenuSlot::Uptime(id));
+            expected.push(MenuSlot::Lifecycle(id));
+        }
+        expected.push(MenuSlot::Separator);
+        expected.push(MenuSlot::Quit);
+        assert_eq!(menu_layout(), expected);
+        // The registry order itself, so the expectation above cannot drift with
+        // a reorder of `DaemonId::ALL` that nobody meant.
+        assert_eq!(
+            DaemonId::ALL,
+            [DaemonId::Cockpit, DaemonId::Mcp, DaemonId::Reviewer]
+        );
     }
 
     /// The exact names the operator picked — ask#9153, answered 2026-08-22:
