@@ -7,6 +7,7 @@
 
 import { readFileSync } from "fs";
 import { join } from "path";
+import { SchemaIndeterminateError } from "./schema-status";
 import {
   computeMigrationHash,
   resolvePgMigrationsFolder,
@@ -62,7 +63,7 @@ export function loadMigrationManifest(deps: LoadManifestDeps = {}): MigrationMan
 }
 
 /** Thrown when the database has no migration ledger table at all. */
-export class MigrationLedgerMissingError extends Error {
+export class MigrationLedgerMissingError extends SchemaIndeterminateError {
   constructor() {
     super(
       "the database has no migration ledger (drizzle.__drizzle_migrations), so which migrations " +

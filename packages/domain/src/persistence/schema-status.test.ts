@@ -4,6 +4,7 @@ import {
   APPLY_MIGRATIONS_COMMAND,
   SCHEMA_CURRENT_FRESH_MS,
   SCHEMA_NOT_CURRENT_FRESH_MS,
+  SchemaIndeterminateError,
   createSchemaStatusMonitor,
   type SchemaStatus,
 } from "./schema-status";
@@ -221,6 +222,43 @@ describe("createSchemaStatusMonitor", () => {
     expect((await h.read()).state).toBe("behind");
     expect(h.snapshot(false).state).toBe("behind");
     expect(h.changes).toEqual(["behind"]);
+  });
+
+  test("a current reading does not survive a refresh that finds the comparison impossible", async () => {
+    const h = harness([
+      async () => [],
+      async () => {
+        throw new SchemaIndeterminateError("the database has no migration ledger");
+      },
+    ]);
+
+    expect((await h.read()).state).toBe("current");
+    h.advance(SCHEMA_CURRENT_FRESH_MS);
+    const status = await h.read();
+    expect(status.state).toBe("unknown");
+    expect(status.state === "unknown" && status.reason).toContain("no migration ledger");
+    expect(h.changes).toEqual(["current", "unknown"]);
+  });
+
+  test("a current reading survives a refresh that merely failed to complete", async () => {
+    const h = harness([async () => [], fails("connection reset")]);
+
+    await h.read();
+    h.advance(SCHEMA_CURRENT_FRESH_MS);
+    expect((await h.read()).state).toBe("current");
+  });
+
+  test("a known behind survives a refresh that finds the comparison impossible", async () => {
+    const h = harness([
+      async () => ["0001_second"],
+      async () => {
+        throw new SchemaIndeterminateError("the database has no migration ledger");
+      },
+    ]);
+
+    await h.read();
+    h.advance(SCHEMA_NOT_CURRENT_FRESH_MS);
+    expect((await h.read()).state).toBe("behind");
   });
 
   test("with no earlier reading and reads not allowed, it says it did not check and issues no query", () => {

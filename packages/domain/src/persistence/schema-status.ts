@@ -62,6 +62,19 @@ export const SCHEMA_NOT_CURRENT_FRESH_MS = 30_000;
  */
 export const SCHEMA_READ_TIMEOUT_MS = 5_000;
 
+/**
+ * A read that COMPLETED and whose answer is that the comparison cannot be made
+ * (for example: the database has no migration ledger). Different from a read
+ * that failed to complete: this is an observation about the database, so it
+ * overrides an earlier `current`, which a mere timeout does not.
+ */
+export class SchemaIndeterminateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SchemaIndeterminateError";
+  }
+}
+
 export interface SchemaStatusMonitorDeps {
   /**
    * Reads the pending tags. Rejects when the comparison cannot be made. The
@@ -129,12 +142,18 @@ export function createSchemaStatusMonitor(deps: SchemaStatusMonitorDeps): Schema
       lastAttemptMs = nowMs();
       readStartedMs = undefined;
     };
-    const failed = (reason: string): void =>
+    const failed = (reason: string, observedIndeterminate = false): void =>
       finish(() => {
-        // A failed refresh does not erase what an earlier reading established:
-        // a known `behind` must not turn into `unknown` because the database
-        // stopped answering.
-        if (known) return;
+        // An earlier `behind` stands whatever happens to a refresh: it was
+        // established, and hiding it helps nobody. An earlier `current` stands
+        // through a refresh that merely did not complete (the database stopped
+        // answering), but not through one that completed and found the
+        // comparison impossible: that is new information about the database,
+        // and reporting `current` past it would pass a deploy check on a
+        // ledger that is gone.
+        if (known?.state === "behind") return;
+        if (known?.state === "current" && !observedIndeterminate) return;
+        known = undefined;
         failure = { state: "unknown", reason, checkedAt: stamp() };
         report(failure);
       });
@@ -168,7 +187,8 @@ export function createSchemaStatusMonitor(deps: SchemaStatusMonitorDeps): Schema
           failed(
             `could not compare migrations to the database: ${
               err instanceof Error ? err.message : String(err)
-            }`
+            }`,
+            err instanceof SchemaIndeterminateError
           )
       );
   };
