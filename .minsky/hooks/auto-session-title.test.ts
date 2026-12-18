@@ -345,6 +345,23 @@ describe("generated conversation titles (mt#5415)", () => {
     expect(consumeSessionTitle(sid, paths)).toBe(OWN_TASK_TITLE);
   });
 
+  test("a JSON null or non-object line is skipped and the next label still applies", () => {
+    const { sid, paths } = setup([promptRecord("hi")]);
+    writeFileSync(paths.label, `null\n5\n[1]\n${line("mt#100", "Own task")}`);
+    expect(consumeSessionTitle(sid, paths)).toBe(OWN_TASK_TITLE);
+  });
+
+  test("a generated title is not applied when the transcript cannot be read", () => {
+    const { sid, paths } = setup([promptRecord("hi")]);
+    writeFileSync(paths.label, generatedLine("Generated"));
+    const missing = { ...paths, transcript: `/tmp/mt5415-no-such-${sid}.jsonl` };
+    expect(consumeSessionTitle(sid, missing)).toBeNull();
+    const absent = { ...paths, transcript: undefined };
+    writeFileSync(paths.label, generatedLine("Generated"));
+    expect(consumeSessionTitle(sid, absent)).toBeNull();
+    expect(existsSync(paths.generatedMarker)).toBe(false);
+  });
+
   test("a generated title equal to the current title is not re-emitted", () => {
     const { sid, paths } = setup([promptRecord("hi"), titleRecord("Same")]);
     writeFileSync(paths.generatedMarker, "Same\n");

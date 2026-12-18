@@ -73,13 +73,16 @@ export function parseLabelFile(contents: string): ParsedLabelFile {
   for (const line of contents.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    let data: Partial<SessionLabel> & { conversationTitle?: unknown };
+    let parsed: unknown;
     try {
-      data = JSON.parse(trimmed) as typeof data;
+      parsed = JSON.parse(trimmed);
     } catch {
       // intentional-swallow: an unparseable line is not a label; the others still count
       continue;
     }
+    // `null`, a number or an array parses but is not a label.
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+    const data = parsed as Partial<SessionLabel> & { conversationTitle?: unknown };
     if (typeof data.taskId === "string" && typeof data.title === "string") {
       taskLabels.push({ taskId: data.taskId, title: data.title });
     } else if (typeof data.conversationTitle === "string" && data.conversationTitle.trim()) {
@@ -311,8 +314,11 @@ export function consumeSessionTitle(
 
   const generated = parsed.generatedTitles[parsed.generatedTitles.length - 1];
   if (!generated) return null;
-  if (state?.currentTitle?.trim() === generated) return null;
-  if (transcript !== null && readStartedTaskIds(transcript).size >= 2) return null;
+  // Unlike a task label, a generated title needs the transcript: without it
+  // neither a rename nor an orchestrating conversation can be ruled out.
+  if (transcript === null || state === null) return null;
+  if (state.currentTitle?.trim() === generated) return null;
+  if (readStartedTaskIds(transcript).size >= 2) return null;
 
   try {
     writeFileSync(generatedMarker, `${generated}\n`, "utf8");
