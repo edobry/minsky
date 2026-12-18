@@ -56,6 +56,7 @@ import {
 } from "../.minsky/hooks/transcript";
 import type { TranscriptLine } from "../.minsky/hooks/transcript";
 import { calibrationLogPath } from "../.minsky/hooks/dispatcher";
+import { argValue } from "./lib/long-flag-args";
 
 /**
  * Default resolves beside this script. Calibration logs are NOT tracked in git,
@@ -417,11 +418,6 @@ function nearbyPrTools(lines: TranscriptLine[], fireIndex: number): string[] {
   return [...seen];
 }
 
-function arg(name: string): string | undefined {
-  const i = process.argv.indexOf(name);
-  return i >= 0 ? process.argv[i + 1] : undefined;
-}
-
 /** Locate a session's transcript across the per-project directories. */
 function findTranscript(sessionId: string): string | null {
   if (!existsSync(PROJECTS_DIR)) return null;
@@ -584,15 +580,15 @@ function printTally(label: string, t: ReasonTally): void {
 }
 
 function main(): void {
-  const since = arg("--since") ?? "";
+  const since = argValue("--since") ?? "";
   // An UPPER bound, because this log is live and grows while you read it —
   // including with fires caused by the very session doing the measuring, whose
   // turns discuss PR outcomes by construction. Without `--until` a reported
   // figure cannot be reproduced later, and the run that produced it is part of
   // its own population.
-  const until = arg("--until") ?? "";
+  const until = argValue("--until") ?? "";
   const asJson = process.argv.includes("--json");
-  const logPath = arg("--log") ?? DEFAULT_LOG;
+  const logPath = argValue("--log") ?? DEFAULT_LOG;
 
   if (!existsSync(logPath)) {
     console.log(`SKIP: no calibration log at ${logPath}`);

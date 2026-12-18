@@ -42,7 +42,11 @@
 // the documented `bun scripts/...` invocation throws "tsyringe requires a reflect polyfill"
 // (mt#2768).
 import "reflect-metadata";
-import { parseIntFlag } from "./lib/backfill-common";
+import {
+  checkScopeMatch as checkScopeMatchShared,
+  parseIntFlag,
+  type ScopeMatchVerdict,
+} from "./lib/backfill-common";
 import { sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -110,10 +114,7 @@ export const BACKFILL_ASK_PROJECT_LOCK_NAME = "backfill-ask-project-ids";
 // Guards (pure — unit-tested)
 // ---------------------------------------------------------------------------
 
-export interface ScopeMatchVerdict {
-  ok: boolean;
-  message: string;
-}
+export type { ScopeMatchVerdict };
 
 /**
  * Compare the matched row count against the recorded baseline. Approval of an operation at one
@@ -126,24 +127,7 @@ export function checkScopeMatch(
   baseline: number = MEASURED_BASELINE,
   factor: number = SCOPE_DIVERGENCE_FACTOR
 ): ScopeMatchVerdict {
-  if (matched === 0) {
-    return { ok: true, message: "0 rows matched — already applied, or nothing to do." };
-  }
-  const upper = baseline * factor;
-  const lower = baseline / factor;
-  if (matched > upper || matched < lower) {
-    return {
-      ok: false,
-      message:
-        `STOP: matched ${matched} rows, but the recorded baseline is ${baseline} ` +
-        `(allowed ${Math.ceil(lower)}..${Math.floor(upper)} at ${factor}x). ` +
-        `Re-measure and re-confirm the scope before running --execute.`,
-    };
-  }
-  return {
-    ok: true,
-    message: `matched ${matched} rows, within ${factor}x of baseline ${baseline}.`,
-  };
+  return checkScopeMatchShared(matched, baseline, factor);
 }
 
 // ---------------------------------------------------------------------------

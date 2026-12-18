@@ -28,10 +28,8 @@
 // streamed line-by-line and its absence is reported as SKIPPED rather than
 // failing — a bare checkout has no fire log, and that is not a defect.
 
-import { createReadStream, existsSync } from "node:fs";
-import { createInterface } from "node:readline";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { fireLogPath, readFireLogCounts } from "./lib/fire-log";
 import { GUARD_REGISTRY } from "../.minsky/hooks/registry";
 import { INTERCEPTOR_DESCRIPTIONS } from "../.minsky/hooks/interceptor-descriptions";
 import {
@@ -51,34 +49,6 @@ import { buildCoordinateResolutionInput } from "./interceptor-coordinate-input";
  * used to live at this line was a drift hazard (PR #2914 R1).
  */
 const DELIBERATELY_UNAUTHORED = new Set(DELIBERATELY_UNAUTHORED_NAMES);
-
-function fireLogPath(): string {
-  const stateDir = process.env["MINSKY_STATE_DIR"] ?? join(homedir(), ".local", "state", "minsky");
-  return join(stateDir, "fire-log.jsonl");
-}
-
-/** Stream the fire log, collecting distinct `guardName` values. */
-async function readFireLogNames(path: string): Promise<Set<string>> {
-  const names = new Set<string>();
-  let malformed = 0;
-  const rl = createInterface({
-    input: createReadStream(path, { encoding: "utf8" }),
-    crlfDelay: Infinity,
-  });
-  for await (const line of rl) {
-    if (!line.trim()) continue;
-    try {
-      const record = JSON.parse(line) as { guardName?: unknown };
-      if (typeof record.guardName === "string") names.add(record.guardName);
-    } catch {
-      malformed++;
-    }
-  }
-  if (malformed > 0) {
-    process.stderr.write(`note: skipped ${malformed} unparseable fire-log line(s)\n`);
-  }
-  return names;
-}
 
 interface AuditResult {
   readonly fireLogPath: string;
@@ -103,7 +73,9 @@ async function audit(): Promise<AuditResult> {
   const fireLogRead = existsSync(path);
 
   const declared = new Set(INTERCEPTOR_DESCRIPTIONS.keys());
-  const fromLog = fireLogRead ? await readFireLogNames(path) : new Set<string>();
+  const fromLog = fireLogRead
+    ? new Set((await readFireLogCounts(path, { includeEmptyNames: true })).keys())
+    : new Set<string>();
   // Union, so a name in the log but not declared still gets audited rather than
   // dropped — the whole point of a fire-log-derived population.
   const population = fireLogRead ? new Set([...declared, ...fromLog]) : declared;

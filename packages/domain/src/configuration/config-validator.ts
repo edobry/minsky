@@ -10,6 +10,7 @@ import type { AIConfig } from "./schemas/ai";
 import type { GitHubConfig } from "./schemas/github";
 import type { BackendConfig } from "./schemas/backend";
 import { TaskBackend } from "./backend-detection";
+import { POSTGRES_URL_REGEX } from "./schemas/base";
 import { getErrorMessage } from "../schemas/error";
 
 import type { ValidationError, ValidationWarning, ValidationResult } from "./types";
@@ -267,7 +268,6 @@ export class DefaultConfigValidator implements ConfigValidator {
    */
   private isValidPostgresConnectionString(connectionString: string): boolean {
     // Basic validation for PostgreSQL connection string format
-    const postgresRegex = /^postgresql:\/\/[^:]+:[^@]+@[^:]+:\d+\/[^?]+(\?.*)?$/;
-    return postgresRegex.test(connectionString);
+    return POSTGRES_URL_REGEX.test(connectionString);
   }
 }
