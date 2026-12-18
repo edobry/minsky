@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { LocalTargetConfig } from "../config";
 import { resolveAdapter } from "../registry";
 import "./index";
-import { LocalDeploymentAdapter, LocalRestartRequiredError, type HealthFetcher } from "./adapter";
+import {
+  LocalDeploymentAdapter,
+  LocalRestartRequiredError,
+  LocalSchemaNotCurrentError,
+  type HealthFetcher,
+} from "./adapter";
 
 const START_COMMAND = "bun scripts/local-start.ts";
 const WORKING_DIRECTORY = "services/reviewer";
@@ -178,6 +183,70 @@ describe("LocalDeploymentAdapter.waitForLatestDeployment identity (mt#5327 revie
     );
     const err = await rejection(adapter.waitForLatestDeployment({ expectCommitSha: OTHER }));
     expect(err.message).toContain("does not report its commit");
+  });
+});
+
+describe("LocalDeploymentAdapter.waitForLatestDeployment schema status (mt#5388)", () => {
+  const FRESH = "2026-12-17T16:55:00.000Z";
+  const NOT_BEFORE = "2026-12-17T16:48:04Z";
+  const wait = (body: Record<string, unknown>, notBefore = NOT_BEFORE) =>
+    new LocalDeploymentAdapter(CONFIG, healthy({ commit: SHA, startedAt: FRESH, ...body }), NOW)
+      .waitForLatestDeployment({ notBefore })
+      .catch((e: unknown) => e);
+
+  test("pending migrations fail the wait, naming them and the command", async () => {
+    const err = await wait({
+      schema: { state: "behind", pending: 1, pendingTags: ["0122_new_table"] },
+    });
+    expect(err).toBeInstanceOf(LocalSchemaNotCurrentError);
+    expect((err as LocalSchemaNotCurrentError).kind).toBe("behind");
+    expect((err as Error).message).toContain("0122_new_table");
+    expect((err as Error).message).toContain("minsky persistence migrate --execute");
+  });
+
+  test("a schema the instance could not check fails the wait without telling anyone to migrate", async () => {
+    const err = await wait({ schema: { state: "unknown", reason: "ledger read timed out" } });
+    expect(err).toBeInstanceOf(LocalSchemaNotCurrentError);
+    expect((err as LocalSchemaNotCurrentError).kind).toBe("unknown");
+    expect((err as Error).message).toContain("ledger read timed out");
+    expect((err as Error).message).not.toContain("migrate --execute");
+    expect((err as Error).message).toContain("minsky persistence check");
+  });
+
+  test("a 200 from a daemon that is connected but not ready does not pass on a missing check", async () => {
+    // What the route emits when its readiness probe failed and it has no
+    // earlier reading: HTTP 200, `ready: false`, and an explicit `unknown`.
+    const err = await wait({
+      status: "ok",
+      ready: false,
+      schema: { state: "unknown", reason: "not checked: the database is not serving queries" },
+    });
+    expect(err).toBeInstanceOf(LocalSchemaNotCurrentError);
+  });
+
+  test("a current schema is returned", async () => {
+    expect(await wait({ schema: { state: "current" } })).toMatchObject({ status: "SUCCESS" });
+  });
+
+  test("an instance that reports no schema status is returned as before", async () => {
+    expect(await wait({})).toMatchObject({ status: "SUCCESS" });
+  });
+
+  test("a stale instance is told to restart, not to migrate", async () => {
+    const err = await wait(
+      { schema: { state: "behind", pending: 1, pendingTags: ["0122_new_table"] } },
+      "2026-12-17T16:58:00Z"
+    );
+    expect(err).toBeInstanceOf(LocalRestartRequiredError);
+  });
+
+  test("the status read does not report pending migrations as a failure", async () => {
+    const record = await new LocalDeploymentAdapter(
+      CONFIG,
+      healthy({ commit: SHA, startedAt: FRESH, schema: { state: "behind", pendingTags: [] } }),
+      NOW
+    ).getLatestDeploymentStatus();
+    expect(record.status).toBe("SUCCESS");
   });
 });
 
