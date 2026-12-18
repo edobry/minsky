@@ -650,6 +650,9 @@ export function writeOutput(output: HookOutput, deps?: WriteOutputInjection): vo
  * default the guard ships, so a future preference threshold gets a sane bound
  * for free rather than needing its own constant.
  */
+// Own copy by design: this file is in the self-containment closure (node stdlib only), so it
+// cannot import the shared one in the domain package's guard-events/fire-log-vocabulary module;
+// preference-override-multiple-agreement.test.ts holds the two equal.
 export const PREFERENCE_OVERRIDE_MAX_MULTIPLE = 10;
 
 /**
@@ -1353,4 +1356,53 @@ export function deriveHookRepoRoot(
   fs: MergeDetectFs = DEFAULT_FS
 ): string {
   return findRepoRoot(startDir, fs);
+}
+
+/**
+ * Encode a project directory path into a stable directory name. Mirrors the
+ * Claude Code harness convention (replace `/` with `-`) so multiple hooks
+ * keying off the same project share a consistent encoding.
+ */
+export function encodeProjectDir(absPath: string): string {
+  return absPath.replace(/[/\\]/g, "-").replace(/^-/, "");
+}
+
+/** Humanize a duration in ms to a compact "Nm" / "Nh" / "Nd" string (floored, min "0m"). */
+export function formatAge(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "unknown";
+  const mins = Math.floor(ms / 60000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+/**
+ * The branch's diff against its merge-base with main.
+ *
+ * `main...HEAD` (three dots), not `main..HEAD`: the two-dot form re-reports
+ * every change main has made since the branch diverged, which would make a
+ * diff-reading scan fire on content this PR never touched.
+ */
+export function readBranchDiff(repoRoot: string): { text: string; failed?: string } {
+  const res = execWithPath(["git", "diff", "main...HEAD"], { cwd: repoRoot, timeout: 10_000 });
+  if (res.timedOut) return { text: "", failed: "git diff timed out" };
+  if (res.exitCode !== 0) {
+    // git's stderr on a failed `diff` is ASCII diagnostic text (ref names,
+    // "unknown revision"), and this only ever reaches a calibration record.
+    // eslint-disable-next-line custom/no-unsafe-string-truncation -- known-ASCII, see above
+    const detail = res.stderr.trim().slice(0, 200);
+    return { text: "", failed: `git diff exited ${res.exitCode}: ${detail}` };
+  }
+  return { text: res.stdout };
+}
+
+/**
+ * The /tmp file where `typecheck-on-edit` records project roots for
+ * `typecheck-on-stop` to check. Keyed by session id and (for a subagent) agent id.
+ */
+export function typecheckRootsStateFile(sessionId: string, agentId: string | undefined): string {
+  return agentId
+    ? `/tmp/claude-typecheck-roots-${sessionId}-${agentId}.txt`
+    : `/tmp/claude-typecheck-roots-${sessionId}-main.txt`;
 }

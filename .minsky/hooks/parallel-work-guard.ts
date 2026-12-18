@@ -1,13 +1,4 @@
 #!/usr/bin/env bun
-/* eslint-disable max-lines -- mt#5081's fire-log instrumentation tipped this file from ~1495
- * to 1505 ESLint-counted (comments/blanks excluded) lines, past the 1500 error threshold — the
- * same shape as `src/hooks/pre-commit.ts` under mt#3613. The addition is already at its floor:
- * one shared `makeRecordAndExit` closure, the two `runTasksCreateGuard` call sites reading its
- * returned decision, and the override-field construction moved OUT to
- * `parallel-work-guard-overrides.ts`. What remains over the line is the file's pre-existing
- * bulk. The inventory (`docs/architecture/hook-module-inventory.md`) classifies this module
- * `movable` with extraction units `findOverlappingFiles` / `checkOpenPrs`, so decomposition is
- * owned by mt#4374's extraction waves, not by an instrumentation task. */
 // PreToolUse hook: block mcp__minsky__session_start — or mcp__minsky__tasks_dispatch in
 // existing-task mode (a `taskId` param present, mt#2657 R3 fix) — when parallel work is
 // detected.
@@ -56,6 +47,7 @@
 
 import { readInput, writeOutput, execWithPath } from "./types";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
+import { parseGitHubRemoteUrl } from "./pr-context";
 import type { ToolHookInput } from "./types";
 import type { FireLogDecision } from "./fire-log";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
@@ -1730,49 +1722,6 @@ export function resolveInScopeFiles(
 // ---------------------------------------------------------------------------
 // Repo derivation
 // ---------------------------------------------------------------------------
-
-/**
- * Parse an `owner/repo` slug out of a GitHub remote URL. Returns null if the
- * URL doesn't look like a GitHub remote.
- *
- * Supports these forms:
- *   - SCP-style SSH:         `git@github.com:owner/repo[.git]`
- *   - URL-style SSH:         `ssh://[git@]github.com/owner/repo[.git]`
- *   - SSH with port:         `ssh://git@github.com:22/owner/repo[.git]`
- *   - git+ssh prefix:        `git+ssh://git@github.com/owner/repo.git`
- *   - HTTPS plain:           `https://github.com/owner/repo[.git][/]`
- *   - HTTPS with creds:      `https://token@github.com/owner/repo[.git]`
- *
- * Pure function — no I/O.
- */
-export function parseGitHubRemoteUrl(url: string): string | null {
-  const trimmed = url.trim();
-
-  // SCP-style SSH: git@github.com:owner/repo[.git]
-  const sshMatch = trimmed.match(/^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/);
-  if (sshMatch) {
-    return sshMatch[1] ?? null;
-  }
-
-  // URL-style SSH (with optional port): ssh://[git@]github.com[:port]/owner/repo[.git][/]
-  // Also handles git+ssh:// prefix
-  const sshUrlMatch = trimmed.match(
-    /^(?:git\+)?ssh:\/\/(?:[^@]+@)?github\.com(?::\d+)?\/([^/]+\/[^/]+?)(?:\.git)?\/?$/
-  );
-  if (sshUrlMatch) {
-    return sshUrlMatch[1] ?? null;
-  }
-
-  // HTTPS form (with optional embedded credentials): https://[token@]github.com/owner/repo[.git][/]
-  const httpsMatch = trimmed.match(
-    /^https:\/\/(?:[^@]+@)?github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/
-  );
-  if (httpsMatch) {
-    return httpsMatch[1] ?? null;
-  }
-
-  return null;
-}
 
 /**
  * Derive the GitHub `owner/repo` slug from the `origin` remote of the given

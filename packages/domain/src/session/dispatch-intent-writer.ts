@@ -8,21 +8,16 @@
  * (`src/adapters/shared/commands/tasks/dispatch-command.ts`) whenever a
  * dispatch declares `intent: "read-only"`.
  *
- * DUPLICATES (does not cross-import) `.minsky/hooks/dispatch-intent-
- * store.ts`'s record shape + state-dir resolution + append + sanitize
- * logic (the store LOCK is not duplicated — see below). This is the established pattern for `src/` <-> `.minsky/
- * hooks/` boundary crossings — see `src/mcp/guard-health-tracker.ts`'s
- * header comment for the documented precedent and rationale: the root
- * `tsconfig.json`'s `include` does not cover `.minsky/`, and `.minsky/
- * hooks/` is deliberately self-contained (its own SPEC.md invariant: hooks
- * keep working even when the main codebase has type errors) — so a direct
- * import in either direction is both impossible (types) and undesirable
- * (couples the self-contained hooks tree to the main build). The on-disk
- * JSON schema (`{ declarations: [...] }`) is the shared contract; keep this
- * module's record shape in sync with the hooks-tree copy by convention, not
- * import. The lock is the exception: it is imported from
- * `@minsky/shared/sync-file-lock` (node stdlib only), the same module the
- * hooks-tree stores use (mt#3651).
+ * This module does NOT import `.minsky/hooks/dispatch-intent-store.ts`
+ * (the root `tsconfig.json`'s `include` does not cover `.minsky/`), but it
+ * shares one definition with it of everything that has a shared home: the
+ * declaration record, `MAX_REASON_LENGTH` and `sanitizeReason` come from
+ * `../detectors/dispatch-intent-gate` (mt#4374, mt#4414), the state dir from
+ * `@minsky/shared/paths`, and the lock from `@minsky/shared/sync-file-lock`
+ * (mt#3651). What survives as a parallel implementation is the append
+ * read-modify-write itself and the shape filter `isWellFormedDeclaration`
+ * (see its comment). The on-disk JSON schema (`{ declarations: [...] }`)
+ * is the contract between the two.
  *
  * PR #2033 R1 NON-BLOCKING #5: this module's fs access is unified behind
  * ONE injected `DispatchIntentWriterFsDeps` shape (read + write + mkdir),
@@ -37,39 +32,37 @@
  * module's own hooks-tree twin, `withDispatchIntentStoreLock`) — all of them
  * delegate to `@minsky/shared/sync-file-lock` rather than keep a copy.
  *
- * Only the WRITE path is duplicated here — READ + MATCH logic
- * (`findLiveReadOnlyDeclaration`) lives exclusively in the hooks-tree copy,
- * since the guard is the only reader.
+ * Only the WRITE path lives here — the READ + MATCH logic
+ * (`readDispatchIntentStore`, `findLiveReadOnlyDeclaration`) is used only by
+ * the guard, in the hooks tree and the gate module.
  *
- * @see .minsky/hooks/dispatch-intent-store.ts — the hooks-tree's copy (source of truth for the on-disk schema)
+ * @see .minsky/hooks/dispatch-intent-store.ts — the hooks-tree's store (reader + its own append)
+ * @see packages/domain/src/detectors/dispatch-intent-gate.ts — the shared record + sanitizer
  * @see packages/shared/src/sync-file-lock.ts — the lock this module delegates to
  * @see mt#2865 — tracking task
  */
 
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { readTextFileSync } from "@minsky/shared/fs";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import {
   defaultSyncFileLockDeps,
   withSyncFileLock,
   type SyncFileLockDeps,
 } from "@minsky/shared/sync-file-lock";
+import {
+  MAX_REASON_LENGTH,
+  sanitizeReason,
+  type DispatchIntent,
+  type DispatchIntentDeclaration,
+} from "../detectors/dispatch-intent-gate";
+
+// Re-exported so existing importers of this module keep their import path.
+export type { DispatchIntent, DispatchIntentDeclaration };
+export { MAX_REASON_LENGTH, sanitizeReason };
 
 const DISPATCH_INTENT_STORE_FILENAME = "dispatch-intents.json";
-
-/** Mirrors `.minsky/hooks/dispatch-intent-store.ts`'s `DispatchIntent`. */
-export type DispatchIntent = "read-only" | "implementation";
-
-/** Mirrors `.minsky/hooks/dispatch-intent-store.ts`'s `DispatchIntentDeclaration`. */
-export interface DispatchIntentDeclaration {
-  sessionId: string;
-  intent: DispatchIntent;
-  issuedAt: string;
-  ttlMs: number;
-  issuedBy?: string;
-  reason?: string;
-}
 
 /**
  * Default declaration lifetime: 30 minutes. Matches the ADR-028 D5
@@ -80,37 +73,9 @@ export interface DispatchIntentDeclaration {
  */
 export const DEFAULT_DISPATCH_INTENT_TTL_MS = 30 * 60 * 1000;
 
-/**
- * Cap on `reason`'s persisted length — mirrors `.minsky/hooks/dispatch-
- * intent-store.ts`'s `MAX_REASON_LENGTH` exactly (PR #2033 R1 BLOCKING #2).
- */
-export const MAX_REASON_LENGTH = 300;
-
-/**
- * Sanitize a `reason` value for storage — mirrors `.minsky/hooks/dispatch-
- * intent-store.ts`'s `sanitizeReason` exactly: collapse CR/LF sequences to
- * a single space, trim, cap to `MAX_REASON_LENGTH`. Returns `undefined`
- * for an absent/empty/whitespace-only input.
- */
-export function sanitizeReason(reason: string | undefined): string | undefined {
-  if (reason === undefined) return undefined;
-  const collapsed = reason.replace(/[\r\n]+/g, " ").trim();
-  if (collapsed.length === 0) return undefined;
-  return collapsed.length > MAX_REASON_LENGTH ? collapsed.slice(0, MAX_REASON_LENGTH) : collapsed;
-}
-
-/** Mirrors `.minsky/hooks/dispatch-intent-store.ts`'s `getStateDir()` exactly. */
-function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
-}
-
 /** Absolute path to the shared dispatch-intent store file. */
 export function getDispatchIntentStorePath(): string {
-  return path.join(getStateDir(), DISPATCH_INTENT_STORE_FILENAME);
+  return path.join(getMinskyStateDirWithOverride(), DISPATCH_INTENT_STORE_FILENAME);
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +100,10 @@ const defaultFsDeps: DispatchIntentWriterFsDeps = {
   },
 };
 
+// Shape-only filter, deliberately separate from the hook store's
+// `validateDeclaration`: that one also checks `intent` and rewrites `reason`
+// through `sanitizeReason` on read, whereas this writer must re-serialize the
+// surviving records verbatim (byte-identical on-disk JSON).
 function isWellFormedDeclaration(d: unknown): d is DispatchIntentDeclaration {
   if (!d || typeof d !== "object") return false;
   const rec = d as Record<string, unknown>;

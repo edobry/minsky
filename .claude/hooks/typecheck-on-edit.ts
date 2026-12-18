@@ -12,7 +12,13 @@
 
 import os from "os";
 import { appendFileSync } from "fs";
-import { readInput, writeOutput, execSync, resolveTsgoBinary } from "./types";
+import {
+  readInput,
+  writeOutput,
+  execSync,
+  resolveTsgoBinary,
+  typecheckRootsStateFile,
+} from "./types";
 import type { ToolHookInput } from "./types";
 
 const input = await readInput<ToolHookInput>();
@@ -47,9 +53,7 @@ if (filePath.startsWith(sessionsDir)) {
 
 // Track this project root for Stop/SubagentStop to find later.
 // State file is keyed by session_id and (if subagent) agent_id.
-const stateFile = agentId
-  ? `/tmp/claude-typecheck-roots-${sessionId}-${agentId}.txt`
-  : `/tmp/claude-typecheck-roots-${sessionId}-main.txt`;
+const stateFile = typecheckRootsStateFile(sessionId, agentId);
 
 appendFileSync(stateFile, `${projectRoot}\n`);
 

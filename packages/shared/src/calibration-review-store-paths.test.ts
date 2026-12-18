@@ -19,16 +19,25 @@ import { projectStateKey as streamProjectStateKey } from "@minsky/domain/guard-e
 
 const REPO = "/Users/someone/Projects/minsky";
 
-describe("projectStateKey agrees with the streams' key (mt#4880)", () => {
-  test("byte-identical to the copy the calibration streams resolve through", () => {
-    // The whole point of moving these stores is that a watermark INDEXES the
-    // calibration logs. If this key diverged from `ingest-runtime.ts`'s, the store
-    // would land beside a DIFFERENT project's logs — with no error anywhere, which
-    // is the class of silent mis-resolution mt#4748's own docblocks keep warning
-    // about. Pinned against the real other implementation, not a fixture.
-    for (const root of [REPO, "/tmp/x", "/", "/a/b/c/d/e"]) {
-      expect(projectStateKey(root), root).toBe(streamProjectStateKey(root));
+describe("projectStateKey golden values (mt#4921)", () => {
+  test("pins the algorithm to literal outputs computed before consolidation", () => {
+    // There is one definition now, so there is nothing to agree WITH — the risk is the
+    // algorithm itself changing, which would re-home every project's calibration streams
+    // and stores with no error anywhere (the mt#4811 shape). These literals were
+    // computed from the pre-consolidation implementation: sha256(root) hex, first 16.
+    const golden: Array<[string, string]> = [
+      ["/", "8a5edab282632443"],
+      ["/Users/x/repo", "d75ff965f763ef51"],
+      ["/tmp/a b", "f5b673de85cff1a8"],
+      ["C:\\\\proj", "55ee51603fb4e919"],
+    ];
+    for (const [root, key] of golden) {
+      expect(projectStateKey(root), root).toBe(key);
     }
+  });
+
+  test("the stream reader's re-export is the same function", () => {
+    expect(streamProjectStateKey).toBe(projectStateKey);
   });
 
   test("is a 16-char hex prefix, and distinct roots do not collide", () => {

@@ -34,6 +34,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
+import { TypeBadge } from "../components/MemoryTypeBadge";
 import type {
   MemoryRecord,
   MemoryType,
@@ -56,6 +57,7 @@ import {
 } from "../components/ui/select";
 import { Checkbox } from "../components/ui/checkbox";
 import { Button } from "../components/ui/button";
+import { PaginationBar } from "../components/PaginationBar";
 import {
   Dialog,
   DialogContent,
@@ -238,24 +240,8 @@ function absoluteIso(date: Date | string): string {
 // Type badge
 // ---------------------------------------------------------------------------
 
-const TYPE_BADGE: Record<MemoryType, string> = {
-  user: "bg-primary/20 text-primary",
-  feedback: "bg-amber-500/20 text-amber-500",
-  project: "bg-emerald-500/20 text-emerald-500",
-  reference: "bg-muted text-muted-foreground",
-};
-
-function TypeBadge({ type }: { type: MemoryType }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center px-1.5 py-0.5 rounded text-xs capitalize flex-shrink-0",
-        TYPE_BADGE[type]
-      )}
-    >
-      {type}
-    </span>
-  );
+function RowTypeBadge({ type }: { type: MemoryType }) {
+  return <TypeBadge type={type} className="inline-flex items-center flex-shrink-0" />;
 }
 
 // ---------------------------------------------------------------------------
@@ -970,7 +956,7 @@ function MemoriesRowItem({
         {row.shortId ?? "—"}
       </span>
       <div className="flex-1 min-w-0 flex items-center gap-2">
-        <TypeBadge type={row.type} />
+        <RowTypeBadge type={row.type} />
         <div className="min-w-0 flex-1">
           <div className="text-body truncate" title={row.name}>
             {displayName}
@@ -1016,62 +1002,6 @@ function MemoriesRowItem({
         ))}
         {overflow > 0 && <span className="text-muted-foreground text-[10px]">+{overflow}</span>}
       </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Pagination
-// ---------------------------------------------------------------------------
-
-function MemoriesPaginationBar({
-  page,
-  pageCount,
-  pageSize,
-  filteredCount,
-  disabled,
-  onPage,
-}: {
-  page: number;
-  pageCount: number;
-  pageSize: number;
-  filteredCount: number;
-  /** True while search mode is active — server-mode paging is list-only. */
-  disabled: boolean;
-  onPage: (p: number) => void;
-}) {
-  return (
-    <div className="flex items-center justify-between pt-2 mt-1 border-t border-border">
-      <span className="text-small text-muted-foreground tabular-nums">
-        {formatRange(page, pageSize, filteredCount)}
-      </span>
-      {!disabled && pageCount > 1 && (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1}
-            className="h-6 px-2 text-xs"
-            aria-label="Previous page"
-          >
-            ←
-          </Button>
-          <span className="text-small text-muted-foreground px-1 tabular-nums">
-            {page} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount}
-            className="h-6 px-2 text-xs"
-            aria-label="Next page"
-          >
-            →
-          </Button>
-        </div>
-      )}
     </div>
   );
 }
@@ -1326,13 +1256,16 @@ function MemoriesListInner({
               onToggleSelected={toggleSelected}
             />
           ))}
-          <MemoriesPaginationBar
+          <PaginationBar
             page={controls.page}
             pageCount={controls.pageCount}
-            pageSize={controls.pageSize}
-            filteredCount={controls.filteredCount}
-            disabled={isSearching}
             onPage={controls.setPage}
+            label={formatRange(controls.page, controls.pageSize, controls.filteredCount)}
+            spacingClassName="pt-2 mt-1"
+            textClassName="text-small"
+            labelClassName="tabular-nums"
+            // Server-mode paging is list-only: hide the controls while search is active.
+            controlsHidden={isSearching}
           />
         </div>
       )}

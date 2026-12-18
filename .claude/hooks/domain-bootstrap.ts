@@ -144,3 +144,12 @@ export function describeProviderResolutionFailure(failure: {
 }): string {
   return `persistence provider unavailable: ${failure.errorClass}: ${failure.error}`;
 }
+
+/**
+ * Escape SQL `LIKE` metacharacters (`\`, `%`, `_`) so a token containing `_`
+ * (snake_case identifiers, output labels) does not over-match as a wildcard.
+ * Shared by the hooks that probe the task-spec corpus with `LIKE`.
+ */
+export function escapeLike(token: string): string {
+  return token.replace(/([\\%_])/g, "\\$1");
+}

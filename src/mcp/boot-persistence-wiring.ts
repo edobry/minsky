@@ -41,15 +41,41 @@ export type WiringAttemptOutcome = boolean | { failed: string };
 export type BootWiringStates = ReadonlyMap<string, BootWiringState>;
 
 const states = new Map<string, BootWiringState>();
+/** Why a site is `failed`; absent for every other state. */
+const failureReasons = new Map<string, string>();
 
 /** Snapshot of every registered site's state. */
 export function getBootWiringStates(): BootWiringStates {
   return new Map(states);
 }
 
+/** A site that is not live, as `/health` reports it. */
+export interface BootWiringIssue {
+  site: string;
+  state: "pending" | "failed";
+  /** Present for `failed` only. */
+  reason?: string;
+}
+
+/**
+ * Every registered site whose state is not `wired`, in registration order.
+ * Empty when all sites are live, which is what keeps `/health` quiet then.
+ */
+export function getBootWiringIssues(): BootWiringIssue[] {
+  const issues: BootWiringIssue[] = [];
+  for (const [site, state] of states) {
+    if (state === "wired") continue;
+    const reason = failureReasons.get(site);
+    // `!== undefined`, not truthiness: a recorded empty reason is still a reason.
+    issues.push({ site, state, ...(state === "failed" && reason !== undefined ? { reason } : {}) });
+  }
+  return issues;
+}
+
 /** Test-only: forget every recorded site. */
 export function resetBootWiringStatesForTests(): void {
   states.clear();
+  failureReasons.clear();
 }
 
 /**
@@ -84,6 +110,7 @@ export async function wireOnPersistence(
   };
 
   states.set(name, "pending");
+  failureReasons.delete(name);
 
   let inFlight = false;
   let recoveryQueued = false;
@@ -102,6 +129,7 @@ export async function wireOnPersistence(
         const outcome = await run();
         if (typeof outcome === "object") {
           states.set(name, "failed");
+          failureReasons.set(name, outcome.failed);
           unsubscribe();
           log.warn(`[mt#5325] ${name} could not be activated; not retrying`, {
             reason: outcome.failed,

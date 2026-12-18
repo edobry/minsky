@@ -28,7 +28,7 @@
 // Must precede any import that reaches tsyringe (the persistence factory does).
 import "reflect-metadata";
 import { extractChangedOutputLabels } from "../.minsky/hooks/output-label-tokens";
-import { escapeLike } from "../.minsky/hooks/stale-signal-sweep";
+import { escapeLike } from "../.minsky/hooks/domain-bootstrap";
 import {
   findUnrenderedResultFields,
   type UnrenderedField,

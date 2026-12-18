@@ -1,7 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
   parseProdStateCache,
-  formatAge,
   formatProdState,
   PROD_STATE_STALENESS_MS,
   PROD_STATE_ESCALATION_MS,
@@ -53,22 +52,6 @@ describe("parseProdStateCache", () => {
         JSON.stringify({ ledgerRows: "48", latestAppliedAtMs: null, checkedAt: "x" })
       )
     ).toBeNull();
-  });
-});
-
-describe("formatAge", () => {
-  test.each([
-    [5 * 60000, "5m"],
-    [90 * 60000, "1h"],
-    [49 * 3600000, "2d"],
-    [0, "0m"],
-  ] as const)("%i ms -> %s", (ms, expected) => {
-    expect(formatAge(ms)).toBe(expected);
-  });
-
-  test("negative/NaN -> unknown", () => {
-    expect(formatAge(-1)).toBe("unknown");
-    expect(formatAge(NaN)).toBe("unknown");
   });
 });
 

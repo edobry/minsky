@@ -7,7 +7,6 @@ import {
   buildWarning,
   decideAndUpdate,
   detectStaleness,
-  encodeProjectDir,
   MAX_FILES_LISTED,
   OPT_OUT_ENV,
   readBaseline,
@@ -135,22 +134,6 @@ function makeFs(initial: Record<string, InMemoryEntry> = {}): FsDeps & {
     },
   };
 }
-
-// ---------------------------------------------------------------------------
-// encodeProjectDir
-// ---------------------------------------------------------------------------
-
-describe("encodeProjectDir", () => {
-  test("replaces forward slashes with dashes and strips leading dash", () => {
-    expect(encodeProjectDir("/Users/edobry/Projects/minsky")).toBe("Users-edobry-Projects-minsky");
-  });
-
-  test("replaces backslashes with dashes (Windows-style paths)", () => {
-    expect(encodeProjectDir("C:\\Users\\edobry\\Projects\\minsky")).toBe(
-      "C:-Users-edobry-Projects-minsky"
-    );
-  });
-});
 
 // ---------------------------------------------------------------------------
 // resolveBaselinePath

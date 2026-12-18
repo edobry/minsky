@@ -30,10 +30,8 @@ import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { requireSqlDatabase } from "./resolve-sql-database";
-import { ARTIFACT_TYPES } from "@minsky/domain/provenance/types";
+import { artifactLookupParameters } from "./artifact-lookup-params";
 import type { ArtifactType } from "@minsky/domain/provenance/types";
-
-const artifactTypeSchema = z.enum(ARTIFACT_TYPES);
 
 /**
  * Register all provenance-related shared commands.
@@ -54,18 +52,7 @@ export function registerProvenanceCommands(
     category: CommandCategory.PROVENANCE,
     name: "get",
     description: "Look up the provenance record for a specific artifact by ID and type.",
-    parameters: {
-      artifactId: {
-        schema: z.string(),
-        description: "The artifact identifier (e.g. PR number as string, commit SHA)",
-        required: true,
-      },
-      artifactType: {
-        schema: artifactTypeSchema,
-        description: `Type of artifact. One of: ${ARTIFACT_TYPES.join(", ")}`,
-        required: true,
-      },
-    },
+    parameters: artifactLookupParameters,
     async execute(params, context) {
       const { artifactId, artifactType } = params;
 

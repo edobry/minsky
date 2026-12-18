@@ -7,7 +7,6 @@ import {
   formatBlockMessage,
   formatRecentlyMergedAdvisory,
   runParallelWorkChecks,
-  parseGitHubRemoteUrl,
   isOwnBranch,
   detectDefaultBranch,
   isAppendOnlyToJsonArrays,
@@ -18,6 +17,7 @@ import {
   type ParallelWorkCheckDeps,
   type ParallelWorkCollision,
 } from "./parallel-work-guard";
+import { parseGitHubRemoteUrl } from "./pr-context";
 import type { ToolHookInput } from "./types";
 
 // mt#2811 (PR #1953 review 4708851338 R1 — max-lines): the extractor

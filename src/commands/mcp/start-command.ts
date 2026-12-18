@@ -63,7 +63,7 @@ import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service"
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { EventEmitterWithTryEmit } from "@minsky/domain/events/emitter";
 import { isEnrichmentEnabled } from "../../mcp/middleware/memory-enrichment";
-import { runWhenPersistenceLive } from "../../mcp/boot-persistence-wiring";
+import { getBootWiringIssues, runWhenPersistenceLive } from "../../mcp/boot-persistence-wiring";
 import {
   type InstructionsBundleHolder,
   type OAuthProviderRef,
@@ -778,7 +778,8 @@ async function startHttpServer(
       new Date().toISOString(),
       readiness,
       getPgRetryCounters(),
-      runtimeIdentity
+      runtimeIdentity,
+      getBootWiringIssues()
     );
     res.status(health.statusCode).json(health.body);
   });

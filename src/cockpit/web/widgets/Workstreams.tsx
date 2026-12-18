@@ -19,10 +19,12 @@ import { useState, useCallback, useMemo, useId } from "react";
 import { Link } from "react-router-dom";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
+import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
-import { statusStyle, type TaskStatus } from "../lib/status-colors";
+import { type TaskStatus } from "../lib/status-colors";
+import { TaskStatusBadge } from "../components/TaskStatusBadge";
 import {
   streamHealth,
   STREAM_HEALTH_RANK,
@@ -123,22 +125,6 @@ const DEFAULT_FILTERS: WorkstreamFilters = {
   status: "all",
   minActiveChildren: "0",
 };
-
-// ---------------------------------------------------------------------------
-// Status badge
-// ---------------------------------------------------------------------------
-
-function StatusBadge({ status }: { status: TaskStatus }) {
-  const s = statusStyle(status);
-  return (
-    <span
-      className="text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0"
-      style={{ background: s.background, color: s.color, border: `1px solid ${s.border}` }}
-    >
-      {status}
-    </span>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Chevron icon component
@@ -320,58 +306,6 @@ function WorkstreamsControlBar({
 }
 
 // ---------------------------------------------------------------------------
-// Pagination bar
-// ---------------------------------------------------------------------------
-
-interface PaginationBarProps {
-  page: number;
-  pageCount: number;
-  filteredCount: number;
-  totalCount: number;
-  onPage: (p: number) => void;
-}
-
-function PaginationBar({ page, pageCount, filteredCount, totalCount, onPage }: PaginationBarProps) {
-  if (pageCount <= 1 && filteredCount === totalCount) return null;
-  return (
-    <div className="flex items-center justify-between pt-3 mt-2 border-t border-border">
-      <span className="text-xs text-muted-foreground">
-        {filteredCount === totalCount
-          ? `${totalCount} workstream${totalCount === 1 ? "" : "s"}`
-          : `${filteredCount} of ${totalCount} shown`}
-      </span>
-      {pageCount > 1 && (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1}
-            className="h-6 px-2 text-xs"
-            aria-label="Previous page"
-          >
-            ←
-          </Button>
-          <span className="text-xs text-muted-foreground px-1 tabular-nums">
-            {page} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount}
-            className="h-6 px-2 text-xs"
-            aria-label="Next page"
-          >
-            →
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Workstream card component
 // ---------------------------------------------------------------------------
 
@@ -457,7 +391,7 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
               to={`/tasks/${encodeURIComponent(child.id)}`}
               className="flex items-center gap-2 py-1.5 border-b border-border last:border-0 hover:bg-muted/30 transition-colors rounded-sm"
             >
-              <StatusBadge status={child.status} />
+              <TaskStatusBadge status={child.status} className="text-xs flex-shrink-0" />
               <span className="text-xs font-mono text-muted-foreground flex-shrink-0">
                 {child.id}
               </span>
@@ -722,9 +656,11 @@ function WorkstreamsInner({ workstreams }: { workstreams: WorkstreamCard[] }) {
           <PaginationBar
             page={page}
             pageCount={pageCount}
-            filteredCount={filteredCount}
-            totalCount={totalCount}
             onPage={setPage}
+            label={formatCountLabel("workstream", filteredCount, totalCount)}
+            spacingClassName="pt-3 mt-2"
+            textClassName="text-xs"
+            hidden={pageCount <= 1 && filteredCount === totalCount}
           />
         </div>
       )}

@@ -40,7 +40,7 @@
 // @see feedback_skill_copy_staleness_in_running_sessions — bridge memory
 // @see memory record b0b056f8-7fb8-493d-8cda-0945488b086d — synthesis frame
 
-import { readInput, writeOutput, findRepoRoot } from "./types";
+import { readInput, writeOutput, findRepoRoot, encodeProjectDir } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   appendFileSync,
@@ -259,17 +259,6 @@ function walkInto(
 // ---------------------------------------------------------------------------
 // Baseline storage
 // ---------------------------------------------------------------------------
-
-/**
- * Encode a project directory path into a stable directory name. Mirrors the
- * Claude Code harness convention (replace `/` with `-`) so multiple hooks
- * keying off the same project share a consistent encoding.
- *
- * Exported for tests.
- */
-export function encodeProjectDir(absPath: string): string {
-  return absPath.replace(/[/\\]/g, "-").replace(/^-/, "");
-}
 
 /**
  * Resolve the per-session baseline file path under `~/.claude/skill-staleness/`.

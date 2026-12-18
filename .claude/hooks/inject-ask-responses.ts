@@ -46,11 +46,11 @@
 // @see .minsky/hooks/inject-dispatch-watchdog.ts — the producer/consumer precedent
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { readInput, writeOutput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { readAskConversationMap, askIdsForConversation } from "./ask-conversation-map";
 
@@ -118,14 +118,8 @@ export const MAX_TITLE_CHARS = 60;
  */
 export const MAX_CHOSEN_RENDER_CHARS = 100;
 
-/** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
-}
+/** Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
+const getStateDir = getMinskyStateDirWithOverride;
 
 export function getAskStateCachePath(): string {
   return path.join(getStateDir(), ASK_STATE_CACHE_FILENAME);

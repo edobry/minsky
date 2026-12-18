@@ -27,10 +27,8 @@ import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { requireSqlDatabase } from "./resolve-sql-database";
-import { ARTIFACT_TYPES } from "@minsky/domain/provenance/types";
+import { artifactLookupParameters } from "./artifact-lookup-params";
 import type { ArtifactType } from "@minsky/domain/provenance/types";
-
-const artifactTypeSchema = z.enum(ARTIFACT_TYPES);
 
 /**
  * Narrow authorship result shape — only the verdict fields, not the full
@@ -75,18 +73,7 @@ export function registerAuthorshipCommands(
       "({ tier, rationale?, policyVersion?, judgingModel? }) — does NOT expose the full " +
       "provenance record fields such as transcriptId, participants, substantiveHumanInput, " +
       "or trajectoryChanges.",
-    parameters: {
-      artifactId: {
-        schema: z.string(),
-        description: "The artifact identifier (e.g. PR number as string, commit SHA)",
-        required: true,
-      },
-      artifactType: {
-        schema: artifactTypeSchema,
-        description: `Type of artifact. One of: ${ARTIFACT_TYPES.join(", ")}`,
-        required: true,
-      },
-    },
+    parameters: artifactLookupParameters,
     async execute(params, context): Promise<AuthorshipResult | null> {
       const { artifactId, artifactType } = params;
 

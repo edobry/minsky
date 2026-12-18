@@ -27,13 +27,11 @@
  * @see mt#1346
  */
 
-import { resolveSessionRecord } from "./resolve-session-record";
+import { resolveGithubSessionBackend } from "./resolve-session-record";
 import { getConfiguration } from "../../configuration/index";
 import type { SessionProviderInterface } from "../types";
-import { MinskyError, ResourceNotFoundError, ValidationError } from "../../errors/index";
+import { MinskyError, ValidationError } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
-import { createRepositoryBackend, RepositoryBackendType } from "../../repository/index";
-import type { RepositoryBackendConfig } from "../../repository/index";
 import {
   mapSeverityToAnnotationLevel,
   deriveConclusion,
@@ -144,44 +142,26 @@ export async function sessionPrCheckRunSubmit(
 ): Promise<SessionPrCheckRunSubmitResult> {
   const { sessionDB } = deps;
 
-  // ── Resolve session ────────────────────────────────────────────────
-  const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
-
-  // ── Only GitHub-backed sessions are supported ──────────────────────
-  if (sessionRecord.backendType !== "github") {
-    throw new ValidationError(
-      `session.pr.check_run.submit only supports GitHub-backed sessions. ` +
-        `This session uses backend: ${sessionRecord.backendType ?? "unknown"}`
-    );
-  }
-
-  // ── Require an existing PR ─────────────────────────────────────────
-  const prNumber = sessionRecord.pullRequest?.number;
-  if (!prNumber) {
-    throw new ResourceNotFoundError(
-      `No pull request found for session '${resolvedContext.sessionId}'. ` +
-        `Use 'minsky session pr create' to create a PR first.`
-    );
-  }
-
-  // ── Validate findings before doing any I/O ────────────────────────
-  // GitHub Checks API requires end_line >= start_line; an inverted range
-  // produces a 422 rejection for the entire create call.
-  for (const finding of params.findings) {
-    if (finding.endLine !== undefined && finding.endLine < finding.startLine) {
-      throw new ValidationError(
-        `Finding at path '${finding.path}' has endLine (${finding.endLine}) less than ` +
-          `startLine (${finding.startLine}). GitHub Checks API requires endLine >= startLine.`
-      );
+  // ── Resolve session, require GitHub backend + PR, build the backend ──
+  // Findings are validated after the session checks and before the backend is
+  // built (no I/O on a bad request). GitHub Checks API requires
+  // end_line >= start_line; an inverted range produces a 422 rejection for the
+  // entire create call.
+  const { resolvedContext, backend, prNumber } = await resolveGithubSessionBackend(
+    params,
+    sessionDB,
+    "session.pr.check_run.submit",
+    () => {
+      for (const finding of params.findings) {
+        if (finding.endLine !== undefined && finding.endLine < finding.startLine) {
+          throw new ValidationError(
+            `Finding at path '${finding.path}' has endLine (${finding.endLine}) less than ` +
+              `startLine (${finding.startLine}). GitHub Checks API requires endLine >= startLine.`
+          );
+        }
+      }
     }
-  }
-
-  // ── Build the backend ──────────────────────────────────────────────
-  const config: RepositoryBackendConfig = {
-    type: RepositoryBackendType.GITHUB,
-    repoUrl: sessionRecord.repoUrl,
-  };
-  const backend = await createRepositoryBackend(config, sessionDB);
+  );
 
   if (!backend.review.submitCheckRun) {
     throw new MinskyError(

@@ -8,7 +8,6 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
   parseDispatchWatchdogCache,
-  formatAge,
   formatDispatchWatchdogState,
   readCache,
   RECOGNIZED_ACTIVITY_SOURCES,
@@ -132,22 +131,6 @@ describe("parseDispatchWatchdogCache", () => {
     const raw = { ...flag(), activitySource: "not-a-real-source" };
     const rec = parseDispatchWatchdogCache(JSON.stringify(cacheAt([raw as never])));
     expect(rec?.flags[0]?.activitySource).toBe("dispatch-start");
-  });
-});
-
-describe("formatAge", () => {
-  test.each([
-    [5 * 60000, "5m"],
-    [90 * 60000, "1h"],
-    [49 * 3600000, "2d"],
-    [0, "0m"],
-  ] as const)("%i ms -> %s", (ms, expected) => {
-    expect(formatAge(ms)).toBe(expected);
-  });
-
-  test("negative/NaN -> unknown", () => {
-    expect(formatAge(-1)).toBe("unknown");
-    expect(formatAge(NaN)).toBe("unknown");
   });
 });
 

@@ -29,11 +29,13 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Button } from "../components/ui/button";
+import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useListControls, readListControlsState, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
 import { statusStyle } from "../lib/status-colors";
+import { TaskStatusBadge } from "../components/TaskStatusBadge";
 import {
   useProject,
   shouldShowProjectIndicator,
@@ -150,22 +152,6 @@ function toggleStatus(current: string, status: string): string {
     selected.add(status);
   }
   return selected.size === 0 ? "all" : [...selected].join(",");
-}
-
-// ---------------------------------------------------------------------------
-// Status badge — colors come from the shared ../lib/status-colors module
-// ---------------------------------------------------------------------------
-
-function StatusBadge({ status }: { status: string }) {
-  const s = statusStyle(status);
-  return (
-    <span
-      className="text-small px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap"
-      style={{ background: s.background, color: s.color, border: `1px solid ${s.border}` }}
-    >
-      {status}
-    </span>
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -405,58 +391,6 @@ function TaskListControlBar({
 }
 
 // ---------------------------------------------------------------------------
-// Pagination bar
-// ---------------------------------------------------------------------------
-
-interface PaginationBarProps {
-  page: number;
-  pageCount: number;
-  filteredCount: number;
-  totalCount: number;
-  onPage: (p: number) => void;
-}
-
-function PaginationBar({ page, pageCount, filteredCount, totalCount, onPage }: PaginationBarProps) {
-  if (pageCount <= 1 && filteredCount === totalCount) return null;
-  return (
-    <div className="flex items-center justify-between pt-2 mt-1 border-t border-border">
-      <span className="text-small text-muted-foreground">
-        {filteredCount === totalCount
-          ? `${totalCount} task${totalCount === 1 ? "" : "s"}`
-          : `${filteredCount} of ${totalCount} shown`}
-      </span>
-      {pageCount > 1 && (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1}
-            className="h-6 px-2 text-xs"
-            aria-label="Previous page"
-          >
-            ←
-          </Button>
-          <span className="text-small text-muted-foreground px-1 tabular-nums">
-            {page} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount}
-            className="h-6 px-2 text-xs"
-            aria-label="Next page"
-          >
-            →
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Table header
 // ---------------------------------------------------------------------------
 
@@ -528,7 +462,7 @@ function TaskRowItem({
         className="flex items-center gap-3 py-1.5 w-full text-left hover:bg-muted/30 transition-colors rounded-sm"
       >
         <div className="flex-shrink-0 w-24">
-          <StatusBadge status={task.status} />
+          <TaskStatusBadge status={task.status} className="text-small whitespace-nowrap" />
         </div>
         <span className="text-small font-mono text-muted-foreground flex-shrink-0 w-20">
           {task.id}
@@ -734,9 +668,11 @@ function TaskListInner({
           <PaginationBar
             page={page}
             pageCount={pageCount}
-            filteredCount={filteredCount}
-            totalCount={totalCount}
             onPage={setPage}
+            label={formatCountLabel("task", filteredCount, totalCount)}
+            spacingClassName="pt-2 mt-1"
+            textClassName="text-small"
+            hidden={pageCount <= 1 && filteredCount === totalCount}
           />
         </div>
       )}

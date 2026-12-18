@@ -290,8 +290,9 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
     // counters supplied. The contract's key set describes what a deployed
     // daemon emits, so a fixture that omits an argument production always
     // passes would be asserting a body no one ever receives.
-    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS, IDENTITY)
-      .body as unknown as Record<string, unknown>;
+    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS, IDENTITY, [
+      { site: "knowledge-scheduler", state: "failed", reason: "x" },
+    ]).body as unknown as Record<string, unknown>;
 
     for (const [field, declaredType] of Object.entries(contract.conditionalFields)) {
       expect(body).toHaveProperty(field);
@@ -304,8 +305,9 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
 
   test("the emitted key set is base + conditional, in both directions", () => {
     const contract = loadContract();
-    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS, IDENTITY)
-      .body as unknown as Record<string, unknown>;
+    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS, IDENTITY, [
+      { site: "knowledge-scheduler", state: "failed", reason: "x" },
+    ]).body as unknown as Record<string, unknown>;
     const expected = [
       ...Object.keys(contract.fields),
       ...Object.keys(contract.conditionalFields),
