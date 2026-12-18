@@ -33,6 +33,7 @@
 import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { ResourceNotFoundError, MinskyError, getErrorMessage } from "../errors/index";
 import { log } from "@minsky/shared/logger";
+import { clamp } from "../utils/clamp";
 import type { Ask, AskState } from "./types";
 import { isTerminal } from "./state-machine";
 import type { AskRepository } from "./repository";
@@ -129,10 +130,6 @@ export type AskWaitForResponseResult =
   | AskWaitForResponseResolved
   | AskWaitForResponseTerminal
   | AskWaitForResponseTimeout;
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 /**
  * Block until the ask reaches a response-bearing state, a non-response

@@ -1,5 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { getLoggableErrorSummary } from "../errors/index";
 import { tasksTable } from "../storage/schemas/task-embeddings";
 import {
   WORK_PACKAGE_KIND,
@@ -162,7 +163,7 @@ export async function emitStatusChanged(
     const { log } = await import("@minsky/shared/logger");
     log.warn("task.status_changed: event emission failed (best-effort, swallowed)", {
       taskId: payload.taskId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }

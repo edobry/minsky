@@ -51,6 +51,7 @@ import {
 } from "../../repository/review-verdict";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import type { TokenProvider, TokenRole } from "../../auth/token-provider";
+import { clamp } from "../../utils/clamp";
 import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
 import { DEFAULT_CHECK_RUN_NAME } from "./pr-check-run-submit-subcommand";
 
@@ -583,10 +584,6 @@ export interface SessionPrWaitForReviewTimeout {
 export type SessionPrWaitForReviewResult =
   | SessionPrWaitForReviewMatch
   | SessionPrWaitForReviewTimeout;
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 /**
  * Normalize a GitHub login for comparison: lowercase, and strip a trailing

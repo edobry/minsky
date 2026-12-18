@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { NotionKnowledgeProvider } from "./notion-provider";
-import type { FetchFn } from "./notion-provider";
+import type { FetchFn } from "./provider-common";
 
 // ---------------------------------------------------------------------------
 // Test helpers
