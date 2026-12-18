@@ -42,10 +42,14 @@
  */
 
 import "reflect-metadata";
-import { bootstrapDb, toTimeMs } from "./lib/backfill-common";
+import { bootstrapDb } from "./lib/backfill-common";
+import {
+  planShortIdBackfill,
+  type ShortIdAssignment,
+  type ShortIdBackfillPlan,
+} from "./lib/short-id-backfill";
 import { and, eq, isNull } from "drizzle-orm";
 
-import { nextShortId } from "@minsky/domain/utils/short-id";
 import { asksTable } from "@minsky/domain/storage/schemas/ask-schema";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -63,54 +67,16 @@ export interface BackfillCandidateRow {
 }
 
 /** One planned `id -> ask#N` assignment. */
-export interface PlannedAssignment {
-  id: string;
-  shortId: string;
-}
+export type PlannedAssignment = ShortIdAssignment<"id">;
 
-export interface BackfillPlan {
-  /** Assignments to apply, in the order they should be written. */
-  assignments: PlannedAssignment[];
-  /** Rows that already had a short_id and are left untouched (idempotent skip). */
-  alreadyAssigned: number;
-  /** Total rows considered. */
-  total: number;
-}
+export type BackfillPlan = ShortIdBackfillPlan<"id">;
 
 /**
  * Plan `ask#N` assignments for every row lacking a short_id, oldest-first by
- * `createdAt`. Pure — no I/O, no randomness — so the same input always
- * produces the same plan, and the plan can be unit-tested directly.
- *
- * Idempotent by construction: rows that already carry a `shortId` are
- * excluded from `assignments` entirely (counted only in `alreadyAssigned`),
- * so re-planning over a partially-backfilled table only proposes the
- * remaining gaps.
+ * `createdAt`. Delegates to the shared planner in `scripts/lib/short-id-backfill.ts`.
  */
 export function planBackfillAssignments(rows: BackfillCandidateRow[]): BackfillPlan {
-  const total = rows.length;
-  const withShortId = rows.filter((r) => !!r.shortId);
-  const missing = rows.filter((r) => !r.shortId);
-
-  const sorted = [...missing].sort((a, b) => toTimeMs(a.createdAt) - toTimeMs(b.createdAt));
-
-  // Seed the live-id set with everything already assigned so the first
-  // proposed id in this batch never collides with a short_id minted by
-  // create() (e.g. a new ask created after migration-deploy but before this
-  // script ran). Grows as each assignment is planned so ids stay monotonic
-  // and unique WITHIN the batch too.
-  let liveIds: string[] = withShortId
-    .map((r) => r.shortId)
-    .filter((s): s is string => typeof s === "string");
-
-  const assignments: PlannedAssignment[] = [];
-  for (const row of sorted) {
-    const next = nextShortId("ask", liveIds, []);
-    assignments.push({ id: row.id, shortId: next });
-    liveIds = [...liveIds, next];
-  }
-
-  return { assignments, alreadyAssigned: withShortId.length, total };
+  return planShortIdBackfill(rows, "ask", "id");
 }
 
 // ---------------------------------------------------------------------------
