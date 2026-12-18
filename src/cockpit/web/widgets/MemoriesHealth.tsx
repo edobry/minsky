@@ -1,20 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
+import { statusDotClass } from "../lib/status-dot";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 
 import type { MemoriesHealthPayload } from "../../widgets/memories-health";
-
-function statusDotColor(status: MemoriesHealthPayload["status"]): string {
-  switch (status) {
-    case "healthy":
-      return "bg-emerald-500";
-    case "degraded":
-      return "bg-amber-500";
-    case "exhausted":
-      return "bg-destructive";
-  }
-}
 
 function statusTextColor(status: MemoriesHealthPayload["status"]): string {
   switch (status) {
@@ -76,7 +66,7 @@ function MemoriesHealthBody() {
     <>
       <span className="flex items-center gap-1.5">
         <span
-          className={cn("inline-block h-2 w-2 rounded-full", statusDotColor(payload.status))}
+          className={cn("inline-block h-2 w-2 rounded-full", statusDotClass(payload.status))}
           aria-label={`Embeddings status: ${payload.status}`}
         />
         <span className={cn("font-medium", statusTextColor(payload.status))}>
