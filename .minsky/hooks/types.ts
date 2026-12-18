@@ -1406,3 +1406,110 @@ export function typecheckRootsStateFile(sessionId: string, agentId: string | und
     ? `/tmp/claude-typecheck-roots-${sessionId}-${agentId}.txt`
     : `/tmp/claude-typecheck-roots-${sessionId}-main.txt`;
 }
+
+/**
+ * True when the hook is running inside a subagent (Agent tool dispatch).
+ *
+ * The harness sets `agent_id` on every subagent invocation; it is absent when the
+ * main agent invokes the tool.
+ */
+export function isSubagentContext(input: ToolHookInput): boolean {
+  return typeof input.agent_id === "string" && input.agent_id.length > 0;
+}
+
+/** Collect all string values from a tool_input object (command + any string args). */
+export function collectStrings(toolInput: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const v of Object.values(toolInput)) {
+    if (typeof v === "string") out.push(v);
+  }
+  return out;
+}
+
+/** Tools whose `command` input is a shell command string. */
+export const COMMAND_TOOL_NAMES = ["Bash", "mcp__minsky__session_exec"] as const;
+
+/** The line of `content` containing `token` (case-insensitive), capped at 200 chars; "" when absent. */
+export function excerptAround(content: string, token: string): string {
+  const idx = content.toLowerCase().indexOf(token.toLowerCase());
+  if (idx === -1) return "";
+  const lineStart = content.lastIndexOf("\n", idx) + 1;
+  const lineEndRaw = content.indexOf("\n", idx);
+  const lineEnd = lineEndRaw === -1 ? content.length : lineEndRaw;
+  const line = content.slice(lineStart, lineEnd).trim();
+  // The excerpt is advisory context read by an agent, never re-parsed; a split
+  // surrogate at the 197-char bound would at worst render one replacement char.
+  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
+}
+
+/**
+ * `decodeURIComponent` that returns null instead of throwing.
+ *
+ * It throws a `URIError` on malformed percent-encoding (`%ZZ`, a truncated `%2`, a bare `%`).
+ * A scanner reading arbitrary prose must treat that prose as untrusted input: an undecodable
+ * link target is not a ref, and skipping it is the whole correct behaviour — letting the throw
+ * escape would turn a typo in a link into a guard failure.
+ */
+export function safeDecode(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    // intentional-swallow: a malformed target is not a ref; the throw carries nothing the
+    // caller can act on.
+    return null;
+  }
+}
+
+/**
+ * Filesystem surface for single-generation log rotation and append. Tests pass an in-memory
+ * mock instead of touching disk (`custom/no-real-fs-in-tests`).
+ */
+export interface LogFsDeps {
+  existsSync: (path: string) => boolean;
+  statSync: (path: string) => { size: number };
+  renameSync: (from: string, to: string) => void;
+  appendFileSync: (path: string, data: string, encoding: "utf8") => void;
+  unlinkSync: (path: string) => void;
+}
+
+/**
+ * Single-generation log rotation: when the file exceeds `maxBytes`, rename it to `<path>.1`
+ * and start fresh. Pre-deletes any existing `.1` first for cross-platform parity: POSIX
+ * `rename(2)` overwrites an existing destination, but Windows `rename` throws `EEXIST`.
+ *
+ * Best-effort: failures are swallowed so the hook never blocks on log housekeeping.
+ */
+export function rotateLogIfNeeded(path: string, maxBytes: number, fs: LogFsDeps): void {
+  if (!fs.existsSync(path)) return;
+  try {
+    const size = fs.statSync(path).size;
+    if (size <= maxBytes) return;
+    const rotatedPath = `${path}.1`;
+    if (fs.existsSync(rotatedPath)) {
+      fs.unlinkSync(rotatedPath);
+    }
+    fs.renameSync(path, rotatedPath);
+  } catch {
+    // intentional-swallow: rotation failures are silent — logging is best-effort.
+  }
+}
+
+/**
+ * Append `entry`, stamped with the hook's version `v`, as one JSON line after rotating if
+ * needed. Failures are silent so log issues never propagate to the hook's caller.
+ */
+export function appendVersionedLogEntry<E extends { v?: string }>(
+  entry: E,
+  version: string,
+  path: string,
+  maxBytes: number,
+  fs: LogFsDeps
+): void {
+  try {
+    rotateLogIfNeeded(path, maxBytes, fs);
+    const stamped: E = { v: version, ...entry };
+    fs.appendFileSync(path, `${JSON.stringify(stamped)}\n`, "utf8");
+  } catch {
+    // intentional-swallow: logging is best-effort.
+  }
+}

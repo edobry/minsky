@@ -81,31 +81,13 @@
 
 import { UUID_RE } from "@minsky/shared/constants";
 import { elideMarkdownContexts } from "./pre-narration-detector";
+import { safeDecode } from "./types";
 import {
   resolveShortId,
   shortIdPrefixToKind,
   type ShortIdKind,
   type ShortIdMap,
 } from "./entity-linkify";
-
-/**
- * `decodeURIComponent` that returns null instead of throwing.
- *
- * This scanner runs inside a Stop hook over arbitrary assistant prose, so its
- * input includes half-written and hand-typed links. `decodeURIComponent`
- * throws a URIError on malformed percent-encoding (`%2`, a bare `%`), and an
- * uncaught throw here would take down the whole scan for the turn.
- */
-function safeDecode(value: string): string | null {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    // intentional-swallow: a link whose id cannot be decoded simply does not
-    // register as linking an entity; the caller degrades to treating the ref
-    // as unlinked, which is the conservative direction for an advisory.
-    return null;
-  }
-}
 
 /**
  * Classes that produce advisory text.

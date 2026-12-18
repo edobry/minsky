@@ -58,7 +58,7 @@
 //      shape to block-subagent-bypass-merge.ts")
 // @see .minsky/rules/hook-files.mdc "Subagent Merge Capability Guard"
 
-import { readInput, writeOutput } from "./types";
+import { isSubagentContext, readInput, writeOutput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { resolveMergeGateTaskId } from "./merge-gate-task-resolution";
@@ -70,13 +70,8 @@ import { classifyOverride } from "./fire-log";
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
 const GUARD_NAME = "block-subagent-merge-without-grant";
 
-// ---------------------------------------------------------------------------
-// Subagent context detection (identical shape to block-subagent-bypass-merge.ts)
-// ---------------------------------------------------------------------------
-
-export function isSubagentContext(input: ToolHookInput): boolean {
-  return typeof input.agent_id === "string" && input.agent_id.length > 0;
-}
+// `isSubagentContext` lives in `types.ts`; re-exported because the test imports it from here.
+export { isSubagentContext };
 
 // ---------------------------------------------------------------------------
 // Task-id resolution

@@ -34,8 +34,16 @@
 // @see mt#1012 — Phase 1 memory-system migration (bridge-policy b)
 // @see feedback_temporary_mechanism_budget — discipline this hook is bound by
 
-import { execWithPath, readHostCap, readInput, writeOutput, CANARY_MODE_ENV } from "./types";
-import type { ClaudeHookInput, HookOutput } from "./types";
+import {
+  appendVersionedLogEntry,
+  execWithPath,
+  readHostCap,
+  readInput,
+  rotateLogIfNeeded,
+  writeOutput,
+  CANARY_MODE_ENV,
+} from "./types";
+import type { ClaudeHookInput, HookOutput, LogFsDeps } from "./types";
 import { emitBraintrustEvent } from "../../packages/domain/src/observability/braintrust";
 import {
   appendFileSync,
@@ -517,19 +525,6 @@ export interface LogEntry {
   warning?: string;
 }
 
-/**
- * Filesystem dependency surface for log rotation and append. Defaults to the
- * real `node:fs` functions; tests pass an in-memory mock to avoid touching
- * disk (per `custom/no-real-fs-in-tests`).
- */
-export interface LogFsDeps {
-  existsSync: (path: string) => boolean;
-  statSync: (path: string) => { size: number };
-  renameSync: (from: string, to: string) => void;
-  appendFileSync: (path: string, data: string, encoding: "utf8") => void;
-  unlinkSync: (path: string) => void;
-}
-
 const REAL_FS_DEPS: LogFsDeps = {
   existsSync,
   statSync,
@@ -538,35 +533,10 @@ const REAL_FS_DEPS: LogFsDeps = {
   unlinkSync,
 };
 
-/**
- * Single-generation log rotation. When the file exceeds `LOG_ROTATE_BYTES`,
- * rename it to `<path>.1` and start fresh. Pre-deletes any existing `.1`
- * before the rename for cross-platform parity: POSIX `rename(2)` overwrites
- * an existing destination, but Windows `rename` throws `EEXIST`. Without
- * the pre-delete, the rotation would silently fail on Windows and the log
- * would grow past the threshold.
- *
- * All operations are best-effort; failures are swallowed so the hook never
- * blocks the user prompt on log housekeeping.
- */
-export function rotateLogIfNeeded(
-  path: string = LOG_PATH,
-  maxBytes: number = LOG_ROTATE_BYTES,
-  fs: LogFsDeps = REAL_FS_DEPS
-): void {
-  if (!fs.existsSync(path)) return;
-  try {
-    const size = fs.statSync(path).size;
-    if (size <= maxBytes) return;
-    const rotatedPath = `${path}.1`;
-    if (fs.existsSync(rotatedPath)) {
-      fs.unlinkSync(rotatedPath);
-    }
-    fs.renameSync(path, rotatedPath);
-  } catch {
-    // Rotation failures are silent — logging is best-effort.
-  }
-}
+// `LogFsDeps` and `rotateLogIfNeeded` live in `types.ts`; re-exported because the test imports
+// them from here.
+export type { LogFsDeps };
+export { rotateLogIfNeeded };
 
 /**
  * Append a log entry as one JSON line. Failures are silent so log issues
@@ -577,13 +547,7 @@ export function writeLog(
   path: string = LOG_PATH,
   fs: LogFsDeps = REAL_FS_DEPS
 ): void {
-  try {
-    rotateLogIfNeeded(path, LOG_ROTATE_BYTES, fs);
-    const stamped: LogEntry = { v: HOOK_VERSION, ...entry };
-    fs.appendFileSync(path, `${JSON.stringify(stamped)}\n`, "utf8");
-  } catch {
-    // Logging is best-effort.
-  }
+  appendVersionedLogEntry(entry, HOOK_VERSION, path, LOG_ROTATE_BYTES, fs);
 }
 
 // ---------------------------------------------------------------------------
