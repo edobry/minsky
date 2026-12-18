@@ -39,6 +39,8 @@ interface SeedRow {
   titleAttemptedAt?: Date | null;
   titleSkipReason?: "no-turns" | "no-content" | "no-subject" | null;
   lastIngestedJsonlTimestamp?: Date | null;
+  /** Source harness; defaults to `claude_code` in the candidate select. */
+  harness?: string;
   /**
    * Modeled counts for the REFRESH growth predicate (mt#4961) — a direct
    * stand-in for the real query's two `agent_transcript_turns` COUNT
@@ -128,7 +130,12 @@ function makeDb(seed: SeedRow[], opts: { force?: boolean; failSelect?: boolean }
         r.title !== null ? [r.agentSessionId, r.agentSessionId] : [r.agentSessionId]
       );
       return Promise.resolve(
-        cands.map((r) => ({ agentSessionId: r.agentSessionId, title: r.title }))
+        cands.map((r) => ({
+          agentSessionId: r.agentSessionId,
+          title: r.title,
+          harness: r.harness ?? "claude_code",
+          lastActivityAt: r.lastIngestedJsonlTimestamp ?? null,
+        }))
       );
     };
     const tail = { orderBy: (_o: unknown) => ({ limit: runQuery }) };
@@ -197,7 +204,7 @@ type FakeDb = ReturnType<typeof makeDb>["db"];
 function makePipeline(
   db: FakeDb,
   provider: CognitionProvider,
-  options?: { force?: boolean; batchSize?: number }
+  options?: ConstructorParameters<typeof TitlePipeline>[2]
 ): TitlePipeline {
   return new TitlePipeline(
     db as unknown as import("drizzle-orm/postgres-js").PostgresJsDatabase,
@@ -734,5 +741,81 @@ describe("TitlePipeline", () => {
       expect(countIndex).toBeGreaterThan(-1);
       expect(guardIndex).toBeLessThan(countIndex);
     });
+  });
+});
+
+describe("TitlePipeline onTitled (mt#5415)", () => {
+  test("is called once per written title, with the row's harness and activity time", async () => {
+    const seen = new Date("2026-12-18T10:00:00Z");
+    const { db } = makeDb([
+      {
+        agentSessionId: "s1",
+        turns: [turn("fix the sidebar")],
+        title: null,
+        harness: "claude_code",
+        lastIngestedJsonlTimestamp: seen,
+      },
+      { agentSessionId: "s2", turns: [], title: null },
+    ]);
+    const calls: unknown[] = [];
+    const result = await makePipeline(
+      db,
+      makeProvider(() => "Sidebar fix"),
+      { onTitled: (c) => calls.push(c) }
+    ).run();
+
+    expect(result.titled).toBe(1);
+    expect(result.skippedNoTurns).toBe(1);
+    expect(calls).toEqual([
+      { agentSessionId: "s1", title: "Sidebar fix", harness: "claude_code", lastActivityAt: seen },
+    ]);
+  });
+
+  test("is called for a refresh", async () => {
+    const { db } = makeDb([
+      {
+        agentSessionId: "s1",
+        turns: [turn("grew a lot")],
+        title: "Old title",
+        titleAttemptedAt: new Date("2026-12-01T00:00:00Z"),
+        turnCountAtTitling: 1,
+        turnCountNow: 100,
+      },
+    ]);
+    const titles: string[] = [];
+    const result = await makePipeline(
+      db,
+      makeProvider(() => "New title"),
+      {
+        onTitled: (c) => titles.push(c.title),
+      }
+    ).run();
+    expect(result.refreshed).toBe(1);
+    expect(titles).toEqual(["New title"]);
+  });
+
+  test("is not called on a provider error, and its own throw does not fail the row", async () => {
+    const { db: errDb } = makeDb([{ agentSessionId: "s1", turns: [turn("x")], title: null }]);
+    let called = 0;
+    const errored = await makePipeline(
+      errDb,
+      makeProvider(() => ({ throw: "rate limited" })),
+      { onTitled: () => called++ }
+    ).run();
+    expect(errored.errored).toBe(1);
+    expect(called).toBe(0);
+
+    const { db } = makeDb([{ agentSessionId: "s1", turns: [turn("x")], title: null }]);
+    const ok = await makePipeline(
+      db,
+      makeProvider(() => "T"),
+      {
+        onTitled: () => {
+          throw new Error("relay broke");
+        },
+      }
+    ).run();
+    expect(ok.titled).toBe(1);
+    expect(ok.errored).toBe(0);
   });
 });

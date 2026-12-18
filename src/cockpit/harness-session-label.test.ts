@@ -17,8 +17,10 @@ import { readFileSync } from "fs";
 import { join } from "path";
 
 import {
+  CONVERSATION_TITLE_RELAY_WINDOW_MS,
   HARNESS_SESSION_LABEL_PREFIX,
   buildHarnessSessionLabel,
+  relayConversationTitle,
   harnessSessionLabelPath,
   writeHarnessSessionLabel,
 } from "./harness-session-label";
@@ -195,5 +197,68 @@ describe("cross-process path agreement with auto-session-title.ts", () => {
       "utf8"
     );
     expect(guard).toContain("${taskId} — ${title}");
+  });
+});
+
+describe("relayConversationTitle (mt#5415)", () => {
+  const NOW = Date.parse("2026-12-18T12:00:00Z");
+  const base = {
+    agentSessionId: CONVERSATION,
+    title: "Sidebar titles from the sweeper",
+    harness: "claude_code",
+    lastActivityAt: new Date(NOW - 60_000),
+  };
+  function appender() {
+    const appends: Array<{ path: string; contents: string }> = [];
+    return {
+      appends,
+      deps: {
+        appendFile: (path: string, contents: string) => appends.push({ path, contents }),
+        now: () => NOW,
+      },
+    };
+  }
+
+  test("appends a conversationTitle line at the guard-readable path", () => {
+    const { appends, deps } = appender();
+    expect(relayConversationTitle(base, deps)).toBe(true);
+    expect(appends).toHaveLength(1);
+    expect(appends[0]?.path).toBe(harnessSessionLabelPath(CONVERSATION));
+    const parsed = appends[0]?.contents
+      .split("\n")
+      .filter((l) => l.trim())
+      .map((l) => JSON.parse(l));
+    expect(parsed).toEqual([{ conversationTitle: "Sidebar titles from the sweeper" }]);
+  });
+
+  test("writes nothing for another harness", () => {
+    const { appends, deps } = appender();
+    expect(relayConversationTitle({ ...base, harness: "cursor" }, deps)).toBe(false);
+    expect(appends).toEqual([]);
+  });
+
+  test("writes nothing for a conversation idle past the relay window, or with no activity time", () => {
+    const { appends, deps } = appender();
+    const stale = new Date(NOW - CONVERSATION_TITLE_RELAY_WINDOW_MS - 1);
+    expect(relayConversationTitle({ ...base, lastActivityAt: stale }, deps)).toBe(false);
+    expect(relayConversationTitle({ ...base, lastActivityAt: null }, deps)).toBe(false);
+    expect(appends).toEqual([]);
+  });
+
+  test("writes nothing for an unsafe id or an empty title", () => {
+    const { appends, deps } = appender();
+    expect(relayConversationTitle({ ...base, agentSessionId: "../etc/x" }, deps)).toBe(false);
+    expect(relayConversationTitle({ ...base, title: "   " }, deps)).toBe(false);
+    expect(appends).toEqual([]);
+  });
+
+  test("a failed append reports false instead of throwing", () => {
+    const deps = {
+      appendFile: () => {
+        throw new Error("EACCES");
+      },
+      now: () => NOW,
+    };
+    expect(relayConversationTitle(base, deps)).toBe(false);
   });
 });
