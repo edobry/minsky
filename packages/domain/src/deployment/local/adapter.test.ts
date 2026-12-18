@@ -199,14 +199,29 @@ describe("LocalDeploymentAdapter.waitForLatestDeployment schema status (mt#5388)
       schema: { state: "behind", pending: 1, pendingTags: ["0122_new_table"] },
     });
     expect(err).toBeInstanceOf(LocalSchemaNotCurrentError);
+    expect((err as LocalSchemaNotCurrentError).kind).toBe("behind");
     expect((err as Error).message).toContain("0122_new_table");
     expect((err as Error).message).toContain("minsky persistence migrate --execute");
   });
 
-  test("a schema the instance could not check fails the wait with its reason", async () => {
+  test("a schema the instance could not check fails the wait without telling anyone to migrate", async () => {
     const err = await wait({ schema: { state: "unknown", reason: "ledger read timed out" } });
     expect(err).toBeInstanceOf(LocalSchemaNotCurrentError);
+    expect((err as LocalSchemaNotCurrentError).kind).toBe("unknown");
     expect((err as Error).message).toContain("ledger read timed out");
+    expect((err as Error).message).not.toContain("migrate --execute");
+    expect((err as Error).message).toContain("minsky persistence check");
+  });
+
+  test("a 200 from a daemon that is connected but not ready does not pass on a missing check", async () => {
+    // What the route emits when its readiness probe failed and it has no
+    // earlier reading: HTTP 200, `ready: false`, and an explicit `unknown`.
+    const err = await wait({
+      status: "ok",
+      ready: false,
+      schema: { state: "unknown", reason: "not checked: the database is not serving queries" },
+    });
+    expect(err).toBeInstanceOf(LocalSchemaNotCurrentError);
   });
 
   test("a current schema is returned", async () => {

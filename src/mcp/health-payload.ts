@@ -155,17 +155,17 @@ export interface McpHealthPayload {
    */
   bootWiring?: BootWiringIssue[];
   /**
-   * Whether the migrations shipped with the loaded build are applied to the
-   * database (mt#5388): `current`, `behind` (with the pending tags), or
-   * `unknown` (the comparison could not be made, with a `reason`). Present
-   * whenever the route made or attempted the comparison, which it does only
-   * for a `connected` provider whose readiness probe passed.
+   * Whether the migrations the loaded build shipped with are applied to the
+   * database (mt#5388): `current`, `behind` (with the pending tags and the
+   * command that applies them), or `unknown` (the comparison was not made,
+   * with a `reason`). The route passes it whenever the provider is
+   * `connected`, including when the readiness probe failed, so a consumer can
+   * tell "not checked" from a daemon that predates the field.
    *
-   * It reports, and changes neither `status` nor `ready`: nothing applies
-   * migrations to this database automatically, so a daemon can run code that
-   * expects a newer schema while every existing query still works. The reader
-   * that acts on it is the `local` deploy adapter, which refuses to call a
-   * merge live while this says `behind` or `unknown`.
+   * It reports, and changes neither `status` nor `ready`: the tray restarts a
+   * daemon that stays not-ready, and a restart cannot fix a schema that is
+   * behind. The reader that acts on it is the `local` deploy adapter, which
+   * refuses to call a merge live while this says `behind` or `unknown`.
    */
   schema?: SchemaStatus;
 }

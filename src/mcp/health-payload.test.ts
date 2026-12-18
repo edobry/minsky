@@ -410,6 +410,7 @@ describe("MCP /health schema status (mt#5388)", () => {
     state: "behind",
     pending: 1,
     pendingTags: ["0122_new_table"],
+    apply: "minsky persistence migrate --execute",
     checkedAt: "2026-08-22T00:59:00.000Z",
   };
   const PROBE_OK: ReadinessResult = { ok: true, checkedAt: NOW, durationMs: 3 };

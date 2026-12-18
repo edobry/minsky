@@ -1,19 +1,24 @@
 /**
- * The daemon's schema-status monitor (mt#5388): binds the domain monitor to
- * whatever persistence provider is live at the time of each read, and logs
- * when the state changes.
+ * The daemon's schema-status monitor (mt#5388): fixes the migration manifest
+ * when the daemon starts, compares it to the ledger through whatever
+ * persistence provider is live at the time of each read, and logs when the
+ * state changes.
  */
 
 import { log } from "@minsky/shared/logger";
 import {
   APPLY_MIGRATIONS_COMMAND,
+  CHECK_MIGRATIONS_COMMAND,
   createSchemaStatusMonitor,
   type SchemaStatus,
   type SchemaStatusMonitor,
   type SchemaStatusMonitorDeps,
 } from "@minsky/domain/persistence/schema-status";
 import {
-  readPendingMigrationTags,
+  loadMigrationManifest,
+  pendingMigrationTags,
+  readAppliedMigrationHashes,
+  type MigrationManifestEntry,
   type SqlTag,
 } from "@minsky/domain/persistence/schema-status-reader";
 
@@ -34,29 +39,58 @@ export function logSchemaStatusChange(
         `not applied (${status.pendingTags.join(", ")}). Apply with \`${APPLY_MIGRATIONS_COMMAND}\`.`
     );
   } else if (status.state === "unknown") {
-    logger.warn(`[mt#5388] could not check the database schema: ${status.reason}`);
-  } else if (previous !== undefined) {
+    logger.warn(
+      `[mt#5388] could not check the database schema: ${status.reason}. ` +
+        `Compare by hand with \`${CHECK_MIGRATIONS_COMMAND}\`.`
+    );
+  } else if (previous?.state === "behind") {
     logger.info("[mt#5388] database schema is current with the loaded build");
   }
 }
 
+export interface DaemonSchemaMonitorDeps extends Partial<SchemaStatusMonitorDeps> {
+  /** Loads the manifest. Called once, at creation. */
+  loadManifest?: () => MigrationManifestEntry[];
+  readAppliedHashes?: (sql: SqlTag) => Promise<ReadonlySet<string>>;
+}
+
 /**
- * `getProvider` is called on every read, not captured once: the container
- * replaces the provider when persistence recovers from an outage.
+ * Call this when the daemon starts: the manifest is read here, once, so every
+ * later comparison is against the migrations the running build shipped with
+ * and not whatever the checkout holds by then.
+ *
+ * `getProvider` is called on every read, not captured: the container replaces
+ * the provider when persistence recovers from an outage.
  */
 export function createDaemonSchemaMonitor(
   getProvider: () => RawSqlSource | undefined,
-  overrides: Partial<SchemaStatusMonitorDeps> = {}
+  deps: DaemonSchemaMonitorDeps = {}
 ): SchemaStatusMonitor {
+  const { loadManifest = loadMigrationManifest, readAppliedHashes = readAppliedMigrationHashes } =
+    deps;
+  let manifest: MigrationManifestEntry[] | undefined;
+  let manifestError: Error | undefined;
+  try {
+    manifest = loadManifest();
+  } catch (err) {
+    manifestError = err instanceof Error ? err : new Error(String(err));
+  }
+
   return createSchemaStatusMonitor({
     readPendingTags: async () => {
+      if (!manifest) {
+        throw new Error(
+          `the migrations shipped with this build could not be read at startup: ${manifestError?.message}`
+        );
+      }
       const raw = await getProvider()?.getRawSqlConnection?.();
       if (!raw) throw new Error("no SQL connection is available");
       // The tagged-template path, like the readiness probe: it takes a real
       // pool connection instead of waiting in the `.unsafe()` admission queue.
-      return readPendingMigrationTags(raw as SqlTag);
+      return pendingMigrationTags(manifest, await readAppliedHashes(raw as SqlTag));
     },
     onChange: (status, previous) => logSchemaStatusChange(status, previous),
-    ...overrides,
+    nowMs: deps.nowMs,
+    ...(deps.onChange ? { onChange: deps.onChange } : {}),
   });
 }

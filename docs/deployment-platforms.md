@@ -373,9 +373,11 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
   updated or the process was not restarted; one git cannot judge (an unfetched
   commit) also fails rather than passing.
 - A service that reports `schema` on its health endpoint (the MCP daemon does)
-  must report `current`. When it reports `behind` or `unknown`, the call fails
-  with the pending migrations and the command that applies them, because
-  nothing applies migrations for a local service and a restart will not help.
+  must report `current`. Nothing applies migrations for a local service and a
+  restart will not help, so the call fails on anything else. On `behind` the
+  error names the pending migrations and the command that applies them. On
+  `unknown` (the service has not made the comparison) it gives the reason and
+  says to retry or diagnose, and does not suggest applying anything.
   This is checked after the start-time and commit checks, so a stale instance
   is told to restart first. A service that does not report `schema` passes as
   before. See

@@ -18,7 +18,10 @@
  */
 
 import { injectable } from "tsyringe";
-import { APPLY_MIGRATIONS_COMMAND } from "../../persistence/schema-status";
+import {
+  APPLY_MIGRATIONS_COMMAND,
+  CHECK_MIGRATIONS_COMMAND,
+} from "../../persistence/schema-status";
 import type { CommitContainmentCheck } from "../build-identity";
 import { gitCommitContains } from "../commit-containment";
 import type { DeploymentConfig, LocalTargetConfig } from "../config";
@@ -104,19 +107,27 @@ export class LocalRestartRequiredError extends Error {
 }
 
 /**
- * The instance runs the change, but the database it serves from does not have
- * the migrations that change shipped with (or the instance could not tell).
- * Restarting will not help; applying the migrations will.
+ * The instance runs the change, but it has not confirmed that the database it
+ * serves from has the migrations that change shipped with. Restarting will not
+ * help. `kind` separates the two cases because their remedies differ: `behind`
+ * is confirmed drift and is fixed by applying the migrations; `unknown` is an
+ * unmade comparison, and applying DDL on it would be acting without evidence.
  */
 export class LocalSchemaNotCurrentError extends Error {
   constructor(
-    public readonly reason: string,
+    public readonly kind: "behind" | "unknown",
+    reason: string,
     public readonly running: DeploymentRecord
   ) {
     super(
-      `${reason} Nothing applies migrations for a local deployment automatically: run ` +
-        `\`${APPLY_MIGRATIONS_COMMAND}\`, then run this check again (the instance re-reads the ` +
-        "ledger within about 30 seconds; no restart is needed)."
+      kind === "behind"
+        ? `${reason} Nothing applies migrations for a local deployment automatically: run ` +
+            `\`${APPLY_MIGRATIONS_COMMAND}\`, then run this check again (the instance re-reads ` +
+            "the ledger within about 30 seconds; no restart is needed)."
+        : `${reason} That is not evidence of pending migrations, so do not apply any on this ` +
+            "alone. Run this check again in about 30 seconds (a freshly started instance needs " +
+            `a moment for its first ledger read); if it persists, resolve the reason given, and ` +
+            `\`${CHECK_MIGRATIONS_COMMAND}\` shows the comparison by hand.`
     );
     this.name = "LocalSchemaNotCurrentError";
   }
@@ -202,6 +213,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     if (schema?.state === "behind") {
       const tags = schema.pendingTags;
       throw new LocalSchemaNotCurrentError(
+        "behind",
         `The local instance is running, but ${tags.length > 0 ? `${tags.length} ` : ""}` +
           `migration(s) shipped with it are not applied to its database` +
           `${tags.length > 0 ? `: ${tags.join(", ")}` : ""}.`,
@@ -210,7 +222,8 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     }
     if (schema?.state === "unknown") {
       throw new LocalSchemaNotCurrentError(
-        `The local instance is running, but could not tell whether its migrations are applied ` +
+        "unknown",
+        `The local instance is running, but has not confirmed that its migrations are applied ` +
           `(${schema.reason}).`,
         record
       );
