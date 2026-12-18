@@ -35,6 +35,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useListControls, readListControlsState, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
 import { statusStyle } from "../lib/status-colors";
+import { TaskStatusBadge } from "../components/TaskStatusBadge";
 import {
   useProject,
   shouldShowProjectIndicator,
@@ -151,22 +152,6 @@ function toggleStatus(current: string, status: string): string {
     selected.add(status);
   }
   return selected.size === 0 ? "all" : [...selected].join(",");
-}
-
-// ---------------------------------------------------------------------------
-// Status badge — colors come from the shared ../lib/status-colors module
-// ---------------------------------------------------------------------------
-
-function StatusBadge({ status }: { status: string }) {
-  const s = statusStyle(status);
-  return (
-    <span
-      className="text-small px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap"
-      style={{ background: s.background, color: s.color, border: `1px solid ${s.border}` }}
-    >
-      {status}
-    </span>
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -477,7 +462,7 @@ function TaskRowItem({
         className="flex items-center gap-3 py-1.5 w-full text-left hover:bg-muted/30 transition-colors rounded-sm"
       >
         <div className="flex-shrink-0 w-24">
-          <StatusBadge status={task.status} />
+          <TaskStatusBadge status={task.status} className="text-small whitespace-nowrap" />
         </div>
         <span className="text-small font-mono text-muted-foreground flex-shrink-0 w-20">
           {task.id}

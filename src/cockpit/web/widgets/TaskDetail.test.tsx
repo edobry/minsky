@@ -7,7 +7,7 @@
  * Unconverted class: no hover card, no resolved label. TaskIdChip (shared by
  * the Parent section, Children rows, and both Dependencies lists) now routes
  * through the shared <EntityRef> in children mode — the row already shows
- * the referenced task's title + <StatusBadge> adjacent, so default mode's
+ * the referenced task's title + <TaskStatusBadge> adjacent, so default mode's
  * derived "id · label" text would duplicate that.
  *
  * Run via: bun run test:components
