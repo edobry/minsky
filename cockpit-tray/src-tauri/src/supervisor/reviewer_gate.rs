@@ -79,7 +79,18 @@ pub(crate) fn reviewer_is_idle(probe: &HealthProbe) -> bool {
 /// Wait until the reviewer on `port` is idle, or [`REVIEWER_IDLE_CEILING`]
 /// elapses.
 pub(crate) async fn wait_for_reviewer_idle(client: &reqwest::Client, port: u16) -> GateOutcome {
-    let deadline = tokio::time::Instant::now() + REVIEWER_IDLE_CEILING;
+    wait_until_idle(client, port, REVIEWER_IDLE_POLL, REVIEWER_IDLE_CEILING).await
+}
+
+/// The loop behind [`wait_for_reviewer_idle`], with the interval and ceiling as
+/// parameters so a test can run it in milliseconds.
+async fn wait_until_idle(
+    client: &reqwest::Client,
+    port: u16,
+    poll: Duration,
+    ceiling: Duration,
+) -> GateOutcome {
+    let deadline = tokio::time::Instant::now() + ceiling;
     loop {
         let probe = probe_health(client, port, REVIEWER_HEALTH_PATH).await;
         if reviewer_is_idle(&probe) {
@@ -88,7 +99,7 @@ pub(crate) async fn wait_for_reviewer_idle(client: &reqwest::Client, port: u16) 
         if tokio::time::Instant::now() >= deadline {
             return GateOutcome::CeilingReached;
         }
-        tokio::time::sleep(REVIEWER_IDLE_POLL).await;
+        tokio::time::sleep(poll).await;
     }
 }
 
@@ -96,6 +107,10 @@ pub(crate) async fn wait_for_reviewer_idle(client: &reqwest::Client, port: u16) 
 mod tests {
     use super::*;
     use crate::supervisor::daemon_core::parse_health_body;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     fn reviewer_body(inflight: &str) -> HealthProbe {
         parse_health_body(
@@ -133,6 +148,71 @@ mod tests {
                 r#"{"status":"ok","service":"minsky-mcp","inflightCount":4}"#
             )),
             "another service's in-flight count says nothing about the reviewer"
+        );
+    }
+
+    /// A stand-in reviewer on an ephemeral port. Each request is answered with
+    /// the next in-flight count from `counts`, the last one repeating. Returns
+    /// the port and a counter of requests served.
+    fn fake_reviewer(counts: Vec<u32>) -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind an ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+        let served = Arc::new(AtomicUsize::new(0));
+        let served_in_thread = Arc::clone(&served);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let n = served_in_thread.fetch_add(1, Ordering::SeqCst);
+                let count = counts[n.min(counts.len() - 1)];
+                let body = format!(
+                    r#"{{"status":"ok","service":"minsky-reviewer","inflightCount":{count}}}"#
+                );
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (port, served)
+    }
+
+    #[tokio::test]
+    async fn the_gate_waits_while_reviews_are_in_flight_then_clears() {
+        let (port, served) = fake_reviewer(vec![2, 1, 0]);
+        let client = reqwest::Client::new();
+        let outcome = wait_until_idle(
+            &client,
+            port,
+            Duration::from_millis(10),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(outcome, GateOutcome::Idle);
+        assert_eq!(
+            served.load(Ordering::SeqCst),
+            3,
+            "the gate must keep polling through both busy answers and stop at the idle one"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_gate_gives_up_at_the_ceiling() {
+        let (port, served) = fake_reviewer(vec![1]);
+        let client = reqwest::Client::new();
+        let outcome = wait_until_idle(
+            &client,
+            port,
+            Duration::from_millis(10),
+            Duration::from_millis(100),
+        )
+        .await;
+        assert_eq!(outcome, GateOutcome::CeilingReached);
+        assert!(
+            served.load(Ordering::SeqCst) >= 2,
+            "it polled more than once before giving up"
         );
     }
 
