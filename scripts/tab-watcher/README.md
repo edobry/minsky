@@ -85,6 +85,47 @@ unavailable, naming whether the grouping was recovered (and from when) or is sim
 **Snapshots that lack these fields are read as observed**, the safe default for snapshots
 written without dump-status tracking.
 
+## Which conversation a tab holds
+
+Each snapshot row carries the `session_id` that `resume-from-snapshot.sh` hands to
+`claude --resume`, so a wrong id reopens the wrong conversation. The watcher gets it by asking
+Claude Code: once per cycle it runs `claude agents --json`, which Claude Code documents as the
+supported way to read session state from another program
+(<https://code.claude.com/docs/en/agent-view>), and looks each process up by pid. That listing
+reports the conversation a process holds **now**, so it follows a `/clear`.
+
+| field               | where    | values                           | meaning                            |
+| ------------------- | -------- | -------------------------------- | ---------------------------------- |
+| `session_id_source` | each row | `claude-agents` / `argv` / empty | where that row's id came from      |
+| `session_listing`   | top      | `ok` / `unavailable` / `skipped` | did the listing answer this cycle? |
+
+- **`claude-agents`** — from the listing, accepted only when the listing's start time for that pid
+  matches the start time `ps` reports (within 5s). A pid number reused by another process fails
+  that match.
+- **`argv`** — the `--resume <id>` the tab was launched with, used only when the listing has
+  nothing for the process. It is correct until the first `/clear` and stale after it.
+- **empty** — neither source answered. The row keeps its window, tty and title, and
+  `resume-from-snapshot.sh` skips it with a warning.
+
+An id claimed by two rows is kept only by the one row that got it from the listing; otherwise no
+row keeps it. `jsonl` is the transcript for that exact id and nothing else: a tab that was opened
+and never prompted has an id and an empty `jsonl`.
+
+`session_listing: unavailable` means the watcher asked and got nothing usable, so every id in
+that snapshot is launch-time or empty. `skipped` means no Claude CLI was running. The watcher asks
+the newest running CLI binary; set `TAB_WATCHER_CLAUDE_BIN` to ask a specific one.
+
+**A snapshot without these fields has unreliable ids.** The watcher that wrote it gave every tab
+started with a bare `claude` the newest transcript in its project directory, so tabs in one
+project share an id. `resume-from-snapshot.sh` warns about any such snapshot and refuses one
+whose ids repeat; `--skip-duplicates` restores the rows whose id is unshared, and
+`resume-tabs-in-place.sh` matches the rest by tab title. It also warns when a snapshot's ids are
+launch-time `argv` values.
+
+Not handled yet: the watcher only sees CLI processes whose binary path matches
+`CLAUDE_BIN_PATTERN` (default: `~/.local/share/claude/versions/`). A CLI installed elsewhere, such
+as a Homebrew cask, is not snapshotted at all unless that variable is set to match it.
+
 ## Restoring
 
 ```
