@@ -312,7 +312,8 @@ export const sessionCommitCommandParams = composeParams(
     overrideReason: {
       schema: z.string().min(1),
       description:
-        "Justification to override the mass-deletion sanity gate when the staged delta deletes an abnormal number of tracked files. Required (non-empty) to bypass the gate; recorded in a structured audit event.",
+        "Justification to override the mass-deletion sanity gate when the staged delta deletes an abnormal number of tracked files. Required (non-empty) to bypass the gate; recorded in a structured audit event. " +
+        "It overrides ONLY that gate: it is not passed to the git pre-commit hook, whose steps read MINSKY_HOOK_OVERRIDE from the committing process's environment.",
       required: false,
     },
   }

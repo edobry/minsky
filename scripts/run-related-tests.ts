@@ -95,6 +95,41 @@ export function toBunTestPath(file: string): string {
     : `./${file}`;
 }
 
+/**
+ * Git's repository-local environment variables: the list `git rev-parse
+ * --local-env-vars` prints, which is the set git itself clears before working
+ * in a nested repository (a submodule).
+ *
+ * A hook inherits some of these from the commit that runs it — `git commit -a`
+ * points `GIT_INDEX_FILE` at a temporary index. Tests that build their own
+ * throwaway repositories would otherwise write into THAT index, and the commit
+ * then fails building its tree on an object it never staged (mt#5381).
+ */
+export const GIT_REPO_LOCAL_ENV_VARS: readonly string[] = [
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_PREFIX",
+  "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR",
+];
+
+/** The related-test child's extra env: `AGENT=1`, with every repo-local git variable unset. */
+export function relatedTestEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { AGENT: "1" };
+  for (const name of GIT_REPO_LOCAL_ENV_VARS) env[name] = undefined;
+  return env;
+}
+
 function getStagedFiles(): string[] {
   const proc = Bun.spawnSync(["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"], {
     stdout: "pipe",
@@ -121,7 +156,7 @@ function getStagedFiles(): string[] {
  */
 const COCKPIT_WEB_IGNORE_PATTERNS = "services/**";
 
-async function runBunTest(
+export async function runBunTest(
   files: string[],
   preload: string = "./tests/setup.ts",
   pathIgnorePatterns?: string,
@@ -156,7 +191,7 @@ async function runBunTest(
     ["bun", "test", "--preload", preload, "--timeout=15000", ...ignoreArgs, ...files],
     {
       budgetMs,
-      env: { AGENT: "1" },
+      env: relatedTestEnv(),
       // mt#3776: service partitions run from the service directory so the
       // root bunfig's pathIgnorePatterns (which prunes services/** even from
       // explicitly-named paths) never applies. Undefined = inherit (root).

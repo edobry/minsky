@@ -22,12 +22,22 @@
  * A rename is read as a delete plus an add, so IDs a file carries into scope
  * (for example by moving into `docs/`) are checked too.
  *
+ * In a MERGE commit, "added" means added relative to BOTH parents. `--cached`
+ * compares the index to HEAD, the first parent only, so every line the merged-in
+ * branch brings with it would otherwise read as new: merging `main` into a task
+ * branch was blocked whenever main had gained a docs line citing a task ID. When
+ * `MERGE_HEAD` exists the index is also diffed against it, and a line is reported
+ * only if both diffs add it. A line written while resolving a conflict is in
+ * neither parent, so it is still caught.
+ *
  * Override: `MINSKY_HOOK_OVERRIDE=doc-task-id-check` (or `all`), the canonical
  * form shared with the hook dispatcher.
  */
 
 import { execGitWithTimeout } from "@minsky/domain/utils/git-exec";
 import { log } from "@minsky/shared/logger";
+import { readFile } from "fs/promises";
+import { isAbsolute, join } from "path";
 
 export const DOC_TASK_ID_CHECK_GUARD_NAME = "doc-task-id-check";
 export const DOC_TASK_ID_CHECK_OVERRIDE_ENV = "MINSKY_HOOK_OVERRIDE";
@@ -105,6 +115,48 @@ export function findAddedTaskIds(diffText: string): DocTaskIdViolation[] {
   return violations;
 }
 
+/**
+ * Pure: keep only the violations that are also present in `otherParent` — the
+ * same file and the same line of the new (index) version. Both inputs diff the
+ * same index, so the new-side line numbers are directly comparable.
+ */
+export function keepViolationsAddedVsBothParents(
+  vsHead: DocTaskIdViolation[],
+  vsMergeHead: DocTaskIdViolation[]
+): DocTaskIdViolation[] {
+  const alsoNew = new Set(vsMergeHead.map((v) => `${v.filePath}:${v.line}`));
+  return vsHead.filter((v) => alsoNew.has(`${v.filePath}:${v.line}`));
+}
+
+const DOC_DIFF_ARGS =
+  "-U0 --no-color --no-renames --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/ -- '*.md'";
+
+/**
+ * The commit being merged in, or null when no merge is in progress.
+ *
+ * Read from the `MERGE_HEAD` FILE in the git directory, never by resolving the
+ * name `MERGE_HEAD` as a revision: a branch or tag of that name would resolve
+ * too, and an ordinary commit would then be judged as a merge against it.
+ */
+async function readMergeHead(projectRoot: string): Promise<string | null> {
+  const gitPath = await execGitWithTimeout("rev-parse", "rev-parse --git-path MERGE_HEAD", {
+    workdir: projectRoot,
+    timeout: 15000,
+  });
+  const relative = gitPath.stdout.toString().trim();
+  const file = isAbsolute(relative) ? relative : join(projectRoot, relative);
+  let content: string;
+  try {
+    content = String(await readFile(file, "utf-8"));
+  } catch {
+    // intentional-swallow: no MERGE_HEAD file is the ordinary non-merge commit,
+    // which keeps the stricter HEAD-only check.
+    return null;
+  }
+  const sha = content.split("\n")[0]?.trim() ?? "";
+  return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha) ? sha : null;
+}
+
 export interface DocTaskIdCheckResult {
   success: boolean;
   message: string;
@@ -127,12 +179,23 @@ export async function runDocTaskIdCheck(projectRoot: string): Promise<DocTaskIdC
   }
 
   try {
-    const diff = await execGitWithTimeout(
-      "diff",
-      "diff --cached -U0 --no-color --no-renames --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/ -- '*.md'",
-      { workdir: projectRoot, timeout: 15000 }
-    );
-    const violations = findAddedTaskIds(diff.stdout.toString());
+    const diff = await execGitWithTimeout("diff", `diff --cached ${DOC_DIFF_ARGS}`, {
+      workdir: projectRoot,
+      timeout: 15000,
+    });
+    let violations = findAddedTaskIds(diff.stdout.toString());
+    const mergeHead = violations.length > 0 ? await readMergeHead(projectRoot) : null;
+    if (mergeHead) {
+      const vsMergeHead = await execGitWithTimeout(
+        "diff",
+        `diff --cached ${mergeHead} ${DOC_DIFF_ARGS}`,
+        { workdir: projectRoot, timeout: 15000 }
+      );
+      violations = keepViolationsAddedVsBothParents(
+        violations,
+        findAddedTaskIds(vsMergeHead.stdout.toString())
+      );
+    }
     if (violations.length === 0) {
       return { success: true, message: "Doc task-ID check passed", exitCode: 0 };
     }
