@@ -39,6 +39,18 @@ import type { SessionActorResult } from "./session-actor";
  */
 export type SessionStartParametersWithIntent = SessionStartParameters & {
   launchIntent?: SessionLaunchIntent;
+  /**
+   * The directory the CALLER is in, for the "cannot start a session from inside
+   * another session" refusal (mt#5417). Domain-only, like `launchIntent`.
+   *
+   * Absent means "no caller location is observable" and the refusal is skipped.
+   * That is the MCP case: the daemon serving the call is not where the caller is,
+   * and the location it used to read here — its own inherited `PWD` — was the
+   * shell of whoever last RESTARTED it. Three refusals on 2026-12-18 named a
+   * session directory no caller was in. The CLI adapter supplies this; nothing
+   * running inside the daemon does.
+   */
+  callerDir?: string;
 };
 
 /**
@@ -355,16 +367,24 @@ async function validatePreconditions(
     quiet,
   } = params;
 
-  const currentDir = process.env.PWD || process.cwd();
-  const isInSession = await deps.workspaceUtils.isSessionWorkspace(currentDir);
-  if (isInSession) {
+  // mt#5417: only a CALLER-supplied location is checked — never this process's
+  // own PWD or cwd, which in a long-lived daemon describe the daemon, not the
+  // caller. See `callerDir` on `SessionStartParametersWithIntent`.
+  const { callerDir } = params;
+  if (callerDir && (await deps.workspaceUtils.isSessionWorkspace(callerDir))) {
     throw new MinskyError(`Cannot start session from within another session.
 
-Current location: ${currentDir}
+Current location: ${callerDir}
 
 Navigate to your main workspace and try again:
   minsky session start --task <id>`);
   }
+
+  // A local checkout to run read-only git probes in (the reference-clone lookup and
+  // the --recover remote-branch probe). The CLI's own location, as before; in the
+  // daemon, its cwd — never its inherited PWD, which mt#5417 found pointing into
+  // another conversation's session workspace.
+  const localRepoDir = callerDir ?? process.cwd();
 
   // Determine repo URL and backend type from project config (written by `minsky init`).
   const configBackend = await deps.getRepositoryBackend();
@@ -409,7 +429,7 @@ Navigate to your main workspace and try again:
     try {
       const { getConfiguration } = await import("../configuration/index");
       const cfg = getConfiguration() as { workspace?: { mainPath?: string } };
-      const candidatePath = cfg.workspace?.mainPath || currentDir;
+      const candidatePath = cfg.workspace?.mainPath || localRepoDir;
 
       const localRemote = (
         await deps.gitService.execInRepository(candidatePath, "git remote get-url origin")
@@ -595,7 +615,7 @@ Navigate to your main workspace and try again:
       );
     }
 
-    const probeDir = referenceRepo ?? currentDir;
+    const probeDir = referenceRepo ?? localRepoDir;
     const branchIsOnRemote = await remoteBranchExists(deps, probeDir, repoUrl, branchName);
 
     if (!branchIsOnRemote && !taskSession) {
