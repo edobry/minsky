@@ -7,7 +7,7 @@ verify_pair() {
     job="pair-$label-$(date -u +%H%M%S)"
     sed "s|^  - path: .*|  - path: $1|;s/^n_concurrent_trials: 1/n_concurrent_trials: 2/" controls.yaml >"pilot/$label.yaml"
     echo "$job" >>pilot/pairs.jobs
-    env -i HOME="$HOME" PATH="$PATH" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c "pilot/$label.yaml" --job-name "$job" > "pilot/$job.log" 2>&1
+    env -i MINSKY_EVALS_ROOT="$PWD" HOME="$HOME" PATH="$PATH" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c "pilot/$label.yaml" --job-name "$job" > "pilot/$job.log" 2>&1
     jq -e '.stats.n_errored_trials == 0 and .stats.n_completed_trials == 2 and .stats.evals.nop__adhoc.metrics[0].mean == 0 and .stats.evals.oracle__adhoc.metrics[0].mean == 1' "jobs/$job/result.json"
 }
 while read -r task; do

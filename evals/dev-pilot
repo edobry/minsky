@@ -24,5 +24,5 @@ jq -n --arg task "suite/v2/tasks/$task" --arg root "$PWD" --slurpfile r "$record
     environment: ({type: "docker"} + (if ($r[0].compose | length) > 0 then {extra_docker_compose: ($r[0].compose | map($root + "/" + .))} else {} end)),
     tasks: [{path: $task}]}' > "$config"
 echo "$job" > pilot/dev/latest.job
-env -i HARBOR_DEV=1 USER="$USER" LOGNAME="$LOGNAME" TMPDIR="$TMPDIR" HOME="$HOME" PATH="$PATH" PYTHONPATH="$PWD" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c "$config" --job-name "$job"
+env -i MINSKY_EVALS_ROOT="$PWD" HARBOR_DEV=1 USER="$USER" LOGNAME="$LOGNAME" TMPDIR="$TMPDIR" HOME="$HOME" PATH="$PATH" PYTHONPATH="$PWD" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c "$config" --job-name "$job"
 jq -e '.finished_at != null and .n_total_trials == 4 and .stats.n_completed_trials == 4 and .stats.n_errored_trials == 0' "jobs/$job/result.json"

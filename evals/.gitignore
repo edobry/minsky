@@ -8,6 +8,8 @@ suite/
 *.so.*
 pilot/images/
 pilot/dev/local/
+# pilot/summary.ts writes here when jobs/ lacks archived trials (mt#5432).
+pilot/local/
 pilot/*.job
 pilot/*.jobs
 pilot/*.memory

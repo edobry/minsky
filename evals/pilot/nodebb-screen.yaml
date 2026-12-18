@@ -11,6 +11,6 @@ agents:
 environment:
   type: docker
   extra_docker_compose:
-  - /Users/edobry/minsky-harbor/pilot/allocator/compose.yaml
+  - pilot/allocator/compose.yaml
 tasks:
 - path: suite/v2/tasks/instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e

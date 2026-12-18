@@ -11,7 +11,7 @@ test "$(jq -r .auth_mode "$HOME/.codex/auth.json")" = chatgpt
 run() {
     label="$job-$1"
     echo "$label" > "pilot/$1.job"
-    env -i USER="$USER" LOGNAME="$LOGNAME" TMPDIR="$TMPDIR" HOME="$HOME" PATH="$PATH" PYTHONPATH="$PWD" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c "$2" --job-name "$label" > "pilot/$label.log" 2>&1
+    env -i MINSKY_EVALS_ROOT="$PWD" USER="$USER" LOGNAME="$LOGNAME" TMPDIR="$TMPDIR" HOME="$HOME" PATH="$PATH" PYTHONPATH="$PWD" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c "$2" --job-name "$label" > "pilot/$label.log" 2>&1
     jq -e --argjson n "$3" '.finished_at != null and .n_total_trials == $n and .stats.n_completed_trials == $n and .stats.n_errored_trials == 0' "jobs/$label/result.json"
 }
 run element pilot/screen-element.yaml 6 &

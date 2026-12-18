@@ -102,7 +102,40 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
   });
 }
 results.sort((a,b) => (a.task+"-"+a.model+"-"+a.arm).localeCompare(b.task+"-"+b.model+"-"+b.arm));
-const out = Bun.env.HARBOR_DEV ? "pilot/dev/" : "pilot/";
+// mt#5432: the committed tables are the archive of every trial run so far, and jobs/
+// is not committed. On a fresh checkout jobs/ holds only that machine's trials, so
+// regenerating in place would replace the history with them. Regenerate in place only
+// while jobs/ still holds every archived trial; otherwise write to the git-ignored
+// local/ directory beside the archive and leave the archive untouched.
+const base = Bun.env.HARBOR_DEV ? "pilot/dev/" : "pilot/";
+// Trials the committed tables record, or null when a non-empty table cannot be read
+// (no `trial` column), which is treated as an archive this run cannot vouch for.
+async function archivedTrials(dir: string): Promise<Set<string> | null> {
+  const trials = new Set<string>();
+  for (const name of ["all-attempts.csv", "accounting.csv"]) {
+    const file = Bun.file(dir + name);
+    if (!(await file.exists())) continue;
+    const rows = (await file.text()).split("\n").filter(Boolean).map(line => JSON.parse("[" + line + "]"));
+    if (rows.length < 2) continue;
+    const column = rows[0].indexOf("trial");
+    if (column < 0) return null;
+    for (const row of rows.slice(1)) trials.add(String(row[column]));
+  }
+  const excludedFile = Bun.file(dir + "excluded.tsv");
+  if (await excludedFile.exists()) {
+    for (const line of (await excludedFile.text()).split("\n")) if (line.trim()) trials.add(line.split("\t")[0]);
+  }
+  return trials;
+}
+const archived = await archivedTrials(base);
+const localTrials = new Set(accounting.map(r => String(r.trial)));
+const missing = archived === null ? null : [...archived].filter(t => !localTrials.has(t));
+const out = missing === null || missing.length ? base + "local/" : base;
+if (out !== base) {
+  console.warn(missing === null
+    ? `${base} holds a table without a trial column; writing to ${out} instead of overwriting it`
+    : `jobs/ lacks ${missing.length} trial(s) recorded in ${base}; writing to ${out} and leaving the archive unchanged`);
+}
 if (results.length) {
   const headers = Object.keys(results[0]);
   const csv = [headers, ...results.map(r=>headers.map(k=>r[k]))]
