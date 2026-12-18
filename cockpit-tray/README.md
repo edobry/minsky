@@ -253,13 +253,17 @@ ways:
   `local.minsky.reviewer` launchd job if it is loaded and waits for launchd to
   confirm it gone, so the two supervisors never contend for the port. If the
   job will not go, the status line reads `Reviewer daemon: launchd job still
-loaded (see logs)` and the tray leaves the reviewer alone until **Start**.
+loaded (see logs)`. The tray then does nothing to the reviewer — no stop,
+  restart, poll or quit — until **Start** or **Restart**, which retry the
+  removal. A failed `launchctl` lookup counts as "may still be loaded".
 - **Its port is pinned.** The tray sets `PORT=3000` in the reviewer's
   environment, so an inherited or `.env.local` value cannot move the reviewer
   off the port the tray probes and Funnel forwards to.
 
-**Stop means stopped, for every entry.** After **Stop**, the tray no longer
-takes over or respawns that daemon on its port until **Start** or **Restart**.
+**Stop means stopped, for every entry.** After **Stop**, nothing automatic
+brings that daemon back — not a source-change restart, not a child exit, not
+the takeover of a free port — until the operator clicks **Start** or
+**Restart**.
 
 Operators running through the tray never need to manually `kill <pid>` or know that
 backend changes require a process restart — with one caveat: restart/stop of an

@@ -406,6 +406,11 @@ pub(crate) struct Sup {
     /// set, the no-child poll arm leaves the port alone instead of taking it
     /// over: a Stop that the watchdog undoes five seconds later is not a Stop.
     pub(crate) held_stopped: bool,
+    /// The reviewer's launchd job could not be confirmed gone at bring-up
+    /// (mt#5352), so launchd may still own the process on this port. Every
+    /// lifecycle path leaves the entry alone while set; only Start, or the
+    /// menu's Restart, retries the cutover.
+    pub(crate) cutover_blocked: bool,
 }
 
 /// The per-daemon policy layer (mt#3815).
@@ -452,6 +457,7 @@ impl Sup {
             pending_operator_restart: None,
             idle_gate: IdleGate::default(),
             held_stopped: false,
+            cutover_blocked: false,
         }
     }
 
@@ -937,17 +943,14 @@ async fn bring_up(
     // the poll loop respawns it once it exits.
     if sup.id == DaemonId::Reviewer {
         match crate::launchd::remove_launchd_job(registry::REVIEWER_LAUNCHD_LABEL) {
-            crate::launchd::LaunchdRemoval::Absent => {}
+            crate::launchd::LaunchdRemoval::Absent => sup.cutover_blocked = false,
             crate::launchd::LaunchdRemoval::Removed => {
+                sup.cutover_blocked = false;
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
             crate::launchd::LaunchdRemoval::Failed => {
-                let label = failure_label(sup, "launchd job still loaded (see logs)");
-                set_status(app, sup, &label);
-                clear_uptime(app, sup);
-                // Hold off the no-child takeover too, until the operator
-                // retries with Start.
-                sup.held_stopped = true;
+                sup.cutover_blocked = true;
+                report_cutover_blocked(app, sup);
                 return;
             }
         }
@@ -1036,6 +1039,74 @@ async fn restart_entry(
         report_conflict(app, sup, path);
         clear_uptime(app, sup);
     }
+}
+
+/// A lifecycle action, as far as the operator-intent and cutover holds care.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifecycle {
+    /// The menu's Stop.
+    Stop,
+    /// A restart with no operator behind it: a source-change auto-restart, a
+    /// port-conflict retry.
+    Restart,
+    /// The menu's Restart.
+    OperatorRestart,
+    /// Quitting the tray.
+    Shutdown,
+    /// A poll tick.
+    Poll,
+    /// Our child exited and the supervisor would decide whether to respawn.
+    ChildExit,
+    /// No child of ours and the supervisor would take the port over.
+    NoChildTakeover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Proceed,
+    Ignore,
+    /// Bring the entry up again, which retries the launchd cutover.
+    RetryCutover,
+}
+
+/// Whether a lifecycle action may run, given the two holds on an entry. Pure,
+/// so every transition is testable without a tray.
+///
+/// - A blocked cutover (mt#5352) means launchd may still own the process, so
+///   nothing acts on it: not a Stop, not a restart, not a quit, not a poll.
+///   The menu's Restart retries the cutover instead (as Start does).
+/// - An operator Stop holds until the operator starts or restarts the daemon:
+///   automatic restarts, child exits and the no-child takeover all leave it
+///   down.
+fn lifecycle_verdict(action: Lifecycle, sup: &Sup) -> Verdict {
+    verdict_for(action, sup.held_stopped, sup.cutover_blocked)
+}
+
+fn verdict_for(action: Lifecycle, held_stopped: bool, cutover_blocked: bool) -> Verdict {
+    if cutover_blocked {
+        return match action {
+            Lifecycle::OperatorRestart => Verdict::RetryCutover,
+            _ => Verdict::Ignore,
+        };
+    }
+    if held_stopped {
+        return match action {
+            Lifecycle::Restart | Lifecycle::ChildExit | Lifecycle::NoChildTakeover => {
+                Verdict::Ignore
+            }
+            Lifecycle::Stop
+            | Lifecycle::OperatorRestart
+            | Lifecycle::Shutdown
+            | Lifecycle::Poll => Verdict::Proceed,
+        };
+    }
+    Verdict::Proceed
+}
+
+fn report_cutover_blocked(app: &AppHandle, sup: &mut Sup) {
+    let label = failure_label(sup, "launchd job still loaded (see logs)");
+    set_status(app, sup, &label);
+    clear_uptime(app, sup);
 }
 
 /// The tray menu's Restart: [`restart_entry`] plus the outcome notification
@@ -1423,6 +1494,10 @@ async fn poll_entry(
     path: &str,
     client: &reqwest::Client,
 ) {
+    if lifecycle_verdict(Lifecycle::Poll, sup) == Verdict::Ignore {
+        report_cutover_blocked(app, sup);
+        return;
+    }
     let port = sup.daemon.port;
     let probe = probe_health(client, port, sup.daemon.health_path).await;
     let ours = probe.is_ours(sup.daemon.expected_service);
@@ -1620,6 +1695,13 @@ async fn poll_entry(
             // deciding what its exit MEANT.
             sup.daemon.child = None;
             let _ = take_spawned(spawned, sup.id.slug());
+            if lifecycle_verdict(Lifecycle::ChildExit, sup) == Verdict::Ignore {
+                // Stopped on purpose while the child was still winding down.
+                let stopped = sup.daemon.labels.stopped;
+                set_status(app, sup, stopped);
+                clear_uptime(app, sup);
+                return;
+            }
             // The discriminator (mt#3814): re-probe rather than match a log
             // line. An exit-0 that lost a benign bind race leaves an incumbent
             // of ours serving; an exit-0 self-termination leaves nothing.
@@ -1667,7 +1749,7 @@ async fn poll_entry(
             // The counters and the labels both come off the core's record
             // (mt#3990). `labels` is copied out first because the effect
             // closure below needs its own `&mut sup` borrow.
-            if sup.held_stopped {
+            if lifecycle_verdict(Lifecycle::NoChildTakeover, sup) == Verdict::Ignore {
                 // Stopped on purpose: nothing to take over or respawn.
                 let stopped = sup.daemon.labels.stopped;
                 set_status(app, sup, stopped);
@@ -1765,16 +1847,19 @@ fn run_supervisor(
                             // without this they would get "Could not restart"
                             // for a daemon they deliberately stopped.
                             sup.pending_operator_restart = None;
-                            sup.held_stopped = true;
-                            if !defer_behind_idle_gate(&app, sup, GatedOp::Stop, &client) {
-                                stop_entry(&app, sup, &spawned, &path, &client).await;
+                            if lifecycle_verdict(Lifecycle::Stop, sup) == Verdict::Proceed {
+                                sup.held_stopped = true;
+                                if !defer_behind_idle_gate(&app, sup, GatedOp::Stop, &client) {
+                                    stop_entry(&app, sup, &spawned, &path, &client).await;
+                                }
                             }
                         }
                     }
                     Some(SupervisorCmd::Restart(id)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
-                            sup.held_stopped = false;
-                            if !defer_behind_idle_gate(&app, sup, GatedOp::Restart, &client) {
+                            if lifecycle_verdict(Lifecycle::Restart, sup) == Verdict::Proceed
+                                && !defer_behind_idle_gate(&app, sup, GatedOp::Restart, &client)
+                            {
                                 restart_entry(&app, sup, &spawned, &path, &client).await;
                             }
                         }
@@ -1787,21 +1872,36 @@ fn run_supervisor(
                     // (mt#4233).
                     Some(SupervisorCmd::OperatorRestart(id)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
-                            sup.held_stopped = false;
-                            if !defer_behind_idle_gate(
-                                &app,
-                                sup,
-                                GatedOp::OperatorRestart,
-                                &client,
-                            ) {
-                                operator_restart_entry(&app, sup, &spawned, &path, &client)
-                                    .await;
+                            match lifecycle_verdict(Lifecycle::OperatorRestart, sup) {
+                                Verdict::RetryCutover => {
+                                    sup.held_stopped = false;
+                                    bring_up(&app, sup, &spawned, &path, &client).await;
+                                }
+                                Verdict::Ignore => {}
+                                Verdict::Proceed => {
+                                    sup.held_stopped = false;
+                                    if !defer_behind_idle_gate(
+                                        &app,
+                                        sup,
+                                        GatedOp::OperatorRestart,
+                                        &client,
+                                    ) {
+                                        operator_restart_entry(
+                                            &app, sup, &spawned, &path, &client,
+                                        )
+                                        .await;
+                                    }
+                                }
                             }
                         }
                     }
                     Some(SupervisorCmd::IdleGateCleared(id, generation)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
-                            match sup.idle_gate.release(generation) {
+                            let released = sup.idle_gate.release(generation);
+                            if sup.cutover_blocked {
+                                continue;
+                            }
+                            match released {
                                 Some(GatedOp::Stop) => {
                                     stop_entry(&app, sup, &spawned, &path, &client).await;
                                 }
@@ -1904,6 +2004,9 @@ fn run_supervisor(
                         // process group inside do_stop) or our health-confirmed
                         // adopted daemon. (mt#2305; PR #1558 reviewer R3.)
                         for sup in entries.iter_mut() {
+                            if lifecycle_verdict(Lifecycle::Shutdown, sup) != Verdict::Proceed {
+                                continue;
+                            }
                             let h = entry_is_ours(&client, sup).await;
                             do_stop(sup, &spawned, &path, h);
                         }
@@ -2802,6 +2905,72 @@ mod tests {
 
     /// The policy split is the load-bearing half of mt#3990's extraction: the
     /// cockpit carries build/source/db state and the MCP entry carries none.
+    #[test]
+    fn an_operator_stop_survives_every_automatic_path() {
+        for action in [
+            Lifecycle::Restart,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            assert_eq!(
+                verdict_for(action, true, false),
+                Verdict::Ignore,
+                "{action:?}"
+            );
+        }
+        assert_eq!(
+            verdict_for(Lifecycle::OperatorRestart, true, false),
+            Verdict::Proceed
+        );
+        assert_eq!(
+            verdict_for(Lifecycle::Shutdown, true, false),
+            Verdict::Proceed
+        );
+    }
+
+    #[test]
+    fn a_blocked_cutover_stops_every_action_but_a_retry() {
+        for action in [
+            Lifecycle::Stop,
+            Lifecycle::Restart,
+            Lifecycle::Shutdown,
+            Lifecycle::Poll,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            for held in [false, true] {
+                assert_eq!(
+                    verdict_for(action, held, true),
+                    Verdict::Ignore,
+                    "{action:?}"
+                );
+            }
+        }
+        assert_eq!(
+            verdict_for(Lifecycle::OperatorRestart, false, true),
+            Verdict::RetryCutover
+        );
+    }
+
+    #[test]
+    fn with_no_hold_every_action_proceeds() {
+        for action in [
+            Lifecycle::Stop,
+            Lifecycle::Restart,
+            Lifecycle::OperatorRestart,
+            Lifecycle::Shutdown,
+            Lifecycle::Poll,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            assert_eq!(
+                verdict_for(action, false, false),
+                Verdict::Proceed,
+                "{action:?}"
+            );
+        }
+    }
+
     #[test]
     fn only_the_cockpit_entry_carries_cockpit_policy() {
         let mut entries = build_registry();
