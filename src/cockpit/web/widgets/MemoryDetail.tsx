@@ -14,6 +14,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useOptionalProject, projectLabelById } from "../lib/project-context";
 import { cn } from "../lib/utils";
 import { Prose } from "../components/Prose";
+import { TypeBadge } from "../components/MemoryTypeBadge";
 import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
 import type { MemoryRecord, MemoryType, MemoryScope } from "@minsky/domain/memory/types";
@@ -130,13 +131,6 @@ export interface MemoriesDetailPayload {
   similar: MemorySearchResult[];
 }
 
-const TYPE_BADGE: Record<MemoryType, string> = {
-  user: "bg-primary/20 text-primary",
-  feedback: "bg-amber-500/20 text-amber-500",
-  project: "bg-emerald-500/20 text-emerald-500",
-  reference: "bg-muted text-muted-foreground",
-};
-
 /**
  * Declared LOCALLY rather than importing `MEMORY_TYPES`/`MEMORY_SCOPES` as
  * VALUES from `@minsky/domain/memory/types` — same `no-node-import-in-cockpit-web`
@@ -180,16 +174,7 @@ export function MemoryDetailContent({
           Metadata
         </h3>
         <dl className="space-y-0">
-          <MetaRow
-            label="Type"
-            value={
-              <span
-                className={cn("px-1.5 py-0.5 rounded text-xs capitalize", TYPE_BADGE[record.type])}
-              >
-                {record.type}
-              </span>
-            }
-          />
+          <MetaRow label="Type" value={<TypeBadge type={record.type} />} />
           <MetaRow label="Scope" value={record.scope} />
           {record.projectId && (
             <MetaRow
