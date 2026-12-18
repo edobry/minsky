@@ -23,7 +23,6 @@ import { getLoggableErrorSummary } from "../errors/index";
 import { ALL_PROJECTS, type ProjectScope } from "../project/scope";
 import { tasksTable, taskSpecsTable } from "../storage/schemas/task-embeddings";
 import { buildAncestorLookup } from "./pointings";
-import { emitStatusChanged } from "./work-package-claim";
 import { parseTags } from "./parse-tags-column";
 import { listPointings, loadParentOf, type PointingRecord } from "./pointings-store";
 import {
@@ -129,6 +128,25 @@ async function loadRows(
       updatedAtMs: touched ? new Date(touched).getTime() : nowMs,
     };
   });
+}
+
+async function emitStatusChanged(
+  db: PostgresJsDatabase,
+  payload: { taskId: string; previousStatus: string; newStatus: string; via: string }
+): Promise<void> {
+  try {
+    const { DrizzleEventEmitter } = await import("../events/emitter");
+    await new DrizzleEventEmitter(db).emit({
+      eventType: "task.status_changed",
+      payload,
+      relatedTaskId: payload.taskId,
+    });
+  } catch (err: unknown) {
+    log.warn("task.status_changed: event emission failed (best-effort, swallowed)", {
+      taskId: payload.taskId,
+      error: getLoggableErrorSummary(err),
+    });
+  }
 }
 
 /**
