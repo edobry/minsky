@@ -4,8 +4,6 @@
  * Uses Bun.spawn for reliable subprocess control.
  */
 
-import { sleep } from "@minsky/shared/sleep";
-
 const PACKAGE_ROOT =
   "/Users/edobry/.local/state/minsky/sessions/27e1c22c-11fc-4cde-805c-7467687f9c7d";
 const SOURCE_PATH = `${PACKAGE_ROOT}/src/cli.ts`;
@@ -107,7 +105,7 @@ for (let i = 0; i < N; i++) {
   } else {
     process.stdout.write("TIMEOUT or no checkpoints\n");
   }
-  await sleep(500);
+  await new Promise((r) => setTimeout(r, 500));
 }
 
 const keys = ["before_mcp_command_load", "mcp_command_module_loaded", "tools_registered"];

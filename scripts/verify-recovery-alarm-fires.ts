@@ -87,7 +87,6 @@ import {
   type CheckSummary,
   type ServiceCheckSummary,
 } from "../packages/domain/src/deployment/monitor-verdict";
-import { sleep } from "@minsky/shared/sleep";
 
 const HEALTHY_MODE = process.argv.includes("--healthy");
 /** mt#4562: verify the RETRY mechanism's alarm instead of the recycle's. */
@@ -230,7 +229,7 @@ async function main(): Promise<number> {
   recycleSharedPersistence("mt#1495 verification");
   log(`  recycleSharedPersistence() called; waiting ${WAIT_MS}ms for the close to settle`);
 
-  await sleep(WAIT_MS);
+  await new Promise((resolve) => setTimeout(resolve, WAIT_MS));
 
   // 3. Read the real counters.
   const after = getDbRecycle();

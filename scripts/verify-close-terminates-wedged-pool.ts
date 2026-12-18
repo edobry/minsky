@@ -43,7 +43,6 @@ import {
   proxyConnectionString,
   startFreezeProxy,
 } from "./lib/freeze-proxy";
-import { sleep } from "@minsky/shared/sleep";
 
 const UNBOUNDED = process.argv.includes("--unbounded");
 /** How long we allow close() to take before declaring it hung. */
@@ -94,7 +93,7 @@ try {
   for (let i = 0; i < FILL_CONCURRENCY; i++) {
     void sql`select 1`.catch(() => {});
   }
-  await sleep(500);
+  await new Promise((r) => setTimeout(r, 500));
   console.log(`sockets held while wedged: ${proxy.clientSocketCount()}`);
 
   // ── the measurement ───────────────────────────────────────────────────────
@@ -121,7 +120,7 @@ try {
     }
   } else {
     // Give the OS a moment to reflect the destroyed sockets.
-    await sleep(300);
+    await new Promise((r) => setTimeout(r, 300));
     const remaining = proxy.clientSocketCount();
     console.log(`close() returned in ${elapsedMs}ms; sockets still held: ${remaining}`);
     if (UNBOUNDED) {

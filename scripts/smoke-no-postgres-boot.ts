@@ -21,7 +21,6 @@ import { spawn, spawnSync } from "child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { sleep } from "@minsky/shared/sleep";
 
 const CLI = ["run", "src/cli.ts"];
 const PORT = 30000 + Math.floor(Date.now() % 9000);
@@ -54,7 +53,7 @@ async function main(): Promise<number> {
   try {
     let healthy = false;
     for (let i = 0; i < 30; i++) {
-      await sleep(1000);
+      await new Promise((r) => setTimeout(r, 1000));
       try {
         const res = await fetch(`http://127.0.0.1:${PORT}/health`);
         if (res.status === 200) {

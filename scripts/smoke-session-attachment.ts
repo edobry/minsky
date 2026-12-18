@@ -20,7 +20,6 @@
 
 import "reflect-metadata";
 import { hostname } from "node:os";
-import { sleep } from "@minsky/shared/sleep";
 
 async function main() {
   const sessionIdArg = process.argv[2];
@@ -66,7 +65,7 @@ async function main() {
     sleepPid = proc.pid;
     console.log(`  Spawned pid ${sleepPid} with cwd ${sessionWorkdir}`);
     // Give lsof a moment to observe the new process.
-    await sleep(300);
+    await new Promise((r) => setTimeout(r, 300));
 
     // ── 2. Self-register an attachment for the live process ──────────────────
     console.log("[smoke-session-attachment] 2. Registering live attachment claim...");

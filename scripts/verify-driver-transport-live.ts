@@ -37,7 +37,6 @@ import {
   type DrivenSessionRecord,
   type DrivenSessionResumeSource,
 } from "../src/cockpit/driven-session-host";
-import { sleep } from "@minsky/shared/sleep";
 
 const TURN_TIMEOUT_MS = 90_000;
 const POLL_MS = 250;
@@ -65,7 +64,7 @@ async function waitFor(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
-    await sleep(POLL_MS);
+    await new Promise((r) => setTimeout(r, POLL_MS));
   }
   throw new Error(`timed out after ${timeoutMs}ms waiting for: ${describe}`);
 }
