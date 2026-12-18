@@ -587,3 +587,45 @@ describe("tasks_dispatch harness check reads the MCP caller, not the daemon env 
     expect(result.harness).toBe("cursor");
   });
 });
+
+/**
+ * mt#5413: the harness this command resolves from the caller must also reach
+ * the prompt generator. Without it, `generateSubagentPrompt` re-detects from
+ * the daemon's `process.env`, reads `standalone`, and embeds every skill body
+ * — a ~150 KB prompt the watermark guard then requires be passed verbatim.
+ *
+ * Asserted on source shape, as claims-release.test.ts does for the injection
+ * set: the generator call sits past the task walk, session start and tracker
+ * steps, which these suites stub to throw, and the behavioural check for the
+ * same wiring is session.generate_prompt's (prompt-command.test.ts).
+ */
+describe("prompt generation receives the caller-resolved harness (mt#5413)", () => {
+  async function callBlock(file: string): Promise<string> {
+    const source = await Bun.file(new URL(file, import.meta.url).pathname).text();
+    const start = source.indexOf("generateSubagentPrompt({");
+    expect(start).toBeGreaterThan(-1);
+    return source.slice(start, source.indexOf("})", start));
+  }
+
+  test("tasks.dispatch passes the harness it resolved", async () => {
+    expect(await callBlock("./dispatch-command.ts")).toMatch(/\n\s*harness,\n/);
+  });
+
+  test("tasks.dispatch-recover resolves the harness from the caller", async () => {
+    expect(await callBlock("./dispatch-recover-command.ts")).toContain(
+      "harness: resolveAgentHarness({ callerAgentId: params.callerActorId ?? null"
+    );
+  });
+
+  test("session.generate_prompt receives the injected caller id", async () => {
+    const server = await Bun.file(
+      new URL("../../../../mcp/server.ts", import.meta.url).pathname
+    ).text();
+    const setBlock = server.slice(
+      server.indexOf("const CALLER_ACTOR_ID_TOOL_NAMES"),
+      server.indexOf("const DI_FREE_TOOL_NAMES")
+    );
+    expect(setBlock).toContain("SESSION_GENERATE_PROMPT_TOOL_NAME");
+    expect(server).toContain('const SESSION_GENERATE_PROMPT_TOOL_NAME = "session.generate_prompt"');
+  });
+});
