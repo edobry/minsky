@@ -50,6 +50,7 @@ import {
   closeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { UUID_RE } from "@minsky/shared/constants";
 
 // ---------------------------------------------------------------------------
 // Transcript JSONL types (minimal subset the detectors use)
@@ -1436,9 +1437,6 @@ export function extractLastUserMessage(lines: TranscriptLine[]): string {
   return "";
 }
 
-/** A full 36-char canonical UUID. */
-const BINDING_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** An ADR-029 numeric short id, e.g. `mem#1045`. */
 const BINDING_SHORT_ID_RE = /^(?:ask|mem|ws)#\d+$/i;
 
@@ -1510,7 +1508,7 @@ function bindEntityIdsByFieldName(node: Record<string, unknown>): FieldNameBindi
   const id = node["id"];
   const shortId = node["shortId"];
   if (typeof id !== "string" || typeof shortId !== "string") return { outcome: "not-applicable" };
-  if (!BINDING_UUID_RE.test(id) || !BINDING_SHORT_ID_RE.test(shortId)) {
+  if (!UUID_RE.test(id) || !BINDING_SHORT_ID_RE.test(shortId)) {
     return { outcome: "not-applicable" };
   }
 
@@ -1630,7 +1628,7 @@ export function collectShortIdBindings(lines: TranscriptLine[]): Map<string, str
       const shortIds = new Set<string>();
       for (const value of Object.values(node as Record<string, unknown>)) {
         if (typeof value !== "string") continue;
-        if (BINDING_UUID_RE.test(value)) uuids.add(value.toLowerCase());
+        if (UUID_RE.test(value)) uuids.add(value.toLowerCase());
         else if (BINDING_SHORT_ID_RE.test(value)) shortIds.add(value.toLowerCase());
       }
       uuid = uuids.size === 1 ? [...uuids][0] : undefined;
