@@ -181,6 +181,11 @@ def run_controls(profile:Profile):
     if not (jobdir/'result.json').is_file(): raise Failed(f'Harbor produced no result (exit {p.returncode})')
     return dict(job=str(jobdir.relative_to(ROOT)), **verify_controls(jobdir))
 
+def portable(text):
+    """Replace this machine's paths in a record with ones relative to evals/ or ~, so committed records stay portable."""
+    root, home = str(ROOT), str(Path.home())
+    return text.replace(root+'/', '').replace(root, '.').replace(home, '~')
+
 def preflight(task, skip_controls=False):
     task = Path(task).name
     record = dict(task=task, status='rejected', reasons=[], checked_at=datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'), suite_commit=SUITE_COMMIT)
@@ -207,8 +212,9 @@ def preflight(task, skip_controls=False):
         if 'profile' in locals(): record.update({k:v for k,v in asdict(profile).items() if k not in record})
         record['status'] = 'rejected'
     RECORDS.mkdir(parents=True, exist_ok=True)
-    record_path(task).write_text(json.dumps(record, indent=2)+'\n')
-    return record
+    text = portable(json.dumps(record, indent=2)+'\n')
+    record_path(task).write_text(text)
+    return json.loads(text)
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
