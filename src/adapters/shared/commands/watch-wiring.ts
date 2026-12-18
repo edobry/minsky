@@ -16,6 +16,7 @@ import {
 import { DrizzleWakePendingRepository } from "@minsky/domain/ask/wake-pending-repository";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Build a `CompositeWakeSignalSink` that fans out wake events to the logging
@@ -44,7 +45,7 @@ export async function buildCompositeWakeSink(
       }
     } catch (err: unknown) {
       log.warn(`${logPrefix}: could not initialize PersistentWakeSignalSink`, {
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
   }

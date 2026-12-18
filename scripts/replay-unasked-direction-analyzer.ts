@@ -51,6 +51,7 @@ import type { TranscriptSampling } from "../packages/domain/src/detectors/unaske
 import type { ConversationId } from "../packages/domain/src/ids";
 import { extractSchemaIssuePaths } from "./lib/generate-object-failure";
 import { parseIntArg } from "./lib/long-flag-args";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 interface ReplayRow {
   conversationId: string;
@@ -160,9 +161,7 @@ async function buildCompletionService(): Promise<unknown | null> {
     requireAIProviders(resolved);
     return createCompletionService(resolved);
   } catch (err) {
-    console.log(
-      `note: completion service unavailable (${err instanceof Error ? err.message : String(err)})`
-    );
+    console.log(`note: completion service unavailable (${getLoggableErrorSummary(err)})`);
     return null;
   }
 }

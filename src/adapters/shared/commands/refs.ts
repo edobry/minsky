@@ -19,7 +19,7 @@ import {
 import { CommonParameters } from "../common-parameters";
 import { describeContainerPersistenceUnavailability } from "./persistence-unavailability";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { parseShortId, formatShortId } from "@minsky/domain/utils/short-id";
 import { UUID_RE } from "@minsky/shared/constants";
@@ -211,7 +211,7 @@ function unavailableMessage(ref: string, kind: RefKind, cause: unknown): string 
   log.error("refs.status: ref lookup did not complete", {
     ref,
     kind,
-    error: getErrorMessage(cause),
+    error: getLoggableErrorSummary(cause),
   });
   return `the ${kind} lookup did not complete — this ref's existence is unknown, not disproven`;
 }

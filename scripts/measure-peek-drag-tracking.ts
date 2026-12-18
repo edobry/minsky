@@ -49,6 +49,7 @@
  */
 import { type CdpTab, cdp, evaluate, openTab, pollUntil, setViewport, sleep } from "./lib/cdp-tab";
 import { preflightCockpit } from "./lib/verify-preflight";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
 const CDP = process.env["MINSKY_CDP_URL"] ?? "http://127.0.0.1:9222";
@@ -371,9 +372,7 @@ try {
   // whether a rerun is the remedy. Both used to exit 1, which made every
   // environment hiccup look like a broken script.
   const incomplete = err instanceof IncompleteMeasurement;
-  console.error(
-    `${incomplete ? "INCOMPLETE" : "FAIL"}: ${err instanceof Error ? err.message : String(err)}`
-  );
+  console.error(`${incomplete ? "INCOMPLETE" : "FAIL"}: ${getLoggableErrorSummary(err)}`);
   if (tab) await tab.close();
   process.exit(incomplete ? EXIT_INCOMPLETE : 1);
 }

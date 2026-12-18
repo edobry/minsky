@@ -54,6 +54,7 @@ import { webhookEventsTable } from "./db/schemas/webhook-events-schema";
 import { submissionFailuresTable } from "./db/schemas/submission-failures-schema";
 import { updateOutcome, type WebhookErrorDetails } from "./webhook-events";
 import { providerBillingUrl, type AskEmitter } from "./ask-emitter";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Thresholds
@@ -604,7 +605,7 @@ export async function recordReviewFailure(
         log.error("review_failure_alert.escalation_failed", {
           event: "review_failure_alert.escalation_failed",
           errorClass,
-          error: escalationErr instanceof Error ? escalationErr.message : String(escalationErr),
+          error: getLoggableErrorSummary(escalationErr),
         });
       }
     }
@@ -664,7 +665,7 @@ export async function recordReviewFailure(
       event: "review_failure_alert.failed",
       pr: ctx.prNumber,
       headSha: ctx.headSha,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return "failed";
   }

@@ -159,6 +159,7 @@ import {
   type CommitMessageFetcherFn,
 } from "./commit-ingestion";
 import type { ChangedFilesFetcherFn } from "./resolution-classifier";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export {
   buildEmptyOutputSkipNotice,
@@ -717,7 +718,7 @@ async function resolveReviewRoute(
       owner: pr.owner,
       repo: pr.repo,
       pr: pr.number,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 

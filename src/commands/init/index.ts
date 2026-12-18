@@ -7,7 +7,7 @@
  */
 import { Command } from "commander";
 import { sharedCommandRegistry } from "../../adapters/shared/command-registry";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { RULE_FORMAT_DESCRIPTION } from "../../utils/option-descriptions";
 import { getAvailableBackendsString } from "@minsky/domain/tasks/taskConstants";
 
@@ -93,7 +93,7 @@ export function createInitCommand(): Command {
       if (typed.message) console.log(typed.message);
       if (!typed.success) process.exit(1);
     } catch (error: unknown) {
-      console.error(`Error: ${getErrorMessage(error)}`);
+      console.error(`Error: ${getLoggableErrorSummary(error)}`);
       process.exit(1);
     }
   });

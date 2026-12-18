@@ -149,7 +149,7 @@ async function recordPortDisplacement(
     });
   } catch (err) {
     log.warn("cockpit.port_displaced: could not record the displacement", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }
@@ -185,7 +185,7 @@ async function recordPortConflictExit(
     ]);
   } catch (err) {
     log.warn("cockpit.port_displaced: could not record the conflict refusal", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }
@@ -464,7 +464,7 @@ export function createStartCommand(): Command {
       try {
         port = resolveCockpitPort(options.port);
       } catch (error) {
-        console.error(error instanceof Error ? error.message : String(error));
+        console.error(getLoggableErrorSummary(error));
         process.exit(1);
       }
 
