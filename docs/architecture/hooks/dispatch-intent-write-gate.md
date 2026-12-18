@@ -99,8 +99,9 @@ Both `session.generate_prompt` (`src/adapters/shared/commands/session/prompt-com
 domain function, `generateSubagentPrompt` (`packages/domain/src/session/prompt-generation.ts`),
 for prompt text — the `intent` param threads through there. The store WRITE is duplicated on the
 `src/` side (`packages/domain/src/session/dispatch-intent-writer.ts`) rather than cross-imported
-from `.minsky/hooks/dispatch-intent-store.ts` — see "The `src/` <-> `.minsky/hooks/` boundary"
-below, which records that the reason for that duplication no longer holds.
+from `.minsky/hooks/dispatch-intent-store.ts`. See "The `src/` <-> `.minsky/hooks/` boundary"
+below: the retired hooks-may-not-import-domain rule is no longer a reason for it, but the reverse
+boundary still is, because `src/` cannot import `.minsky/hooks/*`.
 
 ## The `src/` <-> `.minsky/hooks/` boundary
 
