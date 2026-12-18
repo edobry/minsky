@@ -243,6 +243,20 @@ export function selectRoots(params: {
   return { roots: [...new Set([...params.tracked, ...fallbackOrigin])], fallbackOrigin };
 }
 
+/**
+ * Fallback-origin roots to keep retained after this Stop: those that failed, and those whose
+ * check was inconclusive (timed out) — an unverified root is still a known failure. Roots
+ * that passed, or can no longer be checked at all (gone, no tsconfig, no tsgo), are dropped.
+ */
+export function rootsToRetain(params: {
+  fallbackOrigin: Set<string>;
+  failed: string[];
+  inconclusive: string[];
+}): string[] {
+  const keep = new Set([...params.failed, ...params.inconclusive]);
+  return [...params.fallbackOrigin].filter((root) => keep.has(root));
+}
+
 function readLines(path: string): string[] {
   try {
     return existsSync(path) ? readFileSync(path, "utf-8").split("\n").filter(Boolean) : [];
@@ -284,6 +298,7 @@ async function main(): Promise<void> {
   // Per-root timeout: 15s each — prevents one hung check from consuming the entire hook budget
   const PER_ROOT_TIMEOUT_MS = 15_000;
   const failures: RootFailure[] = [];
+  const inconclusive: string[] = [];
 
   for (const root of roots) {
     if (!existsSync(root)) continue;
@@ -300,8 +315,11 @@ async function main(): Promise<void> {
       timeout: PER_ROOT_TIMEOUT_MS,
     });
 
-    // Skip a hung root — don't block the hook on it
-    if (result.timedOut) continue;
+    // Skip a hung root — don't block the hook on it — but remember it was not verified.
+    if (result.timedOut) {
+      inconclusive.push(root);
+      continue;
+    }
 
     if (result.exitCode !== 0) {
       failures.push({ root, output: result.stdout || result.stderr });
@@ -309,8 +327,13 @@ async function main(): Promise<void> {
   }
 
   // Fallback-origin roots still failing are retained, so a later Stop from a different cwd
-  // re-checks them alongside its own fallback; ones now clean are dropped.
-  const stillFailing = failures.map((f) => f.root).filter((r) => fallbackOrigin.has(r));
+  // re-checks them alongside its own fallback; ones now clean are dropped, ones that timed out
+  // are kept (unverified is not clean).
+  const stillFailing = rootsToRetain({
+    fallbackOrigin,
+    failed: failures.map((f) => f.root),
+    inconclusive,
+  });
   if (stillFailing.length > 0) {
     try {
       writeFileSync(retainedFile, `${stillFailing.join("\n")}\n`);

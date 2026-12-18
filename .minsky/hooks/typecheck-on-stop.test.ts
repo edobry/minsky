@@ -30,6 +30,7 @@ import {
   renderUnresolved,
   repeatStateFile,
   retainedRootsFile,
+  rootsToRetain,
   selectRoots,
   type RootFailure,
 } from "./typecheck-on-stop";
@@ -45,6 +46,18 @@ const TS2345 = `${ROOT}/src/b.ts(3,9): error TS2345: Argument of type 'string' i
 function failure(...lines: string[]): RootFailure {
   return { root: ROOT, output: `${lines.join("\n")}\n\nFound ${lines.length} errors.` };
 }
+
+describe("rootsToRetain", () => {
+  test("keeps failed and timed-out fallback roots, drops passed ones and edit-tracked ones", () => {
+    expect(
+      rootsToRetain({
+        fallbackOrigin: new Set(["/failed", "/timedout", "/passed"]),
+        failed: ["/failed", "/tracked"],
+        inconclusive: ["/timedout"],
+      })
+    ).toEqual(["/failed", "/timedout"]);
+  });
+});
 
 describe("selectRoots", () => {
   test("edit-tracked roots suppress the current fallback but not retained fallback roots", () => {

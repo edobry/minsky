@@ -181,7 +181,7 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 2. Reads unique project roots from state file (deduplication via `Set`)
 3. Adds roots retained in `<stateFile>.fallback` (failing fallback roots from an earlier Stop), and — only when no edit-tracked roots exist — the current `cwd` then `CLAUDE_PROJECT_DIR` fallback
 4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise runs the local `tsgo --noEmit` and collects `error TS<n>` lines, with or without a file position. A failure that printed no TS diagnostic is identified by its whole normalized output, so two different unclassified failures never look identical
-   - Fallback-origin roots that still fail are written to `<stateFile>.fallback` (never to the edit-tracked roots file, which would suppress a later Stop's own fallback); ones now clean are dropped from it
+   - Fallback-origin roots that still fail are written to `<stateFile>.fallback` (never to the edit-tracked roots file, which would suppress a later Stop's own fallback); ones that timed out stay retained (unverified is not clean); ones now clean, or no longer checkable, are dropped from it
 5. If any root failed, computes a signature (sha256 over the sorted roots and their normalized diagnostics) and reads `<stateFile>.repeat.json` (`{signature, count}`):
    - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
    - `count < REPEAT_BOUND` (3): writes the repeat file, emits a block, fire-logs `deny`, exits 2. From the second check on, the reason says "Unchanged error set — check k of 3"
