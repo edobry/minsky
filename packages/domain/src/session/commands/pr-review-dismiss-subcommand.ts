@@ -14,12 +14,10 @@
  *     the GitHub MCP `pull_request_review_write` tool is banned by mt#1030).
  */
 
-import { resolveSessionRecord } from "./resolve-session-record";
+import { resolveGithubSessionBackend } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
-import { MinskyError, ResourceNotFoundError, ValidationError } from "../../errors/index";
+import { MinskyError, ValidationError } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
-import { createRepositoryBackend, RepositoryBackendType } from "../../repository/index";
-import type { RepositoryBackendConfig } from "../../repository/index";
 
 export interface SessionPrReviewDismissDependencies {
   sessionDB: SessionProviderInterface;
@@ -71,28 +69,11 @@ export async function sessionPrReviewDismiss(
     );
   }
 
-  const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
-
-  if (sessionRecord.backendType !== "github") {
-    throw new ValidationError(
-      `session.pr.review.dismiss only supports GitHub-backed sessions. ` +
-        `This session uses backend: ${sessionRecord.backendType ?? "unknown"}`
-    );
-  }
-
-  const prNumber = sessionRecord.pullRequest?.number;
-  if (!prNumber) {
-    throw new ResourceNotFoundError(
-      `No pull request found for session '${resolvedContext.sessionId}'. ` +
-        `Use 'minsky session pr create' to create a PR first.`
-    );
-  }
-
-  const config: RepositoryBackendConfig = {
-    type: RepositoryBackendType.GITHUB,
-    repoUrl: sessionRecord.repoUrl,
-  };
-  const backend = await createRepositoryBackend(config, sessionDB);
+  const { resolvedContext, backend, prNumber } = await resolveGithubSessionBackend(
+    params,
+    sessionDB,
+    "session.pr.review.dismiss"
+  );
 
   if (!backend.review.dismissReview) {
     throw new MinskyError(
