@@ -1,0 +1,44 @@
+# Task preflight
+
+Every task goes through an offline preflight before a model session spends subscription quota on it. The preflight makes no model calls. It needs Docker Desktop, the uv-managed environment and the task's image already pulled.
+
+```sh
+uv run --locked python -m agent.task_preflight TASK [TASK ...]
+```
+
+`TASK` is a directory name under `suite/v2/tasks`. Each run writes `pilot/preflight/TASK.json`. `./dev-pilot TASK` refuses a task unless that record says `supported`. Add `--skip-controls` to check the development container without the Harbor controls; the record then says `unverified` and `./dev-pilot` still refuses it.
+
+## What it resolves per task
+
+The development profile comes from the task's own pinned files, not from constants in the adapter. `agent/profile.py` reads:
+
+- the image from `task.toml`,
+- the public tests: existing test files that the grading patch modifies, so their original versions are visible to the agent,
+- the hidden tests: files the grading patch creates, which must not exist in the checkout,
+- the source roots that sync into the container and the editable roots that may appear in a submitted patch.
+
+The repository's toolchain supplies the project check, lint and test commands, read-only mounts and any Docker Compose override. Element Web uses its TypeScript compiler, ESLint and Jest. NodeBB uses its own ESLint configuration, Mocha and Redis with the jemalloc build in `pilot/allocator`. A task from any other repository, a grading patch outside the synced roots, a reference patch outside the editable roots or a task with no public test file is rejected with the reason in its record.
+
+The preflight then fills in the source revision from the image and the baseline output of the project check.
+
+## What it checks
+
+1. The task files match the pinned suite's `SHA256SUMS`.
+2. The image's checkout is clean, its revision matches any earlier approved record, the public tests exist and the hidden tests do not.
+3. The project check's baseline output matches any earlier approved record exactly. For the Element Web search task the earlier record is `pilot/dev/known.txt`.
+4. A deliberate error written into an editable root surfaces as a new diagnostic (TS2322 for TypeScript, `no-undef` for NodeBB), and the output returns to the baseline once it is removed.
+5. The public tests run on the unchanged checkout. A run with no reported test count fails.
+6. The reference solution is applied. The project check and public tests run against the original tests, then again after the grading test patch.
+7. Harbor runs its built-in `nop` and `oracle` agents through the task's own verifier. The unchanged checkout must score 0, the reference 1, both trials must finish without exceptions and execute the same non-empty test set.
+
+## Obsolete-test conflicts
+
+A reference solution sometimes changes an interface that an original test still uses, and the grading patch replaces that test. Diagnostics or test failures that the reference introduces in a public test file and that disappear with the grading patch are recorded under `obsolete_test_diagnostics` or `obsolete_test_files_runtime` and flag the task `obsolete-test`. The task stays usable. Read those diagnostics as expected when they appear in an agent's development feedback. A diagnostic that remains after the grading patch rejects the task.
+
+## Isolation
+
+Development containers have no network and no mounts containing source, settings, credentials or the Docker socket. The grading test patch is applied only inside the preflight's own throwaway container and by Harbor's verifier. It is never copied into an agent checkout. Submitted patches still pass through `make_patch` in `agent/adapter.py`, which drops test, configuration and tool paths before the patch reaches the grading container.
+
+## Reproducing elsewhere
+
+Another agent or a CI runner on an arm64 Mac with Docker Desktop needs this directory, the suite checkout at commit `66f92766bba642462d4bbe5479e83f91f9211862`, the task images, `pilot/dev/bun` and `pilot/dev/arm` (Linux arm64 Bun and its libraries), and for NodeBB the jemalloc build from `pilot/allocator/build`. Run `uv run --locked python -m unittest agent.test_development` first; it needs no Docker. The Compose override in `pilot/allocator/compose.yaml` holds an absolute path to this directory and must be edited on another machine. Raw logs and Harbor jobs are local.

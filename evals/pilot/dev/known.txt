@@ -1,0 +1,2 @@
+src/@types/global.d.ts(19,8): error TS6137: Cannot import type declaration files. Consider importing 'css-font-loading-module' instead of '@types/css-font-loading-module'.
+src/@types/global.d.ts(20,8): error TS6137: Cannot import type declaration files. Consider importing 'modernizr' instead of '@types/modernizr'.

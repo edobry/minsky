@@ -1,0 +1,95 @@
+"""Harbor external agents for the signed-in macOS clients."""
+from pathlib import Path
+import asyncio,hashlib,json,os,re,subprocess,sys,tarfile,tempfile
+from harbor.agents.base import BaseAgent
+
+def git(d,*args):
+    return subprocess.check_output(['git','-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false',*args],cwd=d,env={'PATH':os.environ['PATH'],'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null'})
+def prepare(d):
+    if any((d/f).exists() for f in ['.git','.codex','.claude','.minsky','.agents','.mcp.json','AGENTS.md','CLAUDE.md']):
+        raise ValueError('Unexpected pre-existing agent configuration')
+    git(d,'init','-q')
+    git(d,'add','-f','.')
+    git(d,'-c','user.name=Pilot','-c','user.email=pilot@localhost','commit','-qm','Source snapshot')
+def make_patch(d):
+    git(d,'add','-A','--','.')
+    paths=git(d,'diff','--cached','HEAD','--name-only','-z','--no-renames').decode().strip('\0').split('\0')
+    ignored=re.compile(r'(^|/)(\.claude|\.codex|\.agents|\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\.md$|\.(test|spec)\.',re.I)
+    prod=[p for p in paths if p and p != '.pilot-started' and not (os.getenv('HARBOR_DEV')=='1' and (p=='dev' or p.startswith('.bench/'))) and not ignored.search(p)]
+    if any((d/p).is_symlink() for p in prod):raise ValueError('Unexpected symlink in proposed edit')
+    if not prod:return b''
+    return git(d,'diff','--binary','--cached','--no-renames','HEAD','--',*prod)
+def validate(arm,row):
+    if arm=='minsky' and (row['hooks']<1 or row['mcp_tools']<1):raise ValueError('Minsky was inactive')
+    if arm=='stock' and (row['hooks'] or row['mcp_tools']):raise ValueError('Contaminated baseline')
+    if row.get('outcome','completed') not in ('completed','turn_cap','timeout'):raise ValueError('Unscored outcome '+str(row.get('outcome')))
+def record_usage(context,row):
+    """Report a trial's usage to Harbor, including a trial that is about to fail."""
+    context.n_input_tokens=row.get('input')
+    context.n_cache_tokens=row.get('cache_read')
+    context.n_output_tokens=row.get('output')
+    context.cost_usd=row.get('usd')
+
+class MacAgent(BaseAgent):
+    # mt#5428: the matrix planner passes these as agent kwargs; unset keeps the client's pilot defaults.
+    def __init__(self,*args,pilot_model=None,pilot_effort=None,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.pilot_model,self.pilot_effort=pilot_model,pilot_effort
+    def version(self):return '1.0'
+    async def setup(self,environment):pass
+    async def run(self,instruction,environment,context):
+        log=self.logs_dir.resolve()
+        log.mkdir(exist_ok=True,parents=True)
+        level,arm=self.name().split('-')
+        with tempfile.TemporaryDirectory(prefix='minsky-eval-') as td:
+            root=Path(td).resolve()
+            d=root/'sessions'/'task'
+            d.mkdir(parents=True)
+            result=await environment.exec('cd /app && git rev-parse HEAD && git archive --format=tar -o /tmp/pilot-source.tar HEAD',timeout_sec=120)
+            if result.return_code:raise RuntimeError(result.stderr)
+            await environment.download_file('/tmp/pilot-source.tar',root/'src.tar')
+            with tarfile.open(root/'src.tar') as tar:
+                tar.extractall(d,filter='data')
+            await asyncio.to_thread(prepare,d)
+            prompt=instruction.replace('the `/app` directory','the current directory')+"""
+
+Use only the current disposable source checkout. Work independently and edit production sources only. No network, outside files, git history, commits, installations, delegation, or external state changes. The dependency environment and tests are held by the evaluator. Review the source and your edits, then stop. Do not ask for input."""
+            if os.getenv("HARBOR_DEV")=="1":
+                from agent import profile as profiles, development
+                task=Path(environment.environment_dir).resolve().parent.name
+                dev_profile=profiles.load(task)
+                if result.stdout.strip().splitlines()[0]!=dev_profile.revision:raise RuntimeError("Mismatched development checkout")
+                prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
+            base=log/'session' 
+            with (log/'local.log').open('w') as diag:
+                child_env=dict(os.environ,HARBOR_DEV_TASK=task) if os.getenv("HARBOR_DEV")=="1" else dict(os.environ)
+                if self.pilot_model:child_env['HARBOR_MODEL']=self.pilot_model
+                if self.pilot_effort:child_env['HARBOR_EFFORT']=self.pilot_effort
+                p=await asyncio.create_subprocess_exec(sys.executable,str(Path(__file__).with_name('client.py')),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
+                await p.communicate(prompt.encode())
+            metrics=log/'session.metrics'
+            row=json.loads(metrics.read_text()) if metrics.exists() else {}
+            record_usage(context,row)
+            context.metadata={**row,'source_revision':result.stdout.strip()}
+            if p.returncode:raise RuntimeError(f"{row.get('outcome','infra_error')}: {row.get('error','see agent/local.log and agent/session.stderr')}")
+            validate(arm,row)
+            patch=await asyncio.to_thread(make_patch,d)
+            (log/'model.patch').write_bytes(patch)
+            context.metadata={**row,'source_revision':result.stdout.strip(),'patch_bytes':len(patch),'patch_sha256':hashlib.sha256(patch).hexdigest()}
+            if patch:
+                await environment.upload_file(log/'model.patch','/tmp/submission.patch')
+                applied=await environment.exec('cd /app && git apply --check /tmp/submission.patch && git apply /tmp/submission.patch',timeout_sec=60)
+                if applied.return_code:raise RuntimeError('Patch replay failed: '+applied.stderr[:320])
+
+class HaikuStock(MacAgent):
+    @staticmethod
+    def name():return 'haiku-stock'
+class HaikuMinsky(MacAgent):
+    @staticmethod
+    def name():return 'haiku-minsky'
+class LunaStock(MacAgent):
+    @staticmethod
+    def name():return 'luna-stock'
+class LunaMinsky(MacAgent):
+    @staticmethod
+    def name():return 'luna-minsky'

@@ -1,0 +1,55 @@
+# Minsky benchmark pilot
+
+Run the local grading controls with one command from any directory.
+
+```sh
+evals/controls
+```
+
+The command uses the existing uv installation and Docker Desktop. It selects Python 3.13 and restores the local virtual environment from the lockfile if needed. No shell activation, global Python package installation, API keys or model calls are required. The selected upstream image targets Linux on AMD64 and runs under emulation on Apple Silicon.
+
+## What the controls test
+
+[Harbor 0.29.0](https://pypi.org/project/harbor/0.29.0/) runs the Element Web search grouping task from the [SWE-bench Pro V2 HARD-51 subset](https://github.com/scaleapi/SWE-bench_Pro-os/tree/66f92766bba642462d4bbe5479e83f91f9211862/v2). The suite checkout is pinned to that commit. The launcher checks the upstream task file hashes before invoking Harbor. The task, reference patch and verifier come from upstream.
+
+The two control trials run sequentially. The unchanged checkout (`nop`) should score 0 because it lacks the fix. The reference patch (`oracle`) should score 1. Inspect each trial under `jobs/` for exceptions and the actual test results. A zero caused by a failed environment would invalidate the check.
+
+## Task preflight
+
+Before using quota on a task, run `uv run --locked python -m agent.task_preflight TASK`. It resolves the task's image, revision, tools, public tests and baseline diagnostics, checks the reference solution against the original and updated tests, and runs the nop and oracle controls. `./dev-pilot TASK` refuses any task without a supported record. See [the preflight description](pilot/preflight.md).
+
+## Docker development rerun
+
+The [matched development pilot](pilot/dev/report.md) uses the same search problem as the original source-only run. The Mac CLIs can call separate network-disabled Docker development environments, with independent grading. Read [the development setup](pilot/dev/methods.md) for prerequisites, validation and limitations. Results under `pilot/dev/` are separate from the earlier numbers.
+
+## Original source-only trials
+
+Harbor orchestrates the Docker environments, grading and trial records. The external agent in `agent/adapter.py` exports the task's tracked source into a new temporary Git checkout for each client. The signed-in Mac CLI receives the problem and source without dependencies or hidden tests. The adapter applies only the production patch to the isolated grading container. Model credentials stay on the Mac. The CLI restrictions and temporary copies do not provide a VM boundary on the host. Use only trusted task sources.
+
+The live commands consume subscription quota. They require Claude Max with extra usage disabled and a ChatGPT login without paid credits. Check current account limits before launching. No API keys are passed to the clients.
+
+- `./live` runs the Element Web search task on Haiku and Luna, each stock and with the installed Minsky configuration. Minsky uses a disposable project database. Hooks and tool discovery are checked on every trial. Approval permissions are limited and the task checkout lacks installed dependencies. The local Minsky checkout is read at launch, so later changes can affect comparisons.
+- `./screen` checks the four additional tasks with `pilot/gate`, then launches eight stock trials across two concurrent Harbor jobs. Each provider gets three Element Web sessions and one NodeBB session. NodeBB uses a read-only build of jemalloc 5.2.1 with 57-bit virtual address support for emulated Redis. See `pilot/allocator/build` for the build and `pilot/allocator/jemalloc.dsc` for the checksum.
+- `bun pilot/summary.ts` runs offline from this directory. It checks patch digests and session uniqueness, separates setup trials, and records the required tests from the upstream grader. Additional executed tests are recorded separately. `pilot/summary.csv` includes scored trials across all runs. Use the trial paths to identify a specific run. `pilot/all-attempts.csv` also includes the two early treatment trials. Standalone diagnostics are separate from both files.
+- `uv run --locked python -m unittest agent.test_adapter` checks the adapter without using a subscription.
+
+Keep raw logs and temporary settings private. These local trials use the pinned upstream tasks and grading scripts outside the official leaderboard protocol.
+
+## Verified run on December 18, 2026
+
+[Harbor job results](jobs/2026-12-18__12-36-08/result.json) show two completed trials, zero exceptions and 5 minutes 17 seconds elapsed. The unchanged checkout passed 24 of 26 checks and scored 0. The upstream reference passed 26 of 26 and scored 1. Despite the nine tests in the upstream fail-to-pass list, only two actually failed on the unchanged checkout.
+
+The launcher uses jq to check the result files, including 26 distinct executed tests per trial. Harbor alone can exit with status zero after a Docker error. The initial failed job is retained to test this case. Keep Docker's platform selection automatic so the Harbor network helper can run natively on ARM while the task runs on AMD64.
+
+## Origin and local artifacts
+
+This directory began as a standalone checkout at `~/minsky-harbor` and moved here as source only. Large or machine-local inputs are ignored and stay on the machine that produced them:
+
+- `suite/` is a clone of `https://github.com/scaleapi/SWE-bench_Pro-os.git` pinned to `66f92766bba642462d4bbe5479e83f91f9211862`. The launchers check that commit.
+- `.venv/` is rebuilt from `uv.lock` by `uv run --locked`.
+- `jobs/` and `*.log` hold raw trial output.
+- `pilot/dev/bun`, `pilot/dev/compiler/`, `pilot/dev/compiler.tgz` and `pilot/dev/arm/` are the Bun binary, the tsgo package and Linux libraries used by the development pilot.
+- `pilot/allocator/` keeps its build scripts, but the jemalloc source tarball and built `.so` files are ignored.
+- `pilot/check-init/home/`, `repo/` and `db*` are a disposable Minsky fixture, including a database credential.
+
+To reuse a machine's existing copies, copy those paths from the old checkout into this directory.

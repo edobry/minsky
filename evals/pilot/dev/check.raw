@@ -1,0 +1,2 @@
+Version 7.0.0-dev.20260419.1
+tsconfig.json(8,29): error TS5108: Option 'moduleResolution=node10' has been removed. Please remove it from your configuration.

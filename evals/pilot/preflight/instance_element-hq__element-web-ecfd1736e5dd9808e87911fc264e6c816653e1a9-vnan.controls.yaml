@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "n_samples": 1,
+  "n_concurrent_trials": 2,
+  "agents": [
+    {
+      "name": "nop"
+    },
+    {
+      "name": "oracle"
+    }
+  ],
+  "environment": {
+    "type": "docker"
+  },
+  "tasks": [
+    {
+      "path": "suite/v2/tasks/instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan"
+    }
+  ]
+}
