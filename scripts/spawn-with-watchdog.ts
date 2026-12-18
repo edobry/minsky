@@ -72,6 +72,8 @@
  * @see scripts/run-tests-gated.ts, scripts/run-tests-main.ts, scripts/run-tests-mcp-isolated.ts
  */
 
+import { sleep } from "@minsky/shared/sleep";
+
 /** Default grace period between SIGTERM and the SIGKILL escalation. */
 const DEFAULT_GRACE_MS = 5_000;
 
@@ -462,7 +464,7 @@ async function killSurvivors(pids: number[], graceMs: number): Promise<number> {
   let survivors = pids.filter(isProcessAlive);
 
   while (survivors.length > 0 && performance.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, SURVIVOR_POLL_MS));
+    await sleep(SURVIVOR_POLL_MS);
     survivors = survivors.filter(isProcessAlive);
   }
 

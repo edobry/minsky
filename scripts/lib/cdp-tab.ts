@@ -22,6 +22,8 @@
  * `openTab`.
  */
 
+import { sleep } from "@minsky/shared/sleep";
+
 /** The subset of a WebSocket the protocol helpers use, so they can be tested with a stand-in. */
 export type CdpSocket = Pick<WebSocket, "send" | "addEventListener" | "removeEventListener">;
 
@@ -98,7 +100,7 @@ export async function evaluate(ws: CdpSocket, expression: string): Promise<strin
   return r.result?.value ?? "";
 }
 
-export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export { sleep };
 
 /**
  * Poll an in-page condition from OUTSIDE the page, one `Runtime.evaluate` per

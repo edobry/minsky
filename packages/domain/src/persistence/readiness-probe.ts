@@ -53,6 +53,8 @@
  * `/health` a contributor to the condition it measures.
  */
 
+import { sleep } from "@minsky/shared/sleep";
+
 /** What a single readiness check observed. */
 export interface ReadinessResult {
   /** True only when a real query completed within the bound. */
@@ -165,8 +167,7 @@ export interface ReadinessProbe {
   check(): Promise<ReadinessResult>;
 }
 
-const defaultDelay = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+const defaultDelay = sleep;
 
 export function createReadinessProbe(deps: ReadinessProbeDeps): ReadinessProbe {
   const now = deps.now ?? (() => Date.now());
