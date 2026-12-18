@@ -117,3 +117,40 @@ export function parseIntFlag(argv: string[], flag: string, minimum: number): num
   }
   return parsed;
 }
+
+export interface ScopeMatchVerdict {
+  ok: boolean;
+  message: string;
+}
+
+/**
+ * Compare the matched row count against the recorded baseline. Approval of an operation at one
+ * magnitude is not approval at N times that magnitude, so a run finding far more (or far fewer)
+ * rows than the spec recorded stops for re-confirmation. A count of 0 is the idempotent re-run
+ * case, not a divergence. `baseline` and `factor` are required: each script owns its own
+ * measured constants and passes them through a thin wrapper.
+ */
+export function checkScopeMatch(
+  matched: number,
+  baseline: number,
+  factor: number
+): ScopeMatchVerdict {
+  if (matched === 0) {
+    return { ok: true, message: "0 rows matched — already applied, or nothing to do." };
+  }
+  const upper = baseline * factor;
+  const lower = baseline / factor;
+  if (matched > upper || matched < lower) {
+    return {
+      ok: false,
+      message:
+        `STOP: matched ${matched} rows, but the recorded baseline is ${baseline} ` +
+        `(allowed ${Math.ceil(lower)}..${Math.floor(upper)} at ${factor}x). ` +
+        `Re-measure and re-confirm the scope before running --execute.`,
+    };
+  }
+  return {
+    ok: true,
+    message: `matched ${matched} rows, within ${factor}x of baseline ${baseline}.`,
+  };
+}
