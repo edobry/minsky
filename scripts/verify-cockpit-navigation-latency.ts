@@ -207,7 +207,7 @@ const ROUTES: RouteSpec[] = [
 
 // Every command keeps the 45s per-command timeout this script had before it
 // moved onto the shared harness (whose default is 30s); mt#5354 changed no
-// timeouts.
+// timeouts. `openTab` below gets the same 45s for its setup commands.
 function cdp(ws: WebSocket, method: string, params: Record<string, unknown> = {}) {
   return sharedCdp(ws, method, params, { timeoutMs: 45_000 });
 }
@@ -513,7 +513,7 @@ async function teardownAll(): Promise<void> {
 
 let ws: WebSocket;
 try {
-  const tab = await openTab({ cdpUrl: CDP, url: `${COCKPIT}/` });
+  const tab = await openTab({ cdpUrl: CDP, url: `${COCKPIT}/`, commandTimeoutMs: 45_000 });
   teardown.push(tab.close);
   ws = tab.ws;
 } catch (err) {

@@ -171,13 +171,21 @@ export type CdpTab = {
  * opening the socket, or the setup commands — closes the tab before the error
  * is thrown. The one window this cannot cover is an unreadable `/json/new`
  * response body, which leaves no target id to close.
+ *
+ * Timeouts: `socketOpenTimeoutMs` bounds the socket opening (default 15s).
+ * `commandTimeoutMs` bounds each setup command, as {@link cdp}'s `timeoutMs`
+ * does (default 30s), so a script that runs every command with a longer
+ * timeout can give its setup the same one. `newTabTimeoutMs` bounds the
+ * `PUT /json/new` request itself. By default that request has no deadline.
  */
 export async function openTab(options: {
   cdpUrl: string;
   url: string;
   socketOpenTimeoutMs?: number;
+  commandTimeoutMs?: number;
+  newTabTimeoutMs?: number;
 }): Promise<CdpTab> {
-  const { cdpUrl, url } = options;
+  const { cdpUrl, url, commandTimeoutMs, newTabTimeoutMs } = options;
   const openTimeoutMs = options.socketOpenTimeoutMs ?? DEFAULT_SOCKET_OPEN_TIMEOUT_MS;
 
   // PUT, not GET. Chrome refuses GET on `/json/new` (a DNS-rebinding guard):
@@ -186,7 +194,10 @@ export async function openTab(options: {
   // (PRs #2637, #2692, #2961, #3078); each time the GET form was measured and
   // got 405.
   const newTabEndpoint = `${cdpUrl}/json/new`;
-  const res = await fetch(`${newTabEndpoint}?${encodeURIComponent(url)}`, { method: "PUT" });
+  const res = await fetch(`${newTabEndpoint}?${encodeURIComponent(url)}`, {
+    method: "PUT",
+    ...(newTabTimeoutMs === undefined ? {} : { signal: AbortSignal.timeout(newTabTimeoutMs) }),
+  });
   if (!res.ok) {
     throw new Error(`CDP could not open a tab: PUT ${newTabEndpoint} answered HTTP ${res.status}`);
   }
@@ -227,8 +238,13 @@ export async function openTab(options: {
         reject(new Error("CDP socket failed"));
       });
     });
-    await cdp(socket, "Runtime.enable");
-    await cdp(socket, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {
+    await cdp(socket, "Runtime.enable", {}, { timeoutMs: commandTimeoutMs });
+    await cdp(
+      socket,
+      "Emulation.setFocusEmulationEnabled",
+      { enabled: true },
+      { timeoutMs: commandTimeoutMs }
+    ).catch(() => {
       // intentional-swallow: unsupported on older protocol builds; the run is
       // still valid, only exposed to the throttling this works around.
     });

@@ -122,7 +122,13 @@ describe("openTab against a DevTools-shaped server", () => {
   });
 
   function startServer(
-    opts: { newStatus?: number; failMethod?: string; debuggerUrl?: string } = {}
+    opts: {
+      newStatus?: number;
+      failMethod?: string;
+      silentMethod?: string;
+      newDelayMs?: number;
+      debuggerUrl?: string;
+    } = {}
   ): {
     rec: Record;
     cdpUrl: string;
@@ -130,10 +136,11 @@ describe("openTab against a DevTools-shaped server", () => {
     const rec: Record = { methods: [], closedTargets: [], newTabUrls: [] };
     server = Bun.serve({
       port: 0,
-      fetch(req, srv) {
+      async fetch(req, srv) {
         const u = new URL(req.url);
         if (u.pathname === "/json/new") {
           rec.newTabUrls.push(decodeURIComponent(u.search.slice(1)));
+          if (opts.newDelayMs) await Bun.sleep(opts.newDelayMs);
           if (opts.newStatus) return new Response("no", { status: opts.newStatus });
           return Response.json({
             id: "T1",
@@ -151,6 +158,7 @@ describe("openTab against a DevTools-shaped server", () => {
         message(ws, data) {
           const m = JSON.parse(String(data)) as Sent;
           rec.methods.push(m.method);
+          if (m.method === opts.silentMethod) return;
           if (m.method === opts.failMethod) {
             ws.send(JSON.stringify({ id: m.id, error: { message: "rejected" } }));
           } else {
@@ -206,5 +214,28 @@ describe("openTab against a DevTools-shaped server", () => {
   it("throws naming the HTTP status when the browser refuses to open a tab", async () => {
     const { cdpUrl } = startServer({ newStatus: 404 });
     await expect(openTab({ cdpUrl, url: "http://x/" })).rejects.toThrow("answered HTTP 404");
+  });
+
+  it("applies commandTimeoutMs to the setup commands, and closes the tab when one times out", async () => {
+    const { rec, cdpUrl } = startServer({ silentMethod: "Runtime.enable" });
+    await expect(openTab({ cdpUrl, url: "http://x/", commandTimeoutMs: 50 })).rejects.toThrow(
+      "CDP Runtime.enable timed out"
+    );
+    expect(rec.closedTargets).toEqual(["T1"]);
+  });
+
+  it("aborts the new-tab request after newTabTimeoutMs", async () => {
+    const { cdpUrl } = startServer({ newDelayMs: 500 });
+    const started = performance.now();
+    await expect(openTab({ cdpUrl, url: "http://x/", newTabTimeoutMs: 50 })).rejects.toThrow();
+    expect(performance.now() - started).toBeLessThan(400);
+  });
+
+  it("puts no deadline on the new-tab request by default", async () => {
+    const { rec, cdpUrl } = startServer({ newDelayMs: 100 });
+    const tab = await openTab({ cdpUrl, url: "http://x/" });
+    expect(tab.targetId).toBe("T1");
+    await tab.close();
+    expect(rec.closedTargets).toEqual(["T1"]);
   });
 });

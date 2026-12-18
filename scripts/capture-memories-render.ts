@@ -162,7 +162,7 @@ async function main(): Promise<number> {
   // that had worked minutes earlier — a cleanup that looked like it ran.
   let tab: CdpTab;
   try {
-    tab = await openTab({ cdpUrl: CDP, url: "about:blank" });
+    tab = await openTab({ cdpUrl: CDP, url: "about:blank", newTabTimeoutMs: 5_000 });
   } catch (err) {
     console.error(`SKIP: no CDP endpoint at ${CDP}: ${String(err)}`);
     return EXIT_INCOMPLETE;
