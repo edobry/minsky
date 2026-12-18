@@ -4921,7 +4921,7 @@
     },
     {
       "guardName": "typecheck-on-stop",
-      "description": "Blocks the end of a turn — main agent or subagent — while any project root edited during it still has type errors. The correctness gate the informational edit-time sibling deliberately is not.",
+      "description": "Blocks the end of a turn — main agent or subagent — while any project root edited during it still has type errors. The correctness gate the informational edit-time sibling deliberately is not. When the same error set survives 3 consecutive checks it ends the turn as UNRESOLVED rather than blocking indefinitely.",
       "failureClasses": ["broken-main"],
       "provenance": [".minsky/hooks/typecheck-on-stop.ts"],
       "stratum": "standalone",

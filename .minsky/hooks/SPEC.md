@@ -170,39 +170,45 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 ### Interface
 
 - **Event**: Stop, SubagentStop
-- **Input (stdin JSON)**: `session_id`, `agent_id`, `hook_event_name`, `cwd`
-- **Output (stdout JSON)**: `hookSpecificOutput` with error details on failure
-- **Exit code**: 0 (pass) or 2 (fail — forces Claude to continue)
+- **Input (stdin JSON)**: `session_id`, `agent_id`, `hook_event_name`, `cwd`, `stop_hook_active`
+- **Output (stdout JSON)**: a block (`decision: "block"` + `reason`) or, at the repeat bound, an unresolved end (`continue: false` + `stopReason` + `systemMessage`)
+- **Exit code**: 0 (pass, or unresolved end) or 2 (block — forces Claude to continue)
 - **Timeout**: 60s
 
 ### Behavior
 
 1. Reads stdin JSON, determines state file path from `session_id` and `agent_id`
 2. Reads unique project roots from state file (deduplication via `Set`)
-3. Falls back to `cwd` then `CLAUDE_PROJECT_DIR` if no state file
-4. For each root:
-   - Skips if directory doesn't exist
-   - Skips if no `tsconfig.json`
-   - Runs `bunx @typescript/native-preview --noEmit` (tsgo, full check) and captures output
-   - Counts errors matching `): error TS`
-   - Collects errors with `=== ${root} ===` header
-5. If any root failed: outputs JSON with first 60 lines of errors + total count, exits 2
-6. If all passed: deletes state file, exits 0
+3. Adds roots retained in `<stateFile>.fallback` (failing fallback roots and timed-out roots from an earlier Stop), and — only when no edit-tracked roots exist — the current `cwd` then `CLAUDE_PROJECT_DIR` fallback
+4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise runs the local `tsgo --noEmit` and collects `error TS<n>` lines, with or without a file position. A failure that printed no TS diagnostic is identified by its whole normalized output, so two different unclassified failures never look identical
+   - `<stateFile>.fallback` is rewritten each Stop with the fallback-origin roots that still fail plus every root (any origin) whose check timed out — unverified is not clean. Roots now clean, or no longer checkable, are dropped. This file, never the edit-tracked roots file, carries them, because a non-empty edit-tracked file would suppress a later Stop's own `cwd` fallback
+5. If any root failed, computes a signature (sha256 over the sorted roots and their normalized diagnostics) and reads `<stateFile>.repeat.json` (`{signature, count}`):
+   - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
+   - `count < REPEAT_BOUND` (3): writes the repeat file, emits a block, fire-logs `deny`, exits 2. From the second check on, the reason says "Unchanged error set — check k of 3"
+   - `count >= REPEAT_BOUND`: deletes the repeat file (keeps the roots file), emits the unresolved end, fire-logs `warn`, exits 0
+6. If no root failed: deletes the roots file and the repeat file (timed-out roots were already carried into `<stateFile>.fallback`), fire-logs `allow`, exits 0
 
-### Output format (on failure)
+### Output format
+
+Block:
+
+```json
+{ "decision": "block", "reason": "TypeScript errors must be fixed before completing: ..." }
+```
+
+Unresolved end (mt#5424):
 
 ```json
 {
-  "hookSpecificOutput": {
-    "hookEventName": "Stop|SubagentStop",
-    "additionalContext": "TypeScript errors must be fixed before completing:\n<first 60 lines>\n\nTotal: N error(s). Fix all type errors before returning."
-  }
+  "continue": false,
+  "stopReason": "UNRESOLVED: N TypeScript error(s) remain in <roots> after 3 identical checks with no change. ... <first 5 errors>",
+  "systemMessage": "UNRESOLVED: ... <first 5 errors>"
 }
 ```
 
-### Critical: exit 2 semantics
+### Why the bound
 
-Exit code 2 is a **blocking error** in Claude Code — the agent is forced to continue and fix the errors. This is the correctness gate.
+Exit 2 is a **blocking error** — the agent is forced to continue. When the agent cannot or will not change the error set (e.g. the error is in a file it was told not to edit), repeated blocks only burn turns, and Claude Code's own consecutive-continuation cap eventually overrides the block silently. The bound replaces that silent override with a loud, explicit UNRESOLVED end. It is never reported as a pass: the roots file is kept, so the next turn's Stop re-checks the same roots.
 
 ---
 
@@ -376,8 +382,8 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 ## Behavioral Contract
 
 1. **Exit codes**: edit hook always 0; stop hooks 0 or 2; review hook always 0; merge hook always 0
-2. **JSON output schema**: `hookSpecificOutput` structure must match exactly — Claude Code parses it
-3. **State file paths**: `/tmp/claude-typecheck-roots-${session_id}-${agent_id|main}.txt` — edit writes, stop reads+deletes
+2. **JSON output schema**: each hook must emit exactly the schema its event uses — Claude Code parses it. Hooks emitting `hookSpecificOutput` must match that structure exactly; `typecheck-on-stop` uses the Stop schema instead (top-level `decision`/`reason` to block, `continue`/`stopReason`/`systemMessage` for the unresolved end)
+3. **State file paths**: `/tmp/claude-typecheck-roots-${session_id}-${agent_id|main}.txt` — edit writes; stop reads it, deletes it on a clean check, and keeps it on a block or an unresolved end. Failing `cwd`-fallback roots and timed-out roots are retained separately in `<roots-file>.fallback` and re-checked alongside the current fallback. Repeat state lives beside it in `<roots-file>.repeat.json`: written on a block, cleared on a clean check and on an unresolved end
 4. **Session root detection**: `$HOME/.local/state/minsky/sessions/<uuid>/` prefix check
 5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
 6. **Error filtering**: edit hook separates file-local vs cascade errors; stop hook aggregates all
