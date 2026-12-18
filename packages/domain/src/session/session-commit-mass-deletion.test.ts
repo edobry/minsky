@@ -7,8 +7,7 @@
  */
 import { describe, test, expect, afterAll } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- real git repos required to exercise the gate end-to-end */
-import { mkdtemp, rm, writeFile, unlink } from "fs/promises";
-import { tmpdir } from "os";
+import { rm, writeFile, unlink } from "fs/promises";
 /* eslint-enable custom/no-real-fs-in-tests */
 import { join } from "path";
 import { execSync } from "child_process";
@@ -16,6 +15,10 @@ import { sessionCommit, MassDeletionGuardError } from "./session-commands";
 import { DEFAULT_MASS_DELETION_THRESHOLD } from "../git/commit-deletion-stats";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { SessionRecord } from "./types";
+import {
+  makeTmpCleanGitRepo as makeSharedCleanGitRepo,
+  addLocalRemote,
+} from "./test-utils/git-repo-fixtures";
 
 function makeSessionRecord(overrides: Partial<SessionRecord> = {}): SessionRecord {
   return {
@@ -28,25 +31,15 @@ function makeSessionRecord(overrides: Partial<SessionRecord> = {}): SessionRecor
   };
 }
 
+const makeTmpCleanGitRepo = (): Promise<string> =>
+  makeSharedCleanGitRepo({
+    prefix: "minsky-mass-deletion-test-",
+    branch: "main",
+    disableGpgSign: true,
+  });
+
 function makeSessionProvider(record: SessionRecord, workdir: string): FakeSessionProvider {
   return new FakeSessionProvider({ initialSessions: [record], sessionWorkdir: workdir });
-}
-
-async function makeTmpCleanGitRepo(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "minsky-mass-deletion-test-"));
-  execSync("git init -b main", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.email test@example.com", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
-  execSync("git config commit.gpgsign false", { cwd: dir, stdio: "ignore" });
-  execSync("git commit --allow-empty -m init", { cwd: dir, stdio: "ignore" });
-  return dir;
-}
-
-function addLocalRemote(repoDir: string): string {
-  const bareDir = `${repoDir}.bare`;
-  execSync(`git clone --bare "${repoDir}" "${bareDir}"`, { stdio: "ignore" });
-  execSync(`git remote add origin "${bareDir}"`, { cwd: repoDir, stdio: "ignore" });
-  return bareDir;
 }
 
 function pushOriginMain(repoDir: string): void {

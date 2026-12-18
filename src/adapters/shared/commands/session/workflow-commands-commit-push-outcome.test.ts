@@ -27,23 +27,16 @@ import { execSync } from "child_process";
 import { createSessionCommitCommand } from "./workflow-commands";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { SessionCommandDependencies } from "./types";
+import { makeTmpDirtyGitRepo as makeSharedDirtyGitRepo } from "@minsky/domain/session/test-utils/git-repo-fixtures";
+
+const makeTmpDirtyGitRepo = (): Promise<string> =>
+  makeSharedDirtyGitRepo({ prefix: "minsky-mcp-commit-push-outcome-test-" });
 
 function buildGetDeps(sessionDB: FakeSessionProvider): () => Promise<SessionCommandDependencies> {
   return async () =>
     ({
       sessionProvider: sessionDB,
     }) as unknown as SessionCommandDependencies;
-}
-
-async function makeTmpDirtyGitRepo(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "minsky-mcp-commit-push-outcome-test-"));
-  execSync("git init", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.email test@example.com", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
-  execSync("git commit --allow-empty -m init", { cwd: dir, stdio: "ignore" });
-  await writeFile(join(dir, "pending.txt"), "pending change"); // eslint-disable-line custom/no-real-fs-in-tests
-  execSync("git add pending.txt", { cwd: dir, stdio: "ignore" });
-  return dir;
 }
 
 /**

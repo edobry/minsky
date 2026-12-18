@@ -61,6 +61,10 @@ import {
 import { writeFreshnessMarker } from "./freshness-marker";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { SessionRecord } from "./types";
+import {
+  makeTmpDirtyGitRepo as makeSharedDirtyGitRepo,
+  addLocalRemote,
+} from "./test-utils/git-repo-fixtures";
 
 // Guard against ambient GIT_AUTHOR_NAME/GIT_AUTHOR_EMAIL/GIT_COMMITTER_NAME/
 // GIT_COMMITTER_EMAIL env vars leaking into this file's git subprocesses.
@@ -89,6 +93,9 @@ for (const key of [
 // Helpers
 // ---------------------------------------------------------------------------
 
+const makeTmpDirtyGitRepo = (): Promise<string> =>
+  makeSharedDirtyGitRepo({ prefix: "minsky-push-outcome-test-" });
+
 function makeSessionRecord(overrides: Partial<SessionRecord> = {}): SessionRecord {
   return {
     sessionId: "test-session-uuid",
@@ -106,26 +113,6 @@ function makeSessionProvider(record: SessionRecord, workdir: string): FakeSessio
     initialSessions: [record],
     sessionWorkdir: workdir,
   });
-}
-
-/** Create a temp git repo with one initial commit and a staged pending change. */
-async function makeTmpDirtyGitRepo(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "minsky-push-outcome-test-"));
-  execSync("git init", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.email test@example.com", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
-  execSync("git commit --allow-empty -m init", { cwd: dir, stdio: "ignore" });
-  await writeFile(join(dir, "pending.txt"), "pending change"); // eslint-disable-line custom/no-real-fs-in-tests
-  execSync("git add pending.txt", { cwd: dir, stdio: "ignore" });
-  return dir;
-}
-
-/** Bare-clone the repo as its own origin so push succeeds locally. */
-function addLocalRemote(repoDir: string): string {
-  const bareDir = `${repoDir}.bare`;
-  execSync(`git clone --bare "${repoDir}" "${bareDir}"`, { stdio: "ignore" });
-  execSync(`git remote add origin "${bareDir}"`, { cwd: repoDir, stdio: "ignore" });
-  return bareDir;
 }
 
 /**
