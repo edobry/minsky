@@ -190,10 +190,14 @@ export const CLOSE_TIMEOUT_SECONDS = 3;
  *
  * Rationale: auto-migrate-on-boot is a shared-prod hazard — every binary
  * (hosted MCP, reviewer, cockpit daemon, stdio MCP servers, CLI) points at the
- * one shared Postgres. Prod migrations are applied by the deploy-keyed single
- * runner (mt#2505, .github/workflows/deploy-minsky-mcp.yml), so no binary needs
- * to migrate on boot. The opt-in is the "I solely own this non-shared/local DB"
- * assertion (runtime owner-detection is mt#2430).
+ * one shared Postgres. Prod migrations were applied by a deploy-keyed single
+ * runner (mt#2505, .github/workflows/deploy-minsky-mcp.yml). That workflow is
+ * disabled while minsky-mcp runs as the local daemon, so nothing applies them
+ * automatically: the daemon reports pending migrations on `/health`
+ * (persistence/schema-status.ts, mt#5388) and an operator applies them with
+ * `minsky persistence migrate --execute`. The opt-in here is still the "I
+ * solely own this non-shared/local DB" assertion (runtime owner-detection is
+ * mt#2430).
  *
  * The `env` parameter is injectable so tests can override the env-var lookup
  * without mutating `process.env` (which leaks across tests).
@@ -737,8 +741,8 @@ export class PostgresPersistenceProvider
 
       // mt#2560: auto-migrate-on-boot is OFF by default. It runs ONLY when the
       // MINSKY_AUTO_MIGRATE opt-in is set ("true"/"1") AND no deps were injected
-      // (see `shouldAutoMigrate`). Prod is migrated by the deploy-keyed single
-      // runner (mt#2505); no binary migrates a shared DB on boot. The
+      // (see `shouldAutoMigrate`, which says how prod is migrated instead); no
+      // binary migrates a shared DB on boot. The
       // `_overrideAutoMigrate` test seam can force the branch (see initialize
       // signature for rationale).
       const autoMigrate = deps?._overrideAutoMigrate ?? shouldAutoMigrate(deps);
@@ -749,7 +753,7 @@ export class PostgresPersistenceProvider
         log.warn(
           "Auto-migrating on boot: MINSKY_AUTO_MIGRATE opt-in enabled. " +
             "Only safe for a local/dev/throwaway DB you solely own; " +
-            "prod is migrated by the deploy-keyed runner (mt#2505)."
+            "prod is migrated out-of-band (`minsky persistence migrate --execute`)."
         );
         await this.runMigrations(resolveMigrationsFolder());
       } else if (deps?.sqlClient !== undefined || deps?.postgresFactory !== undefined) {
@@ -760,7 +764,7 @@ export class PostgresPersistenceProvider
         // above. Verified (mt#2560): no CI gate / smoke / runbook greps this line.
         log.debug(
           "Skipping auto-migration (default OFF, mt#2560): MINSKY_AUTO_MIGRATE not opted in. " +
-            "Migrations are applied out-of-band by the deploy-keyed runner (mt#2505)."
+            "Migrations are applied out-of-band (`minsky persistence migrate --execute`)."
         );
       }
 
