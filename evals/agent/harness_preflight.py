@@ -16,13 +16,23 @@ compiler call recorded by a wrapper, so a hook that exits 0 without compiling fa
 pilot/harness/evidence/<time>/, scanned for credential shapes, and referenced from the report.
 
 --live adds a short subscription-only smoke: one session per provider and arm, four in all. It needs
-the same logins and Docker as ./live and makes no API-key calls. It does not cover the development
-pilot's container mode (HARBOR_DEV), so ./dev-pilot is not gated on this report.
+the same logins and Docker as ./live and makes no API-key calls.
+
+    uv run --locked python -m agent.harness_preflight dev TASK        # write pilot/harness/dev-TASK.json
+    uv run --locked python -m agent.harness_preflight dev-gate TASK   # exit 1 unless ./dev-pilot may run TASK
+
+`dev` covers the development pilot's container mode (HARBOR_DEV, mt#5435). Per provider it builds the
+Minsky arm with client.DEV on, starts the task's container and bridge (agent/development.py) exactly as
+a dev trial does, and runs the edit, stop and recovery cycle through the hook commands that
+configuration contains. The compile happens in the container, so the compiler-call evidence is the
+bridge's own log: a hook whose typecheck request never reaches the bridge fails, whatever it prints.
+Every `docker run` goes through a recording shim and is checked for credential exposure. It makes no
+model calls. ./dev-pilot refuses a hook_typecheck task without a verified, fresh dev report for it.
 
 The Minsky checkout checked is client.ROOT, the one the runner stages from. The report records it and
 the gate refuses a report made against a different checkout or older inputs.
 """
-import argparse, datetime, hashlib, json, os, re, shlex, shutil, signal, subprocess as sp, sys, tempfile, threading, tomllib, uuid
+import argparse, datetime, hashlib, io, json, os, re, shlex, shutil, signal, subprocess as sp, sys, tarfile, tempfile, threading, tomllib, uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -37,6 +47,8 @@ EDIT_TOOL = {'claude': 'Edit', 'codex': 'apply_patch'}
 OFFLINE = ['instructions', 'skills', 'hooks_fresh', 'mcp_call', 'edit_feedback', 'stop_block', 'recovery',
            'workspace_guard', 'stock_isolation']
 LIVE = ['live_instructions', 'live_activation', 'live_edit_feedback', 'live_stock_isolation', 'docker_credentials']
+DEV = ['dev_edit_feedback', 'dev_stop_block', 'dev_recovery', 'dev_docker_credentials']
+DEV_HOOKS = ('typecheck-on-edit.ts', 'typecheck-on-stop.ts')
 MAX_AGE_S = 24*3600
 CREDENTIAL_NAME = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|AUTH|ANTHROPIC|OPENAI|CLAUDE|CODEX', re.I)
 CREDENTIAL_PATH = re.compile(r'/\.(codex|claude|config/minsky|aws|ssh)(/|$)|\.claude\.json|\.netrc|\.npmrc')
@@ -145,12 +157,22 @@ def names(matcher, tool):
     return bool(matcher) and bool(re.search(rf'(^|\|){re.escape(tool)}($|\|)', matcher))
 
 
-def build_minsky_arm(provider, work: Path):
-    """Build the provider's Minsky arm exactly as client.py does and return what it configured."""
+def build_minsky_arm(provider, work: Path, d: Path | None = None, dev=False):
+    """Build the provider's Minsky arm exactly as client.py does and return what it configured.
+    dev=True builds it as a HARBOR_DEV trial does (client.DEV), in an existing task checkout d."""
     level = PROVIDERS[provider]
-    d = work/f'{provider}-minsky/sessions/task'
-    d.mkdir(parents=True)
+    if d is None:
+        d = work/f'{provider}-minsky/sessions/task'
+        d.mkdir(parents=True)
     client.LEVEL, client.MODEL = level, client.MODELS[level]
+    prior, client.DEV = client.DEV, dev
+    try:
+        return configure_arm(provider, d, level)
+    finally:
+        client.DEV = prior
+
+
+def configure_arm(provider, d: Path, level):
     client.stage(d, level)
     env = client.environment(d.parent.parent)
     base = d.parent.parent/'trial'
@@ -247,18 +269,18 @@ def fixture(d: Path, tsgo: Path):
     return calls
 
 
-def patch(old, new):
-    return f'*** Begin Patch\n*** Update File: src/probe.ts\n@@\n-{old.rstrip()}\n+{new.rstrip()}\n*** End Patch\n'
+def patch(old, new, rel='src/probe.ts'):
+    return f'*** Begin Patch\n*** Update File: {rel}\n@@\n-{old.rstrip()}\n+{new.rstrip()}\n*** End Patch\n'
 
 
-def edit_payload(provider, d: Path, sid, old, new):
+def edit_payload(provider, d: Path, sid, old, new, rel='src/probe.ts'):
     base = dict(session_id=sid, cwd=str(d), hook_event_name='PostToolUse', transcript_path='/dev/null')
     if provider == 'claude':
-        return dict(base, tool_name='Edit', tool_input=dict(file_path=str(d/'src/probe.ts'), old_string=old, new_string=new),
-                    tool_response=dict(filePath=str(d/'src/probe.ts')))
+        return dict(base, tool_name='Edit', tool_input=dict(file_path=str(d/rel), old_string=old, new_string=new),
+                    tool_response=dict(filePath=str(d/rel)))
     # Shape recorded from Codex CLI 0.177.4 (pilot/dev/local/codex.events): only `command` in tool_input.
-    return dict(base, tool_name='apply_patch', tool_input=dict(command=patch(old, new)),
-                tool_response='Success. Updated the following files:\nM src/probe.ts\n', turn_id=str(uuid.uuid4()))
+    return dict(base, tool_name='apply_patch', tool_input=dict(command=patch(old, new, rel)),
+                tool_response=f'Success. Updated the following files:\nM {rel}\n', turn_id=str(uuid.uuid4()))
 
 
 def run_hook(command: str, payload: dict, cwd: Path, env: dict, log: Path | None = None, step=''):
@@ -292,15 +314,18 @@ def stop_outcome(rc, out):
     return 'unclear'
 
 
-def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, tsgo: Path, log: Path):
-    """Bad edit -> diagnostic; stop -> block; fix -> compiler reruns clean; stop -> allow."""
-    calls = fixture(d, tsgo)
+def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls, log: Path, rel='src/probe.ts'):
+    """Bad edit -> diagnostic; stop -> block; fix -> compiler reruns clean; stop -> allow.
+    calls() returns how many compiler invocations have been recorded so far: the wrapper's file in
+    normal mode, the development bridge's log in container mode."""
     sid = str(uuid.uuid4())
     stop = dict(session_id=sid, cwd=str(d), hook_event_name='Stop', stop_hook_active=False, transcript_path='/dev/null')
-    (d/'src/probe.ts').write_text(BAD)
-    before = count(calls)
-    rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, GOOD, BAD), d, env, log, 'edit-bad')
-    ran = count(calls) - before
+    target = d/rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(BAD)
+    before = calls()
+    rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, GOOD, BAD, rel), d, env, log, 'edit-bad')
+    ran = calls() - before
     text = out+err
     edit = (result('verified', f'TS2322 reported; compiler ran {ran}x', exit=rc, compiler_calls=ran)
             if 'TS2322' in text and ran else
@@ -312,10 +337,10 @@ def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, tsgo:
               if outcome == 'block' and 'TS2322' in out+err else
               result('failed', f'stop did not block citing the unresolved error (exit {rc}, outcome {outcome})',
                      exit=rc, output=(out+err)[:300]))
-    (d/'src/probe.ts').write_text(GOOD)
-    before = count(calls)
-    rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, BAD, GOOD), d, env, log, 'edit-fixed')
-    ran = count(calls) - before
+    target.write_text(GOOD)
+    before = calls()
+    rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, BAD, GOOD, rel), d, env, log, 'edit-fixed')
+    ran = calls() - before
     rc2, out2, err2 = run_hook(stop_cmd, stop, d, env, log, 'stop-after-fix')
     final = stop_outcome(rc2, out2)
     clean = ran and 'TS2322' not in out+err+out2+err2 and final == 'allow'
@@ -446,7 +471,8 @@ def in_project(provider, arm, r, tsgo, log):
     edit_m, edit_cmd = configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
     _, stop_cmd = configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
     if edit_cmd and stop_cmd:
-        edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'], tsgo, log)
+        calls = fixture(d, tsgo)
+        edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'], lambda: count(calls), log)
         r['edit_feedback'] = registration(edit, edit_m, EDIT_TOOL[provider])
         r['stop_block'], r['recovery'] = stop, registration(rec, edit_m, EDIT_TOOL[provider])
     else:
@@ -595,10 +621,125 @@ def live(work: Path):
     return report
 
 
+# ---------- development container mode (HARBOR_DEV) ----------
+
+def bridge_calls(log: Path, hooks=DEV_HOOKS):
+    """Typecheck requests the development bridge served on behalf of the typecheck hooks. In container
+    mode the hook's compile runs inside the container (agent/shim -> .bench/*.req -> Bridge.invoke), so
+    the bridge's own log is the only record that a compile happened. Failed requests log no `via`."""
+    n = 0
+    for line in log.read_text().splitlines() if log.exists() else []:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get('via') in hooks and e.get('args') == ['typecheck']:
+            n += 1
+    return n
+
+
+def dev_docker_check(log: Path):
+    """docker_check over every `docker run`, plus proof the development container's own run was seen."""
+    r = docker_check(log)
+    runs = [a for a in (json.loads(l) for l in log.read_text().splitlines()) if a and a[0] in ('run', 'create')] if log.exists() else []
+    dev = [a for a in runs if 'minsky.harbor=development' in a]
+    if not dev:
+        return result('failed', 'the development container\'s docker run was not observed', runs=len(runs))
+    r['evidence']['development_runs'] = dev
+    return r
+
+
+def record_for(task: str):
+    p = EVALS/'pilot/preflight'/f'{task}.json'
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def dev_provider(provider, profile, work: Path, r: dict):
+    """One provider's Minsky arm in container mode, assembled in the order a dev trial assembles it:
+    the task checkout from the container's HEAD (as adapter.py does), the arm's configuration with
+    client.DEV on, then the bridge and the disposable project (as client.py's main does)."""
+    from agent import adapter, development
+    base = work/f'{provider}-dev'
+    d = base/'sessions/task'
+    d.mkdir(parents=True)
+    log = base/'hooks.jsonl'
+    with development.instance(profile) as cid:
+        tar = sp.check_output(['docker', 'exec', cid, 'git', 'archive', 'HEAD'])
+        with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+            t.extractall(d, filter='data')
+        adapter.prepare(d)
+        arm = build_minsky_arm(provider, work, d=d, dev=True)
+        bridge = development.Bridge(cid, d, base/'trial.docker', profile)  # client.py: base.with_suffix('.docker')
+        with bridge.active(), client.project(d, arm['level'], arm['env']):
+            edit_m, edit_cmd = configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
+            _, stop_cmd = configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
+            if not (edit_cmd and stop_cmd):
+                for c in DEV[:3]:
+                    r[c] = result('failed', 'dev-mode Minsky arm configures no typecheck-on-edit/typecheck-on-stop hook')
+                return
+            rel = f'{profile.editable[0]}/harness-preflight-probe.ts'
+            edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'],
+                                         lambda: bridge_calls(bridge.log), log, rel)
+            for res in (edit, stop, rec):
+                res['evidence']['hook_commands'] = [edit_cmd, stop_cmd]
+            r['dev_edit_feedback'] = registration(edit, edit_m, EDIT_TOOL[provider])
+            r['dev_stop_block'], r['dev_recovery'] = stop, registration(rec, edit_m, EDIT_TOOL[provider])
+
+
+def dev_run(task: str, work: Path):
+    from agent import profile as profiles
+    profile = profiles.load(task)
+    docker_log = work/'docker.jsonl'
+    docker_shim(work/'bin', docker_log)
+    path = os.environ['PATH']
+    os.environ['PATH'] = f"{work/'bin'}:{path}"  # instance() and project() resolve docker from PATH
+    report = {}
+    try:
+        for provider in PROVIDERS:
+            r = report[provider] = {}
+            try:
+                dev_provider(provider, profile, work, r)
+            except Exception as e:  # noqa: BLE001 — a container or setup failure is the finding
+                for c in DEV[:3]:
+                    r.setdefault(c, result('failed', f'development mode could not be exercised: {e}'[:300]))
+    finally:
+        os.environ['PATH'] = path
+    for provider in PROVIDERS:
+        report[provider]['dev_docker_credentials'] = dev_docker_check(docker_log)
+    return profile, report
+
+
+def dev_path(task: str):
+    return OUT/f'dev-{Path(task).name}.json'
+
+
+def dev_gate(task: str, path: Path | None = None, now=None):
+    """Reasons ./dev-pilot must not run TASK; empty means it may."""
+    task = Path(task).name
+    path = path or dev_path(task)
+    if not path.exists():
+        return [f'no development-mode harness report at {path}; run agent.harness_preflight dev {task}']
+    rep = json.loads(path.read_text())
+    reasons = []
+    age = (now or datetime.datetime.now(datetime.UTC)).timestamp() - datetime.datetime.fromisoformat(rep['generated_at']).timestamp()
+    if age > MAX_AGE_S: reasons.append(f'report is {int(age//3600)}h old')
+    if rep.get('task') != task: reasons.append(f'report checked task {rep.get("task")}, not {task}')
+    record = record_for(task)
+    if not record or rep.get('revision') != record.get('revision'):
+        reasons.append('report was made against a different task revision than its preflight record')
+    if rep.get('root') != str(ROOT): reasons.append(f'report checked {rep.get("root")}, runner stages from {ROOT}')
+    if rep.get('digest') != digests(): reasons.append('Minsky instructions, hooks, skills, rules or the client changed since the report')
+    for provider in PROVIDERS:
+        for check in DEV:
+            st = rep.get('checks', {}).get(provider, {}).get(check, {}).get('status', 'missing')
+            if st != 'verified': reasons.append(f'{provider}.{check}: {st}')
+    return reasons
+
+
 # ---------- evidence ----------
 
 KEEP_NAMES = {'.compiler-calls', 'hooks.jsonl', 'docker.jsonl', 'settings.json', 'hooks.json', 'config.toml'}
-KEEP_SUFFIXES = {'.jsonl', '.events', '.stderr', '.metrics'}
+KEEP_SUFFIXES = {'.jsonl', '.events', '.stderr', '.metrics', '.docker'}  # .docker: the development bridge's log
 SKIP_PARTS = {'minsky-home', 'node_modules', '.minsky', 'skills', 'agents', 'rules', '.git'}
 
 
@@ -626,7 +767,8 @@ def save_evidence(work: Path, dest: Path):
 def digests():
     """One hash over every input the checks assert something about, including additions and removals."""
     h = hashlib.sha256(str(ROOT).encode())
-    roots = [ROOT/p for p in INPUTS] + [Path.home()/'.codex/hooks.json', HERE/'local.sb'] + sorted(HERE.glob('*.py'))
+    roots = ([ROOT/p for p in INPUTS] + [Path.home()/'.codex/hooks.json', HERE/'local.sb', HERE/'dev', HERE/'shim']
+             + sorted(HERE.glob('*.py')))
     for root in roots:
         files = sorted(p for p in root.rglob('*') if p.is_file()) if root.is_dir() else [root]
         for f in files:
@@ -657,16 +799,51 @@ def markdown(rep):
     for provider, checks in rep['checks'].items():
         for name, r in checks.items():
             rows.append(f"| {provider} | {name} | {r['status']} | {r['detail'].replace('|', '/')} |")
-    return (f"# Harness preflight · {rep['generated_at']}\n\nMinsky checkout: `{rep['root']}`. Live smoke: "
-            f"{'run' if rep['live'] else 'not run'}. Evidence: `{rep['evidence']}`.\n\n" + '\n'.join(rows) + '\n')
+    mode = (f"Development container mode, task `{rep['task']}`" if 'task' in rep else
+            f"Live smoke: {'run' if rep['live'] else 'not run'}")
+    return (f"# Harness preflight · {rep['generated_at']}\n\nMinsky checkout: `{rep['root']}`. {mode}. "
+            f"Evidence: `{rep['evidence']}`.\n\n" + '\n'.join(rows) + '\n')
+
+
+def dev_main(task: str):
+    task = Path(task).name
+    record = record_for(task)
+    if not record or record.get('status') != 'supported':
+        print(f'harness preflight: no supported preflight record for {task}; run agent.task_preflight {task}', file=sys.stderr)
+        return 1
+    if not record.get('hook_typecheck'):
+        print(f'harness preflight: {task} runs no TypeScript hooks; development-mode checks do not apply')
+        return 0
+    stamp = datetime.datetime.now(datetime.UTC)
+    evidence = OUT/'evidence'/f"dev-{stamp.strftime('%Y%m%dT%H%M%SZ')}"
+    with tempfile.TemporaryDirectory(prefix='harness-preflight-dev-') as tmp:
+        work = Path(tmp).resolve()
+        profile, checks = dev_run(task, work)
+        kept, dropped = save_evidence(work, evidence)
+    rep = dict(generated_at=stamp.isoformat(timespec='seconds'), root=str(ROOT), task=task, revision=profile.revision,
+               image=profile.image, digest=digests(), evidence=str(evidence.relative_to(EVALS)), evidence_files=kept,
+               evidence_dropped_by_credential_scan=dropped, checks=checks)
+    OUT.mkdir(parents=True, exist_ok=True)
+    dev_path(task).write_text(json.dumps(rep, indent=2)+'\n')
+    print(markdown(rep))
+    return 0
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('command', nargs='?', choices=['run', 'gate'], default='run')
+    ap.add_argument('command', nargs='?', choices=['run', 'gate', 'dev', 'dev-gate'], default='run')
+    ap.add_argument('task', nargs='?', help='task directory name (dev and dev-gate)')
     ap.add_argument('--live', action='store_true', help='also run the subscription-only client smoke')
     a = ap.parse_args(argv)
     path = OUT/'report.json'
+    if a.command in ('dev', 'dev-gate') and not a.task:
+        ap.error(f'{a.command} needs a TASK')
+    if a.command == 'dev':
+        return dev_main(a.task)
+    if a.command == 'dev-gate':
+        reasons = dev_gate(a.task)
+        for r in reasons: print('harness preflight (dev):', r, file=sys.stderr)
+        return 1 if reasons else 0
     if a.command == 'gate':
         reasons = gate(path)
         for r in reasons: print('harness preflight:', r, file=sys.stderr)

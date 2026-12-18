@@ -86,7 +86,8 @@ class EditCycle(unittest.TestCase):
         self.d, self.log = self.tmp/'task', self.tmp/'hooks.jsonl'
 
     def cycle(self, edit, stop):
-        return hp.edit_cycle('codex', self.d, str(edit), str(stop), dict(os.environ), TSGO, self.log)
+        calls = hp.fixture(self.d, TSGO)
+        return hp.edit_cycle('codex', self.d, str(edit), str(stop), dict(os.environ), lambda: hp.count(calls), self.log)
 
     def test_hook_exiting_zero_without_compiling_fails_every_check(self):
         quiet = script(self.tmp/'quiet.sh', '#!/bin/sh\ncat >/dev/null\nexit 0\n')
@@ -191,6 +192,111 @@ class Gate(unittest.TestCase):
 
     def test_missing_report_blocks(self):
         self.assertTrue(hp.gate(Path('/nonexistent/report.json')))
+
+
+class DevBridgeEvidence(unittest.TestCase):
+    """Container mode: the compile happens in the container, so the bridge log is the compiler-call record."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.tmp)
+        self.d, self.log, self.bridge = self.tmp/'task', self.tmp/'hooks.jsonl', self.tmp/'trial.docker'
+        self.d.mkdir()
+
+    def cycle(self, edit, stop):
+        return hp.edit_cycle('claude', self.d, str(edit), str(stop), dict(os.environ),
+                             lambda: hp.bridge_calls(self.bridge), self.log, 'src/harness-preflight-probe.ts')
+
+    def bridged(self, name, via):
+        """A hook that sends its typecheck through the bridge (here: appends the bridge's log line) and
+        reports TS2322 while the probe file is bad, the way the real hooks do through agent/shim."""
+        entry = json.dumps(dict(via=via, args=['typecheck'], raw_rc=2, rc=2))
+        return script(self.tmp/name, f"""#!/bin/sh
+cat >/dev/null
+echo '{entry}' >> {self.bridge}
+if grep -q bad src/harness-preflight-probe.ts; then
+  {"echo '{\"decision\":\"block\",\"reason\":\"TS2322\"}'" if 'stop' in via else 'echo "error TS2322"'}
+fi
+exit 0
+""")
+
+    def test_dev_hook_exiting_zero_without_compiling_fails(self):
+        # Prints the expected diagnostic and exits 0, but no typecheck request ever reached the bridge.
+        liar = script(self.tmp/'liar.sh', '#!/bin/sh\ncat >/dev/null\necho "error TS2322"\nexit 0\n')
+        edit, _, rec = self.cycle(liar, liar)
+        self.assertEqual(edit['status'], 'failed')
+        self.assertEqual(edit['evidence']['compiler_calls'], 0)
+        self.assertEqual(rec['status'], 'failed')
+
+    def test_compile_through_bridge_verifies(self):
+        edit, stop, rec = self.cycle(self.bridged('edit.sh', 'typecheck-on-edit.ts'), self.bridged('stop.sh', 'typecheck-on-stop.ts'))
+        self.assertEqual((edit['status'], stop['status'], rec['status']), ('verified',)*3, (edit, stop, rec))
+        self.assertEqual(edit['evidence']['compiler_calls'], 1)
+
+    def test_bridge_calls_count_only_hook_typechecks(self):
+        self.bridge.write_text('\n'.join(json.dumps(e) for e in [
+            dict(via='typecheck-on-edit.ts', args=['typecheck']), dict(via='cli', args=['check']),
+            dict(via='baseline', args=['check']), dict(failure='Development container timed out'),
+            dict(via='typecheck-on-stop.ts', args=['typecheck'])]) + '\nnot json\n')
+        self.assertEqual(hp.bridge_calls(self.bridge), 2)
+        self.assertEqual(hp.bridge_calls(self.tmp/'absent.docker'), 0)
+
+
+class DevDocker(unittest.TestCase):
+    def log(self, *runs):
+        tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
+        f = tmp/'docker.jsonl'
+        f.write_text(''.join(json.dumps(r)+'\n' for r in runs))
+        return f
+
+    def test_development_run_must_be_observed_and_is_recorded(self):
+        db = ['run', '-e', 'POSTGRES_PASSWORD', 'pgvector']
+        self.assertEqual(hp.dev_docker_check(self.log(db))['status'], 'failed')
+        dev = ['run', '--rm', '-d', '--label', 'minsky.harbor=development', '-v', '/x/pilot/dev/bun:/opt/bun:ro', 'img', '2400']
+        r = hp.dev_docker_check(self.log(db, dev))
+        self.assertEqual(r['status'], 'verified')
+        self.assertEqual(r['evidence']['development_runs'], [dev])
+
+    def test_credential_in_development_run_fails(self):
+        dev = ['run', '--label', 'minsky.harbor=development', '--env', 'OPENAI_API_KEY=x', 'img']
+        self.assertEqual(hp.dev_docker_check(self.log(dev))['status'], 'failed')
+
+
+TASK = next((p.stem for p in sorted((hp.EVALS/'pilot/preflight').glob('*.json'))
+             if json.loads(p.read_text()).get('hook_typecheck')), None)
+
+
+@unittest.skipUnless(TASK, 'needs a hook_typecheck preflight record')
+class DevGate(unittest.TestCase):
+    def report(self, checks=None, task=TASK, revision=None, age_h=0):
+        tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
+        when = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=age_h)
+        if checks is None:
+            checks = {p: {c: hp.result('verified', 'x') for c in hp.DEV} for p in hp.PROVIDERS}
+        f = tmp/'dev.json'
+        f.write_text(json.dumps(dict(generated_at=when.isoformat(), root=str(hp.ROOT), digest=hp.digests(), task=task,
+                                     revision=revision or hp.record_for(TASK)['revision'], checks=checks)))
+        return f
+
+    def test_all_dev_checks_verified_passes(self):
+        self.assertEqual(hp.dev_gate(TASK, self.report()), [])
+
+    def test_report_without_dev_checks_blocks(self):
+        # A normal-mode report proves nothing about the container path.
+        normal = {p: {c: hp.result('verified', 'x') for c in hp.OFFLINE + hp.LIVE} for p in hp.PROVIDERS}
+        reasons = hp.dev_gate(TASK, self.report(checks=normal))
+        self.assertEqual(len(reasons), len(hp.DEV) * len(hp.PROVIDERS), reasons)
+
+    def test_unsupported_codex_registration_blocks(self):
+        checks = {p: {c: hp.result('verified', 'x') for c in hp.DEV} for p in hp.PROVIDERS}
+        checks['codex']['dev_edit_feedback'] = hp.result('unsupported', 'matcher')
+        self.assertEqual(hp.dev_gate(TASK, self.report(checks=checks)), ['codex.dev_edit_feedback: unsupported'])
+
+    def test_other_task_revision_or_old_report_blocks(self):
+        self.assertTrue(any('not' in r for r in hp.dev_gate(TASK, self.report(task='other'))))
+        self.assertTrue(any('revision' in r for r in hp.dev_gate(TASK, self.report(revision='0'*40))))
+        self.assertTrue(any('old' in r for r in hp.dev_gate(TASK, self.report(age_h=30))))
+
+    def test_missing_report_blocks(self):
+        self.assertTrue(hp.dev_gate(TASK, Path('/nonexistent/dev.json')))
 
 
 if __name__ == '__main__':

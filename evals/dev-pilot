@@ -9,7 +9,11 @@ task=$(basename "${1:-$(cat task.path)}")
 (cd suite/v2 && grep -F "tasks/$task/" SHA256SUMS | shasum -a 256 -c - >/dev/null)
 record="pilot/preflight/$task.json"
 jq -e '.status == "supported"' "$record" >/dev/null || { echo "Run: uv run --locked python -m agent.task_preflight $task" >&2; exit 1; }
-if jq -e '.hook_typecheck' "$record" >/dev/null; then grep -qx 'All controls passed' pilot/dev/verified.log; fi
+if jq -e '.hook_typecheck' "$record" >/dev/null; then
+  # mt#5435: the Minsky arms' typecheck hooks, as configured, must work through this task's container and bridge.
+  uv run --locked python -m agent.harness_preflight dev-gate "$task" || { echo "Run: uv run --locked python -m agent.harness_preflight dev $task" >&2; exit 1; }
+  grep -qx 'All controls passed' pilot/dev/verified.log
+fi
 job="dev-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 test "$(jq -r '.oauthAccount.hasExtraUsageEnabled' "$HOME/.claude.json")" = false
 test "$(jq -r .auth_mode "$HOME/.codex/auth.json")" = chatgpt

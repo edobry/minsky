@@ -27,7 +27,16 @@ uv run --locked python -m agent.harness_preflight          # offline: no model c
 uv run --locked python -m agent.harness_preflight --live   # adds four short subscription-only sessions
 ```
 
-It builds each configuration with the same functions `agent/client.py` uses for real trials and writes `pilot/harness/report.json` and `report.md`. Each check is `verified`, `failed`, `skipped` or `unsupported`. An edit check needs both the diagnostic and a recorded compiler call, so a hook that exits cleanly without compiling fails. Every hook and MCP check runs the command the client's own configuration contains, in the trial directory with the trial's environment, and the raw records (hook invocations, compiler calls, session streams, Docker arguments) are kept under `pilot/harness/evidence/` after a credential-shape scan. `./live` and `./screen` refuse to start unless every check is `verified` in a report under 24 hours old, made against the same Minsky checkout and the current instructions, hooks, skills, rules and client. `./dev-pilot` is not gated: the smoke does not exercise its container mode yet.
+It builds each configuration with the same functions `agent/client.py` uses for real trials and writes `pilot/harness/report.json` and `report.md`. Each check is `verified`, `failed`, `skipped` or `unsupported`. An edit check needs both the diagnostic and a recorded compiler call, so a hook that exits cleanly without compiling fails. Every hook and MCP check runs the command the client's own configuration contains, in the trial directory with the trial's environment, and the raw records (hook invocations, compiler calls, session streams, Docker arguments) are kept under `pilot/harness/evidence/` after a credential-shape scan. `./live` and `./screen` refuse to start unless every check is `verified` in a report under 24 hours old, made against the same Minsky checkout and the current instructions, hooks, skills, rules and client.
+
+The development pilot's container mode has its own probe, because there the typecheck hooks compile inside the task's Docker container through the bridge in `agent/development.py`:
+
+```
+uv run --locked python -m agent.harness_preflight dev TASK        # no model calls; starts TASK's container twice
+uv run --locked python -m agent.harness_preflight dev-gate TASK
+```
+
+For each provider it builds the Minsky arm as a `HARBOR_DEV` trial does, starts the container and bridge, and runs the edit, stop and recovery cycle through the configured hook commands. A compile counts only if the bridge's own log shows the hook's typecheck request reaching the container. Every `docker run`, the development container's included, is checked for credential exposure. The result is `pilot/harness/dev-TASK.json`. For a task whose hooks run TypeScript, `./dev-pilot TASK` refuses to start unless every development-mode check is `verified` in that report, the report is under 24 hours old, and it was made against the task's current preflight revision and the current Minsky inputs. `agent/verify_dev.py`'s controls are still required too.
 
 Codex's Minsky arm loads up to 262,144 bytes of `AGENTS.md` (Codex's default is 32 KiB). The client refuses a larger file rather than letting Codex cut it silently.
 
