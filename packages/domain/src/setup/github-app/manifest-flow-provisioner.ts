@@ -351,7 +351,7 @@ export class ManifestFlowProvisioner implements AppProvisioner {
 }
 
 /** Build a short-lived JWT and fetch /app/installations to find the target owner. */
-export async function lookupInstallationId(
+async function lookupInstallationId(
   appId: number,
   pem: string,
   owner: string,
