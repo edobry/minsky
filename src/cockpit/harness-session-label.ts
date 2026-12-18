@@ -42,7 +42,7 @@
  * @see mt#843 — the relay; mt#4621 — this module
  */
 
-import { writeFileSync } from "fs";
+import { appendFileSync, writeFileSync } from "fs";
 import { dirname, resolve } from "path";
 
 import { log } from "@minsky/shared/logger";
@@ -161,33 +161,8 @@ export function writeHarnessSessionLabel(
   input: WriteHarnessSessionLabelInput,
   deps: WriteHarnessSessionLabelDeps = {}
 ): boolean {
-  const harnessSessionId = input.harnessSessionId.trim();
-  if (!harnessSessionId) return false;
-
-  // PR #3379 R2 — the id is untrusted stream-json, and it is about to become a
-  // filename. Reject rather than sanitize: a rewritten id would key the file to
-  // something the consuming guard (which computes the path from its OWN
-  // unmodified `session_id`) could never look up, so a "repaired" write is
-  // strictly worse than none.
-  if (!isSafeHarnessSessionId(harnessSessionId)) {
-    log.warn(
-      `[harness-session-label] refusing an unsafe conversation id (${harnessSessionId.length} chars) ` +
-        `— thread stays untitled`
-    );
-    return false;
-  }
-
-  const path = harnessSessionLabelPath(harnessSessionId);
-
-  // Belt and braces. The charset above already excludes `/`, `\` and `.`, so
-  // this cannot fire today — it is here so that widening the charset later
-  // cannot silently reintroduce traversal without tripping a second check.
-  if (dirname(resolve(path)) !== HARNESS_SESSION_LABEL_DIR) {
-    log.error(
-      `[harness-session-label] refusing a path that escapes ${HARNESS_SESSION_LABEL_DIR} — thread stays untitled`
-    );
-    return false;
-  }
+  const path = resolveLabelPath(input.harnessSessionId);
+  if (!path) return false;
 
   try {
     (deps.writeFile ?? defaultWriteFile)(path, JSON.stringify(buildHarnessSessionLabel(input)));
@@ -199,6 +174,115 @@ export function writeHarnessSessionLabel(
   }
 }
 
+/**
+ * The label-file path for a conversation id, or null when the id is unsafe to
+ * splice into a path. Logs the refusal.
+ */
+function resolveLabelPath(rawHarnessSessionId: string): string | null {
+  const harnessSessionId = rawHarnessSessionId.trim();
+  if (!harnessSessionId) return null;
+
+  // PR #3379 R2 — the id is untrusted stream-json, and it is about to become a
+  // filename. Reject rather than sanitize: a rewritten id would key the file to
+  // something the consuming guard (which computes the path from its OWN
+  // unmodified `session_id`) could never look up, so a "repaired" write is
+  // strictly worse than none.
+  if (!isSafeHarnessSessionId(harnessSessionId)) {
+    log.warn(
+      `[harness-session-label] refusing an unsafe conversation id (${harnessSessionId.length} chars) ` +
+        `— thread stays untitled`
+    );
+    return null;
+  }
+
+  const path = harnessSessionLabelPath(harnessSessionId);
+
+  // Belt and braces. The charset above already excludes `/`, `\` and `.`, so
+  // this cannot fire today — it is here so that widening the charset later
+  // cannot silently reintroduce traversal without tripping a second check.
+  if (dirname(resolve(path)) !== HARNESS_SESSION_LABEL_DIR) {
+    log.error(
+      `[harness-session-label] refusing a path that escapes ${HARNESS_SESSION_LABEL_DIR} — thread stays untitled`
+    );
+    return null;
+  }
+  return path;
+}
+
 function defaultWriteFile(path: string, contents: string): void {
   writeFileSync(path, contents, "utf8");
+}
+
+// ── Conversation-title relay (mt#5415) ─────────────────────────────────────────
+
+/** Harness value of a Claude Code conversation in `agent_transcripts.harness`. */
+export const CLAUDE_CODE_HARNESS = "claude_code";
+
+/**
+ * How recently a conversation must have been active for a generated title to be
+ * relayed. The label is applied on the conversation's NEXT prompt, so an older
+ * conversation will almost never consume it; without this bound every backlog
+ * row the sweeper titles would leave a file in `/tmp`.
+ */
+export const CONVERSATION_TITLE_RELAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * One label-file line carrying a generated conversation title.
+ *
+ * A different shape from {@link HarnessSessionLabel} on purpose: it has no
+ * `taskId`, and the consuming hook gives a task label precedence over it and
+ * emits it without a `<ref> — ` prefix. The leading newline keeps a record
+ * boundary after a single-object label written without a trailing one.
+ */
+export function conversationTitleLabelLine(title: string): string {
+  return `\n${JSON.stringify({ conversationTitle: title })}\n`;
+}
+
+export interface RelayConversationTitleInput {
+  agentSessionId: string;
+  title: string;
+  harness: string;
+  lastActivityAt: Date | null;
+}
+
+export interface RelayConversationTitleDeps {
+  appendFile?: (path: string, contents: string) => void;
+  now?: () => number;
+}
+
+/**
+ * Append a generated title to a Claude Code conversation's label file, so
+ * `auto-session-title.ts` can apply it to the sidebar on the next prompt.
+ *
+ * Appends rather than writes: a `session_start` label already waiting in the
+ * file must survive, and the hook decides precedence between the two.
+ *
+ * @returns whether a line was appended.
+ */
+export function relayConversationTitle(
+  input: RelayConversationTitleInput,
+  deps: RelayConversationTitleDeps = {}
+): boolean {
+  if (input.harness !== CLAUDE_CODE_HARNESS) return false;
+  const title = input.title.trim();
+  if (!title) return false;
+  const now = (deps.now ?? Date.now)();
+  if (!input.lastActivityAt) return false;
+  if (now - input.lastActivityAt.getTime() > CONVERSATION_TITLE_RELAY_WINDOW_MS) return false;
+
+  const path = resolveLabelPath(input.agentSessionId);
+  if (!path) return false;
+
+  try {
+    (deps.appendFile ?? defaultAppendFile)(path, conversationTitleLabelLine(title));
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log.warn(`[harness-session-label] could not append to ${path}: ${message}`);
+    return false;
+  }
+}
+
+function defaultAppendFile(path: string, contents: string): void {
+  appendFileSync(path, contents, "utf8");
 }
