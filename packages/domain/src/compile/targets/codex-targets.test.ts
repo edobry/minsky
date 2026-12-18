@@ -32,10 +32,17 @@ import type { AgentDefinition } from "../../definitions/types";
 
 type FileMap = Record<string, string>;
 
-function makeFakeFs(files: FileMap): MinskyCompileFsDeps & { written: FileMap } {
+function makeFakeFs(files: FileMap): MinskyCompileFsDeps & { written: FileMap; removed: string[] } {
   const written: FileMap = {};
+  const removed: string[] = [];
   return {
     written,
+    removed,
+    async unlink(path: string): Promise<void> {
+      if (files[path] === undefined) throw new Error(`ENOENT: ${path}`);
+      removed.push(path);
+      delete files[path];
+    },
     async readFile(path: string): Promise<string> {
       const content = files[path];
       if (content === undefined) throw new Error(`ENOENT: ${path}`);
@@ -396,6 +403,48 @@ describe("codexAgentsTarget — identity and output location", () => {
     expect(result.definitionsSkipped).toEqual(["auditor"]);
     expect(fs.written[AUDITOR_TOML]).toBeUndefined();
     expect(result.skipReasons?.some((r) => r.includes("tools allowlist"))).toBe(true);
+  });
+
+  // Review R2: withholding used to skip only the WRITE, so a profile generated
+  // before the agent gained an allowlist stayed loadable. Each case starts with
+  // a file already at the output path, not an empty directory.
+  const restricted = async () => ({ default: makeAgent({ tools: ["Read"] }) });
+  const generatedProfile = buildAgentToml(makeAgent());
+
+  it("removes a previously GENERATED profile when the agent becomes withheld", async () => {
+    const fs = makeFakeFs({ [AUDITOR_SOURCE]: "", [AUDITOR_TOML]: generatedProfile });
+
+    const result = await makeCodexAgentsTarget(restricted).compile({}, "/ws", fs);
+
+    expect(fs.removed).toEqual([AUDITOR_TOML]);
+    expect(result.skipReasons?.some((r) => r.includes("removed previously generated"))).toBe(true);
+  });
+
+  it("leaves a hand-authored file at that path alone", async () => {
+    const fs = makeFakeFs({ [AUDITOR_SOURCE]: "", [AUDITOR_TOML]: 'name = "mine"\n' });
+
+    const result = await makeCodexAgentsTarget(restricted).compile({}, "/ws", fs);
+
+    expect(fs.removed).toEqual([]);
+    expect(result.skipReasons?.some((r) => r.includes("no generation banner"))).toBe(true);
+  });
+
+  it("removes nothing on a dry run, but says it would", async () => {
+    const fs = makeFakeFs({ [AUDITOR_SOURCE]: "", [AUDITOR_TOML]: generatedProfile });
+
+    const result = await makeCodexAgentsTarget(restricted).compile({ dryRun: true }, "/ws", fs);
+
+    expect(fs.removed).toEqual([]);
+    expect(result.skipReasons?.some((r) => r.includes("would remove"))).toBe(true);
+  });
+
+  it("fails rather than reporting success when a generated profile cannot be removed", async () => {
+    const fs = makeFakeFs({ [AUDITOR_SOURCE]: "", [AUDITOR_TOML]: generatedProfile });
+    delete (fs as { unlink?: unknown }).unlink;
+
+    await expect(makeCodexAgentsTarget(restricted).compile({}, "/ws", fs)).rejects.toThrow(
+      "must be removed"
+    );
   });
 
   it("does not expect a withheld agent's file, so --check cannot report it missing", async () => {

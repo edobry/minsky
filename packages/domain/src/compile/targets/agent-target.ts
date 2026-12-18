@@ -25,6 +25,7 @@ import realFs from "fs/promises";
 import { agentDefinitionSchema } from "../../definitions/schemas";
 import type { AgentDefinition } from "../../definitions/types";
 import { createSkipRecorder } from "./skip-recorder";
+import { GENERATION_BANNER_PATTERNS } from "../../rules/compile/banner-constants";
 import type { DynamicImportFn } from "../shared-seams";
 import type {
   MinskyCompileTarget,
@@ -136,6 +137,45 @@ export interface AgentTargetConfig {
   unsupportedReason?(agent: AgentDefinition): string | null;
 }
 
+/**
+ * Retire the output a withheld agent left behind from an earlier compile.
+ *
+ * Withholding only skips the WRITE, so without this an agent that gains a
+ * restriction after its profile was generated keeps the old, unrestricted
+ * profile on disk, where the harness still loads it. A file counts as ours only
+ * if it carries a generation banner — the same test the generated-file guard
+ * uses — so a hand-authored file at that path is left alone. If a generated
+ * file cannot be removed, the compile fails naming it rather than reporting a
+ * clean run over a live stale profile.
+ *
+ * Returns a suffix for the skip reason describing what happened.
+ */
+async function retireWithheldOutput(
+  fs: MinskyCompileFsDeps,
+  path: string,
+  dryRun: boolean
+): Promise<string> {
+  let existing: string;
+  try {
+    existing = String(await fs.readFile(path, "utf-8"));
+  } catch {
+    // intentional-swallow: no file at the output path means nothing to retire.
+    return "";
+  }
+  if (!GENERATION_BANNER_PATTERNS.some(({ re }) => re.test(existing))) {
+    return `; left ${path} in place (no generation banner, so not generated output)`;
+  }
+  if (dryRun) return `; would remove previously generated ${path}`;
+  if (!fs.unlink) {
+    throw new Error(
+      `${path} is a previously generated profile for a withheld agent and must be removed, ` +
+        "but this filesystem cannot remove files"
+    );
+  }
+  await fs.unlink(path);
+  return `; removed previously generated ${path}`;
+}
+
 /** Build an agent target for one harness, injecting a dynamic-import fn for tests. */
 export function makeAgentTarget(
   config: AgentTargetConfig,
@@ -238,7 +278,12 @@ export function makeAgentTarget(
 
         const unsupported = config.unsupportedReason?.(agent) ?? null;
         if (unsupported !== null) {
-          recordSkip(`${label} withholding "${dirName}": ${unsupported}`);
+          const removal = await retireWithheldOutput(
+            fs,
+            outputPath(workspacePath, agent.name),
+            options.dryRun === true
+          );
+          recordSkip(`${label} withholding "${dirName}": ${unsupported}${removal}`);
           definitionsSkipped.push(dirName);
           continue;
         }

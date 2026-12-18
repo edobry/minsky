@@ -40,6 +40,12 @@ So `codex-agents` withholds those agents. The skip is recorded in the compile re
 and `definitionsSkipped`, and the withheld files are not expected outputs, so `compile --check` does
 not report them missing. Today that withholds `auditor`, `fixture` and `reviewer`.
 
+Withholding also retires a profile left by an earlier compile, so an agent that gains an allowlist
+does not keep its old, unrestricted profile loadable. The file is removed only if it carries a
+generation banner; a hand-authored file at that path is left in place and the skip reason says so.
+A dry run reports the removal without doing it. If a generated profile cannot be removed, the
+compile fails and names the file.
+
 ## Escaping in the generated TOML
 
 `developer_instructions` is a TOML multi-line basic string, opened with `"""` plus a line-continuation
