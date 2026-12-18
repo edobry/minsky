@@ -64,6 +64,7 @@ import {
 } from "../../../domain/calibration/calibration-sweep";
 import {
   calibrationReviewStorePath,
+  projectStateKey,
   WATERMARK_STORE_FILENAME,
   WATERMARK_LOCK_FILENAME,
   CLAIM_STORE_FILENAME,
@@ -244,12 +245,6 @@ async function findGitRepoRoot(startDir: string): Promise<string> {
   }
 }
 
-/** Duplicated from `dispatcher.ts` / `ingest-runtime.ts` — see the module note above. */
-async function projectStateKey(repoRoot: string): Promise<string> {
-  const { createHash } = await import("node:crypto");
-  return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);
-}
-
 /**
  * Resolve a `CALIBRATION_LOG_REGISTRY` / derived-entry `path` (still
  * repo-relative — e.g. `.minsky/<name>-calibration.jsonl` or
@@ -261,7 +256,7 @@ export async function resolveCalibrationStatePath(
 ): Promise<string> {
   const { join } = await import("node:path");
   const repoRoot = await findGitRepoRoot(workspacePath);
-  const key = await projectStateKey(repoRoot);
+  const key = projectStateKey(repoRoot);
   const bareName = relPath.replace(/^\.minsky\//, "");
   return join(getMinskyStateDir(), "projects", key, bareName);
 }

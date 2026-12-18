@@ -37,8 +37,8 @@
 
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createHash } from "node:crypto";
 import { getMinskyStateDir } from "@minsky/shared/paths";
+import { projectStateKey } from "@minsky/shared/calibration-review-store-paths";
 import { readInput, writeOutput, readHostCap, deriveBudgets, findRepoRoot } from "./types";
 import type { ToolHookInput, HookOutput, HostCapInfo } from "./types";
 import {
@@ -328,26 +328,12 @@ export interface CalibrationWriteDeps {
 
 const defaultCalibrationDeps: CalibrationWriteDeps = { existsSync, mkdirSync, appendFileSync };
 
-/**
- * Derive a stable, filesystem-safe key for a repo root so calibration/
- * evaluation streams from DIFFERENT Minsky-managed projects never collide in
- * the shared, machine-local state dir (mt#4748 SC1). Deterministic sha256
- * over the resolved absolute path — the same shape VS Code's
- * `workspaceStorage` keying uses, for the same reason.
- *
- * Duplicated (not imported) in
- * `packages/domain/src/guard-events/ingest-runtime.ts` — the sweep that
- * reads these files back for DB ingest, which must derive the identical key
- * from the identical `repoRoot` to ever find what this file wrote. Each
- * module tree stays free of a dependency on the other by convention (mirrors
- * why `fire-log.ts` and `guard-health.ts` each carry their own
- * `getXStateDir` rather than sharing one); this function's whole contract is
- * "same input -> same output", which a 3-line pure function duplicated
- * twice satisfies exactly as well as a shared import would.
- */
-export function projectStateKey(repoRoot: string): string {
-  return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);
-}
+// Calibration/evaluation streams from DIFFERENT Minsky-managed projects are kept apart
+// in the shared, machine-local state dir by `projectStateKey` (mt#4748 SC1), defined once
+// in `@minsky/shared`. The ingest sweep (`packages/domain/src/guard-events/ingest-runtime.ts`)
+// imports the same function, so it finds what this file wrote. Re-exported under its
+// historical name for existing importers.
+export { projectStateKey };
 
 /**
  * Resolve the JSONL path for a calibration-log name, preserving the EXACT

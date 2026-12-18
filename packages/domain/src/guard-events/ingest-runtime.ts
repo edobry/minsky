@@ -10,7 +10,7 @@ import { existsSync, statSync, openSync, readSync, closeSync, mkdirSync } from "
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
-import { createHash } from "node:crypto";
+import { projectStateKey } from "@minsky/shared/calibration-review-store-paths";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { inArray } from "drizzle-orm";
 import { guardEventsTable, type GuardEventInsert } from "../storage/schemas/guard-events-schema";
@@ -54,25 +54,10 @@ export function resolveRepoRoot(startDir: string = process.cwd()): string {
   return startDir;
 }
 
-/**
- * Derive a stable, filesystem-safe key for a repo root so calibration/
- * evaluation streams from DIFFERENT Minsky-managed projects never collide in
- * the shared, machine-local state dir (mt#4748 SC1). Deterministic sha256
- * over the resolved absolute path — the same shape VS Code's
- * `workspaceStorage` keying uses, for the same reason.
- *
- * Duplicated (not imported) in `.minsky/hooks/dispatcher.ts` — the actual
- * WRITE side, which must derive the identical key from the identical
- * `repoRoot` input for the sweep below to ever find what the hook wrote.
- * Each module tree stays free of a dependency on the other by convention
- * (mirrors why `fire-log.ts` and `guard-health.ts` each carry their own
- * `getXStateDir`, rather than sharing one); this function's whole contract
- * is "same input -> same output", which a 3-line pure function duplicated
- * twice satisfies exactly as well as a shared import would.
- */
-export function projectStateKey(repoRoot: string): string {
-  return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);
-}
+// The project key (mt#4748 SC1) is defined once in `@minsky/shared`; the hook writer
+// (`.minsky/hooks/dispatcher.ts`) imports the same function, so this sweep finds what
+// the hook wrote. Re-exported under its historical name for existing importers.
+export { projectStateKey };
 
 export function resolveStreamPath(
   source: GuardEventStreamSource,
