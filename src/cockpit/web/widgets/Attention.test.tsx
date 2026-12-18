@@ -87,6 +87,17 @@ describe("Attention DigestRow — Shape 3: ask.parentTaskId (mt#3187)", () => {
     await waitFor(() => expect(taskLink?.textContent).toBe("mt#50"));
   });
 
+  test("stuck.unblock priority badge uses the design-system amber, not red (mt#5364)", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const { container } = renderRow(baseAsk({ kind: "stuck.unblock" }));
+    const badge = Array.from(container.querySelectorAll("span")).find(
+      (el) => el.textContent === "P1"
+    );
+    expect(badge).toBeDefined();
+    expect(badge?.className).toContain("bg-warn-amber");
+    expect(badge?.className).not.toContain("bg-destructive");
+  });
+
   test("absent parentTaskId renders no task link, and the row link is unaffected", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     const { container } = renderRow(baseAsk());
