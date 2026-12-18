@@ -18,18 +18,27 @@ import { describe, test, expect, afterAll } from "bun:test";
 // Real FS imports below are required because we need a genuine git repository
 // for the tests to exercise the actual detection and commit paths end-to-end.
 /* eslint-disable custom/no-real-fs-in-tests */
-import { mkdtemp, rm, writeFile } from "fs/promises";
-import { tmpdir } from "os";
+import { rm, writeFile } from "fs/promises";
 /* eslint-enable custom/no-real-fs-in-tests */
 import { join } from "path";
 import { execSync } from "child_process";
 import { sessionCommit } from "./session-commands";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { SessionRecord } from "./types";
+import {
+  makeTmpCleanGitRepo as makeSharedCleanGitRepo,
+  makeTmpDirtyGitRepo as makeSharedDirtyGitRepo,
+  addLocalRemote,
+} from "./test-utils/git-repo-fixtures";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+const makeTmpCleanGitRepo = (): Promise<string> =>
+  makeSharedCleanGitRepo({ prefix: "minsky-no-files-test-" });
+const makeTmpDirtyGitRepo = (): Promise<string> =>
+  makeSharedDirtyGitRepo({ prefix: "minsky-no-files-test-" });
 
 function makeSessionRecord(overrides: Partial<SessionRecord> = {}): SessionRecord {
   return {
@@ -48,43 +57,6 @@ function makeSessionProvider(record: SessionRecord, workdir: string): FakeSessio
     initialSessions: [record],
     sessionWorkdir: workdir,
   });
-}
-
-/**
- * Create a temporary git repo with one initial commit (clean tree).
- * The repo has no remote, so push will fail — tests that need push to
- * succeed should call addRemote on the repo.
- */
-async function makeTmpCleanGitRepo(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "minsky-no-files-test-"));
-  execSync("git init", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.email test@example.com", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
-  execSync("git commit --allow-empty -m init", { cwd: dir, stdio: "ignore" });
-  return dir;
-}
-
-/**
- * Create a temporary git repo with one initial commit and a pending change
- * (dirty tree).
- */
-async function makeTmpDirtyGitRepo(): Promise<string> {
-  const dir = await makeTmpCleanGitRepo();
-  // Write a file and stage it so it shows as a pending change
-  await writeFile(join(dir, "pending.txt"), "pending change"); // eslint-disable-line custom/no-real-fs-in-tests
-  execSync("git add pending.txt", { cwd: dir, stdio: "ignore" });
-  return dir;
-}
-
-/**
- * Create a bare clone of the given repo to act as a remote, then configure
- * the source repo to use it as origin. Returns the bare repo path.
- */
-function addLocalRemote(repoDir: string): string {
-  const bareDir = `${repoDir}.bare`;
-  execSync(`git clone --bare "${repoDir}" "${bareDir}"`, { stdio: "ignore" });
-  execSync(`git remote add origin "${bareDir}"`, { cwd: repoDir, stdio: "ignore" });
-  return bareDir;
 }
 
 /**

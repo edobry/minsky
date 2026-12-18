@@ -20,6 +20,7 @@
  * @see ../../widgets/driven-session-cost.ts — aggregation logic + payload shape
  */
 import { Link } from "react-router-dom";
+import { Breadcrumb } from "../components/Breadcrumb";
 import { useDrivenSessionCost } from "../hooks/useDrivenSessionCost";
 import { relativeTime } from "../lib/format";
 
@@ -37,16 +38,9 @@ export function DrivenSessionCostPage() {
 
   return (
     <div className="p-4 w-full max-w-5xl mx-auto" data-testid="driven-session-cost-page">
-      <nav
-        className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3"
-        aria-label="Breadcrumb"
-      >
-        <Link to="/agents" className="hover:text-foreground transition-colors">
-          Agents
-        </Link>
-        <span aria-hidden="true">/</span>
+      <Breadcrumb to="/agents" label="Agents">
         <span className="text-foreground">Cost &amp; usage</span>
-      </nav>
+      </Breadcrumb>
 
       <header className="mb-4">
         <h1 className="text-h1 font-semibold text-foreground m-0">Session cost &amp; usage</h1>
@@ -65,7 +59,8 @@ export function DrivenSessionCostPage() {
 
       {isError && (
         <p className="text-sm text-warn-amber" data-testid="driven-session-cost-error">
-          Failed to load driven-session cost data{error instanceof Error ? `: ${error.message}` : ""}.
+          Failed to load driven-session cost data
+          {error instanceof Error ? `: ${error.message}` : ""}.
         </p>
       )}
 
@@ -146,7 +141,10 @@ export function DrivenSessionCostPage() {
                     </td>
                     <td className="px-2.5 py-1.5">
                       {s.taskId ? (
-                        <Link to={`/tasks/${encodeURIComponent(s.taskId)}`} className="hover:underline">
+                        <Link
+                          to={`/tasks/${encodeURIComponent(s.taskId)}`}
+                          className="hover:underline"
+                        >
                           {s.taskId}
                         </Link>
                       ) : (
@@ -159,7 +157,8 @@ export function DrivenSessionCostPage() {
                       {formatTokens(s.inputTokens)} / {formatTokens(s.outputTokens)}
                     </td>
                     <td className="px-2.5 py-1.5">
-                      {formatTokens(s.cacheCreationInputTokens)} / {formatTokens(s.cacheReadInputTokens)}
+                      {formatTokens(s.cacheCreationInputTokens)} /{" "}
+                      {formatTokens(s.cacheReadInputTokens)}
                     </td>
                     <td className="px-2.5 py-1.5" title={s.lastRecordedAt}>
                       {relativeTime(s.lastRecordedAt)}

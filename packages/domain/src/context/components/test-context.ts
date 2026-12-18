@@ -2,6 +2,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { ContextComponent, ComponentInput, ComponentInputs, ComponentOutput } from "./types";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "../../errors/index";
 
 export interface TestContextInputs extends ComponentInputs {
   framework: {
@@ -253,12 +254,6 @@ export const TestContextComponent: ContextComponent = {
       },
     };
   },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const inputs = await this.gatherInputs(input);
-    return this.render(inputs, input);
-  },
 };
 
 async function detectTestFramework(workspacePath: string): Promise<TestContextInputs["framework"]> {
@@ -372,9 +367,7 @@ async function discoverTestFiles(workspacePath: string): Promise<TestContextInpu
     // Check for coverage configuration
     testFiles.coverage = await detectCoverageConfig(workspacePath);
   } catch (error) {
-    log.warn(
-      `Error discovering test files: ${error instanceof Error ? error.message : String(error)}`
-    );
+    log.warn(`Error discovering test files: ${getLoggableErrorSummary(error)}`);
   }
 
   return testFiles;

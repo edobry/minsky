@@ -11,10 +11,10 @@
 
 import { z } from "zod";
 import type { TweetRecord } from "./types";
-import { createCompletionService } from "../ai/service-factory";
+import { createCompletionService, projectToResolvedConfig } from "../ai/service-factory";
 import { getConfiguration } from "../configuration";
-import type { ResolvedConfig, BackendConfig } from "../configuration/types";
 import { log } from "@minsky/shared/logger";
+import { sleep } from "@minsky/shared/sleep";
 
 const JUDGING_MODEL = "claude-haiku-4-5-20251001";
 const JUDGING_PROVIDER = "anthropic";
@@ -85,14 +85,7 @@ export async function classifyAndFilterTweets(
   const slice = tweets.slice(0, limit);
 
   const cfg = await getConfiguration();
-  const resolvedConfig: ResolvedConfig = {
-    backendConfig: cfg.backendConfig as BackendConfig,
-    persistence: cfg.persistence,
-    github: cfg.github,
-    ai: cfg.ai,
-    logger: cfg.logger,
-    tasks: cfg.tasks as Record<string, unknown> | undefined,
-  };
+  const resolvedConfig = projectToResolvedConfig(cfg);
   const completionService = createCompletionService(resolvedConfig);
 
   const classifications = new Map<string, TweetClassification>();
@@ -135,7 +128,7 @@ export async function classifyAndFilterTweets(
           lastErr = err;
           if (attempt === 0) {
             // small jittered backoff
-            await new Promise((r) => setTimeout(r, 200 + Math.random() * 300));
+            await sleep(200 + Math.random() * 300);
           }
         }
       }

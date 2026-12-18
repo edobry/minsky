@@ -4,6 +4,23 @@
 
 **ACCEPTED** - Documented 2026-04-03
 
+**Amended:** "set once at `minsky init`" holds — the backend
+stays a project property `init` writes — but the value is VALIDATED against
+`git remote get-url origin` at use time and any disagreement is reported, rather
+than silently trusted forever. This closes a failure mode where
+`init` ran before the remote existed, froze `repository.backend: local`, and
+nothing re-derived it. Two parts, with no change to the set-once model: (1) one
+resolver, `resolveRepositoryIdentity` (`packages/domain/src/project/repository-identity.ts`),
+composes the recorded config with `origin` via `compareRepositoryIdentity`
+and returns a drift report; `workspace_info` surfaces it (`repositoryDrift`).
+(2) The BACKEND precedence — project `repository.backend` → user
+`repository.default_repo_backend` → the backend `origin` derives to — is stated
+once in `resolveBackend` (same module, with a test) and both `getRepositoryBackendFromConfig`
+and `workspace_info` resolve through it, so session start and workspace info can
+not read different keys in disagreement. The decision does NOT move to
+read-from-git-at-use-time (that option was rejected); config remains the
+recorded source and `origin` the check.
+
 ## Context
 
 ### Problem: Per-Session URL Pattern Matching Conflates Three Concepts
@@ -48,7 +65,7 @@ repository:
 
 ### Schema
 
-The configuration is validated with Zod schemas (see `src/domain/configuration/schemas/`):
+The configuration is validated with Zod schemas (see `packages/domain/src/configuration/schemas/`):
 
 - `repoBackendType` enum in `base.ts`: `"github" | "gitlab" | "local"`
 - `repositoryGitHubConfigSchema` in `backend.ts`: `{ owner: string, repo: string }`
@@ -139,14 +156,14 @@ Detect the backend once and cache the result in a local state file.
 
 ### Files Changed in This ADR
 
-- `src/domain/configuration/schemas/base.ts` — Added `repoBackendType` enum
-- `src/domain/configuration/schemas/backend.ts` — Added `repositoryGitHubConfigSchema` and `repositoryConfigSchema`
-- `src/domain/configuration/schemas/index.ts` — Added `repository` field to root schema
-- `src/domain/configuration/types.ts` — Updated `RepositoryConfig.repository` sub-object
+- `packages/domain/src/configuration/schemas/base.ts` — Added `repoBackendType` enum
+- `packages/domain/src/configuration/schemas/backend.ts` — Added `repositoryGitHubConfigSchema` and `repositoryConfigSchema`
+- `packages/domain/src/configuration/schemas/index.ts` — Added `repository` field to root schema
+- `packages/domain/src/configuration/types.ts` — Updated `RepositoryConfig.repository` sub-object
 
 ### Files Not Changed (Future Work)
 
-- `src/domain/repository-backend-detection.ts` — Runtime detection logic (follow-up task)
+- `packages/domain/src/session/repository-backend-detection.ts` — Runtime detection logic (follow-up task)
 - `src/commands/init/` — `minsky init` prompting and config writing (follow-up task)
 - Session creation code — Reading config instead of URL matching (follow-up task)
 
@@ -162,8 +179,8 @@ The `repository.url` field is optional and informational — it records the cano
 
 ## References
 
-- `src/domain/repository-backend-detection.ts` — Current per-session URL matching implementation
-- `src/domain/configuration/schemas/` — Configuration schema system
+- `packages/domain/src/session/repository-backend-detection.ts` — Current per-session URL matching implementation
+- `packages/domain/src/configuration/schemas/` — Configuration schema system
 - [ADR-002: Persistence Provider Architecture](./adr-002-persistence-provider-architecture.md) — Precedent for capability-based configuration patterns
 
 ---

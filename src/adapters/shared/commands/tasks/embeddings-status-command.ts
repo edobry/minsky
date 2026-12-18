@@ -18,32 +18,9 @@ export class TasksEmbeddingsStatusCommand extends BaseTaskCommand<typeof embeddi
   readonly parameters = embeddingsStatusParams;
 
   async execute(params: InferParams<typeof embeddingsStatusParams>, ctx: CommandExecutionContext) {
-    if (!ctx.container?.has("persistence")) {
-      return this.formatResult(
-        { success: false, message: "Persistence not initialized (no container)" },
-        params.json || ctx.format === "json"
-      );
-    }
-
-    const provider = ctx.container.get(
-      "persistence"
-    ) as import("@minsky/domain/persistence/types").PersistenceProvider;
-    if (!provider.capabilities.sql) {
-      return this.formatResult(
-        { success: false, message: "SQL not supported by current provider" },
-        params.json || ctx.format === "json"
-      );
-    }
-
-    const sql = await provider.getRawSqlConnection?.();
-    if (!sql) {
-      return this.formatResult(
-        { success: false, message: "Could not obtain SQL connection" },
-        params.json || ctx.format === "json"
-      );
-    }
-
-    const pgSql = sql as import("postgres").Sql;
+    const resolved = await this.resolveRawSql(ctx, params.json || ctx.format === "json");
+    if ("earlyReturn" in resolved) return resolved.earlyReturn;
+    const pgSql = resolved.sql;
 
     const totalRows = await pgSql.unsafe("SELECT count(*)::int AS cnt FROM tasks");
     // `indexed` must count only embeddings that correspond to a live task, otherwise

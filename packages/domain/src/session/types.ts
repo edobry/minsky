@@ -1,4 +1,5 @@
 import type { TaskServiceInterface } from "../tasks";
+import type { StatusWriteOutcome } from "../tasks/types";
 import type { GitServiceInterface } from "../git";
 import type { WorkspaceUtilsInterface } from "../workspace";
 import type { PullRequestInfo } from "./session-db";
@@ -297,26 +298,6 @@ export interface SessionReviewParams {
 }
 
 /**
- * Session review result interface
- */
-export interface SessionReviewResult {
-  session: string;
-  taskId?: string;
-  taskSpec?: string;
-  prDescription?: string;
-  prBranch: string;
-  baseBranch: string;
-  diff?: string;
-  diffStats?: {
-    filesChanged: number;
-    insertions: number;
-    deletions: number;
-  };
-  /** Warnings from data-gathering steps that failed non-fatally */
-  warnings?: string[];
-}
-
-/**
  * Session dependencies for testing and dependency injection
  */
 export interface SessionDependencies {
@@ -343,7 +324,7 @@ export interface SessionApprovalDependencies {
   sessionDB?: SessionProviderInterface;
   gitService?: GitServiceInterface;
   taskService?: {
-    setTaskStatus?: (taskId: string, status: string) => Promise<void>;
+    setTaskStatus?: (taskId: string, status: string) => Promise<StatusWriteOutcome>;
     getBackendForTask?: (taskId: string) => Promise<string>;
   };
   workspaceUtils?: WorkspaceUtilsInterface;

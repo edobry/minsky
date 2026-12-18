@@ -18,7 +18,8 @@ import * as clack from "@clack/prompts";
 import type { AppProvisioner } from "./provisioner";
 import { BrowserCancelledError } from "./provisioner";
 import type { AppManifestSpec, AppCredentials } from "./types";
-import { pemToPkcs8ArrayBuffer } from "./pem-utils";
+import { buildAppJwt } from "./app-jwt";
+import { trustedGitHubUrl } from "../../github/trusted-url";
 
 /**
  * Subset of @clack/prompts the wizard uses. Defaults to the real module;
@@ -191,7 +192,7 @@ export class GuidedWizardProvisioner implements AppProvisioner {
 
     if (shouldValidate) {
       try {
-        const jwt = await buildJwt(appId, pem);
+        const jwt = await buildAppJwt(appId, pem);
         const resp = await fetch(`${this.apiBaseUrl}/app`, {
           headers: {
             Authorization: `Bearer ${jwt}`,
@@ -203,8 +204,15 @@ export class GuidedWizardProvisioner implements AppProvisioner {
           const errText = await resp.text();
           throw new Error(`GitHub API rejected the credentials: ${errText}`);
         }
-        const appInfo = (await resp.json()) as { html_url?: string };
-        if (appInfo.html_url) htmlUrl = appInfo.html_url;
+        const appInfo = (await resp.json()) as { html_url?: unknown };
+        // Origin-check before adopting GitHub's URL (mt#4815). On failure keep
+        // the locally-constructed default from above rather than putting an
+        // arbitrary link in front of the operator. This also degrades correctly
+        // on GitHub Enterprise: a GHE `html_url` is not on github.com, so the
+        // check rejects it and the `webBaseUrl`-derived default — already the
+        // right URL for that host — stands.
+        const trustedHtmlUrl = trustedGitHubUrl(appInfo.html_url);
+        if (trustedHtmlUrl) htmlUrl = trustedHtmlUrl;
         note("Private key validated successfully.", "Validation");
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -241,31 +249,4 @@ export class GuidedWizardProvisioner implements AppProvisioner {
       installationId,
     };
   }
-}
-
-async function buildJwt(appId: number, pem: string): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" })).replace(/=/g, "");
-  const payload = btoa(
-    JSON.stringify({ iat: now - 60, exp: now + 300, iss: String(appId) })
-  ).replace(/=/g, "");
-  const signingInput = `${header}.${payload}`;
-
-  const key = await crypto.subtle.importKey(
-    "pkcs8",
-    pemToPkcs8ArrayBuffer(pem),
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sig = await crypto.subtle.sign(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    new TextEncoder().encode(signingInput)
-  );
-  const bytes = new Uint8Array(sig);
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  const b64u = btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
-  return `${signingInput}.${b64u}`;
 }

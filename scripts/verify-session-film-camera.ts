@@ -76,7 +76,9 @@
  * `scripts/verify-cockpit-shell-scroll.ts` (mt#3338),
  * `scripts/verify-conversation-live-tail.ts` (mt#3376/mt#3445).
  */
+import { cdp, evaluate, openTab, sleep } from "./lib/cdp-tab";
 import { preflightCockpit, skip } from "./lib/verify-preflight";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
 const CDP = process.env["MINSKY_CDP_URL"] ?? "http://127.0.0.1:9222";
@@ -140,53 +142,6 @@ const filmUrl = `${COCKPIT}/conversation/${encodeURIComponent(conversationId)}/f
 console.log(`Filming conversation ${conversationId}`);
 
 // --- CDP plumbing (shape follows verify-cockpit-shell-scroll.ts) ----------
-
-type CdpResult = {
-  result?: { value?: string };
-  exceptionDetails?: unknown;
-};
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    // Latch + clear on every exit path so a late timer cannot reject an
-    // already-settled promise.
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // --- In-page expressions -------------------------------------------------
 
@@ -315,38 +270,17 @@ async function teardownAll(): Promise<void> {
 
 let ws: WebSocket;
 try {
-  // PUT, not GET — this is REQUIRED, not a stylistic choice, and it is the
-  // verb both sibling verify scripts use. Chrome added a verb check to the
-  // DevTools HTTP endpoint (crbug 1233826, shipped in Chrome 111) so that a
-  // hostile page cannot open tabs via a cross-origin <img>/GET; /json/new now
-  // answers a GET with `405 Using unsafe HTTP verb GET to invoke /json/new.
-  // This action supports only PUT verb.` Verified against the live canary
-  // (Chrome 151) while responding to PR #2692's review, which read the PUT as
-  // the bug.
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(filmUrl)}`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url: filmUrl });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   await teardownAll();
-  console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`FAIL: ${getLoggableErrorSummary(err)}`);
   process.exit(1);
 }
 
 try {
-  await cdp(ws, "Runtime.enable");
+  // openTab has already enabled Runtime and focus emulation (mt#4349).
   await cdp(ws, "Emulation.setDeviceMetricsOverride", {
     ...VIEWPORT,
     deviceScaleFactor: 1,

@@ -21,7 +21,10 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchSnapshot, snapshotQueryKey, snapshotRetry } from "../lib/conversation-snapshot";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
-import type { SessionContextSnapshot, SessionContextSnapshotBlock } from "@minsky/domain/context/types";
+import type {
+  SessionContextSnapshot,
+  SessionContextSnapshotBlock,
+} from "@minsky/domain/context/types";
 import type { ConversationId } from "@minsky/domain/ids";
 
 // ── Content-preview helpers ──────────────────────────────────────────────────
@@ -215,9 +218,7 @@ function ContextBlockViewBody({ snapshot }: { snapshot: SessionContextSnapshot }
           {selectedBlock ? (
             <ContentViewer block={selectedBlock} />
           ) : (
-            <p className="text-sm text-muted-foreground">
-              Click a block to view its full content.
-            </p>
+            <p className="text-sm text-muted-foreground">Click a block to view its full content.</p>
           )}
         </div>
       </div>

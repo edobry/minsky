@@ -7,7 +7,11 @@
 import { type CommandExecutionContext, type InferParams } from "../../command-registry";
 // Domain task functions are lazy-imported inside execute methods to avoid
 // loading the entire domain layer at command registration time.
-import { ValidationError, ResourceNotFoundError } from "@minsky/domain/errors/index";
+import {
+  ValidationError,
+  ResourceNotFoundError,
+  getLoggableErrorSummary,
+} from "@minsky/domain/errors/index";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { BaseTaskCommand } from "./base-task-command";
 import {
@@ -16,7 +20,11 @@ import {
   tasksCreateParams,
   tasksDeleteParams,
 } from "./task-parameters";
-import type { PersistenceProvider } from "@minsky/domain/persistence/types";
+import type {
+  PersistenceProvider,
+  SqlCapablePersistenceProvider,
+} from "@minsky/domain/persistence/types";
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { SessionProviderInterface } from "@minsky/domain/session/types";
@@ -25,6 +33,7 @@ import type { AskKind } from "@minsky/domain/ask/types";
 import { log } from "@minsky/shared/logger";
 import { autoIndexTaskEmbedding } from "./auto-index-embedding";
 import { applyListCap } from "@minsky/domain/utils/list-pagination";
+import { summarizeReadScope, type ReadScopeSummary } from "@minsky/domain/project/read-scope";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
 
 /** Shape of the blockingAsk field returned in tasks_list (JSON) and tasks_get. */
@@ -80,6 +89,10 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
     // happens below, after the since/until filter, so `total` reflects the
     // true count of everything matching the caller's filters (not just a
     // pre-time-filter count) and so the cap is never silent.
+    // The scope this read ran under (mt#5155): reported so a caller whose explicit
+    // `workspace` / `repo` named no project can see WHY the list is empty, instead
+    // of reading an empty list as "no tasks".
+    let projectScope: ReadScopeSummary | undefined;
     let tasks = await listTasksFromParams(
       {
         ...this.createTaskParams(params),
@@ -90,7 +103,13 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         allProjects: params.allProjects,
         kind: params.kind,
       },
-      { persistenceProvider: this.getPersistenceProvider?.(), taskService: this.getTaskService?.() }
+      {
+        persistenceProvider: this.getPersistenceProvider?.(),
+        taskService: this.getTaskService?.(),
+        onScopeResolved: (resolution) => {
+          projectScope = summarizeReadScope(resolution);
+        },
+      }
     );
 
     // Apply shared filters for backend/time at adapter level (until domain exposes them)
@@ -244,7 +263,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         // Best-effort — fall back to plain BLOCKED if ask enrichment fails.
         // Common cause: persistence provider lacks SQL capability.
         log.debug("[tasks.list] BLOCKED subtype enrichment skipped", {
-          error: err instanceof Error ? err.message : String(err),
+          error: getLoggableErrorSummary(err),
         });
       }
     }
@@ -267,7 +286,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
               } catch (rollupErr) {
                 log.debug("[tasks.list] attention rollup skipped for task", {
                   taskId: t.id,
-                  error: rollupErr instanceof Error ? rollupErr.message : String(rollupErr),
+                  error: getLoggableErrorSummary(rollupErr),
                 });
               }
             })
@@ -275,7 +294,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         }
       } catch (err) {
         log.debug("[tasks.list] attention rollup enrichment skipped", {
-          error: err instanceof Error ? err.message : String(err),
+          error: getLoggableErrorSummary(err),
         });
       }
     }
@@ -302,6 +321,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       return {
         tasks: enrichedTasks,
         ...truncation,
+        ...(projectScope && { projectScope }),
       };
     }
 
@@ -337,6 +357,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         count: tasks.length,
         output: lines.join("\n"),
         ...truncation,
+        ...(projectScope && { projectScope }),
       };
     }
 
@@ -361,8 +382,11 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         tasks: displayTasks,
         message: truncation.truncated
           ? `Found ${truncation.total} tasks; showing ${tasks.length} (truncated — pass a higher limit for more)`
-          : `Found ${tasks.length} tasks`,
+          : projectScope?.kind === "unresolved"
+            ? `Found 0 tasks: ${projectScope.reason}`
+            : `Found ${tasks.length} tasks`,
         ...truncation,
+        ...(projectScope && { projectScope }),
       },
       false
     );
@@ -499,7 +523,7 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
           // Common cause: persistence provider lacks SQL capability.
           log.debug("[tasks.get] blockingAsk enrichment skipped", {
             taskId: validatedTaskId,
-            error: err instanceof Error ? err.message : String(err),
+            error: getLoggableErrorSummary(err),
           });
         }
       }
@@ -601,7 +625,10 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
   constructor(
     private readonly getPersistenceProvider?: () => PersistenceProvider,
     private readonly getTaskGraphService?: () => TaskGraphService,
-    private readonly getTaskService?: () => TaskServiceInterface
+    private readonly getTaskService?: () => TaskServiceInterface,
+    // For the work-package create seam's ref-resolution sweep (ADR-046):
+    // buildProductionResolvers wants the container, not the narrower getters.
+    private readonly container?: AppContainerInterface
   ) {
     super();
   }
@@ -636,10 +663,93 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
         }
       }
 
+      // Work-package briefing validation (ADR-046, mt#2911): per-origin
+      // sections + a cited-ref resolution sweep, BEFORE the task exists, so a
+      // refusal leaves nothing behind. Domain-side deliberately (not the
+      // validate-task-spec hook) so every surface — CLI, MCP, /handoff's
+      // terminal step — gets the same refusal.
+      let workPackagePrep: import("./work-package-create-prep").WorkPackagePrepOutcome | null =
+        null;
+      let workPackageDb: unknown = null;
+      if (params.kind === "work-package") {
+        const [{ prepareWorkPackageCreate }, { buildProductionResolvers }] = await Promise.all([
+          import("./work-package-create-prep"),
+          import("../refs"),
+        ]);
+        workPackagePrep = await prepareWorkPackageCreate(
+          specContent,
+          buildProductionResolvers(this.container, params.repo)
+        );
+        if (!workPackagePrep.ok) {
+          process.exitCode = 1;
+          return {
+            success: false,
+            reason: workPackagePrep.reason,
+            ...(workPackagePrep.reason === "invalid-briefing"
+              ? { failures: workPackagePrep.failures }
+              : { unresolved: workPackagePrep.unresolved }),
+            message: workPackagePrep.message,
+          };
+        }
+        // Acquire the queue-writes connection BEFORE the task row exists
+        // (PR #3503 R1): failing here refuses the whole create, instead of
+        // stranding a package task with no member/transfer rows.
+        const provider = this.getPersistenceProvider?.() as
+          | SqlCapablePersistenceProvider
+          | undefined;
+        workPackageDb = provider?.getDatabaseConnection
+          ? await provider.getDatabaseConnection()
+          : null;
+        if (!workPackageDb) {
+          process.exitCode = 1;
+          return {
+            success: false,
+            reason: "db-unavailable",
+            message:
+              "Work-package create refused: no SQL database connection for the member/transfer " +
+              "rows. Nothing was created.",
+          };
+        }
+      }
+
+      // mt#4808: resolve which project this task belongs to BEFORE creating it.
+      // `workspace` was a dead parameter — declared, accepted, forwarded twice,
+      // and read by nothing — so a task whose subject belonged to another
+      // project was silently filed under the server's. Precedence: explicit
+      // workspace/repo → the parent task's project → the filing context
+      // (unchanged fallback). Best-effort throughout: a create must not fail
+      // because a project lookup did.
+      let resolvedProjectId: string | undefined;
+      try {
+        const provider = this.getPersistenceProvider?.() as
+          | { getDatabaseConnection?: () => Promise<unknown> }
+          | undefined;
+        const projectDb = provider?.getDatabaseConnection
+          ? await provider.getDatabaseConnection()
+          : null;
+        if (projectDb) {
+          const { resolveNewTaskProjectId } = await import(
+            "@minsky/domain/project/new-task-project"
+          );
+          const decision = await resolveNewTaskProjectId(
+            {
+              workspace: params.workspace,
+              repo: params.repo,
+              parentTaskId: params.parent,
+            },
+            projectDb
+          );
+          resolvedProjectId = decision.projectId;
+        }
+      } catch (projectErr) {
+        this.debug(`Project resolution for new task failed; using filing context: ${projectErr}`);
+      }
+
       // Create the task using the same function as main branch
       const { createTaskFromTitleAndSpec } = await import("@minsky/domain/tasks");
       const result = await createTaskFromTitleAndSpec(
         {
+          projectId: resolvedProjectId,
           title: params.title,
           spec: specContent, // spec content (or deprecated description alias)
           force: params.force ?? false,
@@ -650,6 +760,13 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
           githubRepo: params.githubRepo,
           tags,
           kind: params.kind,
+          // mt#5136: this command IS the agent channel — MCP and CLI both
+          // land here, and an agent in a Bash tool runs the same CLI path the
+          // principal would, so the CLI cannot be read as human. `origin` is
+          // deliberately absent from `tasksCreateParams`: a caller passing it
+          // is rejected as undeclared (mt#2778). The `human` producer is
+          // mt#5161's question.
+          origin: "agent",
         },
         {
           persistenceProvider: this.getPersistenceProvider?.(),
@@ -658,6 +775,48 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
       );
 
       this.debug("Task created successfully");
+
+      // Work-package queue writes (ADR-046): the ordered member rows plus the
+      // opening transfer entry (seq 1, origin groomed|succession — entering
+      // the pool IS the first transfer). Fan-in is computed from the member
+      // table and ANNOTATES, never refuses: reference ≠ reservation.
+      const fanInAnnotations: string[] = [];
+      if (workPackagePrep?.ok) {
+        // Acquired BEFORE the task row was created (see the pre-create block),
+        // so this cannot be null here — a connection failure refused the whole
+        // create instead of stranding a partial entity (PR #3503 R1). The cast
+        // narrows the loosely-held handle back to the drizzle connection.
+        const db = workPackageDb as NonNullable<
+          Awaited<ReturnType<NonNullable<SqlCapablePersistenceProvider["getDatabaseConnection"]>>>
+        >;
+        const [
+          { writeWorkPackageCreateRows, findOpenPackagesReferencing },
+          { resolveCallerActorId },
+        ] = await Promise.all([
+          import("@minsky/domain/tasks/work-package-store"),
+          import("@minsky/domain/agent-identity/index"),
+        ]);
+        const parsed = workPackagePrep.parsed;
+        const fanIn = await findOpenPackagesReferencing(
+          db,
+          parsed.members.map((m) => m.taskId),
+          result.id
+        );
+        for (const hit of fanIn) {
+          fanInAnnotations.push(
+            `Member ${hit.memberTaskId} is also queued by open package ` +
+              `${hit.siblingPackageId} (${hit.siblingStatus ?? "unknown"}) — coordinate, don't race.`
+          );
+        }
+        await writeWorkPackageCreateRows(db, {
+          packageTaskId: result.id,
+          // validateWorkPackageBriefing refused any null origin before create.
+          origin: parsed.origin as NonNullable<typeof parsed.origin>,
+          members: parsed.members,
+          memberStatuses: workPackagePrep.refStatuses,
+          byConversation: resolveCallerActorId(params.callerActorId),
+        });
+      }
 
       // Handle dependsOn: add dependency edges after task creation
       const depsAdded: string[] = [];
@@ -674,13 +833,17 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
               } catch (depErr) {
                 const msg = getErrorMessage(depErr);
                 depsWarnings.push(`Failed to add dependency ${dep}: ${msg}`);
-                log.warn(`[tasks.create] Failed to add dependency ${dep}: ${msg}`);
+                log.warn(
+                  `[tasks.create] Failed to add dependency ${dep}: ${getLoggableErrorSummary(depErr)}`
+                );
               }
             }
           } catch (providerErr) {
             const msg = getErrorMessage(providerErr);
             depsWarnings.push(`Could not add dependencies: ${msg}`);
-            log.warn(`[tasks.create] Could not add dependencies: ${msg}`);
+            log.warn(
+              `[tasks.create] Could not add dependencies: ${getLoggableErrorSummary(providerErr)}`
+            );
           }
         } else {
           depsWarnings.push("No graph service available; dependencies were not recorded");
@@ -700,7 +863,9 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
           } catch (parentErr) {
             const msg = getErrorMessage(parentErr);
             parentWarnings.push(`Failed to set parent ${params.parent}: ${msg}`);
-            log.warn(`[tasks.create] Failed to set parent ${params.parent}: ${msg}`);
+            log.warn(
+              `[tasks.create] Failed to set parent ${params.parent}: ${getLoggableErrorSummary(parentErr)}`
+            );
           }
         } else {
           parentWarnings.push("No graph service available; parent was not set");
@@ -743,16 +908,21 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
         }
       }
 
+      if (fanInAnnotations.length > 0) {
+        message += `\n${fanInAnnotations.map((a) => `⚠ ${a}`).join("\n")}`;
+      }
+
       return this.formatResult(
         this.createSuccessResult(result.id, message, {
           task: result,
           ...(depsAdded.length > 0 && { depsAdded }),
           ...(depsWarnings.length > 0 && { depsWarnings }),
+          ...(fanInAnnotations.length > 0 && { fanIn: fanInAnnotations }),
         }),
         params.json
       );
     } catch (error) {
-      this.debug(`Task creation failed: ${getErrorMessage(error)}`);
+      this.debug(`Task creation failed: ${getLoggableErrorSummary(error)}`);
 
       // Ensure non-zero exit code
       process.exitCode = 1;
@@ -925,9 +1095,10 @@ export const createTasksGetCommand = (
 export const createTasksCreateCommand = (
   getPersistenceProvider?: () => PersistenceProvider,
   getTaskGraphService?: () => TaskGraphService,
-  getTaskService?: () => TaskServiceInterface
+  getTaskService?: () => TaskServiceInterface,
+  container?: AppContainerInterface
 ): TasksCreateCommand =>
-  new TasksCreateCommand(getPersistenceProvider, getTaskGraphService, getTaskService);
+  new TasksCreateCommand(getPersistenceProvider, getTaskGraphService, getTaskService, container);
 
 export const createTasksDeleteCommand = (
   getPersistenceProvider?: () => PersistenceProvider,

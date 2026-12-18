@@ -172,7 +172,8 @@
 // @see mt#3972 — question-answer lookback widened past non-principal turn openers
 // @see .minsky/hooks/registry.ts — ADR-028 GUARD_REGISTRY entry for this guard; D6 `DispatchContext` doc comment sanctions the per-candidate re-parse pattern used here
 
-import { readInput, readHostCap, deriveBudgets, findRepoRoot, readTunedThreshold } from "./types";
+import { readInput, readHostCap, deriveBudgets, readTunedThreshold } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readTunedValue } from "./guard-tuning-store";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
@@ -186,9 +187,7 @@ import {
   DEFAULT_MAX_DEDUPE_READ_BYTES,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { calibrationLogPath, logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
 // ---------------------------------------------------------------------------
@@ -230,12 +229,13 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_WALL_OF_TEXT";
 // others while the judged-text capture never changed. Whether this writer
 // should join the scheme for its judged text is mt#4001's census question,
 // not this task's.
-import { captureArtifact } from "./judged-input-capture";
+import { captureArtifact, hashJudgedText } from "./judged-input-capture";
 // The same elision every turn-text capture uses. Imported rather than
 // re-implemented, as `negative-existence-claim-detector.ts` already does.
 import { elideBlocksAndQuotes } from "./code-mechanism-assertion-detector";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
-const CALIBRATION_LOG = ".minsky/wall-of-text-calibration.jsonl";
+const CALIBRATION_LOG_NAME = "wall-of-text";
 
 /**
  * Reason string for this detector's ONE suppression gate — the mt#3112
@@ -381,6 +381,25 @@ const DEEPLINK_RE = /minsky:\/\//g;
 // "PR #12" and "PR#12" both count as named refs (PR #2036 R1 sweep).
 const NAMED_REF_RE = /\bmt#\d+|\bPR\s*#\d+/g;
 
+/** The first {@link LEAD_WINDOW_WORDS} words of a block, whitespace-normalized. */
+function leadOf(text: string): string {
+  return text.split(/\s+/).filter(Boolean).slice(0, LEAD_WINDOW_WORDS).join(" ");
+}
+
+/**
+ * Cap a lead at {@link EXCERPT_MAX_CHARS}, appending the truncation marker.
+ *
+ * Extracted by mt#4637 so `excerpt` and `largestBlockExcerpt` cannot drift
+ * apart: SC2 requires them EQUAL when the largest block is the final one, and
+ * two inline copies would satisfy that by coincidence rather than by
+ * construction.
+ */
+function truncateExcerpt(lead: string): string {
+  return lead.length > EXCERPT_MAX_CHARS
+    ? `${lead.slice(0, EXCERPT_MAX_CHARS)}${EXCERPT_TRUNCATION_MARKER}`
+    : lead;
+}
+
 // ---------------------------------------------------------------------------
 // Measurement
 // ---------------------------------------------------------------------------
@@ -394,6 +413,49 @@ export interface WallOfTextMeasurement {
   wordCount: number;
   /** Line count of the final assistant text block. */
   lineCount: number;
+  /**
+   * Words in the LARGEST single assistant text block of the turn (mt#4531) —
+   * the measurement the over-budget leg now keys on.
+   *
+   * `wordCount` above is the FINAL block, and the two differ exactly when the
+   * wall is not the last thing said. That is the R7 shape: a turn carrying
+   * 854 words across four blocks, 597 of them in the FIRST block and 110 in
+   * the last, drew "This is way too much information. I cannot process all of
+   * this" while measuring 110 here — under the 200-word budget, no fire.
+   *
+   * Never LESS than `wordCount` (the final block is one of the candidates),
+   * so the over-budget leg strictly subsumes its old behaviour: measured over
+   * 2574 replayed turns, 590 fired on the final block and 746 on the largest,
+   * exactly 590 + 156 newly-firing.
+   */
+  largestBlockWords: number;
+  /**
+   * The LEAD of that largest block, capped exactly like {@link excerpt}
+   * (mt#4637) — the text of the block the over-budget leg actually fired on.
+   *
+   * Equal to `excerpt` when the largest block IS the final one, which is the
+   * common case and costs a duplicate rather than a second record. When they
+   * differ, this is the only field in the record that describes what fired:
+   * `excerpt`, `wordCount`, `lineCount`, `deeplinkCount` and `namedRefCount`
+   * all describe the FINAL block, whatever fired.
+   */
+  largestBlockExcerpt: string;
+  /** 0-based index of the largest block among the turn's blocks (mt#4637). */
+  largestBlockIndex: number;
+  /**
+   * Words across EVERY assistant text block in the turn.
+   *
+   * Recorded, deliberately NOT triggered on. It was the other candidate metric
+   * and the replay disqualified it: 977 newly-firing turns, **444 of them
+   * heartbeat-shaped** (>=20 tool calls with no single block over the
+   * threshold) — the shape `user-preferences.mdc §Progress heartbeats`
+   * MANDATES. A metric that fires on a rule being obeyed is a false positive
+   * by construction. Kept on the record so a future calibration pass can
+   * re-examine that call against real data instead of re-deriving it.
+   */
+  totalWords: number;
+  /** How many assistant lines in the turn carried non-empty text. */
+  blockCount: number;
   /** Names of SKILL_LABEL_PATTERNS that hit inside the lead window. */
   leadLabelHits: string[];
   /** Count of minsky:// deeplinks anywhere in the report. */
@@ -407,10 +469,21 @@ export interface WallOfTextMeasurement {
    *
    * Byte-for-byte the string `leadLabelHits` was computed from, so a reviewer
    * classifying a `lead-labels` fire sees the text that matched rather than
-   * only the pattern's name. `wordCount` answers the `over-budget` leg on its
-   * own; nothing in the record answered the label leg, and nothing let a
-   * reviewer recognize a measurement taken against the wrong transcript (the
-   * mt#3028 contamination class) — both are what this carries.
+   * only the pattern's name. It also lets a reviewer recognize a measurement
+   * taken against the wrong transcript (the mt#3028 contamination class).
+   *
+   * **Corrected mt#4637 — this paragraph used to say `wordCount` answers the
+   * `over-budget` leg on its own.** That was true until mt#4531 moved the leg
+   * to `largestBlockWords`, and false afterwards: `wordCount` now answers
+   * NEITHER leg for a turn whose wall is not its last block, and reading it as
+   * the over-budget measurement is what inverted three calibration passes'
+   * verdicts. Which field answers which leg, as shipped:
+   *
+   * - `over-budget` → {@link largestBlockWords}, with {@link largestBlockExcerpt}
+   *   as its text.
+   * - `lead-labels` → `wordCount` (its `LEAD_LABELS_MIN_WORDS` floor) and this
+   *   field, both of which are about the FINAL block by design — the label rule
+   *   is a claim about the report's lead (mt#3336 / ask#6448).
    */
   excerpt: string;
 }
@@ -464,8 +537,154 @@ export function extractFinalAssistantText(turnLines: TranscriptLine[]): string {
   return "";
 }
 
-/** Measure a turn-end report against the Tier-1 contract shape. */
-export function measureWallOfText(finalText: string): WallOfTextMeasurement {
+/**
+ * The turn's principal-facing prose, block by block (mt#4531).
+ *
+ * `finalText` is the turn-end report — still what the LABEL leg is scanned
+ * against, because the contract's label rule is about the report's LEAD, and
+ * widening that leg is a separate false-positive question this task did not
+ * measure. The block statistics feed the OVER-BUDGET leg, which is the one the
+ * R7 incident showed measuring the wrong thing.
+ */
+export interface TurnProse {
+  /** The final assistant text block — the turn-end report. */
+  finalText: string;
+  /** Words in the largest single assistant text block. */
+  largestBlockWords: number;
+  /**
+   * The TEXT of that largest block (mt#4637).
+   *
+   * `largestBlockWords` alone reaches the calibration record as a bare number,
+   * and every text-bearing field beside it is derived from `finalText`. When
+   * the wall is not the last thing said — 39% of over-budget fires, measured
+   * over the 685-record union corpus — a reviewer therefore reads one block
+   * while a different one fired, and the recorded `wordCount` sits BELOW the
+   * threshold on a correct fire. Three separate calibration passes drew the
+   * wrong conclusion from that before this field existed.
+   */
+  largestBlockText: string;
+  /**
+   * Which candidate block that was, 0-based (mt#4637). Distinguishes "the wall
+   * was the opening block" from "the wall was buried mid-turn" without making
+   * a reviewer count.
+   */
+  largestBlockIndex: number;
+  /** Words across every assistant text block. */
+  totalWords: number;
+  /** How many assistant lines carried non-empty text. */
+  blockCount: number;
+}
+
+/**
+ * Collect every assistant text block in the turn, plus the final one (mt#4531).
+ *
+ * **How this stands with ADR-031, which it deviates from.** That ADR classifies
+ * this module as the family's one TEXT-ONLY detector and assigns its
+ * sub-operation (2) to the `Stop`-recorded `last_assistant_message` — a field
+ * that, per the vendor's own wording, "contains the text content of Claude's
+ * final response." So it can supply the FINAL block and no other, and a
+ * whole-turn measurement cannot come from it.
+ *
+ * The deviation is narrow and keeps both halves of the ADR's benefit:
+ * `resolveFinalAssistantText` still PREFERS the recorded value for the final
+ * block, so the lag-tolerance ADR-031 bought is intact and unchanged; the
+ * earlier blocks come from the transcript window the module already receives,
+ * which is the same source sub-operation (3) already reads for tool calls. What
+ * changes is only the ADR's CLASSIFICATION — this module is no longer
+ * text-only in the sense of needing nothing but that one field. The event
+ * assignment (Stop anchor, `UserPromptSubmit` detect-and-inject) is untouched.
+ *
+ * Pure: both the lines and the resolved final text arrive as arguments.
+ */
+export function collectTurnProse(turnLines: TranscriptLine[], finalText: string): TurnProse {
+  const blockTexts: string[] = [];
+  for (const line of turnLines) {
+    if (!line) continue;
+    const text = extractAssistantText([line]);
+    if (text.trim().length === 0) continue;
+    blockTexts.push(text);
+  }
+
+  const countWords = (s: string) => s.split(/\s+/).filter(Boolean).length;
+  const finalTrimmed = finalText.trim();
+
+  // The ADR-031 lag case: `resolveFinalAssistantText` prefers the `Stop`-recorded
+  // `last_assistant_message`, which can carry a final block the transcript has
+  // not flushed yet. When it does, that block is an ADDITIONAL one — it is not
+  // in `blockTexts` — so every statistic has to account for it, not just the
+  // maximum.
+  //
+  // PR #3310 R1 (BLOCKING): the first cut folded the recorded block into
+  // `largestBlockWords` via `Math.max` and then took `totalWords` /
+  // `blockCount` from the transcript blocks alone, so a lagged turn undercounted
+  // both — [50, 60] blocks with a recorded 500-word final reported 500 total and
+  // 2 blocks instead of 610 and 3. The reminder and the calibration record both
+  // carry those numbers, so both were wrong exactly when the lag preference this
+  // module relies on was doing its job. Patching ONE field for the lag case and
+  // leaving its two siblings on the un-lagged path is the whole defect; deriving
+  // all three from one candidate list is what prevents it recurring.
+  const lastTranscriptBlock = blockTexts[blockTexts.length - 1];
+  const recordedBlockIsUnflushed =
+    finalTrimmed.length > 0 && lastTranscriptBlock?.trim() !== finalTrimmed;
+
+  // mt#4637: the TEXTS are carried alongside the counts rather than discarded,
+  // so the block that fires can be recorded. Kept as one parallel list built in
+  // the same place and the same order as `candidates`, for the reason PR #3310
+  // R1 gives just above: deriving the statistics from one candidate list is
+  // what stops a lagged turn getting some fields from one path and some from
+  // another. An index into `candidates` is an index into `candidateTexts`.
+  const candidateTexts = [...blockTexts];
+  if (recordedBlockIsUnflushed) candidateTexts.push(finalText);
+  const candidates = candidateTexts.map(countWords);
+  // A turn with no assistant text at all and an empty recorded final: measure
+  // zero rather than throwing on `Math.max()` of an empty list.
+  if (candidates.length === 0) {
+    candidates.push(0);
+    candidateTexts.push("");
+  }
+
+  const largestBlockWords = Math.max(...candidates);
+  const largestBlockIndex = candidates.indexOf(largestBlockWords);
+
+  return {
+    finalText,
+    largestBlockWords,
+    // `indexOf` on the max is always in range, but the index read is written to
+    // survive `noUncheckedIndexedAccess` rather than asserted past.
+    largestBlockText: candidateTexts[largestBlockIndex] ?? "",
+    largestBlockIndex,
+    totalWords: candidates.reduce((a, b) => a + b, 0),
+    blockCount: candidates.length,
+  };
+}
+
+/**
+ * Measure a turn against the Tier-1 contract shape.
+ *
+ * Accepts a bare string for the single-block case — which is what every caller
+ * measuring only a report has, and what the module did exclusively before
+ * mt#4531. A string is treated as a one-block turn, so the returned
+ * `largestBlockWords` equals `wordCount` and the verdict is byte-identical to
+ * the pre-mt#4531 behaviour. That equivalence is what lets the widening ship
+ * without re-deriving every existing expectation.
+ */
+export function measureWallOfText(input: string | TurnProse): WallOfTextMeasurement {
+  const prose: TurnProse =
+    typeof input === "string"
+      ? (() => {
+          const n = input.split(/\s+/).filter(Boolean).length;
+          return {
+            finalText: input,
+            largestBlockWords: n,
+            largestBlockText: input,
+            largestBlockIndex: 0,
+            totalWords: n,
+            blockCount: 1,
+          };
+        })()
+      : input;
+
+  const finalText = prose.finalText;
   const words = finalText.split(/\s+/).filter(Boolean);
   const wordCount = words.length;
   const lineCount = finalText.split("\n").filter((l) => l.trim().length > 0).length;
@@ -476,7 +695,11 @@ export function measureWallOfText(finalText: string): WallOfTextMeasurement {
   const deeplinkCount = (finalText.match(DEEPLINK_RE) ?? []).length;
   const namedRefCount = (finalText.match(NAMED_REF_RE) ?? []).length;
 
-  const overBudget = wordCount >= WORD_COUNT_THRESHOLD;
+  // mt#4531: the over-budget leg keys on the LARGEST block, not the final one.
+  // The label leg keeps its `wordCount` floor deliberately — it is a claim
+  // about the REPORT's lead, and both its threshold and its patterns were
+  // calibrated against final-block text (mt#3336 / ask#6448).
+  const overBudget = prose.largestBlockWords >= WORD_COUNT_THRESHOLD;
   const hasLeadLabels = leadLabelHits.length > 0 && wordCount >= LEAD_LABELS_MIN_WORDS;
   const matched = overBudget || hasLeadLabels;
   const trigger =
@@ -492,16 +715,26 @@ export function measureWallOfText(finalText: string): WallOfTextMeasurement {
   // identity is what guarantees a lead-labels fire retains the text its
   // `leadLabelHits` were computed from, and it cannot drift as the window
   // constant changes.
-  const excerpt =
-    lead.length > EXCERPT_MAX_CHARS
-      ? `${lead.slice(0, EXCERPT_MAX_CHARS)}${EXCERPT_TRUNCATION_MARKER}`
-      : lead;
+  const excerpt = truncateExcerpt(lead);
+
+  // mt#4637: the same lead-and-truncate shape, applied to the block that
+  // actually fired the over-budget leg. Built through the SAME helper as
+  // `excerpt`, so SC2's identity — when the largest block IS the final one the
+  // two are equal — holds by construction rather than by two paths that happen
+  // to agree today. `lead` itself is still computed once above and still feeds
+  // `leadLabelHits`, which is the identity mt#3576 protects.
+  const largestBlockExcerpt = truncateExcerpt(leadOf(prose.largestBlockText));
 
   return {
     matched,
     trigger,
     wordCount,
     lineCount,
+    largestBlockWords: prose.largestBlockWords,
+    largestBlockExcerpt,
+    largestBlockIndex: prose.largestBlockIndex,
+    totalWords: prose.totalWords,
+    blockCount: prose.blockCount,
     leadLabelHits,
     deeplinkCount,
     namedRefCount,
@@ -521,6 +754,43 @@ export function measureWallOfText(finalText: string): WallOfTextMeasurement {
  * the just-measured over-budget report, not the whole session history.
  */
 export const DEPTH_REQUEST_LOOKBACK_TURNS = 3;
+
+/**
+ * How many real user-prompt slots {@link recentUserPromptTexts} may scan
+ * BACKWARD to collect its {@link DEPTH_REQUEST_LOOKBACK_TURNS} principal
+ * prompts (mt#4109).
+ *
+ * **These two numbers answer different questions, and conflating them is the
+ * defect this constant exists to fix.** `DEPTH_REQUEST_LOOKBACK_TURNS` is the
+ * SEMANTIC window — how much of the principal's recent conversation may excuse
+ * a long report. This is the SCAN budget — how much harness noise the walk may
+ * step over on its way to those prompts. Until mt#4109 there was only the
+ * first, and it was spent on both: `recentUserPromptTexts` took the last three
+ * REAL prompts and filtered nothing, so a run of harness turns consumed the
+ * entire semantic window.
+ *
+ * That was not a known tradeoff. This file's own
+ * {@link QUESTION_ANSWER_LOOKBACK_TURNS} comment asserted the opposite — that
+ * the depth gate's slots are "already principal-authored" — and
+ * `docs/architecture/hooks/wall-of-text-detector.md` repeated it. Measured
+ * across 2,914 turns: **714 depth windows (24.5%) contained no principal text
+ * at all**, and 1,533 more were partly harness markup. Harness turns arrive in
+ * RUNS (a `/model` invocation and its `Set model to …` echo are two consecutive
+ * turns), so three slots fill easily.
+ *
+ * **Sized at 15 by measurement, not by symmetry with the constant above.**
+ * Newly-suppressed turns by scan cap, over the same 2,914: cap 3 → 0 (a filter
+ * with no scan budget only loses), 5 → 46, 8 → 76, 10 → 81, **15 → 87**,
+ * 25 → 87. Fifteen is where the curve reaches the UNBOUNDED result, so the
+ * bound costs nothing on the measured corpus and exists purely as a guard
+ * against a pathological harness storm. Three turns lose a match at every cap,
+ * including 15 — those are turns whose depth match came from harness text, so
+ * losing them is the correction, not a regression.
+ *
+ * Raising this does NOT widen how far into real conversation the gate reaches:
+ * that stays fixed at three principal prompts. Only the noise tolerance moves.
+ */
+export const DEPTH_REQUEST_SCAN_LIMIT = 15;
 
 /**
  * Phrasings the principal uses to explicitly ask for MORE depth/detail than
@@ -600,6 +870,62 @@ export const DEPTH_REQUEST_PATTERNS: ReadonlyArray<{ name: string; re: RegExp }>
   // the records name is how this list would become the arms race ADR-024
   // §Context describes.
   { name: "help-me-understand", re: /\bhelp me understand\b/i },
+  // mt#4969 — evidence-based widening from the 2026-09-04 calibration window
+  // (`head -120` of the mt#4748 state-dir log: 75 injected / 45 suppressed),
+  // via the same signal the narrowness note above reserves for it. Three
+  // injected over-budget records carry `suppressedByDepthRequest: false`
+  // beside a captured, UNTRUNCATED prompt that asks in so many words for more
+  // than the Tier-1 default:
+  //   - 2026-08-31T22:03:42.843Z (367w) and 2026-08-31T22:41:16.646Z (368w):
+  //     "... lets dive deeper into the community discourse around this ..."
+  //   - 2026-09-02T20:59:40.022Z (489w):
+  //     "tell me more about their concept of an \"exit handoff\" ..."
+  // The existing `deep-dive` entry misses the first two on BOTH alternatives:
+  // "lets dive deeper into" is neither "a deep dive" nor "deep-?dive into".
+  //
+  // **`lets-dive-deeper` requires the hortative lead, and that requirement is
+  // the entry's whole design — not an accident of wording.** The obvious
+  // pattern, a bare /\bdive deeper into\b/, matches a FOURTH injected record
+  // in the same window (2026-09-02T20:07:35.858Z, 407w) whose 960-character
+  // prompt reaches "... or if we want to dive deeper into the claude code
+  // binary itself, disassembling it ..." only around offset 830. There the
+  // phrase names one of two candidate research TARGETS inside a hypothetical
+  // ("if we want to"), not a request for a longer ANSWER — the same class as
+  // the "Go ahead and review everything Opus did" fires that mt#4969's
+  // re-measurement classifies as TRUE positives. Measured per-record over the
+  // window: bare form -> 4 newly-suppressed, hortative form -> 3. mt#4969's
+  // AT1 pins the count at EXACTLY 3, so the bare form FAILS the acceptance
+  // test rather than passing it.
+  //
+  // Both entries stay imperative-shaped and reach no further than the records
+  // name — no bare "deeper", no bare "tell me" — preserving the over- vs
+  // under-suppression asymmetry the v1 narrowness note documents: a phrase we
+  // should have matched but did not still fires the reminder, and logs the
+  // `suppressedByDepthRequest: false` record a later pass would widen on.
+  // The apostrophe alternation covers "let's" as well as the measured bare
+  // "lets"; ’ is the curly form macOS substitutes. Same phrase, same act
+  // — punctuation, not an adjacent phrasing.
+  { name: "lets-dive-deeper", re: /\blet(?:'|’)?s\s+dive\s+deeper\b/i },
+  // PR #3699 R1 BLOCKING — anchored to an imperative position rather than
+  // matched anywhere in the prompt. A bare /\btell me more\b/i also matches
+  // "don't tell me more" and "please do not tell me more", which are requests
+  // for LESS: it would suppress the reminder exactly when the principal asked
+  // for brevity, inverting the entry's intent and violating this task's SC5.
+  //
+  // Anchoring is used in preference to the negative-lookbehind form the review
+  // suggested, because enumerating negators is its own arms race — "never",
+  // "no need to", "rather than", "instead of" would each need adding, and the
+  // list would be wrong until the next one showed up. Requiring the phrase to
+  // BEGIN a line or a sentence is immune to all of them by construction: any
+  // negation of "tell me more" necessarily precedes it in the same sentence,
+  // which is what breaks the anchor. `m` is set so a request opening a later
+  // paragraph of a multi-line prompt still counts.
+  //
+  // Cost, accepted knowingly: a mid-sentence request ("ok, tell me more about
+  // X") no longer matches. That is the under-suppression direction the v1
+  // narrowness note calls the SAFER failure — the reminder still fires, and
+  // the record it logs is the evidence a later pass would widen on.
+  { name: "tell-me-more", re: /(?:^|[.!?]\s+)(?:please\s+)?tell me more\b/im },
 ];
 
 /** Text content of a single user-role transcript line (string or text-block-array content). */
@@ -646,22 +972,52 @@ export function findOpeningPromptIndex(lines: TranscriptLine[]): number | undefi
 }
 
 /**
- * Text of the last `lookback` REAL user prompts at or before `throughIndex`
- * (inclusive) — the lookback window for the depth-request override. Callers
- * pass {@link findOpeningPromptIndex}'s result as `throughIndex` so the
- * window never reaches into the CURRENT prompt (which arrives after the
- * report being measured and so cannot have caused it).
+ * Text of the last `lookback` PRINCIPAL user prompts at or before
+ * `throughIndex` (inclusive) — the lookback window for the depth-request
+ * override. Callers pass {@link findOpeningPromptIndex}'s result as
+ * `throughIndex` so the window never reaches into the CURRENT prompt (which
+ * arrives after the report being measured and so cannot have caused it).
+ *
+ * **PRINCIPAL, not merely REAL, since mt#4109.** `isRealUserPrompt` admits any
+ * user-role line carrying text, which includes harness-generated turns the
+ * principal never typed — a slash-command echo, a local command's captured
+ * stdout, a background-task notification. This walk skips every
+ * {@link isNonPrincipalTurnOpener} hit, bounded by
+ * {@link DEPTH_REQUEST_SCAN_LIMIT} real slots, and returns oldest-first so
+ * {@link detectDepthRequest} scans them in conversational order.
+ *
+ * Before mt#4109 it took the last `lookback` real prompts unfiltered, which
+ * made the depth gate the ONLY consumer of this transcript that read harness
+ * output as the principal's words: {@link resolveQuestionAnswerCheck} has
+ * skipped them via {@link findRecentPrincipalPromptIndex} since mt#3972. That
+ * asymmetry is what mt#4109 measured — 24.5% of windows were entirely harness
+ * markup — and it went unexamined because the sibling constant's own comment
+ * asserted this window could not contain them.
+ *
+ * Fails OPEN in the sense that matters here: when the scan finds no principal
+ * prompt within its bound, it returns an empty array and
+ * {@link detectDepthRequest} reports no match, so the fire is UNSUPPRESSED —
+ * matching {@link resolveDepthCheck}'s documented fail-closed posture rather
+ * than excusing a report on the strength of text nobody wrote.
  */
 export function recentUserPromptTexts(
   lines: TranscriptLine[],
   throughIndex: number,
-  lookback: number = DEPTH_REQUEST_LOOKBACK_TURNS
+  lookback: number = DEPTH_REQUEST_LOOKBACK_TURNS,
+  scanLimit: number = DEPTH_REQUEST_SCAN_LIMIT
 ): string[] {
   const promptIndices = findRealPromptIndices(lines).filter((i) => i <= throughIndex);
-  const recent = promptIndices.slice(-lookback);
-  return recent
-    .map((i) => extractUserPromptText(lines[i] as TranscriptLine))
-    .filter((t) => t.length > 0);
+  const collected: string[] = [];
+  let scanned = 0;
+  for (let i = promptIndices.length - 1; i >= 0; i--) {
+    if (scanned >= scanLimit || collected.length >= lookback) break;
+    scanned++;
+    const text = extractUserPromptText(lines[promptIndices[i] as number] as TranscriptLine);
+    if (text.length === 0) continue;
+    if (isNonPrincipalTurnOpener(text)) continue;
+    collected.push(text);
+  }
+  return collected.reverse();
 }
 
 export interface DepthRequestResult {
@@ -671,11 +1027,100 @@ export interface DepthRequestResult {
   matchedPattern?: string;
 }
 
-/** Scan recent user-prompt texts for an explicit depth request. */
+/**
+ * Negators that turn a depth-request phrase into a request for LESS when they
+ * sit immediately before it (mt#5052): "dont walk me through everything",
+ * "please do not go into more detail", "no need to explain it in full detail".
+ *
+ * ONE guard at the {@link detectDepthRequest} seam rather than eight edited
+ * regexes, for the drift reason mt#4070 tracks — and rather than anchoring each
+ * entry to an imperative position the way `tell-me-more` is, because the corpus
+ * says anchoring would break the gate: 9 of the 13 live `help-me-understand`
+ * suppressions in the 2026-08-30 → 09-11 window are mid-sentence ("…and also,
+ * help me understand…", "proceed, but first help me understand…"), and the
+ * anchored form misses 4 of 6 live prompt shapes. That is the over-firing
+ * direction the v1 narrowness note above calls the operator-friction incident.
+ *
+ * The window is deliberately TIGHT — the negator must end within three tokens
+ * of the phrase, inside the same clause — so a negation elsewhere in the
+ * sentence does not defeat a genuine request: "I'm not sure I follow — help me
+ * understand …" still matches (the dash is a clause boundary; "not" governs
+ * "sure", not the request). A wider window would re-open the suppression
+ * defect from the other side, and at 0 corpus occurrences of the negated form
+ * (measured at planning) neither error direction has evidence behind it, so
+ * the guard stays narrow and grows only on a calibration record that names the
+ * negator it missed — the same evidence-before-expansion discipline the list
+ * itself is held to.
+ *
+ * Bounded by construction: `{0,3}` tokens between the negator and the phrase.
+ * Three rather than a filler whitelist because the spec's own table needs it —
+ * "no need to explain it in full detail" has a verb phrase, not filler, between
+ * the negator and the entry. `’` is the curly apostrophe macOS substitutes
+ * into "don’t".
+ *
+ * **A negator followed by `only` / `just` / `merely` / `simply` is not a
+ * negation of the request** (PR #3727 R1): "not only walk me through
+ * everything …" and "don't just give me the full breakdown …" ask for the
+ * phrase AND MORE — the scope of "not" is the limiter, not the request. The
+ * negative lookahead excludes exactly that construction; nothing else about
+ * the window changes.
+ */
+export const DEPTH_REQUEST_NEGATOR_RE =
+  /\b(?:don['’]?t|do not|no need to|never|not|rather than|instead of|without)(?!\s+(?:only|just|merely|simply)\b)(?:\s+\S+){0,3}\s*$/i;
+
+/**
+ * Clause boundaries the negation guard does not look across. Punctuation that
+ * ends a clause — including a SPACED ASCII hyphen or double hyphen used as a
+ * dash ("I'm not sure - help me understand", "… -- help me understand"; PR
+ * #3727 R1), but not the hyphen inside "deep-dive" or "re-run", which has no
+ * whitespace around it — and the contrastive "but": "don't summarize, but walk
+ * me through the failure" asks for depth in its second clause. "and" is NOT a
+ * boundary: "don't skim and walk me through everything" negates both verbs.
+ */
+const DEPTH_REQUEST_CLAUSE_BOUNDARY_RE = /[,;:.!?()—–\n]|\s-{1,3}(?=\s)|\bbut\b/gi;
+
+/**
+ * True iff the depth-request phrase starting at `index` in `text` is negated —
+ * a {@link DEPTH_REQUEST_NEGATOR_RE} negator ends within three tokens before it
+ * in the same clause. Exported so the guard is testable on its own.
+ */
+export function isNegatedDepthRequest(text: string, index: number): boolean {
+  // `index` is where a matched phrase's first ASCII letter sits (the caller
+  // finds it with `/[a-z]/i`), so the cut can never fall inside a surrogate
+  // pair — the code unit at `index` is a BMP letter by construction.
+  // eslint-disable-next-line custom/no-unsafe-string-truncation
+  const before = text.slice(0, index);
+  let clauseStart = 0;
+  for (const m of before.matchAll(DEPTH_REQUEST_CLAUSE_BOUNDARY_RE)) {
+    clauseStart = m.index + m[0].length;
+  }
+  return DEPTH_REQUEST_NEGATOR_RE.test(before.slice(clauseStart));
+}
+
+/**
+ * Scan recent user-prompt texts for an explicit depth request.
+ *
+ * Every occurrence of every entry is checked, not just the first (mt#5052): a
+ * prompt that negates the phrase once and then asks for it — "don't walk me
+ * through everything, but walk me through the whole process of X" — is a
+ * request for depth, and only the un-negated occurrence should count.
+ */
 export function detectDepthRequest(userTexts: string[]): DepthRequestResult {
   for (const text of userTexts) {
     for (const p of DEPTH_REQUEST_PATTERNS) {
-      if (p.re.test(text)) return { matched: true, matchedPattern: p.name };
+      const re = new RegExp(p.re.source, p.re.flags.includes("g") ? p.re.flags : `${p.re.flags}g`);
+      for (const m of text.matchAll(re)) {
+        // An anchored entry (`tell-me-more`) matches the leading boundary too;
+        // the phrase itself starts where the first letter does. Every entry
+        // today matches an ASCII-lettered phrase; the `-1` fallback keeps a
+        // future entry that does not from producing a negative index (PR
+        // #3727 R1).
+        const letterOffset = m[0].search(/[a-z]/i);
+        const phraseIndex = m.index + (letterOffset === -1 ? 0 : letterOffset);
+        if (!isNegatedDepthRequest(text, phraseIndex)) {
+          return { matched: true, matchedPattern: p.name };
+        }
+      }
     }
   }
   return { matched: false };
@@ -791,13 +1236,59 @@ export function detectSubstantiveQuestion(text: string): QuestionAnswerResult {
  *     wire format prepends ahead of a `<task-notification>` block (observed
  *     directly in this file's own implementation session).
  *
+ * **Reconciled against the full inventory (mt#4109).** The three tags above
+ * were the whole list until 2026-08-25, and the nine added alongside them are
+ * every remaining member of `HARNESS_MARKUP_TAGS` — the command-wrapper group,
+ * the local-command group, and the bash-mode group. The omission was drift,
+ * not judgment: measured across 2,914 turns, 343 were opened by one of the
+ * MISSING tags, and the three most common (`<local-command-stdout`,
+ * `<command-name`, `<bash-stdout`) account for all 16 harness-anchored records
+ * in the calibration log. Sync this list when `harness-markup.ts` gains a tag;
+ * `wall-of-text-detector.test.ts` pins the current set so a silent drop fails.
+ *
+ * Two DELIBERATE divergences from the inventory, both load-bearing:
+ *
+ *   - `[SYSTEM NOTIFICATION` is here and NOT in the inventory — it is a
+ *     plain-text preamble, not a tag, so it has no place in a tag list.
+ *   - `local-command-stderr` is in NEITHER, and must stay out.
+ *     `harness-markup.ts` says so in its own words: "A `local-command-stderr`
+ *     tag does NOT exist in the corpus; do not add one on symmetry grounds
+ *     without observing it first." An earlier revision of mt#4109's SC1 asked
+ *     for exactly that; the ask was withdrawn on reading the inventory.
+ *
+ * **`<bash-input` is here for a different reason than its neighbours, and the
+ * difference matters if you ever re-check this list.** Every other entry is
+ * content the principal did not author. `<bash-input` carries the operator's
+ * OWN typed command (`harness-markup.ts`: "`bash-input` is role `user` and
+ * carries the operator's typed command") — so it is principal-authored, and it
+ * is skipped anyway because it is not a PROMPT. Running a shell command does
+ * not supersede the question the principal asked two turns earlier, and it
+ * never requests depth or asks anything. The inventory answers "is this
+ * operator prose, for display?"; this list answers "did the principal solicit
+ * this length?" — `<bash-input` is the one tag where those diverge.
+ *
  * Checked as a PREFIX of the trimmed text, matching how these tags open a
  * block when they constitute the whole turn — the only shape
  * `isRealUserPrompt` lets through as "real" in the first place.
  */
 const NON_PRINCIPAL_OPENER_PREFIXES: readonly string[] = [
-  "<task-notification",
+  // COMMAND_WRAPPER_TAGS — a slash-command or skill invocation echo.
+  "<command-name",
+  "<command-message",
+  "<command-args",
+  "<skill-format",
+  // LOCAL_COMMAND_TAGS — a local command's captured output, plus the
+  // model-directed caveat the harness attaches to it.
+  "<local-command-stdout",
+  "<local-command-caveat",
+  // BASH_MODE_TAGS — what the harness records for a `!`-prefixed command.
+  "<bash-input",
+  "<bash-stdout",
+  "<bash-stderr",
+  // SYSTEM_REMINDER_TAGS / TASK_NOTIFICATION_TAGS.
   "<system-reminder",
+  "<task-notification",
+  // NOT in the inventory, deliberately — see the doc comment above.
   "[SYSTEM NOTIFICATION",
 ];
 
@@ -830,18 +1321,48 @@ export function isNonPrincipalTurnOpener(text: string): boolean {
  * subagents finishing near-simultaneously) between the principal's real
  * question and the report answering it.
  *
- * Set to 5, matching the precedent of this file's OWN sibling
+ * **This is a SCAN budget, not a lookback** — the name predates the
+ * distinction and is kept for contract stability. It is larger than
+ * {@link DEPTH_REQUEST_LOOKBACK_TURNS}'s 3 because that one is a SEMANTIC
+ * window over principal prompts, while this counts real slots stepped over.
+ * This gate looks for exactly ONE principal prompt and stops at the first it
+ * finds, so raising this can NEVER make it reach an older prompt than the most
+ * recent principal one — it only makes it more likely to find that prompt
+ * through intervening harness turns. There is therefore no over-suppression
+ * risk on this axis, which is why it is sized generously.
+ *
+ * **Raised 5 → 15 by measurement (mt#4109, PR #3329 R1).** The reviewer caught
+ * that the depth gate got a scan budget while its sibling kept the conflated
+ * one, and the sibling's population is the larger of the two. Measured over
+ * 2,926 turns with the widened prefix list in place: **395 anchors resolved to
+ * `undefined` — the 5 slots held nothing but harness markup** — and the gate
+ * failed closed on every one. Rescued anchors by budget: 5 → 0, 8 → 165,
+ * 10 → 207, **15 → 248**, 25 → 258; newly question-suppressed turns: 0 / 54 /
+ * 73 / **98** / 108. Set to 15 to match {@link DEPTH_REQUEST_SCAN_LIMIT}, so
+ * both gates tolerate the same amount of harness noise and there is one number
+ * to reason about rather than two.
+ *
+ * Retains the precedent of this file's OWN sibling
  * `RETRO_INVOCATION_LOOKBACK_TURNS` (retrospective-trigger-scanner.ts) for
  * "a bounded recent-turns window is on the order of a handful, not a
- * multi-turn conversation stretch" — larger than
- * {@link DEPTH_REQUEST_LOOKBACK_TURNS}'s 3 because THIS gate's window has to
- * accommodate injected non-principal slots consuming budget that
+ * multi-turn conversation stretch" in the sense that matters: the PRINCIPAL
+ * reach is still one prompt.
+ *
+ * **Correction (mt#4109).** This comment used to end "...that
  * `DEPTH_REQUEST_LOOKBACK_TURNS` never has to (every slot it counts is
- * already principal-authored), not because this gate is meant to look
- * further into genuine principal-to-principal conversation history than that
- * one does.
+ * already principal-authored)", and `docs/architecture/hooks/` repeated it.
+ * That parenthetical was FALSE, and stated the situation backwards: this gate
+ * is the one that SKIPS injected turns (via
+ * {@link findRecentPrincipalPromptIndex}); the depth gate filtered nothing at
+ * all, so its every slot could be — and 24.5% of the time entirely was —
+ * harness markup. The claim was a load-bearing assertion about a SIBLING code
+ * path, made in a comment about this one, where no test could reach it; it is
+ * why six calibration windows read the depth gate's misses as a vocabulary
+ * problem and never checked its input. The depth gate now has its own scan
+ * budget ({@link DEPTH_REQUEST_SCAN_LIMIT}), so the two constants are
+ * genuinely parallel and this sentence is true as rewritten.
  */
-export const QUESTION_ANSWER_LOOKBACK_TURNS = 5;
+export const QUESTION_ANSWER_LOOKBACK_TURNS = 15;
 
 /**
  * Index of the most recent PRINCIPAL real user prompt at or before
@@ -932,9 +1453,7 @@ export function resolveQuestionAnswerCheck(lines: TranscriptLine[]): QuestionAns
  * would require two DIFFERENT reports for the same session, within the same
  * bounded window, sharing a hash purely by chance (PR #2165 R1 non-blocking).
  */
-export function hashText(text: string): string {
-  return createHash("sha256").update(text).digest("hex").slice(0, 16);
-}
+export const hashText = hashJudgedText;
 
 /**
  * Bounds how much of the calibration log the dedupe check reads, regardless
@@ -1066,7 +1585,17 @@ function sameSuppressionReasons(a: readonly string[], b: readonly string[]): boo
  * bounded-read implementation.
  */
 export function readCalibrationLogText(cwd: string): string | undefined {
-  const logPath = resolve(findRepoRoot(cwd), CALIBRATION_LOG);
+  // mt#4752: resolve through the same helper the WRITER uses. Reader and writer
+  // previously derived the path independently, so a change to one could silently
+  // stop the dedupe read from finding what the writer had just appended.
+  //
+  // BEHAVIOUR CHANGE, deliberate and shared with every writer migrated in this
+  // change: the old `findRepoRoot(cwd)` is now the LOWEST tier
+  // (`projectDir ?? CLAUDE_PROJECT_DIR ?? fallbackCwd ?? process.cwd()`), so
+  // `CLAUDE_PROJECT_DIR` outranks the raw cwd where it did not before. Reader
+  // and writer move together, which is what keeps the dedupe correct — the
+  // hazard would be migrating one and not the other.
+  const logPath = calibrationLogPath(CALIBRATION_LOG_NAME, { fallbackCwd: cwd });
   return readLogTailText(logPath, MAX_DEDUPE_READ_BYTES);
 }
 
@@ -1076,20 +1605,11 @@ export function readCalibrationLogText(cwd: string): string | undefined {
 // ---------------------------------------------------------------------------
 
 function appendCalibrationRecord(cwd: string, record: Record<string, unknown>): void {
-  try {
-    // mt#2710: resolve the actual repo ROOT, not the raw shell cwd — `cwd` is
-    // routinely a repo subdirectory, and a bare `resolve(cwd, ...)` would
-    // scatter this calibration log into a stray subdirectory `.minsky/`.
-    const logPath = resolve(findRepoRoot(cwd), CALIBRATION_LOG);
-    const dir = dirname(logPath);
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-    appendFileSync(logPath, `${JSON.stringify(record)}\n`, "utf-8");
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`[wall-of-text-detector] Failed to write calibration log: ${msg}\n`);
-  }
+  // mt#4752: the shared helper derives the path from the stream NAME, so the
+  // filename cannot drift from the convention the .gitignore globs encode.
+  // `cwd` is the guard's raw input cwd — a FALLBACK, never an authoritative
+  // root (see `calibrationLogPath`'s docblock for why the two ranks differ).
+  logCalibrationRecord(CALIBRATION_LOG_NAME, record, { fallbackCwd: cwd });
 }
 
 /**
@@ -1147,6 +1667,22 @@ function buildCalibrationRecord(
     session_id: input.session_id,
     wordCount: m.wordCount,
     lineCount: m.lineCount,
+    // mt#4531: the whole-turn measurements. `wordCount` above stays the FINAL
+    // block so every record ever written keeps meaning the same thing; these
+    // three are additive, and records predating this change simply lack them
+    // (the sweep treats new fields as optional, as it did for `excerpt`).
+    // `totalWords` is recorded but NOT triggered on — see its field doc for the
+    // heartbeat-shape measurement that disqualified it as a trigger.
+    largestBlockWords: m.largestBlockWords,
+    // mt#4637: the TEXT of the block `largestBlockWords` counted. Without it
+    // the number is unfalsifiable from the record — every other text field
+    // describes the FINAL block, so a reviewer reading a 36-word `excerpt`
+    // beside `trigger: over-budget` sees an apparent contradiction rather than
+    // a correct fire on a block the record does not carry.
+    largestBlockExcerpt: m.largestBlockExcerpt,
+    largestBlockIndex: m.largestBlockIndex,
+    totalWords: m.totalWords,
+    blockCount: m.blockCount,
     trigger: m.trigger,
     leadLabelHits: m.leadLabelHits,
     deeplinkCount: m.deeplinkCount,
@@ -1235,10 +1771,7 @@ export function run(
   deps: RunDeps = {}
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
@@ -1270,7 +1803,8 @@ export function run(
   try {
     finalText = resolveFinalAssistantText(turnLines, ctx.recordedAnchor);
     if (finalText.length === 0) return null;
-    measurement = measureWallOfText(finalText);
+    // mt#4531: measure the whole turn's prose, not only the final block.
+    measurement = measureWallOfText(collectTurnProse(turnLines, finalText));
   } catch (err) {
     process.stderr.write(
       `[wall-of-text-detector] Measurement error: ${err instanceof Error ? err.message : String(err)}\n`
@@ -1335,19 +1869,46 @@ export function run(
   return outcome;
 }
 
+/**
+ * The injected reminder (mt#4531 SC2).
+ *
+ * **It must name what was actually MEASURED.** The pre-mt#4531 text said "the
+ * prior turn's final report ran N words" — true of the final block, and
+ * satisfiable by shrinking the tail alone. In the R7 incident that is exactly
+ * what happened: a 346-word fire landed in the next turn's context, the next
+ * turn's final block came back at 110 words, and total turn prose rose from 655
+ * to 854. The reminder was COMPLIED WITH while the harm grew. A reminder that
+ * names a quantity the agent can reduce without reducing what the principal
+ * reads is not a weak reminder, it is the wrong one.
+ *
+ * So when the wall is NOT the final block, say where it is and how big it was.
+ */
 function buildInjectionReminder(m: WallOfTextMeasurement): string {
+  // Kept tight on purpose: this guard's declared `denialMessageSizeChars` is
+  // 400 (registry.ts), and a detector whose whole subject is output volume is
+  // the last one that should answer a breach by raising its own ceiling.
+  const wallIsElsewhere = m.largestBlockWords > m.wordCount;
+  const sizing = wallIsElsewhere
+    ? `The prior turn ran ${m.totalWords} words across ${m.blockCount} messages — largest ` +
+      `${m.largestBlockWords}, closing ${m.wordCount}. The budget covers the whole turn, so ` +
+      `trimming only the last message does not meet it.`
+    : `The prior turn's final report ran ${m.wordCount} words.`;
+
   return [
-    "[wall-of-text-detector] Turn-end report shape violation detected (mt#2870).",
+    "[wall-of-text-detector] Turn shape violation (mt#2870, mt#4531).",
     "",
-    `The prior turn's final report ran ${m.wordCount} words${
-      m.leadLabelHits.length > 0
-        ? ` and led with skill-internal labels (${m.leadLabelHits.join(", ")}).`
-        : "."
-    }`,
+    sizing,
+    ...(m.leadLabelHits.length > 0
+      ? ["", `Its lead also carried skill-internal labels (${m.leadLabelHits.join(", ")}).`]
+      : []),
     "",
-    "The Tier-1 turn-report contract (communication-contract.mdc): what happened /",
-    "what you need to know / what's next, each 1-3 sentences, ~200 words total,",
-    "plain-language lead, detail behind pointers.",
+    // A POINTER, not a restatement. `communication-contract.mdc` is
+    // always-loaded, so quoting its three parts back cost ~125 chars to tell
+    // the reader something already in their context — which is the
+    // "re-narrating the substrate" anti-pattern the contract itself names,
+    // committed by the detector that enforces it. The chars bought the SIZING
+    // sentence instead, which is the part the reader does not already have.
+    "Contract: communication-contract.mdc §The Tier-1 turn-report contract.",
   ].join("\n");
 }
 
@@ -1366,10 +1927,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -1426,11 +1984,12 @@ export async function main(): Promise<void> {
     if (finalText.length === 0) {
       process.exit(0);
     }
-    measurement = measureWallOfText(finalText);
+    // mt#4531: same whole-turn measurement as run(). Kept in lockstep
+    // deliberately — the CLI and dispatcher paths diverging is the
+    // asymmetry PR #2175 R1 flagged on the transcript-resolution half.
+    measurement = measureWallOfText(collectTurnProse(turnLines, finalText));
   } catch (err) {
-    console.error(
-      `[wall-of-text-detector] Measurement error: ${err instanceof Error ? err.message : String(err)}`
-    );
+    console.error(`[wall-of-text-detector] Measurement error: ${getLoggableErrorSummary(err)}`);
     process.exit(0);
   }
 

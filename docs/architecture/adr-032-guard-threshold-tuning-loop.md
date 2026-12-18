@@ -4,24 +4,24 @@
 
 **Accepted** (2026-08-03)
 
-Implements the mem#802 ownership principle ("customers emit signal, the system/vendor tunes") and
-the beyond-Minsky RFC's 2026-08-01 amendment §3 (Notion `37a937f0-3cb4-81ed-9a08-fbdeebd8845d`).
-Task mt#3577, under umbrella mt#3525. Extends ADR-028 §D2/§D4.
+Implements the ownership principle ("customers emit signal, the system/vendor tunes") and
+the beyond-Minsky RFC's amendment §3 (Notion `37a937f0-3cb4-81ed-9a08-fbdeebd8845d`). Extends
+ADR-028 §D2/§D4.
 
 ## Context
 
-mt#3518 stamped every `GUARD_REGISTRY` entry with `tuningOwnership: invariant | preference |
-advisory` and made three thresholds env-overridable. That shipped the labels. mem#802 describes a
-loop — customer usage emits signal, the signal moves thresholds within vendor-set bounds, and
-aggregated fleet signal improves shipped defaults — and nothing implements it.
+Every `GUARD_REGISTRY` entry carries `tuningOwnership: invariant | preference | advisory`, and
+three thresholds are env-overridable. Those are the labels. The ownership principle describes a loop — customer
+usage emits signal, the signal moves thresholds within vendor-set bounds, and aggregated fleet
+signal improves shipped defaults — and nothing implements it.
 
-Planning mt#3577 checked the loop's assumed inputs against the corpus and found two of them
-misstated. Both corrections are load-bearing for this decision.
+The loop's assumed inputs differ from the corpus in two ways. Both are load-bearing for this
+decision.
 
 **The fire-log already has a consumer.** `src/domain/calibration/rationalization-review.ts`
-(mt#2901, evaluation-loop RFC Part 3) reads it today: per-guard override rates against a 20%
-budget, latency percentiles, an `auto-affirm`/`outlier` classification, and a routed ask. What is
-absent is not a reader but an **actuator** — nothing writes a threshold anywhere — and **project
+(evaluation-loop RFC Part 3) reads it today: per-guard override rates against a 20% budget,
+latency percentiles, an `auto-affirm`/`outlier` classification, and a routed ask. What is absent
+is not a reader but an **actuator** — nothing writes a threshold anywhere — and **project
 scoping**: one machine-local file, one operator.
 
 **The signal the loop was to consume is three different streams, and the decisive one is empty.**
@@ -32,8 +32,8 @@ scoping**: one machine-local file, one operator.
 | Decision OUTCOMES | `allow` / `warn` / `deny`, override consultation    | `fire-log.jsonl`                        | complete           |
 | Operator RESPONSE | whether the fire changed behavior                   | —                                       | **does not exist** |
 
-mem#802's own parenthetical is precise ("the ADR-028 fire-log already records override
-consultation per fire"); mt#3577's spec read it as covering all three. Live counts over
+The principle's parenthetical is precise ("the ADR-028 fire-log already records override consultation
+per fire"): it covers decision outcomes, not all three streams. Live counts over
 2026-07-16 → 2026-08-03 settle it: `wall-of-text-detector` 2120 invocations / 98 `warn` / **0**
 override records; `silent-stretch-detector` 2230 / 0 / **0**. Across ~4,350 invocations of the
 only two `preference`-class guards with a tunable threshold, the override channel produced
@@ -63,7 +63,7 @@ The module is correct and inert until the emitter lands, and inert is the honest
 Bounds, each a stated constraint rather than a tuning knob:
 
 - **`invariant` is checked first and independently of the corpus.** No observation set produces a
-  proposal for an `invariant` guard. This is mem#802's "never auto-relaxed by local dismissal
+  proposal for an `invariant` guard. This is the principle's "never auto-relaxed by local dismissal
   behavior" as a code path, not a convention.
 - **A proposal may not exceed 10x the SHIPPED default** — the same
   `PREFERENCE_OVERRIDE_MAX_MULTIPLE` ceiling already enforced on the human-set env var
@@ -84,9 +84,9 @@ Bounds, each a stated constraint rather than a tuning knob:
 - **Cold start is a floor of 5 labeled observations**, the evaluation-loop RFC's own Phase-1 GATE
   bar for "enough fires to say anything about a guard." A percentile over fewer is a single
   observation wearing a statistic's clothes.
-- **Records written before 2026-07-29 are discarded from any tuning basis.** mt#3280 (DONE,
-  commit `4b88d928c`) found `extractLastAssistantTurn` could hand a `UserPromptSubmit` detector
-  the PREVIOUS turn, so a pre-fix record's measured value may belong to text the guard did not
+- **Records written before 2026-07-29 are discarded from any tuning basis.** Before that date,
+  `extractLastAssistantTurn` could hand a `UserPromptSubmit` detector the PREVIOUS turn (fixed in
+  commit `4b88d928c`), so a pre-fix record's measured value may belong to text the guard did not
   fire on. This is a provenance boundary, not retention: older records stay on disk and remain
   readable by the review panel, which reads counts rather than measured values.
 
@@ -102,7 +102,7 @@ round number). A proposal therefore takes effect at the next session boundary at
 `insufficient-labeled-observations`, and that collapse is deliberate: "never fired" and "fired but
 not enough to move on" call for the same response — leave the shipped default in force. This is the
 opposite of the `coverage-receipt.ts` split, where an empty log has two causes demanding OPPOSITE
-responses (`dormant` vs `no-liveness-evidence`, mt#3502) and reporting both as one made the signal
+responses (`dormant` vs `no-liveness-evidence`) and reporting both as one makes the signal
 unactionable. The distinction matters there because the question is "is this guard alive?"; here the
 question is "should this number move?", and the answer to both cases is no. `silent-stretch-detector`
 recorded 0 `warn` decisions across 2230 invocations over 18 days — the zero case is the common one,
@@ -117,7 +117,7 @@ reason instead of silently reading unlabeled as dismissed. The gap is in the typ
 cannot be forgotten.
 
 What counts as `dismissed` — the agent proceeded against the guidance, the operator set the
-guard's ack/skip var, a denial was followed by escape-valve use — is the emitter task's design
+guard's ack/skip var, a denial was followed by escape-valve use — is the emitter's design
 question, deliberately not settled here.
 
 ### D3 — This extends the rationalization review; it does not replace it
@@ -138,21 +138,22 @@ tuner's scope until that evaluation concludes.
 
 ### D4 — Phase placement: the local loop is Phase 0/1; fleet aggregation is account-layer
 
-- **Phase 0/1 (this task and its children):** the decider, the response emitter, the local
-  actuator, and the customer-vocabulary preference surface. All of it is machine-local, needs no
-  account, no telemetry consent, and no hosted pool — a self-hosted single-operator install gets
-  the full local loop.
+- **Phase 0/1:** the decider, the response emitter, the local actuator, and the
+  customer-vocabulary preference surface. All of it is machine-local, needs no account, no
+  telemetry consent, and no hosted pool — a self-hosted single-operator install gets the full
+  local loop.
 - **Account-layer horizon:** vendor-side aggregation of per-project signal into improved shipped
-  defaults. It depends on mt#3334's ingest and on the hosted-vs-self-host fork the beyond-Minsky
-  RFC parks — under a hosted pool the exhaust flows to the shared DB natively; under self-host it
-  is a telemetry-consent question, which is a product decision and not a mechanism one.
+  defaults. It depends on the account-layer ingest and on the hosted-vs-self-host fork the
+  beyond-Minsky RFC parks — under a hosted pool the exhaust flows to the shared DB natively; under
+  self-host it is a telemetry-consent question, which is a product decision and not a mechanism
+  one.
 
 The split is not a sequencing convenience. The local loop's value does not depend on the fleet
 existing, and the fleet path cannot be designed before the consent question is answered.
 
 ### The customer-vocabulary preference surface
 
-mem#802 is explicit that the customer's only owned job is preference expression _in their own
+The ownership principle is explicit that the customer's only owned job is preference expression _in their own
 terms_. `MINSKY_WALL_OF_TEXT_WORD_BUDGET` is the opposite: it names a detector and a unit the
 customer never sees. The surface this ADR specifies takes outcome-and-annoyance language and maps
 it onto thresholds the customer is never shown:
@@ -173,7 +174,7 @@ Three properties this surface must hold, and the reason each is here:
 2. **Expression is a nudge, not an assignment.** "Stop flagging this" moves one bounded step and
    is repeatable, rather than setting a value. A customer cannot express a number, so a customer
    cannot be blamed for one.
-3. **A `preference`-class move asks; an `advisory`-class move does not.** Per mem#802's per-class
+3. **A `preference`-class move asks; an `advisory`-class move does not.** Per the principle's per-class
    decision surfaces. `invariant` never appears on this surface at all.
 
 ## Consequences
@@ -183,10 +184,9 @@ Three properties this surface must hold, and the reason each is here:
 - Every threshold move becomes explainable from data: the proposal carries its sample sizes, its
   dismissal rate, and whether the bound or a heeded observation decided the value.
 - Until the emitter ships, the tuner is inert by construction. That is visible (a `no-change` with
-  `insufficient-labeled-observations`), not silent — which is the failure mode this ADR's own
-  planning found in the artifact it descends from.
+  `insufficient-labeled-observations`), not silent.
 - The customer-facing surface becomes the only place guard tuning is discussed with a customer.
-  Calibration review stays vendor-side, as mem#802 requires.
+  Calibration review stays vendor-side, as the principle requires.
 
 ### What would reopen this
 
@@ -201,38 +201,35 @@ Three properties this surface must hold, and the reason each is here:
 
 ## References
 
-**The tasks this ADR decomposes into**, all children of mt#3525:
+**The work this ADR decomposes into:**
 
-- **mt#3583** — emit the labeled response signal (§D2). The decisive missing input; everything
-  else is inert without it.
-- **mt#3581** — the local actuator plus the plain-language consent/preference surface (§D1,
-  §The customer-vocabulary preference surface). Consumes mt#3583's output.
-- **mt#3582** — vendor-side fleet aggregation (§D4). Account-layer horizon; blocked on mt#3334
-  and on the hosted-vs-self-host fork.
+- Emit the labeled response signal (§D2). The decisive missing input; everything else is inert
+  without it. Not built yet.
+- The local actuator plus the plain-language consent/preference surface (§D1, §The
+  customer-vocabulary preference surface). Consumes the emitter's output. Not built yet.
+- Vendor-side fleet aggregation (§D4). Account-layer horizon; depends on the account-layer ingest
+  and on the hosted-vs-self-host fork. Not built yet.
 
-- mt#3577 (this decision) · mt#3525 (umbrella) · mt#3518 (the ownership labels) · mt#3334 (ingest,
-  the aggregation half's prerequisite) · mt#3576 (wall-of-text calibration records retain no text
-  excerpt — NOT a prerequisite; see the correction below) · mt#3280 (turn attribution, the epoch
-  above) · mt#2901 (the rationalization review this extends)
+The ownership labels, the account-layer ingest (the aggregation half's prerequisite), turn
+attribution (the provenance epoch above), and the rationalization review this extends are
+existing or separate work.
 
-### Correction (2026-08-03, ask#6800)
+### Correction (2026-08-03)
 
-This ADR was accepted citing mt#3576 as "wall-of-text calibration records retain no measured
-length — prerequisite for that guard's half." **That is false**, and the error was inherited from
-mt#3576's own spec rather than introduced here. Every record in
-`.minsky/wall-of-text-calibration.jsonl` — all 186, back to the first on 2026-07-18 — carries
-`wordCount`, `lineCount`, and `trigger`; the JSON mt#3576 quoted as a whole record was the nested
-`detectorFields` sub-object (mt#3289). `wall-of-text` supplies `observedValue` today, so §D1's
-"90th percentile of dismissed values" has its input already and mt#3583 is not blocked on that
-guard.
+Every record in `.minsky/wall-of-text-calibration.jsonl` — all 186 at the time of writing, back to
+the first on 2026-07-18 — carries `wordCount`, `lineCount`, and `trigger`. A record's measured
+length is not missing; the JSON sometimes quoted as a whole record is the nested `detectorFields`
+sub-object. `wall-of-text` supplies `observedValue` today, so §D1's "90th percentile of dismissed
+values" has its input already and the response-signal emitter is not blocked on that guard.
 
-mt#3576 is rescoped to retaining a text EXCERPT. That is not a prerequisite for tuning, but it does
-protect §D1's percentile: a measurement taken against the wrong transcript (the mt#3028
-contamination class) is indistinguishable from a genuine one on `wordCount` alone, and §D1's own
-nearest-rank note makes a single such record decisive at cold start. Excluding one before it
-reaches the tuner requires seeing the text. See mem#827 for the misread itself.
+Retaining a text EXCERPT in wall-of-text calibration records is separate work. It is not a
+prerequisite for tuning, but it does protect §D1's percentile: a measurement taken against the
+wrong transcript (a contamination class) is indistinguishable from a genuine one on `wordCount`
+alone, and §D1's own nearest-rank note makes a single such record decisive at cold start.
+Excluding one before it reaches the tuner requires seeing the text. This corrects an earlier misread
+of the record.
 
-Re-runnable, since the whole incident was an unverified claim about this corpus (PR #2568 R1):
+Re-runnable:
 
 ```
 $ jq -c 'select(.wordCount != null and .trigger != null)' \
@@ -240,11 +237,11 @@ $ jq -c 'select(.wordCount != null and .trigger != null)' \
 $ jq -r '.trigger' .minsky/wall-of-text-calibration.jsonl | sort | uniq -c
 ```
 
-As of 2026-08-03 that is 186 of 186 records, split 166 `over-budget` / 19 `lead-labels` / 1 `both`.
-The counts move as the detector fires; the invariant to check is that the first number equals the
-file's line count.
+At the time of writing that is 186 of 186 records, split 166 `over-budget` / 19 `lead-labels` /
+1 `both`. The counts move as the detector fires; the invariant to check is that the first number
+equals the file's line count.
 
-- mem#802 (the ownership principle) · mem#816 (the handoff that corrected the "shipped" claim)
+- The ownership principle: customers emit signal, the system/vendor tunes
 - `docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md` §D2, §D4
 - `docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md` (the ladder this
   must not mask)

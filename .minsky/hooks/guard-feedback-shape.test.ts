@@ -63,6 +63,19 @@ import type { CanaryResult } from "./canary-runner";
  * survey round while authoring this file.
  */
 const CANARY_STATE_DIR = mkdtempSync(join(tmpdir(), "mt3479-feedback-shape-"));
+/**
+ * The pre-mutation values, restored in `afterAll` (mt#5235). `bun test` runs every file of
+ * `test:hooks` in ONE process, so an env var set here and never restored leaks into every file
+ * that runs afterwards. That leak turned CI red: on Linux this file happened to run before
+ * `require-execution-evidence-before-merge.test.ts`, whose calibration writer resolves its
+ * project key with `CLAUDE_PROJECT_DIR` ranked above the `fallbackCwd` the test hands it — so
+ * the record landed under this file's (already-deleted) sandbox key, not the one the test read.
+ * Locally the file order is reversed, which is why it only failed in CI.
+ */
+const ISOLATED_ENV_VARS = ["MINSKY_STATE_DIR", "CLAUDE_PROJECT_DIR", "MINSKY_CANARY_MODE"] as const;
+const PRIOR_ENV: Record<string, string | undefined> = Object.fromEntries(
+  ISOLATED_ENV_VARS.map((name) => [name, process.env[name]])
+);
 process.env["MINSKY_STATE_DIR"] = CANARY_STATE_DIR;
 process.env["CLAUDE_PROJECT_DIR"] = CANARY_STATE_DIR;
 process.env["MINSKY_CANARY_MODE"] = "1";
@@ -228,6 +241,11 @@ beforeAll(async () => {
 
 afterAll(() => {
   rmSync(CANARY_STATE_DIR, { recursive: true, force: true });
+  for (const name of ISOLATED_ENV_VARS) {
+    const prior = PRIOR_ENV[name];
+    if (prior === undefined) delete process.env[name];
+    else process.env[name] = prior;
+  }
 });
 
 describe("guard feedback — coverage receipt (mt#3479)", () => {
@@ -284,9 +302,12 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "code-mechanism-assertion-detector",
         "constructed-identifier-batch-detector",
         "context-fill-gauge",
+        "cross-turn-hedge-detector",
+        "criterion-reconciliation-scan",
         "duplicate-check-candidate-read",
         "flakiness-control-detector",
         "guard-health-escalation-detector",
+        "inject-ask-responses",
         "inject-current-time",
         "inject-dispatch-watchdog",
         "inject-git-state",
@@ -299,10 +320,13 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         // mt#4215 — also a `renderProbe` producer, per the note above.
         "nonexistent-search-path",
         "operator-deferral-ask-surface",
+        "operator-deferral-artifact-surface-pr",
+        "operator-deferral-artifact-surface-spec",
         "operator-deferral-detector",
         "pre-narration-detector",
         "require-duplicate-check-record",
         "retrospective-trigger-scanner",
+        "secret-request-in-chat-detector",
         "silent-stretch-detector",
         "skill-staleness-detector",
         "spec-criterion-claim-detector",
@@ -313,6 +337,12 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "turn-end-untaken-action-scan",
         "turn-end-unwalked-task-scan",
         "wall-of-text-detector",
+        // mt#2264. Present here while `INJECTION_ENABLED` is false, because
+        // this receipt measures what a guard CAN render (via `renderProbe`),
+        // not what it currently emits. Listing it now means the text is
+        // size-checked from the day it ships rather than from the day it is
+        // graduated — which is the point at which nobody re-measures.
+        "warn-unwired-task-relationship",
       ].sort()
     );
   });
@@ -395,9 +425,16 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "build-claim-injection-detector": "capped", // deploySurfaceFiles.slice(0, 6)
   "causal-premise-detector": RENDER_PROBE_SAMPLE, // one line per phrase, uncapped
   "constructed-identifier-batch-detector": RENDER_PROBE_SAMPLE, // one line per match, uncapped
+  // mt#4701. Both EXCERPTS are capped (240 chars each, `MAX_EXCERPT_CHARS`), but
+  // the FINDING COUNT is not — one line per decayed subject — so this is a sample
+  // of a realistic worst case, not a proved ceiling. A cap on the finding count is
+  // owed before any INJECTION_ENABLED flip, and the registration says so too.
+  "cross-turn-hedge-detector": RENDER_PROBE_SAMPLE,
   "knowledge-acquisition-detector": RENDER_PROBE_SAMPLE, // researchTools joined, uncapped
   "operator-deferral-detector": "capped", // <=3 matches x 240-char contexts
   "operator-deferral-ask-surface": "capped", // same module, same renderer
+  "operator-deferral-artifact-surface-pr": "capped", // same module, same renderer
+  "operator-deferral-artifact-surface-spec": "capped", // same module, same renderer
   "calibration-review-cadence-detector": "capped", // ADVISORY_BUDGET_CHARS byte-budget fit (mt#3824)
   // Capped on BOTH axes — MAX_RENDERED_CLAIMS with an `...and N more` line, and
   // each phrase bounded by the matcher's own 120-char cap — and the ceiling is
@@ -431,7 +468,15 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // render is the ceiling for any realistic model id (measured 269 known / 355
   // fallback against the declared 400), not a sample of an unbounded axis.
   "context-fill-gauge": "capped",
+  // mt#4213. Both rendered axes are bounded: the id list at `MAX_RENDERED_IDS`
+  // with an `…and N more` overflow suffix, and a fixed body. So `renderWorstCase`
+  // is a proved ceiling (measured 384 against the declared 420), not a sample.
+  // Note the contrast with `spec-criterion-claim-detector` below, which is
+  // RENDER_PROBE_SAMPLE precisely because it still owes this cap — paying it at
+  // authoring time is what buys "capped" here.
+  "criterion-reconciliation-scan": "capped",
   "guard-health-escalation-detector": WORST_CASE_CANARY, // two capped sections + a truncated interpolation
+  "inject-ask-responses": "capped", // MAX_ENUMERATED_ASKS x (MAX_TITLE_CHARS + MAX_CHOSEN_RENDER_CHARS) (mt#3564)
   "inject-current-time": "fixed",
   "inject-dispatch-watchdog": "capped", // MAX_ENUMERATED_FLAGS (mt#3485)
   "inject-git-state": "fixed",
@@ -451,6 +496,11 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "pre-narration-detector": "capped", // one line per category, phrase at 200
   "require-duplicate-check-record": "fixed",
   "retrospective-trigger-scanner": "capped", // cappedEvidenceLines x3 (mt#3705)
+  // One line per matched pattern PER SURFACE, and neither the match count nor
+  // the surface count is capped — a turn with many matching sentences exceeds
+  // the posed render. A saturated sample, not a proved ceiling; an `…and N more`
+  // cap is owed before injection is enabled (mt#2428).
+  "secret-request-in-chat-detector": RENDER_PROBE_SAMPLE,
   "silent-stretch-detector": "fixed",
   "skill-staleness-detector": "capped", // MAX_FILES_LISTED
   // One block per flagged criterion and a spec may carry many, so the
@@ -471,8 +521,26 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // longer branch — so the ordinary canary (commitment-only) measures the shorter
   // one and bounds nothing. The declared worstCaseCanary is posed at the overlap.
   "turn-end-untaken-action-scan": WORST_CASE_CANARY, // capped lines + a branching directive
-  "turn-end-unwalked-task-scan": "capped", // MAX_LISTED_IDS (mt#3536)
+  // mt#3784: was `"capped"` on `MAX_LISTED_IDS` alone, which was true and no
+  // longer sufficient — the restructure added a SECOND axis (two directive
+  // branches of different lengths), and the id cap says nothing about which one
+  // renders. Both axes are now saturated at once by a declared
+  // `worstCaseCanary` (four ids so the `…and N more` line renders, and NO
+  // primary-thread call so the longer branch is selected), so it earns the
+  // stronger value. The measurement that motivated this: the registration's own
+  // comment had drifted to "470 chars" against an actual 519, because nothing
+  // had ever rendered the guard at its cap.
+  "turn-end-unwalked-task-scan": WORST_CASE_CANARY,
   "wall-of-text-detector": "fixed", // one excerpt, EXCERPT_MAX_CHARS
+  // mt#2264. `fixed`, and it is a PROVED ceiling rather than an assumption:
+  // all three rendered dimensions are bounded — the list at
+  // MAX_RENDERED_ASSERTIONS, the overflow suffix at one line, and the remedy
+  // block at one line per axis, of which there are exactly three.
+  // `renderWorstCase` saturates all three at once, and the module's own test
+  // asserts its length against the registration's declared `attentionCost`,
+  // so the two cannot drift the way `turn-end-unwalked-task-scan`'s comment
+  // did (470 claimed against 519 actual).
+  "warn-unwired-task-relationship": "fixed",
 };
 
 describe("guard feedback — growth-shape classification receipt (mt#3705)", () => {

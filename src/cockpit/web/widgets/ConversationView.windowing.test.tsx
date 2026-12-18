@@ -15,6 +15,7 @@
  * `scripts/verify-conversation-orientation.ts`, which drives a real browser over
  * CDP. Everything below is state, not geometry, and belongs here.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -30,10 +31,6 @@ import type {
 // must be in scope. The synthetic snapshots contain no entity refs, so the
 // index stays empty and the queries' (failed) fetches are inert. Mirrors
 // ConversationView.errors.test.tsx's provider wrapper.
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
-
 function renderCV(snapshot: SessionContextSnapshot) {
   const client = createTestQueryClient();
   const utils = render(
@@ -345,6 +342,43 @@ describe("ConversationView thread position readout (mt#3688)", () => {
     await clickAndSettle("jump to the beginning", () => !!screen.queryByTestId("thread-start"));
     expect(screen.queryByTestId("thread-position-unrendered")).toBeNull();
     expect(screen.getByTestId("thread-position").textContent).toContain("/ 200");
+  });
+
+  /**
+   * A tail-first PAGE (mt#4263): the client holds 50 turns of a 600-turn
+   * conversation, and `window.nextBefore` says the rest are still on the server.
+   */
+  function pagedSnapshot(held: number, total: number): SessionContextSnapshot {
+    return {
+      ...syntheticSnapshot(held),
+      window: {
+        totalTurns: total,
+        returnedTurns: held,
+        oldestTurnIndex: total - held,
+        nextBefore: total - held,
+        hasMore: true,
+      },
+    };
+  }
+
+  test("a windowed first page still shows the readout (mt#5358)", () => {
+    // One page is exactly INITIAL_TURNS long, so a readout gated on "more turns
+    // held than one window" never appeared for any paged conversation.
+    renderCV(pagedSnapshot(50, 600));
+    expect(screen.getByTestId("thread-position")).toBeDefined();
+  });
+
+  test("a windowed page's denominator is the WHOLE conversation, not the fetched pages (mt#5358)", () => {
+    renderCV(pagedSnapshot(50, 600));
+    expect(screen.getByTestId("thread-position").textContent).toContain("/ 600");
+  });
+
+  test("unfetched turns count toward the unrendered region (mt#5358)", () => {
+    renderCV(pagedSnapshot(50, 200));
+    // 150 of 200 turns are on the server → the ghosted segment covers 75%,
+    // the same as 150 held-but-unmounted turns would.
+    const unrendered = screen.getByTestId("thread-position-unrendered");
+    expect((unrendered as HTMLElement).style.width).toBe("75.00%");
   });
 
   test("a transcript short enough to render whole shows no readout", () => {

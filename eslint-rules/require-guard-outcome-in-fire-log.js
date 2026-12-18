@@ -62,7 +62,8 @@
  * `custom/no-unregistered-minsky-env-var` (mt#1788).
  */
 
-import { sep as pathSep } from "node:path";
+// eslint-disable-next-line no-restricted-imports -- ESLint loads rule modules through Node's ESM loader, which requires the explicit .js extension; extensionless breaks `eslint` itself (same as logger-detection.js, verified mt#4632)
+import { sourceValue, toPosix } from "./rule-helpers.js";
 
 /**
  * Trees subject to the invariant.
@@ -110,23 +111,10 @@ const FIRE_LOG_MODULE_BASENAME = "fire-log";
  */
 const WRITER_MODULE_SUFFIXES = ["fire-log", "merge-gate-fire-log"];
 
-/** String value of an import source, or null. */
-function sourceValue(node) {
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) {
-    return node.quasis.map((q) => q.value.cooked ?? "").join("");
-  }
-  return null;
-}
-
 function isWriterModuleSpecifier(value) {
   if (value == null) return false;
   const withoutExt = value.replace(/\.[cm]?[jt]sx?$/, "");
   return WRITER_MODULE_SUFFIXES.some((suffix) => withoutExt.endsWith(suffix));
-}
-
-function toPosix(filename) {
-  return filename.split(pathSep).join("/");
 }
 
 /** Is this file a hook source file subject to the invariant? */

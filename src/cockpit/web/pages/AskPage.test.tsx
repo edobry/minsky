@@ -18,9 +18,10 @@
  *   bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/AskPage.test.tsx
  */
 
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -30,15 +31,6 @@ import { TabsProvider } from "../lib/tabs";
 import type { AskItem } from "../widgets/AskDetail";
 import { RESOLVE_PROPOSAL_FENCE } from "../lib/resolve-proposal";
 import { RESOLVE_PROPOSAL_SURFACE } from "../components/ResolveProposalCard";
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
 
 function makeAsk(overrides: Partial<AskItem> = {}): AskItem {
   return {
@@ -57,7 +49,10 @@ function makeAsk(overrides: Partial<AskItem> = {}): AskItem {
   };
 }
 
-function renderAskPage(askId: string, queryClient = createTestQueryClient()) {
+function renderAskPage(
+  askId: string,
+  queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true })
+) {
   return render(
     <MemoryRouter initialEntries={[`/ask/${askId}`]}>
       <QueryClientProvider client={queryClient}>
@@ -207,7 +202,7 @@ describe("AskPage deeplink resolution (mt#2669)", () => {
 
   test("live ask already in the list cache renders immediately (seeded initialData)", async () => {
     const ask = makeAsk();
-    const queryClient = createTestQueryClient();
+    const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
     queryClient.setQueryData(["asks"], { asks: [ask], total: 1 });
 
     globalThis.fetch = mock(async (input: RequestInfo | URL) => {
@@ -579,10 +574,7 @@ describe("AskPage thread resolve proposal wiring (mt#3368)", () => {
   // actually clicking confirm, so only the one guard the render test cannot
   // cover is kept: the terminal-ask gating, which is an ABSENCE (no slot is
   // supplied) and so has no rendered artifact to assert against.
-  const source = readFileSync(
-    fileURLToPath(new URL("./AskPage.tsx", import.meta.url)),
-    "utf8"
-  );
+  const source = readFileSync(fileURLToPath(new URL("./AskPage.tsx", import.meta.url)), "utf8");
 
   test("the proposal slot is withheld from a terminal ask", () => {
     // A resolved ask has nothing left to confirm; offering the control there
@@ -710,5 +702,108 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     const sent = captured[0] as { attentionCost?: { resolvedIn?: string } };
     expect(sent.attentionCost?.resolvedIn).toBe(RESOLVE_PROPOSAL_SURFACE);
     expect(sent.attentionCost?.resolvedIn).not.toBe("inbox");
+  });
+});
+
+describe("mt#4503: a failed resolve keeps the ask on screen and says why", () => {
+  const ID = "0147caa5-e208-4fac-9b1c-0479787a9a26";
+
+  /**
+   * Stub the page's fetches with a resolve endpoint that answers `status`.
+   *
+   * The endpoint's real failure modes are 403 (not operator-routed), 404, 409
+   * (concurrent transition), 500 and 503 (persistence down) — every one of them
+   * used to reach the same `onSettled` handler as a success, so the tab closed
+   * and the operator was navigated to /asks as though their answer had been
+   * recorded. Only the ask's server-side state disagreed.
+   */
+  function stubResolve(status: number, body: unknown): void {
+    const ask = makeAsk({
+      id: ID,
+      state: "suspended",
+      options: [
+        { label: "Run it", value: "run" },
+        { label: "Hold off", value: "hold" },
+      ],
+    });
+    globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/resolve")) return jsonResponse(body, status);
+      if (url.includes(`/api/asks/${ID}`)) return jsonResponse({ ask });
+      if (url.endsWith("/api/asks")) return jsonResponse({ asks: [], total: 0 });
+      return jsonResponse({ state: "degraded" });
+    }) as unknown as typeof globalThis.fetch;
+  }
+
+  test("a 409 leaves the ask rendered — no tab close, no navigation away", async () => {
+    stubResolve(409, { error: 'respondAndCloseAsk: Ask is in "closed" state' });
+    renderAskPage(ID);
+
+    const button = await screen.findByRole("button", { name: /Run it/ });
+    fireEvent.click(button);
+
+    await waitFor(() => expect(screen.getByTestId("ask-action-error")).toBeTruthy());
+
+    // The load-bearing assertion. `settle()` closes this tab with
+    // `navigateTo: "/asks"`, and the router here mounts only `/ask/:id` — so if
+    // the failure had still triggered it, this title would be gone.
+    expect(screen.getByText("Calibration-review disposition")).toBeTruthy();
+
+    const error = screen.getByTestId("ask-action-error");
+    expect(error.textContent).toContain("Your response was not saved");
+    expect(error.textContent).toContain("409");
+
+    // And the operator can try again: a failed attempt must not leave the ask
+    // permanently unanswerable.
+    expect((screen.getByRole("button", { name: /Run it/ }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+  });
+
+  test("a 503 is distinguishable from a 409 — the operator sees which one happened", async () => {
+    // Same silent path before mt#4503, but opposite remedies: a 409 means
+    // someone else answered it, a 503 means the store is down and retrying later
+    // is the move. Collapsing both into "the tab closed" told the operator
+    // neither.
+    stubResolve(503, { error: "Ask repository unavailable" });
+    renderAskPage(ID);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Run it/ }));
+
+    await waitFor(() => expect(screen.getByTestId("ask-action-error")).toBeTruthy());
+    expect(screen.getByTestId("ask-action-error").textContent).toContain("503");
+  });
+
+  test("the success path still settles — the operator lands on /asks", async () => {
+    stubResolve(200, { ok: true });
+
+    // A local render that MOUNTS `/asks`, so the assertion is that we ARRIVED
+    // there rather than that the detail body went away. Waiting on a
+    // disappearance is what made the first version of this test load-sensitive:
+    // `queryByText(...) === null` is already true during the re-render the
+    // navigation causes, so the polling `waitFor` was racing the tab machinery
+    // instead of observing it. `findBy*` on the destination has one settling
+    // condition and no race.
+    render(
+      <MemoryRouter initialEntries={[`/ask/${ID}`]}>
+        <QueryClientProvider
+          client={createTestQueryClient({ gcTime: 0, disableMutationRetry: true })}
+        >
+          <TabsProvider>
+            <Routes>
+              <Route path="/ask/:id" element={<AskPage />} />
+              <Route path="/asks" element={<div>THE ASKS LIST</div>} />
+            </Routes>
+          </TabsProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Run it/ }));
+
+    // The regression guard on moving the handler off `onSettled`: success must
+    // still close the tab and navigate.
+    expect(await screen.findByText("THE ASKS LIST")).toBeTruthy();
+    expect(screen.queryByTestId("ask-action-error")).toBeNull();
   });
 });

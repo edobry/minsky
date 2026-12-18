@@ -1,8 +1,8 @@
 # Dispatch-Intent Write Gate
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Extracted from `.minsky/rules/hook-files.mdc` — full incident narration, cross-references, and
+> worked examples for this hook/guard. The compiled rule corpus carries only a terse index entry;
+> this file is the durable detail.
 
 A `PreToolUse` hook on `mcp__minsky__session_commit` / `mcp__minsky__session_edit_file` /
 `mcp__minsky__session_write_file` / `mcp__minsky__session_search_replace` /
@@ -14,47 +14,38 @@ deliberately excluded — it already has its own default-deny ADR-028 D5 capabil
 
 **Hook file:** `.claude/hooks/dispatch-intent-write-gate.ts`. Shared declaration-store module:
 `.claude/hooks/dispatch-intent-store.ts`. Both are compiled from `.minsky/hooks/` canonical
-sources per the mt#2304 hooks-compile pipeline (`bun run src/cli.ts compile --target
-claude-hooks`).
+sources by the hooks-compile pipeline (`bun run src/cli.ts compile --target claude-hooks`).
 
-## Why this exists — the mt#2865 incident (2026-07-16)
+## Why this exists — the incident
 
-During mt#2865, the implementing agent dispatched a `fork` subagent with a narrow, bounded,
-read-only instruction: "search memory for reviewer-empty-findings context, report back under 300
-words." Reconstructed directly from the transcript store (mt#2865 spec, "Incident
-reconstruction" — not just the implementer's self-report):
+A `fork` subagent dispatched for a narrow, bounded, read-only lookup can still behave as a full
+implementer. The failure modes this guard responds to:
 
-- The fork's persisted transcript is a byte-identical COPY of the parent's history up to the
-  fork point, including matching timestamps down to the millisecond — direct proof that a `fork`
-  inherits the FULL conversation context, not a reference to it.
-- The fork's own final summary describes itself as the task's implementer ("Implemented mt#2828:
-  the reviewer's `conclude_review(REQUEST_CHANGES)` empty-findings bug, fixed at the source"),
-  treating the PARENT's own prior commits as "a prior dispatch on this same session" it was
-  "reconciling" against — a complete inversion of its actual role.
-- The fork ran ~70 minutes (directive issued 00:24:15Z, final turn 01:34:23Z) across ~197 tool
-  calls (self-reported; transcript spans 198 turns, consistent but not independently
-  re-counted), wrote code, committed to the shared session workspace, and edited PR #1964's
-  title/body/author AFTER the primary implementer had already finalized it — including writing a
-  false "1449 pass / 12 fail" test-count claim into the PR body (the suite was genuinely clean:
-  1389 pass, 0 fail, independently re-verified by the primary).
-- The harness's OWN fork-boilerplate prompt already stated "You are NOT a continuation of that
-  agent... Execute ONE directive, then stop... Do NOT spawn subagents with the Agent tool." It
-  did not hold. **Prompt-level containment is not sufficient once a fork carries a full
-  implementation context** — this is the core finding this guard responds to.
+- A fork's persisted transcript is a byte-identical COPY of the parent's history up to the fork
+  point, including timestamps — a `fork` inherits the FULL conversation context, not a reference
+  to it.
+- Inheriting that context, a fork can take the parent's own prior commits for a "prior dispatch on
+  this same session" and treat itself as the task's implementer, inverting its actual role.
+- A fork shares the parent's write targets: the session workspace and the PR. It can commit code
+  to the shared workspace and edit the PR's title, body and author after the primary implementer
+  has finalized it, including writing an incorrect test-count claim into the PR body.
+- The harness's own fork-boilerplate prompt ("You are NOT a continuation of that agent... Execute
+  ONE directive, then stop... Do NOT spawn subagents with the Agent tool.") does not contain this.
+  **Prompt-level containment is not sufficient once a fork carries a full implementation
+  context** — this is the core finding this guard responds to.
 
 ## How it works
 
 1. Detects subagent context via `agent_id` (mirrors
    `block-subagent-merge-without-grant.ts`'s `isSubagentContext`) — a non-empty string means
    subagent; absent/empty means main-thread (unaffected by this guard).
-2. Resolves the TARGET SESSION id (not `agent_id` — the incident fork's own `agent_id` differed
-   from its parent's, but both operated against the SAME session workspace, which is the shared
-   resource this guard protects): prefers `tool_input.sessionId` (the direct param most of these
+2. Resolves the TARGET SESSION id (not `agent_id` — a fork's own `agent_id` differs from its
+   parent's, but both operate against the SAME session workspace, which is the shared resource
+   this guard protects): prefers `tool_input.sessionId` (the direct param most of these
    tools accept), falling back to parsing `input.cwd` against `check-guessed-session-path.ts`'s
    `SESSION_DIR_RE` (`.../state/minsky/sessions/<sessionId>`) — a subagent's cwd, when operating
    inside a session workspace, literally IS the session directory. Both paths are
-   dependency-free (no session-service DB lookup), preserving the hooks tree's self-containment
-   invariant.
+   dependency-free (no session-service DB lookup).
 3. Reads the shared dispatch-intent store (`~/.local/state/minsky/dispatch-intents.json` by
    default; `MINSKY_STATE_DIR`/`XDG_STATE_HOME` overrides — same state-dir resolution as the
    sibling grant stores).
@@ -71,7 +62,7 @@ A declaration is a JSON record `{ sessionId, intent, issuedAt, ttlMs, issuedBy?,
 appended to the shared store, keyed by SESSION id (not task id, not agent id) — the session
 workspace is the shared, corruptible resource the incident fork actually damaged.
 
-**Write-time hardening (PR #2033 R1).** Three properties hold for every write to the store,
+**Write-time hardening.** Three properties hold for every write to the store,
 regardless of caller:
 
 - **`reason` is sanitized**, not trusted verbatim: CR/LF sequences are collapsed to a single
@@ -84,18 +75,15 @@ regardless of caller:
 - **The append is mutual-exclusion-safe.** `appendDispatchIntentDeclaration`'s read-modify-write
   holds an exclusive-create sibling `.lock` file for its duration (stale-lock reclaim after 10s,
   ~1s retry budget) — mirrors `.minsky/hooks/ask-grant-store.ts`'s `withAskGrantStoreLock`
-  exactly (that store gained the identical fix in its own review round, PR #2015 R1, for the
-  identical weakness: without it, two near-simultaneous declarations for different sessions
-  could race and one's write could be lost).
+  exactly (that store has the identical fix for the identical weakness: without it, two
+  near-simultaneous declarations for different sessions could race and one's write could be lost).
 - **One injected fs-deps shape** (`DispatchIntentStoreFsDeps` / `DispatchIntentWriterFsDeps`)
-  covers both the read and write path in each module — a prior version of the `src/`-side
-  writer used two different IO seams (an unabstracted `readTextFileSync` for reads, raw
-  `node:fs` for writes).
+  covers both the read and write path in each module, rather than two different IO seams (an
+  unabstracted `readTextFileSync` for reads, raw `node:fs` for writes).
 
 **Issuance surface:** `mcp__minsky__session_generate_prompt` and `mcp__minsky__tasks_dispatch`
 both accept an optional `intent` param (`"read-only"` | `"implementation"`, default
-`"implementation"` — omitting it is a no-op, byte-identical to before this param existed). When
-`intent: "read-only"`:
+`"implementation"` — omitting it is a no-op). When `intent: "read-only"`:
 
 - The generated prompt text gains an explicit "Read-Only Dispatch Bound" section naming the
   gated tools and the incident, and the Operating Envelope switches to its read-only variant
@@ -111,40 +99,49 @@ Both `session.generate_prompt` (`src/adapters/shared/commands/session/prompt-com
 domain function, `generateSubagentPrompt` (`packages/domain/src/session/prompt-generation.ts`),
 for prompt text — the `intent` param threads through there. The store WRITE is duplicated on the
 `src/` side (`packages/domain/src/session/dispatch-intent-writer.ts`) rather than cross-imported
-from `.minsky/hooks/dispatch-intent-store.ts` — see "The `src/` <-> `.minsky/hooks/` boundary"
-below, which records that the reason for that duplication no longer holds (mt#4414).
+from `.minsky/hooks/dispatch-intent-store.ts`. See "The `src/` <-> `.minsky/hooks/` boundary"
+below: the retired hooks-may-not-import-domain rule is no longer a reason for it, but the reverse
+boundary still is, because `src/` cannot import `.minsky/hooks/*`.
 
 ## The `src/` <-> `.minsky/hooks/` boundary
 
-**This section described a self-containment invariant that no longer holds, for two separate
-reasons; both are recorded rather than quietly deleted.** It used to say that
+**A self-containment invariant that this module once carried no longer holds, for two separate
+reasons; both are recorded rather than quietly deleted.** The invariant said that
 `dispatch-intent-store.ts` imports only `node:fs`/`node:os`/`node:path` "so the guard keeps
 working even when the main codebase has type errors."
 
-- **The invariant is retired.** mt#4368's direction decision (2026-08-20, principal — _"Import
-  freely; retire the invariant."_) removed it, and mt#4373 amended ADR-028 and retired
-  `.minsky/hooks/SPEC.md`'s tier-1 convention accordingly.
+- **The invariant is retired.** The principal's direction was "Import freely; retire the
+  invariant", and ADR-028 and `.minsky/hooks/SPEC.md`'s tier-1 convention were amended
+  accordingly.
 - **The stated REASON was never a real failure mode.** Hooks run under Bun, which strips types at
   import and never type-checks, so a hook importing a domain module carrying a type error loads
-  and runs normally. mt#4368 records what actually breaks an importing hook — a
-  `reflect-metadata`-less tsyringe throw at module load, an uninitialised config, and module
-  resolution against a tree that is not present — none of which is "type errors."
+  and runs normally. What actually breaks an importing hook is a `reflect-metadata`-less tsyringe
+  throw at module load, an uninitialised config, and module resolution against a tree that is not
+  present — none of which is "type errors."
 
 **What is true now.** `dispatch-intent-store.ts` imports the declaration record shape and its
 validity predicates from `packages/domain/src/detectors/dispatch-intent-gate.ts` and re-exports
-them, so there is exactly one definition (mt#4374). The store keeps storage: paths, parsing,
-locking, and the read-modify-write append. The tier-2 observability-baseline constraint —
+them, so there is exactly one definition. The store keeps storage: paths, parsing, locking, and the
+read-modify-write append. The tier-2 observability-baseline constraint —
 `record-conversation-run-state.ts`, `transcript-ingest-on-session-end.ts`, `types.ts` — survives
 the decision and is unrelated to this module; it is a module-resolution fact about an arbitrary
 install path, not a convention.
 
-**One duplication this did NOT retire.** `packages/domain/src/session/dispatch-intent-writer.ts`
-still duplicates the record shape, state-dir resolution and append logic, because the boundary
-used to forbid cross-import. That justification is now gone and the canonical shape is in
-`detectors/dispatch-intent-gate.ts`, so the writer could import it instead. Out of mt#4374's
-named wave; tracked separately.
+**What the writer duplication retired, and what survives.**
+`packages/domain/src/session/dispatch-intent-writer.ts` used to hand-copy the record shape,
+`MAX_REASON_LENGTH`/`sanitizeReason` and state-dir resolution, because the boundary forbade
+cross-import. The writer and the hook store now share one definition of each: the record,
+`MAX_REASON_LENGTH` and `sanitizeReason` come from `detectors/dispatch-intent-gate.ts`, the state
+dir from `@minsky/shared/paths`, the lock from `@minsky/shared/sync-file-lock`. Two things remain
+separate, for stated reasons. The `src/` side still cannot import `.minsky/hooks/*` (the root
+`tsconfig.json` does not include `.minsky/`), so the append read-modify-write exists in both
+files; the on-disk `{ declarations: [...] }` JSON is the contract between them, pinned by a
+round-trip test in `.minsky/hooks/dispatch-intent-store.test.ts`. And the writer's
+`isWellFormedDeclaration` is a shape-only filter, whereas the store's `validateDeclaration` also
+checks `intent` and rewrites `reason` on read; the writer must re-serialize surviving records
+verbatim.
 
-This remains the FOURTH instance of the ADR-028 D5/D8 grant/declaration-store pattern in this
+This is the FOURTH instance of the ADR-028 D5/D8 grant/declaration-store pattern in this
 hooks tree (after `merge-grant-store.ts`, `guard-grant-store.ts`, `ask-grant-store.ts`) —
 deliberately NOT further abstracted into a shared generic; a fifth instance appearing would be
 the trigger to extract a base, not this one.
@@ -180,75 +177,63 @@ existing at all means SOMEONE explicitly asked for the write-bound to apply for 
 
 ## Acceptance walk: would this have denied the incident fork's `session_pr_edit`?
 
-Yes, for the fork's EARLY write attempts — conditional on the orchestrator following the new
-dispatch discipline (`.minsky/rules/subagent-routing.mdc` §"Never fork for bounded lookups...").
-Walking the counterfactual: had the primary implementer called `session_generate_prompt(task:
-"mt#2828", type: "implementation", instructions: "<the bounded lookup instruction>", intent:
-"read-only")` before forking, a `"read-only"` declaration would have been written for the shared
-session (sessionId `6b71e8fb-0c8e-4543-8347-3c3ade427e71`, per the fork's own summary) at
-~00:24:15Z with a 30-minute default TTL (expiring ~00:54:15Z). The fork — whatever `agent_id`
-the harness assigned it — operated with `cwd` inside that same session directory the whole time,
-so `resolveSessionIdFromInput` would have resolved the same session for every one of its tool
-calls; `decideDispatchIntentGate` has no dependency on which specific `agent_id` made the call,
-only on the target session. Its FIRST `session_commit`/`session_edit_file`/etc. call, whenever
-that occurred, would have been DENIED as long as it landed inside the TTL window — cutting the
-incident off immediately instead of after ~70 minutes.
+Yes, for the fork's EARLY write attempts — conditional on the orchestrator following the
+dispatch discipline in `.minsky/rules/subagent-routing.mdc` §"Never fork for bounded lookups...".
+When the orchestrator calls `session_generate_prompt` with `type: "implementation"`, the bounded
+lookup as `instructions`, and `intent: "read-only"` before forking, a `"read-only"` declaration is
+written for the shared session at directive time with a 30-minute default TTL. A fork — whatever
+`agent_id` the harness assigns it — operates with `cwd` inside that same session directory, so
+`resolveSessionIdFromInput` resolves the same session for every one of its tool calls;
+`decideDispatchIntentGate` has no dependency on which specific `agent_id` made the call, only on the
+target session. The fork's FIRST `session_commit`/`session_edit_file`/etc. call is DENIED as long as
+it lands inside the TTL window. The gate denies each matching write; it does not terminate the fork,
+so a runaway fork's write attempts surface to the orchestrator as denials rather than succeeding.
 
-**One honest caveat this walk surfaces, not glosses over:** the transcript pins the fork's final
-`session_pr_edit` (turn 182) at ~00:57Z — roughly 33 minutes after the directive, i.e. just PAST
-a 30-minute TTL computed from directive-time. A 30-minute declaration would already have expired
-by that specific late write. This is not a reason to call the mitigation ineffective; it is
-itself evidence for the guard's purpose: a bounded read-only lookup that is STILL making tool
-calls 33+ minutes after a 30-minute-scoped directive has already blown its bound, gate or no
-gate. The gate's real value is denying the fork's EARLIER writes (session_commit calls the
-primary's report says recurred throughout the run, "the same actor whose commits I kept
-encountering") well inside the window, surfacing the runaway fork to the orchestrator within
-minutes rather than the ~70 it actually took. The default is deliberately short because
-"bounded" is the entire premise of a read-only intent declaration; the underlying writer
-(`declareReadOnlyIntent`, `packages/domain/src/session/dispatch-intent-writer.ts`) already
-accepts a `ttlMs` override for a dispatch legitimately expected to run long, but neither
-`session.generate_prompt` nor `tasks.dispatch` exposes it as a command param yet — a documented
-gap, not a landed feature; extending it is a small follow-up if a genuine need for a
-longer-than-30-minute read-only window arises.
+**Bound of the 30-minute TTL:** a write attempted after the declaration has expired is not denied.
+That is not a reason to call the mitigation ineffective; it is itself a signal: a bounded read-only
+lookup that is STILL making tool calls past a 30-minute-scoped directive has already exceeded its
+bound, gate or no gate. The gate's real value is denying a fork's EARLIER writes (the
+`session_commit` calls that recur throughout a run) well inside the window, surfacing the runaway
+fork to the orchestrator within minutes. The default is deliberately short because "bounded" is the
+entire premise of a read-only intent declaration; the underlying writer (`declareReadOnlyIntent`,
+`packages/domain/src/session/dispatch-intent-writer.ts`) accepts a `ttlMs` override for a dispatch
+legitimately expected to run long, but neither `session.generate_prompt` nor `tasks.dispatch`
+exposes it as a command param. Not handled yet: exposing `ttlMs` is a small extension if a genuine
+need for a longer-than-30-minute read-only window arises.
 
 **What this walk does NOT claim:** the gate is only load-bearing when the intent declaration was
 actually issued. It is not a structural guarantee that fires automatically whenever a `fork` is
 used — see "Known limitations" below.
 
-## Known limitations (upstream, not implemented — mt#2865 SC #4)
+## Known limitations (upstream, not implemented)
 
 - **Fork context containment.** This guard contains a fork's WRITES to the shared session/PR
   substrate. It does NOT, and structurally cannot, stop a fork from THINKING like an
   implementer — inheriting the full conversation context and reasoning as if it were continuing
   the parent's work is a harness capability (how `fork` subagents are constructed) outside
-  Minsky's control. See mt#2512 (no mid-flight correction doctrine) / mt#2521 (whether to adopt
-  Agent Teams or build a Minsky-native equivalent). The gate is a backstop for the DAMAGE class
+  Minsky's control. Whether to adopt Agent Teams or build a Minsky-native equivalent is an open
+  question, as is a mid-flight-correction doctrine. The gate is a backstop for the DAMAGE class
   (shared-resource corruption), not a fix for the underlying inherited-momentum behavior.
 - **No automatic coverage for a fork dispatched with no Minsky-side intent declaration.** If an
   orchestrator forks directly via the harness's native mechanism without first calling
   `session_generate_prompt`/`tasks_dispatch` with `intent: "read-only"` — exactly what happened
-  in the original mt#2865 incident — no declaration is ever written, and this guard has nothing
-  to match against. Closing this gap requires either (a) the paired guidance discipline actually
-  being followed (the (a) mitigation shipped alongside this guard, per the mt#2865 Plan
-  decision), or (b) a harness-level hook into fork-dispatch itself, which does not exist as an
+  in the original incident — no declaration is ever written, and this guard has nothing to match
+  against. Closing this gap requires either (a) the paired guidance discipline actually being
+  followed, or (b) a harness-level hook into fork-dispatch itself, which does not exist as an
   extension point today.
-- **Stale-notification resume loop (documented, NOT implemented — mt#2865 "Additional evidence"
-  section).** A second, distinct subagent-lifecycle anomaly observed 2026-07-16: a completed
-  implementer's own earlier background wait-commands, on completing, each fired a
-  task-notification; each notification resumed the agent from transcript; each resume produced
-  a "no action needed" completion, which fired the NEXT notification. Six duplicate cycles
-  observed 22:47:30–22:48:15Z, ~30k subagent tokens per cycle for zero work. This is a harness
-  resume-semantics issue (the resume path does not distinguish "resumed by operator message"
-  from "resumed by own stale background-task completion"), not something a Minsky-side guard can
-  intercept — recorded here per the mt#2865 Plan decision ("mitigation candidates... stay
-  recorded for a potential upstream issue filing, not implemented here"). Candidates: the resume
-  path could no-op a self-triggered stale resume without an LLM turn, or completed agents' own
-  pending background tasks could be reaped at completion.
+- **Stale-notification resume loop (documented, NOT implemented).** A second, distinct
+  subagent-lifecycle anomaly: a completed implementer's own earlier background wait-commands, on
+  completing, each fire a task-notification; each notification resumes the agent from transcript;
+  each resume produces a "no action needed" completion, which fires the NEXT notification. Six
+  duplicate cycles were observed within about 45 seconds, ~30k subagent tokens per cycle for zero
+  work. This is a harness resume-semantics issue (the resume path does not distinguish "resumed by
+  operator message" from "resumed by own stale background-task completion"), not something a
+  Minsky-side guard can intercept — recorded here for a potential upstream issue filing, not
+  implemented. Candidates: the resume path could no-op a self-triggered stale resume without an LLM
+  turn, or completed agents' own pending background tasks could be reaped at completion.
 
 ## Cross-references
 
-- mt#2865 — this guard's tracking task (incident reconstruction, Plan decision; mt#2865 is
-  both the incident report and the fix)
 - ADR-028 (`docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md`) §D5/§D8 — the
   grant/declaration-store pattern this guard's store is the fourth instance of
 - `.claude/hooks/block-subagent-merge-without-grant.ts` — structural template (D5)
@@ -257,7 +242,5 @@ used — see "Known limitations" below.
   this guard reuses
 - `packages/domain/src/session/dispatch-intent-writer.ts` — the `src/`-side write surface
 - `packages/domain/src/session/prompt-generation.ts` — the read-only-bound prompt section
-- `.minsky/rules/subagent-routing.mdc` — the paired (a) guidance ("never fork for bounded
+- `.minsky/rules/subagent-routing.mdc` — the paired guidance ("never fork for bounded
   lookups from inside an active implementation context")
-- mt#2512 / mt#2521 — the no-mid-flight-correction doctrine + Agent Teams adoption question this
-  guard's "Known limitations" section defers to

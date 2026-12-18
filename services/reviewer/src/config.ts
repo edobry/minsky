@@ -6,7 +6,53 @@
  * required variables are missing.
  */
 
+import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
 import { log } from "./logger";
+import { CLAUDE_EFFORTS, type ClaudeEffort } from "./claude-effort";
+
+/**
+ * The model providers the reviewer can be configured to use.
+ *
+ * Array first, type derived — same reason as `REASONING_EFFORTS` in
+ * `providers.ts`: `loadConfig` and the eval runner both VALIDATE a runtime
+ * string against this set, and a hand-enumerated copy in either place drifts
+ * silently the day a provider is added or removed.
+ */
+export const REVIEWER_PROVIDERS = ["openai", "google", "anthropic"] as const;
+
+export type ReviewerProvider = (typeof REVIEWER_PROVIDERS)[number];
+
+/**
+ * How the OpenAI provider authenticates. `api-key` is metered API usage. `subscription`
+ * uses the operator's ChatGPT plan through a one-time browser sign-in
+ * (`bun scripts/openai-subscription.ts login`) and needs no API key.
+ */
+export const OPENAI_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type OpenAIAuthMode = (typeof OPENAI_AUTH_MODES)[number];
+
+/**
+ * How the Anthropic provider authenticates. `api-key` is metered API usage. `subscription`
+ * runs each review through the operator's own `claude` CLI login (or a
+ * `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`) and needs no API key.
+ */
+export const ANTHROPIC_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type AnthropicAuthMode = (typeof ANTHROPIC_AUTH_MODES)[number];
+
+/** The model family that wrote a pull request, as far as its text shows. */
+export type ImplementerFamily = "anthropic" | "openai" | "unknown";
+
+/** Why a config is in a route. Carried on the config so the review can report it. */
+export interface ReviewRoute {
+  family: ImplementerFamily;
+  /** `primary` is the first choice for this pull request; `fallback` runs only after a usage limit. */
+  role: "primary" | "fallback";
+  /** False when the routed provider is not `REVIEWER_PROVIDER`; the model experiment then does not apply. */
+  isDefaultProvider: boolean;
+  /** A line for the review header. Set when a reader would otherwise assume a cross-family review. */
+  note?: string;
+}
 
 export interface ReviewerConfig {
   appId: number;
@@ -17,9 +63,17 @@ export interface ReviewerConfig {
   // Reviewer model provider — MUST be different from the implementer's model
   // family for real architectural independence. See the Structural Review
   // position paper, section "Nine levers — lever 2: Model diversity."
-  provider: "openai" | "google" | "anthropic";
+  provider: ReviewerProvider;
   providerApiKey: string;
   providerModel: string;
+  /** Absent means `api-key`. Only read by the OpenAI provider. */
+  openaiAuth?: OpenAIAuthMode;
+  /** Absent means `api-key`. Only read by the Anthropic provider. */
+  anthropicAuth?: AnthropicAuthMode;
+  /** Reasoning effort for `claude` CLI review runs. Absent means the provider's default. */
+  claudeEffort?: ClaudeEffort;
+  /** Set by per-PR routing (`reviewer-routing.ts`). Absent when routing is off. */
+  route?: ReviewRoute;
 
   tier2Enabled: boolean;
 
@@ -45,28 +99,77 @@ export interface ReviewerConfig {
 
 /**
  * Additional reviewer env vars NOT bound through ReviewerConfig but read at
- * call time. Names declared here so operators auditing reviewer
- * configuration can find them in this file without grepping the full source
- * tree. The actual reads live in `services/reviewer/src/providers.ts`
- * (`resolveToolloopRetryConfig`).
+ * call time. This is the single place their names are written down, and as of
+ * mt#4619 that is enforced rather than promised: every reader indexes this
+ * object instead of spelling the string, so an operator auditing reviewer
+ * configuration can find the whole set here without grepping the source tree.
  *
- * Why call-time rather than ReviewerConfig: `providers.ts` is a sealed
- * module without imports from `./config`, and the production callers don't
- * thread a per-call retry config through. Reading at call time keeps the
+ * Before mt#4619 the promise was kept by only one of the three entries.
+ * `EXPERIMENT_MODEL` went through `config-arm.ts`; the two toolloop names were
+ * ALSO spelled literally at each read — six sites for
+ * `TOOLLOOP_RETRY_ON_TIMEOUT` across source and test fixtures — so a rename
+ * here could update this object and leave every reader compiling against the
+ * old name.
+ *
+ * Two drift directions, closed by two mechanisms, because only one is a type:
+ *
+ *  - **A reader naming an entry this object does not have** cannot compile.
+ *    Readers index a property of an `as const` object, so `.TOOLOOP_RETRY` is
+ *    a type error rather than an `undefined` that silently reads no env var.
+ *  - **An entry here that nothing reads** is invisible to the compiler —
+ *    nothing can require a call site to EXIST — and is covered by
+ *    `calltime-env-var-wiring.test.ts`.
+ *
+ * Why call-time rather than ReviewerConfig: the production callers don't
+ * thread a per-call retry config through, and reading at call time keeps the
  * surface narrow while still being operator-tunable. If operational
  * complexity grows (more retry knobs, hot-reload, etc.) the proper fix is
  * to plumb them through ReviewerConfig.
  *
- * Defaults are in `providers.ts` (`DEFAULT_TOOLLOOP_RETRY_TIMEOUT_MS = 120000`;
- * `REVIEWER_TOOLLOOP_RETRY_ON_TIMEOUT` defaults `"true"`).
+ * This paragraph used to also claim `providers.ts` is "a sealed module without
+ * imports from `./config`". That was not true when written — `providers.ts`
+ * already imported `ReviewerConfig` as a type — and it is not a constraint:
+ * `config.ts` imports only `./logger`, so nothing here can close a cycle back
+ * on a module that imports it.
  *
- * mt#1969.
+ * Defaults live with their readers in `providers.ts`
+ * (`DEFAULT_TOOLLOOP_RETRY_TIMEOUT_MS = 120000`; the enable flag defaults
+ * `"true"` — see `parseToolloopRetryEnabled`).
+ *
+ * mt#1969; enforced by mt#4619.
  */
 export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
   /** Enable single retry on toolloop `TimeoutError`. Default `"true"`. */
   TOOLLOOP_RETRY_ON_TIMEOUT: "REVIEWER_TOOLLOOP_RETRY_ON_TIMEOUT",
   /** Timeout ceiling for the retry attempt (matches primary). Default `120000` ms. */
   TOOLLOOP_RETRY_TIMEOUT_MS: "REVIEWER_TOOLLOOP_RETRY_TIMEOUT_MS",
+  /**
+   * Candidate model for a per-PR A/B arm (mt#4569). Unset — the default —
+   * means no experiment is running and every PR uses `REVIEWER_MODEL`. When
+   * set, even-numbered PRs are reviewed by this model and odd-numbered PRs by
+   * `REVIEWER_MODEL`, so both arms occupy the same window and a cohort
+   * comparison needs no time predicate. Read in `config-arm.ts`; unsetting it
+   * ends the experiment with no deploy of new code.
+   */
+  EXPERIMENT_MODEL: "REVIEWER_EXPERIMENT_MODEL",
+  /**
+   * `"true"` chooses the reviewer per pull request: a provider from a different model
+   * family than the one that wrote the change, falling back to the other provider when
+   * a subscription plan has no usage left. Unset, every review uses `REVIEWER_PROVIDER`.
+   * Read in `reviewer-routing.ts`.
+   */
+  ROUTE_BY_AUTHOR: "REVIEWER_ROUTE_BY_AUTHOR",
+  /** Model for the OpenAI provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
+  MODEL_OPENAI: "REVIEWER_MODEL_OPENAI",
+  /** Model for the Anthropic provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
+  MODEL_ANTHROPIC: "REVIEWER_MODEL_ANTHROPIC",
+} as const;
+
+/** The model each provider uses when none is configured. */
+export const DEFAULT_PROVIDER_MODELS = {
+  openai: "gpt-5",
+  google: "gemini-2.5-pro",
+  anthropic: "claude-sonnet-4-6",
 } as const;
 
 /**
@@ -80,17 +183,7 @@ export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
  * Exported for tests.
  */
 export function parsePositiveIntEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw === "") return fallback;
-  // Strict integer parse: no leading whitespace, optional + sign, digits.
-  if (!/^\+?\d+$/.test(raw)) {
-    throw new Error(`minsky-reviewer: ${name} must be a positive integer (got "${raw}")`);
-  }
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`minsky-reviewer: ${name} must be a positive integer (got "${raw}")`);
-  }
-  return value;
+  return parsePositiveIntEnvWithPrefix("minsky-reviewer", name, fallback);
 }
 
 function requireEnv(name: string): string {
@@ -109,33 +202,46 @@ function optionalEnv(name: string, fallback: string): string {
 
 export function loadConfig(): ReviewerConfig {
   const provider = requireEnv("REVIEWER_PROVIDER") as ReviewerConfig["provider"];
-  if (!["openai", "google", "anthropic"].includes(provider)) {
+  if (!REVIEWER_PROVIDERS.includes(provider)) {
     throw new Error(
-      `minsky-reviewer: REVIEWER_PROVIDER must be one of openai|google|anthropic, got "${provider}"`
+      `minsky-reviewer: REVIEWER_PROVIDER must be one of ${REVIEWER_PROVIDERS.join("|")}, got "${provider}"`
     );
   }
+
+  const openaiAuth = optionalEnv("REVIEWER_OPENAI_AUTH", "api-key") as OpenAIAuthMode;
+  if (!OPENAI_AUTH_MODES.includes(openaiAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_OPENAI_AUTH must be one of ${OPENAI_AUTH_MODES.join("|")}, got "${openaiAuth}"`
+    );
+  }
+
+  const anthropicAuth = optionalEnv("REVIEWER_ANTHROPIC_AUTH", "api-key") as AnthropicAuthMode;
+  if (!ANTHROPIC_AUTH_MODES.includes(anthropicAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_ANTHROPIC_AUTH must be one of ${ANTHROPIC_AUTH_MODES.join("|")}, got "${anthropicAuth}"`
+    );
+  }
+
+  const claudeEffortRaw = process.env["REVIEWER_CLAUDE_EFFORT"];
+  if (claudeEffortRaw && !CLAUDE_EFFORTS.includes(claudeEffortRaw as ClaudeEffort)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_CLAUDE_EFFORT must be one of ${CLAUDE_EFFORTS.join("|")}, got "${claudeEffortRaw}"`
+    );
+  }
+  const claudeEffort = claudeEffortRaw ? (claudeEffortRaw as ClaudeEffort) : undefined;
 
   const providerApiKey = (() => {
     switch (provider) {
       case "openai":
-        return requireEnv("OPENAI_API_KEY");
+        return openaiAuth === "subscription" ? "" : requireEnv("OPENAI_API_KEY");
       case "google":
         return requireEnv("GOOGLE_AI_API_KEY");
       case "anthropic":
-        return requireEnv("ANTHROPIC_API_KEY");
+        return anthropicAuth === "subscription" ? "" : requireEnv("ANTHROPIC_API_KEY");
     }
   })();
 
-  const providerModel = (() => {
-    switch (provider) {
-      case "openai":
-        return optionalEnv("REVIEWER_MODEL", "gpt-5");
-      case "google":
-        return optionalEnv("REVIEWER_MODEL", "gemini-2.5-pro");
-      case "anthropic":
-        return optionalEnv("REVIEWER_MODEL", "claude-sonnet-4-6");
-    }
-  })();
+  const providerModel = optionalEnv("REVIEWER_MODEL", DEFAULT_PROVIDER_MODELS[provider]);
 
   const mcpUrl = process.env["MINSKY_MCP_URL"] ?? undefined;
   const mcpToken = process.env["MINSKY_MCP_AUTH_TOKEN"] ?? undefined;
@@ -157,6 +263,9 @@ export function loadConfig(): ReviewerConfig {
     provider,
     providerApiKey,
     providerModel,
+    openaiAuth,
+    anthropicAuth,
+    claudeEffort,
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 

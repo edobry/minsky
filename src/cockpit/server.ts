@@ -52,6 +52,7 @@
  * @see ./db-providers.ts — shared lazy-cached persistence getters
  * @see ./sweepers.ts — the periodic-sweeper factory + concrete sweepers
  */
+import { isSqlCapable } from "@minsky/domain/persistence/types";
 import express from "express";
 import fs from "fs";
 import path from "path";
@@ -59,6 +60,7 @@ import { fileURLToPath } from "url";
 import { cockpitWebDistDir, cockpitIndexHtml } from "./web-dist";
 import { WIDGET_REGISTRY } from "./widget-registry";
 import type { WidgetRegistry } from "./widget-registry";
+import { createProjectScopeMiddleware } from "./project-scope";
 import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
@@ -68,16 +70,19 @@ import { mountHealthRoutes } from "./routes/health";
 import { mountTaskRoutes } from "./routes/tasks";
 import { mountAgentRoutes } from "./routes/agents";
 import { mountAgentFocusRoutes } from "./routes/agent-focus";
+import { mountConversationRehydrateRoutes } from "./routes/conversation-rehydrate";
 import type { AgentFocusRouteOptions } from "./routes/agent-focus";
 import { mountConversationRoutes } from "./routes/conversations";
 import type { ConversationRoutesOptions } from "./routes/conversations";
 import { mountConversationSearchRoutes } from "./routes/conversation-search";
 import type { ConversationSearchRouteOptions } from "./routes/conversation-search";
 import { mountChangesetRoutes } from "./routes/changesets";
+import { mountWorkPackageRoutes } from "./routes/work-packages";
 import { mountProjectRoutes, type ProjectRoutesOptions } from "./routes/projects";
 import { mountEventsRoutes } from "./routes/events";
 import { mountActivityRoutes } from "./routes/activity";
 import { mountAskRoutes } from "./routes/asks";
+import { mountMemoryRoutes } from "./routes/memories";
 import { mountEngprodProposalRoutes } from "./routes/engprod-proposals";
 import { mountCredentialRoutes } from "./routes/credentials";
 import { mountContextInspectorRoutes } from "./routes/context-inspector";
@@ -108,6 +113,7 @@ import { assertScrubGate } from "@minsky/domain/transcripts/gource-exporter";
 import { cspMiddleware } from "./csp";
 import { getConfiguration } from "@minsky/domain/configuration/index";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export type { CredentialModuleOverride } from "./routes/credentials";
 
@@ -142,7 +148,7 @@ function resolveExtraAllowedHosts(override?: readonly string[]): string[] {
     return [...(getConfiguration().cockpit?.allowedHosts ?? [])];
   } catch (err) {
     log.warn("[cockpit] could not read cockpit.allowedHosts config; no extra hosts allowed", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return [];
   }
@@ -463,13 +469,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
         createLazyDrizzlePasskeyStore(async () => {
           const { getSharedPersistenceService } = await import("./shared-persistence");
           const provider = await (await getSharedPersistenceService()).getProvider();
-          if (
-            provider === null ||
-            typeof provider !== "object" ||
-            !("getDatabaseConnection" in provider) ||
-            typeof (provider as { getDatabaseConnection?: unknown }).getDatabaseConnection !==
-              "function"
-          ) {
+          // Capability + method, via the one guard (mt#4543); the null/typeof preamble
+          // and the cast both go with it.
+          if (!isSqlCapable(provider)) {
             return null;
           }
           return await (
@@ -511,13 +513,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
         createLazyDrizzleShareStore(async () => {
           const { getSharedPersistenceService } = await import("./shared-persistence");
           const provider = await (await getSharedPersistenceService()).getProvider();
-          if (
-            provider === null ||
-            typeof provider !== "object" ||
-            !("getDatabaseConnection" in provider) ||
-            typeof (provider as { getDatabaseConnection?: unknown }).getDatabaseConnection !==
-              "function"
-          ) {
+          // Capability + method, via the one guard (mt#4543); the null/typeof preamble
+          // and the cast both go with it.
+          if (!isSqlCapable(provider)) {
             return null;
           }
           return await (
@@ -596,6 +594,15 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     });
   }
 
+  // mt#4730 — structural enforcement: resolve `?project=` to a ProjectScope
+  // ONCE per request, ahead of every route mount below, so a handler reads
+  // `req.projectScope` directly instead of each remembering to import and
+  // call `resolveCockpitProjectScope` itself. Also feeds the widget
+  // dispatcher (mountHealthRoutes' `/api/widget/:id/data`), which forwards
+  // it onto `WidgetContext.projectScope`. See ./project-scope.ts and
+  // ./scope-census.ts (the census backstop + deliberately-global allowlist).
+  app.use(createProjectScopeMiddleware());
+
   // --- API endpoints (per-domain route modules) ---
   //
   // Registration order across DIFFERENT domains does not matter here: no two
@@ -608,9 +615,14 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountTaskRoutes(app);
   mountAgentRoutes(app);
   mountAgentFocusRoutes(app, opts.overrideAgentFocus ?? {});
+  // mt#4573: production passes no `fs` seam, so `rehydrateTranscript` falls
+  // through to the real filesystem — the same convention `agent-focus` uses for
+  // its executor.
+  mountConversationRehydrateRoutes(app, {});
   mountConversationRoutes(app, opts.overrideConversationLiveTail ?? {});
   mountConversationSearchRoutes(app, opts.overrideConversationSearch ?? {});
   mountChangesetRoutes(app);
+  mountWorkPackageRoutes(app);
   mountProjectRoutes(app, opts.overrideProjectRoutes ?? {}); // mt#2418 — GET /api/projects (shell project selector)
   mountEventsRoutes(app, { sseBrokerOverride });
   mountActivityRoutes(app);
@@ -624,6 +636,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountEmbeddingsRoutes(app);
   mountSweepRoutes(app); // mt#2894 — GET /api/sweeps (per-sweep liveness registry)
   mountFollowUpRoutes(app); // mt#2322 — GET/POST /api/follow-ups (scheduled-follow-up primitive)
+  mountMemoryRoutes(app); // mt#4766 — PATCH/POST/DELETE /api/memories/* (curation write path)
 
   // Rung 2A driven-session routes (mt#2750) — LOCAL DAEMON ONLY. Spawning a
   // genuine `claude` binary with the operator's own credentials has no

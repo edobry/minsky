@@ -74,11 +74,12 @@
 
 import { readFileSync } from "node:fs";
 
-import type { ClaudeHookInput } from "./types";
+import type { StopHookInput } from "./types";
 import { GUARD_REGISTRY, type DispatchContext, type GuardOutcome } from "./registry";
 import { calibrationLogPath } from "./dispatcher";
 import { CAPTURE_SCHEMA_VERSION, captureArtifact } from "./judged-input-capture";
 import { collectShortIdBindings, extractAssistantText, extractFinalTurn } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import {
   partitionAuthorLinkedShortIds,
   scanMessage,
@@ -113,11 +114,6 @@ export const GUARD_NAME = "turn-end-bare-ref-scan";
  */
 const ADVISORY_BUDGET_CHARS =
   GUARD_REGISTRY.find((r) => r.name === GUARD_NAME)?.attentionCost?.denialMessageSizeChars ?? 700;
-
-export interface StopHookInput extends ClaudeHookInput {
-  stop_hook_active?: boolean;
-  last_assistant_message?: string;
-}
 
 /**
  * Render the advisory, greedily fitting findings within the byte budget and
@@ -284,10 +280,7 @@ export async function run(
   ctx: DispatchContext
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [

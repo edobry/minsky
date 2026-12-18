@@ -36,6 +36,7 @@ import requireGuardOutcomeInFireLog from "./eslint-rules/require-guard-outcome-i
 import noNodeImportInCockpitWeb from "./eslint-rules/no-node-import-in-cockpit-web.js";
 import requireRegisteredCockpitLoop from "./eslint-rules/require-registered-cockpit-loop.js";
 import noSilentCatch from "./eslint-rules/no-silent-catch.js";
+import preferLoggableErrorSummary from "./eslint-rules/prefer-loggable-error-summary.js";
 import requireSubprocessNetworkTimeout from "./eslint-rules/require-subprocess-network-timeout.js";
 import noSpyPatching from "./eslint-rules/no-spy-patching.js";
 
@@ -46,7 +47,9 @@ import noSpyPatching from "./eslint-rules/no-spy-patching.js";
 // palette classes rather than a dedicated success/warning design token.
 // Adding a widget here is a design decision (a new status-indicator surface
 // adopting the blessed pattern), not a lint-config tweak — cite
-// docs/design-system.md §5.2 when extending this list.
+// docs/design-system.md §5.2 when extending this list. Shared pieces extracted
+// from status widgets (components/AnomalyBanner.tsx, lib/status-dot.ts; mt#5406)
+// are listed too: the amber/emerald classes moved with the code, unchanged.
 const COCKPIT_STATUS_FILES = [
   "src/cockpit/web/widgets/Agents.tsx",
   "src/cockpit/web/widgets/ConversationSearchPanel.tsx",
@@ -55,11 +58,12 @@ const COCKPIT_STATUS_FILES = [
   "src/cockpit/web/widgets/EmbeddingsHealth.tsx",
   "src/cockpit/web/pages/EmbeddingsPage.tsx",
   "src/cockpit/web/widgets/McpServerStatus.tsx",
+  "src/cockpit/web/components/AnomalyBanner.tsx",
+  "src/cockpit/web/lib/status-dot.ts",
   "src/cockpit/web/widgets/MemoriesHealth.tsx",
+  "src/cockpit/web/components/MemoryTypeBadge.tsx",
   "src/cockpit/web/widgets/MemoriesList.tsx",
-  "src/cockpit/web/widgets/MemoryDetail.tsx",
   "src/cockpit/web/widgets/MemorySearch.tsx",
-  "src/cockpit/web/widgets/MemoryStats.tsx",
   "src/cockpit/web/widgets/ReviewerBotStatus.tsx",
   "src/cockpit/web/widgets/RunDetail.tsx",
 ];
@@ -119,7 +123,27 @@ const COCKPIT_PALETTE_EXEMPT_FILES = [
 // direct-vs-transitive coverage gap, and the `allowedExact` escape-hatch rationale below.
 const COCKPIT_NODE_IMPORT_GUARD_OPTIONS = {
   bannedExact: ["@minsky/shared/logger"],
-  bannedPrefixes: ["@minsky/domain"],
+  // `../../widgets` is the SERVER widget tree (`src/cockpit/widgets/**`), added mt#4874 in
+  // response to PR #3562 R1. Those modules import `db-providers.ts` — `process.env`,
+  // `@minsky/domain/persistence` — so a VALUE import from the web bundle reproduces this
+  // guard's originating crash exactly. It already happened once: mt#3348 R2 (PR #3348) shipped
+  // `import { NOT_YET_WIRED_REASON_PREFIX } from "../../widgets/reviewer-cost"`, crashed the
+  // page with "process is not defined", and was repaired with a dependency-free contract module
+  // plus a Dockerfile COPY. Nothing mechanical caught it, because this guard's config listed
+  // only package specifiers.
+  //
+  // TWO `../` is load-bearing and NOT a typo for one. `../widgets/**` from `components/` or
+  // `pages/` resolves to `src/cockpit/web/widgets/**` — the browser-safe React components,
+  // legitimately value-imported at ~20 sites. Only the two-level form escapes the web tree.
+  //
+  // Coverage bound, stated rather than implied (same honesty as the rule's own transitive
+  // caveat): this matches the SPECIFIER STRING, and a relative specifier's meaning depends on
+  // the importing file's depth. It covers `hooks/` and `pages/`, which is where every such
+  // import lives today. A file at `src/cockpit/web/*.tsx` reaching the server tree would spell
+  // it `../widgets/**` and is NOT caught; a file three levels deep (e.g. `pages/plant-flow/`)
+  // writing `../../widgets/**` means the SAFE tree and would be a false positive — there are
+  // none today, and an `allowedExact` entry is the escape hatch if one appears.
+  bannedPrefixes: ["@minsky/domain", "../../widgets"],
   // Spot-checked at mt#3239 authoring time: each of these already-in-use submodules has zero
   // Node dependencies at least one import-hop deep. Adding an entry here is a decision, not a
   // lint tweak — see the rule's own doc comment for the verification bar before adding another.
@@ -321,6 +345,7 @@ export default [
           "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
           "require-registered-cockpit-loop": requireRegisteredCockpitLoop,
           "no-silent-catch": noSilentCatch,
+          "prefer-loggable-error-summary": preferLoggableErrorSummary,
           "require-subprocess-network-timeout": requireSubprocessNetworkTimeout,
           "no-spy-patching": noSpyPatching,
         },
@@ -574,6 +599,49 @@ export default [
       // "error" today. Bulk cleanup + flip to "error" tracked at mt#3312.
       "custom/no-silent-catch": "off",
 
+      // mt#4632 — flag a caught error rendered as `err.message` /
+      // `getErrorMessage(err)` when that value is written into a LOG record,
+      // and recommend `getLoggableErrorSummary` (mt#2903), which walks the
+      // `.cause` chain so a wrapped error's real diagnosis survives. Shares
+      // `no-silent-catch`'s logger matcher via `eslint-rules/logger-detection.js`
+      // rather than growing a second one.
+      //
+      // Scoped to ERROR-HANDLING contexts (PR #3380 R1): a `catch` block, or a
+      // promise rejection handler (`.catch(fn)`, `.then(ok, fn)`). Deliberately
+      // NOT a bare CatchClause test — a `.catch` handler is the same defect in
+      // different syntax, and scoping to the keyword would leave it unflagged.
+      //
+      // MEASURED before choosing this posture (2026-08-26), which is the whole
+      // reason it is "off" rather than "warn":
+      //   - 590 sites flagged across src/packages/services/scripts.
+      //   - A raw grep for the expression finds 878, so the rule's filters
+      //     exclude 288 (~33%). The grep count OVERSTATES the actionable
+      //     population by a third; that is what the AST buys.
+      //   - Of those 288, the log-flow filter accounts for 279 (throws,
+      //     returns, plain assignments) and the error-handling scope for 9
+      //     (599 -> 590): nearly every log-bound bare rendering already sits
+      //     inside a handler.
+      //   - 30-site spread sample hand-classified: 0 false positives against
+      //     the rule's definition. Every one was a caught error going into a
+      //     `log.*` / `console.*` call.
+      //
+      // "error" as of mt#4639, which converted the population this rule was
+      // registered "off" for. The figure above (590) was measured over
+      // src/packages/services/scripts only; the gate that has to pass is
+      // `lint:strict` (`eslint .`), which saw 642 — the extra 49 being
+      // .minsky/hooks (18) plus its generated .claude/hooks mirror (18),
+      // tests/ (12), and one site in eslint-rules/ itself.
+      //
+      // The CLI-facing `console.*` sub-category the "off" comment flagged for
+      // a decision was CONVERTED, not exempted, on a measurement rather than a
+      // preference: getLoggableErrorSummary returns a byte-identical string to
+      // `err.message` for a plain Error and to `String(err)` for a non-Error.
+      // It differs only when the error carries a `.cause` (which the human at
+      // the terminal wants) or when the message exceeds 2000 chars (where
+      // truncating helps a terminal). So "terse for a human" was not a real
+      // cost at those 85 sites. Two carve-outs remain, both below.
+      "custom/prefer-loggable-error-summary": "error",
+
       // mt#3299 — flag execSync/spawnSync/fetch call sites lacking a
       // timeout/AbortSignal argument (mechanizable slice of the
       // unguarded-edge-case class, mt#3295 corpus). Sibling of
@@ -702,6 +770,18 @@ export default [
             },
           ],
           patterns: [
+            {
+              // mt#4854: the v1 MCP SDK is gone as a DIRECT dependency, but
+              // `@modelcontextprotocol/inspector` (devDependency) hard-depends on
+              // `@modelcontextprotocol/sdk@^1.17.0`, so bun still hoists v1 to
+              // `node_modules/@modelcontextprotocol/sdk`. A stray v1 import would therefore
+              // RESOLVE and typecheck cleanly — nothing else in the toolchain would catch the
+              // regression. This rule is what actually enforces the migration; removing the
+              // inspector devDependency would be the alternative, and is out of scope.
+              group: ["@modelcontextprotocol/sdk", "@modelcontextprotocol/sdk/*"],
+              message:
+                "The v1 MCP SDK was retired (mt#4854). Import from the v2 packages: @modelcontextprotocol/server (Server, spec types, ProtocolError/ProtocolErrorCode), /server/stdio (StdioServerTransport), /client (Client, InMemoryTransport), /node (NodeStreamableHTTPServerTransport), /core (spec Zod schemas). v1 survives in node_modules only as a transitive dep of @modelcontextprotocol/inspector.",
+            },
             {
               group: [
                 "*/*.js",
@@ -1243,6 +1323,39 @@ export default [
         { statusFiles: COCKPIT_STATUS_FILES, paletteExemptFiles: COCKPIT_PALETTE_EXEMPT_FILES },
       ],
       "custom/no-node-import-in-cockpit-web": ["error", COCKPIT_NODE_IMPORT_GUARD_OPTIONS],
+    },
+  },
+  // === prefer-loggable-error-summary CARVE-OUTS (mt#4639) ===
+  //
+  // Both use ESLint's own documented mechanism for scoping a rule's severity to
+  // a subset — "To disable rules inside of a configuration file for a group of
+  // files, use a subsequent config object with a `files` key"
+  // (https://eslint.org/docs/latest/use/configure/rules). A bespoke exemption
+  // OPTION on the rule was considered and rejected: the vendor documents this,
+  // and ADR-036 records the same convention for this repo.
+  //
+  // (1) Test fixtures are filler by construction. `tests/fixtures/typescript/
+  // large-service.ts` exists to be a LARGE FILE for the edit-operation
+  // integration tests (`tests/integration/helpers/edit-test-helpers.ts:380`
+  // names it); its 9 flagged sites are not log sites and there is no error
+  // whose cause could survive. Converting them would also make a fixture
+  // depend on @minsky/domain, which nothing else under tests/fixtures does.
+  {
+    files: ["tests/fixtures/**"],
+    rules: {
+      "custom/prefer-loggable-error-summary": "off",
+    },
+  },
+  // (2) A lint rule module must not import the application it lints. ESLint
+  // loads these through Node's ESM loader (see the extension-suffix comment in
+  // prefer-loggable-error-summary.js, verified mt#4632), and they must resolve
+  // standalone — `eslint-rules/no-unregistered-minsky-env-var.js:107` warns
+  // when it cannot read the env-var registry, which is exactly the path that
+  // must not itself depend on a package resolving.
+  {
+    files: ["eslint-rules/**"],
+    rules: {
+      "custom/prefer-loggable-error-summary": "off",
     },
   },
 ];

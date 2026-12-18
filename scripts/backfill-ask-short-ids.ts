@@ -42,11 +42,17 @@
  */
 
 import "reflect-metadata";
+import { bootstrapDb } from "./lib/backfill-common";
+import {
+  planShortIdBackfill,
+  type ShortIdAssignment,
+  type ShortIdBackfillPlan,
+} from "./lib/short-id-backfill";
 import { and, eq, isNull } from "drizzle-orm";
 
-import { nextShortId } from "@minsky/domain/utils/short-id";
 import { asksTable } from "@minsky/domain/storage/schemas/ask-schema";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Pure planning logic — unit-testable without a DB (asks-short-id-backfill
@@ -61,110 +67,21 @@ export interface BackfillCandidateRow {
 }
 
 /** One planned `id -> ask#N` assignment. */
-export interface PlannedAssignment {
-  id: string;
-  shortId: string;
-}
+export type PlannedAssignment = ShortIdAssignment<"id">;
 
-export interface BackfillPlan {
-  /** Assignments to apply, in the order they should be written. */
-  assignments: PlannedAssignment[];
-  /** Rows that already had a short_id and are left untouched (idempotent skip). */
-  alreadyAssigned: number;
-  /** Total rows considered. */
-  total: number;
-}
-
-function toTimeMs(value: string | Date): number {
-  const t = value instanceof Date ? value.getTime() : new Date(value).getTime();
-  // Malformed/unparseable timestamps sort last (Number.MAX_SAFE_INTEGER)
-  // rather than crashing or silently sorting first — defensive against a
-  // corrupt row without letting it jump the queue.
-  return Number.isFinite(t) ? t : Number.MAX_SAFE_INTEGER;
-}
+export type BackfillPlan = ShortIdBackfillPlan<"id">;
 
 /**
  * Plan `ask#N` assignments for every row lacking a short_id, oldest-first by
- * `createdAt`. Pure — no I/O, no randomness — so the same input always
- * produces the same plan, and the plan can be unit-tested directly.
- *
- * Idempotent by construction: rows that already carry a `shortId` are
- * excluded from `assignments` entirely (counted only in `alreadyAssigned`),
- * so re-planning over a partially-backfilled table only proposes the
- * remaining gaps.
+ * `createdAt`. Delegates to the shared planner in `scripts/lib/short-id-backfill.ts`.
  */
 export function planBackfillAssignments(rows: BackfillCandidateRow[]): BackfillPlan {
-  const total = rows.length;
-  const withShortId = rows.filter((r) => !!r.shortId);
-  const missing = rows.filter((r) => !r.shortId);
-
-  const sorted = [...missing].sort((a, b) => toTimeMs(a.createdAt) - toTimeMs(b.createdAt));
-
-  // Seed the live-id set with everything already assigned so the first
-  // proposed id in this batch never collides with a short_id minted by
-  // create() (e.g. a new ask created after migration-deploy but before this
-  // script ran). Grows as each assignment is planned so ids stay monotonic
-  // and unique WITHIN the batch too.
-  let liveIds: string[] = withShortId
-    .map((r) => r.shortId)
-    .filter((s): s is string => typeof s === "string");
-
-  const assignments: PlannedAssignment[] = [];
-  for (const row of sorted) {
-    const next = nextShortId("ask", liveIds, []);
-    assignments.push({ id: row.id, shortId: next });
-    liveIds = [...liveIds, next];
-  }
-
-  return { assignments, alreadyAssigned: withShortId.length, total };
+  return planShortIdBackfill(rows, "ask", "id");
 }
 
 // ---------------------------------------------------------------------------
-// DB bootstrap + execution
+// DB execution
 // ---------------------------------------------------------------------------
-
-async function bootstrapDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-
-  // Duck-typed guard (PR #2110 R1), not `instanceof PersistenceProvider`: an
-  // `instanceof` check against a class pulled in via a dynamic `import()` can
-  // false-negative when the resolved object was constructed from a
-  // DIFFERENT instance of the same module (dual-package hazard) — the check
-  // then silently rejects a perfectly valid provider. Check for the actual
-  // capability/method this script needs instead, matching the established
-  // pattern used across the cockpit DB-access sites (e.g.
-  // src/cockpit/db-providers.ts, src/cockpit/widgets/attention.ts,
-  // scripts/smoke-transcript-watcher.ts).
-  interface SqlCapablePersistence {
-    getDatabaseConnection: () => Promise<PostgresJsDatabase | null>;
-  }
-  const isSqlCapablePersistence = (p: unknown): p is SqlCapablePersistence =>
-    !!p &&
-    !!(p as { capabilities?: { sql?: boolean } }).capabilities?.sql &&
-    typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
-
-  if (!isSqlCapablePersistence(persistence)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
-  return connection;
-}
 
 async function fetchAllAskRows(db: PostgresJsDatabase): Promise<BackfillCandidateRow[]> {
   const rows = await db
@@ -252,9 +169,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((err) => {
-    console.error(
-      `backfill-ask-short-ids failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    console.error(`backfill-ask-short-ids failed: ${getLoggableErrorSummary(err)}`);
     process.exit(1);
   });
 }

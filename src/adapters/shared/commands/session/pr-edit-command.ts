@@ -13,9 +13,11 @@ import {
   SessionConflictError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { type SessionCommandDependencies, type LazySessionDeps } from "./types";
+import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
 import { sessionPrEditCommandParams } from "./session-parameters";
 import { sessionPrEdit } from "@minsky/domain/session/commands/pr-subcommands";
 import { composeConventionalTitle } from "./pr-conventional-title";
@@ -124,31 +126,8 @@ export async function executeSessionPrEdit(
   }
 
   try {
-    let workingDirectory = process.cwd();
+    const workingDirectory = await resolveMcpWorkingDirectory(deps, params, context);
     const interfaceType = context.interface as "cli" | "mcp";
-
-    if (interfaceType === "mcp") {
-      let sessionId = params.sessionId;
-      if (!sessionId && params.task) {
-        const { resolveSessionContextWithFeedback } = await import(
-          "@minsky/domain/session/session-context-resolver"
-        );
-        const resolvedContext = await resolveSessionContextWithFeedback({
-          task: params.task,
-          repo: params.repo,
-          sessionProvider: deps.sessionProvider,
-          allowAutoDetection: false,
-        });
-        sessionId = resolvedContext.sessionId;
-      }
-
-      if (sessionId) {
-        const sessionRecord = await deps.sessionProvider.getSession(sessionId);
-        if (sessionRecord) {
-          workingDirectory = await deps.sessionProvider.getRepoPath(sessionRecord);
-        }
-      }
-    }
 
     let finalTitle: string | undefined = params.title;
     let titleScopeDropped = false;
@@ -197,7 +176,7 @@ export async function executeSessionPrEdit(
           }
           log.debug("session.pr.edit: session resolution failed; falling back to caller task", {
             task: params.task,
-            error: getErrorMessage(err),
+            error: getLoggableErrorSummary(err),
           });
         }
 
@@ -304,7 +283,7 @@ export function createSessionPrEditCommand(
       } catch (error) {
         log.debug(`Error in session.pr.edit`, {
           params,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
           stack: error instanceof Error ? error.stack : undefined,
         });
         throw error;

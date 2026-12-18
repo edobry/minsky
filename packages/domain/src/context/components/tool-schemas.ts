@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 import { createToolSimilarityService } from "../../tools/similarity/tool-similarity-service";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "../../errors/index";
 
 type JsonSchema = {
   type?: string;
@@ -161,6 +162,22 @@ export const ToolSchemasComponent: ContextComponent = {
           const relevantTools = await toolSimilarityService.findRelevantTools({
             query: userQuery as string,
             limit: 20, // Configurable limit - default reduces from 50+ to 20 tools
+            // Minimum SIMILARITY, higher is more similar (mt#4805) — a cosine
+            // similarity when the embeddings backend answers, and on the
+            // fallback backends' own scales otherwise, per
+            // `SimilarityItem.score`. The
+            // comment below has always described this intent; before mt#4805 the
+            // value was compared against an L2 DISTANCE instead, where 0.1 means
+            // a near-duplicate (cosine > 0.995) — so the filter could not fire
+            // and dropped nothing. Measured: over `tool_embeddings` the closest
+            // any two tool texts get is d = 0.1600, and a real query's nearest
+            // tool sat at d = 0.8298.
+            //
+            // 0.1 is kept, and is still permissive: the same query's converted
+            // similarities ran 0.66 to 0.41, all well above it. It is a floor
+            // against genuine noise, not a relevance cut. Raising it needs a
+            // distribution measured over many queries rather than one — that is
+            // mt#450's question, not this call site's.
             threshold: 0.1, // Low threshold to be inclusive while still filtering
           });
 
@@ -209,7 +226,7 @@ export const ToolSchemasComponent: ContextComponent = {
           filteredBy = "user-query";
         } catch (error) {
           log.warn(
-            `Failed to apply query-aware tool filtering, falling back to all tools: ${error instanceof Error ? error.message : String(error)}`
+            `Failed to apply query-aware tool filtering, falling back to all tools: ${getLoggableErrorSummary(error)}`
           );
           // Fall back to including all tools if filtering fails
           shouldFilterByQuery = false;
@@ -278,7 +295,7 @@ export const ToolSchemasComponent: ContextComponent = {
       };
     } catch (error) {
       log.warn(
-        `Failed to load tool schemas via template system: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to load tool schemas via template system: ${getLoggableErrorSummary(error)}`
       );
       return {
         toolSchemas: {},
@@ -363,12 +380,6 @@ ${JSON.stringify(cleanToolSchemas, null, 2)}`;
         queryUsed: inputs.queryUsed,
       },
     };
-  },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const gatheredInputs = await this.gatherInputs(input);
-    return this.render(gatheredInputs, input);
   },
 };
 

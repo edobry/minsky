@@ -10,6 +10,7 @@ import { existsSync, statSync, openSync, readSync, closeSync, mkdirSync } from "
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
+import { projectStateKey } from "@minsky/shared/calibration-review-store-paths";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { inArray } from "drizzle-orm";
 import { guardEventsTable, type GuardEventInsert } from "../storage/schemas/guard-events-schema";
@@ -17,6 +18,7 @@ import { conversationRunStateTable } from "../storage/schemas/conversation-run-s
 import { GUARD_EVENT_STREAM_SOURCES, type GuardEventStreamSource } from "./stream-sources";
 import { HWM_STATE_FILENAME, readHwmState, writeHwmState } from "./hwm-store";
 import { foldFireLogRowsIntoRollup } from "./fire-log-rollup";
+import { chunk } from "../utils/chunk";
 import type { GuardEventsIngestDeps, GuardEventInsertRow } from "./ingest-service";
 
 /** Batched inserts are chunked so one sweep tick never issues a single
@@ -31,7 +33,10 @@ export function resolveStateDir(env: NodeJS.ProcessEnv = process.env): string {
 
 /**
  * Ascend from `startDir` looking for a `.minsky` directory — the repo-root
- * signal every `location: "repo"` stream source is relative to. Mirrors
+ * signal. Since mt#4816 no stream is relative to it (the `location: "repo"`
+ * kind is retired); it survives because `projectStateKey` hashes it, so it is
+ * what separates one managed project's calibration records from another's.
+ * Mirrors
  * `findRepoRoot` (`src/cockpit/web-dist.ts`) in shape, but keyed on `.minsky`
  * rather than `src/cockpit/web` since `packages/domain` must not depend on
  * `src/` (layering: domain has no adapter-layer imports). Falls back to
@@ -50,13 +55,30 @@ export function resolveRepoRoot(startDir: string = process.cwd()): string {
   return startDir;
 }
 
+// The project key (mt#4748 SC1) is defined once in `@minsky/shared`; the hook writer
+// (`.minsky/hooks/dispatcher.ts`) imports the same function, so this sweep finds what
+// the hook wrote. Re-exported under its historical name for existing importers.
+export { projectStateKey };
+
 export function resolveStreamPath(
   source: GuardEventStreamSource,
   roots: { repoRoot: string; stateDir: string }
 ): string {
-  return source.location === "repo"
-    ? join(roots.repoRoot, source.relativePath)
-    : join(roots.stateDir, source.relativePath);
+  // mt#4816: the `location === "repo"` branch that stood here is GONE, together with the
+  // `"repo"` member of `GuardEventStreamLocation` — `subagent-model-mismatch` was the last row
+  // declaring it, and re-introducing one is now a type error rather than a grep's problem.
+  // `roots.repoRoot` is still load-bearing below: it is the project key's input.
+  //
+  // mt#4748: calibration/evaluation streams are project-keyed within the
+  // shared state dir (see `projectStateKey` above). Every OTHER state-dir
+  // family (fire-log, guard-health-log, two-strikes, …) stays flat/global —
+  // those are deliberately cross-project observability streams, not a repo-
+  // scoped buffer, and project-scoping them is explicitly out of this task's
+  // scope (mt#4748 spec's `project_id` schema-work carve-out).
+  if (source.family === "calibration" || source.family === "evaluation") {
+    return join(roots.stateDir, "projects", projectStateKey(roots.repoRoot), source.relativePath);
+  }
+  return join(roots.stateDir, source.relativePath);
 }
 
 function realReadTail(path: string, fromByte: number): { size: number; content: string } | null {
@@ -81,12 +103,6 @@ function realReadTail(path: string, fromByte: number): { size: number; content: 
 function realReadWhole(path: string): string | null {
   if (!existsSync(path)) return null;
   return readFileSync(path, "utf-8").toString();
-}
-
-function chunk<T>(items: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
 }
 
 /**

@@ -97,7 +97,7 @@ import type { ReviewerConfig } from "./config";
 import { parsePositiveIntEnv } from "./config";
 import { createOctokit, getAppIdentity } from "./github-client";
 import { githubAuthHealth } from "./auth-health";
-import { runReview } from "./review-worker";
+import { runReview, type RunReviewDeps } from "./review-worker";
 import { decideRouting, extractTierFromPRBody } from "./tier-routing";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerDb } from "./db/client";
@@ -112,16 +112,37 @@ import { log } from "./logger";
 import { extractPgErrorContext } from "./webhook-events";
 import { DomainAskEmitter, makeContainerAskRepoProvider, type AskEmitter } from "./ask-emitter";
 import { buildAlertSink, loadAlertSinkConfig, type AlertSink } from "./alert-sink";
-import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import {
+  buildReviewDomainDeps,
+  type DomainServices,
+  type ReviewDomainDeps,
+} from "./domain-container";
+import {
+  resolveRepoTargets,
+  defaultGetInstallationCoverage,
+  type RepoTarget,
+  type GetInstallationCoverageFn,
+} from "./sweeper-repo-targets";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Public configuration interface
 // ---------------------------------------------------------------------------
 
 export interface SweeperConfig {
-  /** Owner of the target GitHub repo (default: "edobry"). */
+  /**
+   * Owner of the EXPLICIT-OVERRIDE / fallback target repo (default: "edobry").
+   *
+   * mt#4759: this is no longer necessarily THE target — when neither
+   * `SWEEPER_REPO_OWNER` nor `SWEEPER_REPO_NAME` is set (both `*Defaulted`
+   * flags true), `runSweep` resolves the actual target SET from the reviewer
+   * App's installation coverage instead, and this field is used only as the
+   * fail-safe fallback pair if that resolution fails. When either env var
+   * IS set, this field (paired with `repo`) remains THE sole target, exactly
+   * as before mt#4759 — see `sweeper-repo-targets.ts`.
+   */
   owner: string;
-  /** Name of the target GitHub repo (default: "minsky"). */
+  /** Name of the EXPLICIT-OVERRIDE / fallback target repo (default: "minsky"). See `owner`. */
   repo: string;
   /** Sweep interval in milliseconds. */
   intervalMs: number;
@@ -190,6 +211,14 @@ export interface MissingReviewPR {
   authorLogin: string;
   /** Human-readable reason (e.g. "no review by bot" or "commit_id mismatch"). */
   reason: "no_review_by_bot" | "commit_id_mismatch";
+  /**
+   * Owner/repo this PR belongs to (mt#4759 — multi-repo sweep). Carried on
+   * every entry, rather than assumed from a single outer-scope pair, so a
+   * pooled `missing` list spanning several repos can still be routed to the
+   * correct marker/circuit-breaker lookups and the correct retrigger call.
+   */
+  owner: string;
+  repo: string;
 }
 
 /** Summary of a single sweep cycle. */
@@ -282,6 +311,8 @@ export async function detectMissingReview(
       headSha,
       authorLogin,
       reason: "no_review_by_bot",
+      owner,
+      repo,
     };
   }
 
@@ -294,6 +325,8 @@ export async function detectMissingReview(
       headSha,
       authorLogin,
       reason: "commit_id_mismatch",
+      owner,
+      repo,
     };
   }
 
@@ -310,6 +343,24 @@ export async function detectMissingReview(
 export type RunReviewFn = typeof runReview;
 
 /**
+ * The `ReviewDomainDeps` keys a retrigger reports as missing (mt#4998).
+ *
+ * Every key of the type, deliberately: they all originate from the same
+ * `DomainServices` boot, so in production they are present or absent together,
+ * and enumerating the type rather than the two observed symptoms means a key
+ * added to `ReviewDomainDeps` later is covered without a second edit here.
+ * `satisfies` pins it to the type, so dropping a key from `ReviewDomainDeps`
+ * fails the build rather than silently narrowing this check.
+ */
+const MISSING_DOMAIN_DEP_KEYS = [
+  "taskService",
+  "persistenceProvider",
+  "memoryLookup",
+  "askLookup",
+  "sessionLookup",
+] as const satisfies readonly (keyof ReviewDomainDeps)[];
+
+/**
  * Retrigger a review for a missed PR by calling runReview directly.
  *
  * Uses a synthesized delivery ID ("sweeper-{timestamp}") in the log since
@@ -317,6 +368,23 @@ export type RunReviewFn = typeof runReview;
  *
  * Errors from runReview are logged as warnings but do not propagate — the
  * sweeper is a best-effort safety net, not a hard guarantee.
+ *
+ * ## mt#4998: this review gets the SAME domain context a webhook review gets
+ *
+ * `reviewDomainDeps` is forwarded so a retriggered review resolves its tier and
+ * its bound task spec exactly as the webhook path does. Before mt#4998 only
+ * `{ db }` was passed, so every sweeper-initiated review posted `Tier: unknown`
+ * with an empty `specVerification` array — a strictly weaker review than the one
+ * a webhook would have produced for the same commit, with nothing in the output
+ * saying so.
+ *
+ * This does NOT contradict `runSweep`'s deliberate use of
+ * `extractTierFromPRBody` over `resolveTier`. That decision is about the SCAN
+ * phase, which touches every open PR and would pay 1-3s per PR for an MCP
+ * round-trip. This is the REVIEW phase for a single PR the scan already
+ * selected — bounded by `SWEEP_CONCURRENCY` (1) and by how many reviews are
+ * actually missing (typically 0-2), against a review that itself runs for
+ * minutes. The two answer different questions and have different budgets.
  */
 export async function retriggerViaRunReview(
   config: ReviewerConfig,
@@ -324,7 +392,8 @@ export async function retriggerViaRunReview(
   repo: string,
   pr: MissingReviewPR,
   runReviewFn: RunReviewFn = runReview,
-  db?: ReviewerDb
+  db?: ReviewerDb,
+  reviewDomainDeps?: ReviewDomainDeps
 ): Promise<void> {
   const deliveryId = `sweeper-${Date.now()}`;
   log.info("sweeper.retrigger_start", {
@@ -336,6 +405,50 @@ export async function retriggerViaRunReview(
     repo,
   });
 
+  // mt#4998 SC3: a review that runs without its domain context is a WEAKER
+  // review, not a failed one — it posts `Tier: unknown` and an empty
+  // `specVerification` and otherwise looks normal. That is precisely why the
+  // original omission survived in production unnoticed. Name the missing deps
+  // on a distinct event so a degraded retrigger is greppable rather than
+  // inferred from the review body, and so this cannot silently regress if a
+  // future caller stops threading them.
+  const missingDomainDeps = MISSING_DOMAIN_DEP_KEYS.filter(
+    (key) => reviewDomainDeps?.[key] == null
+  );
+
+  // PR #3645 R1 (non-blocking, adopted): a dep can be PRESENT and still not
+  // work, and the null check above cannot see that. `resolveTier`'s
+  // ProvenanceService lookup requires SQL capability, so a persistence provider
+  // reporting `capabilities.sql !== true` produces `Tier: unknown` exactly as a
+  // null one does — the same silent degradation this event exists to surface,
+  // one layer down. Reported in its own field rather than folded into
+  // `missingDomainDeps` because the remedy differs: a null dep is a wiring bug,
+  // a capability-degraded one is a provider or configuration choice.
+  const capabilityDegradedDeps: string[] = [];
+  const provider = reviewDomainDeps?.persistenceProvider;
+  if (provider != null && provider.capabilities?.sql !== true) {
+    capabilityDegradedDeps.push("persistenceProvider:no-sql-capability");
+  }
+
+  if (missingDomainDeps.length > 0 || capabilityDegradedDeps.length > 0) {
+    const degraded = [...missingDomainDeps, ...capabilityDegradedDeps];
+    log.warn("sweeper.retrigger_degraded_context", {
+      event: "sweeper.retrigger_degraded_context",
+      deliveryId,
+      pr: pr.number,
+      headSha: pr.headSha,
+      owner,
+      repo,
+      missingDomainDeps,
+      capabilityDegradedDeps,
+      message:
+        `Sweeper retrigger for PR #${pr.number} is running WITHOUT ` +
+        `${degraded.join(", ")}. This review will be weaker than an ` +
+        "equivalent webhook-initiated one (no tier resolution and/or no bound-task " +
+        "spec verification). Expected only on a DB-less or degraded boot; see mt#4998.",
+    });
+  }
+
   try {
     const result = await runReviewFn(
       config,
@@ -345,7 +458,10 @@ export async function retriggerViaRunReview(
       pr.authorLogin,
       deliveryId,
       pr.headSha,
-      db !== undefined ? { db } : undefined
+      {
+        ...(db !== undefined ? { db } : {}),
+        ...(reviewDomainDeps ?? {}),
+      } satisfies RunReviewDeps
     );
     log.info("sweeper.retrigger_success", {
       event: "sweeper.retrigger_success",
@@ -376,6 +492,16 @@ export interface SweeperDeps {
   botLogin: string;
   /** Optional runReview override for tests. Defaults to the real runReview. */
   runReviewFn?: RunReviewFn;
+  /**
+   * Domain-context deps forwarded to `runReview` on a retrigger (mt#4998).
+   *
+   * Built by `buildReviewDomainDeps` from the booted container and threaded
+   * through `startSweeper`. When absent (no container, or a test that doesn't
+   * need it) a retriggered review still runs — it just resolves no tier and no
+   * bound-task spec, which is the degradation mt#4998 exists to stop being
+   * silent. NOT a test seam: production must populate this.
+   */
+  reviewDomainDeps?: ReviewDomainDeps;
   /**
    * Optional DB instance for in-flight marker integration (mt#1907).
    * When absent, marker lookup is skipped (graceful degradation for tests
@@ -410,6 +536,13 @@ export interface SweeperDeps {
    * `null`/absent when no sink is configured (opt-in).
    */
   alertSink?: AlertSink | null;
+  /**
+   * Optional override for the installation-coverage repo-target lookup
+   * (mt#4759). When present, replaces `defaultGetInstallationCoverage`'s
+   * real network call — injected in tests to exercise the multi-repo,
+   * `selection: "all"`, and coverage-call-failure branches hermetically.
+   */
+  getInstallationCoverage?: GetInstallationCoverageFn;
 }
 
 /**
@@ -422,11 +555,14 @@ export async function buildSweeperDeps(
   config: ReviewerConfig,
   db?: ReviewerDb,
   askEmitter?: AskEmitter,
-  alertSink?: AlertSink | null
+  alertSink?: AlertSink | null,
+  // mt#4998: forwarded to runReview on every retrigger so a sweeper-initiated
+  // review resolves the same tier and bound-task spec a webhook one does.
+  reviewDomainDeps?: ReviewDomainDeps
 ): Promise<SweeperDeps> {
   const octokit = await createOctokit(config);
   const botIdentity = await getAppIdentity(config);
-  return { octokit, botLogin: botIdentity.login, db, askEmitter, alertSink };
+  return { octokit, botLogin: botIdentity.login, db, askEmitter, alertSink, reviewDomainDeps };
 }
 
 /**
@@ -486,18 +622,39 @@ export async function runSweep(
   depsOverride?: SweeperDeps
 ): Promise<SweepResult> {
   const startedAt = new Date().toISOString();
-  const { owner, repo } = sweeperConfig;
 
   const deps = depsOverride ?? (await buildSweeperDeps(config));
-  const { octokit, botLogin, runReviewFn, db, askEmitter, alertSink } = deps;
+  const { octokit, botLogin, runReviewFn, db, askEmitter, alertSink, reviewDomainDeps } = deps;
   const listOpenCircuitsFn = deps.listOpenCircuitsFn ?? listOpenCircuitsForPRs;
   const markCircuitAlertedFn = deps.markCircuitAlertedFn ?? markCircuitAlerted;
+
+  // mt#4759: resolve the repo TARGET SET rather than a single pair. An
+  // explicit SWEEPER_REPO_OWNER/SWEEPER_REPO_NAME override (either set)
+  // takes precedence and short-circuits with no network call — this is what
+  // keeps every existing single-repo test (and any real deployment that has
+  // configured these vars) byte-identical to pre-mt#4759 behavior. Absent an
+  // override, the set comes from the reviewer App's own installation
+  // coverage, with a fail-safe fallback to the single legacy pair on error —
+  // see sweeper-repo-targets.ts's module docblock.
+  const explicitTarget: RepoTarget | null =
+    sweeperConfig.ownerDefaulted && sweeperConfig.repoDefaulted
+      ? null
+      : { owner: sweeperConfig.owner, repo: sweeperConfig.repo };
+  const getInstallationCoverage =
+    deps.getInstallationCoverage ?? defaultGetInstallationCoverage(config);
+  const resolution = await resolveRepoTargets({
+    explicitTarget,
+    fallbackTarget: { owner: sweeperConfig.owner, repo: sweeperConfig.repo },
+    getInstallationCoverage,
+    logPrefix: "sweeper",
+  });
+  const targets = resolution.targets;
 
   log.info("sweeper.cycle_start", {
     event: "sweeper.cycle_start",
     timestamp: startedAt,
-    owner,
-    repo,
+    targets: targets.map((t) => `${t.owner}/${t.repo}`),
+    repoTargetSource: resolution.source,
     botLogin,
   });
 
@@ -521,61 +678,69 @@ export async function runSweep(
     }
   }
 
-  // 1. List all open PRs.
-  const openPRs = await listOpenPRs(octokit, owner, repo);
-  // mt#2717 (reviewer R1 NB): listOpenPRs is the cycle's first auth-bearing
-  // GitHub call, so its success proves the App installation token authenticated.
-  // Record the success HERE — at the precise auth-bearing call — rather than
-  // after the whole cycle resolves, so a later internally-caught failure can't
-  // reset the shared auth-health streak on a partial-failure cycle.
-  githubAuthHealth.recordSuccess();
-  const prsScanned = openPRs.length;
-
-  // 2. Detect missing reviews, respecting tier routing.
+  // 1. For each target repo, list open PRs and detect missing reviews,
+  // respecting tier routing. Repos are swept SEQUENTIALLY (not in parallel)
+  // to preserve the mt#1969 sequential-retrigger invariant below — running
+  // multiple repos' cycles concurrently would reintroduce the same
+  // concurrent-retrigger contention that invariant exists to avoid.
+  let prsScanned = 0;
   const missing: MissingReviewPR[] = [];
 
-  for (const pr of openPRs) {
-    // Skip draft PRs — mirrors the webhook handler's skip_draft policy.
-    if (pr.draft) {
-      log.info("skip_draft_sweeper", {
-        event: "skip_draft_sweeper",
-        pr: pr.number,
+  for (const { owner, repo } of targets) {
+    const openPRs = await listOpenPRs(octokit, owner, repo);
+    // mt#2717 (reviewer R1 NB): listOpenPRs is the cycle's first auth-bearing
+    // GitHub call, so its success proves the App installation token authenticated.
+    // Record the success HERE — at the precise auth-bearing call — rather than
+    // after the whole cycle resolves, so a later internally-caught failure can't
+    // reset the shared auth-health streak on a partial-failure cycle.
+    githubAuthHealth.recordSuccess();
+    prsScanned += openPRs.length;
+
+    for (const pr of openPRs) {
+      // Skip draft PRs — mirrors the webhook handler's skip_draft policy.
+      if (pr.draft) {
+        log.info("skip_draft_sweeper", {
+          event: "skip_draft_sweeper",
+          pr: pr.number,
+          owner,
+          repo,
+        });
+        continue;
+      }
+
+      // Respect tier routing: skip PRs that decideRouting says to skip.
+      // We use extractTierFromPRBody here (not the full resolveTier fallback
+      // chain with MCP) because the sweeper is a lightweight background task —
+      // it should not add per-PR MCP round-trips. PRs with no body marker get
+      // the null tier → defaults to Tier 2 behavior. This matches the Sprint A
+      // fail-open policy for sweeper context.
+      const tier = extractTierFromPRBody(pr.body);
+      const routing = decideRouting(tier, config.tier2Enabled);
+      if (!routing.shouldReview) {
+        continue;
+      }
+
+      const detected = await detectMissingReview(
+        octokit,
         owner,
         repo,
-      });
-      continue;
-    }
+        pr.number,
+        pr.headSha,
+        botLogin,
+        pr.authorLogin
+      );
 
-    // Respect tier routing: skip PRs that decideRouting says to skip.
-    // We use extractTierFromPRBody here (not the full resolveTier fallback
-    // chain with MCP) because the sweeper is a lightweight background task —
-    // it should not add per-PR MCP round-trips. PRs with no body marker get
-    // the null tier → defaults to Tier 2 behavior. This matches the Sprint A
-    // fail-open policy for sweeper context.
-    const tier = extractTierFromPRBody(pr.body);
-    const routing = decideRouting(tier, config.tier2Enabled);
-    if (!routing.shouldReview) {
-      continue;
-    }
-
-    const detected = await detectMissingReview(
-      octokit,
-      owner,
-      repo,
-      pr.number,
-      pr.headSha,
-      botLogin,
-      pr.authorLogin
-    );
-
-    if (detected !== null) {
-      missing.push(detected);
-      log.warn("sweeper.missing_review", {
-        event: "sweeper.missing_review",
-        pr: detected.number,
-        headSha: detected.headSha,
-        reason: detected.reason,
-      });
+      if (detected !== null) {
+        missing.push(detected);
+        log.warn("sweeper.missing_review", {
+          event: "sweeper.missing_review",
+          pr: detected.number,
+          headSha: detected.headSha,
+          reason: detected.reason,
+          owner,
+          repo,
+        });
+      }
     }
   }
 
@@ -588,11 +753,16 @@ export async function runSweep(
     try {
       const markerLookup = await listActiveMarkersForPRs(
         db,
-        missing.map((m) => ({ owner, repo, prNumber: m.number, headSha: m.headSha }))
+        missing.map((m) => ({
+          owner: m.owner,
+          repo: m.repo,
+          prNumber: m.number,
+          headSha: m.headSha,
+        }))
       );
 
       filteredMissing = missing.filter((m) => {
-        const key = markerKey(owner, repo, m.number, m.headSha);
+        const key = markerKey(m.owner, m.repo, m.number, m.headSha);
         const marker = markerLookup.get(key);
         if (marker !== undefined) {
           log.info("sweeper.skipped_inflight", {
@@ -627,7 +797,12 @@ export async function runSweep(
     try {
       openCircuits = await listOpenCircuitsFn(
         db,
-        filteredMissing.map((m) => ({ owner, repo, prNumber: m.number, headSha: m.headSha }))
+        filteredMissing.map((m) => ({
+          owner: m.owner,
+          repo: m.repo,
+          prNumber: m.number,
+          headSha: m.headSha,
+        }))
       );
     } catch (circuitErr: unknown) {
       openCircuits = new Map();
@@ -644,7 +819,7 @@ export async function runSweep(
       // to mark the circuit `alerted`. See the dedup discussion below.
       const keptMissing: MissingReviewPR[] = [];
       for (const m of filteredMissing) {
-        const open = openCircuits.get(submissionFailureKey(owner, repo, m.number, m.headSha));
+        const open = openCircuits.get(submissionFailureKey(m.owner, m.repo, m.number, m.headSha));
         if (open === undefined) {
           keptMissing.push(m);
           continue;
@@ -701,20 +876,20 @@ export async function runSweep(
             alertSink?.notify(
               "error",
               `Reviewer circuit-breaker tripped — PR #${m.number}`,
-              `Reviewer review submission for ${owner}/${repo} PR #${m.number} @ ${m.headSha} keeps failing with a non-retryable error (${open.errorClass}, status ${open.lastStatus ?? "unknown"}) after ${open.consecutiveCount} attempts; the sweeper has stopped retriggering it. Operator action required (mt#2350 / mt#1596).`
+              `Reviewer review submission for ${m.owner}/${m.repo} PR #${m.number} @ ${m.headSha} keeps failing with a non-retryable error (${open.errorClass}, status ${open.lastStatus ?? "unknown"}) after ${open.consecutiveCount} attempts; the sweeper has stopped retriggering it. Operator action required (mt#2350 / mt#1596).`
             )
           ).catch((sinkErr: unknown) => {
             log.warn("sweeper.alert_sink_unhandled", {
               event: "sweeper.alert_sink_unhandled",
               pr: m.number,
               headSha: m.headSha,
-              error: sinkErr instanceof Error ? sinkErr.message : String(sinkErr),
+              error: getLoggableErrorSummary(sinkErr),
             });
           });
           const emitOutcome = askEmitter
             ? await askEmitter.emitCircuitBreakerAlert({
-                owner,
-                repo,
+                owner: m.owner,
+                repo: m.repo,
                 prNumber: m.number,
                 headSha: m.headSha,
                 errorClass: open.errorClass,
@@ -749,7 +924,9 @@ export async function runSweep(
     // Schedule each in the batch. retriggerViaRunReview never throws (it
     // catch-logs internally), so we can safely await all in parallel.
     await Promise.all(
-      batch.map((pr) => retriggerViaRunReview(config, owner, repo, pr, runReviewFn, db))
+      batch.map((pr) =>
+        retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps)
+      )
     );
     retriggeredCount += batch.length;
   }
@@ -803,7 +980,13 @@ export function startSweeper(
   config: ReviewerConfig,
   sweeperConfig: SweeperConfig,
   db?: ReviewerDb,
-  container?: AppContainerInterface,
+  // mt#4998: widened from `container?: AppContainerInterface`. The sweeper
+  // needs more than the container — a retriggered review must resolve its tier
+  // and bound-task spec, which takes `taskService` / `persistenceProvider` /
+  // the three short-id lookups. Passing the whole `DomainServices` keeps the
+  // container available for the Ask emitter below AND lets
+  // `buildReviewDomainDeps` assemble the review's context from one source.
+  domainServices?: DomainServices,
   // mt#2451: when the caller (server start) passes a pre-built sink, reuse that
   // single instance (shared with the /alert-test route). When omitted (existing
   // test callers), build one from env — preserving prior behavior.
@@ -879,7 +1062,13 @@ export function startSweeper(
   // container (the mt#2121 direct-domain-import path). When no container is
   // wired (DB-less / degraded boot), the emitter's repo provider returns null
   // and the sweeper falls back to log-only behavior.
-  const askEmitter = new DomainAskEmitter(makeContainerAskRepoProvider(container));
+  const askEmitter = new DomainAskEmitter(makeContainerAskRepoProvider(domainServices?.container));
+
+  // mt#4998: the review's domain context, assembled once and reused across
+  // sweep cycles. `{}` when no container booted — the sweeper still runs, and
+  // `retriggerViaRunReview` emits `sweeper.retrigger_degraded_context` naming
+  // what is missing rather than posting a quietly weaker review.
+  const reviewDomainDeps = buildReviewDomainDeps(domainServices);
 
   // mt#2364 / mt#1596 Phase 2: the external off-cockpit alert sink. Opt-in
   // (ALERT_SINK_TYPE); null when unset/off, in which case the sweeper falls back
@@ -917,7 +1106,7 @@ export function startSweeper(
     isSweeping = true;
     // Lazily build deps on first cycle; reuse on subsequent cycles.
     if (cachedDeps === null) {
-      cachedDeps = buildSweeperDeps(config, db, askEmitter, alertSink);
+      cachedDeps = buildSweeperDeps(config, db, askEmitter, alertSink, reviewDomainDeps);
     }
     cachedDeps
       .then((deps) => runSweep(config, sweeperConfig, deps))
@@ -963,7 +1152,7 @@ export function startSweeper(
     // templated into the rendered message text, not left as a JSON-only
     // attribute (Railway's log surface displays/searches only the rendered
     // message line — an attribute-only signal is invisible there).
-    const hasContainer = container !== undefined;
+    const hasContainer = domainServices !== undefined;
     const hasAlertSink = alertSink !== null;
     const degradedParts: string[] = [];
     if (!hasContainer) {

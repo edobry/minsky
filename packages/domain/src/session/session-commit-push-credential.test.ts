@@ -19,14 +19,15 @@ import { describe, test, expect, afterAll } from "bun:test";
 // Real FS imports below are required because we need a genuine git repository
 // for the integration tests to exercise the actual commit+push paths.
 /* eslint-disable custom/no-real-fs-in-tests */
-import { mkdtemp, rm, writeFile } from "fs/promises";
-import { tmpdir } from "os";
+import { rm } from "fs/promises";
 /* eslint-enable custom/no-real-fs-in-tests */
-import { join } from "path";
-import { execSync } from "child_process";
 import { sessionCommit, resolvePushCredential } from "./session-commands";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { SessionRecord } from "./types";
+import {
+  makeTmpDirtyGitRepo as makeSharedDirtyGitRepo,
+  addLocalRemote,
+} from "./test-utils/git-repo-fixtures";
 import type { TokenProvider } from "../auth/token-provider";
 
 // Shared expectation constants (template-literal pattern — single source of
@@ -37,6 +38,9 @@ const FALLBACK_REASON = "installation token exchange failed: 502";
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+const makeTmpDirtyGitRepo = (): Promise<string> =>
+  makeSharedDirtyGitRepo({ prefix: "minsky-push-credential-test-" });
 
 /** Explicit-mock TokenProvider stub (all interface methods defined). */
 function makeStubTokenProvider(opts: {
@@ -84,26 +88,6 @@ function makeSessionProvider(record: SessionRecord, workdir: string): FakeSessio
     initialSessions: [record],
     sessionWorkdir: workdir,
   });
-}
-
-/** Create a temp git repo with one initial commit and a staged pending change. */
-async function makeTmpDirtyGitRepo(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "minsky-push-credential-test-"));
-  execSync("git init", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.email test@example.com", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
-  execSync("git commit --allow-empty -m init", { cwd: dir, stdio: "ignore" });
-  await writeFile(join(dir, "pending.txt"), "pending change"); // eslint-disable-line custom/no-real-fs-in-tests
-  execSync("git add pending.txt", { cwd: dir, stdio: "ignore" });
-  return dir;
-}
-
-/** Bare-clone the repo as its own origin so push succeeds locally. */
-function addLocalRemote(repoDir: string): string {
-  const bareDir = `${repoDir}.bare`;
-  execSync(`git clone --bare "${repoDir}" "${bareDir}"`, { stdio: "ignore" });
-  execSync(`git remote add origin "${bareDir}"`, { cwd: repoDir, stdio: "ignore" });
-  return bareDir;
 }
 
 const tmpDirs: string[] = [];

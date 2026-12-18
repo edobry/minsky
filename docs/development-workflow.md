@@ -26,11 +26,11 @@ The pre-commit hooks run in a specific sequence, with each layer serving a disti
                       │ ✅ Formatting successful
 ┌─────────────────────▼───────────────────────────────────────┐
 │           2. 🧪 Fast checks only — NOT the full suite       │
-│  • The full unit suite is NOT run in pre-commit (mt#2716)   │
+│  • The full unit suite is NOT run in pre-commit             │
 │  • ~8300 tests ≈ 4.3 min: the "slow hook → --no-verify →    │
-│    worse than no hook" anti-pattern; it also never worked    │
-│    (old 120s timeout < honest suite; bun truncated it)      │
-│  • Full suite now runs in pre-push + CI (see §2 below)      │
+│    worse than no hook" anti-pattern; it would also false-  │
+│    pass (120s timeout < honest suite; bun truncates it)     │
+│  • Full suite runs in pre-push + CI (see §2 below)          │
 └─────────────────────┬───────────────────────────────────────┘
                       │ ✅ Fast checks passing
 ┌─────────────────────▼───────────────────────────────────────┐
@@ -67,32 +67,35 @@ The pre-commit hooks run in a specific sequence, with each layer serving a disti
 
 **Technology**: Prettier with project-specific configuration
 
-**Files affected**: `.ts`, `.js`, `.json`, `.md`
+Prettier covers `.ts`, `.tsx`, `.js`, `.json` and `.md` files.
 
 **Behavior**:
 
-- Automatically formats all staged files
+- Automatically formats matching staged files
 - Validates syntax during formatting
 - Fails if syntax errors prevent formatting
 - Changes are applied before commit
 
-**Configuration**: `.prettierrc` and `package.json`
+The staged file patterns live in [`.lintstagedrc.json`](../.lintstagedrc.json). The repository-wide commands in [`package.json`](../package.json) use the same [Prettier configuration](../.prettierrc.json).
+
+Keep the staged patterns disjoint. lint-staged runs the groups in parallel, with ESLint fixes before Prettier for TypeScript and JavaScript. Prettier 3.5.3 normally deletes the default cache on an uncached write. `format:staged` passes `--cache-location` without enabling caching so parallel writers leave the `format:check` cache alone. After upgrading Prettier or changing these commands, run `bun scripts/verify-staged-formatting.ts` to check this behavior in a temporary Git repository.
 
 ```bash
-# Manual execution
-bun run format
+bun run format:check  # Check formatting without rewriting files
+bun run format        # Apply Prettier fixes
+bun run format:all    # Apply Prettier fixes, then ESLint fixes
 ```
 
-#### 2. Test tiering — the full suite runs at pre-push + CI, not pre-commit (mt#2716)
+#### 2. Test tiering — the full suite runs at pre-push + CI, not pre-commit
 
 **Purpose**: Catch failing tests before code is shared, without taxing every commit.
 
 The full unit suite (~8300 tests, ~4.3 min) is deliberately NOT run in pre-commit.
 Running it on every commit is the well-documented "slow hook → developers
-`--no-verify` it → worse than no hook" anti-pattern; the old pre-commit full-suite
-step also never actually worked (its 120s `execAsync` timeout was shorter than the
-honest suite, and `bun test` 1.2.21 silently truncated it — exit 0, no completion
-summary — so it false-passed; see `docs/testing-patterns.md` and mt#2665). The suite
+`--no-verify` it → worse than no hook" anti-pattern; a pre-commit full-suite
+step would also false-pass (a 120s `execAsync` timeout is shorter than the
+honest suite, and `bun test` 1.2.21 silently truncates it — exit 0, no completion
+summary; see `docs/testing-patterns.md`). The suite
 is placed by cost, following common practice for large suites:
 
 - **Pre-commit** — fast static checks (format, type check, ESLint, secret scan,
@@ -104,7 +107,7 @@ is placed by cost, following common practice for large suites:
   run can never pass. Escape hatch: `MINSKY_SKIP_PREPUSH_TESTS=1` (CI stays the
   authoritative gate and cannot be skipped this way).
 
-  **Change-scoped since mt#3562.** The main suite is selected with bun's
+  **Change-scoped.** The main suite is selected with bun's
   `--changed=<merge-base with origin/main>` rather than run whole, so a push costs time
   proportional to its diff. Selection is graph-derived — bun walks the import graph and
   picks every test file transitively depending on a changed file, not just
@@ -138,8 +141,11 @@ is placed by cost, following common practice for large suites:
   `src/mcp` + hooks), with the same fail-closed gate.
 
 ```bash
-# Full truncation-safe suite locally (what pre-push runs)
-bun scripts/run-tests-gated.ts
+# Reproduce the checks selected by the pre-push hook
+bun run test:all
+
+# Run all main and isolated MCP tests regardless of the diff
+MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all
 
 # Main suite only (src/mcp excluded) / isolated src/mcp
 bun run test
@@ -195,7 +201,7 @@ bun run lint:fix
 
 ```bash
 # Manual execution
-bun test src/eslint-rules/fixtures-test.test.js --timeout=5000
+bun test eslint-rules/fixtures-test.test.js --timeout=5000
 ```
 
 #### 5. Secret Scanning Layer
@@ -238,8 +244,11 @@ bun install
 brew install gitleaks  # macOS
 
 # Daily development
-bun test                    # Run unit tests
-bun run test:integration   # Run integration tests (manual)
+bun run test:all          # Run the pre-push checks for this diff
+bun run test:components   # Run Cockpit web tests
+bun run typecheck         # Check the root and Cockpit web projects
+bun lint:tests            # Run the CI placeholder check
+bun run test:integration  # Run integration tests (manual)
 bun run lint              # Check code quality
 bun run lint:fix          # Fix auto-fixable issues
 bun run format            # Format code
@@ -269,9 +278,9 @@ git commit -m "feat: add new feature"
 git commit --no-verify -m "emergency commit"
 
 # Better: Fix the specific issue
-bun run format  # Fix formatting
-bun test       # Fix test failures
-bun run lint   # Fix linting issues
+bun run format    # Fix formatting
+bun run test:all  # Verify test fixes
+bun run lint      # Check linting
 ```
 
 ## Test Organization
@@ -296,9 +305,9 @@ Test Categories:
 
 ### Test Configuration
 
-**Unit Tests** (`bun test` — the full suite):
+**Unit Tests** (`bun run test:all` selects tests based on the diff):
 
-- Full suite ≈ 8300 tests (~4.3 min); **NOT run on every commit** (mt#2716)
+- Run `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all` for the full main and isolated MCP suites
 - Mock all external dependencies
 - No real filesystem operations
 - No real network requests
@@ -334,8 +343,8 @@ Test Categories:
 **Solutions**:
 
 ```bash
-# Check specific file syntax
-bun run format --check
+# Check formatting and locate syntax errors
+bun run prettier --check "**/*.{ts,tsx,js,json,md}"
 
 # Fix syntax errors manually
 # Then retry commit
@@ -343,7 +352,7 @@ bun run format --check
 
 #### Test Failures
 
-**Symptom**: Pre-push (or CI) fails at the test step (mt#2716: the full suite runs at pre-push, not pre-commit)
+**Symptom**: Pre-push (or CI) fails at the test step (the full suite runs at pre-push, not pre-commit)
 
 **Common Causes**:
 
@@ -412,7 +421,7 @@ gitleaks protect --staged --source .
 
 The pre-commit hooks are optimized for fast execution:
 
-- **Full unit suite deferred**: pre-commit runs no full unit suite (mt#2716); it lives at pre-push + CI
+- **Full unit suite deferred**: pre-commit runs no full unit suite; it lives at pre-push + CI
 - **Incremental linting**: Only staged files are linted
 - **Fast static checks**: type-check + lint + repo-integrity guards, not the ~4.3-min suite
 - **Smart caching**: Leverages Bun's caching capabilities
@@ -424,7 +433,7 @@ The pre-commit hooks are optimized for fast execution:
 - ESLint validation: a few seconds
 - ESLint rule tests: < 1 second
 - Secret scanning: < 1 second
-- Full unit suite: NOT run here — see pre-push (mt#2716)
+- Full unit suite: NOT run here — see pre-push
 
 **Total pre-commit time**: seconds, not minutes (the full suite no longer runs at commit time)
 
@@ -434,26 +443,14 @@ The pre-commit hooks are optimized for fast execution:
 
 - **`.husky/pre-commit`**: Main pre-commit script
 - **`package.json`**: Test and script definitions
-- **`.prettierrc`**: Code formatting configuration
+- **`.prettierrc.json`**: Code formatting configuration
+- **`.lintstagedrc.json`**: Staged file patterns and commands
 - **`eslint.config.js`**: Linting rules and configuration
 - **`.gitleaks.toml`**: Secret scanning configuration
 
-### Key Configuration Sections
+### Local test quality check
 
-**package.json scripts**:
-
-```json
-{
-  "scripts": {
-    "test": "bun test --timeout=15000",
-    "test:integration": "RUN_INTEGRATION_TESTS=1 bun test --timeout=30000",
-    "lint": "eslint . --quiet",
-    "lint:fix": "eslint . --fix",
-    "format": "prettier --write \"**/*.{ts,js,json,md}\"",
-    "secrets:scan": "gitleaks detect --source ."
-  }
-}
-```
+Run `bun lint:tests` from the repository root to reproduce CI's **Prevent Placeholder Tests** check. It scans tracked and untracked, non-ignored `.test.ts`, `.test.tsx` and `.test.js` files for placeholder assertions and comments. Each match includes the file and line number.
 
 ## Benefits and Impact
 

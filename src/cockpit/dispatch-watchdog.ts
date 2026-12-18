@@ -72,6 +72,7 @@
  * @see mt#1735 packages/domain/src/storage/schemas/subagent-invocations-schema.ts
  * @see mt#2092 packages/domain/src/events/query.ts — the system_events substrate
  */
+import { hasRawSqlConnection } from "@minsky/domain/persistence/types";
 import * as fs from "fs";
 import * as path from "path";
 import { getStateDir, atomicWriteJSON } from "./lifecycle";
@@ -79,6 +80,7 @@ import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
 import { resolveLastPresenceActivityAtMs } from "@minsky/domain/session/presence-activity";
 import { resolveLastWorkspaceMtimeAtMs } from "@minsky/domain/session/workspace-activity";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -625,7 +627,7 @@ export function writeDispatchWatchdogCache(
     return true;
   } catch (err) {
     log.warn("dispatch-watchdog: failed to write cache", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
     });
     return false;
   }
@@ -643,14 +645,9 @@ export async function buildRealDispatchWatchdogDeps(): Promise<DispatchWatchdogD
 
   const svc = await getSharedPersistenceService();
   const provider = svc.getProvider();
-  const getRawSql =
-    "getRawSqlConnection" in provider &&
-    typeof (provider as { getRawSqlConnection?: unknown }).getRawSqlConnection === "function"
-      ? (provider as { getRawSqlConnection: () => Promise<unknown> }).getRawSqlConnection.bind(
-          provider
-        )
-      : null;
-  if (!getRawSql) return null;
+  // Capability + the optional accessor, via the one guard (mt#4543).
+  if (!hasRawSqlConnection(provider)) return null;
+  const getRawSql = provider.getRawSqlConnection.bind(provider);
 
   const sql = (await getRawSql()) as
     | { unsafe: (query: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>> }
@@ -789,7 +786,7 @@ export function parsePullRequestOpenState(
     log.warn(
       "dispatch-watchdog: unparseable pull_request JSON — treating as evidence of an " +
         "existing PR (state unknown) rather than degrading to no-evidence",
-      { subagentSessionId, error: err instanceof Error ? err.message : String(err) }
+      { subagentSessionId, error: getLoggableErrorSummary(err) }
     );
     return true;
   }
@@ -832,7 +829,7 @@ export async function refreshDispatchWatchdogCache(
   } catch (err) {
     DispatchWatchdogSweepTracker.getInstance().recordError(nowMs);
     log.warn("dispatch-watchdog: refresh failed", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
     });
     return false;
   }

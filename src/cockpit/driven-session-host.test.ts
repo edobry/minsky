@@ -21,6 +21,7 @@ import {
   sendDrivenSessionInput,
   DRIVEN_OPERATOR_INPUT_EVENT_TYPE,
   stopDrivenSession,
+  markDrivenSessionCrashedByPid,
   buildDrivenSessionArgs,
   buildResumeSessionArgs,
   resumeDrivenSession,
@@ -75,6 +76,23 @@ class FakeClaudeProcess extends EventEmitter implements ProcessLike {
   /** Simulate the child process exiting. */
   exit(code: number | null, signal: NodeJS.Signals | null = null): void {
     this.emit("exit", code, signal);
+  }
+}
+
+/** A minimal fake process double with a CALLER-CHOSEN pid (mt#4943 SC3c) —
+ * `FakeClaudeProcess.pid` is a fixed literal, so distinguishing multiple
+ * records by pid needs a separate double. */
+class FakePidProcess extends EventEmitter implements ProcessLike {
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly stdin = new PassThrough();
+
+  constructor(readonly pid: number) {
+    super();
+  }
+
+  kill(): boolean {
+    return true;
   }
 }
 
@@ -185,7 +203,16 @@ describe("startDrivenSession — spawns with the documented flags", () => {
     expect(configIndex).toBeGreaterThanOrEqual(0);
 
     const parsed = JSON.parse(call.args[configIndex + 1] as string);
-    expect(Object.keys(parsed.mcpServers)).toEqual(["minsky"]);
+    // Assert the host's contract, not the exact server set: since mt#4239 the
+    // payload also INHERITS entries from the daemon checkout's real .mcp.json,
+    // so the full key list is a function of the machine running the tests (CI
+    // has none; an operator machine has `github`). Inheritance is covered with
+    // an injected reader in driven-session-mcp-config.test.ts; what the host
+    // owes is that `minsky` is provisioned and written LAST, so nothing
+    // inherited can shadow it (mt#5101).
+    const serverNames = Object.keys(parsed.mcpServers);
+    expect(serverNames).toContain("minsky");
+    expect(serverNames.at(-1)).toBe("minsky");
     // The server's --repo is the workspace the agent actually works in, so its
     // repo-scoped tools don't resolve against the operator's main checkout.
     expect(parsed.mcpServers.minsky.args).toContain(SCRATCH_CWD);
@@ -633,7 +660,7 @@ describe("sendDrivenSessionInput", () => {
       minskySessionId: null,
       status: "reconnecting",
       unrecoverableReason: null,
-      actuatorGeneration: 1,
+      driverGeneration: 1,
       startedAt: new Date().toISOString(),
     });
 
@@ -775,7 +802,7 @@ describe("no Agent SDK on the drive path", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. Actuator swap / resume-respawn (mt#3038 R1 deltas #2/#3/#5)
+// 7. Session driver swap / resume-respawn (mt#3038 R1 deltas #2/#3/#5)
 // ---------------------------------------------------------------------------
 
 describe("buildResumeSessionArgs", () => {
@@ -826,7 +853,7 @@ describe("resumeDrivenSession — replaces the dead record for the SAME localId"
         taskId: original.taskId,
         minskySessionId: original.minskySessionId,
         startedAt: original.startedAt,
-        actuatorGeneration: original.actuatorGeneration,
+        driverGeneration: original.driverGeneration,
       },
       spawnFn,
       registry,
@@ -834,7 +861,7 @@ describe("resumeDrivenSession — replaces the dead record for the SAME localId"
 
     expect(resumed.localId).toBe(original.localId);
     expect(resumed.harnessSessionId).toBe(RESUME_HARNESS_SESSION_ID);
-    expect(resumed.actuatorGeneration).toBe(1);
+    expect(resumed.driverGeneration).toBe(1);
     expect(resumed.status).toBe("spawned");
     expect(registry.get(original.localId)).toBe(resumed);
 
@@ -845,7 +872,7 @@ describe("resumeDrivenSession — replaces the dead record for the SAME localId"
   });
 
   test("mt#3377: a resume re-provisions the MCP config rather than dropping it", () => {
-    // The conversation is durable and the actuator is disposable — so a resume
+    // The conversation is durable and the session driver is disposable — so a resume
     // that forgot the servers would silently strip the whole MCP tool surface
     // at the first daemon restart, mid-conversation.
     const { spawnFn, calls } = makeFakeSpawnFn();
@@ -868,7 +895,7 @@ describe("resumeDrivenSession — replaces the dead record for the SAME localId"
         taskId: original.taskId,
         minskySessionId: original.minskySessionId,
         startedAt: original.startedAt,
-        actuatorGeneration: original.actuatorGeneration,
+        driverGeneration: original.driverGeneration,
       },
       spawnFn,
       registry,
@@ -880,7 +907,11 @@ describe("resumeDrivenSession — replaces the dead record for the SAME localId"
     expect(resumeArgs).toContain(STRICT_MCP_CONFIG_FLAG);
 
     const parsed = JSON.parse(resumeArgs[configIndex + 1] as string);
-    expect(Object.keys(parsed.mcpServers)).toEqual(["minsky"]);
+    // Same contract as the start-path test: `minsky` present and written last,
+    // never the exact set — that varies with the machine's .mcp.json (mt#4239).
+    const serverNames = Object.keys(parsed.mcpServers);
+    expect(serverNames).toContain("minsky");
+    expect(serverNames.at(-1)).toBe("minsky");
     expect(parsed.mcpServers.minsky.args).toContain(SCRATCH_CWD);
   });
 
@@ -898,7 +929,7 @@ describe("resumeDrivenSession — replaces the dead record for the SAME localId"
         taskId: null,
         minskySessionId: null,
         startedAt: new Date().toISOString(),
-        actuatorGeneration: 0,
+        driverGeneration: 0,
         model: "fable",
       },
       spawnFn,
@@ -922,7 +953,7 @@ describe("resumeDrivenSession — replaces the dead record for the SAME localId"
         taskId: null,
         minskySessionId: null,
         startedAt: new Date().toISOString(),
-        actuatorGeneration: 0,
+        driverGeneration: 0,
       },
       spawnFn,
       registry,
@@ -945,13 +976,13 @@ describe("resumeDrivenSession — replaces the dead record for the SAME localId"
         taskId: null,
         minskySessionId: null,
         startedAt: new Date().toISOString(),
-        actuatorGeneration: 3,
+        driverGeneration: 3,
       },
       spawnFn,
       registry,
       skipInterruptionNotice: true,
     });
-    expect(resumed.actuatorGeneration).toBe(4);
+    expect(resumed.driverGeneration).toBe(4);
     const proc = resumed.proc as unknown as FakeClaudeProcess;
     expect(readStdinWrites(proc)).toBe("");
   });
@@ -982,7 +1013,7 @@ describe("DrivenSessionRegistry.replace — forces existing subscribers to swap"
     const replacement: DrivenSessionRecord = {
       ...original,
       status: "spawned",
-      actuatorGeneration: original.actuatorGeneration + 1,
+      driverGeneration: original.driverGeneration + 1,
       subscribers: new Set(),
     };
     registry.replace(original.localId, replacement);
@@ -1065,7 +1096,7 @@ describe("boot-reconciliation placeholder's proc is inert (never wired, never fi
       minskySessionId: null,
       status: "reconnecting",
       unrecoverableReason: null,
-      actuatorGeneration: 0,
+      driverGeneration: 0,
       startedAt: new Date().toISOString(),
     });
 
@@ -1126,7 +1157,7 @@ describe("isDrivenSessionMidTurn (mt#3048)", () => {
     expect(isDrivenSessionMidTurn(record)).toBe(true);
   });
 
-  test("is NOT mid-turn once the actuator has exited (latest event is minsky_exit)", () => {
+  test("is NOT mid-turn once the session driver has exited (latest event is minsky_exit)", () => {
     const { spawnFn } = makeFakeSpawnFn();
     const { record } = startDrivenSession({ cwd: SCRATCH_CWD, spawnFn });
     const proc = record.proc as unknown as FakeClaudeProcess;
@@ -1147,7 +1178,7 @@ describe("isDrivenSessionMidTurn (mt#3048)", () => {
     expect(isDrivenSessionMidTurn(record)).toBe(false);
   });
 
-  test("a 'reconnecting' boot-placeholder record is NOT mid-turn (no live actuator to interrupt)", () => {
+  test("a 'reconnecting' boot-placeholder record is NOT mid-turn (no live session driver to interrupt)", () => {
     const record = buildReconnectingDrivenSessionRecord({
       localId: "local-reconnecting-1",
       harnessSessionId: "harness-reconnecting-1",
@@ -1157,7 +1188,7 @@ describe("isDrivenSessionMidTurn (mt#3048)", () => {
       minskySessionId: null,
       status: "reconnecting",
       unrecoverableReason: null,
-      actuatorGeneration: 1,
+      driverGeneration: 1,
       startedAt: new Date().toISOString(),
     });
     expect(isDrivenSessionMidTurn(record)).toBe(false);
@@ -1173,7 +1204,7 @@ describe("isDrivenSessionMidTurn (mt#3048)", () => {
       minskySessionId: null,
       status: "unrecoverable",
       unrecoverableReason: "spawn-died-before-init",
-      actuatorGeneration: 0,
+      driverGeneration: 0,
       startedAt: new Date().toISOString(),
     });
     expect(isDrivenSessionMidTurn(record)).toBe(false);
@@ -1257,7 +1288,7 @@ describe("resumeDrivenSession — missing cwd (mt#3397, acceptance test 1)", () 
         taskId: null,
         minskySessionId: null,
         startedAt: original.startedAt,
-        actuatorGeneration: original.actuatorGeneration,
+        driverGeneration: original.driverGeneration,
       },
       spawnFn,
       registry,
@@ -1267,10 +1298,10 @@ describe("resumeDrivenSession — missing cwd (mt#3397, acceptance test 1)", () 
     expect(calls.length).toBe(spawnsBeforeResume);
     expect(record.status).toBe("unrecoverable");
     expect(record.unrecoverableReason).toContain(MISSING_CWD);
-    // Same conversation, same actuator count — nothing new was started.
+    // Same conversation, same session driver count — nothing new was started.
     expect(record.localId).toBe(original.localId);
     expect(record.harnessSessionId).toBe(RESUME_HARNESS_SESSION_ID);
-    expect(record.actuatorGeneration).toBe(original.actuatorGeneration);
+    expect(record.driverGeneration).toBe(original.driverGeneration);
     expect(registry.get(original.localId)).toBe(record);
   });
 
@@ -1301,7 +1332,7 @@ describe("resumeDrivenSession — missing cwd (mt#3397, acceptance test 1)", () 
         taskId: null,
         minskySessionId: null,
         startedAt: original.startedAt,
-        actuatorGeneration: 0,
+        driverGeneration: 0,
       },
       spawnFn,
       registry,
@@ -1386,6 +1417,314 @@ describe("probeSpawnCwdAsync (mt#3397, PR #2452 R1)", () => {
     writeFileSync(filePath, "x");
     expect(await probeSpawnCwdAsync(filePath)).toBe("missing");
     expect(await probeSpawnCwdAsync(filePath)).toBe(probeSpawnCwd(filePath));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Harness-agnostic drive-record fields (mt#4935)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_TRANSPORT_ID = "claude-stream-json";
+const PERSISTED_HARNESS_SESSION_ID = "harness-persisted";
+const UNKNOWN_TRANSPORT_ID = "not-a-real-transport";
+
+describe("harness-agnostic drive-record fields (mt#4935)", () => {
+  test("startDrivenSession defaults harnessKind/transportId/harnessConversationId/authMode", () => {
+    const { spawnFn } = makeFakeSpawnFn();
+    const { record } = startDrivenSession({ cwd: SCRATCH_CWD, spawnFn, mcpConfig: null });
+
+    expect(record.harnessKind).toBe("claude-code");
+    expect(record.transportId).toBe(DEFAULT_TRANSPORT_ID);
+    expect(record.harnessConversationId).toBeNull();
+    expect(record.authMode).toBe("subscription");
+  });
+
+  test("startDrivenSession carries explicit harnessKind/transportId/harnessConversationId/authMode onto the record", () => {
+    const { spawnFn } = makeFakeSpawnFn();
+    const { record } = startDrivenSession({
+      cwd: SCRATCH_CWD,
+      spawnFn,
+      mcpConfig: null,
+      harnessKind: "codex",
+      transportId: DEFAULT_TRANSPORT_ID,
+      harnessConversationId: "known-conversation-id",
+      authMode: "api-key",
+      // Since PR #3595 R1 finding 4, "api-key" with no credential THROWS —
+      // inject one so this test exercises the record-construction path, not
+      // the credential-refusal path (that's ClaudeStreamJsonTransport's own
+      // claude-transport.test.ts).
+      getAnthropicApiKey: () => "sk-ant-test-key",
+    });
+
+    expect(record.harnessKind).toBe("codex");
+    expect(record.harnessConversationId).toBe("known-conversation-id");
+    expect(record.authMode).toBe("api-key");
+  });
+
+  // PR #3595 R1 finding 1 — no silent fallback: an unrecognized transportId
+  // is a REFUSAL, not a spawn under a transport nobody asked for.
+  test("startDrivenSession: an unrecognized transportId is refused — nothing spawns, and the persisted transportId names the unknown id, not a silently-substituted default", () => {
+    const { spawnFn, calls } = makeFakeSpawnFn();
+    const { record } = startDrivenSession({
+      cwd: SCRATCH_CWD,
+      spawnFn,
+      mcpConfig: null,
+      transportId: UNKNOWN_TRANSPORT_ID,
+    });
+
+    expect(calls.length).toBe(0);
+    expect(record.status).toBe("unrecoverable");
+    expect(record.unrecoverableReason).toContain(UNKNOWN_TRANSPORT_ID);
+    expect(record.transportId).toBe(UNKNOWN_TRANSPORT_ID);
+  });
+
+  test("resumeDrivenSession: an unrecognized transportId is refused — nothing spawns", () => {
+    const { spawnFn, calls } = makeFakeSpawnFn();
+    const { record } = resumeDrivenSession({
+      previous: {
+        localId: "local-bad-transport",
+        cwd: TEST_CWD,
+        permissionMode: BYPASS_PERMISSIONS_MODE,
+        harnessSessionId: RESUME_HARNESS_SESSION_ID,
+        taskId: null,
+        minskySessionId: null,
+        startedAt: new Date().toISOString(),
+        driverGeneration: 0,
+        transportId: UNKNOWN_TRANSPORT_ID,
+      },
+      spawnFn,
+      mcpConfig: null,
+      skipInterruptionNotice: true,
+    });
+
+    expect(calls.length).toBe(0);
+    expect(record.status).toBe("unrecoverable");
+    expect(record.unrecoverableReason).toContain(UNKNOWN_TRANSPORT_ID);
+    expect(record.transportId).toBe(UNKNOWN_TRANSPORT_ID);
+  });
+
+  test("the persisted transportId is read off the ATTACHED transport instance, not the request, on a successful spawn", () => {
+    const { spawnFn } = makeFakeSpawnFn();
+    const { record } = startDrivenSession({
+      cwd: SCRATCH_CWD,
+      spawnFn,
+      mcpConfig: null,
+      transportId: DEFAULT_TRANSPORT_ID,
+    });
+
+    expect(record.transportId).toBe(record.transport.id);
+    expect(record.transportId).toBe(DEFAULT_TRANSPORT_ID);
+  });
+
+  test("a spawn failure (e.g. missing cwd) still reads transportId off the constructed instance", () => {
+    const { spawnFn } = makeFakeSpawnFn();
+    const { record } = startDrivenSession({
+      cwd: MISSING_CWD,
+      spawnFn,
+      mcpConfig: null,
+    });
+
+    expect(record.status).toBe("unrecoverable");
+    expect(record.transportId).toBe(record.transport.id);
+    expect(record.transportId).toBe(DEFAULT_TRANSPORT_ID);
+  });
+
+  test("the child's init event links harnessConversationId the same way it links harnessSessionId", () => {
+    const { spawnFn } = makeFakeSpawnFn();
+    const { record } = startDrivenSession({ cwd: TEST_CWD, spawnFn });
+    const proc = record.proc as unknown as FakeClaudeProcess;
+
+    expect(record.harnessConversationId).toBeNull();
+    proc.emitLine({ type: "system", subtype: "init", session_id: "harness-abc" });
+
+    expect(record.harnessSessionId).toBe("harness-abc");
+    expect(record.harnessConversationId).toBe("harness-abc");
+  });
+
+  test("resumeDrivenSession carries harnessKind/transportId/authMode forward from `previous`", () => {
+    const { spawnFn } = makeFakeSpawnFn();
+    const { record } = resumeDrivenSession({
+      previous: {
+        localId: "local-resume-1",
+        cwd: TEST_CWD,
+        permissionMode: BYPASS_PERMISSIONS_MODE,
+        harnessSessionId: RESUME_HARNESS_SESSION_ID,
+        taskId: null,
+        minskySessionId: null,
+        startedAt: new Date().toISOString(),
+        driverGeneration: 0,
+        harnessKind: "claude-code",
+        transportId: DEFAULT_TRANSPORT_ID,
+        authMode: "api-key",
+      },
+      spawnFn,
+      mcpConfig: null,
+      skipInterruptionNotice: true,
+      // Since PR #3595 R1 finding 4, "api-key" with no credential THROWS —
+      // inject one (see the sibling note on startDrivenSession's test above).
+      getAnthropicApiKey: () => "sk-ant-test-key",
+    });
+
+    expect(record.harnessKind).toBe("claude-code");
+    expect(record.authMode).toBe("api-key");
+    // A resume already knows the harness's own conversation id — no init
+    // event will ever fire to link it.
+    expect(record.harnessConversationId).toBe(RESUME_HARNESS_SESSION_ID);
+  });
+
+  test("resumeDrivenSession defaults harnessKind/transportId/authMode when `previous` omits them", () => {
+    const { spawnFn } = makeFakeSpawnFn();
+    const { record } = resumeDrivenSession({
+      previous: {
+        localId: "local-resume-2",
+        cwd: TEST_CWD,
+        permissionMode: BYPASS_PERMISSIONS_MODE,
+        harnessSessionId: RESUME_HARNESS_SESSION_ID,
+        taskId: null,
+        minskySessionId: null,
+        startedAt: new Date().toISOString(),
+        driverGeneration: 0,
+      },
+      spawnFn,
+      mcpConfig: null,
+      skipInterruptionNotice: true,
+    });
+
+    expect(record.harnessKind).toBe("claude-code");
+    expect(record.transportId).toBe(DEFAULT_TRANSPORT_ID);
+    expect(record.authMode).toBe("subscription");
+  });
+
+  test("buildReconnectingDrivenSessionRecord defaults harnessConversationId to harnessSessionId", () => {
+    const record = buildReconnectingDrivenSessionRecord({
+      localId: "local-reconnect-1",
+      harnessSessionId: PERSISTED_HARNESS_SESSION_ID,
+      cwd: TEST_CWD,
+      permissionMode: BYPASS_PERMISSIONS_MODE,
+      taskId: null,
+      minskySessionId: null,
+      status: "reconnecting",
+      unrecoverableReason: null,
+      driverGeneration: 0,
+      startedAt: new Date().toISOString(),
+    });
+
+    expect(record.harnessKind).toBe("claude-code");
+    expect(record.transportId).toBe(DEFAULT_TRANSPORT_ID);
+    expect(record.harnessConversationId).toBe(PERSISTED_HARNESS_SESSION_ID);
+    expect(record.authMode).toBe("subscription");
+  });
+
+  test("buildReconnectingDrivenSessionRecord carries an explicit harnessConversationId rather than defaulting it", () => {
+    const record = buildReconnectingDrivenSessionRecord({
+      localId: "local-reconnect-2",
+      harnessSessionId: PERSISTED_HARNESS_SESSION_ID,
+      harnessConversationId: "explicit-conversation-id",
+      authMode: "api-key",
+      cwd: TEST_CWD,
+      permissionMode: BYPASS_PERMISSIONS_MODE,
+      taskId: null,
+      minskySessionId: null,
+      status: "unrecoverable",
+      unrecoverableReason: "deleted cwd",
+      driverGeneration: 0,
+      startedAt: new Date().toISOString(),
+    });
+
+    expect(record.harnessConversationId).toBe("explicit-conversation-id");
+    expect(record.authMode).toBe("api-key");
+  });
+});
+
+const CRASH_REASON_FIXTURE = "ACP session setup failed: boom";
+
+describe("markDrivenSessionCrashedByPid — daemon-attributed crash by pid (mt#4943 SC2c/SC3c)", () => {
+  test("marks the matching non-terminal record crashed with the given reason", () => {
+    const registry = new DrivenSessionRegistry();
+    const { record } = startDrivenSession({
+      cwd: TEST_CWD,
+      spawnFn: () => new FakePidProcess(50001),
+      registry,
+      mcpConfig: null,
+    });
+    expect(record.status).not.toBe("crashed");
+
+    const result = markDrivenSessionCrashedByPid(50001, CRASH_REASON_FIXTURE, { registry });
+
+    expect(result?.localId).toBe(record.localId);
+    expect(record.status).toBe("crashed");
+    expect(record.crashError).toBe(CRASH_REASON_FIXTURE);
+    expect(
+      record.eventLog.some(
+        (e) => e.payload["type"] === "minsky_error" && e.payload["message"] === CRASH_REASON_FIXTURE
+      )
+    ).toBe(true);
+  });
+
+  test("a second running record with a different pid is left untouched", () => {
+    const registry = new DrivenSessionRegistry();
+    const { record: target } = startDrivenSession({
+      cwd: TEST_CWD,
+      spawnFn: () => new FakePidProcess(50002),
+      registry,
+      mcpConfig: null,
+    });
+    const { record: other } = startDrivenSession({
+      cwd: TEST_CWD,
+      spawnFn: () => new FakePidProcess(50003),
+      registry,
+      mcpConfig: null,
+    });
+
+    markDrivenSessionCrashedByPid(50002, "boom", { registry });
+
+    expect(target.status).toBe("crashed");
+    expect(other.status).toBe("spawned");
+    expect(other.crashError).toBeNull();
+  });
+
+  test("an already-terminal record is left untouched", () => {
+    const registry = new DrivenSessionRegistry();
+    const { record } = startDrivenSession({
+      cwd: TEST_CWD,
+      spawnFn: () => new FakePidProcess(50004),
+      registry,
+      mcpConfig: null,
+    });
+    (record.proc as unknown as FakePidProcess).emit("exit", 0, null);
+    expect(record.status).toBe("exited");
+
+    const result = markDrivenSessionCrashedByPid(50004, "should not apply", { registry });
+
+    expect(result?.localId).toBe(record.localId);
+    expect(record.status).toBe("exited");
+    expect(record.crashError).toBeNull();
+  });
+
+  test("no matching pid is a no-op and returns undefined", () => {
+    const registry = new DrivenSessionRegistry();
+    startDrivenSession({
+      cwd: TEST_CWD,
+      spawnFn: () => new FakePidProcess(50005),
+      registry,
+      mcpConfig: null,
+    });
+
+    const result = markDrivenSessionCrashedByPid(999999, "boom", { registry });
+    expect(result).toBeUndefined();
+  });
+
+  test("an undefined pid is a no-op and returns undefined", () => {
+    const registry = new DrivenSessionRegistry();
+    startDrivenSession({
+      cwd: TEST_CWD,
+      spawnFn: () => new FakePidProcess(50006),
+      registry,
+      mcpConfig: null,
+    });
+
+    const result = markDrivenSessionCrashedByPid(undefined, "boom", { registry });
+    expect(result).toBeUndefined();
   });
 });
 

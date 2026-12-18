@@ -56,7 +56,7 @@ Minsky has ten kinds of written artifacts. Each has a home, a title pattern, and
 
 ## Lifecycle conventions
 
-**ADRs.** Numbered sequentially (`adr-NNN` where NNN is zero-padded; current highest is 009). Status field at top of the doc (one of: Proposed, Accepted, Superseded, Deprecated). Immutable after Accepted — changes are made by writing a new numbered ADR that references the old one's number ("Supersedes ADR-005"). Each ADR addresses exactly one decision; if you're tempted to put two in one doc, write two ADRs.
+**ADRs.** Numbered sequentially (`adr-NNN` where NNN is zero-padded). Do not trust a number written here for the current highest — read it: `ls docs/architecture/adr-*.md | tail -1`. This line said "current highest is 009" until 2026-08-25, by which point the corpus held 44 ADRs topping out at `adr-045`, so an author following it would have collided with 36 existing files. Status field at top of the doc (one of: Proposed, Accepted, Superseded, Deprecated). Immutable after Accepted — changes are made by writing a new numbered ADR that references the old one's number ("Supersedes ADR-005"). Each ADR addresses exactly one decision; if you're tempted to put two in one doc, write two ADRs.
 
 **RFCs.** Notion page with a Status header at the top (Draft / Accepted / Declined / Implemented / Superseded). Living during the discussion phase — content updates as the proposal evolves. Once Accepted, the RFC becomes the reference for implementation; further updates note what shipped. References any tasks it produces (by task ID) and any ADRs it generates (by number).
 
@@ -65,6 +65,17 @@ Minsky has ten kinds of written artifacts. Each has a home, a title pattern, and
 **Position papers.** No formal status. Living prose, dated. May be revised when the position evolves; revisions noted with date stamps.
 
 **Architecture reference, engineering guide, incident memo, vision/insight/field notes.** No lifecycle status; updated as needed when the underlying reality changes.
+
+## Operator-instruction blocks carry no status stamp
+
+An **operator-instruction block** is any passage telling a human to perform an action outside the repo: click something in a vendor dashboard, mint a token, grant a permission, run a one-time setup step. They appear in `services/*/DEPLOY.md`, task specs, one-time-setup comments in `.github/workflows/*.yml`, and operator comments in `infra/index.ts`.
+
+Docs do not carry dated status stamps ("Verified <date> — DONE"). A stamp is a claim about the world that goes stale the day after it is written, and it records history in a reader-facing document.
+
+- **Describe the mechanism in the present tense.** The block states what a human must do and why.
+- **A doc may give a check command.** Write "to check this, run `<command>`" with a runnable command: no placeholders for ids, and no omitted flags that let a tool fall back to ambient context, since a command that silently targets the wrong environment gives a confident false reading.
+- **An outstanding operator action is a task, not a doc status line.** Track whether it has been done in the task system.
+- **An unverified block is neither trusted nor discarded.** Before repeating an instruction to the principal, or contradicting it, run its check command. If none is named, work out what would falsify the block, run that, and add the command to the block.
 
 ## Cross-referencing conventions
 

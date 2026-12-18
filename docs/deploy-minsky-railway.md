@@ -2,45 +2,41 @@
 
 Run Minsky's MCP server as a network-reachable HTTP service on Railway. External agents (the `minsky-reviewer` webhook service, future non-Claude-Code harnesses, mesh peers) can then query Minsky state over HTTP instead of requiring a local install.
 
-This is the deployment guide for mt#1129. For the architectural context, see §"Why HTTP transport" below.
+This is the deployment guide for the hosted Minsky MCP. For the architectural context, see §"Why HTTP transport" below.
 
 ## Architecture in one paragraph
 
 Minsky's MCP server is transport-agnostic — the same tool registry serves stdio (for local Claude Code) and HTTP (for remote agents). The CLI flag `--http` selects the HTTP transport; `--require-auth` enables a bearer-token check on the `/mcp` endpoint. Railway wraps all of this in a container and auto-deploys on `main`. The `/health` endpoint stays public for Railway's uptime probes.
 
-## What ships in the image: the bundle and its source map (mt#3023)
+## What ships in the image: the bundle and its source map
 
 The root `Dockerfile` builds the CLI into `dist/minsky.js` at image-build time and the `CMD` execs that bundle directly — `bun run dist/minsky.js mcp start --http ...`, with no preload flag. Two artifacts land in the image, and **both are intentional**:
 
-**Do not add `--preload reflect-metadata` back to the `CMD`.** It was there from mt#3561 until mt#3680, because bun's bundler emitted reflect-metadata's CommonJS require after the init calls that reach tsyringe, so the bundle could not boot on its own. mt#3680 fixed that ordering inside the bundle (`src/reflect-polyfill.ts`). Re-adding the flag would not be merely redundant: a preloaded invocation boots whether or not the bundle is self-sufficient, so it would make production the one place that never exercises the real path — and would silently disarm the bundle-boot smoke, which gates on this exact command.
+**Do not add `--preload reflect-metadata` back to the `CMD`.** The bundle installs the polyfill itself (`src/reflect-polyfill.ts`), because bun's bundler otherwise emits reflect-metadata's CommonJS require after the init calls that reach tsyringe, and a bundle that depends on the preload cannot boot on its own. Re-adding the flag would not be merely redundant: a preloaded invocation boots whether or not the bundle is self-sufficient, so it would make production the one place that never exercises the real path — and would silently disarm the bundle-boot smoke, which gates on this exact command.
 
 | Artifact             | Approx. size | Why it is there                                  |
 | -------------------- | ------------ | ------------------------------------------------ |
 | `dist/minsky.js`     | ~26 MB       | The bundle the container runs. Built `--minify`. |
 | `dist/minsky.js.map` | ~57 MB       | The external source map. **Do not strip it.**    |
 
-**The map is shipped on purpose, and removing it is a regression, not a cleanup.** Bun uses it to symbolicate stack traces from the minified bundle back to the original `src/**.ts` file and line. Without it, a production trace degrades to minified single-line offsets into `dist/minsky.js` and Bun logs `note: missing sourcemaps` — which is precisely the position you do not want to be in while reading Railway logs during an incident. Every production-down incident in this repo so far (mt#1763, mt#1785, mt#2345) was diagnosed from deployed logs.
+**The map is shipped on purpose, and removing it is a regression, not a cleanup.** Bun uses it to symbolicate stack traces from the minified bundle back to the original `src/**.ts` file and line. Without it, a production trace degrades to minified single-line offsets into `dist/minsky.js` and Bun logs `note: missing sourcemaps` — which is precisely the position you do not want to be in while reading Railway logs during an incident. Production-down incidents in this repo have been diagnosed from deployed logs.
 
-**Size tradeoff, stated plainly.** Keeping the map costs more than minifying saves: before mt#3023 the image carried a 37.5 MB unminified bundle and no map; it now carries ~82.5 MB across the two files, a net **+45 MB**. That was accepted deliberately — layer size is paid once per build, an unreadable stack trace is paid under time pressure. If a future change wants that 57 MB back, the honest framing is "we are trading production diagnosability for image size," not "we are removing a build artifact nobody needs." Note also that stripping the map while leaving `--minify` in place is the **worst** of the three options: it is strictly worse than the pre-mt#3023 state, which at least had readable (if unmapped) bundled traces.
+**Size tradeoff, stated plainly.** Keeping the map costs more than minifying saves: an unminified bundle with no map is 37.5 MB, while the image carries ~82.5 MB across the two files, a net **+45 MB**. That was accepted deliberately — layer size is paid once per build, an unreadable stack trace is paid under time pressure. If a future change wants that 57 MB back, the honest framing is "we are trading production diagnosability for image size," not "we are removing a build artifact nobody needs." Note also that stripping the map while leaving `--minify` in place is the **worst** of the three options: it is strictly worse than shipping an unminified bundle without a map, which at least has readable (if unmapped) bundled traces.
 
-The build flags are deliberately identical across all three `bun build` sites (`package.json`'s `build` script, `scripts/cli-entry.ts`'s source-install self-rebuild, and this Dockerfile). They are hand-maintained today; **mt#3091** tracks removing that duplication.
+The build flags are deliberately identical across all three `bun build` sites (`package.json`'s `build` script, `scripts/cli-entry.ts`'s source-install self-rebuild, and this Dockerfile). A drift check (`scripts/check-bun-build-sync.ts`) verifies that `package.json`'s `build` script and the Dockerfile's generated `RUN` line match `scripts/cli-entry.ts`'s canonical build command.
 
 ## Prerequisites (one-time)
 
 1. **Railway CLI**: `brew install railway` or `bash <(curl -fsSL cli.new)`.
 2. **Railway account** with a workspace you can deploy under.
-3. **GitHub App grant for Railway**: the Railway GitHub App must be installed on `edobry/minsky` (same grant as mt#1107). Verify at <https://github.com/settings/installations>.
+3. **GitHub App grant for Railway**: the Railway GitHub App must be installed on `edobry/minsky`. Verify at <https://github.com/settings/installations>.
 4. **Auth token**: `openssl rand -hex 32` — this becomes `MINSKY_MCP_AUTH_TOKEN`. Distribute only to trusted service consumers.
 5. **Supabase Postgres URL**: the same connection string Minsky uses locally. Copy from `~/.config/minsky/config.yaml` (the `persistence.postgres.connectionString` field) or your local env.
 
-> **Getting a Railway dashboard URL: use `railway open --print`, not a hand-composed URL
-> (mt#3142).** `railway open --print` prints the dashboard URL for the linked project/service
+> **Getting a Railway dashboard URL: use `railway open --print`, not a hand-composed URL.** > `railway open --print` prints the dashboard URL for the linked project/service
 > without opening a browser — use it whenever a doc, ask, or runbook needs to send an operator to
 > the Railway console. A hand-composed `https://railway.com/project/<id>` **returns 404**: the
 > working URL requires an `?environmentId=<id>` query parameter that a bare project-id URL omits.
-> This bit an operator-facing ask during the 2026-07-23/24 reviewer incident (mt#3142) — the link
-> was constructed by hand instead of obtained from the CLI, and the ask shipped with a dead link,
-> costing a principal round-trip during an active outage.
 
 ## First deploy
 
@@ -57,20 +53,20 @@ Railway auto-detects the `Dockerfile` at repo root and builds from it.
 
 **Use Pulumi (`infra/index.ts`), not `railway variables --set`.**
 
-All production env-var state is declared in `infra/index.ts` using the Pulumi Railway provider (mt#2110). Direct `railway variables --set` calls are error-prone (no audit trail, no idempotency, values drift silently) and should not be used for ongoing management.
+All production env-var state is declared in `infra/index.ts` using the Pulumi Railway provider. Direct `railway variables --set` calls are error-prone (no audit trail, no idempotency, values drift silently) and should not be used for ongoing management.
 
 ### Pulumi workflow
 
 ```bash
 cd infra
 
-# One-time per machine: log in to Pulumi Cloud (the prod stack's state backend,
-# mt#2738) and install deps + regenerate the Railway TF-bridge SDK.
+# One-time per machine: log in to Pulumi Cloud (the prod stack's state backend)
+# and install deps + regenerate the Railway TF-bridge SDK.
 pulumi login                              # https://app.pulumi.com
 pulumi install
 
 # Preview changes (dry-run). No passphrase — config secrets decrypt via your
-# Pulumi Cloud token (managed-KMS, mt#2738). railway:token comes from the
+# Pulumi Cloud token (managed-KMS). railway:token comes from the
 # committed Pulumi.prod.yaml, so there's no per-machine `config set` step.
 pulumi preview --refresh --stack edobry/minsky-infra/prod
 
@@ -85,7 +81,7 @@ Pulumi:
 3. Computes a diff and prints it
 4. On `pulumi up`: applies creates/updates/deletes and records new state
 
-> **Backend, secrets, and CI (mt#2738).** The `prod` stack's state lives in
+> **Backend, secrets, and CI.** The `prod` stack's state lives in
 > **Pulumi Cloud** (`edobry/minsky-infra/prod`), not a local `file://~` backend.
 > Config secrets are encrypted with Pulumi Cloud's **managed KMS** key (not a
 > passphrase), so `infra/Pulumi.prod.yaml` is **committed** (ciphertext) and no
@@ -118,7 +114,7 @@ To populate `~/.config/minsky/railway-secrets.json`, create it manually with the
 }
 ```
 
-> **Two Postgres credentials since mt#2542 (least-privilege role split):** > `MINSKY_PERSISTENCE_POSTGRES_URL` in this file is the DDL-capable `postgres`
+> **Two Postgres credentials (least-privilege role split):** > `MINSKY_PERSISTENCE_POSTGRES_URL` in this file is the DDL-capable `postgres`
 > role — used ONLY by the deploy-keyed migrator (GitHub Actions secret) and
 > explicit local `persistence migrate`. `MINSKY_APP_POSTGRES_URL` is the
 > DML-only `minsky_app` role (`scripts/supabase-app-role.sql`) — the value the
@@ -126,7 +122,7 @@ To populate `~/.config/minsky/railway-secrets.json`, create it manually with the
 > env-var NAME on the services, different role than the migrator's). Local app
 > config (`~/.config/minsky/config.yaml`) should also use the `minsky_app` URL.
 
-#### Switchover runbook (mt#2542)
+#### Switchover runbook
 
 Because sealed vars carry `ignoreChanges: ["value"]`, changing the sealed
 source in `infra/index.ts` does NOT rotate a live service — the switch to the
@@ -169,7 +165,7 @@ railway variables --set MINSKY_PERSISTENCE_POSTGRES_URL=<your-supabase-postgres-
 
 After initial bootstrap, switch to Pulumi: run `pulumi preview --refresh` to verify the state matches production, then use `pulumi up --refresh` for all subsequent changes.
 
-> **Why two vars:** the persistence layer reads `persistence.backend` (the backend selector) and `persistence.postgres.connectionString` (the URL) as separate fields. The legacy single-var shortcut (`MINSKY_POSTGRES_URL` — populating only the connection string) does not change the backend selector. Historically (pre-mt#2339) this silently fell back to a SQLite default with every schema-dependent MCP call failing with `no such table: ...` (mt#1224); since SQLite's removal, an unset/incorrect backend selector now surfaces as an explicit "PostgreSQL configuration required" error at boot instead of a silent fallback — set both vars regardless.
+> **Why two vars:** the persistence layer reads `persistence.backend` (the backend selector) and `persistence.postgres.connectionString` (the URL) as separate fields. The legacy single-var shortcut (`MINSKY_POSTGRES_URL` — populating only the connection string) does not change the backend selector. SQLite is not supported; an unset/incorrect backend selector surfaces as an explicit "PostgreSQL configuration required" error at boot rather than a silent fallback — set both vars regardless.
 >
 > **Legacy `MINSKY_SESSIONDB_*` env vars** (`_BACKEND`, `_POSTGRES_URL`, `_SQLITE_PATH`) are still accepted for back-compat with older deploys and user configs, but emit a deprecation warning on load. Prefer `MINSKY_PERSISTENCE_*` for new deployments.
 
@@ -212,15 +208,15 @@ GraphQL mutation (see `services/reviewer/DEPLOY.md` for a full worked example ag
 }
 ```
 
-**Critical ordering gotcha (from `feedback_railway_config.md`):** if `source.rootDirectory` needs to be set, set it via JSON patch BEFORE creating the deployment trigger. Trigger creation fires an immediate build using whatever rootDirectory is currently on the service; missing config → build from the wrong directory → service crashes. For Minsky at repo root, `rootDirectory` defaults to `/` and no config is needed.
+**Critical ordering gotcha:** if `source.rootDirectory` needs to be set, set it via JSON patch BEFORE creating the deployment trigger. Trigger creation fires an immediate build using whatever rootDirectory is currently on the service; missing config → build from the wrong directory → service crashes. For Minsky at repo root, `rootDirectory` defaults to `/` and no config is needed.
 
-### Two services ride `ghcr.io/edobry/minsky:latest` — both must be redeployed (mt#3933)
+### Two services ride `ghcr.io/edobry/minsky:latest` — both must be redeployed
 
 `services/minsky-mcp/deploy.config.ts` and `services/minsky-ops/deploy.config.ts`
 declare the **same** image tag, in the same Railway project and environment.
 They differ only by a start-command override (minsky-ops runs `ops start`;
-minsky-mcp runs the image's own `CMD`), which lives in dashboard-only state
-(mt#3848). `services/reviewer` is on a separate tag
+minsky-mcp runs the image's own `CMD`), which lives in dashboard-only state.
+`services/reviewer` is on a separate tag
 (`ghcr.io/edobry/minsky-reviewer:latest`) and is deployed by
 `deploy-reviewer.yml`.
 
@@ -229,7 +225,7 @@ triggered per service, and `railway redeploy` alone replays the existing
 deployment snapshot. Only `railway redeploy --from-source` re-resolves the tag
 (`railway redeploy --help`: "Pull and deploy the latest commit or image from the
 configured source, instead of redeploying the existing deployment"; the
-snapshot-replay half is recorded in mem#700).
+snapshot-replay half is recorded in a stored memory).
 
 **`deploy-minsky-mcp.yml` therefore redeploys every service on the tag**, and
 its `Trigger Railway redeploy` step carries a coverage guard: if any
@@ -239,10 +235,17 @@ deploy FAILS rather than silently leaving that service on a stale image. The
 project/environment half of that test is not incidental — a variant riding the
 same base tag in a different Railway project is outside this job's reach (it
 holds one project+environment), so flagging it would fail a production deploy
-over a service this workflow could not have redeployed anyway. Until 2026-08-11 the step redeployed
-only minsky-mcp, and minsky-ops served one image from 2026-07-31 to 2026-08-10
-— SUCCESS on Railway and 200 on `/health` throughout, visible only to the
+over a service this workflow could not have redeployed anyway. A step that redeployed
+only minsky-mcp would leave minsky-ops serving a stale image with
+SUCCESS on Railway and 200 on `/health` throughout, visible only to the
 digest comparison in the post-deploy health monitor.
+
+The per-service redeploy call itself is retried on the SAME Railway token
+scope before falling through to the alternate scope: `scripts/ci/railway-redeploy.sh`
+retries a link-succeeded-but-redeploy-failed exit up to
+`RAILWAY_REDEPLOY_ATTEMPTS` (default 3) times, `RAILWAY_REDEPLOY_RETRY_DELAY`
+seconds apart (default 10s), and prints a one-line split-state summary if any
+service is still not redeployed once retries are exhausted.
 
 Re-verify the wiring without a deploy:
 
@@ -259,10 +262,10 @@ for new pushes, but enablement is dashboard-only (no API or config-as-code
 path), and its detection is cached "up to a few hours"
 (`docs.railway.com/deployments/image-auto-updates`). Both are disqualifying
 here: this repo deploys on every merge to main, and dashboard-only state is the
-standing problem in this service pair (mt#3848), not an acceptable home for new
+standing problem in this service pair, not an acceptable home for new
 deploy behavior.
 
-## Standing deployment triggers vs `sourceImage` (mt#3142)
+## Standing deployment triggers vs `sourceImage`
 
 A Railway service can hold `source.image` (an explicit image-source deploy) **and** a standing
 native GitHub deployment trigger **at the same time** — the two are independent objects on the
@@ -273,16 +276,17 @@ deploy resolves to. If the trigger is still registered, a push to the branch fir
 and if no dockerfile path is pinned for that build, Railway falls back to auto-detecting a
 Dockerfile from the repo — which is not necessarily the one the target service is supposed to run.
 
-This was the mechanism behind the 2026-07-23/24 reviewer wrong-image incident (mt#3142): the
-reviewer service (`minsky-reviewer-webhook`) had `source.image` pointing at
-`ghcr.io/edobry/minsky-reviewer:latest`, but a standing GitHub deployment trigger predating the
-image-source migration was still registered on the service. Pushes to `main` kept firing that
-trigger, which built the repo-root `Dockerfile` (the Minsky MCP server image, not the reviewer's)
-and deployed it onto the reviewer's host — so the reviewer intermittently served the wrong
-application even though its declared source was correct. `GET /health` returned 200 throughout,
-because the wrong application also serves a generic healthy response; only a reviewer-specific
+**Failure mode (wrong image).** A service such as the reviewer (`minsky-reviewer-webhook`) has
+`source.image` pointing at `ghcr.io/edobry/minsky-reviewer:latest` while a standing GitHub deployment
+trigger from before the image-source setup is still registered on it. Each push to `main` fires that
+trigger, which builds the repo-root `Dockerfile` (the Minsky MCP server image, not the reviewer's)
+and deploys it onto the reviewer's host, so the service intermittently serves the wrong
+application even though its declared source is correct. `GET /health` returns 200 throughout,
+because the wrong application also serves a generic healthy response; only a service-specific
 signal (e.g. `POST /retrigger` reachability, or the health body's `service` field, see the
-"Continuous monitoring" section above) could tell the two states apart.
+"Continuous monitoring" section below) tells the two states apart.
+
+The sections below cover removing the standing trigger and verifying what is serving.
 
 ### Setting `sourceRepo: null` does not delete the trigger
 
@@ -299,7 +303,7 @@ deployment-trigger object at all. (That SDK lives at `infra/sdks/railway/` **on 
 machine only** — `infra/.gitignore` ignores `/sdks/`, so the path is NOT present at HEAD and a
 fresh checkout will not have it. Regenerate it with `pulumi install`, which builds the SDK from
 the `packages: railway:` declaration in `infra/Pulumi.yaml`. Gitignoring the generated SDK and
-regenerating on demand is Pulumi's own documented Local Packages guidance — see mt#2449.)
+regenerating on demand is Pulumi's own documented Local Packages guidance.)
 Its full resource set is: `customDomain`, `environment`,
 `project`, `provider`, `service`, `serviceDomain`, `sharedVariable`, `tcpProxy`, `variable`,
 `variableCollection` — there is no `deploymentTrigger` resource. The `Service` resource's field
@@ -310,8 +314,8 @@ set is: `configPath`, `cronSchedule`, `name`, `projectId`, `regions`, `rootDirec
 **Consequence:** because the provider has no `dockerfilePath` field, a Pulumi-managed `Service`
 update silently **drops** a dockerfile path that was set out-of-band (e.g. via `railway.json` or
 the dashboard) — Pulumi has no field to preserve, so it doesn't know one existed. This is the same
-failure class as mt#2352 ("Railway config-as-code does NOT field-merge `dockerfilePath`"), reached
-by a different path: mt#2352 hit it through `railway.json`, this incident hit it through Pulumi.
+failure class as Railway config-as-code not field-merging `dockerfilePath`, reached
+by a different path: the same loss happens through `railway.json` and through Pulumi.
 
 Because Pulumi cannot represent or manage the trigger object, removing a standing trigger is
 out-of-band of `infra/index.ts`. Railway documents disconnecting the GitHub source from the
@@ -331,16 +335,16 @@ has never actually been exercised by a real trigger-fired repo build** — treat
 strong-evidence, not live-verified, unless and until a trigger-fired build is observed picking it
 up.
 
-As of 2026-07-28 the reviewer deploy pipeline is confirmed working end-to-end through its intended
-path: `.github/workflows/deploy-reviewer.yml` deploys the reviewer on merge using a per-project
-`RAILWAY_REVIEWER_TOKEN` (mt#3251), and the deployed image digest matches
-`ghcr.io/edobry/minsky-reviewer:latest` with `/health` returning the reviewer's own identity. The
-`RAILWAY_DOCKERFILE_PATH` variable above remains a defense-in-depth measure against a
+The intended reviewer deploy path is image-source:
+`.github/workflows/deploy-reviewer.yml` deploys the reviewer on merge using a per-project
+`RAILWAY_REVIEWER_TOKEN`. To verify a reviewer deployment, check that the deployed image digest
+matches `ghcr.io/edobry/minsky-reviewer:latest` and that `/health` returns the reviewer's own
+identity. The `RAILWAY_DOCKERFILE_PATH` variable above remains a defense-in-depth measure against a
 trigger-fired build, not evidence that one has occurred.
 
 ### Sequencing rule: apply the new state and verify it live before removing the old pin
 
-The incident above generalizes into a rule for the next source migration on any service: **apply
+That failure mode generalizes into a rule for the next source migration on any service: **apply
 the new source state and verify it live BEFORE removing the old pin.** A config that PINS build
 behavior — a `dockerfilePath`, a `railway.json`, a version constraint, a branch filter — must not
 be deleted until the state it is being migrated TO is live and confirmed. With the pin gone and
@@ -365,14 +369,14 @@ railway status --json | jq '.environments.edges[0].node.serviceInstances.edges[]
   shipped.
 
 Then confirm the running service is the one you expect via its `/health` body, not merely a 200
-(mt#3148) — a generic 200 is served by the wrong application too.
+— a generic 200 is served by the wrong application too.
 
-mt#3117 deleted `services/reviewer/railway.json` in the same PR that declared the reviewer service
-image-source, while the live service was still repo-source; the next unrelated merge to `main`
-fired the standing repo trigger described above, Railway fell back to the repo-root Dockerfile,
-and the Minsky MCP Server was deployed onto the reviewer host. See mem#747 for the full analysis.
+For example, deleting `services/reviewer/railway.json` in the same change that declares the reviewer service
+image-source, while the live service is still repo-source, causes this failure: the next unrelated
+merge to `main` fires the standing repo trigger described above, Railway falls back to the
+repo-root Dockerfile, and the Minsky MCP Server is deployed onto the reviewer host.
 
-## Database migrations on deploy (mt#2505)
+## Database migrations on deploy
 
 Prod schema migrations are applied by a **single, deploy-keyed step** in
 `.github/workflows/deploy-minsky-mcp.yml`, not by every binary on boot. On a
@@ -394,12 +398,11 @@ Heroku/GitLab "release phase" pattern.
 The step needs the prod Postgres connection as a repo Actions secret:
 
 - **`MINSKY_PERSISTENCE_POSTGRES_URL`** — the DDL-capable `postgres` role
-  credential (Pulumi secret `minsky-persistence-postgres-url`). Since mt#2542
-  this is deliberately NOT the same value as the services' sealed var: the
+  credential (Pulumi secret `minsky-persistence-postgres-url`). This is deliberately NOT the same value as the services' sealed var: the
   services run as the DML-only `minsky_app` role (Pulumi secret
   `minsky-app-postgres-url`; `scripts/supabase-app-role.sql`), so this GitHub
   Actions secret is the only DDL credential stored in CI. The bundle reads this
-  canonical var (NOT `MINSKY_POSTGRES_URL`/`DATABASE_URL`; mt#2439). The value
+  canonical var (NOT `MINSKY_POSTGRES_URL`/`DATABASE_URL`). The value
   is forwarded into the migrate container by name and is never echoed; GitHub
   auto-masks `secrets.*` in logs.
 
@@ -407,7 +410,7 @@ Set it with:
 
 ```bash
 # value piped from the operator secret store; never printed. Do NOT copy the
-# service's live var — post-mt#2542 that's the DML role, which cannot migrate.
+# service's live var — that's the DML role, which cannot migrate.
 jq -rj '."MINSKY_PERSISTENCE_POSTGRES_URL"' ~/.config/minsky/railway-secrets.json \
   | gh secret set MINSKY_PERSISTENCE_POSTGRES_URL --repo edobry/minsky
 ```
@@ -425,17 +428,17 @@ currently-running code (the "expand" half of expand-contract):
 - **Destructive changes are a SECOND migration**, shipped only after all
   services run the new code that no longer needs the old shape.
 
-This requirement is not new with mt#2505 — the prior auto-migrate-on-boot model
-already produced an old-code-vs-new-schema skew across services (each service
-self-migrated on its own boot). mt#2505 makes the single-runner explicit; the
+This requirement does not depend on the deploy-keyed runner — an auto-migrate-on-boot model
+also produces an old-code-vs-new-schema skew across services (each service
+self-migrates on its own boot). The single-runner makes it explicit; the
 expand-contract discipline is what keeps the deploy window safe.
 
-#### Extended to the reviewer's own migrations (mt#3117)
+#### Extended to the reviewer's own migrations
 
 The reviewer service (`minsky-reviewer-webhook`) now has its **own**
 deploy-keyed migration step — `.github/workflows/deploy-reviewer.yml`, applying
 `services/reviewer/migrations/pg` via a **separate** tracking table
-(`drizzle.__drizzle_migrations_reviewer`, mt#1967) using the same
+(`drizzle.__drizzle_migrations_reviewer`) using the same
 `MINSKY_PERSISTENCE_POSTGRES_URL` DDL-capable `postgres` credential this
 workflow uses. Same release-phase mechanism (migrate before push gates the
 deploy), independent migration tree, **same shared prod Postgres database**.
@@ -456,8 +459,8 @@ each gates its OWN tree against its OWN schema state, but neither knows about
 the other's pending migrations. If a single logical change requires a
 main-tree migration and a reviewer-tree migration to land in a specific
 relative order, that ordering must be enforced MANUALLY by sequencing the two
-merges/deploys — there is no automated coupling. (This is explicitly listed as
-NOT covered by mt#3117's own recovery-layer discipline; file a task if such a
+merges/deploys — there is no automated coupling. (This is explicitly NOT
+covered by the reviewer migration step's own recovery discipline; file a task if such a
 cross-tree-ordered change is attempted and no owner exists yet.)
 
 ### Guardrails (in the workflow)
@@ -471,14 +474,14 @@ cross-tree-ordered change is attempted and no owner exists yet.)
   and drizzle's high-water-mark migrator is a no-op when nothing is pending, so
   a retried run resumes safely.
 
-> **Sequencing note:** `MINSKY_AUTO_MIGRATE` now defaults **OFF** (mt#2560), so
+> **Sequencing note:** `MINSKY_AUTO_MIGRATE` defaults **OFF**, so
 > the container no longer self-migrates on boot — this deploy-keyed step is the
 > sole prod migrator. Auto-migrate-on-boot remains available as an explicit
 > opt-in (`MINSKY_AUTO_MIGRATE=1`) for a local/dev/throwaway DB you solely own.
 
-## OAuth runbook (mt#1634, shipped May 2026)
+## OAuth runbook
 
-The hosted Minsky MCP supports OAuth 2.1 in addition to the static-bearer-token path. claude.ai web requires the OAuth flow as a precondition for adding remote MCP servers; mt#1634 shipped the full discovery + DCR + PKCE + RFC 8707 audience-binding flow backed by `oidc-provider`.
+The hosted Minsky MCP supports OAuth 2.1 in addition to the static-bearer-token path. claude.ai web requires the OAuth flow as a precondition for adding remote MCP servers; the implementation covers the full discovery + DCR + PKCE + RFC 8707 audience-binding flow backed by `oidc-provider`.
 
 ### Required env vars
 
@@ -494,7 +497,7 @@ The InProcessOAuthProvider works with minimal configuration:
 3. claude.ai fetches `/.well-known/oauth-protected-resource`, sees the OAuth requirement, and initiates the flow.
 4. claude.ai performs Dynamic Client Registration (`POST /register`) per RFC 7591 — receives a `client_id` + `client_secret`.
 5. claude.ai redirects the user to `/oauth/authorize?response_type=code&client_id=...&code_challenge=...&code_challenge_method=S256&resource=https://minsky-mcp-production.up.railway.app/mcp&redirect_uri=...`.
-6. The browser sees the consent screen rendered by `oidc-provider`'s built-in interaction UI (mt#1683 will replace this with a Minsky-branded template).
+6. The browser sees the consent screen rendered by `oidc-provider`'s built-in interaction UI (a Minsky-branded template is not built yet).
 7. After consent: `oidc-provider` issues an authorization code; claude.ai exchanges it at `/oauth/token` for an access + refresh token pair.
 8. claude.ai sends `Authorization: Bearer <access_token>` on subsequent `/mcp` requests; the token-validation middleware accepts it and injects `agentId: oauth:claude-ai:user-<sub>` into the MCP request context.
 
@@ -502,7 +505,7 @@ The InProcessOAuthProvider works with minimal configuration:
 
 The local Claude Code daemon and CI scripts continue to authenticate via `Authorization: Bearer ${MINSKY_MCP_AUTH_TOKEN}` exactly as before. The token-validation middleware tries the static-bearer match first (short-circuits when configured), then falls through to OAuth validation when the OAuth provider is wired. Setting both `MINSKY_MCP_AUTH_TOKEN` and the OAuth provider is fine; either path can authenticate.
 
-When `MINSKY_MCP_AUTH_TOKEN` is unset and the OAuth provider IS wired (Postgres available), `/mcp` enforces OAuth-only auth — fixed in mt#1666 R1 after the auto-reviewer-bot caught the original gating bug.
+When `MINSKY_MCP_AUTH_TOKEN` is unset and the OAuth provider IS wired (Postgres available), `/mcp` enforces OAuth-only auth.
 
 ### Signing-key rotation
 
@@ -528,23 +531,22 @@ every 10 minutes via a scheduled GitHub Action:
   Catches build failures (e.g. `bun install --frozen-lockfile` in Dockerfile).
 - **HTTP health endpoint** — alerts when `GET <service>/health` (or `/api/health`
   for cockpit) returns non-200 or times out (10s threshold). Catches the
-  runtime-crash-after-green-build class (mt#2345).
-- **Service identity** (mt#3148) — asserts the health body's `service` field
-  matches the service being probed. Catches the wrong-application-deployed class
-  (mt#3142), which a status-code check structurally cannot see.
+  runtime-crash-after-green-build class.
+- **Service identity** — asserts the health body's `service` field
+  matches the service being probed. Catches the wrong-application-deployed class,
+  which a status-code check structurally cannot see.
 
-### A bare-200 healthcheck is insufficient in this monorepo (mt#3148)
+### A bare-200 healthcheck is insufficient in this monorepo
 
 Every deployed Minsky service is built from the **same repository**, so a
 misconfigured build can put a _different_ application on a service's host — and
 that application answers `GET /health` with `200 {"status":"ok"}` just as
 convincingly as the right one.
 
-This is not hypothetical. During mt#3142 the Minsky MCP server was deployed onto
-the reviewer's Railway host and served `/health` 200 for roughly an hour while
-every reviewer route 404'd. Railway's healthcheck reads the status code only, so
-**the one signal wired to alerting was the one signal that could not detect the
-fault.** The outage was found because a human noticed reviews weren't arriving.
+This is not hypothetical. When the Minsky MCP server is deployed onto
+the reviewer's Railway host, it serves `/health` 200 while
+every reviewer route 404s. Railway's healthcheck reads the status code only, so
+**it cannot distinguish the two applications**; the service-identity probe below can.
 
 The rule this yields: **a verification probe must be able to fail.** Before
 treating a probe's output as evidence, establish that the broken state would
@@ -562,40 +564,35 @@ Concretely, every Minsky service emits a `service` field in its health body:
 | reviewer   | `/health`     | `minsky-reviewer` |
 | site       | `/health`     | `minsky-site`     |
 
-`minsky-ops` used to be listed here as having "no application source and
-therefore no health endpoint." That has been false since 2026-07-29 (mt#2132),
-which gave it `source.image` and a start command; it answers `/health` 200 with
-`"service": "minsky-ops"` plus a per-loop status array (read live 2026-08-11).
-mt#3921 corrected three other copies of the same stale claim; mt#3933 found
-these. The identity assertion matters MORE for this service than for the
+`minsky-ops` has `source.image` and a start command, and answers `/health` 200 with
+`"service": "minsky-ops"` plus a per-loop status array. The identity assertion matters MORE for this service than for the
 others, not less: it runs the SAME `ghcr.io/edobry/minsky:latest` image as
 minsky-mcp and differs only by a start-command override held in dashboard-only
-state (mt#3848). If that override is ever lost it boots a second MCP server and
-answers 200 from the wrong application — the mt#3142 failure mode, with both
+state. If that override is ever lost it boots a second MCP server and
+answers 200 from the wrong application — the wrong-application failure mode, with both
 candidate identities baked into one image.
 
-`minsky-mcp` **also** retains its pre-existing `server: "Minsky MCP Server"`
-key. That key is what mt#3142's own diagnosis read to identify the wrong app,
-so it was kept unchanged and `service` added alongside it — the assertion is
+`minsky-mcp` **also** retains its `server: "Minsky MCP Server"`
+key. That key is what identifies the wrong app when an MCP server lands on another host,
+so `service` sits alongside it — the assertion is
 additive, never a rename.
 
 Assert identity with `assertServiceIdentity()` from
 `packages/domain/src/deployment/health-identity.ts` rather than hand-rolling a
-string compare; it distinguishes _wrong application_ (a hard failure — the
-mt#3142 class) from _no identity field_ (weaker: the service may simply predate
+string compare; it distinguishes _wrong application_ (a hard failure) from _no identity field_ (weaker: the service may simply predate
 this contract).
 
-**`/health` persistence-liveness semantics (mt#2949):**
+**`/health` persistence-liveness semantics:**
 
 `GET /health` on `minsky-mcp` is not a static "process is up" check — it reflects
 persistence liveness, distinguishing two very different reasons the process might
 not have a working Postgres connection:
 
-| Status | `persistence.mode` | Meaning                                                                                                                                                                                                                                                                                                                         |
-| ------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `200`  | `"connected"`      | Postgres is configured and reachable.                                                                                                                                                                                                                                                                                           |
-| `200`  | `"unconfigured"`   | No Postgres connection is configured anywhere (no `persistence.postgres.connectionString`, no `MINSKY_POSTGRES_URL`). Deliberate — the expected local/dev/offline boot path (mt#2349), and the exact state the `bundle-boot-smoke` CI gate boots in (fresh runner, no config file, no env override). Degraded but not an error. |
-| `503`  | `"unavailable"`    | A Postgres connection string WAS configured, but initialization failed at boot (migration error, unreachable DB, bad credentials). A genuine outage.                                                                                                                                                                            |
+| Status | `persistence.mode` | Meaning                                                                                                                                                                                                                                                                                                               |
+| ------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`  | `"connected"`      | Postgres is configured and reachable.                                                                                                                                                                                                                                                                                 |
+| `200`  | `"unconfigured"`   | No Postgres connection is configured anywhere (no `persistence.postgres.connectionString`, no `MINSKY_POSTGRES_URL`). Deliberate — the expected local/dev/offline boot path, and the exact state the `bundle-boot-smoke` CI gate boots in (fresh runner, no config file, no env override). Degraded but not an error. |
+| `503`  | `"unavailable"`    | A Postgres connection string WAS configured, but initialization failed at boot (migration error, unreachable DB, bad credentials). A genuine outage.                                                                                                                                                                  |
 
 Response body carries a `persistence` object with `mode` and (when not `"connected"`) a
 human-readable `reason` string, e.g.:
@@ -610,14 +607,14 @@ human-readable `reason` string, e.g.:
 }
 ```
 
-**Why this matters:** during the 2026-07-19 outage, `/health` stayed a static `200`
-regardless of persistence state, so this section's post-deploy-health-monitor (and
-Railway's own deploy-health gate) reported the service healthy while every DB-backed
-tool was dead for ~5 hours. The `503` case above is exactly the signal that class of
-outage now produces. See `packages/domain/src/persistence/health.ts`
+**Why this matters:** a `/health` that stays a static `200`
+regardless of persistence state lets this section's post-deploy-health-monitor (and
+Railway's own deploy-health gate) report the service healthy while every DB-backed
+tool is dead. The `503` case above is exactly the signal that class of
+outage produces. See `packages/domain/src/persistence/health.ts`
 (`assessPersistenceHealth`) for the decision logic.
 
-**Service discovery (mt#1302):**
+**Service discovery:**
 
 The monitor discovers services at runtime by enumerating `services/*/deploy.config.ts`
 and importing each config file. The service list, Railway `serviceId`s, and health URLs
@@ -635,13 +632,20 @@ automatically on the next run.
 
 **Current monitored services** (from `services/*/deploy.config.ts`):
 
-| Service      | `railway.serviceId` (provisioned?) | `healthUrl`                                                        |
-| ------------ | ---------------------------------- | ------------------------------------------------------------------ |
-| `minsky-mcp` | yes                                | `https://minsky-mcp-production.up.railway.app/health`              |
-| `reviewer`   | yes                                | `https://minsky-reviewer-webhook-production.up.railway.app/health` |
-| `cockpit`    | yes                                | `https://cockpit-preview-production.up.railway.app/api/health`     |
-| `site`       | yes                                | `https://minsky-site-production.up.railway.app/health`             |
-| `minsky-ops` | yes (`f6e3f285-…`, since mt#2132)  | `https://minsky-ops-production.up.railway.app/health`              |
+| Service      | `railway.serviceId` (provisioned?) | `healthUrl`                                                    |
+| ------------ | ---------------------------------- | -------------------------------------------------------------- |
+| `minsky-mcp` | dormant (platform `local`)         | `http://127.0.0.1:48765/health` — loopback-only, not probed    |
+| `reviewer`   | dormant (platform `local`)         | the operator's tunnel host (see its `deploy.config.ts`)        |
+| `cockpit`    | yes                                | `https://cockpit-preview-production.up.railway.app/api/health` |
+| `site`       | yes                                | `https://minsky-site-production.up.railway.app/health`         |
+| `minsky-ops` | yes (`f6e3f285-…`)                 | `https://minsky-ops-production.up.railway.app/health`          |
+
+`minsky-mcp` and `reviewer` now run on the operator's machine (platform `local`), so this
+Railway guidance is dormant for both; their Railway blocks are kept but unread. Verify them with
+`deployment_wait-for-latest`, which reads their `/health` locally — see
+[deployment-platforms.md](deployment-platforms.md). The MCP daemon's health URL is
+loopback-only, so this monitor (which runs on a GitHub runner) skips it rather than probing the
+runner's own loopback; only a check run on the operator's machine can reach it.
 
 **Alerts:**
 
@@ -649,20 +653,14 @@ automatically on the next run.
    open) per service+failure-class. De-duplicated so a sustained outage produces one
    issue, not N. Issues are labelled `p0-outage` and `post-deploy-monitor`.
 
-   - **Resolution is automatic (mt#3963).** Once a run observes the failure class
+   - **Resolution is automatic.** Once a run observes the failure class
      RECOVERED — the check that detects it RAN and found no problem — the monitor
      stamps a `P0_RECOVERY_FIRST_OBSERVED_AT` marker in the issue body; once that
      recovery has held for 8 minutes (mirroring the escalation side's sustained
      threshold, so an issue cannot flap open/closed across a rolling deploy) it
      comments with the run that observed the recovery and closes the issue. A
      check that could not RUN is not a recovery: an unrunnable check leaves the
-     P0 open, exactly as it raises one (mt#3921).
-
-     This bullet used to read "or let it auto-resolve (close the issue once the
-     service is confirmed healthy)," which described behavior that did not
-     exist — nothing closed an escalated P0. Four were open when mt#3963
-     shipped, the oldest for 54 days, every one for a condition the same monitor
-     run reported OK.
+     P0 open, exactly as it raises one.
 
    - To mute during a planned redeploy: close the issue manually. A manually
      closed issue is not reopened; the monitor opens a NEW issue if the
@@ -754,13 +752,13 @@ All probes passed.
 
 ### Probe 3 — POST /mcp (auth, non-initialize) → 400 JSON-RPC -32600
 
-**What it proves:** After the mt#1199 per-session Server fix, a valid-auth but protocol-invalid request (no `mcp-session-id`, non-initialize method) is rejected with a well-formed JSON-RPC error at the protocol level rather than a 500. mt#1199's `isInitializeRequest` gate emits a JSON-RPC `-32600 "Invalid Request"` error (with a message describing the missing initialize) before the SDK transport's own session validator (which would emit -32000) is reached.
+**What it proves:** With per-session Server instances, a valid-auth but protocol-invalid request (no `mcp-session-id`, non-initialize method) is rejected with a well-formed JSON-RPC error at the protocol level rather than a 500. The `isInitializeRequest` gate emits a JSON-RPC `-32600 "Invalid Request"` error (with a message describing the missing initialize) before the SDK transport's own session validator (which would emit -32000) is reached.
 
 **Expected (structural):** `status=400`, body is JSON-RPC 2.0 with `error.code === -32600` and `error.message` starting with `"Invalid Request"`. The exact message text and `id` field may evolve with future MCP SDK versions; the probe asserts the structural shape rather than an exact string. Current observed payload (informational, not contractual): `{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request: first request must be initialize"},"id":null}`.
 
 **Failure hints:**
 
-- `HTTP 500`: pre-fix regression — the "Already connected to a transport" bug from before mt#1199. Redeploy with the per-session Server fix.
+- `HTTP 500`: regression of the "Already connected to a transport" bug, which per-session Server instances prevent. Redeploy a build with per-session Server instances.
 - `HTTP 401`: auth gate broken; bearer token mismatch. Check `MINSKY_MCP_AUTH_TOKEN` matches on both client and Railway.
 - `HTTP 4xx` (other than 400): protocol shape drift — unexpected response format.
 - Non-JSON body: wrong server responding (Railway edge HTML error page). Check domain and Railway routing.
@@ -805,7 +803,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://<railway-domain>/mcp \
   -X POST -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 # → 401
 
-# Non-initialize authenticated (expect 400 + JSON-RPC -32600, after mt#1199)
+# Non-initialize authenticated (expect 400 + JSON-RPC -32600)
 curl -sS https://<railway-domain>/mcp \
   -H "Authorization: Bearer $MINSKY_MCP_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
@@ -832,7 +830,7 @@ curl -sS https://<railway-domain>/mcp \
 
 ## Consumer integration
 
-Clients use MCP's HTTP transport (Streamable HTTP), passing the bearer token in the `Authorization` header. The `minsky-reviewer` service (mt#1085) is the reference consumer — see `services/reviewer/src/` for the client-side pattern once that task lands.
+Clients use MCP's HTTP transport (Streamable HTTP), passing the bearer token in the `Authorization` header. The `minsky-reviewer` service is the reference consumer — see `services/reviewer/src/` for the client-side pattern.
 
 Minimum env the client needs:
 
@@ -851,7 +849,7 @@ The client and server both use the name `MINSKY_MCP_AUTH_TOKEN`.
 
 **Health endpoint returns but /mcp returns 500:** container is up but MCP initialization failed. Check `railway logs` for the real error (often a missing `MINSKY_PERSISTENCE_POSTGRES_URL` or unavailable Postgres).
 
-**MCP calls return `Tool execution failed: no such table: ...`:** historically this meant the container had silently fallen back to a SQLite default instead of Postgres (mt#1224). SQLite has since been removed entirely (mt#2339) — `PersistenceProviderFactory` now has exactly one backend case (`postgres`) and throws a clear "PostgreSQL configuration required" error instead of silently falling back. If you see this exact error today, check `MINSKY_PERSISTENCE_BACKEND=postgres` is set and the connection string resolves to a schema that has had `persistence migrate --execute` run against it — the silent-fallback failure mode itself is no longer reachable.
+**MCP calls return `Tool execution failed: no such table: ...`:** this once meant the container had silently fallen back to a SQLite default instead of Postgres. SQLite is no longer supported — `PersistenceProviderFactory` now has exactly one backend case (`postgres`) and throws a clear "PostgreSQL configuration required" error instead of silently falling back. If you see this exact error today, check `MINSKY_PERSISTENCE_BACKEND=postgres` is set and the connection string resolves to a schema that has had `persistence migrate --execute` run against it — the silent-fallback failure mode itself is no longer reachable.
 
 **Intermittent empty responses on tool calls:** session state issues with the Streamable HTTP transport. Check that the client is sending `mcp-session-id` correctly on follow-up requests after the initial session-establishment call.
 
@@ -859,15 +857,15 @@ The client and server both use the name `MINSKY_MCP_AUTH_TOKEN`.
 
 ## Why HTTP transport
 
-This is the network primitive the rest of the agentic-infrastructure roadmap depends on. Reviewer tier lookup (mt#1085) is the first consumer; future ones include:
+This is the network primitive the rest of the agentic-infrastructure roadmap depends on. Reviewer tier lookup is the first consumer; future ones include:
 
-- **mt#216** — core agent loop for non-Claude-Code harnesses (needs network Minsky)
-- **mt#1079** — mesh signal propagation (can graduate from CLAUDE.md stopgap to HTTP-based signals)
+- **Core agent loop** for non-Claude-Code harnesses (needs network Minsky)
+- **Mesh signal propagation** (can graduate from CLAUDE.md stopgap to HTTP-based signals)
 - **Hosted Minsky service** for external users (per the Identity & Provenance position paper)
 - **IDE integrations** that don't bundle Minsky locally
 - **Webhook-driven integrations** following the reviewer pattern
 
-See mt#1129 for the scope boundary between this (transport + deploy + auth) and those downstream tasks (which own their own consumer-side wiring).
+This document's scope is transport + deploy + auth; those downstream consumers own their own consumer-side wiring.
 
 ## Deployment-platform MCP tools
 
@@ -902,11 +900,11 @@ This is v1 authentication:
 
 Follow-up when those bounds are exceeded: JWT issuance from Minsky, per-agent claims, rotation protocol, audit log. File as a separate task when the situation demands it.
 
-## Cockpit preview: passkey gate (mt#4023)
+## Cockpit preview: passkey gate
 
 The `cockpit-preview` service (`https://cockpit-preview-production.up.railway.app`) is
-**passkey-gated and denies by default**. It previously served the live corpus to anyone with the
-URL — measured 2026-08-11: an unauthenticated `GET /api/tasks` returned 500 production tasks.
+**passkey-gated and denies by default**. Without the gate, an unauthenticated `GET /api/tasks` would return
+production task data to anyone with the URL.
 
 **First run.** Open the URL. With no passkey registered, the sign-in screen offers _Set up a
 passkey_; completing that ceremony both enrolls the credential and signs you in. **That window is
@@ -915,7 +913,7 @@ every credential, delete the rows from `cockpit_passkeys` to reopen the bootstra
 
 **Adding a second device.** Sign in first, then use _Add another passkey_ on the same screen.
 
-**What stays public:** `/api/health` (the healthcheck and the mt#1302 post-deploy monitor depend
+**What stays public:** `/api/health` (the healthcheck and the post-deploy monitor depend
 on it) and `/api/auth/*`. Everything else under `/api` requires a session.
 
 **Env vars** (both optional; defaults suit the current deployment):
@@ -942,4 +940,4 @@ an availability problem, never an exposure.
 
 **Database note.** This service connects to the production database as the SELECT-only
 `minsky_preview` role, so migration `0094` grants write on exactly `cockpit_passkeys` and
-`cockpit_auth_sessions` — the only two tables it needs to write. See mem#973.
+`cockpit_auth_sessions` — the only two tables it needs to write.

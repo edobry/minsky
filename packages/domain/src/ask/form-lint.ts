@@ -61,6 +61,16 @@
  * own history) says a new check earns a blocking leg from measured fires,
  * not from an author's confidence at authoring time.
  *
+ * **`forceImmediate` became a no-op at mt#4427, and this check's TRIGGER was
+ * left alone on purpose.** The router's suspend branches are gone, so no ask
+ * is held for a window and the flag changes nothing. The check still keys on
+ * the flag's absence because re-keying it on `severity` IS the successor the
+ * paragraph above defers, and swapping the predicate would reset the
+ * calibration history the ladder needs. What changed is the MESSAGE: it no
+ * longer tells the author the flag prevents holding, and names `severity`
+ * as the whole instruction. The check's remaining value is that reminder;
+ * the re-key rides mt#4389, which already owns narrowing this predicate.
+ *
  * **A seventh check, blocking from the start (mt#3477).**
  * `missing-decision-options` fires when a decision-shaped ask
  * (`direction.decide`) is created with no options — absent array or empty
@@ -102,6 +112,145 @@ import type { AskKind } from "./types";
 
 /** Matches an internal MCP tool id (e.g. `mcp__minsky__setup_github-app`). */
 export const MCP_TOOL_ID_PATTERN = /\bmcp__/;
+
+/**
+ * Domain jargon that is NOT an MCP tool id (mt#4516).
+ *
+ * `MCP_TOOL_ID_PATTERN` above catches `mcp__*` and nothing else, so it is silent
+ * on the vocabulary that actually reaches the principal. ask#9864 carried
+ * `direction.decide`, `stuck.unblock`, `ADR-038` and `isSyncKind` in its body
+ * and lint said nothing; the principal replied that he did not understand it.
+ *
+ * Three deliberately narrow patterns rather than one general
+ * "dotted identifier" rule. A general one would match filenames
+ * (`form-lint.ts`), version strings and hostnames — and the failure mode of a
+ * noisy check is documented in mem#719: a detector emitting unmatchable output
+ * erodes trust in its correct output. Each pattern below is a CLOSED or
+ * syntactically unambiguous set:
+ *
+ * 1. The seven `AskKind` values. Enumerated, not inferred — they are the
+ *    subsystem's own routing vocabulary and have no meaning to a reader who has
+ *    not read `types.ts`. Kept in sync by `form-lint.test.ts`, which asserts the
+ *    pattern covers every member of the union.
+ * 2. `ADR-<n>` / `RFC-<n>` — an in-repo decision-record citation. The record may
+ *    be worth linking in `contextRefs`; its NUMBER is not a thing to read.
+ * 3. A backticked camelCase symbol (`isSyncKind`, `hasElicitation`). Backticks
+ *    plus an internal capital is a code identifier by construction — prose does
+ *    not produce that shape by accident.
+ *
+ * ALL THREE ARE ADVISORY, and this is the reason they are a separate check
+ * rather than a widening of `internal-tool-id`: that check BLOCKS at the
+ * `asks.create` / `asks.edit` boundary — it is absent from
+ * `filterBlockingFormLintMatches`'s exclusion list — so widening it would ship
+ * new hard rejects with no measured fire history behind them, the inverse of
+ * the calibration-first ladder every other check here went through (mt#2263).
+ *
+ * Splitting the difference inside one check is not available:
+ * `filterBlockingFormLintMatches` keys on `m.check`, so every match carrying
+ * the name `internal-tool-id` blocks or none does. A separate check name IS
+ * the mechanism for "widen coverage without widening blocking."
+ *
+ * mt#4516's SC4 originally said to widen `internal-tool-id`, and was AMENDED
+ * to this shape during implementation after PR #3291 R1 flagged the
+ * divergence — see that criterion's own text for the reconciliation. The
+ * criterion, not this comment, is the record.
+ */
+export const ASK_KIND_JARGON_PATTERN =
+  /\b(?:capability\.escalate|information\.retrieve|authorization\.approve|direction\.decide|coordination\.notify|quality\.review|stuck\.unblock)\b/;
+
+/** In-repo decision-record citation by number — see `ASK_KIND_JARGON_PATTERN` (mt#4516). */
+export const DECISION_RECORD_REF_PATTERN = /\b(?:ADR|RFC)-\d+/;
+
+/** Backticked camelCase code symbol — see `ASK_KIND_JARGON_PATTERN` (mt#4516). */
+export const BACKTICKED_SYMBOL_PATTERN = /`[a-z][a-zA-Z0-9]*[A-Z][a-zA-Z0-9]*`/;
+
+/**
+ * An inline gloss immediately following a term (mt#4901): a parenthetical, or a
+ * matched dash-pair apposition.
+ *
+ * CLOSURE is what keeps this bounded. An opener alone — "ADR-042 required
+ * measuring its trigger first" — is ordinary sentence punctuation rather than a
+ * definition, so accepting one would suppress the warning on exactly the shape
+ * it exists to catch.
+ *
+ * Deliberately STRUCTURAL, not semantic. `META_LEDE_PATTERN` below records the
+ * constraint this module works under: an unbounded natural-language surface is
+ * the axis ADR-024 assigns to embedding rather than regex. "Is this clause
+ * really a definition?" is that axis and does not belong here; "is the term
+ * followed by a closed apposition?" is punctuation, and decidable.
+ */
+export const INLINE_GLOSS_PATTERN = /^\s*(?:\(\s*[^)\n]{3,}?\)|[—–]\s*[^—–\n]{3,}?[—–])/;
+
+/**
+ * Whether `pattern`'s FIRST match in `question` is left unglossed — i.e.
+ * whether the jargon warning should fire for that class (mt#4901).
+ *
+ * First use, not any use: an author who defines a term where they introduce it
+ * has already done what the warning asks for, and the later bare uses that
+ * follow are ordinary prose. ask#10650 opened *"Decide whether ADR-042 — the
+ * record of which planning gates get a mechanical backstop — should be marked
+ * Accepted"* and was warned anyway; its author's rebuttal is recorded in the
+ * ask's own `metadata.formWarningDisposition`.
+ */
+export function firesUnglossed(question: string, pattern: RegExp): boolean {
+  pattern.lastIndex = 0;
+  const match = pattern.exec(question);
+  if (!match) return false;
+  return !INLINE_GLOSS_PATTERN.test(question.slice(match.index + match[0].length));
+}
+
+/**
+ * Meta-commentary OPENING the question body (mt#4516).
+ *
+ * The edit path is reached because something was already wrong, so the sentence
+ * that wants to come first is about the ask's own history rather than the
+ * question. ask#9864's rewrite opened *"Correction, 2026-08-24: this ask was
+ * filed on a misquote…"* — bookkeeping in the field that must carry the
+ * decision.
+ *
+ * Anchored to the START of the body, deliberately: "correction" appearing
+ * mid-paragraph is ordinary prose and must not fire. The label must also be
+ * followed by punctuation, so a body legitimately beginning "Note that the
+ * deploy…" does not match while "Note:" does.
+ *
+ * Recall is partial by construction. Unlike the three patterns above, this one
+ * matches natural language, whose surface forms are unbounded — the axis
+ * ADR-024 assigns to embedding rather than regex. It is advisory for that
+ * reason and should not be answered by accumulating phrasings; if it misses
+ * often enough to matter, that is evidence for a different mechanism, not a
+ * longer alternation.
+ */
+export const META_LEDE_PATTERN =
+  /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:correction|note|update|revised|amended|errata)\b\s*(?:\*\*)?\s*[:,—–-]/i;
+
+/** A bare ISO date opening the body — the other common meta-lede shape (mt#4516). */
+export const DATE_LEDE_PATTERN = /^\s*(?:\*\*)?\d{4}-\d{2}-\d{2}\b/;
+
+/**
+ * The body's first sentence talking ABOUT the ask (mt#4516).
+ *
+ * The third meta-lede shape, and the one that needs no label: *"This ask was
+ * filed on a misquote"* opens with the subject rather than a marker, so neither
+ * pattern above sees it. Scoped to the FIRST SENTENCE for the same reason those
+ * are anchored — an ask that mentions itself in passing further down is not
+ * leading with bookkeeping.
+ */
+export const SELF_REFERENTIAL_LEDE_PATTERN = /\bthis ask\b/i;
+
+/** Characters that end the opening sentence, for `SELF_REFERENTIAL_LEDE_PATTERN`'s scope. */
+const SENTENCE_END = /[.?!]/;
+
+/**
+ * The body's opening sentence — the window `SELF_REFERENTIAL_LEDE_PATTERN` reads.
+ *
+ * Capped at 200 characters so a body with no terminal punctuation at all cannot
+ * turn the "first sentence" check into a whole-body one.
+ */
+export function firstSentenceOf(question: string): string {
+  const head = question.trimStart().slice(0, 200);
+  const end = head.search(SENTENCE_END);
+  return end === -1 ? head : head.slice(0, end + 1);
+}
 
 /**
  * Word-count budget for the question body (spec Deliverable 2: "> 150
@@ -337,7 +486,9 @@ export type FormLintCheck =
   | "unlinkified-reference"
   | "unscoped-option-exception"
   | "duplicate-open-incident"
-  | "asserted-not-self-resolving";
+  | "asserted-not-self-resolving"
+  | "domain-jargon"
+  | "meta-lede";
 
 /**
  * Markers that only appear in a question when the tool call's own parameter
@@ -622,6 +773,38 @@ export function computeFormLintMatches(input: FormLintInput): FormLintMatch[] {
     });
   }
 
+  // mt#4516: the three jargon classes `internal-tool-id` cannot see. Reported
+  // as ONE match naming which classes fired, not one per class — the fix is a
+  // single rewrite pass either way, and the check's own origin is an ask that
+  // carried all three at once.
+  const jargonClasses: string[] = [];
+  // mt#4901: a term GLOSSED inline at its first use has already satisfied the
+  // warning's own first remedy ("say what it means"), so firing on it asks for
+  // something the author did. See `firesUnglossed`.
+  if (firesUnglossed(question, ASK_KIND_JARGON_PATTERN)) jargonClasses.push("ask-kind name");
+  if (firesUnglossed(question, DECISION_RECORD_REF_PATTERN)) jargonClasses.push("ADR/RFC number");
+  if (firesUnglossed(question, BACKTICKED_SYMBOL_PATTERN)) jargonClasses.push("code symbol");
+  if (jargonClasses.length > 0) {
+    matches.push({
+      check: "domain-jargon",
+      message: `domain jargon in principal-facing text (${jargonClasses.join(", ")}) — say what it means, or move the reference to contextRefs`,
+    });
+  }
+
+  // mt#4516: the body opens with commentary about the ask rather than the
+  // question. Anchored to the start; mid-body occurrences are ordinary prose.
+  if (
+    META_LEDE_PATTERN.test(question) ||
+    DATE_LEDE_PATTERN.test(question) ||
+    SELF_REFERENTIAL_LEDE_PATTERN.test(firstSentenceOf(question))
+  ) {
+    matches.push({
+      check: "meta-lede",
+      message:
+        "body opens with commentary about the ask instead of the question — the prior wording is already preserved under metadata.originalContent",
+    });
+  }
+
   if (countWords(question) > FORM_LINT_WORD_BUDGET) {
     matches.push({
       check: "over-word-budget",
@@ -669,12 +852,13 @@ export function computeFormLintMatches(input: FormLintInput): FormLintMatch[] {
     matches.push({
       check: "missing-force-immediate",
       message:
-        "question reads like an operator-only incident but forceImmediate is not set — " +
-        "pass forceImmediate: true so it is not held for the next service window, and " +
+        "question reads like an operator-only incident — pass " +
         'severity: "incident" so the substrate notifies the principal once (mt#3595). ' +
         "Do NOT also send a separate principal_notify — the ask carries its own " +
-        "notification now. Skip both only when the principal is already actively " +
-        "responding in-conversation (communication-contract.mdc §Severity transport binding)",
+        "notification. (This check keys on forceImmediate being unset; since mt#4427 " +
+        "that flag is a stored no-op, so setting it changes nothing — severity is the " +
+        "whole instruction.) Skip when the principal is already actively responding " +
+        "in-conversation (communication-contract.mdc §Severity transport binding)",
     });
   }
 

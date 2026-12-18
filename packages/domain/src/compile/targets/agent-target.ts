@@ -24,6 +24,8 @@ import { join } from "path";
 import realFs from "fs/promises";
 import { agentDefinitionSchema } from "../../definitions/schemas";
 import type { AgentDefinition } from "../../definitions/types";
+import { createSkipRecorder } from "./skip-recorder";
+import type { DynamicImportFn } from "../shared-seams";
 import type {
   MinskyCompileTarget,
   MinskyCompileResult,
@@ -31,8 +33,7 @@ import type {
   MinskyCompileFsDeps,
 } from "../types";
 
-/** Injectable dynamic import — overridden in tests. */
-export type DynamicImportFn = (path: string) => Promise<unknown>;
+export type { DynamicImportFn };
 
 export const realDynamicImport: DynamicImportFn = (path: string) => import(path);
 
@@ -167,6 +168,11 @@ export function makeAgentTarget(
       const filesWritten: string[] = [];
       const definitionsIncluded: string[] = [];
       const definitionsSkipped: string[] = [];
+      // mt#3119: a skip must never be silent. There is no `onSkip` parameter here, so the
+      // recorder's default sink (log.warn) supplies the warn half and `skipReasons` the
+      // visible half.
+      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder();
+      const label = `[compile:${config.id}]`;
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];
 
@@ -176,13 +182,16 @@ export function makeAgentTarget(
         let mod: unknown;
         try {
           mod = await dynamicImport(sourcePath);
-        } catch {
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          recordSkip(`${label} skipping "${dirName}": failed to import ${sourcePath}: ${reason}`);
           definitionsSkipped.push(dirName);
           continue;
         }
 
         const extracted = extractAgentDefinition(mod, sourcePath);
         if ("error" in extracted) {
+          recordSkip(`${label} skipping "${dirName}": ${extracted.error}`);
           definitionsSkipped.push(dirName);
           continue;
         }
@@ -195,6 +204,10 @@ export function makeAgentTarget(
         // lockstep is simpler than making listOutputFiles load every definition
         // just to discover the real name.
         if (dirName !== agent.name) {
+          recordSkip(
+            `${label} skipping "${dirName}": directory name does not match ` +
+              `agent.name "${agent.name}" — rename one so they match`
+          );
           definitionsSkipped.push(dirName);
           continue;
         }
@@ -219,6 +232,7 @@ export function makeAgentTarget(
         filesWritten,
         definitionsIncluded,
         definitionsSkipped,
+        skipReasons,
         content: options.dryRun ? dryRunParts.join("\n\n") : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
       };

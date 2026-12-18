@@ -10,16 +10,23 @@
  */
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
+import { PendingButton } from "../components/PendingButton";
+import { ErrorState } from "../components/ErrorState";
 import { Prose } from "../components/Prose";
 import { CopyId } from "../components/CopyId";
 import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
-import { LinkifiedText } from "../lib/entity-linkifier";
+import { LinkifiedText } from "../components/LinkifiedText";
 import { formatRequestor } from "../lib/entity-labels";
 import { Link } from "react-router-dom";
 import { entityToPath, type RoutableEntityType } from "../lib/entity-codec";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { resolveChosenOption } from "../lib/ask-response";
+import { readCredentialRequest } from "@minsky/shared/credential-request";
+import { CredentialRequestForm } from "./CredentialRequestForm";
+import { readAppGrantRequest } from "@minsky/shared/app-grant-request";
+import { AppGrantRequestPanel } from "./AppGrantRequestPanel";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Types — mirrors of server Ask shape (no server imports on frontend)
@@ -116,6 +123,11 @@ export interface AskItem {
   shortId?: string;
   kind: AskKind;
   state: AskState;
+  /**
+   * Owning project's uuid (mt#4773) — resolved to a label client-side via
+   * `projectLabelById` for the all-projects badge; absent for unscoped asks.
+   */
+  projectId?: string | null;
   title: string;
   question: string;
   requestor: string;
@@ -171,6 +183,20 @@ export async function fetchAsks(): Promise<AsksListResponse> {
 }
 
 /**
+ * Project-scoped variant of {@link fetchAsks} (mt#4731). Deliberately NOT a
+ * parameter added to `fetchAsks` itself — see the decision recorded just
+ * below on `fetchTerminalAsks`, which applies equally here: `fetchAsks` is
+ * passed directly as a `queryFn` reference in three widgets (TriageBand,
+ * Agents, Workstreams), so an optional-params signature there would receive
+ * TanStack's `QueryFunctionContext` positionally instead. AsksPage owns its
+ * query and wraps this in an arrow function, so it can take a real parameter.
+ */
+export async function fetchAsksScoped(queryParam?: { project: string }): Promise<AsksListResponse> {
+  const qs = queryParam ? `?project=${encodeURIComponent(queryParam.project)}` : "";
+  return getAsksList(`/api/asks${qs}`);
+}
+
+/**
  * Terminal asks — closed, cancelled, or expired (mt#4092).
  *
  * A SEPARATE function rather than an optional parameter on `fetchAsks`, because
@@ -183,10 +209,19 @@ export async function fetchAsks(): Promise<AsksListResponse> {
  *
  * The endpoint expands `terminal` to every terminal state: an operator looking
  * for an ask they resolved does not know which of the three it landed in.
+ *
+ * `queryParam` (mt#4731) is safe to add here despite the warning above:
+ * `fetchTerminalAsks` is never passed as a bare `queryFn` reference anywhere
+ * (only AsksPage calls it, via its own arrow-function wrapper), so there is no
+ * `QueryFunctionContext` call site to collide with.
  */
-export async function fetchTerminalAsks(limit?: number): Promise<AsksListResponse> {
+export async function fetchTerminalAsks(
+  limit?: number,
+  queryParam?: { project: string }
+): Promise<AsksListResponse> {
   const query = new URLSearchParams({ state: "terminal" });
   if (limit !== undefined) query.set("limit", String(limit));
+  if (queryParam) query.set("project", queryParam.project);
   return getAsksList(`/api/asks?${query.toString()}`);
 }
 
@@ -259,8 +294,7 @@ export async function resolveAsk(id: string, payload: unknown): Promise<void> {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`resolve failed (${res.status}): ${text}`);
+    throw new Error(`resolve failed (${res.status}): ${await readErrorBody(res)}`);
   }
 }
 
@@ -271,8 +305,7 @@ export async function deferAsk(id: string): Promise<void> {
     body: JSON.stringify({}),
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`defer failed (${res.status}): ${text}`);
+    throw new Error(`defer failed (${res.status}): ${await readErrorBody(res)}`);
   }
 }
 
@@ -283,43 +316,42 @@ export async function escalateAsk(id: string): Promise<void> {
     body: JSON.stringify({}),
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`escalate failed (${res.status}): ${text}`);
+    throw new Error(`escalate failed (${res.status}): ${await readErrorBody(res)}`);
   }
+}
+
+/**
+ * The operator-readable half of an error response (mt#4503).
+ *
+ * These three throws used to interpolate `res.text()` directly, which was
+ * invisible while nothing rendered them. Now that a failure is shown in the ask
+ * panel, the raw body IS the message the principal reads — and every one of
+ * these endpoints answers `{"error": "..."}`, so the un-parsed form put
+ * `{"error":"respondAndCloseAsk: Ask is in \"closed\" state"}`, escaped quotes
+ * and all, in front of them. Verified in a real browser against the running
+ * daemon before this was added.
+ *
+ * Falls back to the raw text on anything unexpected — a proxy's HTML 502 page, an
+ * empty body — because a mangled message is still better than an empty one.
+ */
+async function readErrorBody(res: Response): Promise<string> {
+  const text = await res.text();
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null && "error" in parsed) {
+      const message = (parsed as { error?: unknown }).error;
+      if (typeof message === "string" && message !== "") return message;
+    }
+  } catch {
+    // intentional-swallow: a non-JSON body is expected on a proxy error page;
+    // the raw text below is the correct fallback, not an error to report.
+  }
+  return text;
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-export function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
-
-export function formatDeadlineRemaining(isoDeadline: string | undefined): string | null {
-  if (!isoDeadline) return null;
-  const deadline = new Date(isoDeadline).getTime();
-  const now = Date.now();
-  const diffMs = deadline - now;
-  if (diffMs <= 0) return "overdue";
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 60) return `${diffMin}m left`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h left`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d left`;
-}
 
 export interface KindStyle {
   badge: string;
@@ -412,13 +444,66 @@ interface AskDetailBaseProps {
   onClose?: () => void;
 }
 
+/**
+ * Which control the operator clicked, for as long as its request is in flight
+ * (mt#4503).
+ *
+ * This replaced a bare `resolving: boolean`, and the reason is the whole point
+ * of the change: a boolean can say THAT something is saving but never WHICH
+ * answer, so every option button rendered identically and the only signal was
+ * `disabled`. An ask routinely offers three or four options whose labels the
+ * operator is choosing between — "did my click land on the one I meant?" is
+ * precisely the question the old shape could not answer.
+ */
+export type AskActionInFlight =
+  | { kind: "resolve"; optionLetter: string }
+  | { kind: "defer" }
+  | { kind: "escalate" };
+
+/** True when `acting` is this specific option's resolve. */
+export function isResolvingOption(
+  acting: AskActionInFlight | null | undefined,
+  optionLetter: string
+): boolean {
+  return acting?.kind === "resolve" && acting.optionLetter === optionLetter;
+}
+
+/**
+ * Plain words for the `role="status"` line rendered beside an acting control.
+ *
+ * The spinner carries WHICH; this carries WHAT, and it is what a screen reader
+ * actually announces — `PendingButton`'s spinner is `aria-hidden` precisely so
+ * this is the single announcement rather than one of three.
+ */
+export function describeActionInFlight(acting: AskActionInFlight): string {
+  switch (acting.kind) {
+    case "resolve":
+      return "Saving your response…";
+    case "defer":
+      return "Deferring…";
+    case "escalate":
+      return "Escalating…";
+  }
+}
+
 /** Actionable presentation — the ask is still open and the operator can settle it. */
 interface AskDetailActionableProps extends AskDetailBaseProps {
   readOnly?: false;
   onResolve: (ask: AskItem, optionLetter: string) => void;
   onDefer: (ask: AskItem) => void;
   onEscalate: (ask: AskItem) => void;
-  resolving: boolean;
+  /** The control whose request is in flight, or null when idle. */
+  acting: AskActionInFlight | null;
+  /**
+   * The last action's failure, when it failed.
+   *
+   * Optional so a caller that genuinely cannot fail need not pass it, but every
+   * caller wired to `/api/asks/:id/resolve` can: that endpoint answers 403 on a
+   * non-operator-routed ask, 404, 409 on a concurrent transition, 500, and 503
+   * when persistence is down. Before mt#4503 all five landed in a rejected
+   * mutation nobody read, and the operator saw the success rendering.
+   */
+  actionError?: unknown;
 }
 
 /**
@@ -442,6 +527,41 @@ interface AskDetailReadOnlyProps extends AskDetailBaseProps {
 
 export type AskDetailProps = AskDetailActionableProps | AskDetailReadOnlyProps;
 
+/**
+ * The words beneath an action row: what is happening, or what went wrong
+ * (mt#4503).
+ *
+ * Renders nothing at rest, so an idle ask looks exactly as it did before. The
+ * two states are mutually exclusive by construction rather than by convention —
+ * a surface clears its error when it starts a new action, so `acting` winning
+ * the branch cannot leave a stale failure on screen underneath a live spinner.
+ */
+function AskActionStatus({ acting, error }: { acting: AskActionInFlight | null; error?: unknown }) {
+  if (acting !== null) {
+    return (
+      <p
+        role="status"
+        className="pt-1.5 text-xs text-muted-foreground"
+        data-testid="ask-action-status"
+      >
+        {describeActionInFlight(acting)}
+      </p>
+    );
+  }
+  if (error != null) {
+    // Wrapped rather than given a testid directly: `ErrorState` takes a fixed
+    // prop set and does not spread the rest, so a `data-testid` on it would not
+    // compile. The wrapper is also what keeps the shared primitive's own markup
+    // (its `role="alert"`, its `text-destructive` token) untouched.
+    return (
+      <div data-testid="ask-action-error">
+        <ErrorState prefix="Your response was not saved" error={error} className="pt-1.5 text-xs" />
+      </div>
+    );
+  }
+  return null;
+}
+
 export function AskDetail(props: AskDetailProps) {
   const { ask, onClose } = props;
   /** Non-null exactly when the action row should render; carries its handlers. */
@@ -453,17 +573,42 @@ export function AskDetail(props: AskDetailProps) {
   /** Which option the recorded response names, so the list can mark it. */
   const chosen = actions === null ? resolveChosenOption(ask) : null;
 
+  /**
+   * The credential-request payload when this ask is one (mt#4030).
+   *
+   * This is the render-mode dispatch the mt#4030 ↔ mt#4447 seam decision names:
+   * a `metadata` key selects which control replaces the option buttons. A second
+   * payload kind adds a branch here and shares nothing else.
+   */
+  const credentialRequest = readCredentialRequest(ask);
+
+  /**
+   * The second payload kind (mt#4693). Its own key, its own branch, sharing
+   * nothing with the credential form above — which is the point: that one is a
+   * masked INPUT because a credential has a value, and this one is a status
+   * card and a link because an App grant has none.
+   */
+  const appGrantRequest = readAppGrantRequest(ask);
+
   const hasOptions =
     (ask.options && ask.options.length > 0) ||
     ask.kind === "authorization.approve" ||
     ask.kind === "quality.review";
 
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const optionCount = ask.options
-    ? Math.min(ask.options.length, letters.length)
-    : hasOptions
-      ? 2
-      : 0;
+  // A credential request has no letter options: the form owns Save, and Decline
+  // is rendered there rather than as a bare "B) Deny". Zeroing the count here
+  // rather than gating the button map keeps one source of truth for "how many
+  // lettered choices does this ask have".
+  const optionCount = credentialRequest
+    ? 0
+    : appGrantRequest
+      ? 0
+      : ask.options
+        ? Math.min(ask.options.length, letters.length)
+        : hasOptions
+          ? 2
+          : 0;
 
   return (
     <Card className="border-border">
@@ -628,10 +773,41 @@ export function AskDetail(props: AskDetailProps) {
               </div>
             )}
 
-            {!ask.options && ask.kind === "authorization.approve" && (
+            {!ask.options && ask.kind === "authorization.approve" && !credentialRequest && (
               <div className="text-sm text-muted-foreground">
                 <p>A) Approve &nbsp; B) Deny</p>
               </div>
+            )}
+
+            {/* A credential request renders a masked input instead of the
+                approve/deny pair: there is nothing to approve, only a value to
+                supply, and the value must not travel the response path. The
+                Decline affordance is still the ask's own B) resolution, so a
+                declined request stays distinguishable from an unanswered one. */}
+            {credentialRequest && actions && (
+              <CredentialRequestForm
+                providerId={credentialRequest.provider}
+                declining={isResolvingOption(actions.acting, "B")}
+                blocked={actions.acting !== null}
+                onDecline={() => actions.onResolve(ask, "B")}
+              />
+            )}
+
+            {/* An App-grant request renders a status card and a link rather than
+                a form: the grant happens on github.com and there is no value to
+                supply here. Decline remains the ask's own B) resolution, so a
+                refusal stays distinguishable from an unanswered request. */}
+            {appGrantRequest && actions && (
+              <AppGrantRequestPanel
+                repo={appGrantRequest.repo}
+                slug={appGrantRequest.slug}
+                {...(appGrantRequest.settingsUrl
+                  ? { settingsUrl: appGrantRequest.settingsUrl }
+                  : {})}
+                declining={isResolvingOption(actions.acting, "B")}
+                blocked={actions.acting !== null}
+                onDecline={() => actions.onResolve(ask, "B")}
+              />
             )}
             {!ask.options && ask.kind === "quality.review" && (
               <div className="text-sm text-muted-foreground">
@@ -640,70 +816,81 @@ export function AskDetail(props: AskDetailProps) {
             )}
 
             {actions && (
-              <div className="flex flex-wrap gap-2 pt-2">
-                {Array.from({ length: optionCount }, (_, i) => {
-                  const letter = letters[i] ?? "?";
-                  const rawLabel = ask.options?.[i]?.label ?? (i === 0 ? "Approve" : "Deny");
-                  const optLabel = stripOptionLetterPrefix(rawLabel);
-                  return (
-                    <Button
-                      key={letter}
-                      variant="outline"
-                      size="sm"
-                      disabled={actions.resolving}
-                      onClick={() => actions.onResolve(ask, letter)}
-                    >
-                      {letter}) {optLabel}
-                    </Button>
-                  );
-                })}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={actions.resolving}
-                  onClick={() => actions.onDefer(ask)}
-                  className="text-muted-foreground"
-                >
-                  Defer
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={actions.resolving}
-                  onClick={() => actions.onEscalate(ask)}
-                  className="text-muted-foreground"
-                >
-                  Escalate
-                </Button>
-              </div>
+              <>
+                <div className="flex flex-wrap gap-2 pt-2">
+                  {Array.from({ length: optionCount }, (_, i) => {
+                    const letter = letters[i] ?? "?";
+                    const rawLabel = ask.options?.[i]?.label ?? (i === 0 ? "Approve" : "Deny");
+                    const optLabel = stripOptionLetterPrefix(rawLabel);
+                    return (
+                      <PendingButton
+                        key={letter}
+                        variant="outline"
+                        size="sm"
+                        pending={isResolvingOption(actions.acting, letter)}
+                        disabled={actions.acting !== null}
+                        onClick={() => actions.onResolve(ask, letter)}
+                      >
+                        {letter}) {optLabel}
+                      </PendingButton>
+                    );
+                  })}
+                  <PendingButton
+                    variant="outline"
+                    size="sm"
+                    pending={actions.acting?.kind === "defer"}
+                    disabled={actions.acting !== null}
+                    onClick={() => actions.onDefer(ask)}
+                    className="text-muted-foreground"
+                  >
+                    Defer
+                  </PendingButton>
+                  <PendingButton
+                    variant="outline"
+                    size="sm"
+                    pending={actions.acting?.kind === "escalate"}
+                    disabled={actions.acting !== null}
+                    onClick={() => actions.onEscalate(ask)}
+                    className="text-muted-foreground"
+                  >
+                    Escalate
+                  </PendingButton>
+                </div>
+                <AskActionStatus acting={actions.acting} error={actions.actionError} />
+              </>
             )}
           </div>
         )}
 
         {!hasOptions && actions && (
-          <div className="flex flex-wrap gap-2 pt-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={actions.resolving}
-              onClick={() => actions.onDefer(ask)}
-              className="text-muted-foreground"
-            >
-              Defer
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={actions.resolving}
-              onClick={() => actions.onEscalate(ask)}
-              className="text-muted-foreground"
-            >
-              Escalate
-            </Button>
-            <p className="text-xs text-muted-foreground italic self-center">
-              No response options — defer/escalate or resolve via CLI.
-            </p>
-          </div>
+          <>
+            <div className="flex flex-wrap gap-2 pt-2">
+              <PendingButton
+                variant="outline"
+                size="sm"
+                pending={actions.acting?.kind === "defer"}
+                disabled={actions.acting !== null}
+                onClick={() => actions.onDefer(ask)}
+                className="text-muted-foreground"
+              >
+                Defer
+              </PendingButton>
+              <PendingButton
+                variant="outline"
+                size="sm"
+                pending={actions.acting?.kind === "escalate"}
+                disabled={actions.acting !== null}
+                onClick={() => actions.onEscalate(ask)}
+                className="text-muted-foreground"
+              >
+                Escalate
+              </PendingButton>
+              <p className="text-xs text-muted-foreground italic self-center">
+                No response options — defer/escalate or resolve via CLI.
+              </p>
+            </div>
+            <AskActionStatus acting={actions.acting} error={actions.actionError} />
+          </>
         )}
       </CardContent>
     </Card>

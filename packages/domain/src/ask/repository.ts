@@ -50,17 +50,15 @@ import {
   type OpenAskState,
 } from "./state-machine";
 import { isAllProjects, type ProjectScope } from "../project/scope";
+// mt#4848: the parent-task project lookup, shared with tasks_create's resolver
+// (mt#4808) rather than reimplemented. Fail-open by contract — see its docblock.
+import { resolveTaskProjectId } from "../project/new-task-project";
 import { nextShortId, formatShortId, parseShortId } from "../utils/short-id";
+import { UUID_RE } from "@minsky/shared/constants";
 
 // ---------------------------------------------------------------------------
 // Id-shape resolution (mt#3259)
 // ---------------------------------------------------------------------------
-
-/**
- * Canonical UUID shape. `asks.id` is a Postgres `uuid` column, so comparing it
- * against a non-uuid string is a CAST ERROR, not an empty result.
- */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Build the WHERE clause selecting a single ask by id, accepting either id
@@ -78,6 +76,8 @@ function askIdWhere(id: string) {
   if (parsed && parsed.prefix === "ask") {
     return eq(asksTable.shortId, formatShortId("ask", parsed.n));
   }
+  // `asks.id` is a Postgres `uuid` column, so comparing it against a non-uuid string is a
+  // CAST ERROR, not an empty result; hence the UUID shape check before the id comparison.
   if (UUID_RE.test(trimmed)) return eq(asksTable.id, trimmed);
   return null;
 }
@@ -106,6 +106,7 @@ export function toAsk(row: AskRecord): Ask {
     routingTarget: row.routingTarget ?? undefined,
     parentTaskId: row.parentTaskId ?? undefined,
     parentSessionId: row.parentSessionId ?? undefined,
+    filedByAgentId: row.filedByAgentId ?? undefined,
     projectId: row.projectId ?? undefined,
     title: row.title,
     question: row.question,
@@ -171,6 +172,7 @@ export function toInsert(input: CreateAskInput): AskInsert {
     routingTarget: input.routingTarget ?? null,
     parentTaskId: input.parentTaskId ?? null,
     parentSessionId: input.parentSessionId ?? null,
+    filedByAgentId: input.filedByAgentId ?? null,
     projectId: input.projectId ?? null,
     title: input.title,
     question: input.question,
@@ -228,6 +230,13 @@ export interface CreateAskInput {
   parentTaskId?: string;
   parentSessionId?: string;
   /**
+   * Conversation-grain identity of the caller filing this Ask (mt#4476). Supplied
+   * at the `asks.create` execute callsite from the MCP server's server-injected
+   * `callerActorId`, NOT from caller input — see `Ask.filedByAgentId`. Omitted on
+   * paths that resolve no declared identity (CLI, or an ADR-006 Layer 1 fallback).
+   */
+  filedByAgentId?: string;
+  /**
    * Resolved project uuid to stamp on the new Ask (ADR-021, mt#2563). Omitted
    * when the project is unidentified — the Ask is then unscoped (NULL). Resolved
    * at the `asks.create` execute callsite via the same path `asks.list` uses for
@@ -284,6 +293,38 @@ export interface EditAskFields {
   question?: string;
   options?: Ask["options"];
   contextRefs?: Ask["contextRefs"];
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Graph fields repairable after creation (mt#4305).
+ *
+ * Deliberately a SEPARATE interface from {@link EditAskFields} rather than two
+ * more optional keys on it. `EditAskFields`' docblock above states that routing
+ * fields are mechanism-owned and "NOT reachable through `updateContent`"; that
+ * boundary is right and is not being moved. What was missing is not a wider
+ * content surface but a REPAIR surface — a way to correct a field the mechanism
+ * that owns it failed to write, or wrote against the wrong parent.
+ *
+ * Both fields were unreachable after creation until this shipped:
+ *
+ * - `parentTaskId` had no write path at all. `CreateAskInput` sets it and
+ *   nothing else ever touched it, so an Ask filed against the wrong task stayed
+ *   there. mem#724 prescribed re-parenting as a mitigation for years; no surface
+ *   could perform it.
+ * - `routingTarget` had {@link AskRepository.updateRoutingTarget}, but no tool
+ *   surface exposed it. When mt#4450's elicitation early-return skipped
+ *   `persistRouteOutcome`, three suspended asks landed with a NULL target — and
+ *   the cockpit inbox filters on `routingTarget === "operator"` on both its list
+ *   and resolve paths, so they were invisible and unresolvable there.
+ *
+ * `metadata` rides along so the field change and its provenance note land in ONE
+ * write. Splitting them would leave a window where the graph moved and the
+ * `editHistory` record of the move did not.
+ */
+export interface RepairAskGraphFields {
+  parentTaskId?: string;
+  routingTarget?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -400,6 +441,30 @@ export interface AskRepository {
    * @throws    `Error` — Ask not found.
    */
   transition(id: string, to: AskState): Promise<Ask>;
+
+  /**
+   * Merge ONE key into `metadata` atomically, leaving every other key intact.
+   *
+   * The general form of {@link recordCancellation} below, extracted when a
+   * second caller needed the same shape (mt#4486: a credential request records
+   * its parent's entry status at ask-creation time, from a read taken BEFORE
+   * the ask existed, and has to correct it from the authoritative read the
+   * block itself takes). Both share the property that matters and the reason it
+   * matters — see that docblock: the read and the write are ONE statement, so a
+   * concurrent edit to another key cannot be lost, and the read-merge-write
+   * alternative was already caught as BLOCKING once (PR #3190 R1).
+   *
+   * Replaces the key WHOLESALE. The merge is top-level only, so a caller
+   * changing one field of a nested payload passes the whole payload — ideally
+   * from the same builder that wrote it, so the two cannot drift.
+   *
+   * Only touches a NON-TERMINAL row, matching `updateContent`.
+   *
+   * @returns true when a row was updated; false on a miss (already terminal, or
+   *          gone) — never throws, because a provenance write must not fail the
+   *          operation it rides on.
+   */
+  mergeMetadataKey(id: string, key: string, value: unknown): Promise<boolean>;
 
   /**
    * Merge a cancellation-provenance record into `metadata` ATOMICALLY (mt#3353).
@@ -590,6 +655,35 @@ export interface AskRepository {
    *               fields provided.
    */
   updateContent(id: string, fields: EditAskFields): Promise<Ask>;
+
+  /**
+   * Persist repaired GRAPH fields on a non-terminal Ask (mt#4305).
+   *
+   * Same contract as {@link updateContent} in every respect that matters —
+   * does NOT enforce the state machine, MUST NOT change `state`, and carries
+   * the identical optimistic-concurrency `WHERE id = ? AND state NOT IN
+   * (closed, cancelled, expired)` so a concurrent close between the caller's
+   * read and this write matches zero rows and throws.
+   *
+   * It is a distinct method rather than a widening of `updateContent` because
+   * the two answer to different owners: `updateContent` serves the CONTENT
+   * surface (`asks.edit`), whose field set is what a producer may rewrite,
+   * while this serves the REPAIR surface (`asks.repair`), whose field set is
+   * what a MECHANISM owns and got wrong. Collapsing them would put
+   * `routingTarget` inside the set `asks.edit` accepts, which is the boundary
+   * `EditAskFields`' own docblock draws.
+   *
+   * The value-level constraint — that a `routingTarget` repair may only FILL an
+   * absent one, never re-route a set one — is enforced in `repairAskGraph`
+   * (`repair.ts`), not here. This layer is the atomic write; the authority rule
+   * needs the router, which is a domain concern.
+   *
+   * @param id     Primary key of the Ask to repair.
+   * @param fields Graph fields to persist (at least one must be present).
+   * @returns      The updated Ask.
+   * @throws       `Error` — Ask not found, Ask in terminal state, or no fields.
+   */
+  repairGraphFields(id: string, fields: RepairAskGraphFields): Promise<Ask>;
 
   /**
    * Atomically persist a router outcome on a pre-routing Ask (mt#2265).
@@ -942,7 +1036,46 @@ export class DrizzleAskRepository implements AskRepository {
     // body, its options, and its contextRefs are all agent-authored prose that
     // can carry a codepoint Postgres cannot store, and a per-site fix is one
     // refactor away from missing a path.
-    const input: CreateAskInput = sanitizeForPostgresDeep(rawInput).value;
+    const sanitized: CreateAskInput = sanitizeForPostgresDeep(rawInput).value;
+
+    // mt#4848: resolve the project from the parent task when the caller did not
+    // supply one.
+    //
+    // This lives HERE, not at a call site, because there are seven writers and
+    // four of them are in `packages/domain/**`. mt#4772 fixed the resolution at
+    // the `asks.create` adapter callsite, which left the other six writing NULL
+    // — measured: of 13 Asks created in the hour after that fix deployed, 12 had
+    // a project-carrying parent and stamped NULL anyway. `create` is the one
+    // seam every writer already passes through, so resolving here covers the
+    // writers that exist AND the ones not yet written, which a seventh
+    // per-callsite patch would not.
+    //
+    // Precedence, preserving what mt#4772 settled: an explicit `projectId` wins
+    // (that is how `asks.create` passes its filing-context fallback down, so
+    // this does not override it), else the parent task's project, else NULL.
+    // `resolveTaskProjectId` never throws — no task id, no row, a null
+    // `project_id`, a broken handle and a rejecting query all yield `undefined`
+    // — so a create cannot fail, or silently switch project, because a lookup
+    // did (ADR-021's fail-open posture).
+    //
+    // Deliberately outside the retry loop below: the answer cannot change
+    // between short-id attempts, and this is a DB round trip.
+    // Falsy, not `=== undefined` (PR #3543 R1). `toInsert` collapses undefined
+    // and null to the same stored NULL (`input.projectId ?? null`), so treating
+    // them differently HERE would make the seam disagree with the mapper two
+    // lines downstream — a caller passing an explicit `null` would skip
+    // resolution and stamp NULL, while the identical `undefined` resolved. The
+    // type says `projectId?: string`, so neither null nor "" is reachable from
+    // a typed caller; both are reachable from a JS one, and "" would be a
+    // uuid-column error rather than a silent NULL.
+    const input: CreateAskInput =
+      !sanitized.projectId && sanitized.parentTaskId
+        ? {
+            ...sanitized,
+            projectId: await resolveTaskProjectId(sanitized.parentTaskId, this.db),
+          }
+        : sanitized;
+
     // Retry loop mirroring MinskyTaskBackend.tryInsertTask (mt#2205): the
     // short-id proposal (SELECT max) and the INSERT are not atomic, so a
     // concurrent writer may claim the proposed id between the two. The
@@ -1129,12 +1262,12 @@ export class DrizzleAskRepository implements AskRepository {
     return toAsk(row);
   }
 
-  async recordCancellation(id: string, record: Record<string, unknown>): Promise<boolean> {
+  async mergeMetadataKey(id: string, key: string, value: unknown): Promise<boolean> {
     // jsonb `||` merges right-into-left server-side, so the read and the write
     // are one statement and no concurrent edit can be lost. COALESCE covers a
     // NULL metadata column, where `||` would otherwise yield NULL and erase the
     // record we are trying to write.
-    const merged = sanitizeForPostgresDeep({ [CANCELLATION_METADATA_KEY]: record }).value;
+    const merged = sanitizeForPostgresDeep({ [key]: value }).value;
     const rows = await this.db
       .update(asksTable)
       .set({
@@ -1145,6 +1278,13 @@ export class DrizzleAskRepository implements AskRepository {
       )
       .returning();
     return rows.length > 0;
+  }
+
+  async recordCancellation(id: string, record: Record<string, unknown>): Promise<boolean> {
+    // Delegates rather than repeating the statement: mt#4486 needed the same
+    // atomic single-key merge, and two copies of a jsonb `||` whose exact shape
+    // is what keeps a concurrent edit from being lost is two chances to drift.
+    return this.mergeMetadataKey(id, CANCELLATION_METADATA_KEY, record);
   }
 
   async respond(id: string, rawInput: RespondAskInput): Promise<Ask> {
@@ -1384,6 +1524,43 @@ export class DrizzleAskRepository implements AskRepository {
     return toAsk(row);
   }
 
+  async repairGraphFields(id: string, fields: RepairAskGraphFields): Promise<Ask> {
+    const updates: Partial<AskInsert> = {};
+    if (fields.parentTaskId !== undefined) updates.parentTaskId = fields.parentTaskId;
+    if (fields.routingTarget !== undefined) updates.routingTarget = fields.routingTarget;
+    if (fields.metadata !== undefined) updates.metadata = fields.metadata;
+    if (Object.keys(updates).length === 0) {
+      throw new Error(`Ask repairGraphFields: no fields to update for ${id}`);
+    }
+
+    // Same optimistic-concurrency guard as `updateContent` above, for the same
+    // reason: a repair must never land on a row that reached a terminal state
+    // between the caller's read and this write. MUST NOT change `state`.
+    const rows = await this.db
+      .update(asksTable)
+      .set(updates)
+      .where(
+        and(eq(asksTable.id, id), notInArray(asksTable.state, TERMINAL_ASK_STATES as AskState[]))
+      )
+      .returning();
+
+    if (rows.length === 0) {
+      // Disambiguate: not-found vs. terminal-state.
+      const existing = await this.getById(id);
+      if (!existing) {
+        throw new Error(`Ask not found: ${id}`);
+      }
+      throw new Error(
+        `Ask ${id} is in terminal state "${existing.state}" — graph repairs are not allowed on closed/cancelled/expired asks.`
+      );
+    }
+    const row = rows[0];
+    if (!row) {
+      throw new Error(`Ask repairGraphFields returned no row: ${id}`);
+    }
+    return toAsk(row);
+  }
+
   async persistRouteOutcome(id: string, outcome: RouteOutcomeWrite): Promise<Ask> {
     // Validate the logical walk against the state-machine table first.
     guardRouteOutcomeWalk(outcome.state);
@@ -1560,6 +1737,7 @@ export class FakeAskRepository implements AskRepository {
       routingTarget: input.routingTarget,
       parentTaskId: input.parentTaskId,
       parentSessionId: input.parentSessionId,
+      filedByAgentId: input.filedByAgentId,
       projectId: input.projectId,
       title: input.title,
       question: input.question,
@@ -1727,7 +1905,7 @@ export class FakeAskRepository implements AskRepository {
     return { ...updated };
   }
 
-  async recordCancellation(id: string, record: Record<string, unknown>): Promise<boolean> {
+  async mergeMetadataKey(id: string, key: string, value: unknown): Promise<boolean> {
     const existing = this.store.get(id);
     // Mirrors the Drizzle `where`: non-terminal rows only, and a miss is a
     // `false` return rather than a throw.
@@ -1738,9 +1916,13 @@ export class FakeAskRepository implements AskRepository {
     // interleave with another caller.
     this.store.set(id, {
       ...existing,
-      metadata: { ...(existing.metadata ?? {}), [CANCELLATION_METADATA_KEY]: record },
+      metadata: { ...(existing.metadata ?? {}), [key]: value },
     });
     return true;
+  }
+
+  async recordCancellation(id: string, record: Record<string, unknown>): Promise<boolean> {
+    return this.mergeMetadataKey(id, CANCELLATION_METADATA_KEY, record);
   }
 
   async respond(id: string, input: RespondAskInput): Promise<Ask> {
@@ -1889,6 +2071,42 @@ export class FakeAskRepository implements AskRepository {
     }
     if (!touched) {
       throw new Error(`Ask updateContent: no fields to update for ${id}`);
+    }
+
+    this.store.set(id, updated);
+    return { ...updated };
+  }
+
+  async repairGraphFields(id: string, fields: RepairAskGraphFields): Promise<Ask> {
+    const existing = this.store.get(id);
+    if (!existing) {
+      throw new Error(`Ask not found: ${id}`);
+    }
+    // Mirror the Drizzle backend's non-terminal guard, message included — the
+    // hermetic tests assert against this text, so a divergence here would make
+    // them agree with a production query that reports something else.
+    if (isTerminal(existing.state)) {
+      throw new Error(
+        `Ask ${id} is in terminal state "${existing.state}" — graph repairs are not allowed on closed/cancelled/expired asks.`
+      );
+    }
+
+    const updated: Ask = { ...existing };
+    let touched = false;
+    if (fields.parentTaskId !== undefined) {
+      updated.parentTaskId = fields.parentTaskId;
+      touched = true;
+    }
+    if (fields.routingTarget !== undefined) {
+      updated.routingTarget = fields.routingTarget as Ask["routingTarget"];
+      touched = true;
+    }
+    if (fields.metadata !== undefined) {
+      updated.metadata = fields.metadata;
+      touched = true;
+    }
+    if (!touched) {
+      throw new Error(`Ask repairGraphFields: no fields to update for ${id}`);
     }
 
     this.store.set(id, updated);

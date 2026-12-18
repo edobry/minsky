@@ -90,6 +90,7 @@
 // @see ADR-042 — the seam discriminator this applies, and the row it amends
 // @see mt#4215 — why a path ARGUMENT is not proof the path was searched
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -815,11 +816,7 @@ export function run(
   deps: SearchDeps = {}
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[enumeration-scope-check] OVERRIDE: ack=${overrideVal} session=${
@@ -830,7 +827,7 @@ export function run(
   }
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     toolName: input.tool_name ?? null,
   };

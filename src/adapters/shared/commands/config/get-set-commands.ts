@@ -8,22 +8,9 @@ import { z } from "zod";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { CommandCategory, defineCommand } from "../../command-registry";
 import { createConfigWriter } from "@minsky/domain/configuration/config-writer";
-import { CommonParameters, ConfigParameters, composeParams } from "../../common-parameters";
-import { parseConfigValue, maskValueForPath } from "./helpers";
-
-/**
- * Shared parameters for config commands (eliminates duplication)
- */
-const configCommandParams = composeParams(
-  {
-    repo: CommonParameters.repo,
-    workspace: CommonParameters.workspace,
-    json: CommonParameters.json,
-  },
-  {
-    sources: ConfigParameters.sources,
-  }
-);
+import { composeParams } from "../../common-parameters";
+import { configCommandParams } from "./config-command-params";
+import { parseConfigValue, maskValueForPath, getConfigProviderForWorkspace } from "./helpers";
 
 /**
  * Config get command
@@ -53,8 +40,8 @@ export const configGetRegistration = defineCommand({
   }),
   execute: async (params, _ctx) => {
     try {
-      const { getConfigurationProvider } = await import("@minsky/domain/configuration/index");
-      const provider = getConfigurationProvider();
+      // The named workspace's provider, else the process-global one (mt#5155).
+      const provider = await getConfigProviderForWorkspace(params.workspace);
 
       const exists = provider.has(params.key);
       if (!exists) {

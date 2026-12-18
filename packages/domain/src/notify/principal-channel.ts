@@ -39,11 +39,13 @@
  */
 
 import { log } from "@minsky/shared/logger";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import {
   sendTelegramMessageWithThreadFallback,
   type FetchFn,
   type ThreadFallbackSendResult,
 } from "./telegram-transport";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /** Pulumi stack-config key holding the principal's chat id (plain, not secret). */
 export const TELEGRAM_CHAT_ID_PULUMI_KEY = "reviewer-telegram-chat-id";
@@ -352,15 +354,10 @@ export function isPulumiConfigKeySet(configJson: string, key: string): boolean |
     return null;
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const namespaced = new RegExp(`^[^:]+:${escapeForRegExp(key)}$`);
+  const namespaced = new RegExp(`^[^:]+:${escapeRegExp(key)}$`);
   return Object.keys(parsed as Record<string, unknown>).some(
     (k) => k === key || namespaced.test(k)
   );
-}
-
-/** Escape a literal for safe interpolation into a RegExp. */
-function escapeForRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -646,7 +643,7 @@ export async function findTelegramTopicForTask(
     log.debug("principal-channel: task-topic lookup failed", {
       taskId,
       chatId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }
@@ -692,7 +689,7 @@ export async function markTelegramChannelTopicDead(
     log.warn("principal-channel: failed to mark a topic mapping dead", {
       chatId,
       messageThreadId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }

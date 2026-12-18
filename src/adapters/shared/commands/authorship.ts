@@ -24,12 +24,11 @@ import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import { ARTIFACT_TYPES } from "@minsky/domain/provenance/types";
+import { requireSqlDatabase } from "./resolve-sql-database";
+import { artifactLookupParameters } from "./artifact-lookup-params";
 import type { ArtifactType } from "@minsky/domain/provenance/types";
-
-const artifactTypeSchema = z.enum(ARTIFACT_TYPES);
 
 /**
  * Narrow authorship result shape — only the verdict fields, not the full
@@ -74,45 +73,12 @@ export function registerAuthorshipCommands(
       "({ tier, rationale?, policyVersion?, judgingModel? }) — does NOT expose the full " +
       "provenance record fields such as transcriptId, participants, substantiveHumanInput, " +
       "or trajectoryChanges.",
-    parameters: {
-      artifactId: {
-        schema: z.string(),
-        description: "The artifact identifier (e.g. PR number as string, commit SHA)",
-        required: true,
-      },
-      artifactType: {
-        schema: artifactTypeSchema,
-        description: `Type of artifact. One of: ${ARTIFACT_TYPES.join(", ")}`,
-        required: true,
-      },
-    },
+    parameters: artifactLookupParameters,
     async execute(params, context): Promise<AuthorshipResult | null> {
       const { artifactId, artifactType } = params;
 
       try {
-        const persistenceProvider = (() => {
-          if (context.container?.has("persistence")) {
-            return context.container.get(
-              "persistence"
-            ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-          }
-          return null;
-        })();
-
-        if (!persistenceProvider) {
-          throw new Error(
-            "DI container missing 'persistence'. " +
-              "Ensure the container was initialized before running this command."
-          );
-        }
-
-        const db = await persistenceProvider.getDatabaseConnection();
-        if (!db) {
-          throw new Error(
-            "getDatabaseConnection() returned null. " +
-              "authorship.get requires a PostgreSQL backend with Drizzle ORM."
-          );
-        }
+        const db = await requireSqlDatabase(context, "authorship.get");
 
         const { ProvenanceService } = await import("@minsky/domain/provenance/provenance-service");
         const provenanceService = new ProvenanceService(
@@ -144,7 +110,7 @@ export function registerAuthorshipCommands(
 
         return result;
       } catch (error) {
-        log.error("authorship.get failed", { error: getErrorMessage(error) });
+        log.error("authorship.get failed", { error: getLoggableErrorSummary(error) });
         throw error;
       }
     },
@@ -171,31 +137,7 @@ export function registerAuthorshipCommands(
       const { dryRun = false } = params;
 
       try {
-        // Resolve the persistence provider from DI container or fall back to a
-        // fresh PersistenceService (same pattern used by cli.ts).
-        const persistenceProvider = (() => {
-          if (context.container?.has("persistence")) {
-            return context.container.get(
-              "persistence"
-            ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-          }
-          return null;
-        })();
-
-        if (!persistenceProvider) {
-          throw new Error(
-            "DI container missing 'persistence'. " +
-              "Ensure the container was initialized before running this command."
-          );
-        }
-
-        const db = await persistenceProvider.getDatabaseConnection();
-        if (!db) {
-          throw new Error(
-            "getDatabaseConnection() returned null. " +
-              "Authorship recomputation requires a PostgreSQL backend with Drizzle ORM."
-          );
-        }
+        const db = await requireSqlDatabase(context, "Authorship recomputation");
 
         // Import domain services
         const { ProvenanceService } = await import("@minsky/domain/provenance/provenance-service");
@@ -233,7 +175,7 @@ export function registerAuthorshipCommands(
 
         return summary;
       } catch (error) {
-        log.error("authorship.recompute failed", { error: getErrorMessage(error) });
+        log.error("authorship.recompute failed", { error: getLoggableErrorSummary(error) });
         throw error;
       }
     },

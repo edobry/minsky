@@ -8,7 +8,6 @@ import {
   buildWarning,
   decideAndUpdate,
   getDaemonStatePath,
-  encodeProjectDir,
   OPT_OUT_ENV,
   TRACKER_HOME_ENV,
   readDaemonStateFile,
@@ -140,20 +139,6 @@ describe("getDaemonStatePath", () => {
   test("falls back to ~/.local/state/minsky when env not set", () => {
     const path = getDaemonStatePath({});
     expect(path).toContain(".local/state/minsky/mcp-daemon-state.json");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// encodeProjectDir
-// ---------------------------------------------------------------------------
-
-describe("encodeProjectDir", () => {
-  test("replaces forward slashes with dashes and strips leading dash", () => {
-    expect(encodeProjectDir("/Users/edobry/Projects/minsky")).toBe("Users-edobry-Projects-minsky");
-  });
-
-  test("handles Windows-style backslash paths", () => {
-    expect(encodeProjectDir("C:\\Users\\edobry")).toBe("C:-Users-edobry");
   });
 });
 

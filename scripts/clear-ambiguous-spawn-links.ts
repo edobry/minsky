@@ -88,9 +88,10 @@
  * @see mt#3992 — a row identity that is total over the table
  */
 import "reflect-metadata";
+import { bootstrapDb, parseIntFlag } from "./lib/backfill-common";
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -360,22 +361,6 @@ export function exitCodeFor(outcome: SweepOutcome, options: SweepOptions): numbe
 // Helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Parse an integer-valued flag. Throws rather than silently ignoring a malformed
- * value: a typo'd `--limit` that quietly became "no limit" would turn a run
- * intended to be bounded into a full-population mutation.
- */
-export function parseIntFlag(argv: string[], flag: string, minimum: number): number | null {
-  const index = argv.indexOf(flag);
-  if (index === -1) return null;
-  const raw = argv[index + 1];
-  const parsed = Number.parseInt(raw ?? "", 10);
-  if (!Number.isFinite(parsed) || parsed < minimum) {
-    throw new Error(`${flag} expects an integer >= ${minimum}, got: ${raw ?? "(missing)"}`);
-  }
-  return parsed;
-}
-
 /** Group rows by their turn, for reporting in the unit the measurement used. */
 export function groupByTurn<
   T extends { parent_agent_session_id: string; parent_turn_index: number },
@@ -393,35 +378,6 @@ export function groupByTurn<
 // ---------------------------------------------------------------------------
 // DB
 // ---------------------------------------------------------------------------
-
-async function getDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("This sweep requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("This sweep requires a SQL-capable persistence provider (Postgres).");
-  }
-  const sqlProvider = persistence as SqlCapablePersistenceProvider;
-  const connection = await sqlProvider.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("This sweep requires an initialized Postgres database connection.");
-  }
-  return connection as PostgresJsDatabase;
-}
 
 // ---------------------------------------------------------------------------
 // Main
@@ -448,7 +404,7 @@ async function main(): Promise<void> {
 
   let db: PostgresJsDatabase;
   try {
-    db = await getDb();
+    db = await bootstrapDb("This sweep");
   } catch (err) {
     // Exits NON-ZERO (PR #2878 R1). The previous shape exited 0 with a "SKIP"
     // notice, which is this file's own defect one layer up: a run that never
@@ -460,7 +416,7 @@ async function main(): Promise<void> {
     console.error(
       "FAILED: could not initialize the DB connection — no rows were examined or changed."
     );
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(getLoggableErrorSummary(err));
     process.exit(1);
   }
 

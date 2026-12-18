@@ -440,6 +440,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // it graduates, its interventions gain `injectAgent` alongside `recordReview`
   // (the silent-stretch-detector shape).
   ["context-fill-gauge", structuralRecorder],
+  ["cross-turn-hedge-detector", lexicalRecorder],
   [
     "duplicate-check-search-provenance",
     { interventions: [injectAgent, recordReview], mechanism: "structural", role: "judge" },
@@ -460,6 +461,24 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "judge",
       note: "Same claim shape as `duplicate-check-search-provenance`, at the spec-WRITE seam rather than only at task creation. `structural` because the discriminating half is a join against session tool-call state — a PR number against a `pull_request_read` for THAT PR, a `tasks_search` against the transcript prefix — with no paraphrase axis. `recordReview` only, like `evidence-record-provenance` and for the same measured reason: a 40-transcript replay put it at 16 fires over 70 claims with one true positive, the dominant false class being prose that DISCUSSES a collision (gate reports, reconciliations) rather than asserting one. The join is exact; the RECOGNITION half is what is unsized, and injecting on it would fire hardest at the most careful gate-(g) work. mt#4190 owns the tune and the graduation.",
+    },
+  ],
+  [
+    "criterion-reconciliation-scan",
+    {
+      interventions: [recordReview],
+      mechanism: "lexical",
+      role: "judge",
+      note: "`lexical`, NOT `structural`, and the distinction is the whole design note. The CONFIRMING half is structural and exact — does this write carry the named criterion's own entry, answerable from the authored text because a marker patch leaves what it omits byte-identical. But the NOMINATING half is a fixed substring set, because the discharging action (editing the criterion) cannot be the trigger: every patch that does not touch a criterion would fire. A guard is placed on the ladder by the surface it MATCHES, and this one matches prose, so ADR-024 governs it and mt#4595's closed-vocabulary carve-out does not apply. Recall is therefore the live risk: planning measured mt#4038, one of its own recorded instances, as matching none of the set, and that miss ships as an asserted test rather than as a widened list.",
+    },
+  ],
+  [
+    "warn-unwired-task-relationship",
+    {
+      interventions: [recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "`structural` on the strength of the DISCHARGE half, which has no paraphrase axis at all: at `tasks_create` it is a field on the call (`dependsOn` / `parent`), and at the edit seams a row in `task_relationships`. That is what keeps this off ADR-024's ladder — precision is bounded by the RECOGNITION half alone, and a phrase that half misses is a false negative, i.e. the status quo. `recordReview` only, matching `claim-provenance-scan` and for the same reason: the recognition half is unsized until a replay measures it, and an advisory that fires at careful authors trains its reader to discount the fire that matters (mem#719). What makes this guard worth its budget rather than a fifth memory (mem#530 R1-R4, 84 days) is that the failure is a CONFIDENT WRONG ANSWER rather than silence — an unwired edge makes `tasks_orchestrate` report blocked work as dispatchable, so the cost rises exactly as orchestration is trusted more.",
     },
   ],
   [
@@ -522,6 +541,25 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "spec-scope-execution-check",
+    {
+      interventions: [recordReview],
+      mechanism: "lexical",
+      role: "judge",
+      note: "Joins two exact reads with no paraphrase axis: the path list the spec's own in-scope section names, against the session's edit-call paths over the same PR window. Both sides are paths, so there is nothing to paraphrase — the judgment it stands in for is whether a CONDITIONAL enumeration line's condition fired, which is why it records rather than denies. Sibling of `enumeration-scope-check` at the same seam: that one joins sweep-call ARGUMENTS against a prescribed directory list, this one joins the SPEC'S OWN list against the diff. Parses strictly, because the shared extractor's fallback chain answers a different question (which files might collide?) and would supply paths the spec only mentions.",
+    },
+  ],
+  [
+    "coverage-claim-path-detector",
+    {
+      ...structuralRecorder,
+      // No `trajectory` — that axis is reserved for the merge-seam
+      // interceptors (pinned by `interceptors.test.ts`), and this one fires at
+      // AUTHORING time, on the write that introduces the claim.
+      note: "Lexical on its trigger, structural on its verdict — and the split is the point. Finding a claim is a text question (a path token, a governing phrase, inside a comment); deciding whether that claim is FALSE is not, it is a filesystem resolution against the citing file's package root. So the judgment this records never rests on prose interpretation: a fire means a named path did not resolve, which is checkable by the reviewer in one command. That is why it can ship at 95.5% measured precision where the naive path-existence form sits at ~1.8% — the conjuncts do the discriminating before the filesystem is ever consulted.",
+    },
+  ],
+  [
     "gate-walk-provenance",
     {
       ...structuralRecorder,
@@ -539,6 +577,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["inject-current-time", constantFeeder],
+  ["inject-ask-responses", conditionalFeeder],
   ["inject-dispatch-watchdog", conditionalFeeder],
   ["inject-git-state", constantFeeder],
   ["inject-memory-capture", conditionalFeeder],
@@ -557,7 +596,13 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["negative-existence-claim-detector", lexicalRecorder],
   ["operator-deferral-ask-surface", lexicalRecorder],
   ["operator-deferral-detector", lexicalRecorder],
+  // mt#4769 — same coordinates as their two siblings: the same Rung-1 lexical
+  // patterns, recording only. What changed is the TEXT they are pointed at, not
+  // how they match or what they do about a match.
+  ["operator-deferral-artifact-surface-pr", lexicalRecorder],
+  ["operator-deferral-artifact-surface-spec", lexicalRecorder],
   ["pre-narration-detector", lexicalDetector],
+  ["secret-request-in-chat-detector", lexicalRecorder],
   [
     "record-agent-dispatch",
     {
@@ -584,7 +629,6 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     { interventions: [injectAgent, recordReview], mechanism: "structural", role: "judge" },
   ],
   ["skill-staleness-detector", structuralInjector],
-  ["stop-at-decision-scan", structuralRecorder],
   ["substrate-bypass-detector", lexicalDetector],
   ["turn-end-bare-ref-scan", lexicalDetector],
   ["turn-end-retro-scan", lexicalDetector],
@@ -607,6 +651,13 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["wall-of-text-detector", lexicalRecorder],
+  // Reads the task event ledger — a structured artifact, no phrase matching —
+  // then injects. `judge` because it does classify before intervening (is any
+  // of this activity not the caller's own?), even though its intervention is
+  // only ever advisory: it has no deny path at all (mt#4494).
+  ["warn-main-workspace-mutation", structuralInjector],
+  ["warn-peer-task-activity", structuralInjector],
+  ["warn-stale-forward-reference", structuralInjector],
 
   // -------------------------------------------------------------------------
   // Standalone stratum — registered directly in .claude/settings.json
@@ -698,12 +749,21 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["drive-ready-to-implementation", conditionalFeeder],
   ["unowned-finding-scan", structuralRecorder],
   [
+    "handoff-at-work-boundary",
+    {
+      interventions: [recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on a NUMERIC COMPARISON — fill against a token threshold — so it has no paraphrase axis and ADR-024's rung ladder does not govern it (same posture context-fill-gauge records for its own sibling signal). Log-only for a different reason: the threshold is a pre-registered hypothesis, and the calibration stream is how it gets priced before anything acts on it.",
+    },
+  ],
+  [
     "guard-events-ingest-on-session-end",
     {
       interventions: [recordFramework],
       mechanism: "constant",
       role: "infrastructure",
-      note: "A LATENCY optimization, not a correctness layer: SessionEnd does not fire on `/exit`, `/clear`, or an async kill (ADR-017, mt#2313), so completeness comes from the cockpit's periodic sweep calling the same command. Dedupe keys make the double-run a no-op.",
+      note: "A LATENCY optimization, not a correctness layer: SessionEnd never fires on a crash or async kill and is unmeasured for `/exit` — it does fire on `/clear` (ADR-017 as amended by mt#2313) — so completeness comes from the cockpit's periodic sweep calling the same command. Dedupe keys make the double-run a no-op.",
     },
   ],
   [
@@ -785,6 +845,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       note: "Closes the dispatch row the PreToolUse `agent-dispatch-stamp` opened, recovering the parent key from the agent transcript path.",
     },
   ],
+  [
+    "release-work-package-claims-on-session-end",
+    {
+      interventions: [recordFramework],
+      mechanism: "constant",
+      role: "infrastructure",
+      note: "The latency half of mt#5132's claim release: one CLI call at SessionEnd releasing the packages claimed under this conversation's `conv:` identity. The correctness layer is the package-lifecycle sweep's 24h presence-staleness backstop on minsky-ops — the same two-layer shape as the transcript-ingest sibling, because SessionEnd does not fire on a crash.",
+    },
+  ],
   ["require-checks-on-bypass-merge", deliveryGate],
   [
     "require-deploy-verification-before-merge",
@@ -816,6 +885,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "infrastructure",
       note: "Writes the `<harness pid> -> conversation id` mapping the MCP stdio proxy reads to attribute calls to the CURRENT conversation — without it, `/clear`, resume and fork leave the proxy stamping the pre-switch conversation onto every call, so an agent's presence claims land under a stranger's id (ADR-006 Layer 3). Also bootstraps the remote environment, but only in remote/web conversations.",
+    },
+  ],
+  [
+    "stamp-ask-conversation",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "The ask-side twin of the two `minsky_session_links` writers below, and the same shape for the same reason: only a PostToolUse hook sees the harness conversation id and the record's own id together. It writes a LOCAL file rather than a column — the consumer is a per-turn hook that must not touch the DB (ADR-028 D7(5)), and a DB-writing hook dies silently at bootstrap (mem#672).",
     },
   ],
   [
@@ -910,6 +988,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["compile-check", structuralGate],
   ["completion-manifest-regen", regenStep],
   ["deploy-domain-check", structuralGate],
+  ["doc-task-id-check", structuralGate],
   ["dockerfile-bun-build-regen", regenStep],
   ["dockerfile-workspace-copy-regen", regenStep],
   ["duplicate-generated-content-check", structuralGate],
@@ -925,7 +1004,6 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["node-shim-check", structuralGate],
   ["conflict-marker-check", structuralGate],
   ["nul-byte-check", structuralGate],
-  ["rules-compile-check", structuralGate],
   [
     "secret-scanning",
     {
@@ -965,6 +1043,14 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       ...structuralGate,
       point: "pre-commit",
       note: "RETIRED. Superseded by `fast-related-tests`, which scopes the run to staged files.",
+    },
+  ],
+  [
+    "rules-compile-check",
+    {
+      ...structuralGate,
+      point: "pre-commit",
+      note: "RETIRED 2026-09-11 (mt#2993). The legacy `rules compile --check` step; its targets moved to `compile-check` at the mt#3058 cutover and the remaining no-op shell was deleted. Coordinates are the original step's, recorded for historical fire-log rows.",
     },
   ],
   [
@@ -1217,7 +1303,9 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "record-conversation-run-state",
   "record-subagent-invocation",
   "record-turn-anchor",
+  "release-work-package-claims-on-session-end",
   "session-start",
+  "stamp-ask-conversation",
   "stamp-pr-author-link",
   "stamp-session-creator-link",
   "transcript-ingest-on-session-end",

@@ -28,42 +28,20 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { EntityRef } from "../components/EntityRef";
+import { useProject } from "../lib/project-context";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
+import {
+  kindStyle,
+  type AskKind,
+  type AskState,
+  type AskOption,
+  type ContextRef,
+} from "./AskDetail";
 
 // ---------------------------------------------------------------------------
 // Types — inline mirrors of server AttentionPayload / AttentionAsk.
 // Keep in sync with src/cockpit/widgets/attention.ts.
 // ---------------------------------------------------------------------------
-
-type AskKind =
-  | "capability.escalate"
-  | "information.retrieve"
-  | "authorization.approve"
-  | "direction.decide"
-  | "coordination.notify"
-  | "quality.review"
-  | "stuck.unblock";
-
-type AskState =
-  | "detected"
-  | "classified"
-  | "routed"
-  | "suspended"
-  | "responded"
-  | "closed"
-  | "cancelled"
-  | "expired";
-
-interface AskOption {
-  label: string;
-  value: unknown;
-  description?: string;
-}
-
-interface ContextRef {
-  kind: string;
-  ref: string;
-  description?: string;
-}
 
 export interface AttentionAsk {
   id: string;
@@ -112,104 +90,6 @@ function isAttentionPayload(payload: unknown): payload is AttentionPayload {
     Array.isArray((payload as { cohort?: unknown }).cohort) &&
     typeof (payload as { totalPending?: unknown }).totalPending === "number"
   );
-}
-
-// ---------------------------------------------------------------------------
-// Relative time helper — no external dep
-// ---------------------------------------------------------------------------
-
-function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
-
-/** Time remaining until deadline — returns null if no deadline or past. */
-function formatDeadlineRemaining(isoDeadline: string | undefined): string | null {
-  if (!isoDeadline) return null;
-  const deadline = new Date(isoDeadline).getTime();
-  const now = Date.now();
-  const diffMs = deadline - now;
-  if (diffMs <= 0) return "overdue";
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 60) return `${diffMin}m left`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h left`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d left`;
-}
-
-// ---------------------------------------------------------------------------
-// Kind color helpers — semantic tokens preferred; raw hex only where the
-// semantic palette lacks a suitable token (status-specific colors pending
-// palette extension per cockpit-design skill).
-// ---------------------------------------------------------------------------
-
-interface KindStyle {
-  /** Tailwind classes for the kind badge */
-  badge: string;
-  /** Short human-readable label */
-  label: string;
-  /** Priority band label */
-  priority: string;
-}
-
-function kindStyle(kind: AskKind): KindStyle {
-  switch (kind) {
-    case "stuck.unblock":
-      return {
-        badge: "bg-destructive text-destructive-foreground",
-        label: "stuck.unblock",
-        priority: "P1",
-      };
-    case "authorization.approve":
-      return {
-        badge: "bg-destructive/60 text-foreground",
-        label: "authorization.approve",
-        priority: "P2",
-      };
-    case "direction.decide":
-      return {
-        badge: "bg-accent text-accent-foreground",
-        label: "direction.decide",
-        priority: "P3",
-      };
-    case "quality.review":
-      return {
-        badge: "bg-secondary text-secondary-foreground",
-        label: "quality.review",
-        priority: "P4",
-      };
-    case "coordination.notify":
-      return {
-        badge: "bg-muted text-muted-foreground",
-        label: "coordination.notify",
-        priority: "P5",
-      };
-    case "capability.escalate":
-      return {
-        badge: "bg-muted text-muted-foreground",
-        label: "capability.escalate",
-        priority: "P6",
-      };
-    case "information.retrieve":
-      return {
-        badge: "bg-muted text-muted-foreground",
-        label: "information.retrieve",
-        priority: "P7",
-      };
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -399,8 +279,8 @@ function AttentionBody({ query }: AttentionBodyProps) {
 // Main widget component — self-fetching via TanStack Query (mt#2373)
 // ---------------------------------------------------------------------------
 
-async function fetchAttention(): Promise<WidgetData> {
-  return fetchWidgetData("attention");
+async function fetchAttention(queryParam?: { project: string }): Promise<WidgetData> {
+  return fetchWidgetData("attention", queryParam);
 }
 
 interface AttentionProps {
@@ -411,9 +291,14 @@ interface AttentionProps {
 }
 
 export function Attention({ variant = "card", title = "Attention" }: AttentionProps) {
+  const { selectedSlug, queryParam } = useProject();
   const query = useQuery<WidgetData, Error>({
-    queryKey: ["attention"],
-    queryFn: fetchAttention,
+    // mt#4731: selectedSlug in the key — a DIFFERENT cache entry from the
+    // bare ["attention"] key entity-labels.ts's ask-label channel reads,
+    // which stays deliberately global (a bare `ask#N` reference must
+    // linkify regardless of the selected project).
+    queryKey: ["attention", selectedSlug],
+    queryFn: () => fetchAttention(queryParam),
     staleTime: 10_000,
     refetchInterval: 10_000,
   });

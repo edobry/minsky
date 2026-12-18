@@ -22,12 +22,16 @@
 //
 // @see mt#1543 — this task (Surface 4 specifics)
 // @see mt#1574 — shared Detector core (consumes signalToAskIntent)
-// @see docs/research/mt1035-system3-detector.md §Surface 4
+// @see https://app.notion.com/p/439937f03cb4811f899ae1cee79e9265 §Surface 4
 // @see .claude/hooks/post-merge-pull.ts — sibling hook on the same matcher
 // @see mt#3046 — the missing domain bootstrap that made `loadTranscript` below
 //      always return null (found by the lint rule this task ships)
 
-import { readInput, findRepoRoot } from "./types";
+import { readInput } from "./types";
+import { recordFireLogEntry } from "./fire-log";
+
+/** This guard's fire-log identifier (mt#5081). */
+export const GUARD_NAME = "post-merge-unasked-direction-scan";
 import type { ToolHookInput } from "./types";
 // mt#3046: STATIC — installs the tsyringe reflect polyfill before any domain
 // module loads. `loadTranscript`'s dynamic persistence import needs it, and a
@@ -42,9 +46,11 @@ import {
 import {
   writeFailedRun,
   writeFindings,
+  resolveUnaskedDirectionRoot,
 } from "../../packages/domain/src/detectors/unasked-direction-store";
 import type { TranscriptMessage } from "../../packages/domain/src/provenance/transcript-service";
 import type { ConversationId } from "../../packages/domain/src/ids";
+import { isObject } from "@minsky/shared/is-object";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -193,10 +199,6 @@ export function resolveSessionContext(input: ToolHookInput): {
   const taskId = firstString(TASK_ID_ACCESSORS.map((read) => read(params, result)));
 
   return taskId ? { sessionId, taskId } : { sessionId };
-}
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
 }
 
 /**
@@ -360,15 +362,39 @@ async function buildCompletionService(): Promise<unknown | null> {
 // ---------------------------------------------------------------------------
 
 if (import.meta.main) {
+  const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
   const mode = readMode();
 
-  if (mode === "disabled") {
+  // mt#5081: fire-log every evaluation, exactly once. A recorder never denies
+  // or injects, so every exit is an `allow`. `guardOutcome` follows
+  // `merge-gate-fire-log.ts`'s `MergeGateOutcome`: `"decided"` only where the
+  // analyzer actually RAN, `"crashed"` where it threw, and UNSET on the six
+  // short-circuits before it (disabled, uncovered tool, no context, no
+  // transcript, no provider) — those are not clean-run evidence, and marking
+  // them so would inflate guard-health's recovery join (PR #3715 R1).
+  // Explicitly typed, not inferred: TypeScript narrows through a `never`
+  // call only when the callee's declared type is an annotation, so without
+  // this every `if (!x) recordAndExit()` below would leave `x` nullable.
+  const recordAndExit: (outcome?: "decided" | "crashed") => never = (outcome) => {
+    recordFireLogEntry({
+      guardName: GUARD_NAME,
+      event: "PostToolUse",
+      decision: "allow",
+      ...(outcome === undefined ? {} : { guardOutcome: outcome }),
+      durationMs: Date.now() - startMs,
+      toolName: input.tool_name,
+      sessionId: input.session_id,
+    });
     process.exit(0);
+  };
+
+  if (mode === "disabled") {
+    recordAndExit();
   }
 
   if (!COVERED_TOOL_NAMES.has(input.tool_name)) {
-    process.exit(0);
+    recordAndExit();
   }
 
   const ctx = resolveSessionContext(input);
@@ -380,7 +406,7 @@ if (import.meta.main) {
       `[post-merge-unasked-direction-scan] Could not resolve a workspace sessionId — skipping. ` +
         `${describeToolResultShape(input)}\n`
     );
-    process.exit(0);
+    recordAndExit();
   }
 
   // mt#3066: the transcript is keyed by the HARNESS CONVERSATION id, which the
@@ -392,14 +418,24 @@ if (import.meta.main) {
     process.stderr.write(
       "[post-merge-unasked-direction-scan] Hook input carried no session_id (harness conversation id) — skipping\n"
     );
-    process.exit(0);
+    recordAndExit();
   }
 
-  // mt#2710: `input.cwd` is routinely a repo SUBDIRECTORY — writeFindings
-  // joins `projectRoot` with `.minsky/state/unasked-directions/`, so a raw
-  // subdirectory cwd would scatter findings into a stray `.minsky/` there
-  // instead of the real repo root.
-  const projectRoot = findRepoRoot(input.cwd);
+  // mt#4778: the store root no longer derives from `input.cwd` AT ALL.
+  //
+  // This was `findRepoRoot(input.cwd)`, added by mt#2710 because a raw
+  // subdirectory cwd scattered findings into a stray `.minsky/`. That fixed the
+  // SUBDIRECTORY case and left the WORKSPACE case: `findRepoRoot` resolves a
+  // session clone to the CLONE's root, so a post-merge run from a session
+  // workspace wrote its findings there while `unasked-direction_list` — the
+  // only reader — resolved a single root. Measured: 13 findings across 5 clones
+  // the triage tool could not see, each dying with its workspace on
+  // `session_delete`. Note the shape — mt#2710's fix made the failure RARER and
+  // therefore harder to notice, without removing it.
+  //
+  // Resolving from the state dir removes the cwd from the question entirely, so
+  // neither case can recur.
+  const projectRoot = resolveUnaskedDirectionRoot();
 
   const transcript = await loadTranscript(conversationId);
   if (!transcript || transcript.length === 0) {
@@ -408,7 +444,7 @@ if (import.meta.main) {
         `(workspace session ${ctx.sessionId}) — skipping. If this repeats for every merge, the ` +
         "ingest path is behind, not the conversation empty.\n"
     );
-    process.exit(0);
+    recordAndExit();
   }
 
   const completionService = await buildCompletionService();
@@ -416,7 +452,7 @@ if (import.meta.main) {
     process.stderr.write(
       "[post-merge-unasked-direction-scan] No AI provider configured — skipping analyzer\n"
     );
-    process.exit(0);
+    recordAndExit();
   }
 
   let output;
@@ -447,7 +483,7 @@ if (import.meta.main) {
       message,
       { taskId: ctx.taskId }
     );
-    process.exit(0);
+    recordAndExit("crashed");
   }
 
   const wrote = await writeFindings(projectRoot, ctx.sessionId, output, {
@@ -467,5 +503,6 @@ if (import.meta.main) {
     );
   }
 
-  process.exit(0);
+  // The analyzer ran to completion: the one exit that is clean-run evidence.
+  recordAndExit("decided");
 }

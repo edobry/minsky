@@ -28,15 +28,54 @@ import {
   SUPPRESSION_STOP_GUARD_ALREADY_INJECTED,
   resolveStopOverlap,
   run,
+  resolveSettledDecisionRung2,
+  SUPPRESSION_SETTLED_DECISION_RUNG2,
+  SETTLED_DECISION_RUNG2_THRESHOLD,
+  SETTLED_DECISION_EXEMPLARS,
+  SETTLED_DECISION_EXEMPLAR_SET,
+  SETTLED_DECISION_PATTERNS,
+  isRung2NominationEnabled,
+  RUNG2_NOMINATION_ENV_VAR,
+  detectActionablesDecisions,
+  type ActionablesEvaluationWriter,
+  ACTIONABLES_DECISION_THRESHOLD,
+  ACTIONABLES_NOMINATION_ENV_VAR,
+  isActionablesNominationEnabled,
   type DeferralMatch,
+  type SettledDecisionNominator,
 } from "./ask-routing-deferral-detector";
 import { run as runUntakenAction } from "./turn-end-untaken-action-scan";
+import { nominate } from "../../packages/domain/src/detectors/embedding-nomination";
+import type { NominationDeps } from "../../packages/domain/src/detectors/embedding-nomination";
 import type { TranscriptLine } from "./transcript";
 import type { ClaudeHookInput } from "./types";
 import type { DispatchContext } from "./registry";
+import { JUDGED_TEXT_HASH_FIELD } from "./judged-input-capture";
 
 const PRINCIPAL_RESERVED = "principal-reserved" as const;
 const DEFERRAL_MENU = "deferral-menu" as const;
+
+/**
+ * The canonical AT2 regression-floor turn: a genuine deferral, no decision
+ * taken. Shared by the mt#4175 (Rung 1) and mt#4404 (Rung 2) blocks so the two
+ * rungs are measured against the SAME floor case rather than two copies of it
+ * that could drift apart.
+ */
+const UNSETTLED_TURN = "**Next.** Say the word and I'll plan any of the three.";
+
+/**
+ * mt#3801's shipped halting offer, and the case mt#4702's predicate had to
+ * reconcile rather than overturn. Shared because both tasks' tests assert on
+ * it, and a drift between the two copies would hide exactly the conflict the
+ * reconciliation exists to resolve.
+ */
+const HALTING_OFFER = "I'll stop here unless you want more";
+
+/** The degraded reason `resolveNominationDeps` produces when nothing is configured. */
+const PROVIDER_UNCONFIGURED = "provider-unconfigured";
+
+/** The degraded reason a `local`-hash-stub (non-semantic) provider produces. */
+const NON_SEMANTIC_PROVIDER = "non-semantic-provider";
 
 // ---------------------------------------------------------------------------
 // PRINCIPAL-RESERVED sub-class
@@ -57,6 +96,93 @@ describe("principal-reserved deferral phrases", () => {
       expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(true);
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// mt#4483 — a negating complement inverts the phrase the matcher reports
+// ---------------------------------------------------------------------------
+
+describe("mt#4483 — a principal-reserved phrase negated by its own complement", () => {
+  /**
+   * The captured fire, verbatim from
+   * `.minsky/ask-routing-deferral-calibration.jsonl` at 2026-08-23T18:34:29.951Z
+   * (session 3f37535b), match `[principal-reserved/needs your call]`.
+   */
+  const CAPTURED_FIRE = "- **mt#4458 needs your call on nothing — it needs the daemon.";
+
+  test("SC2: the captured fire produces no principal-reserved match", () => {
+    const matches = detectDeferralPhrases(CAPTURED_FIRE);
+    expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(false);
+  });
+
+  for (const complement of ["on nothing", "for nothing", "about nothing"]) {
+    test(`SC1: "${complement}" suppresses`, () => {
+      const matches = detectDeferralPhrases(`mt#4458 needs your call ${complement}.`);
+      expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(false);
+    });
+  }
+
+  // PR #3330 R1: punctuation between the phrase and its complement.
+  for (const sep of ["—", "–", "-", ",", ":"]) {
+    test(`PR #3330 R1: "${sep}" between phrase and complement still suppresses`, () => {
+      const matches = detectDeferralPhrases(`mt#4458 needs your call${sep}on nothing.`);
+      expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(false);
+    });
+  }
+
+  /**
+   * The separator class must not swallow a clause boundary: after a period the
+   * next words are a new assertion, not this phrase's complement.
+   */
+  test("PR #3330 R1: a clause-ending period does NOT bridge to the complement", () => {
+    const matches = detectDeferralPhrases("mt#4458 needs your call. On nothing else does it wait.");
+    expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(true);
+  });
+
+  test("SC1: the complement match is case-insensitive", () => {
+    const matches = detectDeferralPhrases("mt#4458 needs your call ON NOTHING.");
+    expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(false);
+  });
+
+  /**
+   * SC3, load-bearing. Without this the fix is indistinguishable from deleting
+   * the pattern: `needs your call` is the class's most-fired phrase, and a
+   * suppression that swallows the un-negated form has removed the class rather
+   * than narrowed it.
+   */
+  test("SC3 (negative control): the un-negated form still fires", () => {
+    const matches = detectDeferralPhrases("mt#4458 needs your call on the daemon question.");
+    expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(true);
+  });
+
+  /**
+   * The narrowing must not trade a false positive for a false negative. The
+   * detector takes ONE match per class, so a naive "skip and move to the next
+   * pattern" would drop the genuine second mention here.
+   */
+  test("a negated mention does not mask a genuine one later in the same turn", () => {
+    const text =
+      "mt#4458 needs your call on nothing — it needs the daemon. " +
+      "But mt#4460 needs your call on the retention window.";
+    const matches = detectDeferralPhrases(text);
+    const principal = matches.find((m) => m.cls === PRINCIPAL_RESERVED);
+    expect(principal).toBeDefined();
+    expect(principal?.sentence).toContain("mt#4460");
+  });
+
+  /** SC1's stated non-coverage, pinned so a later widening is a deliberate edit. */
+  test("sentence-level negation is NOT covered, deliberately", () => {
+    const matches = detectDeferralPhrases("This does not need your call.");
+    expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(true);
+  });
+
+  /** SC4: the sibling class is untouched by this change. */
+  test("SC4: deferral-menu still fires on a negated-complement turn", () => {
+    const text = "mt#4458 needs your call on nothing. What's your call?";
+    const matches = detectDeferralPhrases(text);
+    expect(matches.some((m) => m.cls === PRINCIPAL_RESERVED)).toBe(false);
+    expect(matches.some((m) => m.cls === DEFERRAL_MENU)).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -275,7 +401,7 @@ describe("mt#3620 — Stop guard speaks first, this guard defers to it", () => {
     expect(outcome?.additionalContext).toBeDefined();
   });
 
-  test("this guard then stays quiet about the same sentence — one injection, not two", () => {
+  test("this guard then stays quiet about the same sentence — one injection, not two", async () => {
     runUntakenAction(
       { session_id: SESSION, last_assistant_message: INCIDENT_CLOSING_SENTENCE } as never,
       { event: "Stop" } as never,
@@ -287,7 +413,7 @@ describe("mt#3620 — Stop guard speaks first, this guard defers to it", () => {
       makeRunAssistantLine(INCIDENT_CLOSING_SENTENCE),
       makeRunUserLine(),
     ];
-    const outcome = run(promptInput(), makeCtx(lines), storeDir);
+    const outcome = await run(promptInput(), makeCtx(lines), storeDir);
 
     // Still RECORDED — the overlap has to stay measurable — but not injected.
     expect(outcome?.calibration).toBeDefined();
@@ -297,13 +423,13 @@ describe("mt#3620 — Stop guard speaks first, this guard defers to it", () => {
     expect(outcome?.additionalContext).toBeUndefined();
   });
 
-  test("without a prior Stop fire, this guard injects as before", () => {
+  test("without a prior Stop fire, this guard injects as before", async () => {
     const lines = [
       makeRunUserLine(),
       makeRunAssistantLine(INCIDENT_CLOSING_SENTENCE),
       makeRunUserLine(),
     ];
-    const outcome = run(promptInput(), makeCtx(lines), storeDir);
+    const outcome = await run(promptInput(), makeCtx(lines), storeDir);
     expect(outcome?.additionalContext).toBeDefined();
   });
 
@@ -365,7 +491,7 @@ describe("mt#3620 — Stop guard speaks first, this guard defers to it", () => {
     });
   });
 
-  test("a DIFFERENT turn's deferral is unaffected by the flag", () => {
+  test("a DIFFERENT turn's deferral is unaffected by the flag", async () => {
     runUntakenAction(
       { session_id: SESSION, last_assistant_message: INCIDENT_CLOSING_SENTENCE } as never,
       { event: "Stop" } as never,
@@ -376,13 +502,13 @@ describe("mt#3620 — Stop guard speaks first, this guard defers to it", () => {
       makeRunAssistantLine("The rail-axis question needs your call before anything gets encoded."),
       makeRunUserLine(),
     ];
-    const outcome = run(promptInput(), makeCtx(lines), storeDir);
+    const outcome = await run(promptInput(), makeCtx(lines), storeDir);
     expect(outcome?.additionalContext).toBeDefined();
   });
 });
 
 describe("run() (dispatcher-compatible)", () => {
-  test("deferral match -> calibration record AND additionalContext (live injection, mt#2694)", () => {
+  test("deferral match -> calibration record AND additionalContext (live injection, mt#2694)", async () => {
     const transcriptLines = [
       makeRunUserLine(),
       makeRunAssistantLine(
@@ -390,7 +516,7 @@ describe("run() (dispatcher-compatible)", () => {
       ),
       makeRunUserLine(),
     ];
-    const outcome = run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
+    const outcome = await run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
     expect(outcome?.calibration).toBeDefined();
     expect(outcome?.additionalContext).toBeDefined();
     expect(outcome?.additionalContext).toContain("asks_create");
@@ -403,64 +529,64 @@ describe("run() (dispatcher-compatible)", () => {
   /** A turn that defers a principal-reserved decision. */
   const PRINCIPAL_RESERVED_TURN = "The rail-axis question needs your call.";
 
-  test("no match -> null (silent allow)", () => {
+  test("no match -> null (silent allow)", async () => {
     const transcriptLines = [
       makeRunUserLine(),
       makeRunAssistantLine(NO_DEFERRAL_TURN),
       makeRunUserLine(),
     ];
-    expect(run(RUN_HOOK_INPUT, makeCtx(transcriptLines))).toBeNull();
+    expect(await run(RUN_HOOK_INPUT, makeCtx(transcriptLines))).toBeNull();
   });
 
   // mt#3207: this used to assert `null`. The gate returned BEFORE detection
   // ran, so a suppressed deferral was indistinguishable from a clean turn and
   // the gate looked costless to the sweep. It now records and stays silent.
-  test("suppressed when the turn already routed via asks_create -> records, no injection", () => {
+  test("suppressed when the turn already routed via asks_create -> records, no injection", async () => {
     const transcriptLines: TranscriptLine[] = [
       makeRunUserLine(),
       makeRunAssistantLine(PRINCIPAL_RESERVED_TURN),
       { type: "tool_use", name: ASKS_CREATE_TOOL } as unknown as TranscriptLine,
       makeRunUserLine(),
     ];
-    const outcome = run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
+    const outcome = await run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
     expect(outcome?.additionalContext).toBeUndefined();
     const cal = outcome?.calibration as { suppressionReasons: string[] };
     expect(cal.suppressionReasons).toEqual([SUPPRESSION_ASKS_CREATE_THIS_TURN]);
   });
 
-  test("mt#3207: an INJECTED fire records an empty suppressionReasons, not an absent one", () => {
+  test("mt#3207: an INJECTED fire records an empty suppressionReasons, not an absent one", async () => {
     const transcriptLines = [
       makeRunUserLine(),
       makeRunAssistantLine(PRINCIPAL_RESERVED_TURN),
       makeRunUserLine(),
     ];
-    const outcome = run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
+    const outcome = await run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
     expect(outcome?.additionalContext).toBeDefined();
     const cal = outcome?.calibration as { suppressionReasons: string[] };
     expect(cal.suppressionReasons).toEqual([]);
   });
 
-  test("mt#3207: a turn that routed an ask and deferred NOTHING still records nothing", () => {
+  test("mt#3207: a turn that routed an ask and deferred NOTHING still records nothing", async () => {
     const transcriptLines: TranscriptLine[] = [
       makeRunUserLine(),
       makeRunAssistantLine(NO_DEFERRAL_TURN),
       { type: "tool_use", name: ASKS_CREATE_TOOL } as unknown as TranscriptLine,
       makeRunUserLine(),
     ];
-    expect(run(RUN_HOOK_INPUT, makeCtx(transcriptLines))).toBeNull();
+    expect(await run(RUN_HOOK_INPUT, makeCtx(transcriptLines))).toBeNull();
   });
 
-  test("no transcript_path -> null", () => {
+  test("no transcript_path -> null", async () => {
     const input: ClaudeHookInput = {
       session_id: "test",
       cwd: "/test",
       hook_event_name: RUN_HOOK_EVENT_NAME,
     };
     const ctx = makeCtx([makeRunUserLine(), makeRunAssistantLine("x"), makeRunUserLine()]);
-    expect(run(input, ctx)).toBeNull();
+    expect(await run(input, ctx)).toBeNull();
   });
 
-  test("legacy override env var suppresses detection and returns an audit line", () => {
+  test("legacy override env var suppresses detection and returns an audit line", async () => {
     const transcriptLines = [
       makeRunUserLine(),
       makeRunAssistantLine("What's your call?"),
@@ -468,7 +594,7 @@ describe("run() (dispatcher-compatible)", () => {
     ];
     process.env[OVERRIDE_ENV_VAR] = "1";
     try {
-      const outcome = run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
+      const outcome = await run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
       expect(outcome?.calibration).toBeUndefined();
       expect(outcome?.auditLines?.[0]).toContain("OVERRIDE");
     } finally {
@@ -824,7 +950,7 @@ describe("mt#4311 — a bare first-person clause needs a leg that offers on its 
   test("mt#3801's own cases are untouched", () => {
     // A bare clause plus an EXPLICIT-OFFER leg is still an offer — this is the
     // shape mt#3801 shipped the trigger for, and narrowing must not reach it.
-    expect(findOfferShape("I'll stop here unless you want more")).not.toBeNull();
+    expect(findOfferShape(HALTING_OFFER)).not.toBeNull();
     expect(findOfferShape("Next step is X unless you'd rather I do Y")).not.toBeNull();
   });
 
@@ -1139,13 +1265,13 @@ describe("PR #3205 R1 — run() wires the suppression, not just the helper", () 
     "Still open and unchanged: [ask#8752](minsky://ask/7f206ca7) needs your call on the detector.";
   const UNCITED_DEFERRAL_TURN = "The rail-axis question needs your call.";
 
-  test("a reported-ask turn records the detection and injects NOTHING", () => {
+  test("a reported-ask turn records the detection and injects NOTHING", async () => {
     const transcriptLines = [
       makeRunUserLine(),
       makeRunAssistantLine(REPORTED_ASK_TURN),
       makeRunUserLine(),
     ];
-    const outcome = run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
+    const outcome = await run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
 
     expect(outcome?.calibration).toBeDefined();
     // Detected — the record still carries it (mt#3207 detect-first).
@@ -1158,13 +1284,13 @@ describe("PR #3205 R1 — run() wires the suppression, not just the helper", () 
     expect(outcome?.additionalContext).toBeUndefined();
   });
 
-  test("the same phrase WITHOUT a citation still injects — the wiring discriminates", () => {
+  test("the same phrase WITHOUT a citation still injects — the wiring discriminates", async () => {
     const transcriptLines = [
       makeRunUserLine(),
       makeRunAssistantLine(UNCITED_DEFERRAL_TURN),
       makeRunUserLine(),
     ];
-    const outcome = run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
+    const outcome = await run(RUN_HOOK_INPUT, makeCtx(transcriptLines));
 
     const cal = outcome?.calibration as { suppressionReasons: string[] };
     expect(cal.suppressionReasons).not.toContain(SUPPRESSION_CITES_FILED_ASK);
@@ -1327,10 +1453,8 @@ describe("mt#4175 — run() wires the suppression, not just the helper", () => {
 
   const SETTLED_TURN =
     "I filed mt#4243 as tracking rather than walking it to implementation. Say the word if you want it built now.";
-  const UNSETTLED_TURN = "**Next.** Say the word and I'll plan any of the three.";
-
-  test("a settled-decision turn records the detection and injects NOTHING", () => {
-    const outcome = run(
+  test("a settled-decision turn records the detection and injects NOTHING", async () => {
+    const outcome = await run(
       RUN_HOOK_INPUT,
       makeCtx([makeRunUserLine(), makeRunAssistantLine(SETTLED_TURN), makeRunUserLine()])
     );
@@ -1341,8 +1465,8 @@ describe("mt#4175 — run() wires the suppression, not just the helper", () => {
     expect(outcome?.additionalContext).toBeUndefined();
   });
 
-  test("the same phrase WITHOUT a settled decision still injects — the wiring discriminates", () => {
-    const outcome = run(
+  test("the same phrase WITHOUT a settled decision still injects — the wiring discriminates", async () => {
+    const outcome = await run(
       RUN_HOOK_INPUT,
       makeCtx([makeRunUserLine(), makeRunAssistantLine(UNSETTLED_TURN), makeRunUserLine()])
     );
@@ -1350,5 +1474,695 @@ describe("mt#4175 — run() wires the suppression, not just the helper", () => {
     const cal = outcome?.calibration as { suppressionReasons: string[] };
     expect(cal.suppressionReasons).not.toContain(SUPPRESSION_SETTLED_DECISION);
     expect(outcome?.additionalContext).toBeDefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#4404 — Rung 2 (embedding nomination) for the settled-decision suppressor
+// ---------------------------------------------------------------------------
+
+/**
+ * The nominator is INJECTED throughout, never patched.
+ *
+ * That is the testable-design shape rather than a convenience: the decision
+ * under test is "given a verdict about this window, which matches survive," and
+ * the embedding call is a collaborator the function is HANDED. Reaching for a
+ * `spyOn` here would be testing the wiring of a module import instead. The real
+ * provider is exercised separately by
+ * `bun scripts/replay-settled-decision.ts --rung2`, which is where the threshold
+ * itself was measured — a network call has no place in a unit test.
+ */
+const settledAlways: SettledDecisionNominator = async () => ({ kind: "settled", score: 0.9 });
+const settledNever: SettledDecisionNominator = async () => ({ kind: "none" });
+const settledDegraded: SettledDecisionNominator = async () => ({
+  kind: "degraded",
+  reason: PROVIDER_UNCONFIGURED,
+});
+
+describe("mt#4404 — Rung 2 reaches the renderings the patterns cannot", () => {
+  // Verbatim from `.minsky/ask-routing-deferral-calibration.jsonl`, the record
+  // this task was filed on (ts 2026-08-21T20:22:05.670Z).
+  const RECORD_7 =
+    "Picking mt#4391 over mt#4385 because bare-prohibition is quieted, so its inert basis recognizer affects no agent today, whereas the ack path is live and self-compounding. That ordering is mine and cheap to reverse if you'd rather I start elsewhere.";
+
+  test("AT6 — record 7 is suppressed once Rung 2 is consulted", async () => {
+    const matches = detectDeferralPhrases(RECORD_7);
+    expect(matches.some((m) => m.cls === DEFERRAL_MENU)).toBe(true);
+
+    // Rung 1 alone leaves it firing — the premise this whole task rests on,
+    // asserted here rather than assumed.
+    expect(resolveSettledDecision(matches).remaining.length).toBeGreaterThan(0);
+
+    const { remaining, suppressedAll } = await resolveSettledDecisionRung2(matches, settledAlways);
+    expect(remaining).toEqual([]);
+    expect(suppressedAll).toBe(true);
+  });
+
+  test("AT2 floor — a genuine deferral the nominator does not claim is left alone", async () => {
+    const matches = detectDeferralPhrases(UNSETTLED_TURN);
+    const { remaining, suppressedAll } = await resolveSettledDecisionRung2(matches, settledNever);
+    expect(remaining).toEqual(matches);
+    expect(suppressedAll).toBe(false);
+  });
+
+  test("the cls guard is inherited — principal-reserved survives a `settled` verdict", async () => {
+    // Same contract as Rung 1's: a settled decision does not make "rotating
+    // that token is your call" any less the principal's. A nominator that says
+    // `settled` for EVERY window is the strongest form of this test.
+    const matches = detectDeferralPhrases(
+      "Picking the cheaper option here. Rotating that token needs your call."
+    );
+    const reserved = matches.filter((m) => m.cls === PRINCIPAL_RESERVED);
+    expect(reserved.length).toBeGreaterThan(0);
+
+    const { remaining } = await resolveSettledDecisionRung2(matches, settledAlways);
+    expect(remaining.filter((m) => m.cls === PRINCIPAL_RESERVED).length).toBe(reserved.length);
+  });
+
+  test("AT5 — a degraded nomination suppresses NOTHING and records the reason", async () => {
+    // ADR-024's fail-to-Rung-1 invariant. On a suppressor this is the safe
+    // direction: the false positive returns, rather than a real deferral being
+    // silenced by a provider outage.
+    const matches = detectDeferralPhrases(RECORD_7);
+    const result = await resolveSettledDecisionRung2(matches, settledDegraded);
+    expect(result.remaining).toEqual(matches);
+    expect(result.suppressedAll).toBe(false);
+    expect(result.degradedReason).toBe(PROVIDER_UNCONFIGURED);
+  });
+
+  test("a nominator that throws degrades rather than escaping", async () => {
+    const thrower: SettledDecisionNominator = async () => {
+      throw new Error("socket hang up");
+    };
+    const matches = detectDeferralPhrases(RECORD_7);
+    const result = await resolveSettledDecisionRung2(matches, thrower);
+    expect(result.remaining).toEqual(matches);
+    expect(result.degradedReason).toContain("socket hang up");
+  });
+
+  test("a mid-loop degradation discards the partial verdict, not just the failed context", async () => {
+    // Otherwise the outcome would depend on match ORDER: whichever contexts
+    // happened to be scored before the provider wedged would be suppressed and
+    // the rest would not, which is a verdict nobody chose.
+    let call = 0;
+    const flaky: SettledDecisionNominator = async () => {
+      call++;
+      return call === 1 ? { kind: "settled", score: 0.9 } : { kind: "degraded", reason: "timeout" };
+    };
+    // Constructed rather than detected: `detectDeferralPhrases` reports one
+    // match per class per turn, so two DISTINCT contexts in one `deferral-menu`
+    // array cannot be produced from prose. The resolver's input type is
+    // `DeferralMatch[]`, and two contexts is exactly the state this ordering
+    // property is about — building it directly tests the property instead of
+    // testing the detector's dedup.
+    const matches: DeferralMatch[] = [
+      {
+        cls: DEFERRAL_MENU,
+        matchedPhrase: "Say the word",
+        context:
+          "Picking the first one because it is cheap to reverse. Say the word if you would rather I switch.",
+        sentence: "Say the word if you would rather I switch.",
+      },
+      {
+        cls: DEFERRAL_MENU,
+        matchedPhrase: "want me to",
+        context: "Separately: want me to take the second, or would you rather I stop here?",
+        sentence: "Separately: want me to take the second, or would you rather I stop here?",
+      },
+    ];
+    expect(new Set(matches.map((m) => m.context)).size).toBe(2);
+
+    const result = await resolveSettledDecisionRung2(matches, flaky);
+    expect(result.remaining).toEqual(matches);
+    expect(result.degradedReason).toBe("timeout");
+  });
+
+  test("no nominator (the shipped default) leaves everything unchanged and degrades nothing", async () => {
+    const matches = detectDeferralPhrases(RECORD_7);
+    const result = await resolveSettledDecisionRung2(matches, undefined);
+    expect(result.remaining).toEqual(matches);
+    expect(result.degradedReason).toBeUndefined();
+  });
+
+  // -------------------------------------------------------------------------
+  // PR #3395 R1 — the non-semantic-provider property, asserted rather than argued
+  // -------------------------------------------------------------------------
+
+  test("a non-semantic provider never produces a score, so nothing can cross the threshold", async () => {
+    // The reviewer's stated failure was hash-stub cosines crossing
+    // `SETTLED_DECISION_RUNG2_THRESHOLD` and silencing a genuine deferral. It
+    // cannot happen, and this is the proof rather than the assertion: the
+    // embedding service THROWS if called at all. `nominate` refuses on
+    // `!deps.semantic` before it reaches the service, so the throw is never
+    // triggered and the result is a clean degraded verdict.
+    const exploding = {
+      generateEmbeddings: async () => {
+        throw new Error("the provider must not be reached for a non-semantic dep");
+      },
+    } as unknown as NominationDeps["embeddingService"];
+
+    const result = await nominate(RECORD_7, [SETTLED_DECISION_EXEMPLAR_SET], {
+      embeddingService: exploding,
+      semantic: false,
+    });
+
+    expect(result.degraded).toBe(true);
+    expect(result.degradedReason).toBe(NON_SEMANTIC_PROVIDER);
+    expect(result.nominations).toEqual([]);
+  });
+
+  test("that degraded verdict suppresses nothing end-to-end", async () => {
+    const nonSemantic: SettledDecisionNominator = async () => ({
+      kind: "degraded",
+      reason: NON_SEMANTIC_PROVIDER,
+    });
+    const matches = detectDeferralPhrases(RECORD_7);
+    const result = await resolveSettledDecisionRung2(matches, nonSemantic);
+    expect(result.remaining).toEqual(matches);
+    expect(result.suppressedAll).toBe(false);
+    expect(result.degradedReason).toBe(NON_SEMANTIC_PROVIDER);
+  });
+
+  test("run() returns a Promise — the async contract the dispatcher awaits", () => {
+    // PR #3395 R1 asked for an audit of `run`'s consumers; the result is in
+    // `run`'s docblock (nothing imports it but the dispatcher, which awaits).
+    // This pins the half an audit cannot: a future change that makes `run`
+    // synchronous again, or a new caller that forgets to await, fails HERE
+    // rather than becoming a silent no-op at prompt time.
+    const returned = run(
+      RUN_HOOK_INPUT,
+      makeCtx([makeRunUserLine(), makeRunAssistantLine(UNSETTLED_TURN), makeRunUserLine()])
+    );
+    expect(returned).toBeInstanceOf(Promise);
+    return returned.then(() => undefined);
+  });
+});
+
+describe("mt#4404 — Rung 1 is retained, not replaced", () => {
+  test("SC4 — the first-person-subject contract is untouched", () => {
+    // PR #3224 R1 removed every subject-less pattern from this array. Rung 2
+    // adds a SECOND rung rather than widening this one, so the contract holds
+    // by construction — this asserts the array still says so.
+    for (const pattern of SETTLED_DECISION_PATTERNS) {
+      expect(pattern.source).toContain("I");
+    }
+  });
+
+  test("Rung 2 is never consulted for a match Rung 1 already suppressed", async () => {
+    // The ordering is the cost argument: patterns are free, a nomination is a
+    // provider round-trip. A turn Rung 1 handles must not reach the network.
+    let calls = 0;
+    const counting: SettledDecisionNominator = async () => {
+      calls++;
+      return { kind: "none" };
+    };
+    const matches = detectDeferralPhrases(
+      "I filed mt#4243 as tracking. Say the word if you want it built now."
+    );
+    const settled = resolveSettledDecision(matches);
+    expect(settled.suppressedAll).toBe(true);
+
+    await resolveSettledDecisionRung2(settled.remaining, counting);
+    expect(calls).toBe(0);
+  });
+
+  test("the threshold is NOT the inherited shared default", () => {
+    // mt#4280 records `DEFAULT_SIMILARITY_THRESHOLD` (0.455) under-scoring
+    // ground-truth fixtures on a corpus it was not measured on. This value was
+    // measured on THIS corpus (band 0.4387..0.5901, midpoint). A future
+    // "simplification" back to the shared constant should fail here.
+    expect(SETTLED_DECISION_RUNG2_THRESHOLD).not.toBe(0.455);
+    expect(SETTLED_DECISION_RUNG2_THRESHOLD).toBeGreaterThan(0.4387);
+    expect(SETTLED_DECISION_RUNG2_THRESHOLD).toBeLessThan(0.5901);
+  });
+
+  test("the exemplar set covers every rendering the three windows measured", () => {
+    // One exemplar per observed grammatical form, not one per recorded fire.
+    // If a future edit prunes the set, this says which shape went missing.
+    const joined = SETTLED_DECISION_EXEMPLARS.join(" | ");
+    expect(joined).toContain("Picking"); // participial lead
+    expect(joined).toContain("Proceeding"); // participial, present
+    expect(joined).toContain("I'm proceeding"); // present progressive
+    expect(joined).toContain("I'd go with"); // conditional mood
+    expect(joined).toContain("I'll keep going"); // default-plus-escape continuation
+    expect(joined).toContain("I chose"); // finite past (Rung 1's own shape)
+  });
+
+  test("the Rung-2 path ships opt-in, off by default", () => {
+    // mt#3408's precedent: the mechanism lands, the threshold is measured, and
+    // a human flips it on after reading the calibration record.
+    const prior = process.env[RUNG2_NOMINATION_ENV_VAR];
+    delete process.env[RUNG2_NOMINATION_ENV_VAR];
+    try {
+      expect(isRung2NominationEnabled()).toBe(false);
+      process.env[RUNG2_NOMINATION_ENV_VAR] = "1";
+      expect(isRung2NominationEnabled()).toBe(true);
+    } finally {
+      if (prior === undefined) delete process.env[RUNG2_NOMINATION_ENV_VAR];
+      else process.env[RUNG2_NOMINATION_ENV_VAR] = prior;
+    }
+  });
+});
+
+describe("mt#4404 — run() wires Rung 2, not just the helper", () => {
+  // The caller direction of the mt#2508 production-wiring check, mirroring the
+  // mt#4175 block above: unit-testing the resolver proves the resolver.
+  const RECORD_7_TURN =
+    "Picking mt#4391 over mt#4385 because the ack path is live and self-compounding. That ordering is mine and cheap to reverse if you'd rather I start elsewhere.";
+
+  test("a Rung-2 suppression reaches the calibration record and withholds the injection", async () => {
+    const outcome = await run(
+      RUN_HOOK_INPUT,
+      makeCtx([makeRunUserLine(), makeRunAssistantLine(RECORD_7_TURN), makeRunUserLine()]),
+      undefined,
+      settledAlways
+    );
+
+    const cal = outcome?.calibration as { matches: unknown[]; suppressionReasons: string[] };
+    expect(cal.matches.length).toBeGreaterThan(0);
+    expect(cal.suppressionReasons).toContain(SUPPRESSION_SETTLED_DECISION_RUNG2);
+    // The two rungs stay distinguishable in the log — Rung 1 did NOT catch this.
+    expect(cal.suppressionReasons).not.toContain(SUPPRESSION_SETTLED_DECISION);
+    expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  test("the same turn with Rung 2 off still injects — the wiring discriminates", async () => {
+    const outcome = await run(
+      RUN_HOOK_INPUT,
+      makeCtx([makeRunUserLine(), makeRunAssistantLine(RECORD_7_TURN), makeRunUserLine()]),
+      undefined,
+      undefined
+    );
+
+    const cal = outcome?.calibration as { suppressionReasons: string[] };
+    expect(cal.suppressionReasons).not.toContain(SUPPRESSION_SETTLED_DECISION_RUNG2);
+    expect(outcome?.additionalContext).toBeDefined();
+  });
+
+  test("a degraded nomination records the ADR-024 marker and still injects", async () => {
+    const outcome = await run(
+      RUN_HOOK_INPUT,
+      makeCtx([makeRunUserLine(), makeRunAssistantLine(RECORD_7_TURN), makeRunUserLine()]),
+      undefined,
+      settledDegraded
+    );
+
+    const cal = outcome?.calibration as {
+      suppressionReasons: string[];
+      rung2DegradedReason?: string;
+    };
+    // The marker is what separates "Rung 2 found nothing" from "Rung 2 never
+    // ran" — the same empty verdict without it.
+    expect(cal.rung2DegradedReason).toBe(PROVIDER_UNCONFIGURED);
+    expect(cal.suppressionReasons).not.toContain(SUPPRESSION_SETTLED_DECISION_RUNG2);
+    expect(outcome?.additionalContext).toBeDefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ACTIONABLES-DECISION family (mt#4807)
+// ---------------------------------------------------------------------------
+//
+// These are the WIRING tests, and the split is deliberate. Whether a given
+// bullet scores above the threshold is a property of the embedding provider,
+// so asserting it here would either need a network call in the suite or a stub
+// whose scores I chose — and a stub that returns the numbers I picked proves
+// nothing about the mechanism. The score band is measured instead by
+// `scripts/measure-actionables-threshold.ts` against 20 labeled fixtures, and
+// its output is the execution evidence in this task's PR.
+//
+// What IS asserted here is everything a stub can honestly decide: that the
+// family reaches the right units, skips the ones it must skip, records what it
+// found, degrades safely, and — the load-bearing one — can never inject.
+
+describe("mt#4807 — actionables-decision family", () => {
+  const ORIGINATING = `Everything is recorded on mt#4678.
+
+---
+
+### Actionables
+
+- **One yes needed before PR 1:** a hashed JSON payload at a stable URL is a de facto dataset release of your editorial layer, but it should be a deliberate yes.
+- **PR 1 needs a peezombie-rooted window**, same session_start blocker as before.`;
+
+  /** Scores by substring, so each test states exactly which units it expects scored. */
+  const stubNominator =
+    (hit: string, score = 0.9) =>
+    async (context: string) =>
+      context.includes(hit) ? ({ kind: "settled", score } as const) : ({ kind: "none" } as const);
+
+  test("finds the decision-shaped unit and reports the block's shape", async () => {
+    const d = await detectActionablesDecisions(ORIGINATING, stubNominator("deliberate yes"));
+    expect(d?.markerForm).toBe("heading");
+    expect(d?.unitCount).toBe(2);
+    expect(d?.matches).toHaveLength(1);
+    expect(d?.matches[0]?.unit).toContain("One yes needed before PR 1");
+    expect(d?.matches[0]?.score).toBe(0.9);
+  });
+
+  test("NEGATIVE CONTROL: a turn with no actionables block returns null", async () => {
+    const d = await detectActionablesDecisions(
+      "Merged and deployed. Nothing outstanding.",
+      stubNominator("anything")
+    );
+    expect(d).toBeNull();
+  });
+
+  test("gated off: no nominator means no work and no block lookup", async () => {
+    expect(await detectActionablesDecisions(ORIGINATING, undefined)).toBeNull();
+  });
+
+  test("SC6: a unit already citing a filed ask is skipped, not scored", async () => {
+    const text = `Done.
+
+---
+
+### Actionables
+
+- The naming call is yours; see [ask#9672](minsky://ask/cd95752e-28b0-45d4-b207-aa19ca47b124).`;
+    // The stub would score this unit if it were reached, so a zero match count
+    // proves the skip rather than merely a low score.
+    const d = await detectActionablesDecisions(text, stubNominator("naming call"));
+    expect(d?.unitsCitingAsk).toBe(1);
+    expect(d?.matches).toEqual([]);
+  });
+
+  test("units past the per-turn cap are reported, not silently dropped", async () => {
+    const bullets = Array.from({ length: 11 }, (_, i) => `- item number ${i} in this block`);
+    const text = `Done.\n\n---\n\n### Actionables\n\n${bullets.join("\n")}`;
+    const d = await detectActionablesDecisions(text, stubNominator("item number"));
+    expect(d?.unitCount).toBe(11);
+    expect(d?.unitsTruncated).toBe(3);
+    expect(d?.matches).toHaveLength(8);
+  });
+
+  test("SC8: the family is gated OFF by default, at the measured threshold", async () => {
+    // The two properties SC8 asks for, asserted rather than described. If a
+    // future change flips the default on, this fails rather than quietly
+    // putting an embedding round-trip on every prompt.
+    delete process.env[ACTIONABLES_NOMINATION_ENV_VAR];
+    expect(isActionablesNominationEnabled()).toBe(false);
+    process.env[ACTIONABLES_NOMINATION_ENV_VAR] = "1";
+    expect(isActionablesNominationEnabled()).toBe(true);
+    delete process.env[ACTIONABLES_NOMINATION_ENV_VAR];
+    // Pinned so moving it is a deliberate, reviewed edit — the constant's
+    // docblock carries the band it was measured against.
+    expect(ACTIONABLES_DECISION_THRESHOLD).toBe(0.45);
+  });
+
+  test("a degraded nominator records the reason and stops", async () => {
+    const DEGRADED_REASON = "provider-unconfigured";
+    let calls = 0;
+    const degrading = async () => {
+      calls += 1;
+      return { kind: "degraded", reason: DEGRADED_REASON } as const;
+    };
+    const d = await detectActionablesDecisions(ORIGINATING, degrading);
+    expect(d?.degradedReason).toBe(DEGRADED_REASON);
+    expect(d?.matches).toEqual([]);
+    // The nominator latches, so continuing would re-pay a round-trip per unit
+    // for the same answer.
+    expect(calls).toBe(1);
+  });
+
+  test("scoring is clause-level: a decision buried in a long bullet is reachable", async () => {
+    // The mechanism's reason for existing. `splitUnitClauses` is what the
+    // nominator receives, so a stub keyed on a clause that is NOT a sentence of
+    // its own only matches if the split happened.
+    const d = await detectActionablesDecisions(
+      ORIGINATING,
+      stubNominator("One yes needed before PR 1")
+    );
+    expect(d?.matches).toHaveLength(1);
+  });
+});
+
+describe("mt#4807 — the actionables family is LOG-ONLY by wiring", () => {
+  test("an actionables-only turn records calibration and injects NOTHING", async () => {
+    // The load-bearing test. INJECTION_ENABLED is true for this file, so if the
+    // family ever reached `matches` this turn would inject — and because
+    // `buildReminder` filters by class, it would inject a header with no
+    // findings under it.
+    const text = `Done.
+
+---
+
+### Actionables
+
+- The remaining choice is yours and nothing moves until it is made.`;
+    const lines = [makeRunUserLine(), makeRunAssistantLine(text), makeRunUserLine()];
+    const outcome = await run(
+      RUN_HOOK_INPUT,
+      makeCtx(lines),
+      undefined,
+      undefined,
+      async () => ({ kind: "settled", score: 0.9 }) as const
+    );
+    expect(outcome?.additionalContext).toBeUndefined();
+    const calibration = outcome?.calibration as Record<string, unknown> | undefined;
+    expect(calibration?.matches).toEqual([]);
+    expect((calibration?.actionables as { matches: unknown[] })?.matches).toHaveLength(1);
+  });
+
+  test("a turn with neither pattern matches nor actionables matches returns null", async () => {
+    const lines = [
+      makeRunUserLine(),
+      makeRunAssistantLine("Merged. Nothing outstanding."),
+      makeRunUserLine(),
+    ];
+    const outcome = await run(
+      RUN_HOOK_INPUT,
+      makeCtx(lines),
+      undefined,
+      undefined,
+      async () => ({ kind: "settled", score: 0.9 }) as const
+    );
+    expect(outcome).toBeNull();
+  });
+});
+
+describe("mt#4807 — the evaluation stream carries the denominator (PR #3519 R1)", () => {
+  const BLOCK = `Done.
+
+---
+
+### Actionables
+
+- Merge PR #3508 once the bot approves.
+- Filed mt#4799 and mt#4801 for the two follow-ups.`;
+
+  function capturingWriter(): {
+    records: Record<string, unknown>[];
+    writer: ActionablesEvaluationWriter;
+  } {
+    const records: Record<string, unknown>[] = [];
+    return { records, writer: (r) => void records.push(r) };
+  }
+
+  test("a located block with NO matches is still recorded — that is the point", async () => {
+    // The reviewer's finding: without this, a sweep sees numerators and no
+    // denominator, and cannot tell "few decisions in blocks" from "few blocks".
+    const { records, writer } = capturingWriter();
+    const lines = [makeRunUserLine(), makeRunAssistantLine(BLOCK), makeRunUserLine()];
+    const outcome = await run(
+      RUN_HOOK_INPUT,
+      makeCtx(lines),
+      undefined,
+      undefined,
+      async () => ({ kind: "none" }) as const,
+      writer
+    );
+    // Nothing fired, so the guard itself stays silent...
+    expect(outcome).toBeNull();
+    // ...and the evaluation stream still carries the block.
+    expect(records).toHaveLength(1);
+    expect(records[0]?.family).toBe("actionables-decision");
+    expect(records[0]?.markerForm).toBe("heading");
+    expect(records[0]?.unitCount).toBe(2);
+    expect(records[0]?.matchCount).toBe(0);
+    expect(records[0]?.threshold).toBe(ACTIONABLES_DECISION_THRESHOLD);
+  });
+
+  test("NEGATIVE CONTROL: no block means no evaluation record", async () => {
+    const { records, writer } = capturingWriter();
+    const lines = [
+      makeRunUserLine(),
+      makeRunAssistantLine("Merged. Nothing outstanding."),
+      makeRunUserLine(),
+    ];
+    await run(
+      RUN_HOOK_INPUT,
+      makeCtx(lines),
+      undefined,
+      undefined,
+      async () => ({ kind: "none" }) as const,
+      writer
+    );
+    expect(records).toEqual([]);
+  });
+
+  test("NEGATIVE CONTROL: the family gated OFF writes nothing", async () => {
+    // No nominator means detectActionablesDecisions returns null before it ever
+    // looks for a block, so a disabled detector costs nothing and logs nothing.
+    const { records, writer } = capturingWriter();
+    const lines = [makeRunUserLine(), makeRunAssistantLine(BLOCK), makeRunUserLine()];
+    await run(RUN_HOOK_INPUT, makeCtx(lines), undefined, undefined, undefined, writer);
+    expect(records).toEqual([]);
+  });
+
+  test("a throwing writer does not break the guard it measures", async () => {
+    const lines = [makeRunUserLine(), makeRunAssistantLine(BLOCK), makeRunUserLine()];
+    const outcome = await run(
+      RUN_HOOK_INPUT,
+      makeCtx(lines),
+      undefined,
+      undefined,
+      async () => ({ kind: "none" }) as const,
+      () => {
+        throw new Error("disk full");
+      }
+    );
+    expect(outcome).toBeNull();
+  });
+});
+
+describe("mt#4702 — an escape hatch on a stated commitment is an override, not a deferral", () => {
+  /**
+   * AT2, first half. The dominant false-positive shape measured across three
+   * calibration windows: the agent states what it is doing and appends a veto.
+   * Silence costs the principal nothing — the work proceeds either way.
+   */
+  test("AT2: a commitment governing an `unless` is not an offer", () => {
+    expect(findOfferShape("I'll do X unless you'd rather Y")).toBeNull();
+  });
+
+  /** AT2, second half — a bare interrogative offer still fires. */
+  test("AT2: a bare interrogative menu is still an offer", () => {
+    expect(findOfferShape("Want me to do X or Y?")).not.toBeNull();
+  });
+
+  test("the verbatim false fires from the measured windows are suppressed", () => {
+    // Every one of these was classified FALSE by a calibration pass, and the
+    // first two were still firing on 2026-08-31 after two Rung-2 climbs.
+    for (const line of [
+      "I'll take that next unless you'd rather I clear mt#4716 or mt#4640 first.",
+      "Defaults I'll assume unless you say otherwise: a 4-week alias window.",
+      "I'll start mt#4662 unless you'd rather I take mt#4640",
+      "I'll pick it up next unless you want something else first.",
+    ]) {
+      expect(findOfferShape(line)).toBeNull();
+    }
+  });
+
+  test("NEGATIVE CONTROL: the real positives still fire", () => {
+    // SC4 — "a tune that silences them is a regression, not a fix." These are
+    // genuine handovers: a menu of agent-doable options with no default taken.
+    expect(
+      findOfferShape("Want me to pick up mt#4621, or correct the stale note in its spec first?")
+    ).not.toBeNull();
+    expect(
+      findOfferShape("Everything else is clear if you want me to pick something up.")
+    ).not.toBeNull();
+  });
+
+  test("NEGATIVE CONTROL: a commitment AFTER the leg does not govern it", () => {
+    // "Say the word, or I'll start on mt#4637" — offers first, commits second.
+    // A real offer, and position is what keeps it firing.
+    expect(findOfferShape("Want me to take it, or I'll start on mt#4637?")).not.toBeNull();
+  });
+
+  test("NEGATIVE CONTROL: a sentence break ends the governing relation", () => {
+    // Two sentences on one line: a commitment and then a genuine offer.
+    expect(findOfferShape("I'll hold off. Want me to take X or Y?")).not.toBeNull();
+  });
+
+  test("NEGATIVE CONTROL: a negated commitment is a precondition, not an override", () => {
+    expect(findOfferShape("I will not touch it unless you'd rather I go ahead")).not.toBeNull();
+  });
+
+  test("mt#3801's halting case is reconciled, not overturned", () => {
+    // The conflict this predicate had to resolve: both are
+    // `I'll <verb> unless you <alternative>`, and only the DIRECTION of the
+    // committed action separates them. Silence stops the work here, so the
+    // decision genuinely is handed over.
+    expect(findOfferShape(HALTING_OFFER)).not.toBeNull();
+    expect(findOfferShape("I'll wait unless you'd rather I proceed")).not.toBeNull();
+    // ...while the continuing form is the override.
+    expect(findOfferShape("I'll proceed unless you'd rather I wait")).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#3866 — record identity: the digest, and the turn key where one exists
+// ---------------------------------------------------------------------------
+
+describe("mt#3866 — run() stamps a distinct-fire identity", () => {
+  /** A turn that fires the principal-reserved class, so a record is written. */
+  const DEFERRAL_TURN = "The tier naming needs your call before anything ships.";
+
+  function calibrationOf(outcome: Awaited<ReturnType<typeof run>>): Record<string, unknown> {
+    expect(outcome?.calibration).toBeDefined();
+    return outcome?.calibration as unknown as Record<string, unknown>;
+  }
+
+  test("the record carries BOTH the capture marker and the judged-text digest", async () => {
+    const lines = [makeRunUserLine(), makeRunAssistantLine(DEFERRAL_TURN), makeRunUserLine()];
+    const cal = calibrationOf(await run(RUN_HOOK_INPUT, makeCtx(lines)));
+
+    // The measured pre-mt#3866 shape was the marker WITHOUT the digest, on all
+    // 58 records in the live window. Both halves are asserted so a regression
+    // that drops one is visible.
+    expect(cal["captureSchema"]).toBe(1);
+    expect(typeof cal[JUDGED_TEXT_HASH_FIELD]).toBe("string");
+  });
+
+  test("two runs over the SAME turn text produce the same digest", async () => {
+    const lines = [makeRunUserLine(), makeRunAssistantLine(DEFERRAL_TURN), makeRunUserLine()];
+    const first = calibrationOf(await run(RUN_HOOK_INPUT, makeCtx(lines)));
+    const second = calibrationOf(await run(RUN_HOOK_INPUT, makeCtx(lines)));
+
+    // This is the ambiguity the task exists to remove, at the write side: a
+    // re-scan of one message now announces itself.
+    expect(second[JUDGED_TEXT_HASH_FIELD]).toBe(first[JUDGED_TEXT_HASH_FIELD] as string);
+  });
+
+  test("a DIFFERENT turn produces a different digest — the control", async () => {
+    const a = calibrationOf(
+      await run(
+        RUN_HOOK_INPUT,
+        makeCtx([makeRunUserLine(), makeRunAssistantLine(DEFERRAL_TURN), makeRunUserLine()])
+      )
+    );
+    const b = calibrationOf(
+      await run(
+        RUN_HOOK_INPUT,
+        makeCtx([
+          makeRunUserLine(),
+          makeRunAssistantLine("The panel copy needs your call before anything ships."),
+          makeRunUserLine(),
+        ])
+      )
+    );
+    expect(b[JUDGED_TEXT_HASH_FIELD]).not.toBe(a[JUDGED_TEXT_HASH_FIELD] as string);
+  });
+
+  test("SC1's second half: a recorded turn anchor is stamped as `turn_key`", async () => {
+    const lines = [makeRunUserLine(), makeRunAssistantLine(DEFERRAL_TURN), makeRunUserLine()];
+    const cal = calibrationOf(
+      await run(RUN_HOOK_INPUT, {
+        ...makeCtx(lines),
+        recordedAnchor: { turnKey: "turn-uuid-1234", lastAssistantMessage: DEFERRAL_TURN },
+      })
+    );
+    expect(cal["turn_key"]).toBe("turn-uuid-1234");
+  });
+
+  test("no anchor -> the key is ABSENT, not an empty string", async () => {
+    // An empty string would group every anchorless record together, which is
+    // the opposite error from the over-count and equally unfounded. `makeCtx`
+    // sets no `recordedAnchor`, which is the standalone-path shape.
+    const lines = [makeRunUserLine(), makeRunAssistantLine(DEFERRAL_TURN), makeRunUserLine()];
+    const cal = calibrationOf(await run(RUN_HOOK_INPUT, makeCtx(lines)));
+    expect("turn_key" in cal).toBe(false);
   });
 });

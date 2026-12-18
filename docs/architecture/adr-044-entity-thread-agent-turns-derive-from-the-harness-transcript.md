@@ -2,10 +2,13 @@
 
 ## Status
 
-**Accepted** — 2026-08-19. Decided by the principal in answer to ask#9257, option
+**Accepted** — 2026-08-19. Decided by the principal, choosing the option
 `adopt-c-read-time`: agent turns derive from the ingested transcript, joined at read time. Proposed
-2026-08-18. Supersedes the storage decision recorded in mt#3363 §Storage decision.
-Carried out by mt#4319.
+2026-08-18. Supersedes the storage decision recorded in the entity-thread panel's original spec (§Storage
+decision).
+
+**One supporting citation is annotated** — see `## Corrections`: ADR-025, cited here as
+precedent, was itself superseded by ADR-045.
 
 ## Decision (read this first)
 
@@ -25,7 +28,7 @@ Accepting this means agreeing that:
   operator-visible thread defects.
 
 Rejecting it means keeping `entity_thread_turns` as the system of record and continuing to close
-gaps with reconcilers — which is the status quo as of mt#4073, and is a defensible choice; see
+gaps with reconcilers — which is the status quo, and is a defensible choice; see
 §Option B.
 
 ## Context
@@ -47,27 +50,26 @@ newline-delimited stream-json from its stdout.
    transcript-watcher (`src/cockpit/transcript-watcher.ts`) tails it and ingests into
    `agent_transcripts` / `agent_transcript_turns`, keyed by `agent_session_id`.
 
-Two writers, two identity schemes, and until mt#4073 nothing joined them.
+Two writers, two identity schemes; the only join between them is the reconciler described below.
 
 ### What that produced
 
-Four distinct production failures inside roughly 24 hours (2026-08-11/12), all from this one root:
+The dual recording produces four distinct failure modes, all from this one root:
 
-- **mt#4036** — a dropped reply rendered as "the agent never answered."
-- **mt#4066** — the "still retrying" notice could never reach "lost," because the age-out was
-  gated behind a successful read of the very store that was down. Fixed.
-- **mt#4073** — the in-memory buffer died with a daemon restart and took the operator's notice with
-  it, leaving a hole with nothing saying so.
-- **mt#4093** — a thread silently swapped to a fresh agent with no history while the panel rendered
-  unbroken continuity.
+- A dropped reply renders as "the agent never answered."
+- The "still retrying" notice can never reach "lost" if the age-out is gated behind a successful
+  read of the very store that is down (fixed).
+- The in-memory buffer dies with a daemon restart and takes the operator's notice with it,
+  leaving a hole with nothing saying so.
+- A thread silently swaps to a fresh agent with no history while the panel renders unbroken
+  continuity.
 
-In the originating incident the reply was never actually lost: it sat in `agent_transcript_turns`
-(conversation `64f990d3-…`, turn_index 25) while the panel showed nothing. Recovering it required a
-manual SQL query.
+In the dropped-reply case the reply is not actually lost: it sits in `agent_transcript_turns`
+while the panel shows nothing, and recovering it requires a manual SQL query.
 
 ### What has since shipped, and why this ADR is not a green field
 
-**mt#4073 shipped a reconciler** (`src/cockpit/entity-thread-transcript-reconciler.ts`, plus the
+**A reconciler is already shipped** (`src/cockpit/entity-thread-transcript-reconciler.ts`, plus the
 pure decision core at `packages/domain/src/transcripts/entity-thread-reconcile.ts`). Its docblock
 states the shape deliberately: _"The recorder stays the fast path; these rows are durable
 incremental state; a sweeper closes the difference,"_ grounded in ADR-017's house default — _"don't
@@ -78,7 +80,7 @@ build"; it asks whether the reconciler is the destination or a way station.
 
 ### The original decision, and the state of its two justifications
 
-mt#3363 §Storage decision reasoned:
+The entity-thread panel's original §Storage decision reasoned:
 
 > `agent_transcripts` is an **ingest-shaped** table, not a general conversation store... A
 > cockpit-native thread has no JSONL and no harness, so writing threads into it would fight the
@@ -93,18 +95,17 @@ justification — an empirical one:
 
 Both legs need honest treatment, and they fail differently:
 
-- **The ontology leg was false when written and is false now** (verified). Every entity thread that
-  exists is driven by a `claude_code` harness and does write JSONL — that is how the mt#4036 reply
-  was recovered. The decision generalized for a cockpit-native, no-harness thread that does not
+- **The ontology leg is false.** Every entity thread that exists is driven by a `claude_code`
+  harness and does write JSONL — that is how a dropped reply is recovered. The decision generalized for a cockpit-native, no-harness thread that does not
   exist.
-- **The coverage leg was true when written and has since aged out** (verified 2026-08-18 by direct
-  query, not relayed). All **9** `entity-thread:` rows in `driven_sessions` carry a
-  `harness_session_id`, and every one has ingested turns in `agent_transcript_turns` — 7, 42, 15,
-  12, 8, 109, 14, 5, 9. Against mt#3363's measured ~6%, current-conversation coverage is 9/9.
+- **The coverage leg was true when written and has since aged out.** A direct query found all
+  **9** `entity-thread:` rows in `driven_sessions` carrying a `harness_session_id`, and every one
+  has ingested turns in `agent_transcript_turns` — 7, 42, 15, 12, 8, 109, 14, 5, 9. Against the
+  ~6% measured when the decision was written, current-conversation coverage is 9/9.
   **One bound on that figure:** `driven_sessions` holds only a thread's CURRENT conversation id,
-  because the upsert overwrites prior ids (mt#4093). So this measures coverage of the live
-  conversation, not of a thread's full span. Span coverage cannot be measured until the binding
-  table proposed below exists — which is an argument for that table, not against Option C.
+  because the upsert overwrites prior ids. So this measures coverage of the live conversation, not
+  of a thread's full span. Span coverage cannot be measured until the binding table proposed below
+  exists — which is an argument for that table, not against Option C.
 
 ## Decision drivers
 
@@ -119,8 +120,7 @@ resumed…` notices and the operator's own messages are all structurally identic
   keeping them first-party is not a dual write.
 - **The transcript path is the policied path.** The credential scrubber
   (`packages/domain/src/transcripts/credential-scrubber.ts`) runs on the ingest path
-  (`agent-transcript-ingest-service.ts`). The stdout recorder has **zero** scrub references
-  (verified). Raw reply text lands in `entity_thread_turns` unscrubbed.
+  (`agent-transcript-ingest-service.ts`). The stdout recorder has **zero** scrub references. Raw reply text lands in `entity_thread_turns` unscrubbed.
 - **Precedent already exists in this corpus.** ADR-025 decided for the transcript subsystem that
   the raw transcript is the immutable system of record and Postgres is a rebuildable derived index.
   This ADR applies that same stance one layer up rather than inventing a shape.
@@ -138,7 +138,7 @@ Rejected on receipts: four incidents in 24 hours, ~560 lines of compensation mac
 `entity-thread-reply-buffer.ts`, content-plus-clock-skew matching (`isReplyAlreadyStored`) serving
 as a correctness mechanism, and a second copy the scrubber never touches.
 
-### Option B — dual-write plus reconciler (SHIPPED, mt#4073)
+### Option B — dual-write plus reconciler (SHIPPED)
 
 Keep the stdout write as the fast path; a sweeper repairs `entity_thread_turns` from
 `agent_transcript_turns`.
@@ -161,23 +161,23 @@ render problem untouched.
   ephemeral streaming tier the UI renders as unconfirmed.
 - **`entity-thread-reply-buffer.ts` is deleted.** Its replacement is an ingest-lag indicator
   (newest stdout event vs newest ingested turn for the live conversation id) plus the watcher's
-  existing failure counters. mt#4036's UX intent survives as that indicator.
+  existing failure counters. The dropped-reply UX intent survives as that indicator.
 
 **Sub-decision C1 vs C2** — materialize derived agent turns back into `entity_thread_turns`
 (write-behind) versus a read-time join. **Recommend the read-time join**: no third copy, and the
 GET is already a database read. Materialize later only if the join measurably hurts.
 
 **Required either way**: an append-only `driven_session_conversations (local_id,
-harness_session_id, harness, actuator_generation, adopted_at, adoption_reason)` binding. A thread's
+harness_session_id, harness, driver_generation, adopted_at, adoption_reason)` binding. A thread's
 history spans several conversation ids (a daemon restart can spawn a fresh seeded child rather than
-resuming), and the `driven_sessions` upsert overwrites the prior id — mt#4093's named data loss. No
-table carries this today (verified: no such table exists in the schema tree).
+resuming), and the `driven_sessions` upsert overwrites the prior id — a named data loss. No
+table carries this: no such table exists in the schema tree.
 
-**Widened from `entity_thread_conversations` on 2026-08-19**, per RFC `3bb937f0` §5 — see
+**The binding is session-wide rather than thread-scoped**, per RFC `3bb937f0` §5 — see
 §Reconciliation below. The overwriting upsert is `onConflictDoUpdate({ target:
 drivenSessionsTable.localId, set: values })` in
 `packages/domain/src/transcripts/driven-session-registry-store.ts:107`, a store shared by the
-principal channel (`principal-channel-launch.ts`, `principal-channel-actuator.ts`) and the
+principal channel (`principal-channel-launch.ts`, `principal-channel-driver.ts`) and the
 WS-driven callers (`routes/driven-sessions.ts`) as well as entity threads. A thread-scoped table
 would fix one caller's instance of a hole that lives in all of them.
 
@@ -185,20 +185,20 @@ would fix one caller's instance of a hole that lives in all of them.
 
 **Good.** A failed stdout write stops being data loss. The compensation machinery is deleted rather
 than extended. Thread history inherits the scrubber. The unconfirmed tier becomes visible to the
-operator instead of being silently presented as final. The conversation-span binding makes mt#4093's
+operator instead of being silently presented as final. The conversation-span binding makes a conversation
 swap a recorded fact rather than an inference from disk.
 
-**Bad, and to be accepted explicitly.** Extractor defects (the mt#3883 fusion class, mt#3975
-supersession) become operator-visible thread defects. A quarantined transcript
+**Bad, and to be accepted explicitly.** Extractor defects (fusion and consecutive-user-line
+supersession defects) become operator-visible thread defects. A quarantined transcript
 (`ingest_quarantined_at`) freezes a thread's derived history, so the thread UI must surface that
 state rather than render a silent truncation. And the derived path adds ingest latency to reply
-visibility. Both constants are verified from source — `DEFAULT_DEBOUNCE_MS = 400`
+visibility. Both constants are read from source — `DEFAULT_DEBOUNCE_MS = 400`
 (`transcript-watcher.ts:53`) against `POLL_INTERVAL_MS = 3_000` (`EntityThreadPanel.tsx:45`) — so
 the coalescing window sits well under one poll cycle. **Bound:** 400ms is the debounce alone, not
 end-to-end ingest latency, which adds tail, parse and write on top. The floor is verified; the
 total is not, and measuring it is a precondition to flipping the read path.
 
-**Mixed provenance is a transitional hazard worth naming.** Under Option B as shipped today, a
+**Mixed provenance is a transitional hazard worth naming.** Under Option B as shipped, a
 single thread can hold recorder-written turns (unscrubbed) beside reconciler-recovered turns
 (scrubbed at ingest). Whichever option is chosen, that mix should not persist.
 
@@ -208,16 +208,16 @@ already-rendered history.
 
 ## What this ADR does NOT decide
 
-Four adjacent problems surfaced during the investigation. They are upstream of storage and must not
+Four adjacent problems exist. They are upstream of storage and must not
 be smuggled into this decision:
 
-1. **Daemon restart churn.** Every one of the four incidents is restart-adjacent. Reducing churn
+1. **Daemon restart churn.** Every one of the four failure modes is restart-adjacent. Reducing churn
    changes the cost/benefit of everything above.
 2. **The `cacheNegative` latch** (`db-providers.ts`) — one failed probe at boot latching null for
    the daemon's life. A cross-cutting availability defect that would degrade Option C's ingest leg
    just as happily.
 3. **Reachability has three answers.** "Is an agent reachable for this thread?" is currently
-   answered against registry presence, actuator liveness, and the persisted row, and callers
+   answered against registry presence, session driver liveness, and the persisted row, and callers
    disagree. A storage decision does not fix this and should not pretend to.
 4. **The unconfirmed tier needs a transport.** The panel is poll-only by explicit decision, and a
    3s poll cannot render streaming. Either accept sub-poll invisibility or revisit that decision —
@@ -225,36 +225,32 @@ be smuggled into this decision:
 
 ## Reconciliation with RFC 3bb937f0 (added 2026-08-19, after acceptance)
 
-This ADR was drafted, decided and accepted **without citing the RFC that is its own proximate
-ancestor**: _Subject-scoped engagement — the office, the incumbency, and the attachment event_
-(Notion `3bb937f0-3cb4-81d8-a571-ca8bcca9051c`, **Draft** 2026-08-13,
-<https://app.notion.com/p/3bb937f03cb481d8a571ca8bcca9051c>). Its §6 is titled _"Disposition of
-ADR-040"_ and argues that the entity-thread system-of-record ADR should _"proceed now, narrowed"_ —
-this document is that ADR, renumbered because 040 was taken meanwhile by the scrub-gate ADR.
+This ADR's proximate ancestor is RFC _Subject-scoped engagement — the office, the incumbency, and
+the attachment event_ (Notion `3bb937f0-3cb4-81d8-a571-ca8bcca9051c`, **Draft** 2026-08-13,
+<https://app.notion.com/p/3bb937f03cb481d8a571ca8bcca9051c>). Its §6, _"Disposition of ADR-040"_,
+argues that the entity-thread system-of-record ADR should _"proceed now, narrowed"_; this ADR is
+that ADR, numbered 044 because 040 belongs to the scrub-gate ADR. Minsky's accepted decision records are split by
+policy between `docs/architecture/` and Notion, and in-repo searches cannot reach the second.
 
-The omission is a corpus-coverage gap, not an oversight of retrieval: Minsky's accepted decision
-records are split by policy between `docs/architecture/` and Notion, and the in-repo passes cannot
-reach the second. Surfaced by `/plan-task mt#4319`'s gate (p) pass (c) on 2026-08-19.
-
-**The RFC is a Draft, so it does not GOVERN this decision** — nothing here is retracted. What
-follows is the narrowing its §6 asks for, applied:
+**The RFC is a Draft, so it does not GOVERN this decision.** The binding table applies the
+narrowing its §6 asks for:
 
 1. **Scope of the claim.** The binding table is the system of record for the **attachment-event
    series** — which conversation was adopted, when, and why. It is NOT the system of record for
    "the conversation" and it does not establish line-of-work identity.
-2. **Disjoint coverage with mt#3943.** `conversation-transitions.jsonl` structurally cannot record
+2. **Disjoint coverage with `conversation-transitions.jsonl`.** It structurally cannot record
    these swaps: `writeConversationMapping` emits a transition only when a prior mapping exists on
    the SAME pid, and a daemon respawn is a new pid with no prior mapping. **Transition** = a
    conversation replaced in the same seat (`/clear`, in-process resume, compact, fork). **Adoption**
    = a conversation attached to the same subject-surface across seats. Neither covers the other.
-3. **mem#938 compliance.** No identity is minted. `local_id` already exists and is deterministically
-   derived; this table is an edge relation, and mem#938's own text anticipates it — post-mt#3900 the
+3. **No-new-identity compliance.** No identity is minted. `local_id` already exists and is deterministically
+   derived; this table is an edge relation, and the no-new-identity principle anticipates it — the
    data is _"recoverable by a join once edges exist."_ The line of work stays a derived join; this
    makes its edges durable.
 4. **Generalization.** Recorded above, in §Option C.
-5. **Consumer.** mt#3695 (lineage ontology, PLANNING) is the task that decides what the series
-   MEANS. This ADR deliberately does not — it captures perishable edges ahead of the ontology that
-   will interpret them, which is mt#3943's standing precedent.
+5. **Consumer.** The lineage ontology, not yet decided, is what decides what the series MEANS.
+   This ADR deliberately does not — it captures perishable edges ahead of the ontology that will
+   interpret them, as `conversation-transitions.jsonl` does.
 6. **Anti-reification.** The series is a fold over adoption rows and the incumbency is the interval
    between consecutive ones. Both are derived. Do not mint an id-space for either — the temptation
    appears first here, which is why the discipline is stated here.
@@ -263,11 +259,41 @@ follows is the narrowing its §6 asks for, applied:
 principal's to decide, and its larger unification across entity threads, task work and collision
 detection. Adopting §5's schema does not accept §3's ontology.
 
+## Corrections
+
+### 2026-08-24 — the ADR-025 precedent citation, half of which no longer holds
+
+**The decision this ADR records is unaffected.** One of its supporting citations is underneath
+it: ADR-025 was superseded by
+[ADR-045](./adr-045-transcript-lines-live-landing-zone-object-storage-cold-tier.md) on 2026-08-24,
+after the principal decided. Raw transcripts now land in an insert-only Postgres
+`transcript_lines` table; object storage is re-scoped to a cold seal-at-close tier.
+
+`## Options considered` says: _"Precedent already exists in this corpus. ADR-025 decided for the
+transcript subsystem that the raw transcript is the immutable system of record and Postgres is a
+rebuildable derived index. This ADR applies that same stance one layer up rather than inventing a
+shape."_
+
+Read that as two claims, because only one of them moved:
+
+- **"Derive the read model from the ingested record rather than from a separately-recorded echo" —
+  intact, and it is the half this ADR actually rests on.** ADR-044 states it independently at
+  `## Context → The file is not the record`, which does not depend on where the ingested copy lives.
+- **"The raw transcript FILE in object storage is the immutable system of record" — reversed.** Under
+  ADR-045 the system of record is the ingested lines in Postgres. Consequently
+  `## Decision → Agent turns`' phrase _"and per ADR-025 eventually the object-store archive"_ now
+  describes a cold tier that seals after a session closes, not the live landing zone.
+
+Nothing here changes what this ADR decided or the option the principal chose. It is recorded so a
+reader arriving at the precedent citation does not follow it to a superseded record — the same
+failure mode ADR-025's own `## Corrections` records.
+
 ## Cross-references
 
-ADR-025 (transcript storage: raw file as system of record, Postgres as rebuildable derived index —
-the precedent this extends) · ADR-017 (continuous-watch capture; the reconciliation default
-mt#4073 invoked) · ADR-040 (scrub gate binds at trust-boundary crossings — adjacent, and does not
-cover the recorder/ingest asymmetry described above) · mt#3363 §Storage decision (the decision this
-supersedes) · mt#4036, mt#4066, mt#4073, mt#4093 (the four incidents) ·
+ADR-045 (transcript storage: `transcript_lines` is the live landing zone — **supersedes ADR-025**;
+see `## Corrections`) · ADR-025 (transcript storage: raw file as system of record, Postgres as
+rebuildable derived index — the precedent this extends, now superseded) · ADR-017 (continuous-watch capture; the reconciliation default
+the reconciler invokes) · ADR-040 (scrub gate binds at trust-boundary crossings — adjacent, and does not
+cover the recorder/ingest asymmetry described above) · the entity-thread panel's original §Storage
+decision (superseded here) ·
 `packages/domain/src/storage/schemas/entity-threads-schema.ts:14-17` (the coverage justification).

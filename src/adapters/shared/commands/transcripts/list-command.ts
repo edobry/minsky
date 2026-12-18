@@ -46,8 +46,9 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { ListTruncationMetadata } from "@minsky/domain/utils/list-pagination";
 import type { TranscriptListRow } from "@minsky/domain/transcripts/transcript-list-service";
@@ -159,29 +160,7 @@ export function registerTranscriptListCommand(
       const checkDiskCoverage = (params.checkDiskCoverage as boolean | undefined) ?? false;
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.list requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.list");
 
       // ── Fetch base list + enrichment (zero disk access) ──────────────────
       const { TranscriptListService } = await import(
@@ -190,7 +169,11 @@ export function registerTranscriptListCommand(
       const svc = new TranscriptListService(
         db as import("drizzle-orm/postgres-js").PostgresJsDatabase
       );
-      const { conversations: rows, truncation } = await svc.listConversations({ limit });
+      const {
+        conversations: rows,
+        truncation,
+        allConversationIds,
+      } = await svc.listConversations({ limit });
 
       // ── Resolve task titles for tier-1/tier-3 label inputs (best-effort) ──
       const { titles: taskTitles, degradedNoTaskService } = await resolveTaskTitles(rows, context);
@@ -198,8 +181,13 @@ export function registerTranscriptListCommand(
       const conversations: TranscriptListEntry[] = rows.map((row) => buildEntry(row, taskTitles));
 
       // ── Coverage ──────────────────────────────────────────────────────────
+      // mt#4480: compare disk against EVERY conversation id, never against
+      // `rows` — `rows` is the capped page, and passing it made an
+      // un-returned conversation indistinguishable from a never-ingested one.
+      // A default-limit call reported 1,491 of 1,503 on-disk sessions as
+      // missing; the true count was 3.
       const coverage = checkDiskCoverage
-        ? await buildDiskCoverage(rows.map((r) => r.agentSessionId))
+        ? await buildDiskCoverage(allConversationIds)
         : { diskCoverageChecked: false, note: DEFAULT_NOTE };
 
       // mt#2818 R1 nit: surface the taskService-absent degradation explicitly
@@ -325,7 +313,7 @@ async function resolveTaskTitles(
     const tasks = await taskService.getTasks(Array.from(ids));
     return { titles: new Map(tasks.map((t) => [t.id, t.title])), degradedNoTaskService: false };
   } catch (err) {
-    log.warn(`transcripts.list: task title resolution failed: ${getErrorMessage(err)}`);
+    log.warn(`transcripts.list: task title resolution failed: ${getLoggableErrorSummary(err)}`);
     return { titles: new Map(), degradedNoTaskService: false };
   }
 }
@@ -335,14 +323,23 @@ async function resolveTaskTitles(
  * `ClaudeCodeTranscriptSource.discoverSessions()`, the same mechanism
  * `transcripts.ingest --all` uses, to find conversations on disk with zero
  * rows in `agent_transcripts`.
+ *
+ * @param allKnownIds EVERY conversation id in `agent_transcripts` — NOT the
+ *   returned page (mt#4480). The distinction is the whole correctness of this
+ *   function: anything absent from this set is reported as never-ingested, so
+ *   handing it a capped page turns "not on this page" into "not in the
+ *   database." That produced a standing 1,491-conversation phantom gap against
+ *   a true value of 3, and it is silent by construction — a page is a
+ *   perfectly well-formed set, so there is no error to notice, only a number
+ *   that looks alarming and is wrong.
  */
-async function buildDiskCoverage(knownIds: string[]): Promise<TranscriptListCoverage> {
+async function buildDiskCoverage(allKnownIds: string[]): Promise<TranscriptListCoverage> {
   try {
     const { ClaudeCodeTranscriptSource } = await import(
       "@minsky/domain/transcripts/claude-code-transcript-source"
     );
     const source = new ClaudeCodeTranscriptSource();
-    const known = new Set(knownIds);
+    const known = new Set(allKnownIds);
     const missing: string[] = [];
     let scanned = 0;
 
@@ -372,7 +369,7 @@ async function buildDiskCoverage(knownIds: string[]): Promise<TranscriptListCove
     };
   } catch (err) {
     // Coverage is informational — never fail the whole list on a disk-scan error.
-    log.warn(`transcripts.list: disk-coverage sweep failed: ${getErrorMessage(err)}`);
+    log.warn(`transcripts.list: disk-coverage sweep failed: ${getLoggableErrorSummary(err)}`);
     return {
       diskCoverageChecked: false,
       note: `Disk-discovery sweep failed and was skipped: ${getErrorMessage(err)}`,

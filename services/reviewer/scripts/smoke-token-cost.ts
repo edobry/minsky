@@ -32,6 +32,7 @@ import postgres from "postgres";
 import { createDb } from "../src/db/client";
 import { recordReviewTiming } from "../src/review-timing";
 import { timingTokenFields } from "../src/token-cost";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const url =
   process.env.MINSKY_PERSISTENCE_POSTGRES_URL ||
@@ -110,6 +111,12 @@ try {
       toolUseActive: false,
       provider: "openai",
       model: "gpt-5",
+      // mt#4556: a literal, not a derived value — this smoke exercises the
+      // token/cost columns against the real writer, and deriving the
+      // fingerprint here would make the row depend on whatever flags happen to
+      // be set in the operator's shell. The derivation is covered by
+      // config-fingerprint.test.ts.
+      configFingerprint: "v1;effort=none;model=gpt-5;provider=openai;tier2=off",
       ...fields,
     });
 
@@ -174,7 +181,7 @@ try {
     );
   }
 } catch (err) {
-  console.error("FAIL: smoke threw:", err instanceof Error ? err.message : String(err));
+  console.error("FAIL: smoke threw:", getLoggableErrorSummary(err));
   failed = true;
 } finally {
   await sql.end();

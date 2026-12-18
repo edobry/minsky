@@ -23,8 +23,8 @@ The three operations, and their very different cost / dependency profiles:
 **Where the seam sits today.** The code cuts between **(1)** and **(2+3)**: `transcripts ingest`
 (`AgentTranscriptIngestService`) writes only the raw JSONB at stage 1, and
 `PerTurnEmbeddingPipeline` (`packages/domain/src/transcripts/per-turn-embedding-pipeline.ts`) is
-the **sole writer of `agent_transcript_turns`** — it performs extraction (2) **and** embedding (3)
-in one pass, invoked only by `transcripts index-embeddings`.
+the **sole writer of `agent_transcript_turns`** in the design this ADR rejects — it performs
+extraction (2) **and** embedding (3) in one pass, invoked only by `transcripts index-embeddings`.
 
 **Why that seam is in the wrong place.** Extraction (2) is what FTS needs, and it is cheap,
 deterministic, and API-free — it has the same profile as ingest (1), not as embedding (3). By
@@ -38,11 +38,12 @@ that it does not need. The observable consequences:
   captured sessions is dark.
 - The `agent_transcripts` table can be fully current while `agent_transcript_turns` lags by days
   (observed 2026-06-08: parent table current to that day, turns frozen ~18 days earlier because
-  `index-embeddings` had not run). This is the symptom that surfaced during mt#2319.
+  `index-embeddings` had not run). This is the symptom that exposed the misplaced seam during a
+  transcript-search correctness investigation.
 
-**Why it ended up this way: accretion, not design.** The lineage (inferred from task references in
-the code) is that ingest landed first (mt#1313 / mt#1324, raw capture) and per-turn embeddings were
-added later as a layer (mt#1352). Because you must have turns extracted _before_ you can embed them,
+**Why it ended up this way: accretion, not design.** The lineage (inferred from references in
+the code) is that ingest landed first (raw capture) and per-turn embeddings were added later as a
+layer. Because you must have turns extracted _before_ you can embed them,
 extraction was materialized _inside_ the embedding pipeline as a convenient prerequisite — rather
 than being placed with ingest, where its cost profile says it belongs.
 
@@ -61,14 +62,14 @@ We will re-cut the pipeline seam from **(1) | (2+3)** to **(1+2) | (3)**:
   **FTS-searchable immediately, with no embedding API call**.
 - **Embedding stays the only deferred, API-dependent stage.** A separate backfill fills
   `agent_transcript_turns.embedding` for rows that already exist — idempotent and resumable, run off
-  the capture critical path (in the daemon's post-ingest step and/or the sweep, per mt#2234 / ADR-017).
-  This is unchanged in spirit from today: keeping the expensive, provider-dependent step off the hot
-  path is exactly why mt#2192 gated embeddings behind an opt-in env var. **Only extraction moves; the
+  the capture critical path (in the daemon's post-ingest step and/or the sweep, per ADR-017).
+  Keeping the expensive, provider-dependent step off the hot path is exactly why the SessionEnd
+  fast-path gates embeddings behind an opt-in env var. **Only extraction moves; the
   decision to defer embedding is preserved.**
 
 Concretely, `PerTurnEmbeddingPipeline`'s turn-materialization responsibility moves to the capture
 path; what remains of the embedding work becomes a vector-fill over existing rows. The split is owned
-and implemented by **mt#2234** (the cockpit-daemon capture task), which already owns the capture
+and implemented by the cockpit-daemon capture work, which already owns the capture
 entry points and the embedding backfill.
 
 We explicitly reject two alternatives:
@@ -86,11 +87,11 @@ We explicitly reject two alternatives:
 **Easier:**
 
 - FTS over freshly captured sessions works with no embedding provider configured, and never goes dark
-  when the provider is rate-limited or down. The mt#2192-era claim "FTS works after ingest, no external
-  API" becomes true-by-construction (see mt#2333 for the doc correction that this supersedes).
+  when the provider is rate-limited or down. The claim "FTS works after ingest, no external
+  API" becomes true-by-construction.
 - Latency/reliability of the two search modes are decoupled at the data layer: keyword search tracks
-  capture; semantic search tracks the embedding backfill. The mt#2319 coverage signal already reports
-  the gap between them.
+  capture; semantic search tracks the embedding backfill. The transcript-search coverage signal already
+  reports the gap between them.
 - No migration: the change is pipeline wiring against an already-permissive schema.
 
 **Harder / newly committed:**
@@ -98,20 +99,19 @@ We explicitly reject two alternatives:
 - `agent_transcript_turns` now has two writers conceptually (extraction at capture; embedding at
   backfill) operating on the same rows. They must compose: extraction inserts/updates text columns;
   the backfill updates only the `embedding` column on existing rows (per-`turn_index` upsert, never
-  re-deriving text). The single-writer concurrency guard (mt#1418) remains the soft prerequisite for
+  re-deriving text). The single-writer concurrency guard remains the soft prerequisite for
   overlapping capture + backfill.
 
-  **Amended 2026-08-11 (mt#3883): extraction also INVALIDATES the embedding when a row's text
-  changes.** The rule as originally written — extraction touches text, the backfill touches the
-  vector — holds only while extraction produces the SAME turn boundaries every run. It does not:
-  mt#3883 corrected a defect that fused two model turns into one row, which shifts `turn_index` by
-  +1 for every later turn in 23.3% of conversations. Under the original rule, re-extraction
-  overwrites turn N's text while preserving turn N's vector, leaving an embedding that describes
+  **Extraction also INVALIDATES the embedding when a row's text changes.** "Extraction touches
+  text, the backfill touches the vector" holds only while extraction produces the SAME turn
+  boundaries every run, and it does not: a past defect fused two model turns into one row, which
+  shifts `turn_index` by +1 for every later turn in 23.3% of conversations. If re-extraction
+  overwrote turn N's text while preserving turn N's vector, the embedding would describe
   content the row no longer holds — a wrong semantic-search hit with no error anywhere to surface
-  it. So extraction's upsert now nulls `embedding` when `user_text`/`assistant_text` change and
+  it. So extraction's upsert nulls `embedding` when `user_text`/`assistant_text` change and
   preserves it when they do not, and the backfill refills what was nulled. The composition property
-  the original bullet was protecting — extraction never COMPUTES a vector, and never discards one
-  that still describes its row — is unchanged.
+  — extraction never COMPUTES a vector, and never discards one that still describes its row —
+  is preserved.
 
 - The backfill must select rows where `embedding IS NULL` (or stale) rather than re-extracting from
   JSONB, so it does not redundantly re-materialize turns.
@@ -120,13 +120,14 @@ We explicitly reject two alternatives:
   and intended — it is the cost of FTS-on-capture — but it makes capture marginally heavier than the
   pre-split ingest.
 
-## Implementation notes (mt#2381)
+## Implementation notes
 
-The seam split shipped in mt#2381 (PR #1640):
+The seam split is implemented as follows:
 
 - **Extraction half — `turn-writer.ts`.** `writeTurnsForTranscript(db, sessionId, transcript)` extracts
-  turns (reusing `extractTurns`) and upserts text/metadata columns ONLY — `embedding` is omitted from
-  both the insert values and the `ON CONFLICT … SET`, enforcing the embedding-preservation invariant.
+  turns (reusing `extractTurns`) and upserts text/metadata columns and never COMPUTES an embedding: `embedding` is omitted from the insert
+  values, a new row starts with NULL, and on conflict the existing vector is preserved when
+  `user_text`/`assistant_text` are unchanged and nulled when either changes (see Consequences).
   `extractTurnsForAllTranscripts(db)` is the historical reconciliation. The ingest service calls
   `writeTurnsForTranscript` on the capture path (over the full merged transcript).
 - **Embedding half — `PerTurnEmbeddingPipeline` is now vector-only.** Its `PipelineRunResult` fields
@@ -136,53 +137,52 @@ The seam split shipped in mt#2381 (PR #1640):
   `{ agentSessionId }` scope.
 - **`transcripts.index-embeddings` command** runs three stages: extraction reconciliation → vector-only
   embedding → summary; its result shape gained an `extraction` field alongside `perTurn` / `summary`.
-- **`tool_calls` encoding fix.** Pre-mt#2381 the combined pipeline wrote `JSON.stringify(toolCalls)` into
+- **`tool_calls` encoding.** The combined pipeline wrote `JSON.stringify(toolCalls)` into
   the `jsonb` column, double-encoding every row (`jsonb_typeof = 'string'`), which silently broke
   `Array.isArray(tool_calls)` consumers (`agent-spawns-pipeline.findAgentToolCall`). turn-writer passes
   the array directly (`jsonb_typeof = 'array'`); `extractTurnsForAllTranscripts` corrects existing
   double-encoded rows on the next `index-embeddings --all`.
 
-## Implementation notes (mt#2457)
+## Implementation notes
 
-The extraction-on-capture path (mt#2381) fixed the FORWARD path, but the HWM-gated capture
-mechanisms never re-extract already-ingested sessions — so the ~651 sessions ingested in the
-window before mt#2381 shipped stayed turn-less until this task's backfill ran. mt#2457 also
-closed a silent-failure gap in the reconciliation primitive itself and made it safe to run over
-the full corpus:
+Extraction-on-capture covers the FORWARD path, but the HWM-gated capture
+mechanisms never re-extract already-ingested sessions — so the ~651 sessions ingested before
+the seam split stayed turn-less until a backfill ran. The reconciliation primitive is also
+loud about silent failures and safe to run over the full corpus:
 
-- **`writeTurnsForTranscript` return shape.** Changed from a bare `Promise<number>` to
-  `Promise<WriteTurnsResult>` — `{ written, nonEmptyYieldedZero, erroredChunks }`:
+- **`writeTurnsForTranscript` return shape.** `Promise<WriteTurnsResult>`, not a bare number — `{ written, nonEmptyYieldedZero, erroredChunks }`:
   - `nonEmptyYieldedZero: boolean` — true when the input transcript was a real, non-empty array
     but `extractTurns` returned zero turns (an extractor-shape mismatch), as opposed to a
     genuinely empty/absent transcript. This case now also WARN-logs
-    (`writeTurnsForTranscript: non-empty transcript … yielded zero turns …`) instead of returning
+    (`writeTurnsForTranscript: non-empty transcript … yielded zero turns …`) rather than returning
     a bare `0` indistinguishable from "nothing to do."
   - `erroredChunks: number` — count of failed bulk-insert chunks (see below); non-zero means
     `written` under-counts `extractTurns(transcript).length` due to a write failure, not a
     genuinely-empty result.
-- **Bulk-upsert instead of per-turn inserts.** The original per-turn loop issued one awaited
+- **Bulk-upsert instead of per-turn inserts.** A per-turn loop would issue one awaited
   `INSERT … ON CONFLICT` per turn — for a handful of legacy sessions with thousands of turns (up
-  to ~4,511 raw lines observed in the 2026-07-20 corpus measurement), that meant thousands of
-  serial round-trips to a remote Postgres, which alone consumed a full session_exec time budget
-  processing a SINGLE session. `writeTurnsForTranscript` now chunks turns into groups of 500 and
-  issues one multi-row `INSERT … ON CONFLICT` per chunk, preserving the exact same
+  to ~4,511 raw lines observed in the 2026-07-20 corpus measurement), thousands of
+  serial round-trips to a remote Postgres, enough to consume a full session_exec time budget
+  on a SINGLE session. `writeTurnsForTranscript` chunks turns (the chunk size is
+  `DEFAULT_TURN_CHUNK_SIZE`, 100 rows; see the Correction below for why it is sized against time)
+  and issues one multi-row `INSERT … ON CONFLICT` per chunk, preserving the exact same
   idempotent/embedding-preservation semantics. A chunk that fails to upsert increments
   `erroredChunks` and is WARN-logged rather than silently dropped.
-- **`extractTurnsForAllTranscripts` — batched/bounded/resumable.** The prior implementation loaded
-  ALL `agent_transcripts` rows in one unbounded `SELECT` before iterating — over ~1,584 large-JSONB
-  rows this did not complete in 280s locally. It now pages through the corpus via keyset
+- **`extractTurnsForAllTranscripts` — batched/bounded/resumable.** Loading
+  ALL `agent_transcripts` rows in one unbounded `SELECT` before iterating did not complete in 280s
+  locally over ~1,584 large-JSONB rows, so it pages through the corpus via keyset
   pagination (`fetchTranscriptPage`, ordered by `agent_session_id`, the table's primary key — no
   new index needed), with `ExtractAllTurnsOptions.batchSize` / `afterId` (resume from a checkpoint)
   / `onBatchComplete` (a callback a caller can use to persist a resume checkpoint after each page).
   `fetchTranscriptPage` executes (awaits) the query explicitly rather than returning the drizzle
   query builder for the caller to implicitly unwrap via `await`.
-- **`ExtractAllTurnsResult` gained two fields:**
+- **`ExtractAllTurnsResult` carries two further fields:**
   - `nonEmptyYieldedZero: number` — count of transcripts hitting the loud-failure case above (a
     subset of `transcriptsSkipped` when there is no chunk error; if a chunk error ALSO occurred,
     the transcript counts under `transcriptsErrored` instead, per the classification below).
   - `aborted: boolean` — true when the sweep stopped early because a `fetchPage` call itself
-    failed (as opposed to reaching a clean end-of-corpus empty page). Before this field existed,
-    a fetch failure was logged but invisible in the returned result — a caller reading only the
+    failed (as opposed to reaching a clean end-of-corpus empty page). Without it, a fetch
+    failure would be logged but invisible in the returned result — a caller reading only the
     counts could not tell "finished cleanly" from "gave up partway through."
 - **Per-transcript classification** (mirrored identically in `extractTurnsForAllTranscripts`'s
   sweep loop and the `transcripts.index-embeddings --conversationId=<uuid>` single-session path):
@@ -191,23 +191,21 @@ the full corpus:
   `nonEmptyYieldedZero` if that also applied); else → `transcriptsProcessed`.
 - **Backfill runner — `scripts/backfill-agent-transcript-turns.ts`.** The task-wrapped, dry-run-first
   driver for this reconciliation (`operational-safety-dry-run-first.mdc`): default invocation counts
-  zero-turn non-null-transcript rows and compares against the ~651 baseline measured 2026-07-20,
+  zero-turn non-null-transcript rows and compares against the ~651 baseline measured on 2026-07-20,
   STOPping (exit 1, no write) if the count diverges beyond ~2x — the dry-run scope-match gate.
   `--execute` drives `extractTurnsForAllTranscripts` with per-batch progress logging;
   `--after-id=<uuid>` resumes an interrupted run from a checkpoint; `--batch-size=<n>` overrides
-  the page size. The corpus was fully reconciled via this runner (resumed across several
-  invocations for the largest legacy sessions); zero-turn non-null-transcript rows in the
-  2026-04-27 – 2026-06-08 window went from 650 to 0.
+  the page size. Running it reconciles the corpus (resumed across several
+  invocations for the largest legacy sessions); it took zero-turn non-null-transcript rows in the
+  2026-04-27 – 2026-06-08 window from 650 to 0.
 
-## Implementation notes (mt#3514) — extraction is a REPLACE, not an additive upsert
+## Implementation notes — extraction is a REPLACE, not an additive upsert
 
-This ADR's Decision says extraction "materializes per-turn rows." Until mt#3514 that was implemented
-as an additive upsert and nothing more: `writeTurnsForTranscript` upserted on
-`(agent_session_id, turn_index)` and **nothing in the codebase ever deleted a turn row**. So the
-write only reached the indexes the CURRENT extraction produced; any index a PREVIOUS extraction
-wrote and this one does not re-emit survived indefinitely with its stale content.
-
-Measured against prod 2026-08-08: **107** `(session, tool_use_id)` pairs appeared in more than one
+This ADR's Decision says extraction "materializes per-turn rows." An additive upsert alone is not
+enough: `writeTurnsForTranscript` upserts on `(agent_session_id, turn_index)`, and with nothing
+deleting turn rows the write only reaches the indexes the CURRENT extraction produced; any index a
+PREVIOUS extraction wrote and this one does not re-emit would survive indefinitely with its stale
+content. An additive-only write produced exactly that: **107** `(session, tool_use_id)` pairs appeared in more than one
 turn row across **27** conversations, **104 of them byte-identical** in both `user_text` and
 `assistant_text`, at turn-index spreads up to **704**. The raw `agent_transcripts.transcript` is
 clean — each affected `tool_use` id appears exactly once — so this stage CREATES the duplication
@@ -228,7 +226,7 @@ advisory lock keyed on the session (`pg_advisory_xact_lock`), extending the conv
 `withDrivenSessionResumeLock` already uses. Without it, overlapping writers for the same session —
 the ingest service, the `--all` sweep, and `--session` indexing can all run concurrently — could
 have one run delete rows a longer-running peer had just written. Each chunk upsert is wrapped in a
-SAVEPOINT so mt#2457's tolerated PARTIAL write is preserved rather than being rolled back whole.
+SAVEPOINT so the tolerated PARTIAL write is preserved rather than being rolled back whole.
 
 **Result-shape change.** `WriteTurnsResult` gains `orphansDeleted` (rows removed) and
 `orphanDeleteFailed`. A failed delete is classified as an **error**, not a success: a write that
@@ -236,19 +234,17 @@ upserted cleanly but could not remove stale rows has left exactly the state this
 to prevent. `ExtractAllTurnsResult` aggregates `orphansDeleted` across the sweep. All three callers
 — the sweep, `transcripts index-embeddings --session`, and the ingest service — derive their
 verdict from the shared `classifyWriteOutcome` rather than restating its conditions, which is how
-the ingest path had already fallen out of step with a newly-added error condition.
+a restated copy can fall out of step with a newly-added error condition.
 
 ## Cross-references
 
-- Related tasks: **mt#2234** (cockpit-daemon transcript capture — owns and implements this split),
-  mt#2319 (transcript search correctness — DONE; the investigation that surfaced the misplaced seam),
-  mt#2333 (CLAUDE.md mt#2192-doc correction — the interim fix this ADR makes structural),
-  mt#2192 (SessionEnd fast-path; gated embeddings behind an opt-in env var — the deferral this ADR
-  preserves), mt#1352 (per-turn embeddings — introduced `PerTurnEmbeddingPipeline`, the fused stage
-  being split), mt#1313 / mt#1324 (transcripts substrate), mt#1418 (ingest concurrency guard — soft
-  prerequisite), mt#2051 (MCP boot sweep — a capture entry point), **mt#2457** (backfill for the
-  ~651 legacy sessions the mt#2381 split never re-extracted, + the loud-failure/batching fixes
-  documented above).
+- Related work: the cockpit-daemon transcript capture (owns and implements this split); the
+  transcript-search correctness investigation that surfaced the misplaced seam; the SessionEnd
+  fast-path (gated embeddings behind an opt-in env var — the deferral this ADR preserves); the
+  per-turn embeddings work that introduced `PerTurnEmbeddingPipeline`, the fused stage being split;
+  the transcripts substrate; the ingest concurrency guard (soft prerequisite); the MCP boot sweep
+  (a capture entry point); the backfill for the ~651 legacy sessions the seam split never
+  re-extracted, plus the loud-failure/batching fixes documented above.
 - Related ADRs: **ADR-017** (transcript capture — continuous-JSONL watch/sweep; decides _what triggers_
   the pipeline, the orthogonal axis to this ADR's _internal seam_); ADR-013 (filtered vector search —
   the semantic-search read path that already guards on `embedding IS NOT NULL`); ADR-002
@@ -257,14 +253,14 @@ the ingest path had already fallen out of step with a newly-added error conditio
   `agent_transcript_turns`, to be split); `agent-transcript-ingest-service.ts` (the capture entry point
   extraction moves onto); `transcript-fts-service.ts` / `transcript-similarity-service.ts` (the read
   paths); `agent-transcript-turns-schema.ts` (`fts_text` GENERATED, nullable `embedding`).
-- Memory: `10690591-10f9-448b-a9b7-f78e6e8e969c` (the two-stage-pipeline investigation).
-- Origin: 2026-06-08 mt#2319 close-out — Socratic review of why "FTS works after ingest" was false.
+- Memory: the two-stage-pipeline investigation.
+- Origin: 2026-06-08 review of why "FTS works after ingest" was false.
 
-## Correction: "Extract is cheap" was wrong about the WRITE (mt#3911)
+## Correction: "Extract is cheap" was wrong about the WRITE
 
-The operation table above originally rated Extract **"cheap, deterministic"** against Embed's
+The operation table above rates Extract **"deterministic"** against Embed's
 **"expensive"**. That contrast is right about the _external dependency_ — extraction needs no
-embedding API — and wrong about the _database cost_, and the error was load-bearing.
+embedding API — but a "cheap" rating would be wrong about the _database cost_.
 
 Measured against prod 2026-08-10 (`statement_timeout` = 30s), upserting turn rows:
 
@@ -275,24 +271,28 @@ Measured against prod 2026-08-10 (`statement_timeout` = 30s), upserting turn row
 | 500                | FAILS at 31.2s          | —               |
 
 That is ~100ms/row with embeddings present and ~35ms/row without — so a 600-turn session costs
-20–60s of database time, not the "cheap" the table implied.
+20–60s of database time.
 
 **Why.** The upsert changes `user_text`/`assistant_text`, so it cannot be a HOT update: each row's
 new tuple version must be inserted into every index on the table — the GIN index on the GENERATED
-`fts_text` column and, when the row already carries a vector, the HNSW index on `embedding`. The
-embedding column is never WRITTEN by extraction (the ADR's own preservation invariant), but its
-index is still MAINTAINED, which is where the ~3x gap between the two columns above comes from.
+`fts_text` column and, when the row already carries a vector, the HNSW index on `embedding`. Extraction
+never COMPUTES an embedding, and it preserves the existing vector when the text is unchanged
+(it nulls the vector when the text changes), but the HNSW index is still MAINTAINED, which is where the ~3x gap between the two columns above comes from.
 
-**What the mis-costing caused.** `CHUNK_SIZE` was chosen as 500 and justified in its own comment
-solely against Postgres's ~65535 bind-parameter ceiling — a limit this write never approaches. No
-one sized it against time, because the ADR said the stage was cheap. Every session with >= 500
-turns therefore issued a 500-row statement that exceeded the timeout, wrote nothing for that
-chunk, and — because a failed chunk correctly suppresses the orphan DELETE — silently kept its
-stale rows forever while reporting an ordinary success. 49 sessions were in that population.
+**Operational constraint.** Chunks are sized against the statement timeout, not against Postgres's
+~65535 bind-parameter ceiling (a limit this write never approaches). In the measured session with
+embeddings, a 500-row statement failed at 31.2s against the 30s timeout; no 500-row result exists
+for sessions without embeddings. The default is `DEFAULT_TURN_CHUNK_SIZE` (100 rows); a chunk that
+times out is split and retried. A chunk that exhausts its retries writes nothing, is counted in
+`erroredChunks`, and suppresses the orphan DELETE (correctly: deleting without the new rows would
+lose data), so the session keeps its stale rows. Callers must therefore treat a non-zero
+`erroredChunks` as a partial write, never as success. 49 sessions had at least 500 turns, i.e. were
+exposed to a chunk of that size, when measured; that is an exposure count, not a count of observed
+timeouts.
 
 **Consequence for future work.** Treat extraction as cheap in DEPENDENCIES and expensive in
 DATABASE WRITES. Anything that re-materializes turn rows in bulk (a corpus sweep, a re-extraction
-after an extractor change, mt#3883's tree-aware rewrite) is a long-running database operation and
-must be sized against the statement timeout. `DEFAULT_TURN_CHUNK_SIZE` in `turn-writer.ts` now
+after an extractor change, a tree-aware extractor rewrite) is a long-running database operation and
+must be sized against the statement timeout. `DEFAULT_TURN_CHUNK_SIZE` in `turn-writer.ts`
 carries the measurements, and a chunk that exceeds the timeout is split and retried rather than
 abandoned.

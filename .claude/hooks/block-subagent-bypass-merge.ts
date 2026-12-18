@@ -40,9 +40,11 @@
 // @see block-git-gh-cli.ts — sibling hook (enforces merge_method; complementary, not redundant)
 
 import { readInput, writeOutput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import { classifyOverride } from "./fire-log";
+import { stripEnvVarAssignments, stripSurroundingQuotes } from "./command-shape";
 
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
 const GUARD_NAME = "block-subagent-bypass-merge";
@@ -99,20 +101,6 @@ function findGhApiMethod(args: string[]): string {
 }
 
 /**
- * Strip a single surrounding matched pair of quotes from a token.
- */
-function stripSurroundingQuotes(token: string): string {
-  if (token.length >= 2) {
-    const first = token[0];
-    const last = token[token.length - 1];
-    if ((first === '"' || first === "'") && first === last) {
-      return token.slice(1, -1);
-    }
-  }
-  return token;
-}
-
-/**
  * Scan ALL tokens in `args` for one that matches the PR-merge endpoint pattern.
  * Returns the unquoted matched token, or null if not found.
  *
@@ -138,6 +126,10 @@ function findPrMergeEndpointToken(args: string[]): string | null {
  * KNOWN LIMITATION: not shell-quote-aware. Operators inside quoted strings will
  * produce incorrect splits. This is a pragmatic tradeoff — the hook is designed
  * to catch obvious agent bypasses, not serve as a security boundary.
+ *
+ * Deliberately kept local rather than shared with `block-git-gh-cli.ts`, whose
+ * `splitOnShellOperators` IS quote-aware (mt#3788): the two tokenise differently, so
+ * unifying them would change what this guard denies.
  */
 function splitOnShellOperators(command: string): string[] {
   return command
@@ -148,18 +140,6 @@ function splitOnShellOperators(command: string): string[] {
     .split("\x00")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-}
-
-/**
- * Strip leading `NAME=value` env-var assignments from a token list.
- */
-const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]*=\S*/;
-function stripEnvVarAssignments(tokens: string[]): string[] {
-  let i = 0;
-  while (i < tokens.length && ENV_VAR_RE.test(tokens[i] ?? "")) {
-    i++;
-  }
-  return tokens.slice(i);
 }
 
 /**
@@ -216,9 +196,8 @@ export function findGhApiPutMergeSegment(command: string): string | null {
 
 export const BYPASS_MERGE_OVERRIDE_ENV = "MINSKY_FORCE_BYPASS";
 
-function isOverrideActive(): boolean {
-  const val = process.env[BYPASS_MERGE_OVERRIDE_ENV]?.toLowerCase();
-  return val === "1" || val === "true" || val === "yes";
+function isOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isTruthyEnvValue(env[BYPASS_MERGE_OVERRIDE_ENV]);
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +222,52 @@ const MAIN_AGENT_DENIAL_MESSAGE =
   "The override is audit-logged.";
 
 // ---------------------------------------------------------------------------
+// The decision
+// ---------------------------------------------------------------------------
+
+export type BypassMergeDecision =
+  | { decision: "allow"; why: "not-a-command-tool" | "no-bypass-segment" }
+  | { decision: "allow"; why: "override"; matchingSegment: string }
+  | { decision: "deny"; audience: "subagent" | "main-agent"; reason: string };
+
+/**
+ * The whole decision over a parsed payload: which tools carry a command, whether
+ * that command contains a `gh api PUT .../merge` segment, who is calling, and
+ * whether the main-agent override is set. Pure — the env is a parameter, and
+ * nothing here writes. The entry point below calls this and only adds the
+ * output/fire-log plumbing; the guard's canary (mt#5080) calls it directly, so
+ * both exercise one composition rather than two.
+ */
+export function decideBypassMerge(
+  input: ToolHookInput,
+  env: NodeJS.ProcessEnv = process.env
+): BypassMergeDecision {
+  // Only act on Bash and session_exec — the two surfaces that accept a `command` string
+  if (input.tool_name !== "Bash" && input.tool_name !== "mcp__minsky__session_exec") {
+    return { decision: "allow", why: "not-a-command-tool" };
+  }
+
+  const command = (input.tool_input.command as string | undefined) ?? "";
+  const matchingSegment = findGhApiPutMergeSegment(command);
+  if (matchingSegment === null) {
+    return { decision: "allow", why: "no-bypass-segment" };
+  }
+
+  // Subagents are always blocked — no override available
+  if (isSubagentContext(input)) {
+    return { decision: "deny", audience: "subagent", reason: SUBAGENT_DENIAL_MESSAGE };
+  }
+
+  // Main agent: check for override env var
+  if (isOverrideActive(env)) {
+    return { decision: "allow", why: "override", matchingSegment };
+  }
+
+  // Main agent without override: block
+  return { decision: "deny", audience: "main-agent", reason: MAIN_AGENT_DENIAL_MESSAGE };
+}
+
+// ---------------------------------------------------------------------------
 // Hook entry point
 // ---------------------------------------------------------------------------
 
@@ -253,51 +278,34 @@ if (import.meta.main) {
   // once per invocation regardless of which exit fires below.
   const recordAndExit: RecordAndExit = makeRecordAndExit(GUARD_NAME, startMs, input);
 
-  // Only act on Bash and session_exec — the two surfaces that accept a `command` string
-  if (input.tool_name !== "Bash" && input.tool_name !== "mcp__minsky__session_exec") {
-    recordAndExit("allow");
+  const decision = decideBypassMerge(input, process.env);
+
+  // `recordAndExit` is typed `never` — it writes the fire-log row and exits the
+  // process — so each branch below is terminal; the if/else makes that legible
+  // without knowing the type (PR #3739 R1).
+  if (decision.decision === "allow") {
+    if (decision.why === "override") {
+      console.error(
+        `[block-bypass-merge] MINSKY_FORCE_BYPASS override active — allowing bypass-merge. ` +
+          `command=${decision.matchingSegment} timestamp=${new Date().toISOString()}`
+      );
+      recordAndExit("allow", {
+        overrideEnvVar: BYPASS_MERGE_OVERRIDE_ENV,
+        overrideClassification: classifyOverride(BYPASS_MERGE_OVERRIDE_ENV),
+      });
+    } else {
+      recordAndExit("allow");
+    }
   }
 
-  const command = (input.tool_input.command as string | undefined) ?? "";
-
-  const matchingSegment = findGhApiPutMergeSegment(command);
-  if (matchingSegment === null) {
-    recordAndExit("allow");
-  }
-
-  // Subagents are always blocked — no override available
-  if (isSubagentContext(input)) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: SUBAGENT_DENIAL_MESSAGE,
-      },
-    });
-    // mt#3920: downstream of the command scan — a matched bypass-merge segment in a
-    // subagent context is the gate's verdict, so this is clean-run evidence.
-    recordAndExit("deny", undefined, "decided");
-  }
-
-  // Main agent: check for override env var
-  if (isOverrideActive()) {
-    console.error(
-      `[block-bypass-merge] MINSKY_FORCE_BYPASS override active — allowing bypass-merge. ` +
-        `command=${matchingSegment} timestamp=${new Date().toISOString()}`
-    );
-    recordAndExit("allow", {
-      overrideEnvVar: BYPASS_MERGE_OVERRIDE_ENV,
-      overrideClassification: classifyOverride(BYPASS_MERGE_OVERRIDE_ENV),
-    });
-  }
-
-  // Main agent without override: block
   writeOutput({
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: MAIN_AGENT_DENIAL_MESSAGE,
+      permissionDecisionReason: decision.reason,
     },
   });
+  // mt#3920: downstream of the command scan — a matched bypass-merge segment is
+  // the gate's verdict, so this is clean-run evidence.
   recordAndExit("deny", undefined, "decided");
 }

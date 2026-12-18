@@ -46,8 +46,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
+import { BYTES_PER_MB } from "@minsky/shared/constants";
 import { log } from "@minsky/shared/logger";
 import { parsePositiveIntEnv, type StoppableWatcher } from "./orphan-exit";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export type { StoppableWatcher };
 
@@ -56,8 +58,6 @@ export const DEFAULT_MEMORY_CAPTURE_WATERMARK_MB = 1024;
 
 /** Default poll interval (ms). Mirrors the ceiling watcher's cadence. */
 export const DEFAULT_MEMORY_CAPTURE_POLL_INTERVAL_MS = 30_000;
-
-const BYTES_PER_MB = 1024 * 1024;
 
 /**
  * Transient RSS multiplier while `Bun.generateHeapSnapshot("v8")` runs.
@@ -459,7 +459,7 @@ export function wireMemoryCaptureWatcher(
         // diagnostic that failed. Logged, never rethrown.
         log.error("[mt#3973] Resident-memory capture failed; the kill ceiling is unaffected", {
           processRole: options.processRole,
-          error: error instanceof Error ? error.message : String(error),
+          error: getLoggableErrorSummary(error),
         });
       }
     },

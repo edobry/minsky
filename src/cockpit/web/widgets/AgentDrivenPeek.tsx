@@ -46,7 +46,9 @@ export function AgentDrivenPeek({ sessionId }: AgentDrivenPeekProps) {
   // something we just can't render as a text preview (e.g. a bare
   // tool-result block).
   const emptyStateText =
-    driven.blocks.length === 0 ? "No messages yet." : "No preview available for the latest message.";
+    driven.blocks.length === 0
+      ? "No messages yet."
+      : "No preview available for the latest message.";
 
   return (
     <div className="flex flex-col gap-2 py-2 pl-8 pr-2 border-b border-border/60 last:border-0">
@@ -57,9 +59,7 @@ export function AgentDrivenPeek({ sessionId }: AgentDrivenPeekProps) {
         className="text-xs"
       />
       {preview ? (
-        <p className="text-xs text-muted-foreground line-clamp-3 whitespace-pre-wrap">
-          {preview}
-        </p>
+        <p className="text-xs text-muted-foreground line-clamp-3 whitespace-pre-wrap">{preview}</p>
       ) : (
         <p className="text-xs text-muted-foreground italic">{emptyStateText}</p>
       )}

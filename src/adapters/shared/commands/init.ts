@@ -12,9 +12,20 @@ import {
 import {
   initializeProjectFromParams,
   detectRepositoryBackend,
+  type DeclinableRule,
   type ResolvedRepositoryConfig,
 } from "@minsky/domain/init";
+import { enableRule, disableRule } from "@minsky/domain/rules/operations/config-operations";
+import { ensureLocalDaemonForSetup } from "../../../mcp/setup/ensure-local-daemon-for-setup";
 import { TaskBackend } from "@minsky/domain/configuration/backend-detection";
+import {
+  CALLER_ACTOR_ID_PARAM,
+  CLIENT_PARAM,
+  CLIENT_PROMPT_CANCELLED,
+  resolveClientForCommand,
+} from "./client-resolution";
+import { planInitDefaults } from "./init-defaults";
+import { RULE_FORMAT_DESCRIPTION } from "../../../utils/option-descriptions";
 import { log } from "@minsky/shared/logger";
 import { ValidationError } from "@minsky/domain/errors/index";
 import { CommonParameters, composeParams } from "../common-parameters";
@@ -48,7 +59,7 @@ const initParams = composeParams(
     },
     ruleFormat: {
       schema: z.string().optional(),
-      description: "Rule format (cursor or generic)",
+      description: RULE_FORMAT_DESCRIPTION,
       required: false,
     },
     mcp: {
@@ -71,8 +82,94 @@ const initParams = composeParams(
       description: "Host for MCP network transports",
       required: false,
     },
+    // mt#4872 SC4: the non-interactive half of the selection surface. The
+    // conversation is the primary path and needs no flags; these exist so CI
+    // and scripted onboarding are complete WITHOUT it.
+    enable: {
+      schema: z.union([z.string(), z.array(z.string())]).optional(),
+      description:
+        "Rule ids to enable, comma-separated (non-interactive selection; see `minsky rules list`)",
+      required: false,
+    },
+    disable: {
+      schema: z.union([z.string(), z.array(z.string())]).optional(),
+      description:
+        "Rule ids to decline, comma-separated (non-interactive selection; base rules cannot be declined)",
+      required: false,
+    },
+    // mt#5153: the harness is a signal or an answer, never a ranked guess.
+    // `client` is the explicit answer (same name and enum as `setup` and
+    // `mcp register`); `callerActorId` is the MCP path's signal, injected by
+    // the server for this tool (`CALLER_ACTOR_ID_TOOL_NAMES`).
+    client: CLIENT_PARAM,
+    callerActorId: CALLER_ACTOR_ID_PARAM,
   }
 ) satisfies CommandParameterMap;
+
+/**
+ * Split a repeatable/comma-separated id parameter into ids (mt#4872 SC4).
+ *
+ * Accepts both shapes because the CLI and MCP surfaces supply different ones:
+ * `--disable a,b` arrives as one string, an MCP caller can pass an array.
+ */
+export function parseRuleIds(value: string | string[] | undefined): string[] {
+  if (value === undefined) return [];
+  const raw = Array.isArray(value) ? value : [value];
+  return raw
+    .flatMap((entry) => entry.split(","))
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+}
+
+/**
+ * Compose `init`'s operator-facing message, declinable set included (mt#4872 SC2).
+ *
+ * Extracted rather than inlined in `execute` so the CLI leg is assertable as a
+ * VALUE. The alternative is driving the whole command to observe one string,
+ * which is the shape `testing-standards.mdc §Testable Design` says to treat as
+ * design feedback.
+ *
+ * Why the list rides in `message` rather than in a payload field alone: the
+ * `minsky init` CLI command is hand-written (`src/commands/init/index.ts`,
+ * registered top-level because the INIT category is hidden from CLI
+ * auto-generation) and prints `result.message` and nothing else. A `declinable`
+ * array would reach the MCP tool result and be dropped on stdout. Both surfaces
+ * are fed from here, so they cannot drift.
+ *
+ * This is the ONLY rendering of the declinable set (mt#5148). The domain's
+ * `describeScaffoldResult` used to print an id-only "installed N optional
+ * rule(s) you can turn off" line through `log.cli` as well, so a TTY run showed
+ * the same ids twice — once bare, once with descriptions. The sentence that
+ * line alone carried ("ask your agent to walk you through them" — the
+ * conversation is the primary selection path, ask#11288) now lives here.
+ */
+export function formatInitMessage(
+  declinable: readonly DeclinableRule[],
+  /**
+   * The plan summary (mt#5149) — which harness, how it was chosen, what the
+   * rule format and MCP settings derived to. Carried in the message (mt#5153
+   * SC5) because the MCP tool result sees nothing that goes to stdout: an
+   * `mcp__minsky__init` caller reads this string and nothing else, and the
+   * harness it recorded is the one line it most needs.
+   */
+  summary?: string
+): string {
+  const headline =
+    summary === undefined
+      ? "Project initialized successfully."
+      : `Project initialized successfully.\n${summary}`;
+  if (declinable.length === 0) return headline;
+  return [
+    headline,
+    "",
+    `${declinable.length} optional rule(s) were installed and can be turned off:`,
+    ...declinable.map((rule) => `  - ${rule.id}: ${rule.description}`),
+    "",
+    "Ask your agent to walk you through them.",
+    "Decline any with `minsky rules disable --id <id>` then `minsky compile`.",
+    "They stay until you remove them.",
+  ].join("\n");
+}
 
 export function registerInitCommands() {
   sharedCommandRegistry.registerCommand(
@@ -194,116 +291,48 @@ export function registerInitCommands() {
             }
           }
 
-          // Interactive rule format selection if not provided
-          let ruleFormat = params.ruleFormat;
-          if (!ruleFormat) {
-            if (!isInteractive()) {
-              // Default to cursor in non-interactive mode
-              ruleFormat = "cursor";
-            } else {
-              const selectedFormat = await select({
-                message: "Select rule format:",
-                options: [
-                  { value: "cursor", label: "Cursor (default, optimized for Cursor editor)" },
-                  { value: "generic", label: "Generic (for other editors)" },
-                ],
-                initialValue: "cursor",
-              });
-
-              if (isCancel(selectedFormat)) {
-                cancel("Initialization cancelled.");
-                return { success: false, message: "Initialization cancelled by user." };
-              }
-
-              ruleFormat = selectedFormat as string;
-            }
+          // mt#5153: resolve WHICH harness this project is for, once, before
+          // anything branches on it. Explicit `--client` wins; over MCP the
+          // caller's identity is the witness (the daemon's own environment is
+          // its spawner's); on the CLI the environment is. With no signal and
+          // one installed client, that client; with several, ask on a TTY and
+          // otherwise refuse naming the accepted values — `setup`'s posture,
+          // which `init` used to answer with a silent ranked pick instead.
+          const resolvedClient = await resolveClientForCommand({
+            explicit: params.client,
+            callerActorId: params.callerActorId,
+            flag: "--client",
+            promptMessage: "Which agent harness is this project for?",
+          });
+          if (resolvedClient === CLIENT_PROMPT_CANCELLED) {
+            cancel("Initialization cancelled.");
+            return { success: false, message: "Initialization cancelled by user." };
           }
+          const initClient = resolvedClient.client;
 
-          // Interactive MCP configuration if not provided
-          let mcp:
-            | {
-                enabled: boolean;
-                transport: "stdio" | "sse" | "httpStream";
-                port?: number;
-                host?: string;
-              }
-            | undefined = undefined;
-
-          if (params.mcp !== undefined || params.mcpTransport || params.mcpPort || params.mcpHost) {
-            // Use provided MCP parameters
-            mcp = {
-              enabled:
-                params.mcp === undefined ? true : params.mcp === true || params.mcp === "true",
-              transport: (params.mcpTransport as "stdio" | "sse" | "httpStream") || "stdio",
-              port: params.mcpPort ? Number(params.mcpPort) : undefined,
-              host: params.mcpHost,
-            };
-          } else if (isInteractive()) {
-            // Interactive MCP configuration
-            const enableMcp = await confirm({
-              message: "Enable MCP (Model Context Protocol) configuration?",
-              initialValue: true,
-            });
-
-            if (isCancel(enableMcp)) {
-              cancel("Initialization cancelled.");
-              return { success: false, message: "Initialization cancelled by user." };
-            }
-
-            if (enableMcp) {
-              const transport = await select({
-                message: "Select MCP transport type:",
-                options: [
-                  { value: "stdio", label: "STDIO (recommended)" },
-                  { value: "sse", label: "Server-Sent Events" },
-                  { value: "httpStream", label: "HTTP Stream" },
-                ],
-                initialValue: "stdio",
-              });
-
-              if (isCancel(transport)) {
-                cancel("Initialization cancelled.");
-                return { success: false, message: "Initialization cancelled by user." };
-              }
-
-              mcp = {
-                enabled: true,
-                transport: transport as "stdio" | "sse" | "httpStream",
-              };
-
-              // Ask for port and host if not stdio
-              if (transport !== "stdio") {
-                const portInput = await text({
-                  message: "Enter port number (optional):",
-                  placeholder: "e.g., 3000",
-                  validate: (value) => {
-                    if (value && isNaN(Number(value))) {
-                      return "Port must be a number";
-                    }
-                    return undefined;
-                  },
-                });
-
-                if (isCancel(portInput)) {
-                  cancel("Initialization cancelled.");
-                  return { success: false, message: "Initialization cancelled by user." };
-                }
-
-                const hostInput = await text({
-                  message: "Enter host (optional):",
-                  placeholder: "e.g., localhost",
-                });
-
-                if (isCancel(hostInput)) {
-                  cancel("Initialization cancelled.");
-                  return { success: false, message: "Initialization cancelled by user." };
-                }
-
-                if (portInput) mcp.port = Number(portInput);
-                if (hostInput) mcp.host = hostInput;
-              }
-            }
-          }
+          // mt#5149: derive what the harness already answers; ask only what it
+          // cannot. Three of the four historical prompts had one right answer —
+          // rule format (mt#4715 derives it), MCP enabled (declining skips
+          // `performSetup`, which no first-run user wants), and transport
+          // (`stdio`, ADR-038; `mcp start` never reads the key, mt#4699). The
+          // fourth — WHICH harness — is answered above (mt#5153), so nothing is
+          // left to ask here and the plan is a pure derivation
+          // (`init-defaults.test.ts`). Its summary names the harness and how it
+          // was chosen; it rides in the returned `message` rather than only on
+          // stdout so the MCP tool result carries it too (SC5).
+          const plan = planInitDefaults({
+            client: initClient,
+            source: resolvedClient.source,
+            params: {
+              ruleFormat: params.ruleFormat,
+              mcp: params.mcp,
+              mcpTransport: params.mcpTransport,
+              mcpPort: params.mcpPort,
+              mcpHost: params.mcpHost,
+            },
+          });
+          const ruleFormat = plan.ruleFormat;
+          const mcp = plan.mcp;
 
           // Detect repository backend from git remote
           let repository: ResolvedRepositoryConfig | undefined;
@@ -343,14 +372,42 @@ export function registerInitCommands() {
           // Use the backend selected by the user (or provided via CLI parameter)
           const domainBackend = backend;
 
-          await initializeProjectFromParams({
-            repoPath,
-            backend: domainBackend,
-            ruleFormat: ruleFormat as "cursor" | "generic" | "minsky",
-            mcp,
-            overwrite,
-            repository,
-          });
+          // mt#4872 SC4: apply the non-interactive selection BEFORE init runs.
+          // Order is load-bearing — init reads the committed selection to decide
+          // what to scaffold and then compiles from it, so applying the flags
+          // first means one pass produces the right rules AND the right compiled
+          // output. Applying them afterwards would need a second compile, and
+          // would leave the intermediate state emitting rules the caller had
+          // just declined. `enableRule` / `disableRule` are the same functions
+          // `minsky rules enable|disable` calls, so the flags and the
+          // conversation write identical config (AT4); they also validate the
+          // id, so a typo fails here rather than persisting into the config.
+          for (const ruleId of parseRuleIds(params.enable as string | string[] | undefined)) {
+            await enableRule(repoPath, ruleId);
+          }
+          for (const ruleId of parseRuleIds(params.disable as string | string[] | undefined)) {
+            await disableRule(repoPath, ruleId);
+          }
+
+          const initResult = await initializeProjectFromParams(
+            {
+              repoPath,
+              backend: domainBackend,
+              ruleFormat: ruleFormat as "cursor" | "generic" | "minsky",
+              mcp,
+              overwrite,
+              repository,
+              // mt#5153: the one resolution above, and how it was reached.
+              client: initClient,
+              harnessSource: resolvedClient.source,
+            },
+            // mt#4707: `init` under CLAUDECODE=1 is the cold-machine first run —
+            // the case where nothing has started a daemon yet, and the one the
+            // principal named as the first-ten-minutes blocker. Threaded through
+            // to `performSetup`'s seam in Phase 2. Guarded by the parity test in
+            // `setup-daemon-injection.test.ts`.
+            { ensureLocalDaemon: ensureLocalDaemonForSetup }
+          );
 
           // TODO: Handle GitHub-specific configuration when github-issues backend is selected
           // This would involve setting up GitHub API configuration, but that's not implemented yet
@@ -360,7 +417,30 @@ export function registerInitCommands() {
             // Future: Set up GitHub API configuration, webhooks, etc.
           }
 
-          return { success: true, message: "Project initialized successfully." };
+          // mt#4872 SC2 — the declinable set reaches all three invocation paths.
+          //
+          // The structured `declinable` field is what an agent on the
+          // `mcp__minsky__init` path reads: stdout never reaches it, so the
+          // scaffold's printed lines are invisible there.
+          //
+          // The `message` carries the same list because of how the CLI renders.
+          // `init` registers no `outputFormatter` and is not switch-cased in
+          // `formatObjectResult`, so it falls through to `formatGenericObject`,
+          // whose `if (result.message) { … return; }` branch fires BEFORE the
+          // branch that renders payload keys (the one ADR-039 added). A
+          // `declinable` field alone would therefore reach the MCP result and be
+          // silently dropped on both stdout paths. Folding it into `message` is
+          // the resolution ADR-039 sanctions that needs no per-command
+          // formatter — and it is why AT2 measures all three paths rather than
+          // assuming the payload is enough.
+          const declinable = initResult.declinable;
+
+          return {
+            success: true,
+            message: formatInitMessage(declinable, plan.summary),
+            declinable,
+            withheld: initResult.withheld,
+          };
         } catch (error: unknown) {
           log.error("Error initializing project", { error });
           throw error instanceof ValidationError

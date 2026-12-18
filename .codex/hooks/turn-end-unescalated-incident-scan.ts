@@ -55,6 +55,7 @@ import { extractFinalTurn, findToolUseInputs } from "./transcript";
 // `@minsky/shared` is still the right import — now because it is light, not
 // because heavier ones are forbidden.)
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_UNESCALATED_INCIDENT";
 
@@ -206,10 +207,7 @@ export function run(
   storeDir?: string
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [

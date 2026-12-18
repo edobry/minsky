@@ -58,6 +58,7 @@
 
 import { readFileSync, readdirSync, existsSync } from "fs";
 import { join, relative } from "path";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Env var that, when truthy (`1` / `true` / `yes`), skips the deploy-domain
@@ -146,9 +147,7 @@ export interface DeployDomainCheckResult {
 
 /** True when the env-var value enables the override (matches sibling hooks). */
 export function isDeployDomainOverrideTruthy(envValue: string | undefined): boolean {
-  if (!envValue) return false;
-  const v = envValue.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(envValue);
 }
 
 /**
@@ -164,6 +163,9 @@ export function normalizeHost(raw: string): string | null {
   h = h.replace(/^\.+/, "").replace(/\.+$/, ""); // strip leading/trailing dots
   if (!h || h === "localhost") return null;
   if (!h.includes(".")) return null; // single-label hostnames are not deploy domains
+  // An IPv4 literal (127.0.0.1, a LAN address) is an address, not a registrable
+  // domain: there is no zone to own, so the ownership question cannot apply.
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return null;
   if (!/^[a-z0-9.-]+$/.test(h)) return null;
   return h;
 }

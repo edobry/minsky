@@ -33,6 +33,8 @@
 
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { getMinskyStateDir } from "@minsky/shared/paths";
+import { projectStateKey } from "@minsky/shared/calibration-review-store-paths";
 import { readInput, writeOutput, readHostCap, deriveBudgets, findRepoRoot } from "./types";
 import type { ToolHookInput, HookOutput, HostCapInfo } from "./types";
 import {
@@ -322,32 +324,96 @@ export interface CalibrationWriteDeps {
 
 const defaultCalibrationDeps: CalibrationWriteDeps = { existsSync, mkdirSync, appendFileSync };
 
+// Calibration/evaluation streams from DIFFERENT Minsky-managed projects are kept apart
+// in the shared, machine-local state dir by `projectStateKey` (mt#4748 SC1), defined once
+// in `@minsky/shared`. The ingest sweep (`packages/domain/src/guard-events/ingest-runtime.ts`)
+// imports the same function, so it finds what this file wrote. Re-exported under its
+// historical name for existing importers.
+export { projectStateKey };
+
 /**
  * Resolve the JSONL path for a calibration-log name, preserving the EXACT
  * filenames `CALIBRATION_LOG_REGISTRY`
  * (`src/domain/calibration/calibration-sweep.ts`) already expects — e.g.
- * `"causal-premise"` -> `.minsky/causal-premise-calibration.jsonl`. No
- * changes are needed to that registry when a guard migrates onto this
+ * `"causal-premise"` -> `<state dir>/projects/<key>/causal-premise-calibration.jsonl`.
+ * No changes are needed to that registry when a guard migrates onto this
  * service (per the task's "read it; do not change it" constraint).
  *
- * mt#2710: `root` (whichever of `projectDir` / `CLAUDE_PROJECT_DIR` /
- * `process.cwd()` resolved) is passed through `findRepoRoot` before joining
- * `.minsky/` — this is the ACTUAL production write path for every
- * dispatcher-migrated calibration writer (`runDispatcher` calls
- * `logCalibrationRecord(reg.calibrationLog, outcome.calibration)` with no
- * `projectDir`, so it falls all the way to `process.cwd()`, which mirrors
- * the hook subprocess's shell cwd — routinely a repo SUBDIRECTORY). Without
- * this, fixing only the individual guards' now-unreachable standalone-CLI
- * `appendCalibrationRecord()` fallbacks would leave the real D4 write path
- * still scattering `.minsky/` into whatever subdirectory the shell cwd sat
- * in. `findRepoRoot` degrades to its input unchanged when no `.git` is
- * found up the tree (e.g. the synthetic `/repo`-style paths this module's
- * own tests use), so this is a no-op for every existing caller that already
- * passes a real repo root.
+ * mt#4748 (SC1): rooted on `getMinskyStateDir()`, NOT the repo, and keyed by
+ * project via {@link projectStateKey} — before this, EVERY Minsky-managed
+ * project's working tree received this file, and only THIS repo's own
+ * `.gitignore` (retired by SC6) ever ignored it. `root` (whichever of
+ * `projectDir` / `CLAUDE_PROJECT_DIR` / `fallbackCwd` / `process.cwd()`
+ * resolved) is still passed through `findRepoRoot` first — the repo root is
+ * no longer where the file LIVES, but it is still what makes the project KEY
+ * stable across the many different cwds (a repo subdirectory, a session
+ * workspace) a hook subprocess can be invoked from (mt#2710's original
+ * rationale for this same `findRepoRoot` call, preserved here). `findRepoRoot`
+ * degrades to its input unchanged when no `.git` is found up the tree (e.g.
+ * the synthetic `/repo`-style paths this module's own tests use).
+ *
+ * **`projectDir` and `fallbackCwd` are NOT interchangeable (mt#4752).** This
+ * mirrors `evaluationLogPath`'s split, added by mt#3745 for the same reason and
+ * omitted here only because no calibration caller needed it at the time.
+ * `projectDir` is an ALREADY-RESOLVED authoritative directory and outranks
+ * everything; `fallbackCwd` is a guard's raw `input.cwd`, which is routinely a
+ * session workspace or a repo subdirectory, so it ranks BELOW
+ * `CLAUDE_PROJECT_DIR`.
+ *
+ * The migrating writers are why the parameter exists: each hand-rolled
+ * `resolve(findRepoRoot(input.cwd), <literal>)`, which silently treats the raw
+ * cwd as authoritative. Passing that cwd as `projectDir` would preserve the
+ * bug through the migration — the whole point is that it lands in the lower
+ * tier.
  */
-export function calibrationLogPath(calibrationLogName: string, projectDir?: string): string {
-  const root = projectDir ?? process.env["CLAUDE_PROJECT_DIR"] ?? process.cwd();
-  return join(findRepoRoot(root), ".minsky", `${calibrationLogName}-calibration.jsonl`);
+export function calibrationLogPath(
+  calibrationLogName: string,
+  options?: { projectDir?: string; fallbackCwd?: string }
+): string {
+  const root =
+    options?.projectDir ??
+    process.env["CLAUDE_PROJECT_DIR"] ??
+    options?.fallbackCwd ??
+    process.cwd();
+  const repoRoot = findRepoRoot(root);
+  return join(
+    getMinskyStateDir(),
+    "projects",
+    projectStateKey(repoRoot),
+    `${calibrationLogName}-calibration.jsonl`
+  );
+}
+
+/**
+ * ADR-028 §D4 names the record's date field `timestamp`. Seventeen writers on the
+ * dispatcher's `outcome.calibration` path stamped `ts` instead, and both shared
+ * readers (`readRecordTimestamp` in the sweep, `normalizeEntryTimestamp` in the
+ * coverage receipt — mt#4984) had to learn the second spelling after each had
+ * silently dropped all seventeen logs. This is the writer-side half (mt#5162):
+ * a record that arrives with `ts` and no string `timestamp` is persisted with
+ * `timestamp` as well, so the sink — the ONE site every dispatcher-routed writer
+ * passes through — guarantees the D4 spelling on disk regardless of what the
+ * writer built. A record already carrying a string `timestamp` is returned as
+ * is, in the writer's own key order; when the promotion runs, `timestamp` is
+ * placed first, where the schema lists it. The caller's object is never mutated.
+ *
+ * Strings only, matching the readers' guard (`readRecordTimestamp`,
+ * `normalizeEntryTimestamp`): a non-string `ts` is not promoted, because a
+ * reader would refuse it under either key — and a non-string `timestamp` sitting
+ * beside a string `ts` is REPLACED by the promotion rather than kept, since it
+ * would otherwise win the spread and leave the record undated (PR #3764 R1).
+ *
+ * Exported for its unit test; `logCalibrationRecord` is its only production
+ * caller.
+ */
+export function withCanonicalTimestamp(record: Record<string, unknown>): Record<string, unknown> {
+  if (typeof record["timestamp"] === "string") return record;
+  const ts = record["ts"];
+  if (typeof ts !== "string") return record;
+  // `rest` omits any non-string `timestamp`, so the promoted string cannot be
+  // overwritten by the spread.
+  const { timestamp: _nonStringTimestamp, ...rest } = record;
+  return { timestamp: ts, ...rest };
 }
 
 /**
@@ -356,18 +422,24 @@ export function calibrationLogPath(calibrationLogName: string, projectDir?: stri
  * implementations. Best-effort: any fs failure is swallowed (calibration
  * logging must never break a guard's actual decision, mirroring every
  * existing calibration-writer's try/catch posture).
+ *
+ * The persisted line always carries D4's `timestamp` when the writer supplied a
+ * string date under either spelling — see {@link withCanonicalTimestamp}.
  */
 export function logCalibrationRecord(
   calibrationLogName: string,
   record: Record<string, unknown>,
-  options?: { projectDir?: string; deps?: CalibrationWriteDeps }
+  options?: { projectDir?: string; fallbackCwd?: string; deps?: CalibrationWriteDeps }
 ): void {
   try {
     const deps = options?.deps ?? defaultCalibrationDeps;
-    const logPath = calibrationLogPath(calibrationLogName, options?.projectDir);
+    const logPath = calibrationLogPath(calibrationLogName, {
+      ...(options?.projectDir !== undefined ? { projectDir: options.projectDir } : {}),
+      ...(options?.fallbackCwd !== undefined ? { fallbackCwd: options.fallbackCwd } : {}),
+    });
     const dir = dirname(logPath);
     if (!deps.existsSync(dir)) deps.mkdirSync(dir, { recursive: true });
-    deps.appendFileSync(logPath, `${JSON.stringify(record)}\n`);
+    deps.appendFileSync(logPath, `${JSON.stringify(withCanonicalTimestamp(record))}\n`);
   } catch {
     // best-effort — calibration logging must never break a guard's decision
   }
@@ -394,6 +466,11 @@ export function logCalibrationRecord(
  * Separate parameters rather than one `root` argument on purpose: a single
  * parameter is exactly what let the raw cwd be supplied where an authoritative
  * dir was meant, and nothing in the type system objected.
+ *
+ * mt#4748 (SC1): rooted on `getMinskyStateDir()`, project-keyed via
+ * {@link projectStateKey} — same move as `calibrationLogPath` above, same
+ * reason (this was the other half of every managed project's working-tree
+ * landmine; see that function's docblock for the full rationale).
  */
 export function evaluationLogPath(
   evaluationLogName: string,
@@ -404,7 +481,13 @@ export function evaluationLogPath(
     process.env["CLAUDE_PROJECT_DIR"] ??
     options?.fallbackCwd ??
     process.cwd();
-  return join(findRepoRoot(root), ".minsky", `${evaluationLogName}-evaluations.jsonl`);
+  const repoRoot = findRepoRoot(root);
+  return join(
+    getMinskyStateDir(),
+    "projects",
+    projectStateKey(repoRoot),
+    `${evaluationLogName}-evaluations.jsonl`
+  );
 }
 
 /**

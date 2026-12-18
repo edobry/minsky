@@ -100,7 +100,7 @@ bun run test:slow       # Show slow tests
 ### Console Linting
 
 Console-usage linting was migrated from a standalone script to the ESLint
-custom rule `custom/no-raw-console` (mt#1960). Run it via the normal lint
+custom rule `custom/no-raw-console`. Run it via the normal lint
 pipeline; there is no separate `lint:console` command anymore.
 
 ```bash
@@ -183,7 +183,7 @@ The pre-commit hook uses these environment variables:
 # Tests run with agent mode but clean output
 AGENT=1 bun test --preload ./tests/setup.ts --timeout=15000 --bail
 
-# Console linting runs as the `custom/no-raw-console` ESLint rule (mt#1960),
+# Console linting runs as the `custom/no-raw-console` ESLint rule,
 # exercised in the normal ESLint pre-commit pass; no separate command.
 ```
 
@@ -262,7 +262,7 @@ bun run test:integration
 
 **Solution**: Use appropriate logging.
 
-The `custom/no-raw-console` ESLint rule (mt#1960) flags raw `console.{log,info,warn,error,debug,...}`
+The `custom/no-raw-console` ESLint rule flags raw `console.{log,info,warn,error,debug,...}`
 calls. Replace each violation with the structured logger (`log.info(...)`, `log.error(...)`, etc.).
 For tests, use the mock logger utilities under `tests/utils/`.
 

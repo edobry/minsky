@@ -51,6 +51,7 @@ import {
   getTaskStatusFromParams as getTaskStatusFromParamsValidated,
   getTaskSpecContentFromParams as getTaskSpecContentValidated,
 } from "./tasks/commands/query-commands";
+import type { ReadScopeResolution } from "./project/read-scope";
 
 // ---- Dependency injection types ----
 
@@ -62,6 +63,12 @@ export interface TaskServiceDeps {
    * parent-DONE guard (mt#1649; absorbed mt#2606's umbrella guard per mt#2311).
    */
   taskGraphService?: Pick<TaskGraphService, "listChildren">;
+  /**
+   * `listTasksFromParams` only: receives the project-scope resolution the read
+   * ran under (mt#5155), so an adapter can report an unresolved explicit
+   * `workspace` / `repo` without resolving a second time.
+   */
+  onScopeResolved?: (resolution: ReadScopeResolution) => void;
 }
 
 // Note: this file no longer constructs a TaskServiceInterface directly (every
@@ -119,6 +126,7 @@ export async function listTasksFromParams(params: Record<string, unknown>, deps?
   return listTasksValidated(params as TaskListParams, {
     taskService: deps?.taskService,
     persistenceProvider: deps?.persistenceProvider,
+    onScopeResolved: deps?.onScopeResolved,
   });
 }
 
@@ -178,12 +186,22 @@ export async function setTaskStatusFromParams(
   // status directly, leaving MCP/CLI transitions server-side unvalidated
   // (mt#2704) — the delegation closes that gap for tasks_status_set and
   // tasks_dispatch, which both resolve here via the @minsky/domain/tasks barrel.
-  await setTaskStatusValidated(validParams, {
+  // mt#4457: `success: true` below is a literal, and it is only honest because
+  // `setTaskStatusValidated` now THROWS when the underlying update matched zero
+  // records. Before that check this facade reported success for a write that
+  // never landed. `recordsAffected` is carried through so callers can assert on
+  // the write's actual effect rather than on this constant.
+  const outcome = await setTaskStatusValidated(validParams, {
     taskService: deps?.taskService,
     persistenceProvider: deps?.persistenceProvider,
     taskGraphService: deps?.taskGraphService,
   });
-  return { success: true, taskId: validParams.taskId, status: validParams.status };
+  return {
+    success: true,
+    taskId: validParams.taskId,
+    status: validParams.status,
+    recordsAffected: outcome.recordsAffected,
+  };
 }
 
 export async function updateTaskFromParams(

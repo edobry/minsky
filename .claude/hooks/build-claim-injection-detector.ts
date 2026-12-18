@@ -84,7 +84,8 @@
 //      `./dispatch-userpromptsubmit.ts`; `main()` / the CLI entrypoint below
 //      is unchanged.
 
-import { readInput, readHostCap, deriveBudgets, findRepoRoot } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { readInput, readHostCap, deriveBudgets } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -94,8 +95,8 @@ import {
   findToolUseInputs,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { elideMarkdownContexts } from "./elision";
+import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
   isDeploySurfaceFile,
@@ -106,6 +107,7 @@ import {
   readStore,
   type MergeDeploySurfaceStore,
 } from "../../packages/domain/src/deployment/merge-deploy-surface-record";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Calibration gate — v1 is log-only, no injection
@@ -127,7 +129,7 @@ export const INJECTION_ENABLED = false;
 /** Override env var: set to "1"/"true"/"yes" to suppress detection and emit audit. */
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_BUILD_CLAIM_INJECTION";
 
-const CALIBRATION_LOG = ".minsky/build-claim-injection-calibration.jsonl";
+const CALIBRATION_LOG_NAME = "build-claim-injection";
 
 // ---------------------------------------------------------------------------
 // Usability/delivery claim patterns (condition b)
@@ -340,23 +342,13 @@ function hasRebuildEvidence(lines: TranscriptLine[]): boolean {
  * deliberately KEEPS inline code because a backticked symbol IS the claim it
  * detects — this detector's usability/delivery phrases are natural language,
  * not code symbols: a phrase quoted inline (citing a prior message, a log
- * line, a string literal) or inside a blockquote is not a fresh claim.
- * Mirrors `causal-premise-detector.ts`'s `elideMarkdownContexts`, which elides
- * inline code for the same reason (mt#2923 R1 non-blocking #2 — guards the
- * overfire boundary on a quoted/backticked usability claim).
+ * line, a string literal) or inside a blockquote is not a fresh claim
+ * (mt#2923 R1 non-blocking #2 — guards the overfire boundary on a
+ * quoted/backticked usability claim). The shared implementation lives in
+ * `./elision` as `elideMarkdownContexts`; this alias keeps the name callers
+ * and tests already import.
  */
-export function elideBlocksAndQuotes(text: string): string {
-  let result = text;
-  // Fenced code blocks (``` or ~~~ fences, 3+ markers)
-  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
-    " ".repeat(m.length)
-  );
-  // Inline code spans (variable backtick run length)
-  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
-  // Blockquote lines (up to 3 leading spaces + one or more > markers)
-  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
-  return result;
-}
+export const elideBlocksAndQuotes = elideMarkdownContexts;
 
 /** Return the first matched usability/delivery claim phrase in `assistantText`, or undefined. */
 function detectUsabilityClaim(assistantText: string): string | undefined {
@@ -443,18 +435,11 @@ export function detectBuildClaimInjection(
 // ---------------------------------------------------------------------------
 
 function appendCalibrationRecord(cwd: string, record: Record<string, unknown>): void {
-  try {
-    // mt#2710: resolve the actual repo ROOT, not the raw shell cwd — `cwd` is
-    // routinely a repo subdirectory, and a bare `resolve(cwd, ...)` would
-    // scatter this calibration log into a stray subdirectory `.minsky/`.
-    const logPath = resolve(findRepoRoot(cwd), CALIBRATION_LOG);
-    const dir = dirname(logPath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    appendFileSync(logPath, `${JSON.stringify(record)}\n`, "utf-8");
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`[build-claim-injection-detector] calibration log write failed: ${msg}\n`);
-  }
+  // mt#4752: the shared helper derives the path from the stream NAME, so the
+  // filename cannot drift from the convention the .gitignore globs encode.
+  // `cwd` is the guard's raw input cwd — a FALLBACK, never an authoritative
+  // root (see `calibrationLogPath`'s docblock for why the two ranks differ).
+  logCalibrationRecord(CALIBRATION_LOG_NAME, record, { fallbackCwd: cwd });
 }
 
 // ---------------------------------------------------------------------------
@@ -523,10 +508,7 @@ export function renderWorstCase(): string {
  */
 export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -592,10 +574,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -637,7 +616,7 @@ export async function main(): Promise<void> {
     result = detectBuildClaimInjection(assistantText, lines);
   } catch (err) {
     console.error(
-      `[build-claim-injection-detector] detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[build-claim-injection-detector] detection error: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }

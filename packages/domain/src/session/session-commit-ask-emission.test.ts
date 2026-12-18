@@ -20,20 +20,22 @@ import { describe, test, expect, afterAll } from "bun:test";
 // repository so that hasUncommittedChanges (shelling out to git) can return false. There is no
 // in-memory substitute; DI injection would defeat testing the actual detection path end-to-end.
 /* eslint-disable custom/no-real-fs-in-tests */
-import { mkdtemp, rm, writeFile } from "fs/promises";
-import { tmpdir } from "os";
+import { rm, writeFile } from "fs/promises";
 /* eslint-enable custom/no-real-fs-in-tests */
 import { join } from "path";
-import { execSync } from "child_process";
 import { sessionCommit } from "./session-commands";
 import { FakeAskRepository } from "../ask/repository";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { SessionRecord } from "./types";
+import { makeTmpCleanGitRepo as makeSharedCleanGitRepo } from "./test-utils/git-repo-fixtures";
 import type { PersistenceProvider } from "../persistence/types";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+const makeTmpCleanGitRepo = (): Promise<string> =>
+  makeSharedCleanGitRepo({ prefix: "minsky-ask-test-" });
 
 function makeSessionRecord(overrides: Partial<SessionRecord> = {}): SessionRecord {
   return {
@@ -57,20 +59,6 @@ function makeSessionProvider(record: SessionRecord, workdir?: string): FakeSessi
     sessionWorkdir: workdir ?? "/nonexistent/workdir",
   });
   return provider;
-}
-
-/**
- * Create a temporary git repository with one initial commit so the
- * working tree is in a clean state. Returns the path to the repo.
- */
-async function makeTmpCleanGitRepo(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "minsky-ask-test-"));
-  // Init, configure, and make an empty initial commit so HEAD is valid.
-  execSync("git init", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.email test@example.com", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
-  execSync("git commit --allow-empty -m init", { cwd: dir, stdio: "ignore" });
-  return dir;
 }
 
 /**

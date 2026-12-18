@@ -12,7 +12,7 @@
 import { cn } from "../lib/utils";
 import type { DrivenSessionStatus } from "../hooks/useDrivenSession";
 import type { DrivenSessionResultSummary } from "../lib/driven-session-accumulator";
-import { classifyOutcome, isTerminalActuatorStatus } from "../lib/conversation-outcome";
+import { classifyOutcome, isTerminalSessionDriverStatus } from "../lib/conversation-outcome";
 
 export interface DrivenSessionStatusBarProps {
   status: DrivenSessionStatus;
@@ -52,17 +52,20 @@ const TRANSPORT_LABEL: Record<"connecting" | "live" | "reconnecting", string> = 
 const NOT_RESUMABLE_NOTE = "not resumable";
 
 function statusLabel(status: DrivenSessionStatus): string {
-  if (isTerminalActuatorStatus(status)) {
-    // Non-null by construction: the actuator arm always classifies.
-    return classifyOutcome({ source: "actuator", status }) as string;
+  if (isTerminalSessionDriverStatus(status)) {
+    // Non-null by construction: the session driver arm always classifies.
+    return classifyOutcome({ source: "sessionDriver", status }) as string;
   }
   return TRANSPORT_LABEL[status];
 }
 
-function formatResultSummary(summary: DrivenSessionResultSummary | null | undefined): string | null {
+function formatResultSummary(
+  summary: DrivenSessionResultSummary | null | undefined
+): string | null {
   if (!summary) return null;
   const parts: string[] = [];
-  if (typeof summary.durationMs === "number") parts.push(`${(summary.durationMs / 1000).toFixed(1)}s`);
+  if (typeof summary.durationMs === "number")
+    parts.push(`${(summary.durationMs / 1000).toFixed(1)}s`);
   if (typeof summary.totalCostUsd === "number") parts.push(`$${summary.totalCostUsd.toFixed(4)}`);
   if (typeof summary.numTurns === "number") {
     parts.push(`${summary.numTurns} turn${summary.numTurns === 1 ? "" : "s"}`);
@@ -108,7 +111,9 @@ export function DrivenSessionStatusBar({
       {status === "unrecoverable" && (
         <span className="text-muted-foreground">· {NOT_RESUMABLE_NOTE}</span>
       )}
-      {status === "exited" && summaryText && <span className="text-muted-foreground">{summaryText}</span>}
+      {status === "exited" && summaryText && (
+        <span className="text-muted-foreground">{summaryText}</span>
+      )}
       {(status === "crashed" || status === "unrecoverable") && errorMessage && (
         <span className="text-destructive">{errorMessage}</span>
       )}

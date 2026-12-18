@@ -8,33 +8,24 @@
  * scoped to exactly what it renders, matching the existing one-hook-per-metric
  * convention on this board.
  *
- * Query key: ["plant-board", "backlog-counts"]
+ * Query key: ["plant-board", "backlog-counts", selectedSlug] (mt#4731 —
+ * selectedSlug in the key so switching projects invalidates and refetches).
  * staleTime: 30s, refetchInterval: 60s (breath-clock cadence, matching useReadyCount).
  */
 import { useQuery } from "@tanstack/react-query";
-
-interface TaskListItem {
-  id: string;
-  title: string;
-  status: string;
-}
-
-interface TaskListResponse {
-  tasks: TaskListItem[];
-}
+import { useProject } from "../lib/project-context";
+import { fetchTaskList } from "../lib/tasks-client";
 
 export interface BacklogCounts {
   todo: number;
   planning: number;
 }
 
-async function fetchBacklogCounts(): Promise<BacklogCounts> {
-  const res = await fetch("/api/tasks");
-  if (!res.ok) throw new Error(`tasks API: ${res.status}`);
-  const body = (await res.json()) as TaskListResponse;
+async function fetchBacklogCounts(queryParam?: { project: string }): Promise<BacklogCounts> {
+  const tasks = await fetchTaskList(queryParam);
   let todo = 0;
   let planning = 0;
-  for (const t of body.tasks) {
+  for (const t of tasks) {
     if (t.status === "TODO") todo++;
     else if (t.status === "PLANNING") planning++;
   }
@@ -42,9 +33,10 @@ async function fetchBacklogCounts(): Promise<BacklogCounts> {
 }
 
 export function useTaskBacklogCounts() {
+  const { selectedSlug, queryParam } = useProject();
   return useQuery({
-    queryKey: ["plant-board", "backlog-counts"],
-    queryFn: fetchBacklogCounts,
+    queryKey: ["plant-board", "backlog-counts", selectedSlug],
+    queryFn: () => fetchBacklogCounts(queryParam),
     staleTime: 30_000,
     refetchInterval: 60_000,
   });

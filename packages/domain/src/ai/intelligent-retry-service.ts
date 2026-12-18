@@ -5,6 +5,7 @@
 
 import { injectable } from "tsyringe";
 import { log } from "@minsky/shared/logger";
+import { sleep } from "@minsky/shared/sleep";
 import { RateLimitError } from "./enhanced-error-types";
 import { isProviderHealthSignal } from "./request-resilience";
 
@@ -179,7 +180,7 @@ export class IntelligentRetryService {
   }
 
   private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    return sleep(ms);
   }
 
   /**

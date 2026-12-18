@@ -1,19 +1,8 @@
 import type { SessionProviderInterface } from "../session";
+import type { MergePrOptions, MergePrResult } from "./types";
 
-export interface MergePrOptions {
-  prBranch: string;
-  repoPath?: string;
-  baseBranch?: string;
-  session?: string;
-}
-
-export interface MergePrResult {
-  prBranch: string;
-  baseBranch: string;
-  commitHash: string;
-  mergeDate: string;
-  mergedBy: string;
-}
+// Declared in ./types; re-exported for importers of this module
+export type { MergePrOptions, MergePrResult };
 
 export interface MergePrDependencies {
   sessionDb: SessionProviderInterface;

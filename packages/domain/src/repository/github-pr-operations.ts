@@ -11,8 +11,14 @@
 
 import { Octokit } from "@octokit/rest";
 import { createTimeoutFetch } from "../github/octokit-timeout";
-import { GitOperationTimeoutError, MinskyError, getErrorMessage } from "../errors/index";
+import {
+  GitOperationTimeoutError,
+  MinskyError,
+  getErrorMessage,
+  getLoggableErrorSummary,
+} from "../errors/index";
 import { log } from "@minsky/shared/logger";
+import { sleep } from "@minsky/shared/sleep";
 import { execGitWithTimeout } from "../utils/git-exec";
 import type { TokenRole } from "../auth/token-provider";
 import type { SessionProviderInterface } from "../session";
@@ -335,6 +341,19 @@ export async function createPullRequest(
       pushTimeoutMs: options.pushTimeoutMs,
     });
 
+    // mt#4680 — deliberately NO user-token fallback here, unlike the merge path.
+    //
+    // The asymmetry is real and reads as an oversight, so it is recorded rather
+    // than left implicit. The merge path falls back on a 403, which means "this
+    // identity is known and refused" — retrying as the user is a meaningful
+    // escalation. An App installation that does not cover the repo returns 404,
+    // not 403: silently retrying as the user would then CREATE the PR under the
+    // operator's personal identity, hiding a missing grant that every later
+    // App-authenticated call on that repo will still hit, and detaching the PR
+    // from the bot identity the review and merge gates key on.
+    //
+    // The correct remedy is to grant the installation, which `minsky setup` now
+    // surfaces and the 404 message now names.
     const githubToken = await gh.getToken();
     const octokit = createOctokit(githubToken);
 
@@ -414,7 +433,7 @@ export async function createPullRequest(
       } catch (labelError) {
         // Label failure is non-fatal — warn but don't block PR creation
         log.warn(
-          `Failed to apply authorship label to PR #${pr.number}: ${getErrorMessage(labelError)}`
+          `Failed to apply authorship label to PR #${pr.number}: ${getLoggableErrorSummary(labelError)}`
         );
       }
     }
@@ -738,8 +757,7 @@ export async function pollForMergeableStatus<T extends { mergeable: boolean | nu
   options: { delaysMs?: number[]; sleepFn?: (ms: number) => Promise<void> } = {}
 ): Promise<T> {
   const delaysMs = options.delaysMs ?? MERGEABILITY_POLL_DELAYS_MS;
-  const sleepFn =
-    options.sleepFn ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleepFn = options.sleepFn ?? sleep;
 
   let pr = initialPr;
   for (const delayMs of delaysMs) {
@@ -1253,7 +1271,7 @@ export async function getPRReviewThreads(
     token = await gh.getToken();
   } catch (error) {
     log.debug(`getPRReviewThreads: failed to acquire token for PR #${prNumber}`, {
-      error: getErrorMessage(error),
+      error: getLoggableErrorSummary(error),
     });
     return emptyResult;
   }
@@ -1276,7 +1294,7 @@ export async function getPRReviewThreads(
       });
     } catch (error) {
       log.debug(`getPRReviewThreads: GraphQL error for PR #${prNumber}`, {
-        error: getErrorMessage(error),
+        error: getLoggableErrorSummary(error),
       });
       return emptyResult;
     }

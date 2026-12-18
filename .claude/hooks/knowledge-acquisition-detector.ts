@@ -119,6 +119,7 @@
 // @see .minsky/hooks/pre-narration-detector.ts — trailing-window suppression precedent
 // @see .minsky/hooks/transcript.ts — shared turn-boundary + tool-use helpers
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput, readHostCap, deriveBudgets, findRepoRoot } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
@@ -130,9 +131,11 @@ import {
   readLogTailText,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { calibrationLogPath, logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import { nominate } from "../../packages/domain/src/detectors/embedding-nomination";
 import type {
@@ -141,6 +144,7 @@ import type {
   NominationDeps,
 } from "../../packages/domain/src/detectors/embedding-nomination";
 import { resolveNominationDeps } from "../../packages/domain/src/detectors/embedding-nomination-factory";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Calibration gate — v1 is log-only, no injection
@@ -173,7 +177,7 @@ export const OVERRIDE_ENV_VAR = "MINSKY_ACK_KNOWLEDGE_ACQUISITION";
  * and the `CALIBRATION_LOG_REGISTRY` entry's `path` in
  * `src/domain/calibration/calibration-sweep.ts` exactly.
  */
-export const CALIBRATION_LOG = ".minsky/knowledge-acquisition-calibration.jsonl";
+const CALIBRATION_LOG_NAME = "knowledge-acquisition";
 
 /**
  * Reason string for this detector's ONE recorded suppression gate — research
@@ -299,10 +303,6 @@ function collectStrings(value: unknown, out: string[]): void {
   } else if (value && typeof value === "object") {
     for (const v of Object.values(value as Record<string, unknown>)) collectStrings(v, out);
   }
-}
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -458,7 +458,7 @@ export function extractSkillKeywords(skillName: string, description: string): st
 function findKeywordOverlap(texts: string[], keywords: string[]): string | undefined {
   const haystack = texts.join(" \n ").toLowerCase();
   for (const kw of keywords) {
-    const re = new RegExp(`\\b${escapeRegex(kw)}\\b`, "i");
+    const re = new RegExp(`\\b${escapeRegExp(kw)}\\b`, "i");
     if (re.test(haystack)) return kw;
   }
   return undefined;
@@ -515,7 +515,7 @@ export function findAllKeywordOverlaps(
   const haystack = texts.join(" \n ").toLowerCase();
   const hits: KeywordHit[] = [];
   for (const kw of keywords) {
-    const re = new RegExp(`\\b${escapeRegex(kw)}\\b`, "i");
+    const re = new RegExp(`\\b${escapeRegExp(kw)}\\b`, "i");
     if (re.test(haystack)) {
       hits.push({
         skill,
@@ -1068,15 +1068,11 @@ export async function detectKnowledgeAcquisition(
 // ---------------------------------------------------------------------------
 
 function appendCalibrationRecord(cwd: string, record: Record<string, unknown>): void {
-  try {
-    const logPath = resolve(findRepoRoot(cwd), CALIBRATION_LOG);
-    const dir = dirname(logPath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    appendFileSync(logPath, `${JSON.stringify(record)}\n`, "utf-8");
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`[knowledge-acquisition-detector] calibration log write failed: ${msg}\n`);
-  }
+  // mt#4752: the shared helper derives the path from the stream NAME, so the
+  // filename cannot drift from the convention the .gitignore globs encode.
+  // `cwd` is the guard's raw input cwd — a FALLBACK, never an authoritative
+  // root (see `calibrationLogPath`'s docblock for why the two ranks differ).
+  logCalibrationRecord(CALIBRATION_LOG_NAME, record, { fallbackCwd: cwd });
 }
 
 /** What this session already has in the calibration log (mt#3740). */
@@ -1100,7 +1096,8 @@ export interface LoggedSessionState {
 function loadLoggedSessionState(cwd: string, sessionId: string | undefined): LoggedSessionState {
   if (!sessionId) return { keys: new Set<string>(), priorVerdict: null };
   try {
-    const logPath = resolve(findRepoRoot(cwd), CALIBRATION_LOG);
+    // mt#4752: same helper the writer uses, so reader and writer cannot drift.
+    const logPath = calibrationLogPath(CALIBRATION_LOG_NAME, { fallbackCwd: cwd });
     const text = readLogTailText(logPath);
     if (!text) return { keys: new Set<string>(), priorVerdict: null };
     return parseLoggedSessionState(text, sessionId);
@@ -1289,11 +1286,11 @@ export const RUNG2_NOMINATION_ENV_VAR = "MINSKY_KA_RUNG2_NOMINATION";
 /** True when the operator has opted into the Rung-2 nomination path. */
 export function isRung2NominationEnabled(): boolean {
   const raw = process.env[RUNG2_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 export function createSkillNominator(cwd: string): SkillNominator {
-  let deps: NominationDeps | null | undefined;
+  let deps: NominationDeps | undefined;
   let latchedFailure: string | undefined;
 
   return async (candidateTexts, loadedSkills) => {
@@ -1303,7 +1300,8 @@ export function createSkillNominator(cwd: string): SkillNominator {
       // A hook is its own entry point: it inherits neither the reflect polyfill
       // nor the process-global configuration the CLI and MCP server set up at
       // boot, and `resolveNominationDeps` reaches the embedding factory which
-      // needs both. Without this the resolver throws, returns null, and Rung 2
+      // needs both. Without this the resolver reports `unavailable` (a bare
+      // null until mt#5051), and Rung 2
       // degrades on EVERY turn in production while every test passes — the
       // mt#3019 dead-path shape mt#3408 hit on this exact call.
       //
@@ -1313,21 +1311,30 @@ export function createSkillNominator(cwd: string): SkillNominator {
       // degraded marker, nothing. That is precisely the silent-skip ADR-024
       // forbids, and it is what this guard converts back into a visible
       // degradation. Caught by the real-`run()` tests, which have no provider.
+      let resolution: Awaited<ReturnType<typeof resolveNominationDeps>>;
       try {
         const bootstrap = await ensureHookDomainBootstrap();
         if (!bootstrap.ok) {
           latchedFailure = "bootstrap-failed";
           return { kind: "degraded", reason: latchedFailure };
         }
-        deps = await resolveNominationDeps();
+        resolution = await resolveNominationDeps();
       } catch (err) {
         latchedFailure = `resolve-threw: ${err instanceof Error ? err.message : String(err)}`;
         return { kind: "degraded", reason: latchedFailure };
       }
-    }
-    if (deps === null) {
-      latchedFailure = "provider-unconfigured";
-      return { kind: "degraded", reason: latchedFailure };
+      // mt#5051: `provider-unconfigured` is the healthy no-key state;
+      // `provider-unavailable` is a fault carrying the provider and the
+      // resolver's already-scrubbed cause. Distinct labels per ADR-035 rule 3.
+      if (resolution.kind === "unconfigured") {
+        latchedFailure = "provider-unconfigured";
+        return { kind: "degraded", reason: latchedFailure };
+      }
+      if (resolution.kind === "unavailable") {
+        latchedFailure = `provider-unavailable: ${resolution.provider}: ${resolution.reason}`;
+        return { kind: "degraded", reason: latchedFailure };
+      }
+      deps = resolution.deps;
     }
 
     const exemplarSets: ExemplarSet[] = [];
@@ -1380,10 +1387,7 @@ export async function run(
   ctx: DispatchContext
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -1446,10 +1450,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -1496,7 +1497,7 @@ export async function main(): Promise<void> {
     );
   } catch (err) {
     console.error(
-      `[knowledge-acquisition-detector] detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[knowledge-acquisition-detector] detection error: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }

@@ -30,10 +30,11 @@
 // @see mt#2275 inject-git-state.ts / mt#2181 inject-current-time.ts — sibling pattern
 // @see memory 08606f7c — structural-injection rule this hook instantiates
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
-import { readInput, writeOutput } from "./types";
+import { readInput, writeOutput, formatAge } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -62,23 +63,17 @@ export const PROD_STATE_STALENESS_MS = 30 * 60 * 1000;
 export const PROD_STATE_ESCALATION_MS = 2 * 60 * 60 * 1000; // 2 hours
 
 // Cache location — MUST match `src/cockpit/prod-state-cache.ts` (PROD_STATE_CACHE_FILENAME
-// + getStateDir). That module lives in a separate module graph and cannot be imported here,
-// so the path resolution is duplicated; keep the two in sync.
+// + state dir). That module lives in a separate module graph and cannot be imported here,
+// so the filename is duplicated (keep the two in sync); the state dir comes from the shared helper.
 const PROD_STATE_CACHE_FILENAME = "prod-state-cache.json";
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
 function getStateDir(): string {
   // MUST match the producer's path EXACTLY (the cache is written by src/cockpit, read here).
   // cockpit getStateDir() (src/cockpit/lifecycle.ts) = MINSKY_STATE_DIR override, else
-  // getMinskyStateDir() from packages/shared/src/paths.ts =
-  //   join(XDG_STATE_HOME || join(process.env.HOME || homedir(), ".local/state"), "minsky").
-  // This hook is a separate module graph and cannot import those; replicate precisely —
-  // note the `process.env.HOME || os.homedir()` precedence (paths.ts uses HOME first).
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
+  // getMinskyStateDir() from packages/shared/src/paths.ts; the shared helper is that same
+  // resolution (including the `process.env.HOME || os.homedir()` precedence).
+  return getMinskyStateDirWithOverride();
 }
 
 function getProdStateCachePath(): string {
@@ -119,16 +114,6 @@ export function parseProdStateCache(raw: string): ProdStateCacheRecord | null {
     latestAppliedAtMs: latest === null ? null : (latest as number),
     checkedAt: rec.checkedAt,
   };
-}
-
-/** Humanize a duration in ms to a compact "Nm" / "Nh" / "Nd" string (floored, min "0m"). */
-export function formatAge(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "unknown";
-  const mins = Math.floor(ms / 60000);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }
 
 /**
@@ -186,9 +171,7 @@ export function formatProdState(record: ProdStateCacheRecord | null, nowMs: numb
 }
 
 function isOverrideTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(value);
 }
 
 /** Read + parse the cache file. Returns null when absent/unreadable/invalid (fail-open). */

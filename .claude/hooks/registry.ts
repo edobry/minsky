@@ -28,6 +28,7 @@
 // @see .minsky/hooks/dispatch-pretooluse.ts — the PreToolUse pilot entrypoint
 // @see .minsky/hooks/dispatch-userpromptsubmit.ts — the UserPromptSubmit Phase 2a entrypoint
 
+import type { TuningOwnership } from "../../packages/domain/src/guard-events/fire-log-vocabulary";
 import type { ClaudeHookInput } from "./types";
 import type { DerivedBudgets } from "./types";
 import type { TranscriptLine } from "./transcript";
@@ -121,6 +122,13 @@ export interface DispatchContext {
    * short-circuit scanning, or one whose job IS reading subagent transcripts — walk
    * `transcriptCandidates` and parse them yourself. That is cheap (`parseTranscript`
    * is a pure read with no shared state) and, unlike the old default, it is explicit.
+   *
+   * **A guard judging the CALLER's own claim wants the WRITER's lines, not the
+   * parent's** (mt#5108) — when `agent_id` is set, the calls backing a subagent's
+   * commit message or PR body are in its `agent-<agent_id>.jsonl`, not here. That
+   * consumption is shared: `resolveWriterTranscriptLines` in `transcript.ts`
+   * selects the per-agent candidate by `agent_id` and falls back to this field
+   * only for a main-thread call. Both provenance guards use it.
    */
   transcriptLines: TranscriptLine[];
   /**
@@ -353,7 +361,7 @@ export interface GuardRegistration {
    * `registry.test.ts` requires every entry to carry it — new guards are
    * stamped at birth.
    */
-  tuningOwnership?: "invariant" | "preference" | "advisory";
+  tuningOwnership?: TuningOwnership;
   /**
    * Ordering weight for this guard's `additionalContext` fragment within the
    * dispatcher's MERGED output block (mt#3394). Higher survives first.

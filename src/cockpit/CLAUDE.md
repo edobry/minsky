@@ -24,7 +24,7 @@ For substantial Cockpit design or engineering work, prefer `/agents cockpit-dev`
 | Component lib | shadcn/ui conventions (mt#1773 shipped — `src/cockpit/web/components/ui/*.tsx`). Primitives are **hand-authored** thin Radix wrappers following shadcn's documented subcomponent contracts. Add one by matching the house idiom in `ui/popover.tsx` / `ui/select.tsx`; do **not** use `shadcn add` — see §Why primitives are hand-authored below. |
 | Data layer | TanStack Query (mt#1773 shipped — pages/widgets self-fetch via `useQuery`/`useMutation`; no bare `fetch` + `useState` for server data anywhere in `web/**` per mt#2616 + mt#2641, which migrated the last two `Rail.tsx` holdouts) |
 | Build | Vite (`vite.config.ts`) |
-| Tests | bun test (`src/cockpit/cockpit.test.ts`, `bun run test:components` for pages/widgets/components) |
+| Tests | Server-side (`src/cockpit/*.test.ts`, e.g. `cockpit.test.ts`) run in the MAIN suite — `bun run test`, no happy-dom. Everything under `src/cockpit/web/`, including files at its top level (mt#3496), runs in `bun run test:components` under happy-dom. The two suites do not overlap. |
 | Widget contract | Custom registry (`src/cockpit/widget-registry.ts` + `types.ts`) — backend contract only, see §Widget vocabulary |
 | Config | None per-widget — registry-gated; future cockpit config goes under a `cockpit` tree in `~/.config/minsky/config.yaml` (mt#2294) |
 | DI | None (standalone Express, no tsyringe) |
@@ -111,7 +111,7 @@ Full model — the three axes, the four amendments the codebase audit forced, th
 
 **Semantic tokens only — structurally enforced (mt#2916).** Every color, spacing, and typography choice goes through Tailwind's semantic layer: `bg-background`, `bg-card`, `bg-popover`, `text-foreground`, `text-muted-foreground`, `border-border`, `ring-ring`. Never raw hex. Never `bg-gray-900`. The semantic layer is what makes dark-mode-first work and what lets the design evolve without per-widget rewrites. This was prose-only until mt#2916 added `custom/no-raw-colors-in-cockpit` (`eslint-rules/no-raw-colors-in-cockpit.js`, declared coverage + allowlist in `eslint.config.js`): it errors on raw hex literals (always) and raw Tailwind palette classes (outside the declared exceptions below) across `src/cockpit/web/**`.
 
-**Status colors (healthy/warning) are a documented exception — raw Tailwind palette, never hex (mt#2641; lint-enforced via the rule's `statusFiles`/`blessedHues` options, mt#2916).** Every status widget that renders a healthy/warning indicator — `Changesets`, `McpServerStatus`, `MemoriesHealth`, `EmbeddingsPage`, and others — uses raw Tailwind palette classes for that purpose: `bg-emerald-500`/`text-emerald-500` and `bg-green-400`/`text-green-400` for healthy, `bg-amber-500`/`text-amber-500` and `bg-amber-400`/`text-amber-400` for warning. This is the BLESSED convention, not a violation of "semantic tokens only" above: that rule governs structural/surface colors (background, foreground, border) where a semantic layer is what makes dark-mode-first and per-theme evolution work. Per-status healthy/warning color is a narrower convention, already consistent across every widget that needs it, and introducing dedicated `success`/`warning` design tokens (a `tailwind.config.ts` extension plus a multi-file migration) is a bigger design-system change with no concrete driver today. Two things stay non-negotiable regardless, and both are lint-enforced with zero exceptions: (a) **error states always use the semantic `destructive` token** — never a raw color like `text-red-400` (see `ErrorState`, `src/cockpit/web/components/ErrorState.tsx`); (b) **never raw hex or arbitrary values** (`bg-[#10b981]`) — only Tailwind's named palette, and only the emerald/green/amber families, and only in the `COCKPIT_STATUS_FILES` list declared in `eslint.config.js`. A genuinely new status-indicator widget adds itself to that list (a design decision, not a lint tweak); a widget with a legitimately different raw-color need (syntax highlighting, categorical entity badges, a third-party color convention like GitHub's PR states) gets a fully-exempted file-level entry with a recorded justification instead, per the same config block. If the raw-color repetition ever becomes a real migration cost, or a widget needs a third distinct status, revisit as a `success`/`warning` token pair — `tailwind.config.ts` already carries adjacent prior art for that pattern (`warn.amber`, used by `Rail.tsx`'s attention badge, and the `liveness.*` scale used by session-liveness indicators).
+**Status colors (healthy/warning) are a documented exception — raw Tailwind palette, never hex (mt#2641; lint-enforced via the rule's `statusFiles`/`blessedHues` options, mt#2916).** Every status widget that renders a healthy/warning indicator — `Changesets`, `McpServerStatus`, `MemoriesHealth`, `EmbeddingsPage`, and the shared `components/AnomalyBanner.tsx` and `lib/status-dot.ts` they import, and others — uses raw Tailwind palette classes for that purpose: `bg-emerald-500`/`text-emerald-500` and `bg-green-400`/`text-green-400` for healthy, `bg-amber-500`/`text-amber-500` and `bg-amber-400`/`text-amber-400` for warning. This is the BLESSED convention, not a violation of "semantic tokens only" above: that rule governs structural/surface colors (background, foreground, border) where a semantic layer is what makes dark-mode-first and per-theme evolution work. Per-status healthy/warning color is a narrower convention, already consistent across every widget that needs it, and introducing dedicated `success`/`warning` design tokens (a `tailwind.config.ts` extension plus a multi-file migration) is a bigger design-system change with no concrete driver today. Two things stay non-negotiable regardless, and both are lint-enforced with zero exceptions: (a) **error states always use the semantic `destructive` token** — never a raw color like `text-red-400` (see `ErrorState`, `src/cockpit/web/components/ErrorState.tsx`); (b) **never raw hex or arbitrary values** (`bg-[#10b981]`) — only Tailwind's named palette, and only the emerald/green/amber families, and only in the `COCKPIT_STATUS_FILES` list declared in `eslint.config.js`. A genuinely new status-indicator widget adds itself to that list (a design decision, not a lint tweak); a widget with a legitimately different raw-color need (syntax highlighting, categorical entity badges, a third-party color convention like GitHub's PR states) gets a fully-exempted file-level entry with a recorded justification instead, per the same config block. If the raw-color repetition ever becomes a real migration cost, or a widget needs a third distinct status, revisit as a `success`/`warning` token pair — `tailwind.config.ts` already carries adjacent prior art for that pattern (`warn.amber`, used by `Rail.tsx`'s attention badge, and the `liveness.*` scale used by session-liveness indicators).
 
 **Density as a feature.** Information density is rewarded. Tighter spacing than a marketing site. Tables with row-density toggles. Compact typography in data areas. Generous whitespace ONLY where it serves scanning or focus — not as default.
 
@@ -147,11 +147,11 @@ Full model — the three axes, the four amendments the codebase audit forced, th
 Under a tray-supervised cockpit (`Minsky Cockpit.app`), the tray watches the source tree and
 self-updates: `cockpit-tray/src-tauri/src/watcher_web.rs` (mt#2297) auto-rebuilds the web bundle on
 `src/cockpit/web` changes, and `cockpit-tray/src-tauri/src/watcher_backend.rs` (mt#2299)
-auto-restarts the daemon on any other `src/cockpit` change. The daemon spawns from SOURCE
-(`bun run src/cli.ts`), so a restart picks up
-backend TS with no build step. Net effect: when `main` fast-forwards to a merge touching
-`src/cockpit/**`, the running cockpit reflects it within seconds — no manual `cockpit:build` or
-restart needed.
+auto-restarts the daemon on any other module change under `src/**` or `packages/*/src` (mt#4230,
+mt#5060). The daemon spawns from SOURCE (`bun run src/cli.ts`), so a restart picks up backend TS
+with no build step. Net effect: when `main` fast-forwards to a merge touching the daemon's import
+closure, the running cockpit reflects it within seconds — no manual `cockpit:build` or restart
+needed.
 
 - **PROBE before claiming the running cockpit is stale, or telling the operator to rebuild/restart.**
   "It's merged, so the running cockpit must be old" is an UNVERIFIED premise — the tray has very
@@ -170,6 +170,16 @@ restart needed.
   three read — add a root there, not at a call site. **Remember the tray binary is NOT auto-rebuilt**
   (`cockpit-tray-dev`): a checkout that predates mt#4230's tray release still has the old
   single-root watcher, so probe before assuming this applies to the tray you are running.
+- **The `src/` half was widened by mt#5060 — the root is `src/`, not `src/cockpit`.** mt#4230's
+  docblock stated the closure as `src/**` plus `packages/**` and its fix widened only the
+  `packages/**` half; measured on 2026-09-11, 322 of the daemon's 465 `src/` closure files
+  (`src/adapters`, `src/commands`, `src/mcp`, `src/generated`, …) sat outside the `src/cockpit`
+  root, and the module-class filter was `.ts`-only, so the two generated `.json` imports
+  (`src/generated/interceptor-catalog.json`, `completion-manifest.json`) were dropped twice over.
+  The daemon served a two-generations-old interceptor catalog for most of 2026-09-10 with a green
+  deploy on top of it. Now any non-test `.ts`/`.mts`/`.cts`/`.json` under `src/` outside `web/`,
+  `dist/`, `node_modules/` and the fixture/mock/test directory family restarts the daemon. The same
+  tray-binary caveat applies: a tray built before mt#5060 still watches `src/cockpit` only.
 - **When a restart IS needed, run `minsky cockpit restart` (mt#4232).** It works under the
   tray-supervised default, under launchd, and from an agent shell — no GUI click, no hand
   `kill`/respawn. It resolves the serving pid (from `/api/health`'s `pid`, falling back to the port
@@ -259,6 +269,23 @@ playwright at 1440x900 with `waitUntil: "domcontentloaded"` (NOT networkidle —
 polls `/api/*` forever), wait for a known `data-testid`, save a PNG, then Read it. If
 playwright's browser binary is missing, install the version pinned to the bun-cached
 `playwright-core`: `bunx playwright@<ver> install chromium`.
+
+**Launch an ad-hoc browser from the HARNESS shell, never `session_exec` (mt#4798).** Both fallbacks
+above launch a browser of their own — Playwright's, or the plain
+`--remote-debugging-port=<n> --user-data-dir=<scratch>` Chrome you reach for when the shared canary
+is down. Start it from the agent's own Bash / your terminal, **not** through `session_exec`.
+`session_exec` runs on the shared MCP daemon, and that daemon is a child of
+`/Applications/Minsky Cockpit.app`; macOS attributes a directly-exec'd descendant's sensitive access
+to the **responsible app**, so the browser's first touch of a protected resource reaches the
+principal as *"Minsky Cockpit.app would like to access your Photo Library"* — our own app asking for
+something no one can connect to anything they did.
+
+Incident 2026-08-30: two farmed implementers doing cockpit UI work launched Chrome by direct binary
+path through `session_exec` and produced exactly that dialog; the same Chrome launched from the
+harness Bash in the same hour produced none. Denying the prompt breaks nothing, so the cost is
+legibility, not function — which is the whole reason it is worth avoiding rather than explaining
+afterwards. The shared dev canary is **exempt and remains the default**: it is tray-launched by
+design and has not historically prompted.
 
 **Asserting layout geometry — a verify script, not a component test.** The guidance above is about
 LOOKING at a rendered cockpit. ASSERTING on its box model is a separate job with a separate tool.

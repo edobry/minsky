@@ -7,21 +7,14 @@
  * IN-REVIEW) in one round-trip rather than three separate hooks polling the
  * same endpoint independently.
  *
- * Query key: ["vitals", "work-loop-counts"]
+ * Query key: ["vitals", "work-loop-counts", selectedSlug] (mt#4731 —
+ * selectedSlug in the key so switching projects invalidates and refetches).
  * staleTime: 30s, refetchInterval: 60s (breath-clock cadence, matching
  * useReadyCount / useTaskBacklogCounts).
  */
 import { useQuery } from "@tanstack/react-query";
-
-interface TaskListItem {
-  id: string;
-  title: string;
-  status: string;
-}
-
-interface TaskListResponse {
-  tasks: TaskListItem[];
-}
+import { useProject } from "../lib/project-context";
+import { fetchTaskList } from "../lib/tasks-client";
 
 export interface WorkLoopCounts {
   ready: number;
@@ -29,14 +22,12 @@ export interface WorkLoopCounts {
   inReview: number;
 }
 
-async function fetchWorkLoopCounts(): Promise<WorkLoopCounts> {
-  const res = await fetch("/api/tasks");
-  if (!res.ok) throw new Error(`tasks API: ${res.status}`);
-  const body = (await res.json()) as TaskListResponse;
+async function fetchWorkLoopCounts(queryParam?: { project: string }): Promise<WorkLoopCounts> {
+  const tasks = await fetchTaskList(queryParam);
   let ready = 0;
   let inProgress = 0;
   let inReview = 0;
-  for (const t of body.tasks) {
+  for (const t of tasks) {
     if (t.status === "READY") ready++;
     else if (t.status === "IN-PROGRESS") inProgress++;
     else if (t.status === "IN-REVIEW") inReview++;
@@ -45,9 +36,10 @@ async function fetchWorkLoopCounts(): Promise<WorkLoopCounts> {
 }
 
 export function useWorkLoopCounts() {
+  const { selectedSlug, queryParam } = useProject();
   return useQuery({
-    queryKey: ["vitals", "work-loop-counts"],
-    queryFn: fetchWorkLoopCounts,
+    queryKey: ["vitals", "work-loop-counts", selectedSlug],
+    queryFn: () => fetchWorkLoopCounts(queryParam),
     staleTime: 30_000,
     refetchInterval: 60_000,
   });

@@ -402,7 +402,7 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "Stop/SubagentStop: typecheck-on-stop.ts",
         description:
-          "Runs tsgo on Stop and SubagentStop events; blocks task/subagent completion if TypeScript errors are present, ensuring no type regressions are left behind",
+          "Runs tsgo on Stop and SubagentStop events; blocks task/subagent completion if TypeScript errors are present, ensuring no type regressions are left behind. After 3 consecutive identical checks with no change (mt#5424) it ends the turn as UNRESOLVED (continue:false + stopReason) instead of blocking again — never a pass",
         configPath: ".claude/hooks/typecheck-on-stop.ts",
         portability: "harness-trapped",
       },
@@ -557,9 +557,9 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[tasks_status_set|session_start|tasks_dispatch]: check-task-spec-read.ts",
+        name: "PreToolUse[tasks_status_set|session_start|tasks_dispatch|asks_create|asks_edit]: check-task-spec-read.ts",
         description:
-          "Blocks a status-transition or session-binding operation on a task whose spec was not read this conversation. MINSKY_SKIP_SPEC_READ_CHECK is the documented override.",
+          "Blocks a status-transition or session-binding operation on a task whose spec was not read this conversation. On the ask surfaces (asks_create/asks_edit, mt#4551) the same check ADVISES instead of blocking: an ask recommends a task rather than acting on one, and denying one can strand an escalation. MINSKY_SKIP_SPEC_READ_CHECK is the documented override for both legs.",
         configPath: ".claude/hooks/check-task-spec-read.ts",
         portability: "harness-trapped",
       },
@@ -740,6 +740,21 @@ export interface NonEnforcementHook {
  * fails the test instead of rotting silently.
  */
 export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
+  {
+    configPath: ".claude/hooks/handoff-at-work-boundary.ts",
+    reason:
+      "PostToolUse recorder (mt#5042); at a work boundary — a merge, a PR landing, a tasks_status_set to DONE — records the session's context fill and whether a trigger at the pre-registered 650K threshold would have fired. Enforces no rule: it returns a reading to its own caller, writes an empty hook output, and neither denies nor injects. The rule it would eventually enforce (work-completion.mdc's category-(c) amendment, drafted in mt#2531 §Authorization) is deliberately NOT landed — v1 acts on nothing, so there is nothing to authorize yet, and the threshold is the least-grounded part of the design",
+  },
+  {
+    configPath: ".claude/hooks/coverage-claim-path-detector.ts",
+    reason:
+      "PreToolUse recorder (mt#4426); on a write to a TS-ish file, records comments that claim coverage/convention/precedent at a path which does not resolve. Enforces no rule: it returns null on every path, emits no hook output, and ships log-only per the ADR-024 ladder — a flip to live is a separate disposition through /calibration-review's Ask path. Its measured precision (21 of 22 corpus fires real) is the input to that decision, not a substitute for it",
+  },
+  {
+    configPath: ".claude/hooks/warn-main-workspace-mutation.ts",
+    reason:
+      "PostToolUse observer (mt#2358); injects an advisory naming tracked MAIN-workspace files that became modified during a Bash call, and records a fire-log entry. Enforces no rule — it cannot block a write that already happened, and it ships advisory because a deliberate main-workspace edit is an unmeasured false-positive class",
+  },
   // ── Guard-dispatcher entrypoints (ADR-028): fan out to GUARD_REGISTRY, not 1:1 with a rule ──
   {
     configPath: ".claude/hooks/dispatch-pretooluse.ts",
@@ -783,6 +798,16 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
       "mt#3257 subagent model-tier verification — PostToolUse observer that warns on requested-vs-resolved mismatch; no permission decision, fail-open (hook-observers.mdc)",
   },
   {
+    configPath: ".claude/hooks/warn-peer-task-activity.ts",
+    reason:
+      "mt#4494 peer-activity advisory — reads the task event ledger on tasks_status_set and injects additionalContext naming any session.started / recent status change; never denies, fail-open on a degraded DB path. Deliberately advisory rather than blocking: denying is the prevention side of the substrate RFC's Open question 4 (Notion 367937f0, Draft), a principal-level design-philosophy question this hook must not settle as a side effect",
+  },
+  {
+    configPath: ".claude/hooks/warn-stale-forward-reference.ts",
+    reason:
+      "mt#4535 stale-forward-reference advisory — on a DONE transition only, scans the ADR and rule corpus for paragraphs that describe this task's deliverable as future work and injects them as reconciliation candidates; never denies, fails open on a degraded DB path or an unreadable corpus. Log-only by design: the description-path match is a title-token heuristic whose false-positive rate against the corpus is unmeasured, so the calibration record ships before any enforcement",
+  },
+  {
     configPath: ".claude/hooks/record-subagent-invocation.ts",
     reason:
       "SubagentStop recording — writes dispatch-row columns, makes no permission decision (hook-observers.mdc)",
@@ -791,6 +816,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
     configPath: ".claude/hooks/transcript-ingest-on-session-end.ts",
     reason:
       "Ingests the finished transcript at SessionEnd — recording, not enforcement (hook-observers.mdc)",
+  },
+  {
+    configPath: ".claude/hooks/release-work-package-claims-on-session-end.ts",
+    reason:
+      "mt#5132 — releases the ending conversation's work-package claims at SessionEnd via one CLI call; a state repair with no permission decision, and the correctness layer is the minsky-ops package-lifecycle sweep, not this hook (hook-observers.mdc)",
   },
   {
     configPath: ".claude/hooks/guard-events-ingest-on-session-end.ts",
@@ -835,6 +865,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
     configPath: ".claude/hooks/stamp-pr-author-link.ts",
     reason:
       "Stamps the workspace<->conversation link at session_pr_create — recording, not enforcement (hook-observers.mdc)",
+  },
+  {
+    configPath: ".claude/hooks/stamp-ask-conversation.ts",
+    reason:
+      "Stamps the ask<->conversation attribution at asks_create (mt#3564) — recording, not enforcement; writes one local JSON file and denies nothing (hook-observers.mdc)",
   },
   {
     configPath: ".claude/hooks/bridge-memory-retirement.ts",

@@ -21,13 +21,14 @@
 
 use std::path::{Path, PathBuf};
 
-use super::daemon_core::DaemonLabels;
+use super::daemon_core::{daemon_labels, DaemonLabels};
 
 /// Which supervised daemon an entry, a menu item, or a command refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DaemonId {
     Cockpit,
     Mcp,
+    Reviewer,
 }
 
 impl DaemonId {
@@ -35,7 +36,7 @@ impl DaemonId {
     /// cockpit leads because it is the tray's namesake and the one an operator
     /// interacts with; the array — not a hand-maintained list at each call site
     /// — is what makes "the supervisor iterates the registry" true.
-    pub(crate) const ALL: [DaemonId; 2] = [DaemonId::Cockpit, DaemonId::Mcp];
+    pub(crate) const ALL: [DaemonId; 3] = [DaemonId::Cockpit, DaemonId::Mcp, DaemonId::Reviewer];
 
     /// Stable token used in menu-item ids (`start:cockpit`) and log lines.
     /// Deliberately not the display name: this one is parsed.
@@ -43,6 +44,7 @@ impl DaemonId {
         match self {
             DaemonId::Cockpit => "cockpit",
             DaemonId::Mcp => "mcp",
+            DaemonId::Reviewer => "reviewer",
         }
     }
 
@@ -57,13 +59,15 @@ impl DaemonId {
 // The MCP daemon entry (mt#3814's daemon, registered here).
 // ---------------------------------------------------------------------------
 
-pub(crate) const MCP_LABELS: DaemonLabels = DaemonLabels {
-    display_name: "MCP daemon",
-    running: "MCP daemon: running",
-    stopped: "MCP daemon: stopped",
-    starting: "MCP daemon: starting...",
-    stderr_log_hint: "~/.local/state/minsky/logs/mcp-daemon-stderr.log",
-};
+/// Unchanged by mt#4233's rename, byte for byte — this entry ALREADY carried the
+/// class word, which is exactly what made its sibling's bare "Cockpit" read as
+/// the app rather than as a process. Routed through `daemon_labels!` all the
+/// same, so both entries declare their name in one place and cannot drift apart
+/// on whether the suffix belongs in it.
+pub(crate) const MCP_LABELS: DaemonLabels = daemon_labels!(
+    "MCP daemon",
+    "~/.local/state/minsky/logs/mcp-daemon-stderr.log"
+);
 
 /// The MCP daemon's health endpoint. `/health`, not the cockpit's
 /// `/api/health` — the whole reason the path is per-entry data.
@@ -130,6 +134,56 @@ pub(crate) fn mcp_spawn_args() -> Vec<String> {
 /// orphan). Disabling both would trade one leak for another.
 pub(crate) const MCP_SPAWN_ENV: [(&str, &str); 1] =
     [("MINSKY_MCP_DISABLE_NEVER_CONNECTED_EXIT", "1")];
+
+// ---------------------------------------------------------------------------
+// The reviewer entry (mt#5352): the minsky-reviewer[bot] webhook service.
+// ---------------------------------------------------------------------------
+
+pub(crate) const REVIEWER_LABELS: DaemonLabels = daemon_labels!(
+    "Reviewer daemon",
+    "~/.local/state/minsky/logs/reviewer-stderr.log"
+);
+
+pub(crate) const REVIEWER_HEALTH_PATH: &str = "/health";
+
+/// The identity the reviewer's health body carries (`services/reviewer/src/server.ts`).
+pub(crate) const REVIEWER_SERVICE: &str = "minsky-reviewer";
+
+/// The port `scripts/local-start.ts` serves on when `PORT` is unset, and the one
+/// Tailscale Funnel proxies to. The GitHub App's webhook reaches the reviewer
+/// only through that proxy, so this is not a value to vary per install.
+pub(crate) const REVIEWER_PORT: u16 = 3000;
+
+/// Pins the reviewer's port to [`REVIEWER_PORT`]. `local-start.ts` honors an
+/// inherited or `.env.local` `PORT`, and a reviewer listening anywhere else is
+/// one the tray never sees as healthy and Funnel never reaches. A variable set
+/// in the process environment takes precedence over Bun's dotenv load.
+pub(crate) const REVIEWER_SPAWN_ENV: [(&str, &str); 1] = [("PORT", "3000")];
+
+pub(crate) const REVIEWER_STDOUT_LOG: &str = "reviewer-stdout.log";
+pub(crate) const REVIEWER_STDERR_LOG: &str = "reviewer-stderr.log";
+
+/// The reviewer runs from its own package directory, not the repo root: Bun
+/// loads `.env.local` (which carries `REVIEWER_PROVIDER` and friends) from the
+/// working directory, and `local-start.ts` documents that it must be run there.
+pub(crate) const REVIEWER_SUBDIR: &str = "services/reviewer";
+
+/// `bun scripts/local-start.ts`, which resolves the database URL, App
+/// credentials and webhook secret, then spawns `src/server.ts` and forwards
+/// SIGINT/SIGTERM to it.
+///
+/// No `--funnel`: that flag runs `tailscale funnel --bg`, whose configuration
+/// lives in tailscaled and outlives any one reviewer process. Re-issuing it on
+/// every respawn would make the tray an owner of the tunnel it does not need to
+/// be.
+pub(crate) fn reviewer_spawn_args() -> Vec<String> {
+    vec!["scripts/local-start.ts".to_string()]
+}
+
+/// The launchd job the reviewer ran under before this entry existed
+/// (`launchctl submit`, mt#5345). Removed at the reviewer's bring-up so the two
+/// supervisors never contend for port 3000.
+pub(crate) const REVIEWER_LAUNCHD_LABEL: &str = "local.minsky.reviewer";
 
 // ---------------------------------------------------------------------------
 // Discovery record (mt#3814's output, read here).
@@ -203,7 +257,8 @@ mod tests {
                  dispatch depends on it"
             );
         }
-        assert_eq!(DaemonId::from_slug("reviewer"), None);
+        assert_eq!(DaemonId::from_slug("reviewer"), Some(DaemonId::Reviewer));
+        assert_eq!(DaemonId::from_slug("webhook"), None);
         assert_eq!(DaemonId::from_slug(""), None);
     }
 
@@ -217,6 +272,35 @@ mod tests {
         assert_ne!(MCP_SERVICE, crate::supervisor::COCKPIT_SERVICE);
         assert_ne!(MCP_HEALTH_PATH, crate::supervisor::COCKPIT_HEALTH_PATH);
         assert_ne!(MCP_STDERR_LOG, "cockpit-stderr.log");
+        for (port, service, log) in [
+            (MCP_PORT, MCP_SERVICE, MCP_STDERR_LOG),
+            (
+                crate::port::DEFAULT_COCKPIT_PORT,
+                crate::supervisor::COCKPIT_SERVICE,
+                "cockpit-stderr.log",
+            ),
+        ] {
+            assert_ne!(REVIEWER_PORT, port);
+            assert_ne!(REVIEWER_SERVICE, service);
+            assert_ne!(REVIEWER_STDERR_LOG, log);
+        }
+    }
+
+    #[test]
+    fn the_reviewer_spawn_pins_port_to_the_supervised_port() {
+        let port = REVIEWER_SPAWN_ENV
+            .iter()
+            .find(|(k, _)| *k == "PORT")
+            .map(|(_, v)| *v)
+            .expect("the spawn env pins PORT");
+        assert_eq!(port, REVIEWER_PORT.to_string());
+    }
+
+    #[test]
+    fn the_reviewer_entry_launches_local_start_without_the_funnel_flag() {
+        let args = reviewer_spawn_args();
+        assert_eq!(args, ["scripts/local-start.ts"]);
+        assert!(!args.iter().any(|a| a == "--funnel"));
     }
 
     /// The launch line is the one thing mt#3814 changed out from under this

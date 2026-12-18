@@ -72,6 +72,8 @@
  * @see scripts/run-tests-gated.ts, scripts/run-tests-main.ts, scripts/run-tests-mcp-isolated.ts
  */
 
+import { sleep } from "@minsky/shared/sleep";
+
 /** Default grace period between SIGTERM and the SIGKILL escalation. */
 const DEFAULT_GRACE_MS = 5_000;
 
@@ -192,8 +194,13 @@ export interface WatchdogSpawnOptions {
   budgetMs: number;
   /** Delay between SIGTERM and SIGKILL. Defaults to 5s. */
   graceMs?: number;
-  /** Extra environment for the child (merged over `process.env`). */
-  env?: Record<string, string>;
+  /**
+   * Extra environment for the child, merged over `process.env`. A key set to
+   * `undefined` is REMOVED from the child's environment rather than inherited —
+   * the only way a caller can stop a parent variable (for example a git hook's
+   * `GIT_INDEX_FILE`) from reaching the child (mt#5381).
+   */
+  env?: Record<string, string | undefined>;
   /**
    * When true the child writes straight through to this process's stdout and
    * stderr and the returned `stdout`/`stderr` are empty. When false (default)
@@ -462,7 +469,7 @@ async function killSurvivors(pids: number[], graceMs: number): Promise<number> {
   let survivors = pids.filter(isProcessAlive);
 
   while (survivors.length > 0 && performance.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, SURVIVOR_POLL_MS));
+    await sleep(SURVIVOR_POLL_MS);
     survivors = survivors.filter(isProcessAlive);
   }
 
@@ -480,6 +487,21 @@ async function killSurvivors(pids: number[], graceMs: number): Promise<number> {
  * to `timedOut: true`, so a caller that only inspects the exit code still
  * treats the hang as a failure and can never report it as a pass.
  */
+/**
+ * The child environment: `extra` merged over `base`, with every key whose merged
+ * value is `undefined` dropped. Exported for unit testing (mt#5381).
+ */
+export function mergeChildEnv(
+  base: Record<string, string | undefined>,
+  extra: Record<string, string | undefined> | undefined
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries({ ...base, ...extra })) {
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged;
+}
+
 export async function spawnWithWatchdog(
   cmd: string[],
   options: WatchdogSpawnOptions
@@ -492,7 +514,7 @@ export async function spawnWithWatchdog(
   const startedAt = performance.now();
 
   const proc = Bun.spawn(cmd, {
-    env: options.env ? { ...process.env, ...options.env } : process.env,
+    env: options.env ? mergeChildEnv(process.env, options.env) : process.env,
     stdout: options.inheritStdio ? "inherit" : "pipe",
     stderr: options.inheritStdio ? "inherit" : "pipe",
     stdin: "ignore",

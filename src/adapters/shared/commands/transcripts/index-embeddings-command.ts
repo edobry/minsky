@@ -34,13 +34,14 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import {
   conversationIdParam,
   deprecatedConversationAlias,
   resolveConversationId,
 } from "./conversation-id-param";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { PipelineRunResult } from "@minsky/domain/transcripts/per-turn-embedding-pipeline";
 import type { SummaryPipelineRunResult } from "@minsky/domain/transcripts/summary-pipeline";
@@ -135,29 +136,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
       }
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.index-embeddings requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.index-embeddings");
 
       // ── Build embedding service ──────────────────────────────────────────
       const { createEmbeddingServiceFromConfig } = await import(
@@ -215,7 +194,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
           extractionResult = await extractTurnsForAllTranscripts(pgDb);
         } catch (err) {
           log.error("transcripts.index-embeddings --all: extraction failed", {
-            error: getErrorMessage(err),
+            error: getLoggableErrorSummary(err),
           });
         }
 
@@ -228,7 +207,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
           });
         } catch (err) {
           log.error("transcripts.index-embeddings --all: per-turn backfill failed", {
-            error: getErrorMessage(err),
+            error: getLoggableErrorSummary(err),
           });
         }
 
@@ -241,7 +220,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
           });
         } catch (err) {
           log.error("transcripts.index-embeddings --all: summary pipeline failed", {
-            error: getErrorMessage(err),
+            error: getLoggableErrorSummary(err),
           });
         }
 
@@ -306,7 +285,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
         };
       } catch (err) {
         log.error(`transcripts.index-embeddings --session=${sessionId}: extraction failed`, {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       }
 
@@ -316,7 +295,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
         perTurnResult = await perTurnPipeline.run({ agentSessionId: sessionId as string });
       } catch (err) {
         log.error(`transcripts.index-embeddings --session=${sessionId}: per-turn failed`, {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       }
 
@@ -333,7 +312,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
         };
       } catch (err) {
         log.error(`transcripts.index-embeddings --session=${sessionId}: summary failed`, {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       }
 

@@ -46,6 +46,7 @@ import "reflect-metadata";
 
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { sql } from "drizzle-orm";
+import { bootstrapDb } from "./lib/backfill-common";
 
 /** Rows per UPDATE statement when applying the repair (mirrors the repo's chunking convention, e.g. turn-writer.ts). */
 const CHUNK_SIZE = 500;
@@ -56,40 +57,6 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   return { execute: argv.includes("--execute") };
-}
-
-async function bootstrapDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-
-  interface SqlCapablePersistence {
-    getDatabaseConnection: () => Promise<PostgresJsDatabase | null>;
-  }
-  const isSqlCapablePersistence = (p: unknown): p is SqlCapablePersistence =>
-    !!p &&
-    !!(p as { capabilities?: { sql?: boolean } }).capabilities?.sql &&
-    typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
-
-  if (!isSqlCapablePersistence(persistence)) {
-    throw new Error("Repair requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Repair requires an initialized Postgres database connection.");
-  }
-  return connection;
 }
 
 export interface TypeofCount {
@@ -228,7 +195,7 @@ async function applyRepair(
 
 async function main(): Promise<void> {
   const { execute } = parseArgs(process.argv.slice(2));
-  const db = await bootstrapDb();
+  const db = await bootstrapDb("Repair");
 
   console.log(`repair-double-encoded-tool-calls ${execute ? "(EXECUTE)" : "(dry-run)"}`);
 

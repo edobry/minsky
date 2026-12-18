@@ -4,6 +4,8 @@ import type {
   CreateTaskOptions,
   DeleteTaskOptions,
   TaskBackend as TaskBackendInterface,
+  StatusWriteOutcome,
+  TaskServiceOptions,
 } from "./types";
 import { createMinskyTaskBackend } from "./minskyTaskBackend";
 import { createGitHubIssuesTaskBackend } from "./githubIssuesTaskBackend";
@@ -11,7 +13,7 @@ import { getGitHubBackendConfig } from "./githubBackendConfig";
 import { createTaskService } from "./multi-backend-service";
 import { TaskBackend } from "../configuration/backend-detection";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "../errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
 import { resolveProjectIdentity } from "../project/identity";
 import { resolveProjectScope, type ScopeResolverDb } from "../project/scope-resolver";
 import { isAllProjects } from "../project/scope";
@@ -45,7 +47,11 @@ async function resolveCurrentProjectId(
   workspacePath: string,
   db: ScopeResolverDb
 ): Promise<string | undefined> {
-  const scope = await resolveProjectScope(resolveProjectIdentity({ repoPath: workspacePath }), db);
+  const scope = await resolveProjectScope(
+    resolveProjectIdentity({ repoPath: workspacePath }),
+    db,
+    "taskService.currentProjectId"
+  );
   return isAllProjects(scope) ? undefined : scope;
 }
 
@@ -64,6 +70,19 @@ async function resolveCurrentProjectId(
  * no separate spec row). Absent means "no spec-content baseline available",
  * which consumers must distinguish from "baseline is old" — never collapse the
  * two into a clean pass.
+ *
+ * `specCreatedAt` is the spec's AUTHORING timestamp (`task_specs.created_at`),
+ * and the two are not interchangeable — that is the whole reason both are here
+ * (mt#4420). `specUpdatedAt` moves on EVERY spec write, including one that
+ * touched an unrelated section, so a drift check baselined on it goes blind to
+ * everything that changed before the reader's own edit. `specCreatedAt` is
+ * written once at insert and is never re-set by the update paths, so it is a
+ * floor an incidental edit cannot move.
+ *
+ * Measured on prod before this field existed: of 566 specs whose freshness
+ * check reported a clean pass, 244 (43%) had at least one ref that HAD drifted
+ * since authoring; on specs authored in the last 7 days — the population where
+ * the check actually runs — 29 of 41 clean passes (71%) were false.
  */
 export interface TaskSpecContentResult {
   task: Task;
@@ -71,6 +90,7 @@ export interface TaskSpecContentResult {
   content: string;
   section?: string;
   specUpdatedAt?: Date;
+  specCreatedAt?: Date;
 }
 
 // Define the base TaskService interface used across the domain
@@ -78,7 +98,7 @@ export interface TaskServiceInterface {
   listTasks(options?: TaskListOptions): Promise<Task[]>;
   getTask(taskId: string): Promise<Task | null>;
   getTaskStatus(taskId: string): Promise<string | undefined>;
-  setTaskStatus(taskId: string, status: string): Promise<void>;
+  setTaskStatus(taskId: string, status: string): Promise<StatusWriteOutcome>;
   createTaskFromTitleAndSpec(
     title: string,
     spec: string,
@@ -94,11 +114,8 @@ export interface TaskServiceInterface {
   setDefaultBackend?(backendName: string): void;
 }
 
-export interface TaskServiceOptions {
-  workspacePath: string;
-  backend?: string;
-  persistenceProvider: import("../persistence/types").BasePersistenceProvider;
-}
+// Declared in ./types; re-exported for importers of this module
+export type { TaskServiceOptions };
 
 // ---- Factory Functions ----
 
@@ -146,7 +163,7 @@ export async function createConfiguredTaskService(options: {
         githubBackendEnabled = appConfig.tasks.githubBackend.enabled;
       } catch (error) {
         log.debug("Could not read configuration for github backend flag", {
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
       }
       if (!githubBackendEnabled) {
@@ -197,7 +214,7 @@ export async function createConfiguredTaskService(options: {
             service.registerBackend(minskyBackend);
             log.debug("Minsky backend registered successfully");
           } catch (error) {
-            log.debug("Minsky backend not available", { error: getErrorMessage(error) });
+            log.debug("Minsky backend not available", { error: getLoggableErrorSummary(error) });
             throw new Error(
               `Minsky backend requested but not available: ${getErrorMessage(error)}`
             );
@@ -229,7 +246,7 @@ export async function createConfiguredTaskService(options: {
           githubBackendEnabled = appConfig.tasks.githubBackend.enabled;
         } catch (error) {
           log.debug("Could not read configuration for github backend flag", {
-            error: getErrorMessage(error),
+            error: getLoggableErrorSummary(error),
           });
         }
         if (!githubBackendEnabled) {
@@ -253,10 +270,20 @@ export async function createConfiguredTaskService(options: {
           }
         }
       } catch (error) {
-        log.debug("GitHub backend not available", { error: getErrorMessage(error) });
+        log.debug("GitHub backend not available", { error: getLoggableErrorSummary(error) });
       }
 
       // Add minsky backend (mt# prefix) - persistence is guaranteed
+      // EXEMPT from mt#4543's capability conversion, deliberately — do not "fix" this to
+      // `isSqlCapable`. Admitting the unconfigured placeholder here is the POINT: it
+      // defines `getDatabaseConnection` and throws the verbatim boot reason, the catch
+      // below carries that reason into `setBackendUnavailable`, and `listTasks` then
+      // raises with it. A capability guard short-circuits before the throw and the cause
+      // is replaced by a generic "not configured" string — which
+      // `taskService.test.ts`'s "carries the boot reason end-to-end" (mt#3636) exists to
+      // prevent, and which is what caught the attempt.
+      //
+      // The method-presence check is load-bearing at THIS site rather than insufficient.
       if (
         "getDatabaseConnection" in persistenceProvider &&
         typeof persistenceProvider.getDatabaseConnection === "function"
@@ -301,11 +328,11 @@ export async function createConfiguredTaskService(options: {
               "Minsky task backend unavailable: Postgres is configured but persistence " +
                 "failed to initialize — the 'mt' task backend will NOT be registered. " +
                 "This is a genuine outage, not the expected local/dev degraded mode.",
-              { error: getErrorMessage(error) }
+              { error: getLoggableErrorSummary(error) }
             );
           } else {
             logSink.warn("Minsky backend database connection failed", {
-              error: getErrorMessage(error),
+              error: getLoggableErrorSummary(error),
             });
           }
 
@@ -348,7 +375,7 @@ export async function createConfiguredTaskService(options: {
         log.debug(`Set default backend to '${configuredBackend}' from configuration`);
       } catch (error) {
         log.debug("Could not read configuration for default backend", {
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
         // Fallback to 'minsky' if config system fails
         configuredBackend = TaskBackend.MINSKY;
@@ -372,7 +399,7 @@ export async function createConfiguredTaskService(options: {
         );
       }
     } catch (error) {
-      log.warn("Failed to register some backends", { error: getErrorMessage(error) });
+      log.warn("Failed to register some backends", { error: getLoggableErrorSummary(error) });
     }
   }
 

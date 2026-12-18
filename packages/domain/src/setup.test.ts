@@ -11,11 +11,14 @@
  */
 
 import { describe, test, expect } from "bun:test";
+import type { LocalDaemonEnsureOutcome } from "./setup";
+import { log } from "@minsky/shared/logger";
 import { parse as yamlParse } from "yaml";
 import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { createMockFilesystem } from "../../../src/utils/test-utils/filesystem/mock-filesystem";
 import { performSetup } from "./setup";
 import { workspaceConfigSchema } from "./configuration/schemas";
+import { mcpConfigSchema } from "./configuration/schemas/mcp";
 import type { FsLike } from "./interfaces/fs-like";
 import { PERSISTENCE_CONNECTION_STRING_KEY, type ResolveExistingConnectionDeps } from "./setup-db";
 import type { ProvisionProjectRowDeps } from "./project/provision";
@@ -135,16 +138,17 @@ function readLocalConfig(mockHandle: MockFsHandle): Record<string, unknown> {
 // ─── schema round-trip tests ─────────────────────────────────────────────────
 
 describe("performSetup — config.local.yaml schema round-trip (mt#1939)", () => {
-  const clients = ["cursor", "claude-desktop", "codex", "vscode"] as const;
+  const clients = ["cursor", "claude-desktop", "claude-code", "codex", "vscode"] as const;
 
   for (const client of clients) {
     test(`--client ${client}: written YAML workspace section is accepted by workspaceConfigSchema`, async () => {
       const mockFs = makeMockFs();
       await performSetup({ repoPath: REPO_PATH, client, overwrite: true }, mockFs, NO_DB_DEPS);
 
-      // config.local.yaml only contains the workspace overlay — validate that
-      // sub-object against workspaceConfigSchema rather than the full root schema
-      // (which accepts any partial config because all its fields are optional).
+      // Validate the `workspace` sub-object against workspaceConfigSchema rather
+      // than the full root schema (which accepts any partial config because all
+      // its fields are optional). Note config.local.yaml now ALSO carries an
+      // `mcp` section (mt#4699) — it has its own round-trip test below.
       const parsed = readLocalConfig(mockFs);
       const result = workspaceConfigSchema.safeParse(parsed.workspace);
 
@@ -173,6 +177,156 @@ describe("performSetup — config.local.yaml schema round-trip (mt#1939)", () =>
       expect(workspace?.harness).toBe(client);
     });
   }
+});
+
+describe("performSetup — workspace.harnessSource (mt#5153)", () => {
+  test("records how the harness was chosen beside it, and the schema accepts the pair", async () => {
+    const mockFs = makeMockFs();
+    await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code", harnessSource: "mcp-client", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const parsed = readLocalConfig(mockFs);
+    const workspace = parsed.workspace as Record<string, unknown>;
+    expect(workspace.harness).toBe("claude-code");
+    expect(workspace.harnessSource).toBe("mcp-client");
+    expect(workspaceConfigSchema.safeParse(workspace).success).toBe(true);
+  });
+
+  test("writes NO harnessSource key when the caller did not say — absent, not null", async () => {
+    // A file with no source predates the field; `config doctor` (mt#5154) reads
+    // absence as "unverified". A `null` would read as a fifth value.
+    const mockFs = makeMockFs();
+    await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const workspace = readLocalConfig(mockFs).workspace as Record<string, unknown>;
+    expect(Object.keys(workspace)).not.toContain("harnessSource");
+  });
+});
+
+// ─── mcp section moved to the local overlay (mt#4699) ────────────────────────
+
+describe("performSetup — mcp lands in config.local.yaml, not config.yaml (mt#4699)", () => {
+  test("writes an mcp section into the local overlay", async () => {
+    const mockFs = makeMockFs();
+    await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const mcp = readLocalConfig(mockFs).mcp as Record<string, unknown> | undefined;
+    expect(mcp).toBeDefined();
+    expect(mcp?.transport).toBe("stdio");
+  });
+
+  test("falls back to stdio when NOTHING supplies a transport", async () => {
+    // Deliberately not the fixture, which carries `mcp: transport: stdio` of its
+    // own — with it in place the assertion above passes by reading the project
+    // config, not by exercising the default. This is the default's own test.
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(CONFIG_YAML_PATH, `\ntasks:\n  backend: minsky\n`);
+
+    await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect((readLocalConfig(mockFs).mcp as Record<string, unknown>).transport).toBe("stdio");
+  });
+
+  test("the written mcp section is accepted by mcpConfigSchema", async () => {
+    // mt#1939's lesson: config.local.yaml is schema-validated, so a section
+    // written in the wrong shape is rejected at load time rather than here.
+    const mockFs = makeMockFs();
+    await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code", overwrite: true, mcp: { transport: "stdio" } },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const result = mcpConfigSchema.safeParse(readLocalConfig(mockFs).mcp);
+    expect(result.success).toBe(true);
+    if (!result.success) {
+      throw new Error(
+        `mcp config validation failed:\n${result.error.issues
+          .map((i) => `${i.path.join(".")}: ${i.message}`)
+          .join("\n")}`
+      );
+    }
+  });
+
+  test("explicitly-passed options carry transport, port and host through", async () => {
+    const mockFs = makeMockFs();
+    await performSetup(
+      {
+        repoPath: REPO_PATH,
+        client: "claude-code",
+        overwrite: true,
+        mcp: { transport: "httpStream", port: 9999, host: "127.0.0.1" },
+      },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const mcp = readLocalConfig(mockFs).mcp as Record<string, unknown>;
+    expect(mcp.transport).toBe("httpStream");
+    expect(mcp.port).toBe(9999);
+    expect(mcp.host).toBe("127.0.0.1");
+  });
+
+  test("port and host are omitted entirely when not supplied", async () => {
+    const mockFs = makeMockFs();
+    await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const mcp = readLocalConfig(mockFs).mcp as Record<string, unknown>;
+    expect("port" in mcp).toBe(false);
+    expect("host" in mcp).toBe(false);
+  });
+
+  test("BACK-COMPAT: a pre-mt#4699 config.yaml carrying mcp is still honoured", async () => {
+    // Projects initialized before this change still have `mcp` in the committed
+    // config. performSetup must keep reading it when nothing is passed
+    // explicitly, or those projects would silently fall back to stdio.
+    const mockFs = makeMockFs();
+    // Replaces the fixture rather than appending: MINIMAL_PROJECT_CONFIG is
+    // itself just an `mcp` block, so appending would duplicate the key.
+    await mockFs.writeFile(CONFIG_YAML_PATH, `\nmcp:\n  transport: sse\n  port: 4321\n`);
+
+    await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const mcp = readLocalConfig(mockFs).mcp as Record<string, unknown>;
+    expect(mcp.transport).toBe("sse");
+    expect(mcp.port).toBe(4321);
+  });
+
+  test("explicit options WIN over a config.yaml mcp section", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(CONFIG_YAML_PATH, `\nmcp:\n  transport: sse\n`);
+
+    await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code", overwrite: true, mcp: { transport: "stdio" } },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect((readLocalConfig(mockFs).mcp as Record<string, unknown>).transport).toBe("stdio");
+  });
 });
 
 describe("performSetup — baseline behaviour", () => {
@@ -297,16 +451,17 @@ describe("performSetup — project-row provisioning (mt#2934)", () => {
 
   function makeFakeProjectsDb(): {
     db: ProjectsRepositoryDb;
-    inserted: Array<{ slug: string; repoUrl: string | null }>;
+    inserted: Array<{ slug: string; repoUrl: string | null; displayName?: string | null }>;
   } {
-    const inserted: Array<{ slug: string; repoUrl: string | null }> = [];
+    const inserted: Array<{ slug: string; repoUrl: string | null; displayName?: string | null }> =
+      [];
     const db: ProjectsRepositoryDb = {
       select() {
         throw new Error("not used by ensureProjectRow");
       },
       insert() {
         return {
-          values(v: { slug: string; repoUrl: string | null }) {
+          values(v: { slug: string; repoUrl: string | null; displayName?: string | null }) {
             return {
               onConflictDoNothing() {
                 inserted.push(v);
@@ -340,8 +495,14 @@ describe("performSetup — project-row provisioning (mt#2934)", () => {
     );
 
     expect(connectCalls).toEqual([TEST_CONNECTION_STRING]);
+    // displayName (mt#4729): auto-derived from the slug when no explicit
+    // override is given — see deriveDisplayNameFromSlug (./project/slug.ts).
     expect(inserted).toEqual([
-      { slug: "acme/widgets", repoUrl: "https://github.com/acme/widgets.git" },
+      {
+        slug: "acme/widgets",
+        repoUrl: "https://github.com/acme/widgets.git",
+        displayName: "Widgets",
+      },
     ]);
   });
 
@@ -431,5 +592,408 @@ describe("performSetup — project-row provisioning (mt#2934)", () => {
     );
 
     expect(result.success).toBe(true);
+  });
+});
+
+describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
+  /**
+   * A stand-in endpoint. The real one is supplied by the `src/`-side adapter,
+   * which derives it from the canonical host/port constants — the domain never
+   * builds this string, which is the point of carrying it on the outcome
+   * (PR #3658 R3).
+   */
+  const DAEMON_URL = "http://127.0.0.1:48765/mcp";
+
+  /**
+   * A recording seam. `performSetup` cannot construct the real
+   * `ensureLocalDaemonForSetup` (it lives under `src/`), so what is asserted
+   * here is the DECISION: whether the step is invoked, for which client, and
+   * at what point relative to the config write.
+   */
+  function recordingDaemonDep(
+    outcome: LocalDaemonEnsureOutcome = { kind: "started", url: DAEMON_URL }
+  ) {
+    const calls: string[] = [];
+    return {
+      calls,
+      dep: {
+        ensureLocalDaemon: async (repoPath: string) => {
+          calls.push(repoPath);
+          return outcome;
+        },
+      },
+    };
+  }
+
+  test("SC1: a claude-code setup ensures the daemon and reports what happened", async () => {
+    const mockFs = makeMockFs();
+    const { calls, dep } = recordingDaemonDep({ kind: "started", url: DAEMON_URL });
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      dep
+    );
+
+    expect(calls).toEqual([REPO_PATH]);
+    expect(result.localDaemon).toEqual({ kind: "started", url: DAEMON_URL });
+  });
+
+  test("SC2: an already-serving daemon is reported, not started again", async () => {
+    const mockFs = makeMockFs();
+    const { dep } = recordingDaemonDep({ kind: "already-running", url: DAEMON_URL });
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      dep
+    );
+
+    // Idempotence is enforced inside `ensureDaemonRunning`, which probes health
+    // before spawning; what this layer owes is reporting the distinction rather
+    // than flattening both into "done".
+    expect(result.localDaemon).toEqual({ kind: "already-running", url: DAEMON_URL });
+  });
+
+  test("SC3: the other registrars do not gain a daemon dependency", async () => {
+    // Every non-claude-code registrar emits the stdio-spawn form and talks to no
+    // daemon. If this ever fires, `setup --client cursor` has started depending
+    // on a process it has no use for.
+    for (const client of ["cursor", "vscode", "windsurf", "codex"]) {
+      const mockFs = makeMockFs();
+      const { calls, dep } = recordingDaemonDep();
+
+      const result = await performSetup(
+        { repoPath: REPO_PATH, client },
+        mockFs,
+        NO_DB_DEPS,
+        NO_PROVISION_DEPS,
+        dep
+      );
+
+      expect(calls).toEqual([]);
+      expect(result.localDaemon).toBeUndefined();
+    }
+  });
+
+  test("the daemon step runs BEFORE any config is written (mt#4337's invariant)", async () => {
+    // `ensureDaemonRunning`'s refusals all end "Nothing has been written." —
+    // true only while nothing has been. This asserts the ordering that keeps
+    // those messages honest, rather than trusting statement order to hold
+    // through a future edit.
+    const mockFs = makeMockFs();
+    const order: string[] = [];
+    const originalWriteFile = mockFs.writeFile.bind(mockFs);
+    mockFs.writeFile = (p: string, data: string) => {
+      order.push(`write:${p}`);
+      return originalWriteFile(p, data);
+    };
+
+    await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      {
+        ensureLocalDaemon: async () => {
+          order.push("ensure-daemon");
+          return { kind: "started", url: DAEMON_URL } as const;
+        },
+      }
+    );
+
+    expect(order[0]).toBe("ensure-daemon");
+    expect(order.filter((e) => e.startsWith("write:")).length).toBeGreaterThan(0);
+  });
+
+  test("PR #3658 R2 — the 'config was written' claim is made AFTER the writes", async () => {
+    // The daemon ACTION must precede the first write (test above) and the
+    // operator CLAIM must follow the last one, because it says the config has
+    // been written. Emitting it beside the action stated that in the past tense
+    // while it was still false — and would have been flatly wrong had the write
+    // then thrown. Two requirements pulling opposite ways; both are pinned.
+    const mockFs = makeMockFs();
+    const order: string[] = [];
+    const originalWriteFile = mockFs.writeFile.bind(mockFs);
+    mockFs.writeFile = (p: string, data: string) => {
+      order.push("write");
+      return originalWriteFile(p, data);
+    };
+
+    const cliWarn = log.cliWarn;
+    (log as { cliWarn: (m: string) => void }).cliWarn = (message: string) => {
+      if (message.includes("shared MCP daemon")) order.push("claim");
+    };
+
+    try {
+      await performSetup(
+        { repoPath: REPO_PATH, client: "claude-code" },
+        mockFs,
+        NO_DB_DEPS,
+        NO_PROVISION_DEPS,
+        {
+          ensureLocalDaemon: async () => {
+            order.push("ensure-daemon");
+            return { kind: "unavailable", reason: "something else holds the port" };
+          },
+        }
+      );
+    } finally {
+      (log as { cliWarn: (m: string) => void }).cliWarn = cliWarn;
+    }
+
+    const claimIndex = order.indexOf("claim");
+    const lastWriteIndex = order.lastIndexOf("write");
+    expect(order[0]).toBe("ensure-daemon");
+    expect(claimIndex).toBeGreaterThan(lastWriteIndex);
+  });
+
+  test("an unavailable daemon does not fail setup — the config is still written", async () => {
+    const mockFs = makeMockFs();
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      {
+        ensureLocalDaemon: async () => ({
+          kind: "unavailable",
+          reason: "port 48765 is answered by something else",
+        }),
+      }
+    );
+
+    // The written config is CORRECT without a daemon; it is merely inert. A
+    // project that is otherwise set up must not report failure because one
+    // machine-local process could not start.
+    expect(result.success).toBe(true);
+    expect(result.localDaemon).toEqual({
+      kind: "unavailable",
+      reason: "port 48765 is answered by something else",
+    });
+    expect(mockFs.readFileSync(result.localConfigPath, "utf-8")).toContain("claude-code");
+  });
+
+  test("a caller that injects nothing is unaffected", async () => {
+    // Every pre-mt#4707 caller passes four arguments. The step must be absent,
+    // not crash on a missing dep.
+    const mockFs = makeMockFs();
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.localDaemon).toBeUndefined();
+  });
+});
+
+// ─── --overwrite preserves user-authored sections (mt#5017) ──────────────────
+
+/**
+ * `setup --overwrite` used to write a freshly generated `{ workspace, mcp }`
+ * over the whole of `config.local.yaml`, dropping every other top-level key.
+ * Measured on main before the fix: a hand-written `persistence` block — the one
+ * holding the Postgres connection string — went from
+ * `["workspace","mcp","persistence"]` to `["workspace","mcp"]`, silently, and
+ * the same run then failed asking for the connection string it had just
+ * destroyed.
+ */
+describe("performSetup — --overwrite merges rather than replacing (mt#5017)", () => {
+  const LOCAL_CONFIG_PATH = `${REPO_PATH}/.minsky/config.local.yaml`;
+
+  const USER_AUTHORED = `workspace:
+  mainPath: /stale/path
+persistence:
+  backend: postgres
+  postgres:
+    connectionString: postgresql://someone@localhost:5432/theirdb
+`;
+
+  test("AT1: a user-authored persistence section survives --overwrite", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(LOCAL_CONFIG_PATH, USER_AUTHORED);
+
+    await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const parsed = readLocalConfig(mockFs);
+    expect(Object.keys(parsed)).toContain("persistence");
+
+    const persistence = parsed.persistence as Record<string, unknown>;
+    const postgres = persistence.postgres as Record<string, unknown>;
+    expect(postgres.connectionString).toBe("postgresql://someone@localhost:5432/theirdb");
+  });
+
+  test("AT3: the sections setup owns are still refreshed, so --overwrite is not a no-op", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(LOCAL_CONFIG_PATH, USER_AUTHORED);
+
+    await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const parsed = readLocalConfig(mockFs);
+    const workspace = parsed.workspace as Record<string, unknown>;
+
+    // The stale mainPath is replaced, and harness is (re)written — setup owns
+    // this whole section, so preserving it would be the opposite failure.
+    expect(workspace.mainPath).toBe(REPO_PATH);
+    expect(workspace.harness).toBe("cursor");
+    expect(Object.keys(parsed)).toContain("mcp");
+  });
+
+  test("a file with no user-authored sections is regenerated with nothing extra", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(
+      LOCAL_CONFIG_PATH,
+      `workspace:\n  mainPath: /stale/path\n  harness: cursor\nmcp:\n  transport: stdio\n`
+    );
+
+    await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const parsed = readLocalConfig(mockFs);
+    expect(Object.keys(parsed).sort()).toEqual(["mcp", "workspace"]);
+  });
+
+  test("preserves an unrelated section too — the rule is by KEY, not a persistence special case", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(
+      LOCAL_CONFIG_PATH,
+      `workspace:\n  mainPath: /stale/path\nlogger:\n  level: debug\n`
+    );
+
+    await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const parsed = readLocalConfig(mockFs);
+    const logger = parsed.logger as Record<string, unknown>;
+    expect(logger.level).toBe("debug");
+  });
+
+  test("the first setup in a project still writes the file when none exists", async () => {
+    const mockFs = makeMockFs();
+    // No config.local.yaml seeded — the fresh-project path.
+    await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    const parsed = readLocalConfig(mockFs);
+    expect(Object.keys(parsed).sort()).toEqual(["mcp", "workspace"]);
+  });
+});
+
+// ─── the merge outcome is observable from the result (PR #3685 R1) ───────────
+
+/**
+ * `preservedLocalConfigKeys` is returned so this is assertable from
+ * performSetup's own value. Patching `log.cli` would test what the logger
+ * received rather than what setup decided.
+ */
+describe("performSetup — preserved sections are reported on the result (mt#5017)", () => {
+  const LOCAL_CONFIG_PATH = `${REPO_PATH}/.minsky/config.local.yaml`;
+
+  test("names the sections it kept", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(
+      LOCAL_CONFIG_PATH,
+      `workspace:\n  mainPath: /stale\npersistence:\n  backend: postgres\nlogger:\n  level: debug\n`
+    );
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect(result.preservedLocalConfigKeys.sort()).toEqual(["logger", "persistence"]);
+  });
+
+  test("is empty — not absent — when there was nothing to keep", async () => {
+    const mockFs = makeMockFs();
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect(result.preservedLocalConfigKeys).toEqual([]);
+  });
+
+  test("does not report the sections setup itself owns", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(
+      LOCAL_CONFIG_PATH,
+      `workspace:\n  mainPath: /stale\nmcp:\n  transport: stdio\n`
+    );
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect(result.preservedLocalConfigKeys).toEqual([]);
+  });
+});
+
+// ─── an unparseable local config fails closed (PR #3685 R1) ──────────────────
+
+describe("performSetup — refuses to overwrite an unparseable config.local.yaml (mt#5017)", () => {
+  const LOCAL_CONFIG_PATH = `${REPO_PATH}/.minsky/config.local.yaml`;
+
+  /**
+   * Behaviour CHANGE, and the intended one: setup used to replace an unparseable
+   * local config outright. It now refuses, because the keys it cannot read are
+   * exactly the ones it must not discard — that is this task's whole point.
+   */
+  test("throws rather than silently replacing it", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(LOCAL_CONFIG_PATH, "persistence:\n  - [unclosed\n:::not yaml:::\n");
+
+    await expect(
+      performSetup({ repoPath: REPO_PATH, client: "cursor", overwrite: true }, mockFs, NO_DB_DEPS)
+    ).rejects.toThrow(/Cannot merge into the existing config/);
+  });
+
+  test("names `minsky setup` in its guidance, not `minsky init`", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(LOCAL_CONFIG_PATH, "persistence:\n  - [unclosed\n:::not yaml:::\n");
+
+    let message = "";
+    try {
+      await performSetup(
+        { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+        mockFs,
+        NO_DB_DEPS
+      );
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+
+    // Re-running `minsky init --overwrite` would not rewrite this file, so
+    // pointing the reader there is worse than saying nothing.
+    expect(message).toContain("minsky setup --overwrite");
+    expect(message).not.toContain("minsky init");
   });
 });

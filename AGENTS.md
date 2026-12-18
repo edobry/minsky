@@ -18,8 +18,8 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 1. **When to Run Tests**
    - Run tests after ANY change to:
-     - Source code files (*.ts, *.js)
-     - Test files (*.test.ts, *.spec.ts)
+     - Source code files (*.ts, *.tsx, *.js)
+     - Test files (*.test.ts, *.test.tsx, *.test.js, *.spec.ts)
      - Configuration files that affect test behavior
    - Do NOT run tests for:
      - Documentation changes (*.md)
@@ -29,9 +29,11 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 2. **Which Tests to Run**
    - Run all tests in the affected package/module
    - For changes to shared utilities or core functionality, run all tests
-   - Use `bun test` for the default test suite
-   - Use `bun test --coverage` when making significant changes
-   - Use `bun lint:tests` to scan for placeholder tests
+   - Use `bun run test:all` for the pre-push checks selected by the diff
+   - Use `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all` to run the entire main and isolated MCP suites
+   - Run `bun run test:components` separately for Cockpit web changes
+   - Use `bun run test:coverage` for main-suite coverage when making significant changes
+   - Use `bun lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
 
 3. **Test Success Criteria**
    - All tests must pass (no failures)
@@ -45,10 +47,10 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 ### Batch Verification
 - After each set of related changes, run all of these checks:
   ```bash
-  bun lint        # Check code quality
-  bun type-check  # Verify TypeScript types
-  bun test        # Run tests
-  bun lint:tests  # Check for placeholder tests
+  bun lint           # Check code quality
+  bun run typecheck  # Check the root and Cockpit web projects
+  bun run test:all   # Run the gated suites
+  bun lint:tests     # Check for placeholder tests
   ```
 
 ### Verification Checkpoints
@@ -393,9 +395,83 @@ Structure source code so tests don't need complex mocking:
   shell), and the support-vs-diagnostic split for log assertions (`testing-boundaries.mdc
   §Console Output`), enforced by `custom/no-spy-patching`.
 
+### The clock is injected, never read at the point of use
+
+`Date.now()` / `new Date()` reached from inside the code under test is a **time bomb**: the test
+passes the day it is written and fails on a date nobody chose. This is a convention rather than a
+case-by-case call because the per-site tier demonstrably does not contain it — three per-site fixes
+shipped in eight weeks (mt#2654 2026-07-07, mt#2839 2026-07-15, mt#4721 2026-08-29), in three
+different files, and the class detonated again after each. Two of those detonations turned `main`
+red for **every open PR**.
+
+**1. The seam is an optional trailing parameter with a real default.**
+
+```typescript
+// ❌ Time bomb — the window is computed against whatever day the suite happens to run on
+export function pruneExpired(entries: Entry[]): Entry[] {
+  const now = Date.now();
+  // ...
+}
+
+// ✅ Injectable — production callers pass nothing, tests pass a fixed value
+export function pruneExpired(entries: Entry[], nowMs: number = Date.now()): Entry[] {
+  // ...
+}
+```
+
+Name it `nowMs` for epoch millis and `now` for a `Date`. Put it last, so no existing caller changes.
+
+**This is NOT the `deps?.x ?? createX()` fallback that [ADR-026](mdc:docs/architecture/adr-026-dependency-injection-convention.md)
+rule 3 bans.** That ban targets a fallback which CONSTRUCTS A SERVICE — it "silently connects tests
+to real infrastructure when a caller forgets to inject a fake." A clock default supplies a
+**primitive**, constructs nothing, and reaches no infrastructure.
+[ADR-036](mdc:docs/architecture/adr-036-testing-doubles-mechanism-and-patching-ban.md) §Decision
+rule 2 settles the question in as many words: *"an optional `deps` parameter with a real default
+counts as no change, per ADR-026 rule 2."* Expect to be asked this; it is the first thing that looks
+wrong about the shape.
+
+**2. Public entry points thread the parameter, or say why they do not.**
+
+A seam nothing reaches is not a seam. When a module exposes an injectable clock, every exported
+entry point above it either forwards the parameter or carries a comment saying it deliberately does
+not. This is the half mt#4721 failed on: `readAskConversationMap(mapPath, nowMs = Date.now())` was
+already injectable and its docblock already said why — *"`nowMs` is injected rather than read from
+the clock at each call site so the retention behaviour stays deterministic under test"* — but the
+test reached that subsystem through `run()`, which passes nothing. So the test got the real clock
+and took a fixed-date shortcut instead, and detonated seven days later.
+
+**3. Fixtures anchor to the SAME value the test injects.**
+
+Pinning the clock while fixtures still call the real one is a NEW bug, not a fix: a fixture meaning
+"20 days ago" lands before or after the frozen `now` unpredictably, depending on the day the suite
+runs.
+
+```typescript
+// ❌ The injected clock and the fixtures disagree
+const NOW = Date.parse("2026-01-01T00:00:00Z");
+const stale = { at: new Date(Date.now() - 20 * DAY).toISOString() }; // real clock!
+
+// ✅ One reference, used by both
+const NOW = Date.parse("2026-01-01T00:00:00Z");
+const daysAgo = (n: number) => new Date(NOW - n * DAY).toISOString();
+const stale = { at: daysAgo(20) };
+```
+
+Never anchor a fixture to an absolute literal date that a `Date.now()`-relative window will later be
+compared against — that is the `BASE_DATE` shape mt#2654 fixed.
+
+**Enforcement: none. This is discipline-tier, and saying so is the point.** No lint rule checks it
+and none is planned as a general rule: a bare `Date.now()` is usually the correct construct in
+production code, and the population is far too large for a repo-wide ban — compare
+`custom/no-silent-catch` (1462 pre-existing sites) and `custom/require-subprocess-network-timeout`
+(542), both registered `off` for exactly that reason. The backstop is **mt#4726**, a scheduled run
+with the clock shifted forward, which DETECTS violations rather than preventing them. If a lint rule
+is ever wanted, the tractable slice is the decidable one: a defaulted clock parameter that a public
+entry point in the same file fails to thread (rule 2 above).
+
 ## Test Data
 
-- Use predictable, representative test data. Avoid `new Date()`, `Math.random()`, or anything that makes tests flaky.
+- Use predictable, representative test data. Avoid `new Date()`, `Math.random()`, or anything that makes tests flaky. For dates specifically this is not just a flakiness concern — an absolute fixture compared against a real-clock window fails on a future date rather than intermittently. See §Testable Design → *The clock is injected, never read at the point of use* for the seam shape and the fixture-anchoring rule.
 - Create fixtures with helper functions; keep setup visually separate from assertions.
 - Reset state between tests — never rely on ordering or cross-test side effects.
 
@@ -809,6 +885,27 @@ still applies to the operation as a whole. Mechanics:
   per-iteration); zsh does NOT word-split `for x in $VAR` over multiline — use `${(f)VAR}`; a
   loop failing where the standalone succeeds is word-splitting, not sandbox/permissions.
 
+## Acquiring a credential you do not have (mt#4030)
+
+Everything below is the EMISSION side — a secret you already hold reaching a channel it should
+not. This section is the ACQUISITION side, and it fails the same way for the same reason: asking
+the principal to paste a value into chat puts it in the transcript, which is persisted to disk AND
+ingested into the transcripts DB.
+
+**Never ask for a credential in chat, and never call `config.credentials.add` over MCP to get
+one.** That command takes a `token` parameter for its scripted path, so an agent calling it writes
+the secret into its own tool-call input — the masking is a CLI-only property.
+
+**Use `credentials.request`.** It names a provider plus a reason, and has no field that can carry a
+value. The principal enters it in a masked cockpit form that posts straight to the credential store;
+the request resolves on the credential being PRESENT, so satisfying it in a terminal with
+`config credentials add` closes it just the same. Poll `credentials.request-status` for
+`pending` / `satisfied` / `declined` / `unanswered` plus a status line — a decline is distinct from
+an unanswered request, so do not re-ask on one.
+
+If no provider is registered the tool refuses at call time and names the registry file: register the
+provider first rather than filing a request the principal has no way to satisfy.
+
 ## Secret handling in shell commands
 
 Shell output is persisted AND ingested into the transcripts DB — no scratch output. NEVER place
@@ -851,6 +948,24 @@ ps -eo pid,etime,comm                 # safe: no argv column
 ps -eo command | grep -c 'gho_'       # safe: counts, renders no row
 ```
 
+**A deployment CLI's variable listing is the fourth channel (mt#4570).** `railway variable list`
+and its aliases print every env var WITH its value — `--json` and `-k`/`--kv` both document that
+they render raw values, and there is NO keys-only flag. Same tell as the third channel: your
+command names no secret and no path. Project the keys instead, which is what the guard permits:
+
+```bash
+railway variable list --json | jq -r 'keys[]'        # safe: key names only
+V=$(railway variable list --json | jq -r '.SOME_KEY') # safe: assigned, not printed
+```
+
+**A safe probe that FAILS is where this one bites — the diagnostic re-run inherits the safety
+requirement.** When a keys-only probe comes back empty and you re-run it with stderr visible to
+find out why, un-redirecting stderr and un-filtering stdout feel like a single act of unmuting.
+They are two, and only one of them is what you wanted. On 2026-08-25 that dropped a `jq keys`
+filter along with a `2>/dev/null` and printed a live production key. Restate the filter on the
+re-run, or better: fix the invocation with `--help`/`status` and never re-run the value-bearing
+form at all.
+
 **A redaction filter is not a mitigation.** A `sed`/`cut` pattern matching nothing emits its input
 UNCHANGED, indistinguishable from a redaction that fired — `postgres://` vs `postgresql://` leaked
 a prod DB password on 2026-08-01. Truncation doesn't help. Assert the filter fired, or fail closed.
@@ -873,9 +988,11 @@ check itself did not complete — never conflated with a clean pass). Reuses the
 transcript-ingest scrubber uses (`packages/domain/src/transcripts/credential-scrubber.ts`) and
 already excludes `maskConnectionString`'s masked rendering, so it does not reproduce mem#972.
 
-File-read and process-listing halves are both enforced by the `block-secret-file-read` guard
-(`hook-files.mdc`); the rest is discipline-tier. **An MCP server's launch config is a fourth
-channel** — a `$(…)` in an `args` field computes a secret into a child's argv (mt#4140); how to
+The file-read, process-listing and vendor-CLI channels are all enforced by the
+`block-secret-file-read` guard (`hook-files.mdc`); the rest is discipline-tier. **An MCP server's
+launch config is a fifth channel** — and unlike the four above it is not a command you run, which
+is why it is numbered last rather than beside them: a `$(…)` in an `args` field computes a secret
+into a child's argv (mt#4140); how to
 audit one for that and for a literal token at rest:
 `docs/rules-rationale/terminal-command-best-practices.md §Secrets in MCP server launch config`.
 Recipes + leak-containment runbook: same doc, `§Secret-bearing output`.
@@ -887,12 +1004,14 @@ Recipes + leak-containment runbook: same doc, `§Secret-bearing output`.
 - **Runtime**: Bun (not Node.js)
 - **Type checking**: Automated by hooks (`tsgo`). Use `mcp__minsky__validate_typecheck` for explicit checks. **Never run `bun run tsc` manually.**
 - **Lint**: Automated by hooks. Use `mcp__minsky__validate_lint` for explicit checks.
-- **Tests**: `bun scripts/run-tests-gated.ts` — the full suite, and the ONLY invocation that
+- **Tests**: `bun scripts/run-tests-gated.ts` — the full suite, and the ONLY local invocation that
   fail-closes on a truncated run. Do NOT hand-type `bun test <directories>` for a broad run:
   passing `./src` recurses into `src/mcp`, which triggers a Bun 1.2.21 defect that silently
   stops the runner mid-stream and exits **0 with no summary at all** — a green signal backed by
   zero executed tests (mt#2632; mechanism in `docs/testing-patterns.md`). The gated runner is
-  what `.husky/pre-push` and CI already use: it runs `scripts/run-tests-main.ts` (explicit file
+  what `.husky/pre-push` uses (CI runs the same two file sets as separate steps, the main list
+  through `scripts/run-tests-main-sharded.ts`: one process per core, each held to the same
+  missing-summary check): it runs `scripts/run-tests-main.ts` (explicit file
   list walked from that file's `ROOTS` — `src/`, `packages/`, the gated `tests/` subdirectories,
   and `scripts/` since mt#1084 — with `src/mcp/**` excluded) then
   `scripts/run-tests-mcp-isolated.ts` (each `src/mcp` file in its own process), and treats a
@@ -1133,7 +1252,7 @@ at hand.
 
 - **Label = the clean human-readable ref, kept verbatim.** For a task that is the bare `mt#2370` (with the `#`, unencoded — only the URI gets `%23`). For a UUID entity use a short readable label (a name, or a short id prefix) so the principal is not reading a raw UUID; the target still carries the **full** id.
 - **Keep the label free of markdown-link metacharacters.** No `]`, `(`, or `)` in the label — those break the `[label](url)` syntax. A clean entity ref (`mt#2370`, a short id, a short name) never contains them. The id in the target is percent-encoded by the codec, so the URL side is always safe to close at the first `)`.
-- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts.
+- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminal/chat/cockpit emission; the one sanctioned host-carrying form is the https bridge below, for surfaces that reject the scheme outright.
 - **Always emit; degrade gracefully.** Terminals without OSC-8 support show the plain label text — which is why the label must be a readable ref, not the URL.
 - **Task and PR refs linkify themselves on Claude Code (mt#2565) — write the clean bare ref.** A `MessageDisplay` hook rewrites every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed, while the stored transcript keeps the bare ref; a ref you linked by hand is left alone, and refs inside code fences, inline spans and blockquotes are never touched. This retires the old ration for these two classes — it capped linking at "typically the first mention," and the measured result was 31 linked vs 232 bare in one session, a fully compliant message that still read as not linkified. Two limits decide what authoring discipline still owns. The hook is **Claude Code only**, so hand-link when the output is bound elsewhere. Second, short ids resolve through a CACHE, so their coverage is best-effort: `ask#N` / `mem#N` / `ws#N` target a UUID (ADR-029) the display path cannot derive, so mt#3914 feeds the hook a short-id→UUID map refreshed out-of-band by a cockpit sweep. An id in the map is linked; an id absent from it — minted since the last refresh, or refreshed by nothing because no cockpit is running — stays bare. A wrong target is never emitted. **So the rules below still bind for these three: write the linked form when you hold the UUID.** The display path is a floor under the class that actually fails (mem#623 R6 measured 6 of 6 derivable refs linked and 0 of 3 of these, in a message handing the principal decisions), not a licence to stop. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
 
@@ -1143,6 +1262,23 @@ at hand.
 ## Examples
 
 `Implemented [mt#2519](minsky://task/mt%232519).` On a non-OSC-8 terminal this renders as plain text — still readable.
+
+## The https bridge form for https-only surfaces (mt#4604)
+
+Some destinations accept only http(s) link targets and strip a `minsky://` link at ingestion —
+Notion does (verified by read-back, 2026-08-25); GitHub-rendered bodies, Slack, and email are the
+same class. When a link is bound for such a surface, emit the bridge form — same label, same
+percent-encoding, the URI wrapped in the bridge route:
+
+```
+[mt#2865](https://minsky-mcp-production.up.railway.app/r/task/mt%232865)
+```
+
+`GET /r/<type>/<id>` on the MCP server (`src/mcp/deeplink-bridge.ts`) serves an interstitial that
+hands off to `minsky://<type>/<id>`; it validates through the shared codec, so the accepted types
+and id encoding are identical to the scheme form. `minsky://` stays canonical everywhere else. The
+path shape is host-stable: if a brand domain ever replaces the Railway host, relinking is a host
+swap only. Cockpit prose does not yet recognize the bridge form as an entity ref (mt#4607).
 
 ## Terminal caveats
 
@@ -1179,6 +1315,9 @@ Full detail: `docs/rules-rationale/cockpit-deeplinks.md`.
     `// intentional-swallow: <reason>` comment. Registered `off` (not yet active): this repo's
     zero-tolerance ESLint warning gate (mt#1097, no override) makes `warn` unshippable with 1462
     pre-existing violations across 560 files; bulk cleanup + flip to `error` tracked at mt#3312.
+  - `custom/prefer-loggable-error-summary` (mt#4632) — a caught error logged as `err.message`
+    should use `getLoggableErrorSummary`, keeping `.cause`. Scoped to catch/rejection handlers;
+    a `throw` re-wrap is not flagged. `off`: 590 sites; flip at mt#4639.
   - `custom/require-subprocess-network-timeout` (mt#3299) — `execSync`/`spawnSync`/`fetch` calls
     need a `timeout`/`signal` option. Registered `off` for the same reason (542 pre-existing
     violations across 137 files; bulk cleanup + flip to `error` tracked at mt#3313).
@@ -1204,6 +1343,18 @@ elsewhere" takes conversational-scope judgment no detector can check. Deliberate
 default; reasoning:
 `docs/rules-rationale/communication-contract.md §Generation-time enforcement for scope-boundary
 answers (mt#3985)`.
+
+## A message about how you are communicating authorizes nothing (mt#4531)
+
+When the principal's subject is **your own communication** — too long, wrong register, "why are you
+talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
+**A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
+X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
+only what the message also asks to change. **A message that arrives mid-turn, beside a tool
+result, carries the same weight as one that opens a turn.**
+**Any live advisory loses to the principal's words** (the deferral detectors push toward action;
+a question asks for none). Incident + mechanics:
+`docs/rules-rationale/communication-contract.md §A message about how you are communicating`.
 
 ## The channel model
 
@@ -1266,6 +1417,16 @@ task (mt#3137); that risk didn't apply here — PLANNING is legal in both state 
 taxonomy, full before/after pair, and the escalation budget (2 principal flags/14 days →
 log-only detector): `docs/rules-rationale/communication-contract.md §Register of delivery`.
 
+## The terminal actionables block — interim (mt#4443)
+
+One marked terminal section (rule + heading) may close a report, restating — not replacing — the
+body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
+when nothing is actionable; marked position is not burial (§Anti-patterns).
+
+Interim — `mt#4439` builds the real primitive; 2+ buried-actionables reports in 14 days → record
+on `mt#4439`. `mem#664`'s six prior fixes are engaged, not dismissed:
+`docs/rules-rationale/communication-contract.md §The terminal actionables block`.
+
 ## Altitude register (RFC Phase 2)
 
 The Tier-1 contract above defines what a turn-end report *contains*; the **register** selects
@@ -1318,12 +1479,8 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-Also pass `forceImmediate: true`, but understand it as a **separate, independent** setting: the
-two fields do different jobs and neither gates the other. `severity` controls whether the
-principal is NOTIFIED; `forceImmediate` controls whether the ask waits for the next service
-window before landing in the inbox. A severity ask without `forceImmediate` still notifies
-immediately — you just get an inbox entry that is queued when the principal goes looking for it.
-Set both: the notification should not lead to an ask that is not there yet.
+**`forceImmediate` is a stored no-op** — every ask lands in the inbox at creation. It is still
+accepted, so a call passing it does not fail.
 
 **What the substrate guarantees**, so you neither repeat nor second-guess it: exactly one
 notification per ask (the claim is a conditional write, so a repeat create or a later edit cannot
@@ -1335,15 +1492,8 @@ failure never fails ask creation — the ask is the decision record.
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
 inbox.
 
-**The marker now ROUTES, not just notifies (mt#3851).** This paragraph used to warn that marking
-a non-operator-routed ask is inert — the notification fires only for operator-routed asks. That
-warning described a defect, not a design: `severity: "incident"` set a flag the router read to
-skip its policy phase and then ignored when picking a target, so five of the seven kinds
-(`capability.escalate`, `stuck.unblock`, `information.retrieve`, `coordination.notify`,
-`quality.review`) went to a subagent / retriever / peer / reviewer and no human was ever reached
-— which is the opposite of what the marker is for. The router now forces `operator` + inbox for
-EVERY kind carrying the marker, so there is no longer such a thing as a marked-but-unroutable
-ask. Pick the kind that fits the question; the marker decides who sees it.
+**The marker ROUTES, not just notifies.** The router forces `operator` + inbox for every ask kind
+carrying it. Pick the kind that fits the question; the marker decides who sees it.
 
 **Dedupe carve-out — now the only transport judgment left to you.** When the principal is
 actively responding in the same conversation, a notification is redundant; omit the marker and
@@ -1352,9 +1502,8 @@ walked-away case. Do not omit it merely because the principal spoke recently —
 recurrence the last message was 39 minutes earlier, which is the walked-away case, not an active
 exchange.
 
-An ask on default routing (`serviceStrategy: deadline-bound`, `transport: inbox`) is not an
-escalation — it lands in the chat log and the inbox, both of which the principal has to go look
-at. Originating incidents: mt#3433 and mem#779 — a correctly diagnosed, correctly filed,
+An ask on default routing (`transport: inbox`) is not an escalation — it lands in the chat log
+and the inbox, both of which the principal has to go look at. Originating incidents: mt#3433 and mem#779 — a correctly diagnosed, correctly filed,
 correctly severity-reported incident still cost ~4h of avoidable downtime because no
 notification was sent. Full detail:
 `docs/rules-rationale/communication-contract.md §Severity transport binding`.
@@ -1409,7 +1558,7 @@ Full cross-reference index:
 
 # Compact Instructions
 
-When compacting, preserve: current task ID and the workspace session path (the `session_start` clone dir), file paths being edited, architectural decisions made in this conversation, test failure details, and the current plan. Drop: full tool outputs (keep summaries), resolved debugging steps, verbose error messages already fixed.
+When compacting, preserve: current task ID and the workspace session path (the `session_start` clone dir), file paths being edited, architectural decisions made in this conversation and the warrant each rests on (`claim-confidence.mdc`), test failure details, causes ruled out and what ruled them out, and the current plan. Drop: full tool outputs (keep summaries), debugging steps whose conclusion is now recorded outside the conversation, verbose error messages already fixed.
 
 # Decision Defaults
 
@@ -1428,6 +1577,17 @@ Check for Minsky's own answer before a generic (SE) default. Full detail:
   - **Stall threshold (status hasn't changed):** 5 days for active work, 10 days for lynchpin tracking
 
   SE: "2-week sprint, 30-day window." `feedback_threshold_grounding`.
+
+  **CEILING case — a different question, and observed cadence is the wrong answer to it.** The
+  rule above grounds a threshold in what typically happens. When the threshold is instead a
+  **ceiling over work whose own budget is caller-specified or declared elsewhere** — a transport
+  bound over a tool's `timeoutSeconds`, a wrapper timeout over an SDK's own, a queue TTL over a
+  job's declared deadline — the binding constraint is that budget's **declared MAXIMUM**. Read
+  it and derive the value from it; a measured typical is not evidence about a permitted extreme.
+  Corollary: a wrapper bound BELOW the inner layer's own timeout makes that inner timeout dead
+  code, and you get the wrapper's error instead of the inner layer's diagnosis. Incidents:
+  mt#4455 (a 600s shim bound over a tool accepting 1800s — correctly measured band, wrong
+  population), mem#1112 (the same shape over an SDK's retry budget, three days earlier).
 - **Time estimates**: asked for a time estimate → don't; use scope descriptors (files, LOC, task
   IDs). SE: "velocity-based estimation." `feedback_no_time_estimates`.
 - **Task overlap**: two tasks, same outcome → subsume (subset) or coordinate (independent). SE:
@@ -1496,9 +1656,20 @@ which is the growth the consolidation exists to stop.
 - **Generated-file edit** — edits to generated files. `MINSKY_FORCE_EDIT_GENERATED`.
 - **Branch-freshness** — commit/PR whose diff OVERLAPS main's new commits (mt#3484: ahead-count alone no longer blocks; a failed overlap probe fails closed). `MINSKY_SKIP_FRESHNESS`.
 - **Bundle-boot smoke** — merge w/o smoke pass. `MINSKY_SKIP_BUNDLE_SMOKE`.
+- **typecheck-infra red** (mt#4950) — a merge whose HEAD has `typecheck-infra` CONCLUDED
+  non-success. Same file and the same shared `check-runs` response as bundle-boot smoke, one
+  check name over, and **deliberately narrower than it**: it denies ONLY on an explicit
+  non-success conclusion — absent, pending and an unparseable API response all PASS, where the
+  bundle gate denies on all four. The measured finding was PRs merging over a RED check
+  (`infra/` silently untypechecked), not a webhook miss, so denying on absence would add a
+  merge-stopper for a failure this never measured. A red X here means NO COVERAGE rather than a
+  type error — the job dies in `pulumi install` before `tsgo` runs — and the denial says so,
+  because the job name implies the opposite. Branch protection would be the more general home
+  (`evaluateRequiredChecksStatus` already reads it) and is NOT used: `forge_branch_protection_get`
+  returns `Resource not accessible by integration` for the App token. `MINSKY_SKIP_TYPECHECK_INFRA`.
 - **Required-checks** — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
 - **Merge-review REQUEST_CHANGES override** — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
-- **Execution-evidence** — new tests/scripts w/o evid (BLOCKS). `[unverified-tests]`. Four log-only calibration surfaces ride along, each with its own override: per-AT `MINSKY_SKIP_AT_COVERAGE`, per-criterion `MINSKY_SKIP_SC_COVERAGE`, test-first `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (mt#3244 — a bugfix-shaped PR MODIFYING an existing test must record a negative control: the test observed FAILING pre-fix), and render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (mt#2421 — a PR touching a user-facing render path should carry a URL or image the principal can open; trigger is test-INDEPENDENT, because mt#3810 shipped an unlooked-at render WITH passing happy-dom tests). The blocking floor covers `.test.tsx`/`.spec.tsx` as of mt#3868 — until then `isTestFile` matched `.ts` only, so none of the 92 cockpit-web test files could reach it. Measured before widening over 699 merged PRs in the prior 60 days: 23 newly in scope, of which **2** would newly have been denied (PRs #2339 and #2253, both lacking the evidence block). 21 of 23 already carried it, which is why this shipped straight to blocking rather than calibration-first.
+- **Execution-evidence** — new tests/scripts w/o evid (BLOCKS). `[unverified-tests]`. Five log-only calibration surfaces ride along. Four have their own override; the fifth, consumer-account (mt#4493), deliberately has NONE — a log-only surface has no decision to bypass, and minting a 100th `MINSKY_*` name is what ADR-028 D3 exists to stop, so `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge` covers it. It fires when a diff REMOVES a signal-producing call (`process.exit(`, `.emit(`, `.close(`, a state-file write) under `src`/`packages`/`cockpit-tray` and the body carries no `Consumer account:` section naming what consumed it and what replaces it; the finding is the missing account, never the removal, which is often right. The only surface reading diff HUNKS rather than the file list, so it alone makes a second `gh api` call — prefiltered to PRs touching a scanned root. `scripts/` is out: a one-shot script's exit is its own status code, supervised by nobody. The four with overrides: per-AT `MINSKY_SKIP_AT_COVERAGE`, per-criterion `MINSKY_SKIP_SC_COVERAGE`, test-first `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (mt#3244 — a bugfix-shaped PR MODIFYING an existing test must record a negative control: the test observed FAILING pre-fix), and render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (mt#2421 — a PR touching a user-facing render path should carry a URL or image the principal can open; trigger is test-INDEPENDENT, because mt#3810 shipped an unlooked-at render WITH passing happy-dom tests). The blocking floor covers `.test.tsx`/`.spec.tsx` as of mt#3868 — until then `isTestFile` matched `.ts` only, so none of the 92 cockpit-web test files could reach it. Measured before widening over 699 merged PRs in the prior 60 days: 23 newly in scope, of which **2** would newly have been denied (PRs #2339 and #2253, both lacking the evidence block). 21 of 23 already carried it, which is why this shipped straight to blocking rather than calibration-first.
 - **Deploy-verification** — deploy-surface w/o commit; tray usability-claim. `[no-deploy-impact]`; `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
 - **Growth-justification** — CLAUDE.md aggregate growth w/o justif; also denies a PR pushing a rule past the 15K per-rule ceiling (mt#3676; pre-commit now bills only a commit that STAGES that rule). `MINSKY_SKIP_SIZE_JUSTIFICATION`.
 - **Pre-commit steps** — NUL/conflict-marker/workspace-COPY/deploy-domain/immutable+collision/fast-tests/migration-guard/duplicate-generated-content/adr-numbering-collision. `MINSKY_SKIP_*`.
@@ -1509,6 +1680,7 @@ which is the growth the consolidation exists to stop.
   indistinguishable. In Markdown-family files an isolated marker inside a fenced block is exempt so
   docs can quote one, but a COMPLETE block fires even fenced.
   `MINSKY_SKIP_CONFLICT_MARKER_CHECK`.
+- **Doc task-ID** (mt#5268) — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`, with no document-type exclusions. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
 - **False `[no-deploy-impact]` claim** (mt#4397) — a COMMIT-MSG hook, not pre-commit: git gives the
   message only to `commit-msg`, which also runs AFTER the regeneration-and-re-stage steps, so the
   staged set it reads is the one that ships. Denies when the message asserts the tag and
@@ -1526,7 +1698,14 @@ which is the growth the consolidation exists to stop.
   is fine.
   Do NOT answer it with a redaction filter (`terminal-command-best-practices.mdc`). Narrowed
   mt#3703 — a grep PATTERN is no longer read as a path, and the generic `credential|secret`
-  name match no longer fires on a source file (`.ts`/`.js`). Widened mt#4159 — `.mcp.json` joined
+  name match no longer fires on a source file (`.ts`/`.js`). Narrowed again mt#4581 — nor on the
+  DIRECTORY holding it, since that rescue keys on the FILE's extension and a directory argument has
+  none. A token now escapes when it is a REPO-RELATIVE path rooted at
+  `src`/`packages`/`scripts`/`services` (anchored at the start, `./` tolerated) AND carries no data
+  extension; the second half is load-bearing — a root-prefix test alone would newly permit
+  `packages/domain/src/secrets/prod.yaml`. Anchoring is deliberate: matching such a segment
+  ANYWHERE would carve out `/var/secrets/services/credentials`. Residuals, both denying:
+  `docs/credentials/` and an ABSOLUTE path into repo source. Widened mt#4159 — `.mcp.json` joined
   the explicit list, and its admission criterion is now "reading the file EMITS a credential",
   not "holding secrets is the file's whole purpose"; the old phrasing excluded `.npmrc` and
   `.netrc`, which were already on the list, and is why `.mcp.json` was never considered.
@@ -1541,7 +1720,13 @@ which is the growth the consolidation exists to stop.
   process passed as an argument lands in the output even though the command names no secret and
   no path. Keyed on the COLUMN, and PIPELINE-scoped: a listing whose pipeline ends in a counting
   sink (`| grep -c`, `| grep -q`, `| wc -l`) renders no row and is permitted, because that is
-  the safe form the rule teaches. `MINSKY_ALLOW_SECRET_FILE_READ` covers all three checks.
+  the safe form the rule teaches. Extended mt#4570 with a FOURTH check: a vendor CLI whose
+  ordinary output is every env var WITH its value (`railway variable`/`variables`, bare or
+  `list`/`ls`, in every flag form — `--json` and `-k`/`--kv` both document that they render raw
+  values, and there is no keys-only flag). Keyed on the value-dumping SUBCOMMAND, so `railway
+  status`/`whoami`/`logs` stay allowed, and PIPELINE-scoped like the third: a key-projecting
+  stage (`| jq -r 'keys[]'`) or a counting sink permits it. Same matcher class again, so no new
+  guard and no calibration ladder. `MINSKY_ALLOW_SECRET_FILE_READ` covers all four checks.
 - **Concurrent bulk-mutation** (mt#4055) — invoking a `scripts/*.ts` with an execute-class flag
   (`--execute`/`--apply`) while another process is already running that same script. Denies with
   the other PID and its elapsed time. Keys on the CONCURRENCY, not on a curated list of dangerous
@@ -1565,11 +1750,39 @@ which is the growth the consolidation exists to stop.
   can't discriminate at the distances real duplicates sit at (mem#819). Closes the bypass where
   `/create-task` Step 1a is skipped by calling the tool directly.
   `MINSKY_SKIP_DUPLICATE_RECORD`.
-- **Bind/advance spec-read** — status/session op w/o spec-read. `MINSKY_SKIP_SPEC_READ_CHECK`.
+- **Bind/advance spec-read** — status/session op w/o spec-read. Same guard ADVISES (never denies) on `asks_create`/`asks_edit` naming a task whose spec this session never opened (mt#4551) — an ask recommends rather than acts, and denying one can strand an escalation. `MINSKY_SKIP_SPEC_READ_CHECK` covers both legs.
 - **Subagent merge capability** — subagent merge w/o grant. `MINSKY_SKIP_MERGE_GRANT_CHECK`.
 - **Ask-permission bridge** — approved-Ask → allow. none.
 - **Dispatch-intent write gate** — writes under read-only intent. none.
 - **Nested-fork dispatch** — undeclared nested fork. `MINSKY_ALLOW_NESTED_FORK`.
+
+## Adding a hook module: the registries it obliges (mt#4508)
+
+One new `.minsky/hooks/<name>.ts` obliges several registries, and they fail at DIFFERENT gates —
+so an author who fixes them one at a time learns the count by exhausting it. mt#4494 hit four
+across three separate signals; mem#1206 records the full sequence.
+
+- `.claude/settings.json` — registration (or `GUARD_REGISTRY`, for a dispatcher-routed guard).
+- `packages/domain/src/rules/enforcement-mapping.ts` — `ENFORCEMENT_MAPPINGS` if it DENIES, else
+  `NON_ENFORCEMENT_CLAUDE_HOOKS` with a non-empty reason. Pre-commit (mt#4367).
+- `interceptor-descriptions.ts` — description + failureClasses + provenance + stratum.
+- `interceptor-coordinates.ts` — required for every DESCRIBED interceptor, so describing a module
+  CREATES this obligation.
+- `docs/architecture/hook-module-inventory.md` — a classified row plus the count bumps.
+
+**The fast gate now selects the tree's census tests for any `.minsky/hooks/` change (mt#4508).**
+`hook-module-inventory.test.ts` fires on the mere ADDITION of a module; `interceptor-coordinates.test.ts`
+fires a step later, once it is described. Before mt#4508 a new module selected ZERO related tests, so
+every local check passed and the first signal was full CI on an already-approved PR. Check with
+`bun scripts/run-related-tests.ts .minsky/hooks/<name>.ts`.
+
+**mt#4521 then closed the general case:** the selector's graph scope is now `GRAPH_ROOTS`
+(`ROOTS` + `./.minsky/hooks`), separate from the runner's `ROOTS`, so a hooks change selects its
+real IMPORTERS too — not just its sibling and the two census tests.
+
+Still true, and narrowed rather than retired: `ROOTS` deliberately still excludes the tree, so the
+pre-PUSH gated runner cannot execute it — run `bun run test:hooks` before pushing a hook change,
+for the residue no edge reaches (mem#1206).
 
 # Design Principle: Humility
 
@@ -1597,7 +1810,70 @@ of is not evidence, it is an argument. Present the full, uncropped artifact at a
 viewport and let the principal judge, without an accompanying verdict.
 
 Objective defects in that same render ARE yours to catch and to state. The split: what is BROKEN
-is yours; whether it LOOKS RIGHT is theirs.
+is yours; whether it LOOKS RIGHT is theirs. The same split over a cost figure is the section below.
+
+### Cost is yours to measure; affordability is not yours to judge
+
+One axis over: what a thing COSTS is yours; whether it is AFFORDABLE is theirs. **Measuring is
+agent work** — rates, volumes, call counts, the arithmetic, the sensitivity to assumptions.
+**Deciding whether it is worth paying is the principal's.** The failure is never a sentence asking
+to be noticed; it is a **trailing clause on the measurement**: "…which is negligible", "…so cost
+isn't the constraint", "…effectively free", "…self-financing", "…well within budget". Delete the
+clause, keep the number. Note the direction — it is always "that's cheap", never "that's
+expensive", because an agent proposing work has an interest in its cost reading as affordable.
+
+Correct shape: the figure, its assumptions, and its sensitivity, then stop — *"$100/month, assuming
+~2,000 input tokens per call; ±50% on that moves it to $50–$150."* Compare only to another MEASURED
+figure ("~1/6th of the reviewer's current bill"), never to a threshold you invented. When any
+trigger below fires, surface the cost with the decision it bears on and ask; do not pre-resolve it.
+**A relayed verdict is still a verdict** — an advisor saying "self-financing" is that agent's
+judgment, and repeating it unmarked adopts it (`claim-confidence.mdc §A relayed claim is never
+verified`).
+
+This does not weaken `communication-contract.mdc §Judgment calls are load-bearing`: that governs a
+call you HAD to make and must surface; this governs one that was never yours. Reservation:
+`principal-context.mdc §Decisions Eugene reserves` (vendor commitments), applied to spend at
+mem#625. Incidents: mt#4564 (2026-08-25), mt#5019 (2026-09-05).
+
+#### When to ask: enumerated triggers, because "decision-relevant" is self-assessed
+
+This clause used to read *"when the cost is decision-relevant, ask."* **That is a predicate the
+agent about to overspend evaluates about itself**, and it fails the way
+`communication-contract.mdc §Severity pierces the register` already says its own predicate fails:
+*"severity is not agent self-assessed."* Neither is this. **Ask when ANY of these holds, whatever
+your reading of relevance:**
+
+- **(a) A non-metered path may cover the same work** — a subscription, an already-paid plan, an
+  in-repo gateway. **Look before you bill**, and ask when the look finds one. Having looked and
+  found none is a passing answer; not having looked is not. Check at decision time rather than
+  trusting what is written here or in a memory — a vendor's billing terms change, and this rule
+  cannot track them.
+- **(b) The spend follows from a design choice YOU made**, rather than one the task specified. The
+  task asked for an outcome; the price tag on the means is yours, and so is surfacing it.
+- **(c) The spend is avoidable by accepting a documented residual** — a limitation the artifact
+  already has somewhere to record. If the free version of the work ships with one more line in a
+  known-limitations list, that is a trade the principal makes.
+
+**Zero marginal cost is a different KIND of cost, not a smaller one.** Work absorbed by a plan
+already paid for and work that mints a new charge are not two points on one scale — so "$8 is
+small" answers the wrong question when the alternative is $0. Say which kind before you say how
+much.
+
+**Write the purchase sentence, both halves.** A price with no benefit beside it can only be felt,
+and small numbers feel affordable: *"$X buys <this>; $0 buys <that>."* Write both and the sentence
+often answers itself — in mt#5019's case the metered path bought one documented residual in place
+of another, which is not something a price alone would have shown.
+
+**Consent to an OUTCOME is not consent to a MEANS with a price.** *"The principal proposed this
+task"* authorizes the result, not a resource commitment they never saw — the same split
+`/plan-task` draws when it says selecting an option endorses its LABEL, not a side-commitment
+buried in the preview text. If the price was not in what they agreed to, their agreement does not
+cover it.
+
+**Standing preference, stated by the principal twice:** *"use the subscription if possible"*
+(2026-07-13, mem#618) and *"you really should have been using the Claude subscription"*
+(2026-09-05). Prefer the non-metered path; when only the metered one is available, that is the
+choice to surface.
 
 ## Escalation packaging
 
@@ -1632,7 +1908,7 @@ The two checklists that enforce this — content (does it carry what a decision 
 - `git-safety` — destructive git operations (reset --hard, push --force, etc.) require the `git-safety` skill; ESLint `custom/no-unsafe-git-exec` backs it structurally
 - `json-parsing` — use `jq`, never `grep`/`awk`/`sed`, when parsing or filtering JSON command output
 - `ai-linter-autofix-guideline` — don't spend cycles hand-perfecting formatting the linter autofixes
-- `no-dynamic-imports` — prefer static imports; `eslint.config.js`'s `allowDynamicImports:false` enforces this mechanically
+- `no-dynamic-imports` — prefer static imports. **Discipline-tier: nothing lints this** (mt#4523). There is no `no-dynamic-imports` ESLint rule; `allowDynamicImports` is an option on `custom/no-real-fs-in-tests`, scoped to test files. A general rule is not viable at ~1,425 `await import(` sites across ~375 production files, because a dynamic import is often the correct construct — the tractable shape is a decidable SUBSET, as mt#2456 does for imports escaping a package boundary
 
 # Key Workflows (via skills)
 
@@ -1657,10 +1933,24 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
 
 **Auto-walked transitions** (chain forward unless an explicit halt condition holds):
 
-- `/create-task` → `/plan-task` when the task was filed as **incident response** — a problem the
-  user reported in the live conversation, or one discovered during this conversation's work
-  (mt#2689). Filing the task is not the deliverable; the fix is. Background/tracking tasks filed
-  for later by design are exempt — say so explicitly when stopping there.
+- `/create-task` → `/plan-task` when the task was filed as **incident response** AND the response
+  was not scoped to filing (mt#2689, narrowed mt#3784). **Where the problem was raised does not
+  settle the second half** — this line read "a problem the user reported in the live conversation,
+  or one discovered during this conversation's work … filing is not the deliverable" and welded a
+  trigger to a conclusion. Read the verb aimed at YOU, not the verb inside the artifact: "file a
+  task to investigate X" makes investigation the task's CONTENT and filing your whole deliverable.
+  Three exemptions — name which when you stop:
+  - **Filed for later by design** — a background/tracking task.
+  - **Request-scope** — the instruction was to file it ("file a task to…", "make a task for…",
+    "track this"). No deferral language is needed for this to hold.
+  - **Incidental discovery** — a DIFFERENT task is this conversation's active thread and you found
+    this while working it. Default here is *keep working the primary thread and surface the filed
+    items at the close for routing* (`communication-contract.mdc §The terminal actionables block`),
+    NOT walk and not a bare stop. Walk only if it blocks the current deliverable's correctness or
+    would recur in this session's remaining work — a prose/doc fix meets neither.
+
+  Conversely, an ask answered in this conversation that authorized the work is evidence to WALK:
+  its "file tasks for X" phrasing names the record-keeping step, not a scope ceiling.
 - `/plan-task` → `/implement-task` on successful gate-pass (READY transition)
 - `/implement-task` §8 → §9 internally (PR created → drive to convergence)
 - `/implement-task` §9 reviewer-bot APPROVED → `session_pr_merge` (atomic DONE)
@@ -1756,7 +2046,8 @@ execution`, principal-level decisions stay with Eugene:
 - Architectural moves that affect customer experience or product surface
 - Authorization for shared / production state changes
 - Scope changes to in-flight work
-- Vendor commitments (signup actions, paid plan upgrades)
+- Vendor commitments (signup actions, paid plan upgrades) — for the spend judgment behind one,
+  see `humility.mdc §Cost is yours to measure; affordability is not yours to judge`
 - **Framework choices** when stakes are principal-level
 - Preferences that set a **durable default** — the default model, a standing tool or format
   choice, anything a later turn inherits. A ONE-OFF preference call is the agent's: make it and
@@ -1799,7 +2090,7 @@ Three tiers decide whether a term gets a gloss:
    nothing; an unglossed gap stalls the reader mid-sentence and charges an attention tax
    without consent.
 
-**Confirmed gaps — gloss on first use:** `Mach-O`, `strings(1)` (2026-08-18).
+**Confirmed gaps — gloss on first use:** `Mach-O`, `strings(1)` (2026-08-18); `CSCW` (2026-08-22).
 
 **When a term's status matters and you cannot settle it, ask him — the model is not only
 something to consult, it is something to update.** He is a party with state you can query, not
@@ -1885,6 +2176,8 @@ When spawning subagents, use the appropriate model and type:
 
 **Capacity:** Subagents have limited context/tool budgets with no graceful degradation. Scope to 8–12 files per wave. Instruct to commit incrementally. For multi-phase work, use subtasks (`tasks_create` with `parent`). If a subagent returns incomplete work, check session `git diff`/`git status` and finish from main agent.
 
+**Bandwidth: dispatch CONTAINS a search's re-upload tail (mt#3842).** A result added to the parent at request *i* of an *N*-request session is re-sent (N − i) times — a 100 KB read early in a median 234-request session costs 22.8 MB, because caching prices the unchanged prefix rather than exempting it from transmission. Delegated, it is re-uploaded only inside a transcript that ends. Measured over 683 subagent transcripts: **10,728 Mtok contained, median 3,557-byte return.** So **dispatch exploratory or search-heavy work instead of reading widely in the parent** — the same direction mem#584's attention argument points. Containment, not free work: the subagent pays its own re-uploads at its own smaller N. Curve, compaction threshold, and the refuted quadratic: `docs/context-bandwidth.md`.
+
 **Continuation.** `SendMessage` resumes a **COMPLETED** subagent from transcript with full context — prefer it over a fresh dispatch for review-fix rounds (validated `mt#2578`; memory `6038c0a1`, whose own "pending" rule-text-correction note is stale as of mt#2865 — this citation applies it). Messaging a still-RUNNING agent ALSO works (verified mt#3128; mem#699): delivery lands at its next tool round and it STEERS, not just informs — course-correct by messaging rather than kill + re-dispatch, redirecting REMAINING work (already-executed steps can't be undone). Mid-flight steering is a recovery path, not a substitute for a well-specified initial dispatch. Full mechanics: `docs/rules-rationale/subagent-routing.md §Continuation`.
 
 **Never fork for bounded lookups from an active implementation context (mt#2865).** A `fork`
@@ -1929,17 +2222,21 @@ Task lifecycle transitions are owned by per-phase skills: `/plan-task` (planning
 three-way overload of "session". Stage-1 convention — NEW code, docs, UI copy only; does NOT
 rename the existing `session_*` tool/API surface (stage 2, mt#2527, separately scheduled).
 
-## The three senses
+## The four senses
 
 | Term (use this) | What it names | Old/ecosystem name | Example surface |
 | --- | --- | --- | --- |
 | **workspace** | The Minsky per-task isolated git-clone + branch (`SessionRecord`, `~/.local/state/minsky/sessions/`, ~59 `session_*` tools) | "session" | cockpit `/agents/:id` detail page (workspace-session id-space) |
 | **conversation** | A harness chat (Claude Code conversation UUID, `agent_session_id`, transcripts, `claude --resume`) | "session" (ecosystem-dominant term) | cockpit `/conversation/:id`, `transcripts_*` MCP tools |
-| **transport session** | The MCP client↔server connection (`Mcp-Session-Id`) | "session" (MCP-spec term) | disconnect tracker, `processRole` |
+| **drive** (noun decided 2026-09-11 — ask#11428, ask#12011) | Cockpit subject-surface that spawns/reconnects a harness process across a series of conversations (`DrivenSessionRecord`) | none — new sense | driven-session host |
+| **transport session** — legacy artifact, do not propagate; frozen pending mt#4608 | The MCP client↔server connection (`Mcp-Session-Id`); spec referent retired 2026-07-28 | "session" (MCP-spec term, pre-2026-07-28) | disconnect tracker, `processRole` |
 
-Use **workspace** and **conversation** in new prose, comments, variable/type names, and UI copy.
-Reserve bare **session** for the MCP-transport sense only — the one place it's the authoritative
-external-spec term (`Mcp-Session-Id`) with no better word.
+Use **workspace**, **conversation**, and **drive** in new prose, comments,
+variable/type names, and UI copy. Bare **session** is not a Minsky vocabulary word for any sense
+— it survives only as quoted foreign vocabulary, at four boundaries: harness field names
+(`agent_session_id`, stream-json `session_id`), the frozen `minsky://session/<uuid>` deeplink URI
+type, historical migrations, and the frozen MCP transport artifact (`mcp-session-id` header
+handling, the `McpSessionId` brand — disposition: mt#4608). See ADR-022 §Amendment (2026-09-04).
 
 ## What this rule does NOT change (stage 2 scope, mt#2527)
 
@@ -1969,7 +2266,9 @@ sense it shows, not blend the words.
 
 `docs/architecture/adr-022-session-vs-conversation-terminology.md` · `cockpit-deeplinks.mdc` (the
 `session` URI-type/route divergence this generalizes) · mt#2522 (epic) · mt#2686 (this rule's
-origin) · mt#2527 (stage 2). Full index: `docs/rules-rationale/terminology-workspace-conversation.md`.
+origin) · mt#2527 (stage 2) · mt#4838 (2026-09-04 amendment: transport row retired, drive row
+added) · ask#11428 / ask#12011 (the drive's noun, decided 2026-09-11 as "drive"). Full index:
+`docs/rules-rationale/terminology-workspace-conversation.md`.
 
 # User Preferences
 
@@ -2040,13 +2339,14 @@ Incidents, worked examples, and extended rationale live in
 - **Probe before claiming a shared resource (mt#1965 → mt#1990).** Before recommending or taking action on a shared resource — a task, a branch, a deployed environment, a PR — probe for active claims by other actors. A status of `READY`, an empty PR-list filter, or any other "looks unclaimed" surface only means "no claim is currently visible to me" — not "nobody is working on it." Agents mid-planning or about-to-start surface on no single status read.
 
   **Canonical probe sequence** (run in order; first hit indicates a collision):
-  0. **Presence probe (mt#2562)** — `mcp__minsky__tasks_claims_list taskId:"mt#<id>"` is the cheapest first check: it returns live task-grain presence claims. Treat it as a **signal, not proof** — confirm any hit with probes 1–4. It says *when* to do the forensics, never *who* holds the task: an unfamiliar `actorId` may be your own, and an empty result is "no claim visible," not "nobody." How to read each output without over-reading it: `docs/rules-rationale/user-preferences.md §Reading the presence probe`.
+  0. **Presence probe (mt#2562)** — `mcp__minsky__tasks_claims_list taskId:"mt#<id>"` is the cheapest first check: it returns live task-grain presence claims. Treat it as a **signal, not proof** — confirm any hit with probes 1–4. It says *when* to do the forensics, never *who* holds the task: an unfamiliar `actorId` may be your own, and an empty result is "no claim visible," not "nobody." Since mt#5326 only a write claims: reading or previewing a task does not, nor does a conversation-attributed filer's spec edit just after `tasks_create`. How to read each output without over-reading it: `docs/rules-rationale/user-preferences.md §Reading the presence probe`.
      - **PRECEDENCE when signals disagree: a fresh claim outranks a stale transcript.** A claim says a PROCESS IS RUNNING; the id only labels WHO IT THINKS IT IS, which is what goes stale. So a transcript's mtime tests whether the ID IS TRUSTWORTHY, never whether a peer EXISTS: **an unconfirmable id means "unknown actor", never "no actor."** Redispatching on one is the mt#3086/mt#3958 double-dispatch (mt#3812: refused 2026-08-10, peer then finished the work).
      - **One named cause, not the class (mt#3958):** a dispatched subagent writes to `<session-dir>/subagents/agent-<id>.jsonl`, not the parent's transcript — look there, or message it. An instance of the precedence, which also covers the causes nobody has hit.
-  1. **Task-status state-change check** — if the task's status changed without my action since session start (e.g., PLANNING → READY mid-session), another actor is in the task graph. Identify them before recommending the next step.
+     - **Measured, and it misreads in BOTH directions.** The mtime check cannot separate "stale id stamped by a live caller" from "genuinely dead sibling" (mem#952), and a claim can carry ANOTHER conversation's id for YOUR OWN read (mem#1231, measured under control 2026-08-24). So it can hide a peer AND invent one.
+  1. **Task-event ledger — the one probe that ANSWERS instead of signalling.** `mcp__minsky__events_list relatedTaskId:"mt#<id>"`. A `session.started` row, or a `task.status_changed` row you did not cause, is **positive evidence of another actor** — it carries the session id and the timestamp, so there is nothing to interpret. **Run it before the transcript check above.** It settles what probes 0/2 only suggest because it is keyed to the TASK and written by the backend: alone among these probes it does not depend on a proxy correctly naming itself (mt#3889 / mt#3900 / mt#4440 are three tasks spent repairing that axis). **Coverage bound, measured (mt#4494):** `tasks_create` emits no event, so a freshly-filed task returns `[]`. More importantly, `task.status_changed` comes almost entirely from EXPLICIT `tasks_status_set` calls — over ~2.5 months, TODO→PLANNING 1480 and PLANNING→READY 1372, against only **36** READY→IN-PROGRESS for **1194** `session.started` rows. So the IMPLICIT lifecycle transitions (session start, PR create, merge) are nearly invisible here, and **`session.started` is the load-bearing row**: an agent mid-implementation may have changed no status at all. Silence means "no lifecycle activity recorded", never "no peer".
   2. **Session probe** — `mcp__minsky__session_list` (filter by task if supported) to see if any agent has an open session bound to the task.
-  3. **PR probe** — `mcp__github__list_pull_requests` with `head:"task/mt-<id>"` or branch-name pattern matching.
-  4. **Recent-activity probe** — `mcp__minsky__git_log --grep="mt#<id>" --since="24 hours ago"` for commits by other actors.
+  3. **PR probe — LAGGING** — `mcp__github__list_pull_requests` with `head:"task/mt-<id>"` or branch-name pattern matching. A clean result is consistent with a peer who has started and not yet pushed: silence, not absence.
+  4. **Recent-activity probe — LAGGING** — `mcp__minsky__git_log --grep="mt#<id>" --since="24 hours ago"` for commits by other actors. Same bound as 3 — it can only see a peer that has already produced output.
 
   **If a probe returns "another actor is here"**, do NOT recommend the same action. Surface the collision (which actor, what evidence) to the principal; let them resolve who continues.
 
@@ -2121,10 +2421,12 @@ Full rationale, family kinship, and origin incident: `docs/rules-rationale/work-
 
 ## Temporary mechanism budget
 
-When a memory entry, skill, doc, or comment encodes a mechanism as **"temporary," "escape hatch," "workaround," "interim,"** or **"until X ships,"** it MUST cite both:
+When a memory entry, skill, rule, spec, or code comment encodes a mechanism as **"temporary," "escape hatch," "workaround," "interim,"** or **"until X ships,"** it MUST cite both:
 
 1. A **tracking task** (the structural fix that retires the mechanism), AND
 2. An **escalation threshold** — a count, time window, or both — at which the mechanism's continued use indicates the temporary framing has failed.
+
+Reader-facing docs (READMEs, `DEPLOY.md`, `docs/**`) carry no task IDs: they state the limitation plainly ("not handled yet: …") and the task system holds the tracking link.
 
 When the threshold is exceeded, surface a reprioritization prompt (escalation packaging per `humility.mdc`) rather than continuing to apply the workaround silently. Memory describing the world is not a substitute for memory acting on it: an "escape hatch fires once a quarter" memory and an "escape hatch fires daily" memory have the same shape unless the budget is encoded.
 
@@ -2159,10 +2461,11 @@ How to apply: `docs/rules-rationale/work-completion.md §Recovery layer spec dis
 
 When a task spec introduces an **event-driven or polling mechanism** — webhook handler, scheduled job, cron, sweeper, watcher, poller — it MUST name the **concrete invocation path**: what starts it, what calls it, how it is wired in.
 
-These fail silently in two shapes, identical from outside: the feature exists, its tests pass, it produces nothing.
+These fail silently in three shapes. The first two are identical from outside: the feature exists, its tests pass, it produces nothing. The third inverts them — the mechanism was working, and a change stops it.
 
 - **Nothing calls it.** No scheduler, no registration, no production callsite — or the only caller is a stub (mt#1618).
 - **It runs; a dependency inside it is dead.** The failure is caught and converted into the same value a legitimately empty result produces — no missing caller to grep for, no error to find (mt#3019, mt#3046).
+- **The change REMOVES the signal a consumer depended on.** The inverse of the first shape, and invisible to it: nothing new is uninvoked — an existing invoker is deleted, or newly guarded so it stops running. A process exit, an emitted event, a closed connection, a state file another process polls: each is rarely only cleanup, and something downstream is usually watching for it. So when a design stops a behavior, enumerate what CONSUMED it before calling the design complete (mt#4493).
 
 **Trigger keywords:** "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler". Never swallow a dependency failure into a "nothing to do" value — log the actual error.
 

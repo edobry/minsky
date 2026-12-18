@@ -70,8 +70,9 @@ import {
   recordFindings,
   type FindingRecordInput,
 } from "../src/findings";
+import { MINSKY_REVIEWER_BOT_LOGIN } from "../src/prior-review-summary";
 
-const BOT_LOGIN = "minsky-reviewer[bot]";
+const BOT_LOGIN = MINSKY_REVIEWER_BOT_LOGIN;
 
 /** Batch size for the --execute insert path — keeps individual statements bounded. */
 const INSERT_BATCH_SIZE = 500;

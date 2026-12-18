@@ -281,9 +281,22 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
     // TRUE, unlike the phrase-keyed sibling: the whole signal is the turn's
     // tool calls, which live only in the transcript.
     needsTranscript: true,
-    // Measured, not estimated: 470 chars for the one-task canary below; the
-    // MAX_LISTED_IDS cap bounds the multi-task case at ~600. See that
-    // constant's docblock for why the cap exists.
+    // Measured, not estimated — and re-measured at mt#3784's restructure, which
+    // is when the old number here turned out to have drifted: it read "470 chars
+    // for the one-task canary" against an actual 519, because the canary below
+    // poses ONE task and no primary thread, so it never renders the id-list cap
+    // or the longer branch. That is the under-posing `guard-feedback-authoring`
+    // §"When you add a branch" warns about, and it is why `worstCaseCanary`
+    // below now exists: without it this ceiling was enforced against the SHORT
+    // pose and bounded nothing.
+    //
+    // Current renders, saturated on every axis at once:
+    //   - open branch (no primary thread detected), 4+ ids: 604  ← the worst case
+    //   - primary-thread branch, 4+ ids:                   466
+    //   - one-task open branch (the ordinary canary):      563
+    // The restructure ADDED a branch and still came in under the existing 620,
+    // so the ceiling is unchanged. The 76% branch got shorter (466 vs the old
+    // text's 560), so expected per-fire cost fell to ~499.
     attentionCost: { denialMessageSizeChars: 620, optionCount: 2 },
     canary: {
       input: {
@@ -327,6 +340,62 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
       setup: async () => {
         const store = await import("./turn-end-scan-store");
         store.clearFlagged("mt3536-unwalked-task-canary");
+      },
+    },
+    // mt#3784 — the SATURATING input, posed on EVERY axis at once rather than
+    // the one that changed. Two axes now exist and they interact: FOUR mints so
+    // the id list hits `MAX_LISTED_IDS` AND renders the "…and N more" line, and
+    // NO primary-thread call anywhere in the transcript, which selects the
+    // LONGER of the two directive branches. Posing only the branch would render
+    // 466 and posing only the id cap would still render the short branch —
+    // either alone measures a bound that does not exist.
+    //
+    // The absence is the load-bearing part of this fixture, so do not "fix" it
+    // by adding a session_start for realism: that flips it to the primary-thread
+    // branch and silently converts the worst-case canary into a second ordinary
+    // one, which is the exact failure `worstCaseCanary` was added to prevent.
+    worstCaseCanary: {
+      input: {
+        session_id: "mt3784-unwalked-task-worst-case",
+        transcript_path: "/nonexistent/mt3784-worst-case.jsonl",
+        last_assistant_message: "Filed four follow-ups from the audit.",
+      },
+      transcriptLines: [
+        { type: "user", message: { role: "user", content: "audit the ingest path" } },
+        ...[0, 1, 2, 3].flatMap((i) => [
+          {
+            type: "assistant",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: `toolu_mt3784_worst_${i}`,
+                  name: "mcp__minsky__tasks_create",
+                  input: { title: `Audit follow-up ${i}` },
+                },
+              ],
+            },
+          },
+          {
+            type: "user",
+            message: {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: `toolu_mt3784_worst_${i}`,
+                  content: JSON.stringify({ success: true, taskId: `mt#99${90 + i}` }),
+                },
+              ],
+            },
+          },
+        ]),
+      ],
+      expects: "warn",
+      setup: async () => {
+        const store = await import("./turn-end-scan-store");
+        store.clearFlagged("mt3784-unwalked-task-worst-case");
       },
     },
   },
@@ -373,40 +442,26 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
       },
     },
   },
-  {
-    // mt#3653 — LOG-ONLY fourth Stop-event sibling: R5 of
-    // family:stop-at-handoff. `untaken-action` keys on a sign-off phrase,
-    // `unwalked-task` on a tasks_create MINT; this one keys on an
-    // evidence-WRITE — a `tasks_spec_patch` into a non-bound open task — with
-    // no discharge call in the same turn: the silent stop at a ripe decision,
-    // which mints nothing and says nothing, so both siblings are blind to it.
-    //
-    // Calibration-first: never emits `additionalContext`, so no attentionCost
-    // and no canary (the retrospective-completeness-detector precedent — a
-    // nominal attentionCost would distort the merged-context budget, which is
-    // derived by summing these annotations). Returns only a calibration
-    // record, plus a separate evaluation stream
-    // (.minsky/stop-at-decision-evaluations.jsonl, mt#3583 pattern). Full
-    // rationale, including the recorded ADR-031 deviation for the Stop-side
-    // tool-call read: the guard module's header.
-    name: "stop-at-decision-scan",
-    effects: [recorderEffect()],
-    tuningOwnership: "advisory",
-    event: "Stop",
-    module: () => import("./stop-at-decision-scan").then((m) => ({ run: m.run })),
-    // 8s, not the sibling 5s: this guard makes up to MAX_STATUS_READS (2)
-    // `minsky` CLI status reads at 2.5s timeout each (measured 1.64s live),
-    // and the reads must fit inside the guard budget with the transcript
-    // scan's share left over.
-    timeoutMs: 8000,
-    calibrationLog: "stop-at-decision",
-    denyCapable: false,
-    // TRUE: both the trigger (spec-patch tool calls) and the discharge check
-    // (asks_create/status-set/dispatch/Skill absence) live only in the
-    // transcript; only the recommendation-marker leg reads
-    // last_assistant_message.
-    needsTranscript: true,
-  },
+  // -------------------------------------------------------------------------
+  // mt#4978 — `stop-at-decision-scan` (mt#3653) was RETIRED here on 2026-09-04
+  // per ask#11629. It keyed on an evidence-WRITE (`tasks_spec_patch` into a
+  // non-bound open task) with no discharge call in the same turn — the third
+  // Stop-event sibling, blind spots of `untaken-action` (sign-off phrase) and
+  // `unwalked-task` (tasks_create mint).
+  //
+  // WHY IT WENT, so nobody re-derives the idea and rebuilds it. Its discharge
+  // check was a phrase list (`RECOMMENDATION_MARKERS`) over the turn's CLOSING
+  // MESSAGE. Three calibration windows and two corpus-derived widenings:
+  // 82% → 92% → ~85% false, and the last window suppressed ZERO of ten. A
+  // closing sentence's phrasing is open-vocabulary, so a marker list has
+  // nothing to converge on — the arms-race shape ADR-024 §Context names for a
+  // different detector family.
+  //
+  // The trigger half (an evidence-write into a decision-owning task) was never
+  // the problem and remains a real signal; anyone rebuilding this should key
+  // the DISCHARGE on structure rather than phrases, and read mt#4539's three
+  // windows first.
+  // -------------------------------------------------------------------------
   // -------------------------------------------------------------------------
   // mt#2708 — knowledge-acquisition detector (mt#2707 RFC's B proactive-
   // trigger half of the learn-capture primitive). Fires on in-task research
@@ -420,7 +475,8 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
   // SessionEnd has no guards wired through this registry — the repo's one
   // SessionEnd hook is wired directly in settings.json, outside the
   // calibration/canary/override plumbing this detector depends on — and per
-  // ADR-017 /exit and /clear do not fire SessionEnd at all. Full reasoning and
+  // ADR-017 (as amended by mt#2313) SessionEnd never fires on a crash and is
+  // unmeasured for /exit, so it is no end-of-conversation signal. Full reasoning and
   // the accepted residual (mt#3740): the guard module's header.
   // -------------------------------------------------------------------------
   {

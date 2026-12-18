@@ -33,6 +33,7 @@
 // @see .minsky/hooks/retrospective-trigger-scanner.ts — the prompt-time reader
 // @see mt#2357 — originating task (ask#9 option B)
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -87,7 +88,12 @@ export function overlapTurnKey(text: string, hash: (input: string) => string): s
   return hash(tail);
 }
 
-function storePath(sessionId: string, dir: string): string {
+/** Short sha1 (first 16 hex chars) — the hash both overlap-key callers pass to `overlapTurnKey`. */
+export function sha1Short(input: string): string {
+  return createHash("sha1").update(input).digest("hex").slice(0, 16);
+}
+
+export function storePath(sessionId: string, dir: string): string {
   // session_id is a UUID in practice; sanitize defensively for path safety.
   const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
   return join(dir, `${safe}.json`);

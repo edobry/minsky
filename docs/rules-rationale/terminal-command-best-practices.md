@@ -1,7 +1,6 @@
 # Terminal Command Best Practices — extended rationale
 
-> Extracted from `.minsky/rules/terminal-command-best-practices.mdc` (mt#3085 corpus trim,
-> Phase 2 of the 2026-07-22 context-audit roadmap, mem#682; Phase 1 = mt#3083 / PR #2205). The
+> Extracted from `.minsky/rules/terminal-command-best-practices.mdc` (a corpus trim). The
 > compiled rule carries the one-liner trigger phrases plus the full secret-handling core
 > verbatim; this file holds the worked examples, the quote/parsing diagnostics, and the incident
 > narrative. Nothing here changes agent behavior — the directive text in the rule is the
@@ -79,7 +78,7 @@ pass/fail result you intend to **read and act on**, optimize the command for
 
 **Prefer the structured MCP tools where they exist.** `mcp__minsky__validate_lint` and
 `mcp__minsky__validate_typecheck` return structured `{ errorCount, warningCount, errors[] }` and
-are session-aware (pass `task` / `sessionId`, per mt#2336) — no shell, no suppression, no
+are session-aware (pass `task` / `sessionId`) — no shell, no suppression, no
 ambiguity. For `format:check` / `lint:strict` / `test` (no MCP equivalent, or you need the exact
 CI gate) run the bare command and READ the output rather than reducing it to a PASS/FAIL echo.
 
@@ -170,7 +169,7 @@ the compose-time discipline; the scrubber is the safety net for when discipline 
 
 ## Originating incident
 
-2026-07-13, mt#2738 — a Pulumi Cloud migration session ran a presence-check meant to print
+A Pulumi Cloud migration session ran a presence-check meant to print
 "present" but instead printed the entire Pulumi access token:
 
 ```bash
@@ -181,23 +180,22 @@ echo "pulumi token present: ${K:+yes (len ${#K}, prefix ${K:0:4})}${K:-NO}"
 ```
 
 The `${K:+...}` half was safe; the trailing `${K:-NO}` silently expanded to the live token
-because `:-` only substitutes when the variable is _unset_, and here it was set. Tracking task
-for the rule-level fix: mt#2763.
+because `:-` only substitutes when the variable is _unset_, and here it was set.
 
 ## Secret-bearing output
 
 The `${VAR:-alt}` footgun above is about a value you already hold in a variable. A distinct class
-is output that CONTAINS a secret you don't hold yet. Two recurrences after mt#2763 shipped its fix
-prove the rule's variable-scoped framing missed it:
+is output that CONTAINS a secret you don't hold yet. A variable-scoped framing
+misses it, as two recurrences showed:
 
-- **R2 (2026-07-28, mt#3223 token mint).** `projectTokenCreate` returned 403 via urllib; the retry
+- **Minting a token.** `projectTokenCreate` returned 403 via urllib; the retry
   was re-run as `curl … | head -c 600` to see the raw body — correct reasoning that _an error body
   carries no auth material_, and catastrophically wrong on the retry, which returned 200 with
   `{"data":{"projectTokenCreate":"<the token>"}}`. The call whose purpose was to mint a credential
   printed it. **The asymmetry is the trap:** for a FAILING credential call the body is safe; for a
   SUCCEEDING one it is radioactive by construction. Truncation does not help — `head -c`, `| head`,
   `cut -c` all still emit the prefix, and a token prefix is a partial leak.
-- **R3 (2026-08-01, mt#3510 closeout).** A `grep` of `~/.config/minsky/config.yaml` piped through
+- **A no-op redaction.** A `grep` of `~/.config/minsky/config.yaml` piped through
   `sed 's/postgres:\/\/.*/…<redacted>/'`. The stored value uses the `postgresql://` scheme, so the
   pattern matched nothing, passed the line through verbatim, and printed a production Postgres
   password. See §A no-op redaction below.
@@ -206,7 +204,7 @@ prove the rule's variable-scoped framing missed it:
 
 A `sed`/`awk`/`cut` filter that matches nothing emits its input UNCHANGED. Nothing in the output
 distinguishes "redacted successfully" from "matched nothing and leaked everything" — the failure
-looks exactly like the success. R3 was not a case of forgetting to redact; the redaction was
+looks exactly like the success. That leak was not a case of forgetting to redact; the redaction was
 written and did nothing.
 
 Two levels, in priority order:
@@ -217,13 +215,60 @@ Two levels, in priority order:
    the result for the secret's shape and abort if it survived.
 
 Note the project already knew both spellings: `packages/domain/src/transcripts/credential-scrubber.ts`'s
-`postgres-url-credentials` shape is `/postgres(?:ql)?:\/\/…/`, written for exactly this threat. The
-hand-rolled regex did not inherit that care — reaching for an ad-hoc pattern when a vetted one
-exists in-repo is the deeper tell.
+`postgres-url-credentials` shape is `/postgres(?:ql)?:\/\/…/`, which is why reaching for an ad-hoc
+pattern when an in-repo one exists is the deeper tell.
 
-Enforced for the file-read half by the `block-secret-file-read` PreToolUse guard (mt#3282). The
-credential-endpoint half has no deterministic check — a response body's secret-bearing-ness is not
-statically decidable — so it stays discipline-tier.
+**"Vetted" names the axes actually checked, not the whole regex.** The in-repo credential shape
+is hardened on scheme spelling and on the masked-form collision, but both userinfo halves use `+`,
+so an empty half makes it match nothing: `postgresql://:realpassword@host/db` passes the
+ingest scrubber, `minsky security check-credentials` and the `secret-scanning` pre-commit step
+unredacted, with the password fully exposed. Measured on the live corpus, 7 turns since the scrub
+cutoff carried that form. Neither hardening pass touched the quantifiers, which is how a shape
+comes to be described as settled when it is not. When you write that an in-repo primitive is vetted, name the axis: a regex checked for
+scheme coverage is not thereby checked for quantifier coverage.
+
+Enforced for the file-read half by the `block-secret-file-read` PreToolUse guard, which
+carries four checks: the reader+secret-path pair, a fixed list of secret-EMITTING
+scripts, an argv-bearing process listing, and a vendor CLI that dumps env-var
+values. The credential-endpoint half has no deterministic check — a response body's
+secret-bearing-ness is not statically decidable — so it stays discipline-tier.
+
+### The vendor-CLI env-var dump (mt#4570)
+
+`railway variable list` — and its aliases `railway variables`, `railway variable ls`, and the bare
+noun — prints every environment variable **with its value**. `railway variable --help`'s own
+Automation notes say so: _"JSON and KV output include raw variable values. Avoid sharing command
+output from secret-bearing variable commands."_ There is no keys-only flag; `--json` and `-k`/`--kv`
+each document that they render raw values.
+
+The guard is keyed on the value-dumping SUBCOMMAND rather than the binary, so `railway status`,
+`railway whoami` and `railway logs` are untouched, and it is pipeline-scoped: a key-projecting `jq`
+stage or a counting sink downstream permits the command, because that is the safe form the rule
+teaches.
+
+**The `jq` carve-out needs a positive test, not just an allow-list.** An allow-list of permitted
+tokens accepts `jq '.'` — every token permitted, and it renders the whole object. A key-projecting
+filter must therefore contain a token that actually DISCARDS values (`keys`, `keys_unsorted`,
+`length`); pass-through tokens like `.` and `sort` are permitted only alongside one. The guard's own
+test suite pins this.
+
+**The failure this prevents.** An agent checking whether the reviewer service still carried
+a Braintrust key ran `railway variables --json`, and the production `BRAINTRUST_API_KEY` reached the
+persisted, ingested transcript. The interesting part is the path there: the FIRST attempt was the
+safe keys-only form, `railway variables --service minsky-reviewer --json 2>/dev/null | jq -r
+'keys[]'`. It failed on a wrong service name, and `2>/dev/null` discarded the explanation, so it
+returned empty — indistinguishable from "no such variable." The agent correctly recognised that
+can't-fail-probe shape and re-ran with stderr visible **to diagnose** — dropping the `jq` filter
+along with the redirect, because both belonged to one "quiet the probe" construction.
+
+**The generalizable rule: a diagnostic re-run inherits the safety requirement of the probe it is
+diagnosing.** Un-redirecting stderr and un-filtering stdout feel like a single act of unmuting; they
+are two, and only one of them is what you wanted. The cheapest correct move is not to re-run the
+value-bearing form at all — fix the invocation with `--help` or `status` first.
+
+This belongs to the transcript-secret-leak family. Each earlier member ended in a guard extension
+after a prose rule failed to contain the next instance; the four channels are disjoint command SHAPES rather than iterations on one matcher, so
+this is enumeration, not an arms race.
 
 ### The empty-stdin sink footgun
 
@@ -232,7 +277,7 @@ python3 mint.py | gh secret set RAILWAY_REVIEWER_TOKEN --repo edobry/minsky
 ```
 
 When `mint.py` exits non-zero, `gh secret set` still runs — with **empty stdin** — silently
-creating a secret with an empty value. Verified on 2026-07-28: the secret appeared with a fresh
+creating a secret with an empty value. Measured: the secret appears with a fresh
 timestamp despite the mint having failed three times. A downstream consumer then fails with a
 confusing auth error rather than a clear "secret not set". `set -o pipefail` does NOT prevent this;
 it reports the failure after `gh` has already written.
@@ -249,7 +294,7 @@ Applies to every secret sink: `gh secret set`, `railway variable set`, `config_c
 
 ### Containment runbook (when a credential does leak)
 
-This order worked in ~2 minutes on 2026-07-28 and should not be re-derived under pressure — the
+This order took ~2 minutes in a past containment and should not be re-derived under pressure — the
 moment a leak is discovered is exactly when the temptation to print a value to "check which one it
 is" is highest:
 
@@ -267,7 +312,7 @@ is their call to make explicitly, not an outcome to assume.
 ### Secrets in MCP server launch config (mt#4140)
 
 An MCP client config (`.mcp.json`, `settings.json`) is a launch surface, and a secret can reach a
-server through it in two shapes that no single search finds. Both were live in one five-entry file.
+server through it in two shapes that no single search finds.
 
 **Shape 1 — COMPUTED onto the command line.** A `stdio` server whose launch string ends up putting
 the value in a child process's **argv**, which every process on the machine can read:
@@ -289,11 +334,11 @@ describe the result as "the token is no longer exposed."
 **Shape 2 — EMBEDDED at rest.** An `http` server whose `headers.Authorization` carries a literal
 token. Nothing computes it and `ps` cannot see it, so shape 1's conversion does not apply; the
 exposure is that the file itself is a credential store, which is why `.mcp.json` is on
-`block-secret-file-read`'s explicit list (mt#4159).
+`block-secret-file-read`'s explicit list.
 
 **Auditing a config for both.** Neither search finds the other, and that is the whole lesson —
-a prior pass searched this file for literal secrets and for `${VAR}` references, found neither, and
-correctly concluded the mechanism was unidentified while a live token sat in argv:
+searching this file for literal secrets and for `${VAR}` references finds neither, and
+would wrongly conclude no mechanism exists while a live token sits in argv:
 
 - **Shape 1's signature is a COMMAND SUBSTITUTION** — `$(…)` or backticks — inside a
   `command`/`args` field. Not a literal, not a `${VAR}`: the value does not exist until spawn time.
@@ -308,4 +353,4 @@ Prevents shell parsing issues that cause commands to hang with `dquote>` prompts
 character contamination or overly complex command structures. Ensures reliable terminal command
 execution across all sessions. The secret-handling subsection prevents a distinct failure class
 — a shell interpolation footgun that leaks credential VALUES into the persisted, ingested
-transcript (mt#2763; originating incident 2026-07-13, mt#2738).
+transcript.

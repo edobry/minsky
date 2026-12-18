@@ -6,7 +6,8 @@
  *
  * ## Why this cannot read the evaluation stream alone
  *
- * `.minsky/negative-existence-claim-evaluations.jsonl` records one row per
+ * `<state dir>/projects/<key>/negative-existence-claim-evaluations.jsonl`
+ * (mt#4748; was `.minsky/`-rooted) records one row per
  * evaluated turn, but its fields are counts and flags — `claimPresent`,
  * `thinSearchPresent`, `proseChars`, `session_id` — and **no text**. The
  * question this task asks is "does a `claimPresent: false` turn actually carry
@@ -60,9 +61,10 @@
  */
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { flag, resolveTranscriptDir } from "./lib/transcript-dir";
+import { evaluationLogPath } from "../.minsky/hooks/dispatcher";
 import { evaluateTurn } from "../.minsky/hooks/negative-existence-claim-detector";
 import {
   buildArtifactProseCorpus,
@@ -75,14 +77,18 @@ import {
 } from "../.minsky/hooks/transcript";
 
 const REPO_ROOT = join(import.meta.dir, "..");
-const DEFAULT_LOG = ".minsky/negative-existence-claim-evaluations.jsonl";
+/**
+ * Resolved through the WRITER's own resolver, never a repo-rooted literal (mt#4972).
+ *
+ * mt#4748 moved this stream to `<state dir>/projects/<key>/`, and the old
+ * `.minsky/`-rooted default outlived it: the file was simply absent, so this
+ * script reported a complete analysis in which every cell was zero — a probe
+ * that cannot fail (mem#704) rather than an error. `fallbackCwd` (not
+ * `projectDir`) keeps the resolver's `CLAUDE_PROJECT_DIR` tier ahead of this
+ * checkout, which matters when the script runs from a session workspace.
+ */
+const DEFAULT_LOG = evaluationLogPath("negative-existence-claim", { fallbackCwd: REPO_ROOT });
 const ARGV = process.argv.slice(2);
-
-function flag(name: string): string | undefined {
-  const at = ARGV.indexOf(name);
-  const value = at >= 0 ? ARGV[at + 1] : undefined;
-  return value !== undefined && value !== "" ? value : undefined;
-}
 
 const LOG_PATH = resolve(REPO_ROOT, flag("--log") ?? DEFAULT_LOG);
 const UNTIL = flag("--until");
@@ -144,33 +150,6 @@ export type Label =
   | "claim-missed"
   /** The prose alone cannot settle it. */
   | "indeterminate";
-
-/**
- * Claude Code derives its per-project transcript directory from the checkout
- * path with separators replaced by `-`. This usually runs from a SESSION
- * workspace, whose path is NOT that key, so deriving from cwd alone would
- * silently take the SKIP branch and report nothing.
- */
-function resolveTranscriptDir(): string | null {
-  const explicit = flag("--transcripts") ?? process.env["MINSKY_TRANSCRIPTS_DIR"];
-  if (explicit !== undefined && explicit !== "") return explicit;
-
-  const projects = join(homedir(), ".claude", "projects");
-  if (!existsSync(projects)) return null;
-  try {
-    const matches = readdirSync(projects).filter((n) => n.endsWith("-minsky"));
-    if (matches.length === 1) return join(projects, matches[0] as string);
-    process.stderr.write(
-      `Ambiguous transcript store: ${matches.length} candidates under ${projects}.\n` +
-        `Pass --transcripts <dir> to choose one.\n`
-    );
-    return null;
-  } catch {
-    // intentional-swallow: an unreadable projects dir is the same as an absent
-    // one here; the caller reports a SKIP either way.
-    return null;
-  }
-}
 
 export interface EvaluationRecord {
   timestamp?: string;

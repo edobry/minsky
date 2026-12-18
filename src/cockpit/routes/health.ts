@@ -20,8 +20,10 @@ import type express from "express";
 import fs from "fs";
 import path from "path";
 import { execSync } from "child_process";
+import { cockpitWebDistDir } from "../web-dist";
 import { TranscriptWatcherTracker } from "../transcript-watcher-tracker";
 import { TranscriptSweepTracker } from "../transcript-sweep-tracker";
+import { getTranscriptBackfillJournalPath, readJournalSummary } from "../transcript-sweep-journal";
 import { DispatchWatchdogSweepTracker } from "../dispatch-watchdog";
 import { ProdStateSweepTracker } from "../prod-state-sweep-tracker";
 import { getSweepLivenessSnapshot } from "../sweepers";
@@ -33,9 +35,16 @@ import {
   getDbStatus,
   refreshDbReachability,
 } from "../shared-persistence";
+// mt#4562: from the domain module directly. The retry helper is per-QUERY and
+// lives beside the provider, not in the cockpit's shared-persistence singleton
+// — re-exporting it through there would imply cockpit ownership of a counter
+// every process increments.
+import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import { getSurvivedExceptions } from "../daemon-error-policy";
 import { getPrincipalChannelStatus } from "../principal-channel-launch";
 import { getSchemaReadiness } from "../schema-readiness";
+import { nextConsecutiveDegraded } from "../degraded-run-length";
+import { findRepoRoot } from "../web-dist";
 import type { WidgetModule } from "../types";
 
 const serverStartTime = Date.now();
@@ -81,6 +90,81 @@ function getGitCommit(): string {
     }
   }
   return gitCommit;
+}
+
+/**
+ * Identity of the SERVED WEB BUNDLE, which is not the daemon's identity (mt#5034).
+ *
+ * `commit` is `"unknown"` whenever the sidecar is absent or unreadable — a
+ * packaged install with no `build-info.json`, a bundle built before this shipped,
+ * or a partial write. That mirrors `getGitCommit`'s own degrade: a missing
+ * identity must never fail the health route, which is what the tray polls to
+ * decide whether the daemon is alive at all.
+ */
+export interface WebBundleIdentity {
+  /** Short sha the bundle was built from, or `"unknown"`. */
+  commit: string;
+  /** ISO timestamp of the build, or `null` when unavailable. */
+  builtAt: string | null;
+}
+
+/** The sidecar `emitBuildInfo` writes into `dist/` (see `vite.config.ts`). */
+const BUILD_INFO_FILENAME = "build-info.json";
+
+/**
+ * Read the served bundle's identity, FRESH ON EVERY CALL (mt#5034).
+ *
+ * **The absence of a memo is the whole point, and it is the opposite of
+ * `getGitCommit` above.** That one memoizes deliberately — the daemon runs the
+ * code it loaded at start, so recomputing would report a HEAD this process is not
+ * executing. This one must NOT memoize: the tray's web watcher (mt#2297) rebuilds
+ * `dist/` without restarting the daemon, so a value cached at process start can
+ * never change and would reproduce the exact defect this function exists to fix.
+ * Two fields on one payload with opposite caching rules, for the same reason —
+ * each reports the thing that can actually change on its own schedule.
+ *
+ * Reads through `cockpitWebDistDir`, the same helper `server.ts` uses to locate
+ * the static routes, rather than a second relative path that could drift from it.
+ *
+ * Fail-open on every error (missing file, unreadable, malformed JSON, wrong
+ * shape): returns `"unknown"` rather than throwing.
+ */
+export function readWebBundleIdentity(
+  serverDirname: string,
+  /**
+   * Injected IO, per ADR-026's `deps`-parameter convention (the same shape
+   * `PostgresProviderFactory.create` uses). Production passes nothing.
+   *
+   * The seam exists because the property worth testing is that this function
+   * does NOT cache — and a test can only observe that by changing the file's
+   * contents between two calls. Doing that against a real temp directory would
+   * put filesystem IO in a unit test for no gain; handing it a reader makes the
+   * same assertion directly.
+   */
+  deps: { readFile?: (absPath: string) => string; resolveDistDir?: (dir: string) => string } = {}
+): WebBundleIdentity {
+  const readFile =
+    deps.readFile ?? ((absPath: string): string => String(fs.readFileSync(absPath, "utf-8")));
+  const resolveDistDir = deps.resolveDistDir ?? cockpitWebDistDir;
+  try {
+    const raw = readFile(path.join(resolveDistDir(serverDirname), BUILD_INFO_FILENAME));
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) {
+      return { commit: "unknown", builtAt: null };
+    }
+    const commit = (parsed as { commit?: unknown }).commit;
+    const builtAt = (parsed as { builtAt?: unknown }).builtAt;
+    return {
+      commit: typeof commit === "string" && commit.length > 0 ? commit : "unknown",
+      builtAt: typeof builtAt === "string" && builtAt.length > 0 ? builtAt : null,
+    };
+  } catch {
+    // intentional-swallow: a missing or malformed sidecar is a routine shape (a
+    // packaged install, a pre-mt#5034 bundle), not an operational anomaly, and
+    // the health route must answer regardless — the tray reads it to decide
+    // whether the daemon is alive.
+    return { commit: "unknown", builtAt: null };
+  }
 }
 
 /** Options accepted by {@link mountHealthRoutes}. */
@@ -141,11 +225,9 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
     // mt#2578 watchdog TS slice: update the consecutive-degraded counter.
     // "ok" resets; anything else (degraded, unreachable, or unexpected) increments.
     const dbStatus = getDbStatus();
-    if (dbStatus === "ok") {
-      consecutiveDegradedCount = 0;
-    } else {
-      consecutiveDegradedCount++;
-    }
+    // mt#4598: the rule itself lives in `degraded-run-length.ts` so it can be
+    // replayed against a recorded failure sequence without driving this handler.
+    consecutiveDegradedCount = nextConsecutiveDegraded(consecutiveDegradedCount, dbStatus);
 
     res.json({
       status: "ok",
@@ -157,7 +239,17 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // and asserted by BOTH sides of the tray/cockpit split.
       service: "minsky-cockpit",
       version,
+      // mt#5034: names the DAEMON — the process serving this response. It is
+      // memoized at first call and that is correct; see getGitCommit. It does
+      // NOT answer for the assets being served, which is what `webBundle`
+      // below is for. Reading this field as "the deployed version" is the
+      // false negative mt#5032's closeout hit: a merged web change was live and
+      // this field still named the previous commit.
       commit: getGitCommit(),
+      // mt#5034: names the SERVED WEB BUNDLE, read fresh per request because
+      // the tray's watcher rebuilds it without restarting this process. Same
+      // value RailFooter renders, from the same build-time resolution.
+      webBundle: readWebBundleIdentity(serverDirname),
       uptimeSec,
       // gh#1761, semantics widened by mt#3563: DB reachability as of the last
       // probe. "ok" means a query actually completed through the SHARED pool
@@ -183,6 +275,15 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // count across polls is the recurrence signal that used to require log
       // spelunking (or a 40-minute outage) to see.
       dbRecycle: getDbRecycle(),
+      // mt#4562: the retry mechanism's sibling counters. `dbRecycle` covers the
+      // pool RECYCLE; this covers the per-query RETRY. Both are outcome counters
+      // of a DB recovery mechanism whose failure mode is silence, and both are
+      // read by the post-deploy monitor's check (d).
+      //
+      // `saturationRetries: 0` is the EXPECTED steady state, not a health claim
+      // — pool exhaustion is structurally near-unreachable on the transaction
+      // pooler (mt#3497). `retriesExhausted` is the fault signal.
+      dbRetry: getPgRetryCounters(),
       // mt#3826: WHY the DB is unusable, not just that it is. `db` above
       // collapses a half-open pool wedge and a network refusing the port into
       // the same "degraded", which is what let the 2026-08-07 incident spend
@@ -232,6 +333,45 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // invariant governs sub-objects that assert an operational state, and a
       // pid asserts none, so this owes no `lastAttemptAt` sibling.
       pid: process.pid,
+      // mt#4489: does this process's working directory still resolve a Minsky
+      // repo root?
+      //
+      // The daemon is spawned as `bun run src/cli.ts` with cwd set to a repo
+      // root, so cwd and the process's module-resolution root are the same tree.
+      // Delete that tree under a live process — a session clone that gets
+      // cleaned up — and the daemon keeps serving on already-loaded modules
+      // while every not-yet-loaded `import()` fails with ENOENT. On 2026-08-24
+      // an orphan daemon sat in exactly that state; nothing on this endpoint
+      // could express it, and it took a log grep 19 hours later to find.
+      //
+      // The cwd is a PROXY for the module root, not the thing itself — exact
+      // because of how the daemon is spawned, and worth revisiting if the
+      // command ever gains a `--cwd`-style flag that decouples them.
+      //
+      // A BOOLEAN, not the path (PR #3296 R1). This endpoint is unauthenticated,
+      // and every sibling field carries counts and ISO timestamps only — the
+      // redaction policy stated at `transcript-sweep-tracker.ts:18` and
+      // inherited by `routes/sweeps.ts:32`. An absolute path would publish the
+      // operator's username and directory layout to any unauthenticated caller,
+      // which nothing else on this surface does.
+      //
+      // Nothing operational is lost. The standing condition an operator needs is
+      // whether the cwd still resolves, which is exactly what this says; and
+      // `pid` is already on this payload, so `lsof -p <pid> -a -d cwd` recovers
+      // the actual path — from a caller who has already proven local access,
+      // rather than from the wire.
+      //
+      // Re-checked per request rather than cached at boot, because the whole
+      // point is that the answer CHANGES under a running process. Cheap: a
+      // bounded `existsSync` walk (MAX_ASCEND 12), no IO beyond stat.
+      //
+      // Carries `checkedAt` per mt#4186's liveness-dating invariant — this
+      // sub-object asserts an operational state, so it owes a timestamp saying
+      // when that assertion was made.
+      workspaceRoot: {
+        resolves: findRepoRoot([process.cwd()]) !== undefined,
+        checkedAt: new Date().toISOString(),
+      },
       // consecutiveDegraded: how many consecutive /api/health calls have seen
       // db !== "ok". Resets to 0 on "ok". Read-only mirror of consecutiveDegradedCount.
       consecutiveDegraded: consecutiveDegradedCount,
@@ -259,7 +399,33 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // green. `current: null` means the check could not run, and is
       // deliberately NOT reported as current.
       schema: getSchemaReadiness(),
-      transcriptSweep: sweepTracker.getSummary(),
+      // mt#4532: the tracker's counters are PROCESS-scoped and reset on every
+      // restart, which on a working day is a median 13.4 minutes — shorter than
+      // one sweep tick. `acrossRestarts` is the durable journal beside them, and
+      // it is nested here rather than made a top-level sibling deliberately: a
+      // reader asking "is the sweep working" must not be able to read the
+      // process-scoped counters WITHOUT the lifetime ones, which is exactly the
+      // misread `sweepLiveness`'s own field note had to warn about after being
+      // separated. `completionRate` is the one number that answers it.
+      //
+      // The read is memoized on the journal file's `(mtimeMs, size)`, so the
+      // steady-state cost here is one `stat` rather than a read plus a parse
+      // (PR #3357 R1). Keyed on file identity rather than a TTL, so it is never
+      // stale by construction — including when the writer is another daemon.
+      // Unlike the `db` probe above it is not out-of-band, and does not need to
+      // be: that one crosses the network and can wedge, this one cannot.
+      transcriptSweep: {
+        ...sweepTracker.getSummary(),
+        acrossRestarts: readJournalSummary(),
+        // mt#4601: the embedding backfill is its OWN sweep now, with its own
+        // journal file. Nested here rather than made a top-level sibling because
+        // the two are read together — "is transcript capture healthy" spans
+        // both, and the embed* fields in the block above are still produced by
+        // the backfill even though it no longer shares this sweep's tick.
+        backfill: {
+          acrossRestarts: readJournalSummary(undefined, getTranscriptBackfillJournalPath()),
+        },
+      },
       dispatchWatchdogSweep: dispatchWatchdogSweepTracker.getSummary(),
       prodStateSweep: prodStateSweepTracker.getSummary(),
       // mt#4384: the three sweep fields above are DOMAIN trackers, and a domain
@@ -337,7 +503,14 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
         deadlineHandle.unref?.();
       });
       try {
-        const data = await Promise.race([widget.fetch({ id: req.params.id, query }), deadline]);
+        // mt#4730: forward the pre-resolved scope (set by
+        // createProjectScopeMiddleware in ../project-scope.ts, mounted ahead
+        // of every route in server.ts) so a widget can read ctx.projectScope
+        // directly instead of resolving `query.project` itself.
+        const data = await Promise.race([
+          widget.fetch({ id: req.params.id, query, projectScope: req.projectScope }),
+          deadline,
+        ]);
         res.json(data);
       } finally {
         if (deadlineHandle) clearTimeout(deadlineHandle);

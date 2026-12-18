@@ -50,14 +50,27 @@
 
 import { readInput, writeOutput, execWithPath } from "./types";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
+import { parseGitHubRemoteUrl } from "./pr-context";
 import type { ToolHookInput } from "./types";
+import type { FireLogDecision } from "./fire-log";
+import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import {
   DUPLICATE_CHILD_GUARD_NAME,
   OPEN_PR_SWEEP_GUARD_NAME,
   resolveDuplicateGuardOverride,
   resolveOpenPrSweepOverride,
+  sweepOverrideFireLogFields,
 } from "./parallel-work-guard-overrides";
 import { runStandaloneDuplicateGuard } from "./parallel-work-guard-standalone";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
+
+/**
+ * This module's fire-log identifier (mt#5081) — the catalog's name for the
+ * file. The two guards it carries keep their own override names
+ * (`DUPLICATE_CHILD_GUARD_NAME`, `OPEN_PR_SWEEP_GUARD_NAME`); the fire-log row
+ * is keyed to the interceptor the catalog counts.
+ */
+export const GUARD_NAME = "parallel-work-guard";
 
 // NOTE: execWithPath is centralized in types.ts and imported above.
 // This avoids duplicating the PATH-augmentation logic across hooks.
@@ -175,19 +188,8 @@ function extractBacktickPaths(content: string): string[] {
  * Slice out the content of a `## <headingName>` section (up to the next `##`
  * heading or end of document). Returns `null` when the heading isn't found.
  */
-/**
- * Escape RegExp metacharacters in `s` so it can be safely interpolated into
- * a `new RegExp(...)` template as a LITERAL substring match. Only the
- * current call site passes a fixed literal ("Context"), but escaping makes
- * `extractNamedSection` safe for any future heading name (PR #1953 review
- * 4708851338 R2 nit).
- */
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function extractNamedSection(specContent: string, headingName: string): string | null {
-  const headingRe = new RegExp(`^##\\s+${escapeRegex(headingName)}:?\\s*$`, "m");
+  const headingRe = new RegExp(`^##\\s+${escapeRegExp(headingName)}:?\\s*$`, "m");
   const match = specContent.match(headingRe);
   if (!match || match.index === undefined) return null;
   const start = match.index + match[0].length;
@@ -276,6 +278,17 @@ export interface ExtractInScopeFilesResult {
    * matching pre-mt#2811 behavior.
    */
   genuineExtractionFailure?: boolean;
+  /**
+   * The raw text of the in-scope block the paths were extracted FROM (mt#4544,
+   * PR #3340 R1). Present only when a block was located.
+   *
+   * A consumer that wants to quote the line which named a path must search
+   * THIS, not the whole spec. Searching the whole document finds the FIRST
+   * mention, which for a path also cited in `## Context` or listed under
+   * `Out of scope` is the wrong line — and quoting an out-of-scope line as if
+   * it were an in-scope promise inverts the finding's meaning.
+   */
+  inScopeBlock?: string;
 }
 
 /**
@@ -286,7 +299,37 @@ export interface ExtractInScopeFilesResult {
  * heading or end of content. Extract lines that look like file paths
  * (contain `/` or start with `.`).
  */
-export function extractInScopeFiles(specContent: string): ExtractInScopeFilesResult {
+/**
+ * Options for {@link extractInScopeFiles} (mt#4544).
+ *
+ * `strict` disables the fallback chain. It exists because the fallback is
+ * CORRECT for this module's own consumer and WRONG for a spec-to-diff
+ * comparison, and the difference is not a preference:
+ *
+ *   - The parallel-work check asks "which files might collide?" An over-broad
+ *     candidate set costs at most a spurious collision warning, so reaching
+ *     into `## Context` and then the whole document is a sensible widening.
+ *   - A spec-to-diff check asks "which files did the author PROMISE to touch?"
+ *     A whole-document backtick scan collects every path the spec MENTIONS —
+ *     prior art, siblings, cited incidents, and paths listed as explicitly OUT
+ *     of scope — and each would be reported as an unkept promise. That is a
+ *     false positive by construction, not a tuning problem.
+ *
+ * Default `false`, so every existing caller is byte-identical.
+ */
+export interface ExtractInScopeFilesOptions {
+  /** Skip the `## Context` / whole-document fallback chain. Default false. */
+  strict?: boolean;
+}
+
+export function extractInScopeFiles(
+  specContent: string,
+  options: ExtractInScopeFilesOptions = {}
+): ExtractInScopeFilesResult {
+  const strict = options.strict === true;
+  /** In strict mode there is no fallback — an absent block means "nothing to compare". */
+  const fallbackOrEmpty = (content: string, warnings: string[]): ExtractInScopeFilesResult =>
+    strict ? { files: [], warnings } : extractWithFallback(content, warnings);
   // Format A (mt#2811): the exact shape session_generate_prompt's
   // renderScopeSection emits for a subagent prompt ("## Scope Constraints" +
   // bare bullet list). Tried first, unconditionally — a task spec's own
@@ -309,7 +352,7 @@ export function extractInScopeFiles(specContent: string): ExtractInScopeFilesRes
   if (!scopeMatch) {
     warnings.push("No '## Scope' section found in spec — parallel-work check skipped");
     // Routine: no scope structure present at all — not a parser failure.
-    return extractWithFallback(specContent, warnings);
+    return fallbackOrEmpty(specContent, warnings);
   }
 
   const scopeStart = (scopeMatch.index ?? 0) + scopeMatch[0].length;
@@ -327,22 +370,40 @@ export function extractInScopeFiles(specContent: string): ExtractInScopeFilesRes
   // (e.g., mt#1305-style). The `[^*]*?` allows any non-asterisk chars between
   // "In scope" and ":**", capturing both forms.
   const inScopeMatch = scopeContent.match(/\*\*In scope[^*]*?:\*\*/i);
-  if (!inScopeMatch) {
+
+  // Format C (mt#4544): a `### In scope` SUB-HEADING instead of a bold marker.
+  // Measured over 1,314 specs created in the 30 days to 2026-08-25: 788 use the
+  // bold form and 171 use this one, with 668 and 155 of those respectively
+  // carrying backticked paths — so the heading form is ~19% of the specs that
+  // actually enumerate anything. Before this, every one of them missed the
+  // strict path and landed in the fallback chain, which for a spec-to-diff
+  // consumer means a whole-document backtick scan. No spec in that corpus used
+  // both forms, so trying bold first and this second cannot mis-order.
+  const headingMatch = inScopeMatch ? null : scopeContent.match(/^#{3,4}[ \t]+In scope[^\n]*$/im);
+
+  if (!inScopeMatch && !headingMatch) {
     warnings.push(
-      "No '**In scope:**' block found in ## Scope section — parallel-work check skipped"
+      "No '**In scope:**' block or '### In scope' heading found in ## Scope section — " +
+        "parallel-work check skipped"
     );
-    // Routine: has a '## Scope' section but no '**In scope:**' sub-block —
-    // still not a parser failure (nothing to extract from).
-    return extractWithFallback(specContent, warnings);
+    // Routine: has a '## Scope' section but no in-scope sub-block — still not a
+    // parser failure (nothing to extract from).
+    return fallbackOrEmpty(specContent, warnings);
   }
 
-  const inScopeStart = (inScopeMatch.index ?? 0) + inScopeMatch[0].length;
-  // Find next bold section or end of scope content
-  const nextBoldMatch = scopeContent.slice(inScopeStart).match(/\*\*\w/);
+  const marker = (inScopeMatch ?? headingMatch) as RegExpMatchArray;
+  const inScopeStart = (marker.index ?? 0) + marker[0].length;
+  const rest = scopeContent.slice(inScopeStart);
+  // The bold form ends at the next bold run-in; the heading form ends at the
+  // next sub-heading (`### Out of scope`). Take whichever terminator comes
+  // first so a spec mixing a bold run-in INSIDE a heading block still stops.
+  const nextBoldMatch = rest.match(/\*\*\w/);
+  const nextHeadingMatch2 = rest.match(/^#{2,4}[ \t]+\S/m);
+  const candidates = [nextBoldMatch?.index, nextHeadingMatch2?.index].filter(
+    (i): i is number => typeof i === "number"
+  );
   const inScopeEnd =
-    nextBoldMatch !== null && nextBoldMatch.index !== undefined
-      ? inScopeStart + nextBoldMatch.index
-      : scopeContent.length;
+    candidates.length > 0 ? inScopeStart + Math.min(...candidates) : scopeContent.length;
 
   const inScopeContent = scopeContent.slice(inScopeStart, inScopeEnd);
 
@@ -389,11 +450,11 @@ export function extractInScopeFiles(specContent: string): ExtractInScopeFilesRes
     // fallback chain; only report as a genuine failure if the fallback ALSO
     // recovers nothing (if it recovers files, the check runs — no
     // degradation to report).
-    const fallback = extractWithFallback(specContent, warnings);
+    const fallback = fallbackOrEmpty(specContent, warnings);
     return { ...fallback, genuineExtractionFailure: fallback.files.length === 0 };
   }
 
-  return { files, warnings };
+  return { files, warnings, inScopeBlock: inScopeContent };
 }
 
 // ---------------------------------------------------------------------------
@@ -1666,49 +1727,6 @@ export function resolveInScopeFiles(
 // ---------------------------------------------------------------------------
 
 /**
- * Parse an `owner/repo` slug out of a GitHub remote URL. Returns null if the
- * URL doesn't look like a GitHub remote.
- *
- * Supports these forms:
- *   - SCP-style SSH:         `git@github.com:owner/repo[.git]`
- *   - URL-style SSH:         `ssh://[git@]github.com/owner/repo[.git]`
- *   - SSH with port:         `ssh://git@github.com:22/owner/repo[.git]`
- *   - git+ssh prefix:        `git+ssh://git@github.com/owner/repo.git`
- *   - HTTPS plain:           `https://github.com/owner/repo[.git][/]`
- *   - HTTPS with creds:      `https://token@github.com/owner/repo[.git]`
- *
- * Pure function — no I/O.
- */
-export function parseGitHubRemoteUrl(url: string): string | null {
-  const trimmed = url.trim();
-
-  // SCP-style SSH: git@github.com:owner/repo[.git]
-  const sshMatch = trimmed.match(/^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/);
-  if (sshMatch) {
-    return sshMatch[1] ?? null;
-  }
-
-  // URL-style SSH (with optional port): ssh://[git@]github.com[:port]/owner/repo[.git][/]
-  // Also handles git+ssh:// prefix
-  const sshUrlMatch = trimmed.match(
-    /^(?:git\+)?ssh:\/\/(?:[^@]+@)?github\.com(?::\d+)?\/([^/]+\/[^/]+?)(?:\.git)?\/?$/
-  );
-  if (sshUrlMatch) {
-    return sshUrlMatch[1] ?? null;
-  }
-
-  // HTTPS form (with optional embedded credentials): https://[token@]github.com/owner/repo[.git][/]
-  const httpsMatch = trimmed.match(
-    /^https:\/\/(?:[^@]+@)?github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/
-  );
-  if (httpsMatch) {
-    return httpsMatch[1] ?? null;
-  }
-
-  return null;
-}
-
-/**
  * Derive the GitHub `owner/repo` slug from the `origin` remote of the given
  * git working directory. Returns null if the remote can't be read or doesn't
  * look like a GitHub URL.
@@ -2334,29 +2352,41 @@ export function decideTasksCreateGuard(
 // parent to enumerate a sibling pool).
 // ---------------------------------------------------------------------------
 
-/** Entrypoint wrapper: resolve the decision and map it to hook output. */
-async function runTasksCreateGuard(input: ToolHookInput): Promise<void> {
+/**
+ * Entrypoint wrapper: resolve the decision and map it to hook output.
+ *
+ * Returns `[decision, outcome]` rather than `void` (mt#5081).
+ * `evaluation-loop-fire-log.md` recorded this path as uninstrumentable because
+ * the inner `switch` bubbled nothing to the call site; each arm already held
+ * the decision, so returning it is the whole change.
+ */
+async function runTasksCreateGuard(
+  input: ToolHookInput
+): Promise<[FireLogDecision, "decided" | "crashed"]> {
   try {
-    await runTasksCreateGuardInner(input);
+    return [await runTasksCreateGuardInner(input), "decided"];
   } catch (err) {
     process.stderr.write(
       `[parallel-work-guard] tasks_create dup-guard errored — failing open (permit): ${
         err instanceof Error ? err.message : String(err)
       }\n`
     );
+    return ["allow", "crashed"];
   }
 }
 
-async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
+async function runTasksCreateGuardInner(input: ToolHookInput): Promise<FireLogDecision> {
   const parentForScope = resolveDuplicateGuardParent(input.tool_input) || undefined;
 
   if (!parentForScope) {
     // Standalone (parentless) create — mt#2813. The duplicate-CHILD matcher
     // below needs a parent to enumerate a sibling pool; a standalone create
     // has none, so it falls through to the STANDALONE-duplicate probe
-    // instead (embeddings search against ACTIVE tasks repo-wide).
+    // instead (embeddings search against ACTIVE tasks repo-wide). That probe
+    // is advisory and records its own fire-log row under its own name
+    // (`standalone-duplicate-matcher`), so this guard's row says `allow`.
     await runStandaloneDuplicateGuard(input);
-    return;
+    return "allow";
   }
 
   const overrideResolution = resolveDuplicateGuardOverride(parentForScope, process.env);
@@ -2379,7 +2409,7 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
           `[parallel-work-guard] tasks_create dedup skipped — ${decision.reason}\n`
         );
       }
-      return;
+      return "allow";
     case "warn":
       // stdout for log-grep compatibility; additionalContext so host UIs
       // that only surface hookSpecificOutput content still see the advisory
@@ -2391,7 +2421,7 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
           additionalContext: decision.message,
         },
       });
-      return;
+      return "warn";
     case "override": {
       const parent = parentForScope ?? "";
       const title = typeof input.tool_input["title"] === "string" ? input.tool_input["title"] : "";
@@ -2406,7 +2436,7 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
       process.stdout.write(
         `[parallel-work-guard] override fired: parent=${parent}, title="${title}", duplicate_match=${decision.auditMatch} source=${source}${reasonPart} ts=${ts}\n`
       );
-      return;
+      return "allow";
     }
     case "block":
       writeOutput({
@@ -2416,9 +2446,9 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
           permissionDecisionReason: decision.message,
         },
       });
-      return;
+      return "deny";
     case "permit":
-      return;
+      return "allow";
   }
 }
 
@@ -2473,13 +2503,21 @@ export function resolveSessionStartLikeTaskId(input: ToolHookInput): string {
 // ---------------------------------------------------------------------------
 
 if (import.meta.main) {
+  const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
+
+  // mt#5081: fire-log every evaluation, exactly once — the merge-gate family's
+  // recorder, reused: one closure for the nine exits below, so the decision
+  // and the exit cannot drift apart. This file carries two guards (the
+  // tasks_create duplicate-child matcher and the open-PR sweep); the catalog
+  // names the module, so the row does too.
+  const recordAndExit: RecordAndExit = makeRecordAndExit(GUARD_NAME, startMs, input);
 
   // tasks_create with a parent → duplicate-child guard (mt#1435). Fires at the
   // mutating action, upstream of where session_start would catch it.
   if (input.tool_name === "mcp__minsky__tasks_create") {
-    await runTasksCreateGuard(input);
-    process.exit(0);
+    const [decision, outcome] = await runTasksCreateGuard(input);
+    recordAndExit(decision, undefined, outcome);
   }
 
   // tasks_dispatch NEW-TASK mode (`title`, no `taskId`) creates the subtask
@@ -2489,15 +2527,15 @@ if (import.meta.main) {
   // `parentTaskId`; without it the guard skips (root create, nothing to dedup).
   // Existing-task mode falls through to the open-PR sweep below.
   if (input.tool_name === DISPATCH_TOOL_NAME && isNewTaskModeDispatch(input.tool_input)) {
-    await runTasksCreateGuard(input);
-    process.exit(0);
+    const [decision, outcome] = await runTasksCreateGuard(input);
+    recordAndExit(decision, undefined, outcome);
   }
 
   // session_start (the original Tier-3 ceiling) OR tasks_dispatch existing-task
   // mode (mt#2657 R3 fix) — both bind a session from a taskId and must run the
   // SAME open-PR sweep. Any other tool exits here.
   if (input.tool_name !== "mcp__minsky__session_start" && input.tool_name !== DISPATCH_TOOL_NAME) {
-    process.exit(0);
+    recordAndExit("allow");
   }
 
   const taskId = resolveSessionStartLikeTaskId(input);
@@ -2507,7 +2545,7 @@ if (import.meta.main) {
     process.stdout.write(
       `[parallel-work-guard] No resolvable existing-task id for ${input.tool_name} — check skipped\n`
     );
-    process.exit(0);
+    recordAndExit("allow");
   }
 
   // Override resolution (mt#1637): legacy MINSKY_FORCE_PARALLEL=1 env var,
@@ -2531,7 +2569,8 @@ if (import.meta.main) {
         `[parallel-work-guard] OVERRIDE active — task=${taskId} source=${sweepOverride.source}${reasonPart} ts=${ts}\n`
       );
     }
-    process.exit(0);
+    // Outcome deliberately UNSET: the guard did not run its check.
+    recordAndExit("allow", sweepOverrideFireLogFields(sweepOverride, process.env));
   }
 
   // Resolve in-scope files (mt#2811: prefers tasks_dispatch's own `scope`
@@ -2558,7 +2597,7 @@ if (import.meta.main) {
           `(source=${resolved.source}) — parallel-work file-overlap check SKIPPED\n`
       );
     }
-    process.exit(0);
+    recordAndExit("allow");
   }
 
   // Extraction succeeded (possibly via a fallback strategy) — surface how on
@@ -2585,7 +2624,7 @@ if (import.meta.main) {
     process.stdout.write(
       `[parallel-work-guard] Could not derive owner/repo from git remote — check skipped\n`
     );
-    process.exit(0);
+    recordAndExit("allow");
   }
 
   // Detect the actual current branch — the only own-branch signal used by
@@ -2620,7 +2659,7 @@ if (import.meta.main) {
         permissionDecisionReason: formatBlockMessage(taskId, result.collisions, actionLabel),
       },
     });
-    process.exit(0);
+    recordAndExit("deny", undefined, "decided");
   }
 
   // When permitting (not blocking), include any aggregated warnings in
@@ -2634,7 +2673,8 @@ if (import.meta.main) {
         additionalContext: result.warnings.map((w) => `[parallel-work-guard] ${w}`).join("\n"),
       },
     });
+    recordAndExit("warn", undefined, "decided");
   }
 
-  process.exit(0);
+  recordAndExit("allow", undefined, "decided");
 }

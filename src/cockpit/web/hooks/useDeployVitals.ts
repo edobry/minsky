@@ -15,7 +15,7 @@
  * both read the same underlying widget poll).
  */
 import { useQuery } from "@tanstack/react-query";
-import { fetchWidgetData } from "../lib/widget-client";
+import { fetchWidgetPayload } from "../lib/widget-client";
 
 // Mirrors DeploymentStatus in src/cockpit/widgets/mcp-server-status.ts /
 // McpServerStatus.tsx. Frontend-local per the no-server-imports-on-the-
@@ -45,11 +45,7 @@ interface McpServerStatusPayload {
 }
 
 async function fetchDeployVitals(): Promise<DeployVitalsSnapshot> {
-  const data = await fetchWidgetData("mcp-server-status");
-  if (data.state !== "ok") {
-    throw new Error(`mcp-server-status widget: ${data.reason}`);
-  }
-  const payload = data.payload as McpServerStatusPayload;
+  const payload = await fetchWidgetPayload<McpServerStatusPayload>("mcp-server-status");
   return {
     status: payload.deploy?.status ?? "UNKNOWN",
     lastDeployAt: payload.deploy?.lastDeployAt ?? null,

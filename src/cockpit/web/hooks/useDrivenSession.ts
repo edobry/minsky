@@ -37,6 +37,7 @@ import {
   type DrivenSessionInteractionState,
   type DrivenSessionResultSummary,
 } from "../lib/driven-session-accumulator";
+import { fetchSessionDriverRegistry } from "./useConversationAddress";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -46,7 +47,7 @@ import {
  * Transport-level WebSocket lifecycle — distinct from `status` below, which
  * is the session-run status. `"reconnecting"` (mt#3038) is a DISTINCT state
  * from `"connecting"`: the initial connect attempt is `"connecting"`; a
- * retry after a transient close (an actuator-swap redial signal, or a
+ * retry after a transient close (a session driver-swap redial signal, or a
  * never-opened channel being retried a bounded number of times) is
  * `"reconnecting"` — so the UI can tell "first contact" from "recovering
  * from an interruption" apart.
@@ -90,6 +91,17 @@ export interface UseDrivenSessionResult {
   errorMessage: string | null;
   harnessSessionId: string | null;
   /**
+   * Which harness drives this session (mt#4935) — `"claude-code"` today.
+   * Read from the registry snapshot (`GET /api/driven-session`), NOT the WS
+   * event stream: unlike `harnessSessionId`, it is static for the record's
+   * whole life and was never something to fold out of a stream-json frame.
+   * `null` until the registry read resolves (or for a falsy `localId`).
+   */
+  harnessKind: string | null;
+  /** Credential/identity posture (mt#4935) — `"subscription"` or `"api-key"`.
+   * Same registry-read source and lifecycle as `harnessKind`. */
+  authMode: string | null;
+  /**
    * Send operator input as `{"text": ...}`. When the channel is not yet open —
    * the window between a spawn POST returning and the child's first frame, or
    * a reconnect in flight — the message is BUFFERED and flushed on open rather
@@ -118,12 +130,12 @@ function buildDrivenSessionWsUrl(localId: string): string {
 }
 
 /**
- * The actuator-swap reconnect-signal close code (mt#3038 R1 delta #3 —
+ * The session driver-swap reconnect-signal close code (mt#3038 R1 delta #3 —
  * ../driven-session-ws.ts's `wireDrivenSessionSocket` `onSwap` handler closes
  * with this exact code/reason). The 4000-4999 range is reserved for
  * application-defined codes per RFC 6455 §7.4.2.
  */
-const ACTUATOR_SWAP_RECONNECT_CLOSE_CODE = 4001;
+const DRIVER_SWAP_RECONNECT_CLOSE_CODE = 4001;
 
 /** Bounded retry budget for a channel that never opened at all (auth
  * failure, unknown id, or the daemon racing a resume-lock 503 — see
@@ -131,7 +143,7 @@ const ACTUATOR_SWAP_RECONNECT_CLOSE_CODE = 4001;
  * close (4001) is NOT subject to this budget — see `scheduleReconnect`. */
 const MAX_NEVER_LIVE_RECONNECT_ATTEMPTS = 5;
 const NEVER_LIVE_RECONNECT_BASE_DELAY_MS = 500;
-const ACTUATOR_SWAP_RECONNECT_DELAY_MS = 300;
+const DRIVER_SWAP_RECONNECT_DELAY_MS = 300;
 
 function deriveStatus(
   connectionState: DrivenSessionConnectionState,
@@ -161,6 +173,46 @@ function deriveStatus(
  *   idle (no connection) and returns empty/initial state.
  */
 export function useDrivenSession(localId: string | null | undefined): UseDrivenSessionResult {
+  // mt#4935 — harnessKind/authMode, unlike everything else this hook tracks,
+  // are NOT observed over the WS channel: they are static record fields, read
+  // from the SAME registry snapshot `GET /api/driven-session` that
+  // `useConversationAddress` already reads (reusing its `fetchSessionDriverRegistry`
+  // fetch function, not its react-query wrapper — this hook is mounted by
+  // components with no `QueryClientProvider` ancestor, e.g. `AgentDrivenPeek`'s
+  // and `DrivenSessionPage`'s own test harnesses). A plain effect + local
+  // state, matching every other simple-GET hook in this directory
+  // (`useTaskBacklogCounts`, `useReadyCount`, …). Fails open to `null` on any
+  // read error — this is a one-line informational header, never a reason to
+  // block or degrade the thread itself.
+  const [recordSummary, setRecordSummary] = useState<{
+    harnessKind: string | null;
+    authMode: string | null;
+  }>({ harnessKind: null, authMode: null });
+
+  useEffect(() => {
+    if (!localId) {
+      setRecordSummary({ harnessKind: null, authMode: null });
+      return;
+    }
+    let cancelled = false;
+    fetchSessionDriverRegistry()
+      .then((sessions) => {
+        if (cancelled) return;
+        const match = sessions.find((s) => s.sessionId === localId);
+        setRecordSummary({
+          harnessKind: match?.harnessKind ?? null,
+          authMode: match?.authMode ?? null,
+        });
+      })
+      .catch(() => {
+        // Fail open — see the doc comment above.
+        if (!cancelled) setRecordSummary({ harnessKind: null, authMode: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localId]);
+
   const [connectionState, setConnectionState] =
     useState<DrivenSessionConnectionState>("connecting");
   const [accState, setAccState] = useState<DrivenAccumulatorState>(() =>
@@ -177,7 +229,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   // mt#3038 R1 delta #9 — reconnect protocol state, entirely new (this hook
   // previously had none: any closed/error transport mapped straight to
   // "crashed"). `everLiveRef` distinguishes "never connected at all" (bound
-  // retries, then give up) from "was live, actuator swapped mid-session"
+  // retries, then give up) from "was live, session driver swapped mid-session"
   // (always redial, uncounted). `wsGeneration` is a pure re-render trigger —
   // bumping it re-runs the connect effect, which is how a scheduled retry
   // actually opens a NEW WebSocket.
@@ -267,14 +319,14 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       if (cancelled) return;
       wsRef.current = null;
 
-      if (ev.code === ACTUATOR_SWAP_RECONNECT_CLOSE_CODE) {
-        // The actuator was swapped out from under this socket (R1 delta #3)
+      if (ev.code === DRIVER_SWAP_RECONNECT_CLOSE_CODE) {
+        // The session driver was swapped out from under this socket (R1 delta #3)
         // — the SAME localId now has a NEW live record on the daemon side.
         // Always redial immediately; this is a designed signal, not a
         // failure, so it is uncounted against the never-live retry budget.
         neverLiveAttemptsRef.current = 0;
         setConnectionState("reconnecting");
-        scheduleReconnect(ACTUATOR_SWAP_RECONNECT_DELAY_MS);
+        scheduleReconnect(DRIVER_SWAP_RECONNECT_DELAY_MS);
         return;
       }
 
@@ -340,6 +392,8 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     resultSummary: accState.resultSummary,
     errorMessage: accState.errorMessage,
     harnessSessionId: accState.harnessSessionId,
+    harnessKind: recordSummary.harnessKind,
+    authMode: recordSummary.authMode,
     sendText,
     stop,
   };

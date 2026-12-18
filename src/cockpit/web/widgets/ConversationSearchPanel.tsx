@@ -19,10 +19,12 @@
  */
 import { useCallback, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Search, Copy, Check, ChevronDown, ChevronRight } from "lucide-react";
+import { Search, Copy, Check, ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { EntityRef } from "../components/EntityRef";
 import { Checkbox } from "../components/ui/checkbox";
+import { formatRelative } from "../lib/format";
+import { useProject } from "../lib/project-context";
 
 // ---------------------------------------------------------------------------
 // Client-side mirror of the server response shape. The server type
@@ -77,6 +79,8 @@ interface SearchParams {
   to: string;
   semantic: boolean;
   textMode: TextMatchMode;
+  /** Selected project's slug, or undefined for "All projects" (mt#4731). */
+  project?: string;
 }
 
 async function runConversationSearch(params: SearchParams): Promise<ConversationSearchResponse> {
@@ -86,6 +90,7 @@ async function runConversationSearch(params: SearchParams): Promise<Conversation
   if (params.to) qs.set("to", params.to);
   if (params.semantic) qs.set("mode", "semantic");
   if (!params.semantic) qs.set("textMode", params.textMode);
+  if (params.project) qs.set("project", params.project);
 
   const res = await fetch(`/api/conversations/search?${qs.toString()}`);
   const body: unknown = await res.json().catch(() => null);
@@ -104,22 +109,13 @@ async function runConversationSearch(params: SearchParams): Promise<Conversation
 }
 
 // ---------------------------------------------------------------------------
-// Small helpers (mirrors formatting helpers already used by Agents.tsx —
-// duplicated locally rather than exported/shared, since both are tiny and
-// this keeps the panel a self-contained, easily-relocatable widget)
+// Small helpers
 // ---------------------------------------------------------------------------
 
-function formatRelative(iso: string | null): string {
-  if (!iso) return "";
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "";
-  const diffSec = Math.floor((Date.now() - then) / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
+/** Relative time for a result row; renders nothing (empty string) for a null or unparseable date. */
+export function formatTurnTime(iso: string | null): string {
+  if (!iso || Number.isNaN(new Date(iso).getTime())) return "";
+  return formatRelative(iso);
 }
 
 function snippetFor(turn: ConversationSearchTurn): string {
@@ -160,6 +156,68 @@ function CopyResumeButton({ resumeHint }: { resumeHint: string }) {
 }
 
 // ---------------------------------------------------------------------------
+// Restore-transcript button (mt#4573)
+// ---------------------------------------------------------------------------
+
+/** Human-readable result for each outcome the rehydrate route can return. */
+const RESTORE_LABELS: Record<string, string> = {
+  rehydrated: "Restored",
+  "already-present": "Already there",
+  "nothing-captured": "Nothing stored",
+  "no-recorded-cwd": "No directory",
+};
+
+/**
+ * Rebuild this conversation's on-disk transcript so `claude --resume` works
+ * again (mt#4573).
+ *
+ * Sits beside the copy button rather than replacing it: the resume command is
+ * still what the operator runs, and this makes it work when Claude Code has
+ * reaped the transcript out from under it.
+ *
+ * Deliberately NOT gated on knowing in advance whether the file is missing. The
+ * route answers that itself — `already-present` is a 200, because the question
+ * the operator is asking is "can I resume this?", and the answer is yes. Gating
+ * would mean shipping a resumability probe per row (mt#3438's territory) to
+ * decide whether to render a button that is harmless either way.
+ */
+function RestoreTranscriptButton({ conversationId }: { conversationId: string }) {
+  const [result, setResult] = useState<string | null>(null);
+
+  const restore = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`/api/conversations/${conversationId}/rehydrate`, {
+        method: "POST",
+      });
+      return (await res.json()) as { status?: string; outcome?: string };
+    },
+    onSuccess: (body) => {
+      const key = body.status ?? body.outcome ?? "";
+      setResult(RESTORE_LABELS[key] ?? "Failed");
+      setTimeout(() => setResult(null), 3000);
+    },
+    onError: () => {
+      setResult("Failed");
+      setTimeout(() => setResult(null), 3000);
+    },
+  });
+
+  return (
+    <button
+      type="button"
+      onClick={() => restore.mutate()}
+      disabled={restore.isPending}
+      title="Rebuild this conversation's transcript on disk so it can be resumed"
+      aria-label="Restore transcript"
+      className="flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border border-border text-muted-foreground hover:text-foreground hover:border-muted-foreground transition-colors flex-shrink-0 disabled:opacity-50"
+    >
+      <RotateCcw className="h-3 w-3" />
+      {result ?? (restore.isPending ? "Restoring" : "Restore")}
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Result row
 // ---------------------------------------------------------------------------
 
@@ -181,7 +239,7 @@ function ConversationSearchResultRow({ turn }: { turn: ConversationSearchTurn })
           </span>
         )}
         <span className="text-xs text-muted-foreground flex-shrink-0 tabular-nums ml-auto">
-          {formatRelative(turn.startedAt ?? turn.sessionMetadata.startedAt)}
+          {formatTurnTime(turn.startedAt ?? turn.sessionMetadata.startedAt)}
         </span>
       </div>
       <p className="text-sm text-foreground/90 truncate">{snippetFor(turn)}</p>
@@ -190,6 +248,7 @@ function ConversationSearchResultRow({ turn }: { turn: ConversationSearchTurn })
           {turn.resumeHint}
         </code>
         <CopyResumeButton resumeHint={turn.resumeHint} />
+        <RestoreTranscriptButton conversationId={turn.agentSessionId} />
       </div>
     </div>
   );
@@ -208,6 +267,7 @@ export function ConversationSearchPanel() {
   const [textMode, setTextMode] = useState<TextMatchMode>("websearch");
   const [submitted, setSubmitted] = useState(false);
 
+  const { queryParam: projectParam } = useProject();
   const mutation = useMutation({ mutationFn: runConversationSearch });
 
   const handleSearch = useCallback(
@@ -216,9 +276,16 @@ export function ConversationSearchPanel() {
       const trimmed = query.trim();
       if (!trimmed) return;
       setSubmitted(true);
-      mutation.mutate({ query: trimmed, from, to, semantic, textMode });
+      mutation.mutate({
+        query: trimmed,
+        from,
+        to,
+        semantic,
+        textMode,
+        project: projectParam?.project,
+      });
     },
-    [query, from, to, semantic, textMode]
+    [query, from, to, semantic, textMode, projectParam]
   );
 
   return (

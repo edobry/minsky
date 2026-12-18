@@ -24,7 +24,8 @@
  * @see mt#4010 — slice 1
  * @see mt#4057 — slice 2 (health, cost, activity)
  */
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
+import { Breadcrumb } from "../components/Breadcrumb";
 import {
   useInterceptors,
   COVERAGE_GAP_LABELS,
@@ -119,8 +120,8 @@ function ActivitySection({ detail }: { detail: InterceptorDetailPayload | undefi
         <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
           <span data-testid="interceptor-detail-window-fires">{windowSection.fires} fires</span>
           <span className="text-muted-foreground">
-            {windowSection.byDecision.deny} deny · {windowSection.byDecision.warn} warn · {windowSection.byDecision.allow}{" "}
-            allow
+            {windowSection.byDecision.deny} deny · {windowSection.byDecision.warn} warn ·{" "}
+            {windowSection.byDecision.allow} allow
             {windowSection.byDecision.other > 0 && ` · ${windowSection.byDecision.other} other`}
           </span>
           <span className="text-muted-foreground">
@@ -254,7 +255,8 @@ function InstallCell({ entry }: { entry: WeldEntryPayload }) {
   const dateLabel = Number.isNaN(date.getTime()) ? entry.installDate : date.toLocaleDateString();
   return (
     <span title={entry.installDate}>
-      {dateLabel} <span className="text-muted-foreground/70">({relativeTime(entry.installDate)})</span>
+      {dateLabel}{" "}
+      <span className="text-muted-foreground/70">({relativeTime(entry.installDate)})</span>
     </span>
   );
 }
@@ -447,7 +449,10 @@ export function InterceptorDetail({ name }: { name: string }) {
               {entry.guardName}
             </h1>
             {entry.undescribed ? (
-              <p className="text-[11px] text-warn-amber mt-1" data-testid="interceptor-detail-undescribed">
+              <p
+                className="text-[11px] text-warn-amber mt-1"
+                data-testid="interceptor-detail-undescribed"
+              >
                 Declared but undescribed — no authored account of what this catches.
               </p>
             ) : (
@@ -615,16 +620,9 @@ export function InterceptorDetailPage() {
 
   return (
     <div className="p-4 w-full max-w-3xl mx-auto" data-testid="interceptor-detail-page">
-      <nav
-        className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3"
-        aria-label="Breadcrumb"
-      >
-        <Link to="/interceptors" className="hover:text-foreground transition-colors">
-          Interceptors
-        </Link>
-        <span aria-hidden="true">/</span>
+      <Breadcrumb to="/interceptors" label="Interceptors">
         <span className="text-foreground font-mono">{name}</span>
-      </nav>
+      </Breadcrumb>
 
       <InterceptorDetail name={name ?? ""} />
     </div>

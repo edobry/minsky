@@ -7,27 +7,19 @@
  *
  * Run via: bun run test:components
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, within, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { CredentialsManager } from "./Credentials";
 
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
-
 function renderWithQuery(ui: React.ReactElement) {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
   return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 }
 
@@ -44,6 +36,7 @@ type MockCredentialListing = {
   source?: "provider" | "schema";
   lastValidatedAt?: string;
   lastValidationDetail?: string;
+  lastValidationStatus?: string;
 };
 
 const MOCK_CREDENTIALS: MockCredentialListing[] = [
@@ -227,9 +220,7 @@ describe("Credentials widget", () => {
       expect(screen.queryByText("Loading...")).toBeNull();
     });
 
-    const addBtn = (await screen.findByLabelText(
-      "Validate and save token"
-    )) as HTMLButtonElement;
+    const addBtn = (await screen.findByLabelText("Validate and save token")) as HTMLButtonElement;
     expect(addBtn.disabled).toBe(true);
   });
 
@@ -288,8 +279,14 @@ describe("Credentials widget", () => {
     await userEvent.type(tokenInput, "test-token-value");
     await userEvent.click(addBtn);
 
+    // The SMOKE-TEST verdict is what the region shows on success, not the
+    // pre-store validate line (mt#5032). One node now serves every feedback
+    // state so it can persist across the transition instead of being torn down
+    // and rebuilt; the smoke test wins the precedence because it is the later
+    // and stricter of the two checks. The mock returns "stub-ok" for validate
+    // and "smoke-ok" for test.
     await waitFor(() => {
-      expect(screen.getByText("stub-ok")).toBeDefined();
+      expect(screen.getByText(/smoke-ok/)).toBeDefined();
     });
 
     const storedText = screen.getByText(/Stored at/);
@@ -365,4 +362,373 @@ describe("Credentials widget", () => {
     const githubRow = githubLabel!.closest("div[class*='flex items-center']") as HTMLElement;
     expect(within(githubRow).getByText("Remove")).toBeDefined();
   });
+});
+
+/**
+ * The Detail column's four states, at the COMPONENT level (mt#5031).
+ *
+ * `credentials-api.test.ts` covers the RULE that decides the text. This covers
+ * the WIRING — that `CredentialRow` asks that rule rather than reaching for
+ * `lastValidationDetail`, which is the specific defect that shipped. A green
+ * rule test is compatible with a row that never calls it.
+ */
+describe("Credentials widget — Detail column states (mt#5031)", () => {
+  /** The string the principal reported as cut off and weird. 84 chars. */
+  const LONG_DETAIL =
+    "saved — format matches; a subscription token can't be tested until something uses it";
+
+  const STATE_FIXTURES: MockCredentialListing[] = [
+    {
+      // 1. Provider supplied a status — shown verbatim, and the long detail it
+      //    sits beside is NOT shown.
+      provider: "claude-code-token",
+      displayName: "Claude Code",
+      configPath: "ai.providers.anthropic.authToken",
+      configured: true,
+      lastValidatedAt: new Date().toISOString(),
+      lastValidationDetail: LONG_DETAIL,
+      lastValidationStatus: "stored, unverified",
+    },
+    {
+      // 2. Pre-split row: a long stored detail and no status. Must NOT render
+      //    the prose — this is the regression, asserted through the component.
+      provider: "telegram",
+      displayName: "Telegram",
+      configPath: "telegram.botToken",
+      configured: true,
+      lastValidatedAt: new Date().toISOString(),
+      lastValidationDetail: LONG_DETAIL,
+    },
+    {
+      // 3. Configured, never checked — used to render an empty cell.
+      provider: "anthropic",
+      displayName: "Anthropic",
+      configPath: "ai.providers.anthropic.apiKey",
+      configured: true,
+    },
+    {
+      // 4. Presence-only row — nothing to say, and that is correct.
+      provider: "openai",
+      displayName: "OpenAI",
+      configPath: "ai.providers.openai.apiKey",
+      configured: true,
+      source: "schema",
+    },
+  ];
+
+  function rowFor(displayName: string): HTMLElement {
+    const label = screen
+      .getAllByText(displayName)
+      .find((el) => el.classList.contains("font-medium"));
+    const row = label?.closest("div[class*='flex items-center']");
+    if (!row) throw new Error(`no row rendered for ${displayName}`);
+    return row as HTMLElement;
+  }
+
+  test("renders a state per row and never the transient detail prose", async () => {
+    mockFetchCredentials(STATE_FIXTURES, MOCK_PROVIDERS);
+    renderWithQuery(<CredentialsManager />);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).toBeNull();
+    });
+
+    // 1. The provider's own status wins.
+    expect(within(rowFor("Claude Code")).getByText("stored, unverified")).toBeDefined();
+
+    // 2. A pre-split long detail falls through to a derived state.
+    expect(within(rowFor("Telegram")).getByText("validated")).toBeDefined();
+
+    // 3. Configured but never checked is distinguishable from an empty cell.
+    expect(within(rowFor("Anthropic")).getByText("configured, never checked")).toBeDefined();
+
+    // 4. A schema row says nothing, and still carries its config-only marker.
+    expect(within(rowFor("OpenAI")).getByText("config-only")).toBeDefined();
+
+    // The load-bearing negative: the 84-char prose appears NOWHERE in the table.
+    // Asserted document-wide rather than per-row so it also catches the string
+    // leaking into some other cell.
+    expect(screen.queryByText(LONG_DETAIL)).toBeNull();
+  });
+
+  test("the transient surface still shows the sentence in full (SC3)", async () => {
+    // The other half of the split, and the one a fix could easily break by
+    // "shortening the copy": the string the column refuses to show must still
+    // be shown COMPLETE, untruncated, right after the action. mt#5027's
+    // accepted wording is protected by this task, not replaced by it.
+    globalThis.fetch = mock((url: string, init?: RequestInit) => {
+      const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
+      if (pathname === "/api/credentials/providers") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ providers: MOCK_PROVIDERS }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (pathname === "/api/credentials/add" && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              provider: "github",
+              validate: { ok: true, detail: LONG_DETAIL, status: "stored, unverified" },
+              stored: { configFilePath: "/mock/config.yaml" },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ credentials: STATE_FIXTURES }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    }) as unknown as typeof globalThis.fetch;
+
+    renderWithQuery(<CredentialsManager />);
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).toBeNull();
+    });
+
+    const tokenInput = await screen.findByLabelText("Paste credential token");
+    await userEvent.type(tokenInput, "sk-ant-oat01-example");
+    await userEvent.click(screen.getByLabelText("Validate and save token"));
+
+    // The WHOLE sentence, not a prefix of it — `getByText` matches on the full
+    // normalized text content, so a truncated render would not satisfy this.
+    await waitFor(() => {
+      expect(screen.getByText(LONG_DETAIL, { exact: false })).toBeDefined();
+    });
+    const shown = screen.getByText(LONG_DETAIL, { exact: false });
+    expect(shown.textContent).toContain(LONG_DETAIL);
+  });
+
+  test("the full detail stays reachable as a tooltip", async () => {
+    // Truncation must never be the only way to see the sentence (SC6). The
+    // column shows the state; `title` carries what was shortened away.
+    mockFetchCredentials(STATE_FIXTURES, MOCK_PROVIDERS);
+    renderWithQuery(<CredentialsManager />);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).toBeNull();
+    });
+
+    const status = within(rowFor("Claude Code")).getByText("stored, unverified");
+    expect(status.getAttribute("title")).toBe(LONG_DETAIL);
+  });
+});
+
+/**
+ * The Add interaction's render sequencing (mt#5032).
+ *
+ * Separate from the Detail-column block above: that one is about the providers
+ * TABLE, these are about the Add FORM. Both were reported in the same message
+ * and they are different surfaces.
+ *
+ * Each assertion here corresponds to something measured against the live
+ * cockpit before the fix — see mt#5032's `## Reproduction`.
+ */
+/**
+ * A response the test releases by hand, so the pending window is observable
+ * rather than raced. Declared this way (not `let x: F | null`) because TS
+ * cannot see the executor run and narrows the nullable form to `null` at every
+ * call site.
+ */
+function deferredResponse(): { promise: Promise<Response>; release: (v: Response) => void } {
+  let release!: (v: Response) => void;
+  const promise = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+describe("Credentials widget — Add interaction rendering (mt#5032)", () => {
+  test("the feedback node PERSISTS across Add instead of being rebuilt", async () => {
+    // The H2 regression, asserted on DOM-node IDENTITY rather than on text —
+    // text alone cannot tell "the same block updated" from "one block replaced
+    // by an equivalent one", and the second is what the flicker was (mt#5032:
+    // measured gone for ~17 ms, then back as a different element).
+    const addGate = deferredResponse();
+    globalThis.fetch = mock((url: string, init?: RequestInit) => {
+      const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
+      if (pathname === "/api/credentials/providers") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ providers: MOCK_PROVIDERS }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (pathname === "/api/credentials/validate" && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, detail: "first-verdict" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (pathname === "/api/credentials/add" && init?.method === "POST") {
+        // Held open so the pending window is observable rather than raced.
+        return addGate.promise;
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ credentials: MOCK_CREDENTIALS }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    }) as unknown as typeof globalThis.fetch;
+
+    renderWithQuery(<CredentialsManager />);
+    await waitFor(() => expect(screen.queryByText("Loading...")).toBeNull());
+
+    const tokenInput = await screen.findByLabelText("Paste credential token");
+    await userEvent.type(tokenInput, "some-token");
+    await userEvent.click(screen.getByLabelText("Validate token without saving"));
+
+    await waitFor(() => expect(screen.getByText(/first-verdict/)).toBeDefined());
+    const nodeBefore = screen.getByRole("status");
+
+    await userEvent.click(screen.getByLabelText("Validate and save token"));
+
+    // DURING the pending window the block must still be mounted — this is the
+    // exact ~17 ms hole the old code opened by clearing the result at click.
+    expect(nodeBefore.isConnected).toBe(true);
+    expect(screen.getByRole("status")).toBe(nodeBefore);
+
+    addGate.release(
+      new Response(
+        JSON.stringify({
+          provider: "github",
+          validate: { ok: true, detail: "second-verdict" },
+          test: { ok: true, detail: "second-verdict" },
+          stored: { configFilePath: "/mock/config.yaml" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    // And AFTER it settles the very same element carries the new text.
+    await waitFor(() => expect(screen.getByText(/second-verdict/)).toBeDefined());
+    expect(nodeBefore.isConnected).toBe(true);
+    expect(screen.getByRole("status")).toBe(nodeBefore);
+  });
+
+  test("work that finishes fast never announces itself as busy", async () => {
+    // The H1 regression. `disabled` still engages immediately (it prevents a
+    // double submit); only the LOOK of being busy is delayed, so an operation
+    // that outruns the eye shows nothing at all.
+    const addGate = deferredResponse();
+    globalThis.fetch = mock((url: string, init?: RequestInit) => {
+      const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
+      if (pathname === "/api/credentials/providers") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ providers: MOCK_PROVIDERS }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (pathname === "/api/credentials/add" && init?.method === "POST") {
+        return addGate.promise;
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ credentials: MOCK_CREDENTIALS }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    }) as unknown as typeof globalThis.fetch;
+
+    renderWithQuery(<CredentialsManager />);
+    await waitFor(() => expect(screen.queryByText("Loading...")).toBeNull());
+
+    const tokenInput = await screen.findByLabelText("Paste credential token");
+    await userEvent.type(tokenInput, "some-token");
+    const addBtn = screen.getByLabelText("Validate and save token") as HTMLButtonElement;
+    await userEvent.click(addBtn);
+
+    // Mid-flight, well inside the delay: disabled for correctness, but the form
+    // does not LOOK busy. Before mt#5032 this read "Adding..." here.
+    expect(addBtn.disabled).toBe(true);
+    expect(addBtn.textContent?.trim()).toBe("Add");
+    expect((tokenInput as HTMLInputElement).className).not.toContain("opacity-50");
+
+    addGate.release(
+      new Response(
+        JSON.stringify({
+          provider: "github",
+          validate: { ok: true, detail: "quick-ok" },
+          test: { ok: true, detail: "quick-ok" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    await waitFor(() => expect(screen.getByText(/quick-ok/)).toBeDefined());
+  });
+
+  test("the confirmation does not erase itself on a timer", async () => {
+    // SC5: a flicker fix must not make the confirmation vanish faster. The old
+    // code reset the mutation 3 s after success, wiping the only record of what
+    // happened while the reader was still looking at it.
+    globalThis.fetch = mock((url: string, init?: RequestInit) => {
+      const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
+      if (pathname === "/api/credentials/providers") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ providers: MOCK_PROVIDERS }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (pathname === "/api/credentials/add" && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              provider: "github",
+              validate: { ok: true, detail: "persisted-verdict" },
+              test: { ok: true, detail: "persisted-verdict" },
+              stored: { configFilePath: "/mock/config.yaml" },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ credentials: MOCK_CREDENTIALS }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    }) as unknown as typeof globalThis.fetch;
+
+    renderWithQuery(<CredentialsManager />);
+    await waitFor(() => expect(screen.queryByText("Loading...")).toBeNull());
+
+    const tokenInput = await screen.findByLabelText("Paste credential token");
+    await userEvent.type(tokenInput, "some-token");
+    await userEvent.click(screen.getByLabelText("Validate and save token"));
+    await waitFor(() => expect(screen.getByText(/persisted-verdict/)).toBeDefined());
+
+    // Past the 3 s the old timer used. REAL time, deliberately — and a reviewer
+    // asked for fake timers here (PR #3677), so the reason is measured rather
+    // than asserted.
+    //
+    // bun does support them. But `advanceTimersByTime` only fires timers
+    // scheduled AFTER `useFakeTimers()`, verified directly:
+    //
+    //   setTimeout(fn, 3000);            // real clock
+    //   jest.useFakeTimers();
+    //   jest.advanceTimersByTime(5000);  // fn does NOT fire
+    //
+    // The component schedules its reset during the click, and installing the
+    // fake clock before that breaks the `waitFor` polling the setup needs. So a
+    // fake-timer version would pass whether or not the timer existed — a test
+    // that cannot fail, which is the thing this suite is most careful about.
+    // 3.3 s once is the price of an assertion that can actually fail.
+    await new Promise((r) => setTimeout(r, 3300));
+    expect(screen.getByText(/persisted-verdict/)).toBeDefined();
+    expect(screen.getByText(/Stored at/)).toBeDefined();
+  }, 15000);
 });

@@ -29,7 +29,7 @@
 
 import { Command } from "commander";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
 import {
   hasSizeBudgetFields,
@@ -40,6 +40,7 @@ import {
   buildSizeBudgetOverride,
   parseCliSizeBudgetChars,
 } from "../../adapters/shared/commands/compile/cli-options";
+import { formatCompileRunNotices } from "../../adapters/shared/commands/compile/render-run-notices";
 
 export function createCompileCommand(): Command {
   const compile = new Command("compile")
@@ -68,6 +69,12 @@ export function createCompileCommand(): Command {
       "Override the target's default FAIL size-budget threshold (chars, --check mode hard-fails " +
         "on it). mt#2992 — only claude.md and agents.md enforce a size budget; other targets ignore this."
     )
+    .option(
+      "--overwrite",
+      "Replace output files that exist without a generation banner — i.e. files that are yours, " +
+        "not Minsky's. Without it such a file is left alone and named in the output (mt#5065).",
+      false
+    )
     .action(async (opts) => {
       try {
         // mt#2992 review R1 (BLOCKING) — validate BEFORE any other work so a
@@ -88,6 +95,7 @@ export function createCompileCommand(): Command {
           check: opts.check as boolean,
           sizeBudget,
           memoryLoadingMode,
+          overwrite: opts.overwrite as boolean,
         });
 
         // mt#2803: bare invocation compiled multiple targets — render one
@@ -96,6 +104,11 @@ export function createCompileCommand(): Command {
         // probed targets rather than stopping at the first. mt#2992 adds
         // size-budget reporting per target, using the same "fix staleness
         // first" precedence classifyCompileCheckError encodes.
+        // Run-level notices, before the per-target lines (see render-run-notices.ts).
+        for (const line of formatCompileRunNotices(result)) {
+          log.cli(line);
+        }
+
         if (result.targets && result.targets.length > 0) {
           let anyStale = false;
           let anyBudgetFailure = false;
@@ -104,6 +117,14 @@ export function createCompileCommand(): Command {
               `[compile] Target "${targetResult.target}": ` +
                 `${targetResult.filesWritten.length} file(s) written`
             );
+            // mt#3119: a skipped source is a FAILURE the operator must see. The target
+            // already reports it via `onSkip`, but that sink is `log.warn`, which is
+            // discarded for a one-shot command — so the reason never reached the terminal.
+            // Print `skipReasons` (failures) and NOT `definitionsSkipped`, which for the
+            // rule targets is the benign "not selected for this target" set.
+            for (const reason of targetResult.skipReasons ?? []) {
+              log.cli(`[compile] ${reason}`);
+            }
             if (opts.dryRun && targetResult.content) {
               log.cli(targetResult.content);
             }
@@ -157,7 +178,7 @@ export function createCompileCommand(): Command {
           log.cli(JSON.stringify(displayResult, null, 2));
         }
       } catch (error) {
-        log.error("Compile failed", { error: getErrorMessage(error) });
+        log.error("Compile failed", { error: getLoggableErrorSummary(error) });
         process.exit(1);
       }
     });

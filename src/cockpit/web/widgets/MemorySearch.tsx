@@ -2,17 +2,19 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
-import type { MemoryRecord, MemoryType } from "@minsky/domain/memory/types";
+import { TypeBadge } from "../components/MemoryTypeBadge";
+import type { MemoryRecord } from "@minsky/domain/memory/types";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useEntityIndex } from "../lib/use-entity-index";
-import { LinkifiedText } from "../lib/entity-linkifier";
+import { LinkifiedText } from "../components/LinkifiedText";
+import { useProject } from "../lib/project-context";
 
-interface MemorySearchResult {
+export interface MemorySearchResult {
   record: MemoryRecord;
   score: number;
 }
 
-interface MemoriesSearchPayload {
+export interface MemoriesSearchPayload {
   results: MemorySearchResult[];
   backend: "embeddings" | "lexical" | "none";
   degraded: boolean;
@@ -26,13 +28,6 @@ interface MemorySearchProps {
   /** Title from the registry; defaults to the widget's canonical title for back-compat. */
   title?: string;
 }
-
-const TYPE_BADGE: Record<MemoryType, string> = {
-  user: "bg-primary/20 text-primary",
-  feedback: "bg-amber-500/20 text-amber-500",
-  project: "bg-emerald-500/20 text-emerald-500",
-  reference: "bg-muted text-muted-foreground",
-};
 
 // ---------------------------------------------------------------------------
 // Chrome-agnostic body — no Card/CardHeader/CardTitle in any branch
@@ -146,20 +141,23 @@ function MemorySearchBody({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={cn(
-                          "inline-flex items-center px-1 py-0.5 rounded text-[10px] capitalize flex-shrink-0",
-                          TYPE_BADGE[record.type]
-                        )}
-                      >
-                        {record.type}
-                      </span>
+                      <TypeBadge
+                        type={record.type}
+                        className="inline-flex items-center px-1 text-[10px] flex-shrink-0"
+                      />
                       <span className="text-xs font-medium truncate" title={record.name}>
                         {record.name}
                       </span>
                     </div>
+                    {/* mt#4787: unchanged and now correct — see the matching
+                        note in MemoryDetail.tsx. `score` is a cosine similarity
+                        converted once at the MemoryService boundary, not the
+                        vector store's raw L2 distance. */}
                     {payload.backend === "embeddings" && (
-                      <span className="text-[10px] text-muted-foreground tabular-nums flex-shrink-0">
+                      <span
+                        className="text-[10px] text-muted-foreground tabular-nums flex-shrink-0"
+                        title="Cosine similarity — higher is more similar"
+                      >
                         {(score * 100).toFixed(0)}%
                       </span>
                     )}
@@ -207,14 +205,20 @@ export function MemorySearch({
     setDebounceTimer(id);
   }
 
+  const { selectedSlug, queryParam } = useProject();
+
   const query = useQuery<WidgetData, Error>({
-    queryKey: ["widget", "memories-search", debouncedQuery],
+    // mt#4731: selectedSlug in the key so switching projects invalidates and
+    // refetches.
+    queryKey: ["widget", "memories-search", debouncedQuery, selectedSlug],
     // Params go through fetchWidgetData's params argument — embedding them in
     // the id segment misses the widget route and returns the SPA fallback (mt#2443).
-    queryFn: () =>
-      debouncedQuery.trim()
-        ? fetchWidgetData("memories-search", { q: debouncedQuery.trim() })
-        : fetchWidgetData("memories-search"),
+    queryFn: () => {
+      const params: Record<string, string> = {};
+      if (debouncedQuery.trim()) params.q = debouncedQuery.trim();
+      if (queryParam) params.project = queryParam.project;
+      return fetchWidgetData("memories-search", params);
+    },
     staleTime: 20_000,
     enabled: true, // always enabled so empty state renders
   });

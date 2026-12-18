@@ -1,11 +1,10 @@
-# Ask-Permission Bridge (mt#2823)
+# Ask-Permission Bridge
 
 PreToolUse hook on `Bash` + `mcp__minsky__session_exec` that lets an **operator-approved Ask
-authorize the corresponding action** at the harness permission layer — closing the
-double-approval round-trip where an approval routed through the Ask substrate still hit a
-second, manual approval at the Claude Code auto-mode classifier (originating incident:
-conversation c01f89af, 2026-07-13 — the operator approved a bulk mutation via an Ask and then
-had to hand-type the literal command because the classifier cannot see Ask contents).
+authorize the corresponding action** at the harness permission layer. Without it, an approval
+routed through the Ask substrate would still hit a second, manual approval at the Claude Code
+auto-mode classifier, which cannot see Ask contents; the operator would have to hand-type the
+literal command after approving it.
 
 ## Mechanism
 
@@ -47,18 +46,18 @@ decisions with deny outranking allow, so the bridge structurally cannot bypass o
 (git/gh CLI ban, bypass-merge guard): it only preempts the permission classifier when no
 other hook denies.
 
-## Composition with mt#2819 (bulk mutations)
+## Composition with bulk mutations
 
 `tasks_bulk-edit`'s dry-run mints a scope token binding the approved change set; the
 operator-facing Ask carries that token; the grant's command pattern includes the exact
 execute command (token embedded), so the bridge allows only that execute call — and
-mt#2819's server-side drift check remains an independent second control.
+`tasks_bulk-edit`'s server-side drift check remains an independent second control.
 
 ## Registration
 
 Standalone `settings.json` matcher block (NOT `GUARD_REGISTRY`/dispatcher): the dispatcher's
 deny-aggregation contract does not carry `permissionDecision: "allow"` outputs — mirrors
-`parallel-work-guard.ts`'s standalone precedent. Source in `.minsky/hooks/`; compiled to
+`parallel-work-guard.ts`'s standalone registration. Source in `.minsky/hooks/`; compiled to
 `.claude/hooks/` via `minsky compile --target claude-hooks`.
 
 ## Residual risk (tracked)
@@ -67,18 +66,16 @@ Responder attribution on ask responses is caller-supplied on every surface today
 resolve body, MCP `asks_respond` param) — the bridge's verification defeats accidental and
 naive fabrication (random uuid, unresponded ask, non-approval value, agent-attributed
 response) but not a deliberately forged `responder: "operator"` response. Authenticated,
-server-ascribed responder attribution is **mt#2898**; when it lands, the bridge's check
+server-ascribed responder attribution is not implemented yet; once it exists, the bridge's check
 becomes trustworthy with no bridge-side change. Until then every grant issuance, allow, and
 the underlying ask row remain fully audited (store file + `hook.fired` event + permission
 reason), so a forged approval is detectable after the fact even though not preventable.
 
 ## Cross-references
 
-- mt#2823 — this hook's tracking task (spec carries the plan decision + vendor-doc citation)
-- mt#2819 — bulk-mutation primitives (the dry-run token grants bind to)
-- mt#2898 — authenticated responder attribution (residual-risk closure)
-- mt#2587 — capability-escalation loop RFC (the authz-failure sibling; its Out-of-scope
+- `tasks_bulk-edit` — bulk-mutation primitives (the dry-run token grants bind to)
+- The capability-escalation loop RFC (the authz-failure sibling; its Out-of-scope
   explicitly excludes harness-side classifier denials, which is exactly this hook's surface)
 - ADR-028 D5/D8 — the grant-store pattern lineage
-- memory `abd245dc` — auto-classifier denials are stateless (the incident class this closes)
-- memory `95fa195c` — permission-denial-is-route-not-taken (the confused-deputy guardrail)
+- Auto-classifier denials are stateless (the failure class this closes)
+- A permission denial is a route not taken (the confused-deputy guardrail)

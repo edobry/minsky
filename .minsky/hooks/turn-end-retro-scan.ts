@@ -34,19 +34,21 @@
 // @see docs/architecture/hooks/turn-end-retro-scan.md — full doc
 // @see mt#2357 — originating task; mt#2467 (subsumed) — the boundary-bug FP this task's transcript.ts fix resolves
 
-import type { ClaudeHookInput } from "./types";
+import type { StopHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { extractAssistantText, extractFinalTurn } from "./transcript";
 import { elideQuotedAndCodeContexts } from "./elision";
 import {
   detectTriggerPhrasesWithNomination,
   hasRetrospectiveSkillInvocation,
+  nominationDegradedFields,
   OVERRIDE_ENV_VAR,
   rungProvenance,
 } from "./retrospective-trigger-scanner";
 import type { TriggerMatch } from "./retrospective-trigger-scanner";
 import { flagKey, readFlagged, turnKeyFor, writeFlagged } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Stop-event payload fields beyond the base `ClaudeHookInput` (hooks.md
@@ -54,10 +56,7 @@ import { cappedEvidenceLines } from "./guard-feedback-format";
  * continuing because of a Stop hook; `last_assistant_message` carries the
  * final response text directly (the transcript may not include it yet).
  */
-export interface StopHookInput extends ClaudeHookInput {
-  stop_hook_active?: boolean;
-  last_assistant_message?: string;
-}
+export type { StopHookInput };
 
 /** Characters of surrounding turn text kept on each side of the anchored phrase. */
 const EXCERPT_CONTEXT_CHARS = 80;
@@ -141,10 +140,7 @@ export async function run(
   storeDir?: string
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
@@ -198,9 +194,7 @@ export async function run(
           // nominations — the confirm stage's precision signal.
           confirmed_families: detected.confirmedFamilies,
           ...(detected.rung3 !== undefined ? { rung3: detected.rung3 } : {}),
-          ...(detected.degradedReason !== undefined
-            ? { nomination_degraded: detected.degradedReason }
-            : {}),
+          ...nominationDegradedFields(detected.degradedReason, detected.degradedDetail),
         },
       };
     }

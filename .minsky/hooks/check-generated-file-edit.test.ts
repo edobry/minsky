@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
 import { describe, expect, it, afterEach } from "bun:test";
 import {
+  CODEX_PATCH_TOOL,
   extractTargetPath,
+  extractTargetPaths,
+  scanTargetsForBanner,
   scanFileForBanner,
   formatDenialReason,
   isOverrideSet,
@@ -579,5 +582,85 @@ describe("applyHostCap / getCurrentBudget", () => {
     applyHostCap(0.001); // effectively zero
     const budget = getCurrentBudget();
     expect(budget).toBeGreaterThanOrEqual(100);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5425 — Codex apply_patch payloads
+// ---------------------------------------------------------------------------
+
+describe("extractTargetPaths — Codex apply_patch (mt#5425)", () => {
+  const patchCommand = [
+    "*** Begin Patch",
+    "*** Add File: notes/new.md",
+    "+hello",
+    `*** Update File: ${PROJECT_FILE}`,
+    "@@",
+    "-old",
+    "+new",
+    "*** Update File: src/a.ts",
+    "*** Move to: src/b.ts",
+    "*** End Patch",
+  ].join("\n");
+
+  it("returns every header target, relative ones resolved against cwd", () => {
+    expect(extractTargetPaths(CODEX_PATCH_TOOL, { command: patchCommand }, SESSION_CWD)).toEqual([
+      `${SESSION_CWD}/notes/new.md`,
+      PROJECT_FILE,
+      `${SESSION_CWD}/src/a.ts`,
+      `${SESSION_CWD}/src/b.ts`,
+    ]);
+  });
+
+  it("returns no targets for a patch with no file headers", () => {
+    expect(extractTargetPaths(CODEX_PATCH_TOOL, { command: "not a patch" }, SESSION_CWD)).toEqual(
+      []
+    );
+  });
+
+  it("wraps the single-path tools unchanged", () => {
+    expect(extractTargetPaths("Edit", { file_path: PROJECT_FILE }, SESSION_CWD)).toEqual([
+      PROJECT_FILE,
+    ]);
+    expect(extractTargetPaths(SESSION_WRITE_FILE, { path: "x.md" }, SESSION_CWD)).toEqual([
+      `${SESSION_CWD}/x.md`,
+    ]);
+    expect(extractTargetPaths("Read", { file_path: PROJECT_FILE }, SESSION_CWD)).toEqual([]);
+  });
+});
+
+describe("scanTargetsForBanner — multi-target decision (mt#5425)", () => {
+  const files: Record<string, string[]> = {
+    "/p/new.md": [],
+    [PROJECT_FILE]: [MINSKY_BANNER, "# Project"],
+    "/p/plain.ts": ["const x = 1;"],
+  };
+  const readLines = async (path: string, max: number): Promise<string[]> => {
+    const lines = files[path];
+    if (!lines) throw new Error(`ENOENT: ${path}`);
+    return lines.slice(0, max);
+  };
+
+  it("finds the generated target in a mixed patch", async () => {
+    const r = await scanTargetsForBanner(["/p/plain.ts", PROJECT_FILE], readLines);
+    expect(r.match?.targetPath).toBe(PROJECT_FILE);
+    expect(r.match?.scanResult.patternName).toBe(HTML_GENERATED_BY_NAME);
+  });
+
+  it("does not stop at an unreadable (to-be-added) target", async () => {
+    const r = await scanTargetsForBanner(["/p/missing.md", PROJECT_FILE], readLines);
+    expect(r.match?.targetPath).toBe(PROJECT_FILE);
+  });
+
+  it("returns no match when no target carries a banner", async () => {
+    const r = await scanTargetsForBanner(["/p/plain.ts", "/p/new.md"], readLines);
+    expect(r.match).toBeUndefined();
+    expect(r.anyScanned).toBe(true);
+  });
+
+  it("reports anyScanned false when every target is unreadable", async () => {
+    const r = await scanTargetsForBanner(["/p/missing-a.md", "/p/missing-b.md"], readLines);
+    expect(r.match).toBeUndefined();
+    expect(r.anyScanned).toBe(false);
   });
 });

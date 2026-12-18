@@ -116,6 +116,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "asks.edit": "mutates",
   "asks.respond": "mutates",
   "asks.reconcile": "mutates", // writes verdicts + fires wake sinks
+  "asks.repair": "mutates", // graph/routing field write + provenance note (mt#4305)
   "asks.get": "reads",
   "asks.list": "reads",
   "asks.wait-for-response": "reads",
@@ -137,10 +138,14 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "config.credentials.add": "mutates",
   "config.credentials.remove": "mutates",
   "config.credentials.recheck": "mutates", // records 401 invalidations
+  "credentials.request": "mutates", // creates an ask; may push the parent task (mt#4030)
+
   "config.doctor": "mutates", // fixMcpAuthTokenFromSecretsFile repairs config
   "config.set": "mutates", // writer.setConfigValue
   "config.unset": "mutates", // writer.unsetConfigValue
   "config.credentials.list": "reads",
+  "credentials.request-status": "reads", // classifies a filed request; never returns the value
+
   "config.get": "reads",
   "config.list": "reads",
   "config.show": "reads",
@@ -204,6 +209,19 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "knowledge.search": "reads",
   "knowledge.sources": "reads",
   "mcp.register": "mutates", // writes client configuration
+  "mcp.status": "reads", // reads the discovery record and probes /health (mt#4466)
+  // mt#4466. `mutates` here even though the command PREVIEWS by default: this
+  // table classifies what the tool can DO, and the `--execute` path SIGTERMs a
+  // daemon every conversation on the machine shares. Classifying on the safe
+  // default would be the argument-dependent trap this table's own `unclassified`
+  // category exists for, and erring toward `mutates` is the direction that
+  // cannot under-warn a reader.
+  //
+  // Deliberately NOT in the drift gate's `mutating: true` set — that set is
+  // scoped to irreversible/bulk/migrating effects (mt#3924), and a restart is
+  // transient and self-healing. See the command definition for why gating it
+  // would refuse the very recovery it exists to provide.
+  "mcp.restart": "mutates",
 
   // --- memory --------------------------------------------------------------
   "memory.create": "mutates",
@@ -219,6 +237,8 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
 
   // --- observability / persistence -----------------------------------------
   "observability.calibration-review": "mutates", // advances + persists watermarks
+  "observability.reviewer-cost": "reads", // SELECTs over review_timing; writes nothing
+  "observability.reviewer-events": "reads", // SELECTs over reviewer_webhook_events; writes nothing
   "observability.smoke-test": "mutates", // sends a live event to Braintrust
   "persistence.migrate": "mutates",
   "persistence.check": "reads",
@@ -246,7 +266,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "rules.create": "mutates",
   "rules.disable": "mutates",
   "rules.enable": "mutates",
-  "rules.generate": "mutates",
   "rules.index-embeddings": "mutates",
   "rules.migrate": "mutates",
   "rules.update": "mutates",
@@ -320,6 +339,37 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.spec.patch": "mutates",
   "tasks.spec.search_replace": "mutates",
   "tasks.status.set": "mutates",
+  // mt#4571: `supervise` writes a supervision row that causes the cockpit
+  // daemon to start spawning agents on this umbrella's children, so it mutates
+  // rather more than most — `supervise-stop` is what takes that back.
+  "tasks.supervise": "mutates",
+  "tasks.supervise-stop": "mutates",
+  "tasks.claims.release": "mutates",
+  // Work-package claim/release (ADR-046, mt#2911): both are conditional
+  // writes on the tasks row (claim also sets identity; release also appends
+  // a transfer-log row).
+  "tasks.claim": "mutates",
+  "tasks.release": "mutates",
+  "tasks.pointings.declare": "mutates",
+  "tasks.pointings.archive": "mutates",
+  "tasks.pointings.list": "reads",
+  "tasks.pointings.candidates": "reads",
+  "tasks.expire-remainder": "mutates",
+  // mt#5132: the package-lifecycle sweep (close + release; dry-run default)
+  // and the SessionEnd hook's conversation-scoped release.
+  "tasks.packages.sweep": "mutates",
+  "tasks.release-conversation": "mutates",
+  // mt#5133: succession rewrites the held package's members/briefing, appends a
+  // transfer, and (by default) releases it — the same class as tasks.release.
+  "tasks.package.succeed": "mutates",
+  // mt#5143: one-shot `## Transfers` re-render (dry-run default; --execute rewrites specs).
+  "tasks.packages.refresh-transfers": "mutates",
+  // mt#5326: the three context commands share one handler
+  // (`context-commands.ts` `createContextCommand`) that reads the task, its spec
+  // and graph, and returns a generated prompt. Nothing is written back.
+  "tasks.analyze": "reads",
+  "tasks.decompose": "reads",
+  "tasks.estimate": "reads",
   "tasks.available": "reads",
   "tasks.children": "reads",
   "tasks.claims.list": "reads",
@@ -337,6 +387,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.spec.freshness": "reads",
   "tasks.spec.get": "reads",
   "tasks.status.get": "reads",
+  "tasks.supervision-status": "reads",
 
   // --- session workspace files (registered on the MCP surface, not the shared
   //     registry — `debug.listMethods` does not report these) ------------------
@@ -394,9 +445,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
  * had no way to make.
  */
 export const KNOWN_UNCLASSIFIED: readonly string[] = [
-  "tasks.analyze", // description alone does not say whether it writes analysis back
-  "tasks.decompose", // may create subtasks; handler indirection hid the call
-  "tasks.estimate", // same shape as analyze
   "tasks.dispatch-recover", // "detect/classify/prepare" — the prepare half is unclear
   "provenance.recompute", // deprecated shim; delegates somewhere unread
   "session.focus", // description is a shared constant; effect on window state unread

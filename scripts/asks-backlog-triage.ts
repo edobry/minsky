@@ -30,44 +30,14 @@ import "reflect-metadata";
 
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { bootstrapDb } from "./lib/backfill-common";
 
 const DEFAULT_MAX_AGE_DAYS = 7;
 
 async function buildAskRepository(): Promise<AskRepository> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
   const { DrizzleAskRepository } = await import("@minsky/domain/ask/repository");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Triage requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Triage requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  // Narrow via SqlCapablePersistenceProvider per the base class's own doc
-  // comment ("callers that need typed connections should narrow via
-  // SqlCapablePersistenceProvider") — the runtime checks above already
-  // proved this shape; matches packages/domain/src/tasks/taskService.ts's
-  // identical narrowing precedent.
-  const sqlProvider = persistence as SqlCapablePersistenceProvider;
-  const connection = await sqlProvider.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Triage requires an initialized Postgres database connection.");
-  }
-
+  const connection = await bootstrapDb("Triage");
   return new DrizzleAskRepository(connection);
 }
 
@@ -159,6 +129,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(`asks-backlog-triage failed: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`asks-backlog-triage failed: ${getLoggableErrorSummary(err)}`);
   process.exit(1);
 });

@@ -27,6 +27,7 @@
 // pure computation, not I/O, so it does not break the module's testability
 // contract above.
 import { createHash } from "node:crypto";
+import type { FireDecision } from "@minsky/domain/guard-events/fire-log-vocabulary";
 
 // ---------------------------------------------------------------------------
 // Registry
@@ -40,7 +41,35 @@ import { createHash } from "node:crypto";
  * operator-facing output, and the record kind (drives the parse path).
  */
 export interface CalibrationLogEntry {
-  /** Repo-relative path to the JSONL log file. */
+  /**
+   * Repo-relative path to the JSONL log file — as a NAME, not a resolvable
+   * filesystem path. **The value stays repo-relative deliberately (mt#4748
+   * R1)**: `.minsky/hooks/dispatcher.ts`'s `calibrationLogPath` — the actual
+   * write path every value here mirrors — moved from
+   * `.minsky/<name>-calibration.jsonl` (repo-rooted) to a project-keyed
+   * subdirectory of the state dir
+   * (`getMinskyStateDir()/projects/<key>/<name>-calibration.jsonl`), where
+   * `<key>` is a hash of the repo root — a value this static registry has no
+   * way to embed. Every reader translates this field at CONSUMPTION time
+   * instead: strip the `.minsky/` prefix, then re-root under
+   * `getMinskyStateDir()/projects/<key of the caller's own repo root>/`. Do
+   * NOT flip this field to an absolute path — `path.join` does not restart
+   * at an absolute second segment the way `path.resolve` does, so any
+   * consumer still doing `join(workspacePath, relPath)` would silently
+   * mis-resolve rather than error.
+   *
+   * **Three consumers, all migrated in the same change (mt#4748 R1; the
+   * initial PR wrongly named ONE and called the other two an open follow-up
+   * — corrected here after reviewer-caught omission):**
+   * `src/adapters/shared/commands/calibration.ts`'s `readContent` closure,
+   * and `.minsky/hooks/calibration-review-cadence-detector.ts`'s two
+   * (functionally identical) `readContent` closures in `run()` and
+   * `main()`. Each duplicates the state-dir/project-key translation locally
+   * rather than importing a shared helper — the established convention in
+   * this migration (see `projectStateKey` in `dispatcher.ts` /
+   * `ingest-runtime.ts` / `coverage-receipt.ts`): every module tree stays
+   * free of a dependency on the others.
+   */
   path: string;
   /** Human-readable name for display (no spaces; use kebab). */
   name: string;
@@ -159,20 +188,28 @@ export interface CalibrationLogEntry {
    *     `turn-end-unescalated-incident-scan.ts`) — no `matches` array.
    *   "operator-instruction-trigger"  → written by `substrate-bypass-detector.ts`
    *     — no `matches` array.
-   *   "agent-dispatch-record"         → {ts/timestamp, sessionId, outcome,
+   *   "agent-dispatch-record"         → {timestamp, sessionId, outcome,
    *     reason?} (mt#2292 `record-agent-dispatch.ts`, via the ADR-028 §D4
    *     dispatcher's `logCalibrationRecord`) — an outcome-status record, no
    *     `matches` array.
-   *   "chained-verification-commands" → {timestamp, session_id, outcome}
+   *   "chained-verification-commands" → {timestamp, sessionId, outcome}
    *     (mt#3910 `chained-verification-commands-detector.ts`, same D4 write
-   *     path) — an outcome-status record, no `matches` array.
-   *   "truncated-outcome-read"        → {timestamp, session_id, outcome,
+   *     path) — an outcome-status record, no `matches` array. This COMMENT used
+   *     to document this entry and the next two as `{timestamp, session_id, …}`;
+   *     that was never what the records carried. Measured 2026-09-14 (mt#4984),
+   *     all three wrote `ts` + `sessionId` (camelCase), and `readRecordTimestamp`
+   *     was taught either spelling. mt#5162 then moved every D4-path writer to
+   *     `timestamp` and made the sink promote a stray `ts`, so records from that
+   *     date on carry `timestamp`; the ~46,000 older ones keep `ts`, which is
+   *     why the reader keeps accepting both. The session-id half — `sessionId`
+   *     where D4 says `session_id` — is unchanged here and owned by mt#5175.
+   *   "truncated-outcome-read"        → {timestamp, sessionId, outcome,
    *     mutatingCommand?, filter?} (mt#4096
    *     `truncated-outcome-read-detector.ts`, same D4 write path) — an
    *     outcome-status record, no `matches` array. The two extra fields carry
    *     the violation SHAPE (which command, which truncator), which is the
    *     sweep's diversity axis for this kind.
-   *   "nonexistent-search-path"       → {ts, sessionId, toolName, outcome,
+   *   "nonexistent-search-path"       → {timestamp, sessionId, toolName, outcome,
    *     binary?, missingCount?, unresolvedCount?, phrase?} (mt#4215
    *     `nonexistent-search-path-detector.ts`, same D4 write path) — an
    *     outcome-status record, no `matches` array. `phrase` carries the
@@ -181,7 +218,7 @@ export interface CalibrationLogEntry {
    *     CLEAN records too, and is the only measurement of what the detector's
    *     deliberate silence rules cost — a relative path under `session_exec`, a
    *     path behind a `cd`, a glob, a variable. Read it when reviewing recall.
-   *   "duplicate-signature-scan"      → {timestamp, session_id, outcome,
+   *   "duplicate-signature-scan"      → {timestamp, sessionId, outcome,
    *     matches?: {taskId, status, token, rule, excerpt}[]} (mt#3722
    *     `duplicate-signature-scan.ts`, same D4 write path) — HAS a `matches`
    *     array, but its per-match keys (`taskId`/`token`/`rule`/`excerpt`) are
@@ -234,6 +271,7 @@ export interface CalibrationLogEntry {
     | "nonexistent-search-path"
     | "block-concurrent-bulk-mutation"
     | "duplicate-signature-scan"
+    | "stale-state-assertion"
     | "generic-matches";
   /**
    * Optional per-entry override (mt#2896) for the never-reviewed-aging review
@@ -563,29 +601,6 @@ export const CALIBRATION_LOG_REGISTRY: CalibrationLogEntry[] = [
     // the shared matched-phrase fallback branch.
     kind: "retrospective-completeness",
   },
-  {
-    path: ".minsky/stop-at-decision-calibration.jsonl",
-    name: "stop-at-decision",
-    // mt#3653 — turn-end stop-at-decision scan (family:stop-at-handoff R5):
-    // an evidence-write into a non-bound open task with no discharge call in
-    // the same turn. Record shape is its own (`targets: {taskId, status}[]`),
-    // parsed by a dedicated branch; diversity is measured over distinct
-    // target task ids.
-    kind: "stop-at-decision",
-    // mt#3078 pattern: the date the detector's full invocation path —
-    // dispatcher -> registry -> run() -> transcript parse -> detection ->
-    // calibration write — was PROVEN alive via a live synthetic
-    // positive/negative-control probe (positive wrote one record with a real
-    // CLI status read; negative — same turn plus an asks_create — wrote
-    // none). The trigger is a rare COMPOUND condition (evidence-write +
-    // non-bound + open target + no discharge + no marker), so zero real
-    // fires for a stretch is plausible without the detector being broken.
-    //
-    // Evidence artifact (cite the permanent record, not just this comment):
-    // the mt#3653 PR body's "Live verification" section carries the actual
-    // positive/negative-control transcript this date is derived from.
-    liveSinceDate: "2026-08-04",
-  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -651,7 +666,11 @@ export const NEVER_REVIEWED_DAYS_MS = NEVER_REVIEWED_DAYS * 24 * 60 * 60 * 1000;
 
 /**
  * Watermark record for a single log. Keyed by log path → watermark state.
- * Written to `.minsky/calibration-review-watermarks.json`.
+ * Written to `calibration-review-watermarks.json` under
+ * `getMinskyStateDir()/projects/<key>/` (mt#4880; it was `.minsky/` until then).
+ * The KEY is still a repo-relative log NAME — see `CalibrationLogEntry.path`
+ * above for why that form is deliberate — and it is precisely because those keys
+ * are identical across projects that the FILE has to be project-keyed.
  */
 export interface LogWatermark {
   /**
@@ -709,6 +728,27 @@ export interface RetrospectiveTriggerRecord {
   matches: Array<{
     family: string;
     phrase: string;
+    /**
+     * The writer's declaration that this family could never have injected
+     * (mt#4970) — a per-FAMILY log-only arm inside a detector that is otherwise
+     * live, so the match reaches the calibration record and never
+     * `additionalContext`.
+     *
+     * Distinct from `suppressionReasons`, which is the OTHER way a fire fails
+     * to reach the operator: a suppressed match was eligible and withheld; a
+     * log-only match was never eligible, so it leaves no suppression reason and
+     * is byte-identical in shape to an injecting one. That is why the sweep
+     * cannot infer it — the fact lives in the hook's own family set — and why
+     * the writer marks it instead.
+     *
+     * **Absent means NOT DECLARED, never "this injected."** Every record
+     * written before its producer adopted the field is in that position, so a
+     * projection defaulting it to `false` would manufacture a measurement (the
+     * accessor-that-synthesizes hazard in `claim-confidence.mdc`, and the same
+     * reasoning `deferralOverlap` above is written to). Only `true` is ever
+     * written or parsed.
+     */
+    logOnly?: true;
     /**
      * The sentence or clause the phrase was matched in, when the detector
      * captures one (`pre-narration`, mt#3198). Absent for detectors that do
@@ -816,6 +856,26 @@ export interface WallOfTextRecord {
    * it matched.
    */
   excerpt?: string;
+  /**
+   * Words in the LARGEST block of the turn — the measurement the `over-budget`
+   * leg keys on since mt#4531 (mt#4637).
+   *
+   * **Projected here because this is the surface a reviewer classifies from.**
+   * It was in the raw JSONL from mt#4531 and absent from this parsed record, so
+   * sorting a window by `wordCount` (the FINAL block) produced apparent
+   * threshold violations that are correct fires — measured at 39% of
+   * over-budget fires over the 685-record union corpus, and it inverted three
+   * consecutive calibration passes' verdicts. A field present in the log and
+   * missing from the projection is the same defect PR #2420 R1 names one line
+   * up, in the other direction.
+   *
+   * Optional: records written before mt#4531 have no such field.
+   */
+  largestBlockWords?: number;
+  /** The lead of that largest block (mt#4637). Optional; pre-mt#4637 records lack it. */
+  largestBlockExcerpt?: string;
+  /** 0-based index of that block in the turn (mt#4637). Optional; pre-mt#4637 records lack it. */
+  largestBlockIndex?: number;
 }
 
 /**
@@ -858,6 +918,14 @@ export interface KnowledgeAcquisitionRecord {
 /**
  * Parsed stop-at-decision calibration record (mt#3653).
  *
+ * **The DETECTOR is retired (mt#4978, 2026-09-04, per ask#11629); this PARSER is
+ * deliberately kept.** Its `CALIBRATION_LOG_REGISTRY` entry is gone, so nothing
+ * declares or sweeps the stream any more and no new records are written. But the
+ * two logs are RETAINED on disk as the retirement's evidence — three windows of
+ * false-positive measurements are what justified retiring it — and a retained log
+ * nothing can parse is a worse artifact than one that can still be read. Delete
+ * this block only alongside the logs themselves.
+ *
  * NOT a matched-phrase record — a per-turn record of an evidence-write into a
  * non-bound open task with no discharge call in the same turn. `targets` is
  * the diversity axis (distinct task ids; see `extractDistinctPhrases` below).
@@ -891,6 +959,22 @@ export interface SharedCalibrationFields {
    * Producers: `knowledge-acquisition` (mt#3740). Absent everywhere else.
    */
   supersedes?: string;
+  /**
+   * Whether `ask-routing-deferral` ALSO fired on this turn's prose (mt#4702).
+   *
+   * Lifted to the top level here, beside `supersedes` and `suppressionReasons`,
+   * rather than left to the `detectorFields` passthrough. Two producers write
+   * it — `untaken-action` (mt#4407) and `operator-deferral` (mt#4702) — and the
+   * whole point of the field is COMPARING them, which a value nested one level
+   * down defeats: mem#827 is the recorded incident of a reviewer reading
+   * `detectorFields` as the record and reporting present fields as missing.
+   *
+   * Absent means NOT MEASURED, never "no overlap" — every record written before
+   * its producer adopted the field is in that position, and a projection that
+   * defaulted it to `false` would manufacture a measurement (the
+   * accessor-that-synthesizes hazard in `claim-confidence.mdc`).
+   */
+  deferralOverlap?: boolean;
   /**
    * Injection-layer suppression outcome — the convention
    * `code-mechanism-assertion` introduced in mt#3113, generalized here.
@@ -945,8 +1029,78 @@ export interface SharedCalibrationFields {
 }
 
 /** Union of all record types. */
+/**
+ * `stale-state-assertion` (mt#5010).
+ *
+ * Shape as written by `.minsky/hooks/turn-end-stale-state-assertion-scan.ts`:
+ * `{ timestamp, session_id?, fired, claims: [{ref, kind, assertionFamily,
+ * assertionPhrase}], contradicted: [{ref, assertedPending, liveState}],
+ * resolvedCount, suppressionReasons, ... }`.
+ *
+ * **`claims` is mapped to `matches` rather than kept under its own name, and
+ * that is the whole fix.** Three existing mechanisms key on `matches` and none
+ * of them can see a detector-specific field: `isEvaluationOnlyRecord` (empty
+ * matches = never matched), `isLogOnlyFamilyRecord` (the column this detector
+ * belongs in), and `extractDistinctPhrases`'s final branch (the diversity axis).
+ * Mapping into the shared shape makes all three correct at once; a bespoke
+ * field would have required a new clause in each.
+ *
+ * **Every synthesized match carries `logOnly: true`, which is a claim about the
+ * DETECTOR and is verified at its source.** `turn-end-stale-state-assertion-scan.ts`'s
+ * `run()` docblock: *"Record-only by design — returns a `calibration` payload
+ * and never an `additionalContext`, per ADR-024's Rung-1 posture."* Grepped:
+ * the file has no `additionalContext` write. So a fired record here NEVER
+ * reached the operator, and counting one as an injected fire would rebuild
+ * mt#4970's defect — `untaken-action` reporting 120 injected where 23 were
+ * operator-facing — on a second detector.
+ *
+ * This corrects mt#5010's own `## Re-measured 2026-09-08`, which read the 12
+ * `fired: true, suppressionReasons: []` records as *"twelve injected fires being
+ * reported as zero."* The premise it applied — an empty `suppressionReasons`
+ * means the operator saw it — holds for an INJECTING detector and is false for a
+ * Rung-1 one. The records are real fires that reached nobody, which is what
+ * `logOnlyFamily` counts.
+ *
+ * `claims` is deliberately NOT also kept: `extractDistinctPhrases` tests
+ * `"claims" in rec` for `code-mechanism-assertion` and reads `c.symbol` /
+ * `c.predicate`, so a record carrying both keys would match that branch first
+ * and emit `undefined::undefined` for every claim.
+ */
+export interface StaleStateAssertionRecord {
+  timestamp: string;
+  session_id?: string;
+  /** The detector's own fired flag, retained for auditability. */
+  fired: boolean;
+  /**
+   * Synthesized from `claims[]`; see the note above on why `logOnly` is set.
+   *
+   * `context` and `detectorFields` are declared — never populated by this
+   * branch — so the match type stays STRUCTURALLY IDENTICAL to its siblings'.
+   * They are not decoration: `formatResult` reads `m.detectorFields` off a match
+   * (`calibration.ts:152`), and a narrower member here makes that access fail to
+   * typecheck across the whole union. Caught by `validate_typecheck` on the
+   * first run of this change, which is the right place for it — the alternative
+   * was a cast at the consumer, which would have hidden a real shape divergence.
+   */
+  matches: Array<{
+    family: string;
+    phrase: string;
+    logOnly?: true;
+    context?: string;
+    detectorFields?: Record<string, unknown>;
+  }>;
+  /** The stale-state evidence, carried through unchanged. */
+  contradicted: Array<{
+    ref: string;
+    assertedPending: string;
+    liveState: string;
+  }>;
+  resolvedCount: number;
+}
+
 export type CalibrationRecord = (
   | CausalPremiseRecord
+  | StaleStateAssertionRecord
   | RetrospectiveTriggerRecord
   | CodeMechanismAssertionRecord
   | PolicyCoverageRecord
@@ -984,10 +1138,10 @@ export interface CalibrationLogResult {
    */
   suppressedSinceLastReview: number;
   /**
-   * `firesSinceLastReview` minus the suppressed ones and the evaluation-only
-   * ones — the count the review thresholds actually key off, because neither
-   * a suppressed detection nor a no-match evaluation record is an
-   * operator-facing fire (mt#3197; evaluation-only widened in mt#3863).
+   * `firesSinceLastReview` minus the suppressed ones, the evaluation-only ones,
+   * and the log-only-family ones — the count the review thresholds actually key
+   * off, because none of the three is an operator-facing fire (mt#3197;
+   * evaluation-only widened in mt#3863; log-only-family in mt#4970).
    *
    * Records from detectors that don't record a suppression outcome, and
    * records predating the field, count as injected here: unknown is treated
@@ -1007,6 +1161,60 @@ export interface CalibrationLogResult {
    * silenced" apart from "nothing was there."
    */
   evaluatedOnlySinceLastReview: number;
+  /**
+   * Of `firesSinceLastReview`, how many MATCHED but could never inject because
+   * every one of their families is log-only (mt#4970) — see
+   * {@link isLogOnlyFamilyRecord}.
+   *
+   * Reported rather than silently dropped, and that is the point of the field:
+   * a log-only arm's fire volume is exactly the evidence a decision to promote
+   * it to injecting would rest on. Excluding it from `injectedFires` without
+   * surfacing it anywhere would trade one wrong number for a missing one.
+   *
+   * Distinct from both neighbours. A SUPPRESSED record was eligible and
+   * withheld; an EVALUATION-ONLY record never matched; a log-only record
+   * matched and was never eligible.
+   */
+  logOnlyFamilySinceLastReview: number;
+  /**
+   * Of `suppressedSinceLastReview`, how many were suppressed because the detector
+   * COULD NOT COMPLETE its check (mt#5000) — see {@link isUndeterminedRecord}.
+   *
+   * A SUBSET of `suppressedSinceLastReview`, not a sibling column: these records
+   * are still counted as suppressed and still feed `allSuppressed` / `allWithheld`,
+   * deliberately. Removing them from the union would let a wholly-degraded log
+   * fall through both routing gates into invisibility, which is the exact cliff
+   * mt#4049 and mt#4970 exist to prevent — and ADR-032's "a guard tuned into
+   * permanent silence is indistinguishable from a dead one."
+   *
+   * So this field CHANGES no routing. What it changes is what the verdict SAYS: an
+   * `all-suppressed` result whose population is mostly could-not-check is a
+   * detector that was blind, not a gate that was broad, and until this field
+   * existed a reviewer had no way to tell those apart without opening the raw
+   * JSONL. That is ADR-035 rule 5's data-plane-honesty obligation — the surface a
+   * caller actually reads has to be the honest one.
+   */
+  undeterminedSinceLastReview: number;
+  /**
+   * Distinct FIRES among the new records — grouped by judged-text digest (mt#3866).
+   *
+   * Not a replacement for `firesSinceLastReview`, which stays a RECORD count
+   * because the watermark is one. Read the two together: equal means every
+   * record was a distinct message, lower means one message was judged more than
+   * once. Counts only records that CARRY a digest, so on a pre-mt#3866 window it
+   * is 0 and says nothing — see {@link CalibrationLogResult.ungroupableSinceLastReview}.
+   */
+  distinctFiresSinceLastReview: number;
+  /**
+   * New records carrying NO judged-text digest — identity unknown (mt#3866).
+   *
+   * Its own column rather than folded into either side, deliberately: an
+   * un-groupable record is not evidence of a distinct fire and not evidence of a
+   * duplicate. Together with `distinctFiresSinceLastReview` it bounds the true
+   * distinct count to a RANGE, which is the honest form and the reason no single
+   * "distinct fires" figure was added.
+   */
+  ungroupableSinceLastReview: number;
   /** Number of distinct matched phrases across all fires-since-last-review records. */
   distinctPhrases: number;
   /** True when fires-since-last-review >= FIRES_THRESHOLD (count bar, diversity-agnostic). */
@@ -1019,10 +1227,63 @@ export interface CalibrationLogResult {
    * skill keys the Ask off; lowDiversity logs are NOT pastThreshold.
    */
   pastThreshold: boolean;
-  /** The un-reviewed records (since last watermark). Empty when below the count bar. */
+  /**
+   * True when the operator has seen NOTHING while the detector detected at
+   * volume: zero injected fires since the last review, with the SUPPRESSED
+   * count at or past `FIRES_THRESHOLD` (mt#4049).
+   *
+   * Mutually exclusive with `atCountThreshold` by construction — that one reads
+   * the injected count, which this requires to be zero. Deliberately not
+   * diversity-gated; see the derivation for why.
+   */
+  allSuppressed: boolean;
+  /**
+   * The generalization of {@link allSuppressed}, and the flag the review-due
+   * routing keys off (mt#4970): the injected count is 0 and the volume the
+   * operator never saw — SUPPRESSED plus LOG-ONLY-family — clears the same bar
+   * the injected count would have had to.
+   *
+   * Identical to `allSuppressed` for every log with no log-only family, which
+   * is every detector but `untaken-action` today. It differs only where the
+   * mt#4970 exclusion can pin the injected count at 0 while nothing was
+   * suppressed — the cliff mt#4049 closed for the suppression column and this
+   * closes for the log-only one.
+   *
+   * `evaluatedOnlySinceLastReview` is NOT in the union: those records never
+   * matched, so their absence from review is correct rather than a gap.
+   */
+  allWithheld: boolean;
+  /**
+   * The un-reviewed records (since last watermark). Empty when below the count
+   * bar AND not all-suppressed — an all-suppressed log is routed for review, so
+   * withholding its records would show the reviewer nothing to judge (mt#4049).
+   */
   newRecords: CalibrationRecord[];
   /** The watermark at review time (may be zero if never reviewed). */
   watermarkCount: number;
+  /**
+   * True when the watermark exceeds the log's CURRENT record count (mt#4904).
+   *
+   * `firesSinceLastReview` is `Math.max(0, totalFires - watermarkCount)` and
+   * `newRecords` is `allRecords.slice(watermarkCount)`, so a watermark above
+   * the record count clamps the first to 0 and empties the second — which is
+   * byte-identical to a log that was genuinely just reviewed. Every
+   * `computeReviewDueLogs` leg then declines it: `past-threshold` and
+   * `time-stale` are gated on an injected count the clamp pins to zero, and
+   * `never-reviewed` / `never-fired` both require NO watermark. The log
+   * becomes permanently invisible to the review loop with no error anywhere.
+   *
+   * This is not hypothetical: mt#4748 moved the calibration streams to the
+   * project-keyed state dir while the watermark store kept counts recorded
+   * against the larger pre-migration logs. Measured 2026-09-02 — 13 of 46
+   * streams stranded, including `bare-entity-ref` (2130 vs 301) and
+   * `retrospective-trigger` (2338 vs 181).
+   *
+   * Reported as its own state rather than folded into the counts, because the
+   * counts CANNOT represent it: 0 is what they say both when nothing is new
+   * and when the basis for the comparison is gone.
+   */
+  watermarkStranded: boolean;
   /**
    * ID of a still-open disposition Ask filed for this log by a prior
    * /calibration-review pass (mt#2659), forwarded from the watermark's
@@ -1092,6 +1353,85 @@ export function hasSuppressionOutcome(record: CalibrationRecord): boolean {
 }
 
 /**
+ * Suppression reasons that mean the detector COULD NOT COMPLETE its check
+ * (mt#5000) — as opposed to completing it and deciding not to inject.
+ *
+ * Matched as PREFIXES, because several of these carry a cause after a colon
+ * (`domain-bootstrap-failed: Configuration not initialized.`).
+ *
+ * The distinction is ADR-035 §Decision rule 3 at the sweep layer: a degraded run
+ * and a clean run are byte-identical to `isSuppressedRecord`, which asks only
+ * whether the array is non-empty. So an `all-suppressed` verdict computed over a
+ * population that is mostly could-not-check reads as "the gate is broad" when it
+ * actually means "the detector was blind" — two findings with opposite remedies.
+ * Measured on `stale-state-assertion` before mt#5000's fix: 214 of 242
+ * suppressions (88%) were `nomination-deps-unavailable`, i.e. the detector never
+ * reached its embedding provider at all.
+ *
+ * Deliberately a fixed list rather than a heuristic on the string: a substring
+ * rule over words like "unavailable" would silently reclassify a future reason
+ * whose author meant it as a verdict.
+ *
+ * **Every entry is an emitter that writes into `suppressionReasons`, cited at
+ * its line (PR #3700 R1, BLOCKING).** The first version of this list also
+ * carried `provider-unconfigured`, taken from reading four sibling nomination
+ * consumers — and that was wrong in a way worth recording rather than quietly
+ * deleting: those hooks emit it as a `degradedReason` into their OWN record
+ * shapes, never into `suppressionReasons`, so it could never have matched here.
+ * Enumerating the actual emitters (`grep 'suppressionReasons.push'`) and the
+ * actual observed corpus (23 distinct reasons across every calibration log's
+ * whole history) is what settled it; reading sibling code is what got it wrong.
+ * A classifier's key set is a measurement, not an inference.
+ *
+ * Adding an entry therefore obliges naming the line that emits it. The corpus
+ * test in `calibration-sweep.undetermined.test.ts` pins every reason this repo
+ * has ever written against its expected classification, so an over-broad prefix
+ * fails there rather than silently reclassifying another detector's verdicts.
+ */
+export const COULD_NOT_CHECK_SUPPRESSION_PREFIXES: readonly string[] = [
+  // The Rung-2 dependency stage, all of its exits.
+  // `turn-end-stale-state-assertion-scan.ts` :596 / :593 / :585, and the
+  // `nomination-degraded` prefix its `run()` forwards from `nominate`.
+  // mt#5051 split the resolver's `null` into two labels: `-unavailable` (a fault,
+  // now suffixed `: <provider>: <cause>`, :805) and `-unconfigured` (the healthy
+  // no-key state, :793). Both are could-not-check — neither turn reached a
+  // provider — which is exactly why they must be told apart HERE and not
+  // pooled into one string.
+  "nomination-deps-unavailable",
+  "nomination-deps-unconfigured",
+  "nomination-deps-timeout",
+  "nomination-deps-threw",
+  "nomination-degraded",
+  // mt#5000's own addition — the process could not read configuration at all.
+  "domain-bootstrap-failed",
+  // Substrate reads that did not complete. Same hook, :1243 and :1194.
+  "lookup-unavailable",
+  "transcript-unreadable",
+  // The peer-ledger read, same hook, :736 and :741. Both are partial: they
+  // routinely co-occur with a real verdict, which is exactly why
+  // `isUndeterminedRecord` requires EVERY reason to be could-not-check.
+  "peer-read-failed",
+  "peer-read-unavailable",
+];
+
+/**
+ * Did this record's suppression mean "could not check" rather than "checked"?
+ * (mt#5000)
+ *
+ * True only when EVERY reason is could-not-check. A record carrying both a
+ * degradation and a substantive verdict did reach a conclusion about something,
+ * so counting it here would overstate the blindness — and overstating it is the
+ * same class of error, pointed the other way.
+ */
+export function isUndeterminedRecord(record: CalibrationRecord): boolean {
+  const reasons = record.suppressionReasons ?? [];
+  if (reasons.length === 0) return false;
+  return reasons.every((reason) =>
+    COULD_NOT_CHECK_SUPPRESSION_PREFIXES.some((prefix) => reason.startsWith(prefix))
+  );
+}
+
+/**
  * True when a record carries no match and nothing was injected (mt#3863).
  *
  * Some detectors write an EVALUATION record on every turn they run,
@@ -1129,6 +1469,64 @@ export function isEvaluationOnlyRecord(record: CalibrationRecord): boolean {
 }
 
 /**
+ * Whether a log's un-reviewed records should be SURFACED to a reviewer (mt#5047).
+ *
+ * One definition, two callers: `computeLogResult` uses it to decide whether to
+ * populate `newRecords`, and the text renderer in
+ * `src/adapters/shared/commands/calibration.ts` uses it to decide whether to
+ * print them. **They must agree, and hand-mirroring them has now failed twice.**
+ *
+ * mt#4049 widened the producer's gate to include `allSuppressed` and left the
+ * renderer on `atCountThreshold` alone; the renderer's own comment records the
+ * reviewer catching it — *"the producer-side gate was widened and this consumer
+ * was not."* mt#4970 then widened the producer again, `allSuppressed` →
+ * `allWithheld`, and the renderer was left behind a SECOND time. The failure
+ * mode is identical each time and silent in the same way: the sweep routes a log
+ * for review, the renderer drops its records, and the reviewer is told to judge
+ * something and shown nothing.
+ *
+ * A shared predicate is the fix that ends the class rather than the instance.
+ * The next column added to the withheld union changes this function, and both
+ * consumers move with it because neither restates the condition.
+ *
+ * Note it reads `allWithheld`, not `allSuppressed` — the union of "suppressed"
+ * and "log-only family". A log whose entire volume is log-only has
+ * `allSuppressed === false` and `allWithheld === true`, and its records are
+ * exactly what its review question needs.
+ *
+ * Takes the two fields it reads rather than a whole `CalibrationLogResult`, so
+ * the renderer can pass a result directly (structural typing) while a test can
+ * pass a two-field literal without constructing one.
+ */
+export function shouldSurfaceRecords(result: {
+  atCountThreshold: boolean;
+  allWithheld: boolean;
+}): boolean {
+  return result.atCountThreshold || result.allWithheld;
+}
+
+/**
+ * True when EVERY match on this record comes from a log-only family (mt#4970).
+ *
+ * The record matched something, and none of it could reach the operator — the
+ * third way a fire fails to arrive, beside suppression and evaluation-only.
+ *
+ * **`every`, not `some`, and that is the load-bearing choice.** A record
+ * carrying a log-only match ALONGSIDE an injecting one DID reach the agent, so
+ * it is an injected fire; 8 of the 23 injected records in `untaken-action`'s
+ * 2026-09-04 window are exactly that shape, and a `some` test would have
+ * swung the count wrong in the other direction.
+ *
+ * The empty-matches case returns false rather than vacuously true, so an
+ * evaluation-only record stays in {@link isEvaluationOnlyRecord}'s column
+ * instead of being double-counted here.
+ */
+export function isLogOnlyFamilyRecord(record: CalibrationRecord): boolean {
+  if (!("matches" in record) || record.matches.length === 0) return false;
+  return record.matches.every((m) => m.logOnly === true);
+}
+
+/**
  * Match keys the shared fallback branch consumes structurally (mt#3289).
  *
  * `family`/`class`/`category` are the three per-detector label keys the branch
@@ -1137,7 +1535,18 @@ export function isEvaluationOnlyRecord(record: CalibrationRecord): boolean {
  * `expectedTool` and `hadMatchingTool` — and is carried through rather than
  * dropped.
  */
-const CONSUMED_MATCH_KEYS = new Set(["family", "class", "category", "phrase", "context"]);
+const CONSUMED_MATCH_KEYS = new Set([
+  "family",
+  "class",
+  "category",
+  "phrase",
+  "context",
+  // mt#4970. Consumed rather than passed through: `logOnly` decides whether the
+  // record counts toward `injectedFiresSinceLastReview`, and a field the
+  // COUNTING path reads must not also ride in `detectorFields` — mem#827 is the
+  // recorded incident of a reviewer reading that sub-object as the record.
+  "logOnly",
+]);
 
 /**
  * Collect every raw record key the per-kind parse did not consume (mt#3289).
@@ -1164,6 +1573,13 @@ const CONSUMED_MATCH_KEYS = new Set(["family", "class", "category", "phrase", "c
  * to anything narrower than the record's own keys — verified by making that
  * edit, which turns the four mt#3289 tests and mt#3576's `excerpt` tests red
  * together. Those are the tests that pin this; a per-field strip would not.
+ *
+ * The one thing it does NOT cover is a lift the CALLER performs after invoking
+ * this function: the key is unconsumed at the moment `consumed` is computed, so
+ * it rides through and then gets added on top, appearing twice (PR #3531 R3).
+ * `parseCalibrationRecord` therefore folds its cross-kind lifts in BEFORE
+ * calling this — a call-ordering obligation, not something this function can
+ * enforce, which is why it is written down in both places.
  */
 function parseDetectorFields(
   raw: Record<string, unknown>,
@@ -1192,6 +1608,11 @@ function parseDetectorFields(
  * since the first one. So every unconsumed key now rides through as
  * `detectorFields` — a detector author adding a field does not have to know
  * this file exists for the field to reach a reviewer.
+ *
+ * The CROSS-KIND lifts (`supersedes`, `deferralOverlap`) are folded into the
+ * record handed to `parseDetectorFields` rather than added after it — see the
+ * comment at the `lifted` binding, and PR #3531 R3 for the duplication that
+ * ordering prevents.
  */
 export function parseCalibrationRecord(
   line: string,
@@ -1206,16 +1627,118 @@ export function parseCalibrationRecord(
   const record = parseCalibrationRecordCore(raw, kind);
   if (record === null) return null;
   const suppressionReasons = parseSuppressionReasons(raw);
-  const detectorFields = parseDetectorFields(raw, record);
   // mt#3740: a non-string `supersedes` is dropped rather than coerced — a
   // malformed marker must not silently suppress a real record from the counts.
   const supersedes = typeof raw["supersedes"] === "string" ? raw["supersedes"] : undefined;
-  return {
+  // mt#4702: same cross-kind lift as `supersedes` above, and for the same
+  // reason — the field's whole purpose is comparing the two producers that
+  // write it, which `detectorFields` nesting defeats. A non-boolean is DROPPED
+  // rather than coerced: absent must keep meaning "not measured".
+  const deferralOverlap =
+    typeof raw["deferralOverlap"] === "boolean" ? raw["deferralOverlap"] : undefined;
+  // The cross-kind lifts are folded in BEFORE `parseDetectorFields` runs (PR
+  // #3531 R3). That function derives consumed-ness from the keys of the record
+  // it is HANDED, so a field lifted after the call is still unconsumed at the
+  // time it runs and rides through the passthrough too — landing in the parsed
+  // record twice, once at the top level and once under `detectorFields`, and
+  // counting twice in `assessClassifiability`'s evidence tally. Ordering is the
+  // whole fix: it keeps the invariant that function's docblock states true by
+  // construction, with no second key list to drift out of sync.
+  const lifted = {
     ...record,
     ...(supersedes === undefined ? {} : { supersedes }),
+    ...(deferralOverlap === undefined ? {} : { deferralOverlap }),
+  };
+  const detectorFields = parseDetectorFields(raw, lifted);
+  return {
+    ...lifted,
     ...(suppressionReasons === undefined ? {} : { suppressionReasons }),
     ...(detectorFields === undefined ? {} : { detectorFields }),
   };
+}
+
+/**
+ * `outcome` tokens that mean the detector FOUND something (mt#5048).
+ *
+ * Deliberately only the two that are unambiguous across every writer that uses
+ * them. Measured over the live logs 2026-09-10: `matched` 936, `flagged` 10.
+ * A token that appears in exactly ONE log means something local to that log and
+ * does not belong here — see the fall-through comment at the branch.
+ */
+export const OUTCOME_MEANS_FIRE: readonly string[] = ["matched", "flagged"];
+
+/** True when an `outcome` token means the detector found something. */
+export function outcomeMeansFire(outcome: string): boolean {
+  return OUTCOME_MEANS_FIRE.includes(outcome);
+}
+
+/**
+ * `outcome` tokens that mean the detector evaluated and found nothing.
+ *
+ * These records are CORRECTLY evaluation-only. Listing the token explicitly —
+ * rather than letting the fallback synthesize the same empty match set — is
+ * mt#5048 SC4: a future reader can tell "this detector genuinely evaluates
+ * without matching" from "nobody has looked at this one yet", which a silent
+ * fallback cannot express. 30,695 records as of 2026-09-10.
+ */
+export const OUTCOME_MEANS_EVALUATED: readonly string[] = ["clean"];
+
+/** True when an `outcome` token means the detector evaluated and found nothing. */
+export function outcomeMeansEvaluated(outcome: string): boolean {
+  return OUTCOME_MEANS_EVALUATED.includes(outcome);
+}
+
+/**
+ * Logs whose records carry NO findings by construction — evaluation-only is the
+ * right answer and no parse branch is owed (mt#5048 SC4).
+ *
+ * A DECLARATION, not a comment, for the reason SC4 gives: silence cannot
+ * distinguish "verified as genuinely findings-free" from "not yet examined".
+ * Each entry states the evidence that settled it.
+ */
+export const FINDINGS_FREE_CALIBRATION_LOGS: Record<string, string> = {
+  "context-fill-gauge":
+    "A gauge. Every record carries fillTokens/windowTokens/fillRatioPct on every turn; it " +
+    "measures rather than matches, so it never has a finding to report.",
+  "agent-dispatch-record":
+    "A RECORD of a dispatch, not a detection — its outcome vocabulary is inserted/reconciled, " +
+    "which describe a write that happened rather than something found.",
+  "handoff-at-work-boundary":
+    "Carries an explicit `fired` boolean, so it already states its own answer; the records " +
+    "present are non-fires.",
+  "block-concurrent-bulk-mutation":
+    "All records `clean` as of 2026-09-10 — reached through OUTCOME_MEANS_EVALUATED above, " +
+    "listed here so the verdict is declared rather than inferred from that path.",
+};
+
+/**
+ * The record's timestamp under EITHER spelling (mt#4984). ADR-028 §D4's shared
+ * schema names the field `timestamp`, and 35 of the 52 live logs write it;
+ * the other 17 — every log on the D4 dispatcher's outcome convention, plus
+ * `agent-dispatch-record` — write `ts`. Reading `timestamp` alone dated NONE of
+ * those logs' records: `firstRecordTimestamp` was `""` for all seventeen, so
+ * the three time-anchored review-due legs (`never-reviewed`, `time-stale`,
+ * `never-fired`) skipped them forever and `past-threshold` was the only way
+ * in — which `duplicate-signature-scan`, at 355 injected fires and one
+ * distinct phrase, could never take. mt#5048 taught ONE branch (the outcome
+ * convention) to read `ts`; this reads it everywhere a record is dated, so a
+ * `matches`-bearing fire in the shared fallback is dated the same as the clean
+ * record beside it. `timestamp` wins when both are present. The ~46,000 `ts`
+ * records already on disk are why the readers accept both rather than the
+ * writers being migrated first — that migration is its own task.
+ *
+ * STRINGS ONLY, the same guard `coverage-receipt.ts`'s `normalizeEntryTimestamp`
+ * applies (PR #3757 R1): the sites this replaced wrote `String(raw["timestamp"]
+ * ?? "")`, which would have dated a record off a number or an object
+ * (`"[object Object]"`) that the receipt check drops — two readers disagreeing
+ * on whether a record is dated is the class this task closes. A non-string is
+ * `""`, i.e. undated, in both. Measured over all 81,449 live records: zero
+ * carry a non-string under either key, so nothing on disk changes verdict.
+ */
+export function readRecordTimestamp(raw: Record<string, unknown>): string {
+  if (typeof raw["timestamp"] === "string") return raw["timestamp"];
+  if (typeof raw["ts"] === "string") return raw["ts"];
+  return "";
 }
 
 function parseCalibrationRecordCore(
@@ -1228,7 +1751,7 @@ function parseCalibrationRecordCore(
       //          transcript_excerpt? }
       if (!Array.isArray(raw["matchedPhrases"])) return null;
       return {
-        timestamp: String(raw["timestamp"] ?? ""),
+        timestamp: readRecordTimestamp(raw),
         session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
         matchedPhrases: (raw["matchedPhrases"] as unknown[]).map(String),
         hadSameTurnVerification: Boolean(raw["hadSameTurnVerification"]),
@@ -1244,6 +1767,46 @@ function parseCalibrationRecordCore(
       } satisfies CausalPremiseRecord;
     }
 
+    if (kind === "stale-state-assertion") {
+      // Shape: { timestamp, session_id?, fired, claims: [{ref, kind,
+      //          assertionFamily, assertionPhrase}], contradicted: [...],
+      //          resolvedCount, suppressionReasons }
+      // See StaleStateAssertionRecord for why `claims` becomes `matches` and
+      // why every synthesized match is `logOnly`.
+      //
+      // Guarded on `claims` being an array rather than on `fired`: a SUPPRESSED
+      // non-fire is a legitimate record with `claims: []`, and it must parse to
+      // an EMPTY match set so it stays evaluation-only. Guarding on `fired`
+      // would reject it outright and lose the suppression from the counts.
+      if (!Array.isArray(raw["claims"])) return null;
+      const matches = (raw["claims"] as unknown[]).map((c) => {
+        const obj = c as Record<string, unknown>;
+        return {
+          family: String(obj["assertionFamily"] ?? ""),
+          phrase: String(obj["assertionPhrase"] ?? ""),
+          logOnly: true as const,
+        };
+      });
+      const contradicted = Array.isArray(raw["contradicted"])
+        ? (raw["contradicted"] as unknown[]).map((c) => {
+            const obj = c as Record<string, unknown>;
+            return {
+              ref: String(obj["ref"] ?? ""),
+              assertedPending: String(obj["assertedPending"] ?? ""),
+              liveState: String(obj["liveState"] ?? ""),
+            };
+          })
+        : [];
+      return {
+        timestamp: readRecordTimestamp(raw),
+        session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
+        fired: Boolean(raw["fired"]),
+        matches,
+        contradicted,
+        resolvedCount: typeof raw["resolvedCount"] === "number" ? raw["resolvedCount"] : 0,
+      } satisfies StaleStateAssertionRecord;
+    }
+
     if (kind === "code-mechanism-assertion") {
       // Shape: { timestamp, session_id?, claims: [{symbol, predicate}][], hadSameTurnRead }
       const claims = Array.isArray(raw["claims"])
@@ -1256,7 +1819,7 @@ function parseCalibrationRecordCore(
           })
         : [];
       return {
-        timestamp: String(raw["timestamp"] ?? ""),
+        timestamp: readRecordTimestamp(raw),
         session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
         claims,
         hadSameTurnRead: Boolean(raw["hadSameTurnRead"]),
@@ -1282,7 +1845,7 @@ function parseCalibrationRecordCore(
           })
         : undefined;
       return {
-        timestamp: String(raw["timestamp"] ?? ""),
+        timestamp: readRecordTimestamp(raw),
         session_id: raw["sessionId"] !== undefined ? String(raw["sessionId"]) : undefined,
         toolName: raw["toolName"] !== undefined ? String(raw["toolName"]) : undefined,
         reason: raw["reason"],
@@ -1301,7 +1864,7 @@ function parseCalibrationRecordCore(
         return null;
       }
       return {
-        timestamp: String(raw["timestamp"] ?? ""),
+        timestamp: readRecordTimestamp(raw),
         session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
         gapMinutes: raw["gapMinutes"],
         toolCallCount: raw["toolCallCount"],
@@ -1321,7 +1884,7 @@ function parseCalibrationRecordCore(
       // appends (mt#2923). Same matched-phrase shape family as causal-premise.
       if (!Array.isArray(raw["matchedPhrases"])) return null;
       return {
-        timestamp: String(raw["timestamp"] ?? ""),
+        timestamp: readRecordTimestamp(raw),
         session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
         matchedPhrases: (raw["matchedPhrases"] as unknown[]).map(String),
         deploySurfaceFiles: Array.isArray(raw["deploySurfaceFiles"])
@@ -1339,7 +1902,7 @@ function parseCalibrationRecordCore(
         return null;
       }
       return {
-        timestamp: String(raw["timestamp"] ?? ""),
+        timestamp: readRecordTimestamp(raw),
         session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
         wordCount: raw["wordCount"],
         lineCount: typeof raw["lineCount"] === "number" ? raw["lineCount"] : 0,
@@ -1356,6 +1919,16 @@ function parseCalibrationRecordCore(
         // does not deliver, and every consumer keying on `excerpt` would find
         // it nested a level down instead.
         excerpt: typeof raw["excerpt"] === "string" ? raw["excerpt"] : undefined,
+        // mt#4637: same reasoning as `excerpt` above, applied to the fields the
+        // over-budget leg actually keys on. `largestBlockWords` reached the log
+        // in mt#4531 and never reached this projection, so a reviewer sorting by
+        // `wordCount` saw correct fires as threshold violations.
+        largestBlockWords:
+          typeof raw["largestBlockWords"] === "number" ? raw["largestBlockWords"] : undefined,
+        largestBlockExcerpt:
+          typeof raw["largestBlockExcerpt"] === "string" ? raw["largestBlockExcerpt"] : undefined,
+        largestBlockIndex:
+          typeof raw["largestBlockIndex"] === "number" ? raw["largestBlockIndex"] : undefined,
       } satisfies WallOfTextRecord;
     }
 
@@ -1367,7 +1940,7 @@ function parseCalibrationRecordCore(
       // diversity axis (see extractDistinctPhrases).
       if (!Array.isArray(raw["loadedSkills"])) return null;
       return {
-        timestamp: String(raw["timestamp"] ?? ""),
+        timestamp: readRecordTimestamp(raw),
         session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
         detectionRung: String(raw["detectionRung"] ?? ""),
         researchTools: Array.isArray(raw["researchTools"])
@@ -1385,7 +1958,7 @@ function parseCalibrationRecordCore(
       // diversity axis (see extractDistinctPhrases).
       if (!Array.isArray(raw["targets"])) return null;
       return {
-        timestamp: String(raw["timestamp"] ?? ""),
+        timestamp: readRecordTimestamp(raw),
         session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
         targets: (raw["targets"] as unknown[]).map((t) => {
           const obj = t as Record<string, unknown>;
@@ -1395,6 +1968,92 @@ function parseCalibrationRecordCore(
           };
         }),
       } satisfies StopAtDecisionRecord;
+    }
+
+    // ---------------------------------------------------------------------
+    // The `outcome` convention (mt#5048)
+    // ---------------------------------------------------------------------
+    //
+    // 15 of the 31 logs in mt#5048's census carry an `outcome` field on EVERY
+    // record and no `matches` key at all. They have been recording whether they
+    // found something the whole time; the parser just did not know the
+    // convention existed, so all of them fell to the matches-shape fallback
+    // below, got `matches: []` synthesized, and read as "never matched
+    // anything" to `isEvaluationOnlyRecord`.
+    //
+    // Measured over the live logs 2026-09-10: 30,695 `clean` (correctly
+    // evaluation-only) against **946** `matched`/`flagged` records that are real
+    // findings and were misfiled.
+    //
+    // Guarded on `matches` not being an ARRAY, which is absent OR malformed —
+    // not "absent", as this comment claimed until PR #3709 R1 corrected it.
+    // The distinction is real: a record carrying a non-array `matches` AND an
+    // `outcome` string used to reach the fallback, which synthesizes `[]` and
+    // reads as evaluation-only; it now gets classified by its outcome instead.
+    //
+    // That is the better answer of the two — a detector that recorded
+    // `outcome: "matched"` did match something, whatever shape its `matches`
+    // key is in — but it IS a behaviour change, so it is stated rather than
+    // hidden behind a comment that says otherwise. Measured across all 55 live
+    // logs: **zero** records carry a non-array `matches`, so the case is
+    // currently empty in production.
+    //
+    // Otherwise unchanged: a record with a real `matches` array never enters
+    // this branch, so no existing per-kind branch and no existing well-formed
+    // record changes behaviour.
+    if (!Array.isArray(raw["matches"]) && typeof raw["outcome"] === "string") {
+      const outcome = String(raw["outcome"]);
+      const base = {
+        timestamp: readRecordTimestamp(raw),
+        // BOTH spellings, and camelCase is the one that actually matters here
+        // (PR #3709 R1). Measured over the live logs: **zero** of the 15
+        // outcome-convention logs write `session_id` — all 32,763 records use
+        // `sessionId`. Reading only the snake_case name would drop session
+        // identity for 100% of the records this branch handles, which costs
+        // `isRevisedAway` (`:2241`, scoped to `session_id`+timestamp) its
+        // ability to retract a superseded record, and costs review attribution
+        // its conversation id.
+        //
+        // Not a regression this branch introduced — the matches-shape fallback
+        // below reads `session_id` only, so these records never carried one.
+        // The precedent for fixing it is in this same function: the
+        // `nonexistent-search-path` branch (`:1804`) already maps
+        // `raw["sessionId"]`, with a note that its producer uses camelCase.
+        session_id:
+          raw["session_id"] !== undefined
+            ? String(raw["session_id"])
+            : raw["sessionId"] !== undefined
+              ? String(raw["sessionId"])
+              : undefined,
+      };
+      if (outcomeMeansFire(outcome)) {
+        return {
+          ...base,
+          matches: [
+            {
+              family: outcome,
+              // `reason` when the writer gives one, else the outcome token. The
+              // same axis choice the policy-coverage branch makes, and it keeps
+              // the phrase SHORT — widening it to an excerpt would make every
+              // record distinct and flatten the diversity signal to "always
+              // high", which is the defect mt#3781 is correcting elsewhere.
+              phrase: raw["reason"] !== undefined ? String(raw["reason"]) : outcome,
+            },
+          ],
+        } satisfies RetrospectiveTriggerRecord;
+      }
+      if (outcomeMeansEvaluated(outcome)) {
+        // Explicitly empty, and that is the CORRECT classification rather than
+        // an accident of the fallback: the detector ran and found nothing.
+        return { ...base, matches: [] } satisfies RetrospectiveTriggerRecord;
+      }
+      // Any other token — `gated`, `declined`, `inserted`, `reconciled`,
+      // `unmatched-shape`, `skipped`, `suppressed-*` — falls through to the
+      // fallback UNCHANGED. Each appears in exactly one log and means something
+      // local to it (`inserted` is a dispatch record; `unmatched-shape` is a
+      // parse failure), so classifying them from the token alone would be the
+      // same guess-from-shape move this task exists to remove. They keep
+      // per-log verdicts.
     }
 
     // retrospective-trigger, ask-routing-deferral (mt#2498), OR pre-narration
@@ -1414,14 +2073,30 @@ function parseCalibrationRecordCore(
           return {
             family: String(obj["family"] ?? obj["class"] ?? obj["category"] ?? ""),
             phrase: String(obj["phrase"] ?? ""),
+            // mt#4970: strict `=== true`, never truthiness and never a default.
+            // Absent stays absent so the status-quo (counted as injected) is
+            // preserved for every record written before the writer declared it.
+            ...(obj["logOnly"] === true ? { logOnly: true as const } : {}),
             ...(obj["context"] === undefined ? {} : { context: String(obj["context"]) }),
             ...(dropped.length > 0 ? { detectorFields: Object.fromEntries(dropped) } : {}),
           };
         })
       : [];
     return {
-      timestamp: String(raw["timestamp"] ?? ""),
-      session_id: raw["session_id"] !== undefined ? String(raw["session_id"]) : undefined,
+      timestamp: readRecordTimestamp(raw),
+      // Both spellings, same reason as the outcome branch above (PR #3709 R1),
+      // applied to the CLASS rather than the one instance the review named.
+      // Measured: `duplicate-signature-scan` reaches this fallback with 284
+      // matches-shaped records and writes `sessionId` on all 316 of them, zero
+      // `session_id` — so its conversation id has been dropped here all along.
+      // It carries no `supersedes`, so no count moves; what it regains is
+      // review attribution.
+      session_id:
+        raw["session_id"] !== undefined
+          ? String(raw["session_id"])
+          : raw["sessionId"] !== undefined
+            ? String(raw["sessionId"])
+            : undefined,
       matches,
       transcript_excerpt:
         raw["transcript_excerpt"] !== undefined ? String(raw["transcript_excerpt"]) : undefined,
@@ -1597,8 +2272,23 @@ export function computeLogResult(
   const totalFires = allRecords.length;
   const firesSinceLastReview = Math.max(0, totalFires - watermarkCount);
   const newRecords = allRecords.slice(watermarkCount);
+  // mt#4904: the clamp above is lossy in one direction. A watermark ABOVE the
+  // record count means the basis for the subtraction is gone (the log was
+  // rotated, truncated, or re-rooted under it), and both the clamp and the
+  // slice render that as "nothing new" — the same output a just-reviewed log
+  // produces. Capture the condition here, where both operands are still in
+  // hand, since no downstream consumer can recover it from the results.
+  const watermarkStranded = watermarkCount > totalFires;
 
   const distinctPhrases = extractDistinctPhrases(newRecords).size;
+
+  // mt#3866: how many DISTINCT fires those records represent, and how many
+  // cannot be placed either way. `firesSinceLastReview` is a RECORD count and
+  // stays one — the watermark is itself a record count, so the arithmetic has
+  // to stay aligned with it (same reason `suppressedSinceLastReview` did not
+  // change `firesSinceLastReview`'s meaning at mt#3197). These sit beside it.
+  const { distinctFiresSinceLastReview, ungroupableSinceLastReview } =
+    distinctFireFields(newRecords);
 
   // mt#3197: a SUPPRESSED detection never reached the operator, so it is not a
   // "fire" for review-cadence purposes. Counting it was making a correctly-tuned
@@ -1609,6 +2299,9 @@ export function computeLogResult(
   // arithmetic must stay aligned with it; the threshold keys off the injected
   // count instead.
   const suppressedSinceLastReview = newRecords.filter(isSuppressedRecord).length;
+  // mt#5000: a SUBSET of the line above, not a competing count — see the field's
+  // docblock for why it is reported rather than subtracted.
+  const undeterminedSinceLastReview = newRecords.filter(isUndeterminedRecord).length;
 
   // mt#3740: a record another record SUPERSEDES is a revised answer, not a
   // second fire. Counting both would make one session look like two — the
@@ -1642,8 +2335,23 @@ export function computeLogResult(
   // detected-then-withheld). Reported as its own figure below
   // (`evaluatedOnlySinceLastReview`) so a reviewer can tell the two apart.
   const evaluatedOnlySinceLastReview = newRecords.filter(isEvaluationOnlyRecord).length;
+  // mt#4970: the third exclusion. A log-only-family record matched something and
+  // could never reach the operator, so counting it as injected overstated
+  // `untaken-action`'s window 5x (120 reported, 23 actually operator-facing) and
+  // put every FP rate computed over it on the wrong denominator.
+  //
+  // Counted, not dropped: the log-only arm's fire volume is precisely the
+  // evidence a future flip decision needs, so it is reported under its own name
+  // rather than vanishing from both columns.
+  const logOnlyFamilySinceLastReview = newRecords.filter(
+    (r) => !isSuppressedRecord(r) && !isRevisedAway(r) && isLogOnlyFamilyRecord(r)
+  ).length;
   const injectedFiresSinceLastReview = newRecords.filter(
-    (r) => !isSuppressedRecord(r) && !isRevisedAway(r) && !isEvaluationOnlyRecord(r)
+    (r) =>
+      !isSuppressedRecord(r) &&
+      !isRevisedAway(r) &&
+      !isEvaluationOnlyRecord(r) &&
+      !isLogOnlyFamilyRecord(r)
   ).length;
 
   // The review threshold is DIVERSITY-AWARE (spec Success Criterion #3): a log is
@@ -1657,6 +2365,54 @@ export function computeLogResult(
   // collecting" state, distinct from below-count and from past-threshold).
   const lowDiversity = atCountThreshold && !hasDiversity;
 
+  // allSuppressed (mt#4049): the detector is DETECTING at volume and the
+  // operator has seen NOTHING — every detection was withheld before injection.
+  //
+  // This is the case mt#3197's own code comment raised and deliberately left
+  // for later: keying cadence off the injected count is right for a detector
+  // suppressing SOME of its fires, and inverts for one suppressing ALL of them,
+  // because the count is then pinned at 0 and no count-bearing leg can ever
+  // fire. Gated on the SUPPRESSED count reaching the same bar the injected
+  // count would have had to, so a genuinely quiet detector does not become
+  // permanently due — the volume question is unchanged, only which column
+  // answers it.
+  //
+  // Deliberately NOT diversity-gated. Diversity exists to stop ten identical
+  // fires reading as a review signal, and the question here is not "are these
+  // fires varied enough to rate" — there are no fires to rate. It is "is this
+  // gate too broad", which one repeated shape answers as well as fourteen.
+  const allSuppressed =
+    injectedFiresSinceLastReview === 0 && suppressedSinceLastReview >= FIRES_THRESHOLD;
+
+  // allWithheld (mt#4970): the GENERALIZATION of `allSuppressed`, and what the
+  // routing below now keys off.
+  //
+  // mt#4049 closed the case where the injected count is pinned at 0 because
+  // every detection was SUPPRESSED. Adding the log-only exclusion above opens
+  // the same cliff through a different column: a detector whose injecting
+  // volume reaches 0 while a log-only arm fires at volume has
+  // `injectedFiresSinceLastReview === 0` AND `suppressedSinceLastReview === 0`
+  // — nothing suppressed it — so `atCountThreshold` is false, `allSuppressed`
+  // is false, and the log falls through both gates into invisibility. That is
+  // the exact failure mt#4049 exists to prevent, reached by a route its
+  // predicate cannot see.
+  //
+  // The union is the right shape because both columns answer ONE question: the
+  // record MATCHED and the operator never saw it, so "is this gate too broad?"
+  // is still answerable from the records. `evaluatedOnlySinceLastReview` is
+  // deliberately NOT in the union — an evaluation-only record never matched at
+  // all, so there is nothing to classify and its absence from review is
+  // correct, not a cliff.
+  //
+  // `allSuppressed` keeps its exact prior meaning and stays reported: consumers
+  // that specifically mean "suppressed" (`scripts/verify-all-suppressed-routing.ts`,
+  // the cadence detector) are unaffected, and when no log-only family exists
+  // — every detector but `untaken-action` today — `allWithheld === allSuppressed`.
+  const withheldButMatchedSinceLastReview =
+    suppressedSinceLastReview + logOnlyFamilySinceLastReview;
+  const allWithheld =
+    injectedFiresSinceLastReview === 0 && withheldButMatchedSinceLastReview >= FIRES_THRESHOLD;
+
   return {
     entry,
     exists,
@@ -1665,14 +2421,36 @@ export function computeLogResult(
     suppressedSinceLastReview,
     injectedFiresSinceLastReview,
     evaluatedOnlySinceLastReview,
+    logOnlyFamilySinceLastReview,
+    undeterminedSinceLastReview,
+    distinctFiresSinceLastReview,
+    ungroupableSinceLastReview,
     distinctPhrases,
     atCountThreshold,
     lowDiversity,
     pastThreshold,
+    allSuppressed,
+    allWithheld,
     // Records are surfaced once the COUNT bar is hit (so a reviewer can see why a
     // log is low-diversity), even though the Ask only fires on pastThreshold.
-    newRecords: atCountThreshold ? newRecords : [],
+    //
+    // mt#4049: `allSuppressed` is the second gate, and it is required rather
+    // than cosmetic. An all-suppressed log has `atCountThreshold === false` by
+    // construction, so without this it would be routed for review and handed an
+    // EMPTY `newRecords` — the reviewer told to judge a log and shown nothing,
+    // which is the compounding trap the spec names. The records are exactly
+    // what answers this leg's question ("is this gate too broad?").
+    // mt#4970: keyed on `allWithheld` rather than `allSuppressed` — same
+    // behavior for every log without a log-only family, and it keeps a log whose
+    // only volume is log-only from falling through both gates with its records
+    // hidden.
+    // mt#5047: the condition itself moved to `shouldSurfaceRecords` so the text
+    // renderer reads the SAME predicate instead of restating it. See that
+    // function for why — this gate has been widened twice and the renderer left
+    // behind both times.
+    newRecords: shouldSurfaceRecords({ atCountThreshold, allWithheld }) ? newRecords : [],
     watermarkCount,
+    watermarkStranded,
     openAskId: watermark?.openAskId,
     // Calibration logs are APPEND-ONLY (records appended as events fire, never
     // reordered), so the first record IS the earliest — mt#2896 review NB1. A
@@ -1684,7 +2462,9 @@ export function computeLogResult(
     // bar. `newRecords` above is deliberately empty below threshold; the
     // verdict must not be, because a "cannot classify" disposition is most
     // likely to be written about a log that has not reached threshold yet.
-    classifiability: assessClassifiability(newRecords),
+    // `entry.name` is what keys `JUDGED_TEXT_FIELDS` (mt#4465) — without it the
+    // judged-text derivation can only see the shared capture marker.
+    classifiability: assessClassifiability(newRecords, entry.name),
   };
 }
 
@@ -1770,9 +2550,26 @@ export type JudgedTextRecoverability = "recoverable" | "partial" | "unrecoverabl
 
 export interface JudgedTextAssessment {
   recoverability: JudgedTextRecoverability;
-  /** Records carrying the mt#3607 capture marker. */
+  /**
+   * Records carrying the mt#3607 capture marker — the ADOPTION signal.
+   *
+   * Deliberately still marker-only after mt#4465: this is what reports whether
+   * a writer uses the shared capture contract, and it is the honest home for
+   * that pressure. `recoverability` no longer derives from it alone.
+   */
   capturedRecords: number;
+  /**
+   * Records whose judged text can actually be re-read (mt#4465) — the marker,
+   * OR a mapped per-detector field. This is what `recoverability` derives from.
+   */
+  recoverableRecords: number;
   recordsAssessed: number;
+  /**
+   * Set when the verdict is `unrecoverable` AND this log has no entry in
+   * `JUDGED_TEXT_FIELDS` — so a reader can tell "the text is gone" from
+   * "nobody has told the sweep where this detector puts it" (mt#4465 SC4).
+   */
+  unmappedDetector?: string;
 }
 
 export interface ClassifiabilityAssessment {
@@ -1847,45 +2644,336 @@ export interface ClassifiabilityAssessment {
  * false rationale, so it is gone. If a future per-kind branch ever does name
  * the marker, this needs a top-level read AND a test that fails without it.
  *
- * Marker-only, deliberately. A writer that captures under its own key —
- * `wall-of-text`'s `textHash`, `retrospective-trigger`'s `transcript_excerpt` —
- * reads as unrecoverable here, and that is the intended answer rather than a
- * false negative: `judged-input-capture.ts` defines the marker as the contract
- * (`hasJudgedInputCapture` is the same one-line predicate), and its own doc
- * tells readers to treat its absence as "un-auditable". Matching a bespoke-key
- * allowlist here would be a second list to drift, and would remove the only
- * incentive to adopt the shared path.
+ * Marker-only, and that is the ADOPTION signal rather than the whole answer
+ * (corrected by mt#4465).
+ *
+ * This function is unchanged and `capturedRecords` still means exactly what it
+ * meant: how many records adopted `judged-input-capture.ts`'s shared contract.
+ * What changed is that {@link assessJudgedText} no longer derives
+ * `recoverability` from it ALONE — see that function for why.
+ *
+ * The rationale this docblock used to carry ("a writer that captures under its
+ * own key reads as unrecoverable here, and that is the intended answer rather
+ * than a false negative") is corrected rather than deleted, because it argued
+ * against the behaviour that now ships and a later reader would otherwise meet
+ * it as current. It was defensible on its own terms — an allowlist is a second
+ * list to drift, and non-adoption should cost something — but it answered a
+ * DIFFERENT question from the one the field is named for. Measured 2026-08-29:
+ * `untaken-action` carried `final_message_tail` on 390 of 390 records and
+ * reported `unrecoverable`; `negative-existence-claim` carried a populated
+ * `claims[].excerpt` on 90 of 90 and reported the same. The judged text was
+ * right there.
  */
 function hasCaptureMarker(record: CalibrationRecord): boolean {
   const passthrough = (record as SharedCalibrationFields).detectorFields;
   return typeof passthrough?.[CAPTURE_SCHEMA_KEY] === "number";
 }
 
-function assessJudgedText(records: CalibrationRecord[]): JudgedTextAssessment {
-  if (records.length === 0) {
-    return { recoverability: "no-records", capturedRecords: 0, recordsAssessed: 0 };
-  }
-  const capturedRecords = records.filter(hasCaptureMarker).length;
-  // `partial` is its own answer, not a rounding of the other two. Adoption
-  // lands mid-log — `pre-narration` sat at 133 captured of 375 the day this
-  // shipped — and a reviewer facing a partial log can rate the captured half
-  // while knowing the rest is gone. Collapsing it either way would hide that.
-  const recoverability: JudgedTextRecoverability =
-    capturedRecords === 0
-      ? "unrecoverable"
-      : capturedRecords === records.length
-        ? "recoverable"
-        : "partial";
-  return { recoverability, capturedRecords, recordsAssessed: records.length };
+/**
+ * The record key carrying a judged-text digest (mt#3866).
+ *
+ * Source of truth for the name is `JUDGED_TEXT_HASH_FIELD` in
+ * `.minsky/hooks/judged-input-capture.ts`; duplicated here for the same reason
+ * {@link CAPTURE_SCHEMA_KEY} is — this module does not import the hook tree.
+ */
+const JUDGED_TEXT_HASH_KEY = "judged_text_hash";
+
+/**
+ * Read a record's distinct-fire digest from the passthrough.
+ *
+ * **The passthrough is the ONLY level, and that was measured rather than
+ * assumed.** A first cut read both levels on the theory that a detector with a
+ * per-kind parse branch might lift the field. No branch names
+ * `judged_text_hash`, so every kind demotes it — verified by parsing a
+ * `retrospective-trigger` line, the one detector that has written this field
+ * since mt#3821:
+ *
+ * ```
+ * parseCalibrationLines('{"…","judged_text_hash":"deadbeefdeadbeef","rung":1}', "retrospective-trigger")
+ * → { timestamp, session_id, matches: [], detectorFields: { judged_text_hash: "…", rung: 1 } }
+ * ```
+ *
+ * The top-level read was therefore dead code. Kept as a note rather than as a
+ * defensive branch, because an unreachable branch is untestable and reads as
+ * coverage: if a future per-kind branch DOES lift this field, that branch is
+ * where the read belongs, and its own test will say so.
+ *
+ * Reading the wrong level is nonetheless the live hazard here — mem#827 is the
+ * recorded incident, and {@link hasCaptureMarker} carries the same note for its
+ * own key.
+ */
+function readJudgedTextHash(record: CalibrationRecord): string | undefined {
+  const passthrough = (record as SharedCalibrationFields).detectorFields;
+  const digest = passthrough?.[JUDGED_TEXT_HASH_KEY];
+  return typeof digest === "string" && digest.length > 0 ? digest : undefined;
 }
 
-export function assessClassifiability(records: CalibrationRecord[]): ClassifiabilityAssessment {
+/**
+ * Read a record's conversation id, or `""` when it carries none.
+ *
+ * `session_id` is declared on nine per-kind record interfaces and NOT on
+ * {@link SharedCalibrationFields}, so a union-wide read needs its own accessor.
+ * `""` is a deliberate sentinel rather than `undefined`: it makes every
+ * session-less record share one grouping bucket, which is the same conservative
+ * direction the rest of this function takes — those records were already
+ * indistinguishable from each other, and collapsing them changes nothing a
+ * caller could have relied on.
+ */
+function readSessionId(record: CalibrationRecord): string {
+  const value = (record as { session_id?: unknown }).session_id;
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * Split a record set into DISTINCT fires and UN-GROUPABLE ones (mt#3866).
+ *
+ * ## The un-groupable column is the point, not a rounding detail
+ *
+ * A record with no digest cannot be shown to be the same fire as another, and
+ * it cannot be shown to be different either. Counting it as distinct is the
+ * over-count this task exists to remove — measured at 11 records for at most 9
+ * distinct messages in one `ask-routing-deferral` window (~18%), on a count
+ * that drives the review-cadence bar. Counting it as a duplicate would be the
+ * opposite error and equally unfounded.
+ *
+ * So it is reported in its own column and folded into NEITHER. A reader seeing
+ * `distinct: 3, ungroupable: 8` knows the true distinct count is somewhere in
+ * `[3, 11]` and that only the first number is measured — which is the honest
+ * statement a single figure cannot make.
+ *
+ * Note this makes the historical corpus permanently un-groupable by this route.
+ * That is correct rather than a limitation: those records genuinely carry no
+ * identity, and the cross-stream join (mt#3866 `## Evidence 2026-08-16`) is the
+ * separate mechanism for recovering it where a sibling stream happens to have
+ * hashed the same turn.
+ */
+export function countDistinctFires(records: CalibrationRecord[]): {
+  distinct: number;
+  ungroupable: number;
+} {
+  const keys = new Set<string>();
+  let ungroupable = 0;
+  for (const record of records) {
+    const digest = readJudgedTextHash(record);
+    if (digest === undefined) {
+      ungroupable += 1;
+      continue;
+    }
+    // PR #3656 R1 (BLOCKING): scope the key to the SESSION.
+    //
+    // A digest-only key collapses two different conversations that happened to
+    // emit the same sentence into one distinct fire — and this corpus is full
+    // of sentences an agent emits in every session ("Say the word", a turn-end
+    // report's closing line). That is an UNDER-count, the exact mirror of the
+    // over-count this function exists to remove, and just as unfounded: two
+    // sessions are two fires no matter how identical their prose.
+    //
+    // Same key shape `resolve-calibration-duplicate-groups.ts` already uses for
+    // its groups, which is why that script did not have the defect.
+    keys.add(`${readSessionId(record)}::${digest}`);
+  }
+  return { distinct: keys.size, ungroupable };
+}
+
+/**
+ * {@link countDistinctFires} under the two `CalibrationLogResult` field names.
+ *
+ * Exists so production and test fixtures spread the SAME derivation rather than
+ * each mapping the pair by hand — the drift `assessClassifiability` is already
+ * shared for, one field over.
+ */
+export function distinctFireFields(records: CalibrationRecord[]): {
+  distinctFiresSinceLastReview: number;
+  ungroupableSinceLastReview: number;
+} {
+  const { distinct, ungroupable } = countDistinctFires(records);
+  return { distinctFiresSinceLastReview: distinct, ungroupableSinceLastReview: ungroupable };
+}
+
+/**
+ * Where each detector puts its judged text, when it does not use the shared
+ * capture marker (mt#4465).
+ *
+ * Keyed on `CalibrationLogEntry.name` — the reviewer-facing identity, and the
+ * granularity that matters, since judged text is a property of the DETECTOR
+ * rather than of the parse `kind` (two logs share the `retrospective-trigger`
+ * kind and write different fields).
+ *
+ * **A field may sit at EITHER level, so both are checked (mem#888).** A key no
+ * per-kind branch names rides into `detectorFields`, and these are genuinely
+ * split: `excerpt` and `transcript_excerpt` are consumed at the top level,
+ * while `untaken-action`'s `final_message_tail` reaches the passthrough — which
+ * is the same two-level trap that made `captureSchema` itself misbehave in
+ * mt#3607 (PR #2679 R1). Checking one level would work for some of these logs
+ * and silently fail for others.
+ *
+ * Adding an entry is the cheap, honest move when a detector writes judged text
+ * under its own key. Adopting the shared marker is still better and is still
+ * what `capturedRecords` reports.
+ */
+const JUDGED_TEXT_FIELDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["untaken-action", ["final_message_tail"]],
+  ["wall-of-text", ["excerpt"]],
+  ["retrospective-trigger", ["transcript_excerpt"]],
+  // `claims[].excerpt` names the SUB-FIELD, and that precision is load-bearing
+  // rather than cosmetic. A bare `claims` was the first implementation, and it
+  // reported `recoverable` for records whose excerpts were ALL empty — because
+  // each element also carries a non-empty `pattern`, so "any string in the
+  // element" was satisfied by the matcher's own pattern rather than by the
+  // judged text. Caught by this task's own SC3 test.
+  ["negative-existence-claim", ["claims[].excerpt"]],
+  // Added mt#5001. Each verified over the log's WHOLE population before being
+  // mapped, not from a sampled record — the `negative-existence-claim` comment
+  // above is why: a field can look populated on one record and be empty on the
+  // rest. Counts measured 2026-09-09, and they are a SNAPSHOT of live logs that
+  // keep growing — `stale-state-assertion` read 367 during this task's planning
+  // pass and 368 at implementation, minutes apart. What the mapping depends on
+  // is the RATIO, not the absolute: re-measure rather than treating a later
+  // total as a contradiction. (Reviewer-raised on PR #3690 R1.)
+  //
+  //   stale-state-assertion   final_message_tail    368 / 368  -> recoverable
+  //   knowledge-acquisition   matchedTextExcerpt      19 / 19   -> recoverable
+  //   causal-premise          transcript_excerpt       1 / 1    -> recoverable
+  //   unwalked-task           final_message_tail     149 / 150  -> partial
+  //
+  // `unwalked-task` is deliberately mapped despite the one record that lacks
+  // the field: `partial` is its own answer (see `assessJudgedText`), and 149
+  // rateable records is the difference between a log a reviewer can disposition
+  // and one the skill tells them to HOLD.
+  //
+  // `causal-premise` needs its own entry even though `transcript_excerpt` is
+  // already mapped above — this map is keyed by DETECTOR, so a shared field
+  // name does not carry over.
+  ["stale-state-assertion", ["final_message_tail"]],
+  ["knowledge-acquisition", ["matchedTextExcerpt"]],
+  ["causal-premise", ["transcript_excerpt"]],
+  ["unwalked-task", ["final_message_tail"]],
+  // NOT mapped, deliberately: `stop-at-decision` carries `final_message_tail`
+  // on all 10 of its records, but the detector was RETIRED by mt#4978 (per
+  // ask#11629, 2026-09-04) and its log is retained only as that retirement's
+  // own evidence. It will never write another record, so an entry here would
+  // buy nothing. This is the "record why not" branch of mt#5001 SC3 rather
+  // than an oversight.
+]);
+
+/**
+ * Whether a plain value carries readable judged text.
+ *
+ * Stricter than {@link isVacuousEvidence}, which counts any populated
+ * collection: reporting `recoverable` over text nobody can read is the
+ * permissive direction this whole mechanism exists to prevent.
+ */
+function carriesJudgedText(value: unknown): boolean {
+  return typeof value === "string" && value.length > 0;
+}
+
+/**
+ * Read one field spec off a record level. Supports a single `<array>[].<key>`
+ * hop, which is how a detector that records several claims per fire (each with
+ * its own excerpt) names the excerpt rather than the wrapper.
+ */
+function fieldCarriesJudgedText(level: unknown, spec: string): boolean {
+  if (!level || typeof level !== "object") return false;
+  const fields = level as Record<string, unknown>;
+
+  const [arrayKey, elementKey] = spec.split("[].");
+  if (elementKey === undefined) return carriesJudgedText(fields[spec]);
+
+  const array = arrayKey === undefined ? undefined : fields[arrayKey];
+  if (!Array.isArray(array)) return false;
+  return array.some((element) => carriesJudgedText(readKey(element, elementKey)));
+}
+
+/** One key off an unknown value, when that value is an object. */
+function readKey(value: unknown, key: string): unknown {
+  if (!value || typeof value !== "object") return undefined;
+  return (value as Record<string, unknown>)[key];
+}
+
+/** True when the record carries readable judged text under one of `fields`, at EITHER level. */
+function hasMappedJudgedText(record: CalibrationRecord, fields: readonly string[]): boolean {
+  const passthrough = (record as SharedCalibrationFields).detectorFields;
+  return fields.some(
+    (field) => fieldCarriesJudgedText(record, field) || fieldCarriesJudgedText(passthrough, field)
+  );
+}
+
+/**
+ * Whether the judged text can be re-read — derived from the evidence a record
+ * ACTUALLY carries, not from the capture marker alone (mt#4465).
+ *
+ * `JudgedTextRecoverability`'s own doc states the question this answers: "can I
+ * re-read what the detector was looking at?" That is a FACT about the record.
+ * Deriving it from the marker alone answered a different question — "did this
+ * writer adopt the shared contract?" — and so reported `unrecoverable` over
+ * logs whose judged text was sitting in every record. `/calibration-review`
+ * turns `unrecoverable` into a HOLD, so three logs (four, with
+ * `negative-existence-claim`) were held permanently unratable by a signal that
+ * was measurably false about them; for a calibration-first detector that also
+ * blocks the only path off calibration-first.
+ *
+ * **The adoption signal is preserved, not overridden.** `capturedRecords` still
+ * counts marker-carrying records only, and still reports 0 for those logs in
+ * the same output — which is the honest place for that signal. Nothing about
+ * this weakens the bar mt#3607 set: a record carrying neither the marker nor
+ * mapped judged text still counts as unrecoverable.
+ */
+function assessJudgedText(records: CalibrationRecord[], logName?: string): JudgedTextAssessment {
+  if (records.length === 0) {
+    return {
+      recoverability: "no-records",
+      capturedRecords: 0,
+      recoverableRecords: 0,
+      recordsAssessed: 0,
+    };
+  }
+
+  const mappedFields = logName ? JUDGED_TEXT_FIELDS.get(logName) : undefined;
+  const capturedRecords = records.filter(hasCaptureMarker).length;
+  const recoverableRecords = records.filter(
+    (record) =>
+      hasCaptureMarker(record) || (mappedFields ? hasMappedJudgedText(record, mappedFields) : false)
+  ).length;
+
+  // `partial` is its own answer, not a rounding of the other two. Adoption
+  // lands mid-log — `pre-narration` sat at 133 captured of 375 the day this
+  // shipped — and a reviewer facing a partial log can rate the recoverable half
+  // while knowing the rest is gone. Collapsing it either way would hide that.
+  const recoverability: JudgedTextRecoverability =
+    recoverableRecords === 0
+      ? "unrecoverable"
+      : recoverableRecords === records.length
+        ? "recoverable"
+        : "partial";
+
+  // Name the gap rather than reporting a bare 0 (mt#4465 SC4). A log that is
+  // unrecoverable AND has no mapping is ambiguous between "the text is gone"
+  // and "nobody told this function where to look" — a NEW detector hits the
+  // second and would otherwise look identical to the first. Only reported when
+  // the verdict is actually unrecoverable: a marker-carrying log needs no
+  // mapping and is not a gap.
+  const unmappedDetector =
+    recoverability === "unrecoverable" && !mappedFields ? (logName ?? "<unnamed log>") : undefined;
+
+  return {
+    recoverability,
+    capturedRecords,
+    recoverableRecords,
+    recordsAssessed: records.length,
+    ...(unmappedDetector ? { unmappedDetector } : {}),
+  };
+}
+
+export function assessClassifiability(
+  records: CalibrationRecord[],
+  logName?: string
+): ClassifiabilityAssessment {
   if (records.length === 0) {
     return {
       verdict: "no-records",
       evidenceFields: [],
       recordsAssessed: 0,
-      judgedText: assessJudgedText(records),
+      judgedText: assessJudgedText(records, logName),
     };
   }
 
@@ -1920,7 +3008,7 @@ export function assessClassifiability(records: CalibrationRecord[]): Classifiabi
     verdict: fields.size > 0 ? "classifiable" : "not-classifiable",
     evidenceFields: [...fields].sort(),
     recordsAssessed: records.length,
-    judgedText: assessJudgedText(records),
+    judgedText: assessJudgedText(records, logName),
   };
 }
 
@@ -1942,6 +3030,11 @@ export function assessClassifiability(records: CalibrationRecord[]): Classifiabi
  * the exhaustiveness this object (and `KIND_FIXTURES`) exist to guarantee.
  */
 const KNOWN_KIND_MEMBERSHIP: Record<CalibrationLogEntry["kind"], true> = {
+  // mt#4978: the DETECTOR is retired and its `CALIBRATION_LOG_REGISTRY` entry is
+  // gone, but the `kind` stays in the union so the retained log can still be
+  // parsed — and this object is exhaustive over that union by construction, so
+  // the entry stays with it. Remove both together or neither.
+  "stop-at-decision": true,
   "causal-premise": true,
   "retrospective-trigger": true,
   "ask-routing-deferral": true,
@@ -1956,7 +3049,6 @@ const KNOWN_KIND_MEMBERSHIP: Record<CalibrationLogEntry["kind"], true> = {
   "operator-deferral": true,
   "untaken-action": true,
   "retrospective-completeness": true,
-  "stop-at-decision": true,
   "bare-entity-ref": true,
   "bare-prohibition": true,
   "execution-evidence-at-coverage": true,
@@ -1973,6 +3065,11 @@ const KNOWN_KIND_MEMBERSHIP: Record<CalibrationLogEntry["kind"], true> = {
   "nonexistent-search-path": true,
   "block-concurrent-bulk-mutation": true,
   "duplicate-signature-scan": true,
+  // mt#5010: added with the parse branch, and the two must move together. Until
+  // this entry existed, `deriveCalibrationLogEntries` synthesized this log with
+  // `GENERIC_MATCHES_KIND`, its records fell to the shared matches-shape
+  // fallback, and all 381 of them classified as evaluation-only.
+  "stale-state-assertion": true,
   "generic-matches": true,
 };
 
@@ -2113,9 +3210,50 @@ export interface ReviewDueLog {
   injectedFiresSinceLastReview: number;
   /** Of `firesSinceLastReview`, how many were suppressed before injection (mt#3197). */
   suppressedSinceLastReview: number;
+  /**
+   * Of `firesSinceLastReview`, how many MATCHED but could never inject because
+   * their families are log-only (mt#4970).
+   *
+   * Carried onto the review-due row so the `all-withheld` leg can quote the
+   * column that actually explains it, rather than a suppressed count that is 0
+   * on that leg by construction.
+   */
+  logOnlyFamilySinceLastReview: number;
+  /**
+   * Of `suppressedSinceLastReview`, how many were suppressed because the detector
+   * could not COMPLETE its check (mt#5000).
+   *
+   * Carried onto the review-due row because this is the leg where the
+   * distinction bites hardest: `all-suppressed`'s stated question is *"is the
+   * suppression gate too broad?"*, and that question is unanswerable — not merely
+   * hard — when the population never ran a check to be broad about. A reviewer
+   * seeing `suppressed 242, undetermined 214` knows to fix the detector rather
+   * than tune the gate.
+   */
+  undeterminedSinceLastReview: number;
   totalFires: number;
   distinctPhrases: number;
-  reason: "past-threshold" | "time-stale" | "never-reviewed" | "never-fired";
+  reason:
+    | "past-threshold"
+    | "time-stale"
+    | "never-reviewed"
+    | "never-fired"
+    | "watermark-stranded"
+    | "all-suppressed"
+    // mt#4970. Its OWN reason rather than a reuse of `all-suppressed`: nothing
+    // was suppressed on this leg, so telling a reviewer "every detection was
+    // withheld before injection" would be false. The distinction matters at the
+    // cadence hook, which renders a per-reason sentence.
+    | "all-withheld";
+  /**
+   * The watermark this log was compared against (mt#4904, PR #3572 R1).
+   * Carried so a consumer can render the `watermark-stranded` leg's actual
+   * comparison — "watermark 424 exceeds 121 record(s)" — instead of the shared
+   * warning line's `injectedFiresSinceLastReview`, which the stranding clamps
+   * to 0 and which would otherwise report "0 new fire(s)" about a log being
+   * flagged for review.
+   */
+  watermarkCount: number;
   /** Forwarded from the watermark's `openAskId` (mt#2659); undefined for never-reviewed (no watermark). */
   openAskId?: string;
   /**
@@ -2144,16 +3282,40 @@ function toReviewDueLog(
     firesSinceLastReview: r.firesSinceLastReview,
     injectedFiresSinceLastReview: r.injectedFiresSinceLastReview,
     suppressedSinceLastReview: r.suppressedSinceLastReview,
+    logOnlyFamilySinceLastReview: r.logOnlyFamilySinceLastReview,
+    undeterminedSinceLastReview: r.undeterminedSinceLastReview,
     totalFires: r.totalFires,
     distinctPhrases: r.distinctPhrases,
     reason,
+    watermarkCount: r.watermarkCount,
     openAskId,
     reviewByDays,
   };
 }
 
 /**
- * Determine which logs are review-due, per FOUR independent conditions:
+ * Determine which logs are review-due, per SIX independent conditions.
+ *
+ *   0. watermark-stranded — the watermark exceeds the log's CURRENT record
+ *      count (mt#4904), so the counts every other leg reads are invalid: the
+ *      subtraction clamps to 0 and the slice is empty. Checked FIRST and
+ *      ungated, because all four below decline such a log — two on a zero
+ *      injected count, two because they require NO watermark — leaving it
+ *      permanently unreviewable with no error raised anywhere.
+ *
+ *   0b. all-suppressed — the detector detected at volume and the operator saw
+ *      NONE of it: zero injected fires with the SUPPRESSED count past
+ *      FIRES_THRESHOLD (mt#4049). Like leg 0 this is ungated on the watermark
+ *      and checked before the watermark split, because all four originals
+ *      decline it by design — leg 1's count bar reads the injected count
+ *      (pinned at 0), legs 2 and 3 carry explicit
+ *      `injectedFiresSinceLastReview <= 0` guards, and leg 4 requires zero
+ *      total fires while this log has records. Implements the
+ *      counter-consideration mt#3197 (PR #2300 R1) recorded and declined to
+ *      invent mid-review; its question is "is this gate too broad?", not
+ *      "review these fires", which is why it carries its own warning text.
+ *
+ * The original four:
  *   1. past-threshold — fires-since-review >= FIRES_THRESHOLD AND
  *      distinctPhrases >= DIVERSITY_THRESHOLD (the diversity-aware count bar).
  *   2. time-stale     — the log HAS a watermark (reviewed before), has >= 1 new
@@ -2186,8 +3348,68 @@ export function computeReviewDueLogs(
   for (const r of results) {
     const wm = watermarks[r.entry.path];
 
+    // watermark-stranded (mt#4904): FIRST, because every leg below reads counts
+    // this condition invalidates. When the watermark exceeds the log's record
+    // count, `firesSinceLastReview` is clamped to 0 and `newRecords` is empty —
+    // so `past-threshold` and `time-stale` decline on a zero injected count,
+    // and `never-reviewed` / `never-fired` are unreachable because a watermark
+    // exists. The log falls through all four and is never reviewed again.
+    //
+    // Deliberately NOT gated on an injected count, unlike its siblings: that
+    // gate asks "has the operator seen anything since the last review", and
+    // here the question is whether the last-review marker means anything at
+    // all. Gating it would reproduce exactly the silence it exists to break.
+    // Gated on `exists` (found by live verification, mt#4904). An ABSENT log
+    // has `totalFires: 0`, so any watermark at all satisfies the comparison —
+    // and a retired detector is exactly that shape: `policy-coverage` was
+    // retired by mt#4197 and its watermark still reads 1760 against a file that
+    // is gone. Flagging it would say "review these fires" about a log with no
+    // fires and no file, which is noise rather than the signal this leg exists
+    // for. A watermark orphaned by a DELETED log is a real but different
+    // condition (nothing to review, only to clean up) and is not this task's.
+    if (r.exists && r.watermarkStranded) {
+      due.push(toReviewDueLog(r, "watermark-stranded", wm?.openAskId));
+      continue;
+    }
+
     if (r.pastThreshold) {
       due.push(toReviewDueLog(r, "past-threshold", wm?.openAskId));
+      continue;
+    }
+
+    // all-suppressed (mt#4049): the detector detected at volume and the
+    // operator saw none of it. Placed HERE — after past-threshold, before the
+    // watermark split — because it must reach a log whether or not one has ever
+    // been reviewed, and because all three legs below decline it by design:
+    // `never-reviewed` and `time-stale` each carry an explicit
+    // `injectedFiresSinceLastReview <= 0` guard, and `never-fired` requires
+    // `totalFires <= 0` while this log has records.
+    //
+    // Ungated on the watermark for the same reason `watermark-stranded` is: the
+    // question is not "has anything happened since the last review" but whether
+    // the detector's output is reaching anyone at all.
+    //
+    // This implements the counter-consideration mt#3197 (PR #2300 R1) recorded
+    // and declined to invent mid-review, quoted in this leg's own comment
+    // below. Its two constraints are honoured: the reason is its OWN rather
+    // than a reuse of the count/time legs, and the cadence hook gives it its
+    // own warning text — because "review these fires" is the wrong question for
+    // a log with no fires to review.
+    // mt#4970 widens this leg from `allSuppressed` to `allWithheld`. The two are
+    // equal for every log without a log-only family, so no existing log changes
+    // routing; what it adds is the log whose volume is log-only, which has
+    // `suppressedSinceLastReview === 0` and so could never satisfy the narrower
+    // flag. Without this the mt#4970 exclusion would push exactly that log out of
+    // review — reintroducing this leg's own cliff through a third column.
+    //
+    // The REASON still distinguishes which column carried it: `all-suppressed`
+    // when detections were genuinely withheld after matching, `all-withheld`
+    // when they were never eligible. Collapsing them would tell a reviewer every
+    // detection was suppressed on a log that suppressed nothing.
+    if (r.allWithheld) {
+      due.push(
+        toReviewDueLog(r, r.allSuppressed ? "all-suppressed" : "all-withheld", wm?.openAskId)
+      );
       continue;
     }
 
@@ -2509,6 +3731,24 @@ export interface ReceiptReconciliation {
   midPassArrivals: { path: string; count: number }[];
   /** Paths whose receipt count sat BELOW the existing watermark, raised to it. */
   clampedPaths: string[];
+  /**
+   * Paths whose watermark was STRANDED above the log's record count and has
+   * been RESET to 0, restoring their records to the review queue (mt#4941).
+   *
+   * The counterpart to {@link clampedPaths}, and disjoint from it by
+   * construction: both describe a receipt count below the existing watermark,
+   * and `watermarkStranded` decides which one it is. A stale token is clamped
+   * UP to protect a prior pass's reviews; a stranded watermark is REPAIRED
+   * down, because the records it counts live in a file that no longer holds
+   * them and there are no prior-pass reviews left to protect.
+   *
+   * Named rather than left silent for the same reason `clampedPaths` is: a
+   * repair that reports nothing is byte-identical to an ack that had nothing
+   * to repair, and the strand this closes went a full day unnoticed precisely
+   * because `watermarkAdvanced: true` beside 13 clamped paths read as success
+   * (mt#4941 `## Measured, 2026-09-03`).
+   */
+  repairedPaths: string[];
   /** Ackable paths the receipt does not cover, so they cannot be advanced. */
   unreceiptedPaths: string[];
   /**
@@ -2564,11 +3804,30 @@ export interface ReceiptReconciliation {
  *     tree or the log was rotated. REJECTED outright: writing it would mark
  *     records reviewed that do not exist yet, and every future sweep would
  *     read them as already-seen the moment they land.
- *   - **Count BELOW the existing watermark** — a stale token from an earlier
- *     pass. CLAMPED UP to the watermark and named in `clampedPaths`: a
- *     watermark that moves backwards would re-open records a prior pass
- *     legitimately reviewed, which is the same data loss in the other
- *     direction.
+ *   - **Count BELOW the existing watermark, log NOT stranded** — a stale token
+ *     from an earlier pass. CLAMPED UP to the watermark and named in
+ *     `clampedPaths`: a watermark that moves backwards would re-open records a
+ *     prior pass legitimately reviewed, which is the same data loss in the
+ *     other direction.
+ *   - **Count BELOW the existing watermark, log STRANDED** (mt#4941) — the
+ *     watermark exceeds the log's own record count, so its basis is gone: the
+ *     records it claims were reviewed do not live in this file any more (it was
+ *     rotated, truncated, or re-rooted under it). RESET to 0 and named in
+ *     `repairedPaths`, which leaves the log's live records unreviewed so the
+ *     next sweep presents them normally — the receipt's count says what the
+ *     sweep OBSERVED, and a stranded sweep observes records it showed nobody.
+ *     Clamping here is exactly wrong —
+ *     there are no prior-pass reviews to protect, and raising the value back
+ *     preserves the strand, which leaves the log permanently review-due with
+ *     `firesSinceLastReview: 0` and nothing an in-tool action can clear.
+ *
+ *     The two cases are separated by `result.watermarkStranded`
+ *     (`watermarkCount > totalFires`, computed in `computeLogResult` from both
+ *     operands while they are still in hand) — NOT by the receipt, which looks
+ *     identical either way. Until mt#4941 only the first case existed, so every
+ *     stranded log's ack silently re-wrote the value that stranded it: measured
+ *     2026-09-03, an ack over 13 stranded logs returned `watermarkAdvanced:
+ *     true` with all 13 in `clampedPaths` and every stored count unchanged.
  *   - **Path absent from the receipt** — the read sweep never showed this log,
  *     so nothing is known about what was classified. NOT advanced, and named
  *     in `unreceiptedPaths`. Advancing on a guess is the defect.
@@ -2593,6 +3852,7 @@ export function reconcileReviewReceipt(
   const reviewedCounts: Record<string, number> = {};
   const midPassArrivals: { path: string; count: number }[] = [];
   const clampedPaths: string[] = [];
+  const repairedPaths: string[] = [];
   const unreceiptedPaths: string[] = [];
   const newlyDuePaths: string[] = [];
   const claimHeldPaths: string[] = [];
@@ -2668,13 +3928,40 @@ export function reconcileReviewReceipt(
 
     const watermarkCount = watermarks[path]?.lastReviewedCount ?? 0;
     if (receiptCount < watermarkCount) {
-      clampedPaths.push(path);
-      reviewedCounts[path] = watermarkCount;
+      // Both dispositions arrive on this ONE condition, and `watermarkStranded`
+      // is the whole difference between them (mt#4941).
+      if (result.watermarkStranded) {
+        repairedPaths.push(path);
+        // RESET, not the receipt count — and this is the load-bearing choice.
+        // A stranded log shows the reviewer nothing: `computeLogResult` sets
+        // `firesSinceLastReview = max(0, totalFires - watermarkCount)` and
+        // `newRecords = allRecords.slice(watermarkCount)`, both empty when the
+        // watermark exceeds the count. So the receipt's count records what the
+        // sweep OBSERVED, not what anyone classified, and writing it would mark
+        // every live record reviewed by nobody — precisely the defect the
+        // receipt exists to prevent (mt#3906). Zero leaves them unreviewed, so
+        // the next sweep presents them through the normal past-threshold leg.
+        //
+        // It is also the recoverable branch, which is why it is the default
+        // rather than a preference: an operator who would rather write the
+        // backlog off can ack normally once these are due again, whereas
+        // nothing can un-mark records reviewed — there is no set-watermark
+        // affordance (mt#3752 `## Recovery status`).
+        reviewedCounts[path] = 0;
+      } else {
+        clampedPaths.push(path);
+        reviewedCounts[path] = watermarkCount;
+      }
     } else {
       reviewedCounts[path] = receiptCount;
     }
 
-    const arrived = result.totalFires - (reviewedCounts[path] as number);
+    // A repaired log's whole corpus is now un-reviewed by design; calling that
+    // a mid-pass arrival would report a restored backlog as records that landed
+    // while the reviewer worked. `repairedPaths` already names it.
+    const arrived = repairedPaths.includes(path)
+      ? 0
+      : result.totalFires - (reviewedCounts[path] as number);
     if (arrived > 0) {
       midPassArrivals.push({ path, count: arrived });
     }
@@ -2684,6 +3971,7 @@ export function reconcileReviewReceipt(
     reviewedCounts,
     midPassArrivals,
     clampedPaths,
+    repairedPaths,
     unreceiptedPaths,
     newlyDuePaths,
     claimHeldPaths,
@@ -2948,8 +4236,8 @@ export function selectAckablePaths(
 // @see .minsky/hooks/fire-log.ts — the canonical FireLogEntry schema this mirrors
 // @see docs/architecture/evaluation-loop-fire-log.md — Known gaps section (this adapter's owner note)
 
-/** The fire-log schema's tri-state decision axis (mirrors `FireLogDecision` in `.minsky/hooks/fire-log.ts`). */
-export type FireLogDecision = "allow" | "warn" | "deny";
+/** The fire-log schema's tri-state decision axis (alias of the shared {@link FireDecision}). */
+export type FireLogDecision = FireDecision;
 
 /**
  * Fire-log-schema-shaped view of ONE legacy calibration record. Structurally
@@ -3022,7 +4310,6 @@ const CALIBRATION_NAME_TO_GUARD_NAME: Readonly<Record<string, string>> = {
   "operator-deferral": "operator-deferral-detector",
   "untaken-action": "turn-end-untaken-action-scan",
   "retrospective-completeness": "retrospective-completeness-detector",
-  "stop-at-decision": "stop-at-decision-scan",
 };
 
 /**

@@ -29,9 +29,8 @@
 // streamed line-by-line and its absence is reported as SKIPPED rather than
 // failing — a bare checkout has no fire log, and that is not a defect.
 
-import { createReadStream, existsSync, readFileSync } from "node:fs";
-import { createInterface } from "node:readline";
-import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
+import { fireLogPath, readFireLogCounts } from "./lib/fire-log";
 import { join, resolve } from "node:path";
 import { GUARD_REGISTRY } from "../.minsky/hooks/registry";
 import {
@@ -45,11 +44,6 @@ import {
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const ONTOLOGY_PAGE = "docs/architecture/interceptors.md";
 
-function fireLogPath(): string {
-  const stateDir = process.env["MINSKY_STATE_DIR"] ?? join(homedir(), ".local", "state", "minsky");
-  return join(stateDir, "fire-log.jsonl");
-}
-
 function buildInput(): ResolveCatalogInput {
   const registryFacts = new Map<string, RegistryFacts>();
   for (const r of GUARD_REGISTRY) {
@@ -60,36 +54,6 @@ function buildInput(): ResolveCatalogInput {
     });
   }
   return { registryFacts };
-}
-
-/** Stream the fire log, collecting distinct `guardName` values with counts. */
-async function readFireLogNames(path: string): Promise<Map<string, number>> {
-  const counts = new Map<string, number>();
-  const rl = createInterface({
-    input: createReadStream(path, { encoding: "utf8" }),
-    crlfDelay: Infinity,
-  });
-
-  let malformed = 0;
-  for await (const line of rl) {
-    if (line.trim() === "") continue;
-    let name: unknown;
-    try {
-      name = (JSON.parse(line) as { guardName?: unknown }).guardName;
-    } catch {
-      // A truncated tail line is normal for an append-only log being written
-      // concurrently; count it rather than aborting the whole audit.
-      malformed += 1;
-      continue;
-    }
-    if (typeof name !== "string" || name === "") continue;
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-
-  if (malformed > 0) {
-    process.stderr.write(`note: skipped ${malformed} unparseable fire-log line(s)\n`);
-  }
-  return counts;
 }
 
 interface AuditResult {
@@ -110,7 +74,7 @@ async function audit(): Promise<AuditResult> {
   const path = fireLogPath();
   const fireLogRead = existsSync(path);
 
-  const counts = fireLogRead ? await readFireLogNames(path) : new Map<string, number>();
+  const counts = fireLogRead ? await readFireLogCounts(path) : new Map<string, number>();
   const names = [...counts.keys()].sort();
 
   const undescribed: string[] = [];

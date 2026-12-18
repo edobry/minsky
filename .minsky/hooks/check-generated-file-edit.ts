@@ -25,6 +25,9 @@
 //     path field in tool_input; resolved against input.cwd for session tools.
 //   - Edit (Claude Code): file_path field in tool_input (absolute).
 //   - Write (Claude Code): file_path field in tool_input (absolute).
+//   - apply_patch (Codex, mt#5425): every file header of the patch in
+//     tool_input.command, relative ones resolved against input.cwd. The edit is
+//     denied when ANY target carries a banner.
 //
 // @see mt#1699 — implementation task
 // @see mt#1678 — originating incident (source/derivative tangle)
@@ -34,6 +37,7 @@ import { join, isAbsolute } from "node:path";
 import { readInput, writeOutput, readHostCap, deriveBudgets, DEFAULT_HOST_CAP_SEC } from "./types";
 import type { ToolHookInput } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
+import { extractEditedFilePaths } from "./edited-file-paths";
 
 /** This guard's legacy override env var — registered in HOOK_ONLY_ENV_VARS (mirrored here via known-override-env-vars.ts), so classifyOverride() resolves it as authorized_exception. */
 const OVERRIDE_ENV_VAR = "MINSKY_FORCE_EDIT_GENERATED";
@@ -122,6 +126,26 @@ export function extractTargetPath(
   }
 
   return null;
+}
+
+/** Codex's file-edit tool; its targets live in a patch, not a path field. */
+export const CODEX_PATCH_TOOL = "apply_patch";
+
+/**
+ * Every file a tool call would edit. A Codex patch can name several (Add,
+ * Update, Delete, and the `Move to` destination of a rename); every other
+ * guarded tool names at most one, as `extractTargetPath` reads it.
+ */
+export function extractTargetPaths(
+  toolName: string,
+  toolInput: Record<string, unknown>,
+  cwd: string
+): string[] {
+  if (toolName === CODEX_PATCH_TOOL) {
+    return extractEditedFilePaths({ tool_input: toolInput, cwd });
+  }
+  const single = extractTargetPath(toolName, toolInput, cwd);
+  return single ? [single] : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +306,29 @@ export function emitOverrideAuditLog(
   );
 }
 
+/**
+ * Scan each target in order and return the first one carrying a banner. A
+ * target that cannot be read (missing, unreadable) is skipped rather than
+ * ending the scan, so a patch adding a new file beside an edit to a generated
+ * one is still denied. `anyScanned` says whether any target was actually read.
+ */
+export async function scanTargetsForBanner(
+  targetPaths: string[],
+  readLines?: (path: string, max: number) => Promise<string[]>
+): Promise<{
+  match?: { targetPath: string; scanResult: BannerScanResult };
+  anyScanned: boolean;
+}> {
+  let anyScanned = false;
+  for (const targetPath of targetPaths) {
+    const scanResult = await scanFileForBanner(targetPath, 5, readLines);
+    if (scanResult.skipReason) continue;
+    anyScanned = true;
+    if (scanResult.found) return { match: { targetPath, scanResult }, anyScanned };
+  }
+  return { anyScanned };
+}
+
 // ---------------------------------------------------------------------------
 // Hook entry point
 // ---------------------------------------------------------------------------
@@ -292,6 +339,7 @@ const GUARDED_TOOLS = new Set([
   "mcp__minsky__session_write_file",
   "Edit",
   "Write",
+  CODEX_PATCH_TOOL,
 ]);
 
 /**
@@ -372,30 +420,26 @@ async function main(): Promise<void> {
   });
   applyHostCap(hostCapInfo.hostCapSec);
 
-  // Extract target file path from tool input
-  const targetPath = extractTargetPath(input.tool_name, input.tool_input, input.cwd);
-  if (!targetPath) {
+  // Extract every target file path from tool input
+  const targetPaths = extractTargetPaths(input.tool_name, input.tool_input, input.cwd);
+  if (targetPaths.length === 0) {
     // Can't extract path — fail-open (shape mismatch or unsupported tool variant).
     return recordAndExit("allow");
   }
 
-  // Scan the file's first 5 lines for generation-banner markers FIRST so that
+  // Scan each target's first 5 lines for generation-banner markers FIRST so that
   // the override audit log can include the matched marker (PR #1026 R1#3).
   // Trade-off: an override against a not-yet-existing file produces no audit
   // log because nothing was blocked. That's acceptable — the audit only
   // matters when the override actually bypasses a block.
-  const scanResult = await scanFileForBanner(targetPath, 5);
+  const { match, anyScanned } = await scanTargetsForBanner(targetPaths);
 
-  if (scanResult.skipReason) {
-    // File missing or unreadable — fail-open
-    return recordAndExit("allow");
+  if (!match) {
+    // mt#3920: `decided` only when at least one file was read and scanned; a
+    // clean scan is a verdict, a run of missing files is not.
+    return anyScanned ? recordAndExit("allow", undefined, "decided") : recordAndExit("allow");
   }
-
-  if (!scanResult.found) {
-    // No banner marker — permit
-    // mt#3920: `decided` — the file was read and scanned; a clean scan is a verdict.
-    return recordAndExit("allow", undefined, "decided");
-  }
+  const { targetPath, scanResult } = match;
 
   // Banner found. Check for override; if set, audit-log with the matched
   // marker and permit. Otherwise emit denial.

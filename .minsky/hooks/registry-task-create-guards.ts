@@ -443,4 +443,201 @@ export const TASK_CREATE_GUARDS: readonly GuardRegistration[] = [
       expects: "calibration",
     },
   },
+
+  // -------------------------------------------------------------------------
+  // mt#2264 — a relationship STATED in prose while the edge is absent.
+  //
+  // Seventh on this seam, and the first whose subject is the task GRAPH rather
+  // than the spec's claims about the world. The others ask whether a spec's
+  // assertions are backed; this asks whether its assertions were ENCODED.
+  //
+  // Why it is worth a guard after four recurrences of memory-tier discipline
+  // (mem#530 R1-R4): the failure is not that the graph goes quiet. It is that
+  // the graph asserts the OPPOSITE. `tasks_orchestrate` derives `blockedBy`
+  // from edges alone, so an unwired prerequisite renders as
+  // `ready: true, blockedBy: []` — R4's "2 of 2 subtask(s) ready for dispatch"
+  // over two children that were both blocked. The agent this targets is the one
+  // consulting the graph instead of reading specs, which is the correct
+  // procedure, and the cost rises as orchestration is trusted more.
+  //
+  // The discharge is EXACT at both seam classes, which is what keeps this off
+  // ADR-024's ladder: at `tasks_create` the edges-to-be are on the call
+  // (`dependsOn` / `parent`); at the three edit seams the task exists and the
+  // live graph is read. Precision is therefore bounded by the RECOGNITION half
+  // alone, and a phrase that half misses is a false negative — the status quo,
+  // not a regression.
+  // -------------------------------------------------------------------------
+  {
+    name: "warn-unwired-task-relationship",
+    // RECORDER ONLY at ship. The module's `INJECTION_ENABLED` is false and its
+    // `buildAdvisory` is wired to that flag rather than left unreferenced, so
+    // the copy is exercised by tests today and cannot rot into the "present,
+    // tested, green, and inert" shape. Graduation is gated on the pre-ship
+    // replay measuring the recognition half against ADR-024 sign-off (b)'s
+    // 0-known-FP bar — the same discipline that kept `claim-provenance-scan`
+    // recorder-only on measured ~6% precision. Declaring `advisoryEffect()`
+    // now would over-describe what ships (PR #2886 R1's finding on the sibling).
+    effects: [recorderEffect()],
+    // `advisory`: which prose counts as ASSERTING a relationship is the
+    // heuristic half, and the calibration log exists to size it. The discharge
+    // half — a payload field, or a row in `task_relationships` — is exact.
+    tuningOwnership: "advisory",
+    event: "PreToolUse",
+    // The full spec-AUTHORING seam, matching `claim-provenance-scan`: R4 was
+    // four `tasks_create` calls, but mem#530's R2 wrote its prose into an
+    // EXISTING spec, which cannot go through create.
+    matcher:
+      "mcp__minsky__tasks_create|mcp__minsky__tasks_spec_patch|mcp__minsky__tasks_edit|mcp__minsky__tasks_spec_search_replace",
+    module: () => import("./warn-unwired-task-relationship").then((m) => ({ run: m.run })),
+    renderProbe: () => import("./warn-unwired-task-relationship").then((m) => m.renderWorstCase()),
+    // MUST stay above the module's GRAPH_READ_TIMEOUT_MS (8s) so the guard's
+    // OWN deadline is what fires: that path returns a recorded `skipped`,
+    // whereas a dispatcher kill records nothing and a sustained DB outage would
+    // then read as a clean pass. 12s leaves ~4s of margin and sits under the
+    // derived per-hook-entry cap `.claude/settings.json` sets for these tools
+    // (see `.minsky/hooks/dispatch-timeout-budget.ts`).
+    timeoutMs: 12000,
+    calibrationLog: "unwired-task-relationship",
+    // Calibration-first per ADR-024; asserted in the module's tests.
+    denyCapable: false,
+    // Reads `tool_input` and the live graph, never `ctx.transcriptLines` — so
+    // declaring this would buy a transcript the guard never opens.
+    needsTranscript: false,
+    // MEASURED via `renderProbe`: 1145 chars with all THREE rendered dimensions
+    // saturated at once — the capped list, the overflow suffix, and one remedy
+    // line per REQUIRED EDGE present, of which there are five. A proved ceiling
+    // rather than a sample, because every dimension is bounded.
+    //
+    // Was 1000 against a measured 958, when remedies were keyed on the three
+    // AXES. PR #3347 R1's direction fix re-keyed them onto the five required
+    // edges, and the module's own test — which compares `renderWorstCase()`
+    // against THIS number rather than a copy of it — failed on the change
+    // rather than letting the declaration drift. That is the whole reason the
+    // binding exists; 1200 leaves ~5% headroom over the new measurement.
+    attentionCost: { denialMessageSizeChars: 1200, optionCount: 1 },
+    // A create whose spec states a dependency with `dependsOn` empty — the R4
+    // shape. Purely string- and payload-driven with no task id on the call, so
+    // the graph is never consulted and the canary is deterministic with or
+    // without a database.
+    canary: {
+      input: {
+        tool_name: "mcp__minsky__tasks_create",
+        tool_input: {
+          title: "canary relationship task",
+          spec: "## Context\n\nThis is a hard prerequisite for mt#999999.\n",
+        },
+      },
+      expects: "calibration",
+    },
+  },
+
+  // -------------------------------------------------------------------------
+  // mt#4213 — a spec EXPLAINS that a criterion is unmet, and leaves that
+  // criterion's own normative text saying the opposite.
+  //
+  // Eighth on this seam. Its subject is neither the spec's claims about the
+  // world (spec-criterion-claim, claim-provenance-scan) nor the task graph
+  // (warn-unwired-task-relationship), but the spec's INTERNAL consistency after
+  // a partial revision.
+  //
+  // Four recurrences in eight days, each caught by the reviewer as BLOCKING at
+  // a cost of one round: R1 mt#4038 / PR #2914, R3 mt#4162 / PR #3053, R4
+  // mt#4320 / PR #3161 (R2 mt#4076 wrote only to the PR body and never reaches
+  // this seam). The prose tier is DONE and every one of them post-dates it —
+  // R3 and R4 each failed ~90 minutes after the same agent applied the rule
+  // correctly, which is what makes prose the wrong tier rather than an
+  // under-rehearsed one.
+  //
+  // UNLIKE its siblings on this seam, this guard IS on ADR-024's ladder and
+  // says so: the discharging ACTION is structural, but it cannot be the
+  // TRIGGER (every patch not touching a criterion would fire), so the
+  // nominating half is a phrase set by necessity. Rung 1 only, and if recall
+  // binds the answer is Rung 2 — never a widened substring list.
+  // -------------------------------------------------------------------------
+  {
+    name: "criterion-reconciliation-scan",
+    effects: [recorderEffect()],
+    // `advisory`: which phrasings count as an unmet-assertion is a heuristic the
+    // calibration log exists to size. The half it conjoins with is EXACT — does
+    // this write carry the named criterion's own entry, or not.
+    tuningOwnership: "advisory",
+    event: "PreToolUse",
+    // The three spec-WRITE tools. `tasks_create` is excluded on purpose: a
+    // criterion cannot be explained as unmet in the write that first authors it.
+    matcher:
+      "mcp__minsky__tasks_spec_patch|mcp__minsky__tasks_edit|mcp__minsky__tasks_spec_search_replace",
+    module: () => import("./criterion-reconciliation-scan").then((m) => ({ run: m.run })),
+    renderProbe: () => import("./criterion-reconciliation-scan").then((m) => m.renderWorstCase()),
+    // Pure: two string scans over the authored text plus the shared criteria
+    // parser. No database read and no filesystem access except the injectable
+    // `specFile` branch, so this is cheaper than the `spec-criterion-claim`
+    // sibling, which does an indexed single-row read on the edit path.
+    timeoutMs: 10000,
+    calibrationLog: "criterion-reconciliation",
+    // Calibration-first per ADR-024; asserted in the module's tests.
+    denyCapable: false,
+    // Reads `tool_input` only, never `ctx.transcriptLines`.
+    needsTranscript: false,
+    // MEASURED via `renderProbe`: 384 chars with BOTH rendered dimensions
+    // saturated at once — the id list at its `MAX_RENDERED_IDS` cap AND a
+    // non-empty overflow suffix. A proved ceiling rather than a sample, because
+    // every dimension is bounded; 420 leaves ~9% headroom. The sibling
+    // `spec-criterion-claim-detector` records this same cap as still OWED, so
+    // paying it at authoring time is deliberate.
+    attentionCost: { denialMessageSizeChars: 420, optionCount: 1 },
+    // R4's shape (mt#4320), reduced: an assertion naming a criterion, with no
+    // `## Success Criteria` / `## Acceptance Tests` section in the write to
+    // amend it. Purely string-driven — no task id is consulted and no database
+    // is touched — so the canary is deterministic in every environment.
+    canary: {
+      input: {
+        tool_name: "mcp__minsky__tasks_spec_patch",
+        tool_input: {
+          taskId: "mt#999999",
+          content: "## Outcome\n\nAT3 as written cannot be satisfied by the shipped fix.\n",
+        },
+      },
+      expects: "calibration",
+    },
+  },
+  {
+    // mt#4769 — the REACH half of the operator-deferral family, task-spec half.
+    // The sibling registration in `registry-pr-create-guards.ts` carries the
+    // full rationale; this one exists because `registry.test.ts`'s "PreToolUse
+    // families share no matcher token" invariant requires a guard's matcher
+    // tokens to be filed under the family that OWNS them, and `tasks_spec_patch`
+    // is this family's. Same module, same function, same log — one surface, two
+    // registrations, for a registry-shape reason rather than a behavioural one.
+    //
+    // The originating incident wrote its deferral into BOTH a PR body and a task
+    // spec, so dropping this half to keep a single registration would have
+    // covered half the incident that produced the task.
+    name: "operator-deferral-artifact-surface-spec",
+    effects: [recorderEffect()],
+    tuningOwnership: "advisory",
+    event: "PreToolUse",
+    matcher: "mcp__minsky__tasks_spec_patch",
+    module: () =>
+      import("./operator-deferral-detector").then((m) => ({ run: m.runArtifactSurface })),
+    renderProbe: () => import("./operator-deferral-detector").then((m) => m.renderWorstCase()),
+    // 5s — see the sibling registration's note. Same work, same budget.
+    timeoutMs: 5000,
+    calibrationLog: "operator-deferral",
+    denyCapable: false,
+    needsTranscript: true,
+    attentionCost: { denialMessageSizeChars: 2100, optionCount: 1 },
+    canary: {
+      input: {
+        transcript_path: "mt4769-canary-transcript",
+        tool_name: "mcp__minsky__tasks_spec_patch",
+        tool_input: {
+          taskId: "mt#999999",
+          content:
+            "## Outcome\n\nLive verification requires Railway access, so it is deferred to the operator.\n",
+        },
+      },
+      transcriptLines: [{ type: "user", message: { role: "user", content: "first turn" } }],
+      expects: "calibration",
+    },
+  },
 ];

@@ -35,11 +35,18 @@ import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service"
 import type { MemorySearchResult } from "@minsky/domain/memory/types";
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Tools the spike enriches. Hardcoded for spike scope. Production graduation
  * (if this shape is chosen) introduces an opt-in registration mechanism.
  */
+// REGISTERED tool names — same contract as `WAKE_ENRICHMENT_ALLOWLIST` (mt#4827), and
+// see that comment for the precise invariant. `toolName` must be the RESOLVED
+// `tool.name`, never the raw wire name, which is UNDERSCORED for every client. This Set
+// had the identical latent defect and was masked only by the
+// `MINSKY_MCP_MEMORY_ENRICHMENT` default-off gate; mt#4670 removes that gate, at which
+// point a wire-name caller would surface as a new bug.
 const ENRICHMENT_ALLOWLIST = new Set<string>(["tasks.get"]);
 
 /** Top-K results returned by memory_search. */
@@ -164,7 +171,12 @@ export function buildQuery(toolName: string, args: Record<string, unknown>): str
  */
 function formatResult(result: MemorySearchResult, charBudget: number): string {
   const { record, score } = result;
-  const header = `[${record.type}] ${record.name} — score ${score.toFixed(2)}`;
+  // mt#4787: labelled `similarity`, not `score`. This block is AGENT-facing and
+  // fires on most prompts via the memory-search bridge, so it was the widest of
+  // the three surfaces rendering the number — and a bare "score" gives a reader
+  // no way to know which direction is better. `MemorySearchResult.score` is now
+  // a cosine similarity in [0,1] where higher is more similar; the label says so.
+  const header = `[${record.type}] ${record.name} — similarity ${score.toFixed(2)}`;
   const body = record.description ?? record.content ?? "";
   const snippetBudget = Math.max(0, charBudget - header.length - 4);
   const snippet =
@@ -289,7 +301,7 @@ export async function enrichToolResponse(
     if (timeoutHandle) clearTimeout(timeoutHandle);
     log.debug("[memory-enrichment] search failed; skipping", {
       tool: toolName,
-      error: error instanceof Error ? error.message : String(error),
+      error: getLoggableErrorSummary(error),
     });
     return null;
   }

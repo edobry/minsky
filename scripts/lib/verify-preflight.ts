@@ -29,7 +29,7 @@
  * own cockpit answered in **172 ms**. The render verification could not run, and
  * the script reported that as a skip.
  *
- * ## The three sub-operations, named separately
+ * ## The four sub-operations, named separately
  *
  * 1. **Is a target listening at all?** — ABSENT. Legitimately a `SKIP:` + exit 0;
  *    a bare checkout has no cockpit, and that is not a defect.
@@ -38,12 +38,25 @@
  *    the check was not performed, and nothing downstream may read that as a pass.
  * 3. **Is it the RIGHT service?** — asserted via `assertServiceIdentity`, not a
  *    bare 200 (mt#3148). A wrong service is a hard FAIL (exit 1).
+ * 4. **Did the connection break on the way?** — INDETERMINATE (mt#4624). A socket
+ *    that was accepted and then reset is evidence about the CONNECTION, not about
+ *    whether a listener exists. It routes to the confirm step and ends as SLOW,
+ *    so it exits {@link EXIT_INCOMPLETE} — never a silent `SKIP:` + exit 0. A
+ *    reset that arrives at accept can even look like a refusal, which is why
+ *    ABSENT takes two refusals in a row (mt#5310).
  *
- * The absent/slow split is measured, not guessed: Bun rejects a fetch aborted by
- * our own `AbortSignal.timeout` with a `DOMException` named `TimeoutError`, and a
- * fetch to a port with nothing listening with an `Error` carrying
- * `code: "ConnectionRefused"` (both observed 2026-08-16 on Bun 1.2.x). See
- * {@link isBudgetAbort}.
+ * The splits are measured, not guessed. `AbortSignal.timeout` rejects with a
+ * `DOMException` named `TimeoutError` ({@link isBudgetAbort}); the codes that
+ * mean "nothing is there" are enumerated and measured at
+ * {@link isDefinitelyAbsent}, which carries the full observed table.
+ *
+ * Sub-operation 4 is the one this module originally missed, and it is the same
+ * conflation as sub-operation 2 entering by a different door. mt#4149 removed
+ * "present-but-SLOW read as absent"; a live target whose socket is reset was
+ * still read as absent, because the split was `isBudgetAbort` and everything
+ * else. Reproduced live 2026-08-25 under concurrent full-suite load: a real
+ * `Bun.serve` target, answering throughout, classified `absent` on an
+ * `ECONNRESET` — which `verdictForReach` maps to `skip` and exit 0.
  *
  * ## Shape
  *
@@ -149,12 +162,32 @@ export function resolveBudgets(
 export type ReachOutcome =
   /** A response arrived within the budget. */
   | { kind: "reached"; elapsedMs: number }
-  /** Nothing is listening — connection refused, DNS failure, host unreachable. */
+  /**
+   * Nothing is listening — connection refused (or DNS failure, which Bun reports
+   * the same way) on two consecutive attempts.
+   */
   | { kind: "absent"; detail: string }
   /**
    * Something is there and did not answer in time. `measuredMs` is the latency
    * observed by the follow-up measurement, or null when even that did not
    * complete (the target is slower than `confirmBudgetMs`, or went away).
+   *
+   * `detail` names whatever went wrong that a bare latency does not explain:
+   * the confirm step's own failure, and/or a first probe whose socket was
+   * interrupted (mt#4624) or refused by a target the confirm then found
+   * (mt#5310), rather than merely slow. It is present on a measured
+   * outcome too, which is why `verdictForReach` renders it in both arms.
+   *
+   * It is ORIGIN-ANNOTATED at construction: a first-probe failure is written as
+   * `first attempt: …`, and a composite as `first attempt: …; then …`. The
+   * renderer therefore never has to guess where a `detail` came from, and both
+   * arms can print it identically (PR #3372 R1).
+   *
+   * Despite the name, an outcome here need not involve a timeout at all: a
+   * refused or reset attempt also lands here, because the target's presence is
+   * undetermined. `firstAttemptFailed` and `confirmFailed` say which attempts
+   * FAILED rather than ran out of time, so the report claims a budget overrun —
+   * and suggests raising a budget — only when one happened (PR #3898 R1).
    */
   | {
       kind: "slow";
@@ -162,6 +195,10 @@ export type ReachOutcome =
       measuredMs: number | null;
       confirmBudgetMs: number;
       detail?: string;
+      /** The first attempt failed for a reason other than our budget. */
+      firstAttemptFailed?: boolean;
+      /** The confirm attempt failed for a reason other than its budget. */
+      confirmFailed?: boolean;
     };
 
 /** The slice of `fetch` this module uses. Injectable so the core is testable. */
@@ -177,12 +214,52 @@ export type ProbeDeps = {
  *
  * `AbortSignal.timeout` rejects with a `DOMException` named `TimeoutError`;
  * some runtimes surface a user abort as `AbortError`, so both are accepted.
- * Anything else — notably Bun's `Error` with `code: "ConnectionRefused"` — means
- * the connection never got far enough to be timed out.
+ * Anything else means the fetch failed for a reason of its own. Which of those
+ * reasons mean "nothing is there" is a SEPARATE question — see
+ * {@link isDefinitelyAbsent}.
  */
 export function isBudgetAbort(err: unknown): boolean {
   const name = (err as { name?: unknown } | null | undefined)?.name;
   return name === "TimeoutError" || name === "AbortError";
+}
+
+/**
+ * Does this error mean the prerequisite is genuinely NOT THERE — as opposed to a
+ * connection that reached a listener and then broke?
+ *
+ * Measured on Bun 1.3.14 (mt#4624), every row produced by a real socket:
+ *
+ * | Condition                                    | `name`         | `code`              |
+ * | -------------------------------------------- | -------------- | ------------------- |
+ * | nothing listening (port bound, then released) | `Error`        | `ConnectionRefused` |
+ * | DNS failure (`http://no-such-host.invalid/`)  | `Error`        | `ConnectionRefused` |
+ * | our own budget abort                          | `TimeoutError` | `23`                |
+ * | socket accepted, then reset                   | `Error`        | `ECONNRESET`        |
+ * | socket reset AT ACCEPT, under load (mt#5310)  | `Error`        | `ConnectionRefused` |
+ *
+ * Both genuinely-absent conditions collapse onto ONE code, which is why this is
+ * an ALLOWLIST and not a denylist of transient codes. The direction is the whole
+ * point: an unrecognized code falls through to the confirm step and ends as
+ * `slow` (exit {@link EXIT_INCOMPLETE}), never as a silent `skip` + exit 0. A new
+ * Bun release inventing a code we have not seen therefore fails safe.
+ *
+ * The last row is why this predicate alone is NOT the `absent` verdict. A
+ * listener that resets the instant it accepts can deliver the RST before the
+ * client has seen its connect complete, and Bun 1.4.2 then reports
+ * `ConnectionRefused` for a target that was there. Measured 2026-12-17 on macOS:
+ * 0 of 100 probes one process at a time, 9 of 600 at 24 processes at once. So
+ * {@link probeReachability} requires TWO refusals in a row before it reports
+ * `absent`. The residual — the race winning twice in a row — still reads as
+ * absent; nothing short of a different signal from Bun can rule it out.
+ *
+ * (Bun reporting DNS failure as `ConnectionRefused` is inaccurate as naming and
+ * harmless here: both answers mean the prerequisite is not there.)
+ */
+const DEFINITELY_ABSENT_CODES: ReadonlySet<string> = new Set(["ConnectionRefused"]);
+
+export function isDefinitelyAbsent(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && DEFINITELY_ABSENT_CODES.has(code);
 }
 
 function describeError(err: unknown): string {
@@ -201,6 +278,20 @@ function describeError(err: unknown): string {
  * the outcome stays `slow`. That asymmetry is the point: a target that answers
  * on the second try in 20 s is not "reachable", it is slow, and saying so is
  * what stops the caller from exiting 0.
+ *
+ * The first probe's failure has THREE outcomes, not two (mt#4624):
+ *
+ * - a budget abort → fall through to the confirm step (as before);
+ * - an error whose code {@link isDefinitelyAbsent} recognizes → run the confirm
+ *   step, and report `absent` only if it is refused too (mt#5310). `absent` is
+ *   what `verdictForReach` maps to `skip` + exit 0 — the bare-checkout case. If
+ *   the confirm answers, resets or times out instead, something was there, and
+ *   the outcome is `slow` with the first refusal named in `detail`;
+ * - anything else → the connection reached a listener and broke, so the target's
+ *   presence is UNDETERMINED. Fall through to the confirm step and report the
+ *   interruption in `detail`. Never `absent`: "the socket was reset" is not
+ *   evidence that nothing is listening, and treating it as such exits 0 on a
+ *   check that was never performed.
  */
 export async function probeReachability(
   url: string,
@@ -211,13 +302,39 @@ export async function probeReachability(
   const now = deps.now ?? (() => Date.now());
 
   const started = now();
+  /**
+   * A first-probe failure that was not our budget: either the connection reached
+   * a listener and broke, or it was refused. Carried into the outcome so the
+   * report names it instead of implying the target was slow. Already
+   * origin-annotated, so `verdictForReach` renders it the same way in both arms.
+   */
+  let interrupted: string | undefined;
+  /**
+   * The first probe was refused. Not yet a verdict (mt#5310): a listener that
+   * resets at accept can surface as `ConnectionRefused` too, so `absent` needs
+   * the confirm attempt to be refused as well.
+   */
+  let refusedFirst = false;
   try {
     await doFetch(url, { signal: AbortSignal.timeout(budgets.budgetMs) });
     return { kind: "reached", elapsedMs: now() - started };
   } catch (err) {
-    if (!isBudgetAbort(err)) return { kind: "absent", detail: describeError(err) };
+    /**
+     * OUR budget must be asked FIRST, and the order is load-bearing (PR #3372
+     * R1). `isBudgetAbort` reads `name`; `isDefinitelyAbsent` reads `code`, and
+     * nothing stops one error carrying both — a proxy layer or a wrapper that
+     * rethrows can stamp `code: "ConnectionRefused"` onto an abort. Asking the
+     * allowlist first would classify our own timeout as `absent` and exit 0,
+     * which is exactly the guarantee the docblock above makes we never do.
+     * Budget abort wins; only then is it refused-or-interrupted.
+     */
+    if (!isBudgetAbort(err)) {
+      refusedFirst = isDefinitelyAbsent(err);
+      interrupted = `first attempt: ${describeError(err)}`;
+    }
   }
 
+  const firstAttempt = interrupted === undefined ? {} : { firstAttemptFailed: true };
   const confirmStarted = now();
   try {
     await doFetch(url, { signal: AbortSignal.timeout(budgets.confirmBudgetMs) });
@@ -226,14 +343,25 @@ export async function probeReachability(
       budgetMs: budgets.budgetMs,
       measuredMs: now() - confirmStarted,
       confirmBudgetMs: budgets.confirmBudgetMs,
+      ...(interrupted === undefined ? {} : { detail: interrupted }),
+      ...firstAttempt,
     };
   } catch (err) {
+    const detail =
+      interrupted === undefined ? describeError(err) : `${interrupted}; then ${describeError(err)}`;
+    // Same order as the first probe: our budget is asked before the allowlist.
+    const confirmTimedOut = isBudgetAbort(err);
+    if (refusedFirst && !confirmTimedOut && isDefinitelyAbsent(err)) {
+      return { kind: "absent", detail };
+    }
     return {
       kind: "slow",
       budgetMs: budgets.budgetMs,
       measuredMs: null,
       confirmBudgetMs: budgets.confirmBudgetMs,
-      detail: describeError(err),
+      detail,
+      ...firstAttempt,
+      ...(confirmTimedOut ? {} : { confirmFailed: true }),
     };
   }
 }
@@ -267,17 +395,43 @@ export function verdictForReach(
     case "absent":
       return { action: "skip", message: describe.absentReason };
     case "slow": {
-      const observed =
-        outcome.measuredMs === null
-          ? `did not answer within ${outcome.budgetMs}ms, and still had not answered ` +
-            `${outcome.confirmBudgetMs}ms later${outcome.detail ? ` (${outcome.detail})` : ""}`
-          : `answered in ${outcome.measuredMs}ms, past its ${outcome.budgetMs}ms budget`;
+      // Each attempt either ran out of time or failed outright, and the message
+      // says which (PR #3898 R1). Rendering a refused-then-answered target as
+      // "answered in 7ms, past its 3000ms budget" invents an overrun and sends
+      // the operator to raise a budget that was never the problem.
+      // `detail` is origin-annotated at construction (PR #3372 R1), so it is
+      // appended the same way in every arm.
+      const firstTimedOut = !outcome.firstAttemptFailed;
+      const confirmTimedOut = outcome.measuredMs === null && !outcome.confirmFailed;
+      const { budgetMs, confirmBudgetMs, measuredMs } = outcome;
+      let observed: string;
+      if (firstTimedOut) {
+        observed =
+          measuredMs !== null
+            ? `answered in ${measuredMs}ms, past its ${budgetMs}ms budget`
+            : confirmTimedOut
+              ? `did not answer within ${budgetMs}ms, and still had not answered ` +
+                `${confirmBudgetMs}ms later`
+              : `did not answer within ${budgetMs}ms, and a second attempt failed`;
+      } else {
+        observed =
+          measuredMs !== null
+            ? `failed its first attempt, then answered a second in ${measuredMs}ms`
+            : confirmTimedOut
+              ? `failed its first attempt, then did not answer a second within ${confirmBudgetMs}ms`
+              : `failed two attempts`;
+      }
+      const advice =
+        firstTimedOut || confirmTimedOut
+          ? `Raise ${REACH_BUDGET_ENV} (and ${HEALTH_BUDGET_ENV} for the identity read) ` +
+            `if this target is legitimately slow.`
+          : `No attempt ran out of time, so raising the budgets will not help; ` +
+            `the connection itself failed.`;
       return {
         action: "incomplete",
         message:
-          `${describe.slowSubject} ${observed} — the check was NOT performed. ` +
-          `Raise ${REACH_BUDGET_ENV} (and ${HEALTH_BUDGET_ENV} for the identity read) ` +
-          `if this target is legitimately slow.`,
+          `${describe.slowSubject} ${observed}${outcome.detail ? ` (${outcome.detail})` : ""}` +
+          ` — the check was NOT performed. ${advice}`,
       };
     }
   }

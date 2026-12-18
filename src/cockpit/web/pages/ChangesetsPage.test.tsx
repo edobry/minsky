@@ -12,26 +12,19 @@
  *   bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/ChangesetsPage.test.tsx
  */
 
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { ChangesetsPage } from "./ChangesetsPage";
 import { ProjectProvider } from "../lib/project-context";
+import { stubProjectsRoute } from "../lib/test-support/projects";
 import type { ChangesetsListResponse } from "../widgets/Changesets";
 
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
 
 /** Captures the current location path for navigation assertions. */
 function LocationCapture({ onLocation }: { onLocation: (path: string) => void }) {
@@ -45,7 +38,7 @@ function LocationCapture({ onLocation }: { onLocation: (path: string) => void })
  * Accepts an optional location callback to capture navigation outcomes.
  */
 function renderChangesetsPage(onLocation?: (path: string) => void) {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
   return render(
     <MemoryRouter initialEntries={["/changesets"]}>
       <QueryClientProvider client={queryClient}>
@@ -191,6 +184,7 @@ function mockChangesetsFetch(response: { status: number; body: unknown }) {
     }
     return Promise.resolve(new Response("Not found", { status: 404 }));
   }) as unknown as typeof globalThis.fetch;
+  stubProjectsRoute();
 }
 
 function mockChangesetsFetchError(errorMessage: string) {
@@ -201,6 +195,7 @@ function mockChangesetsFetchError(errorMessage: string) {
     }
     return Promise.resolve(new Response("Not found", { status: 404 }));
   }) as unknown as typeof globalThis.fetch;
+  stubProjectsRoute();
 }
 
 // ---------------------------------------------------------------------------
@@ -327,7 +322,11 @@ describe("ChangesetsPage — task ID link", () => {
   test("does not render a task-ID link when taskId is null", async () => {
     const noTaskChangeset = {
       pr: { ...OPEN_CHANGESET.pr, number: 55 },
-      session: { ...OPEN_CHANGESET.session, sessionId: "ddd44444-0000-0000-0000-000000000004", taskId: null },
+      session: {
+        ...OPEN_CHANGESET.session,
+        sessionId: "ddd44444-0000-0000-0000-000000000004",
+        taskId: null,
+      },
     };
     mockChangesetsFetch({
       status: 200,
@@ -454,6 +453,7 @@ describe("ChangesetsPage — loading state", () => {
   test("renders loading placeholder before data arrives", () => {
     // Fetch hangs — query stays in pending state
     globalThis.fetch = mock(() => new Promise(() => {})) as unknown as typeof globalThis.fetch;
+    stubProjectsRoute();
     renderChangesetsPage();
     expect(screen.getByText(/loading changesets/i)).toBeDefined();
   });

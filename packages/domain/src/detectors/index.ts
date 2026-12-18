@@ -45,7 +45,12 @@ export {
   MAX_CANDIDATE_SEGMENTS,
   MAX_SEGMENT_CHARS,
 } from "./embedding-nomination";
-export { resolveNominationDeps } from "./embedding-nomination-factory";
+export {
+  resolveNominationDeps,
+  describeNominationDepsResolution,
+  isEmbeddingProviderConfigured,
+  type NominationDepsResolution,
+} from "./embedding-nomination-factory";
 
 export type {
   SearchObservation,
@@ -64,6 +69,23 @@ export {
   SEARCH_TOOL_NAMES,
   SEARCH_COMMAND_LEADERS,
 } from "./negative-existence-claim";
+
+export type {
+  SecretRequestSurface,
+  SecretRequestMatch,
+  SecretRequestResult,
+  SuppressionCause,
+} from "./secret-request-in-chat";
+export {
+  detectSecretRequestInProse,
+  detectSecretRequestInOptionLabels,
+  hasNegationLead,
+  hasDescribingFrame,
+  routesToMaskedSurface,
+  stripQuoteChars,
+  SECRET_REQUEST_PATTERNS,
+  MAX_CONTEXT_CHARS,
+} from "./secret-request-in-chat";
 
 export type {
   FlakinessClaim,

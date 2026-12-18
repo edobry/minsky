@@ -29,7 +29,7 @@ The Context Management Module provides **AI context replication** capabilities f
 - **Constraint**: Context must reflect current Minsky session state
 - **Decision**: Include session metadata and task information when in active session
 - **Implementation**: Session context includes task metadata automatically (every session has associated task)
-- **Scope**: Uses CURRENT session (e.g., `task-mt#461`) when detected
+- **Scope**: Uses CURRENT session (e.g., `task-mt#<id>`) when detected
 
 ### 4. **Modular Component Architecture**
 
@@ -137,7 +137,7 @@ const customSchema = manuallyBuildSchema(command);
 // Current session context is automatically detected
 const isInSession = isSessionWorkspace(workspacePath);
 const sessionContext = await getCurrentSessionContext(workspacePath);
-// Uses current session: task-mt#461
+// Uses current session: task-mt#<id>
 ```
 
 ## Critical Lessons Learned
@@ -231,7 +231,7 @@ Context can be optimized for specific AI models while maintaining core structure
 
 ### Model-Tokenizer Mapping
 
-The context module now includes comprehensive **Provider API Integration** for accurate model-specific tokenization:
+The context module includes comprehensive **Provider API Integration** for accurate model-specific tokenization:
 
 #### **Enhanced AI Model Interface**
 
@@ -265,7 +265,7 @@ The context module leverages the existing comprehensive tokenization infrastruct
 
 #### **Context Analysis Benefits**
 
-With Provider API Integration, context analysis now provides:
+With Provider API Integration, context analysis provides:
 
 - **Accurate Token Counts**: Model-specific tokenization (GPT-4o vs Claude vs Gemini)
 - **Intelligent Model Selection**: Automatic appropriate tokenizer per target model
@@ -273,7 +273,7 @@ With Provider API Integration, context analysis now provides:
 
 #### **Inspection Commands**
 
-You can now inspect tokenizer information using:
+You can inspect tokenizer information using:
 
 ```bash
 # View all models with tokenizer metadata

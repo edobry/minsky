@@ -214,8 +214,8 @@ describe("writeTaskClaim per-call repo fallback (mt#2567 regression)", () => {
     });
 
     test("a tool that does NOT declare it, carrying the same args, still writes its claim", async () => {
-      // Bounds the exemption: presence is touch-based by design, so this must
-      // stay a narrow carve-out and not become a general "reads don't claim".
+      // Bounds the exemption to the flag itself. Reads in general stopped
+      // claiming in mt#5326, but by tool classification, tested below.
       const { fakeRepo, upsertMock } = serverWithCountingRepo();
       await writeTaskClaimFor(fakeRepo, { taskId: "mt#3889" }, false);
       expect(upsertMock.mock.calls.length).toBe(1);

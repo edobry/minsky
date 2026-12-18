@@ -30,7 +30,50 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # PR-only filter: exactly what the three Dockerfiles COPY (their complete
+    # build input), plus the build scripts and this workflow. Keep it in step
+    # when a Dockerfile gains a COPY. Not required for merge; push-to-main runs
+    # stay unfiltered as the backstop for a filter that turns out too narrow.
+    paths:
+      - "Dockerfile"
+      - "services/reviewer/Dockerfile"
+      - "services/cockpit/Dockerfile"
+      - ".dockerignore"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - "vite.config.ts"
+      - "tailwind.config.ts"
+      - "postcss.config.js"
+      - ".minsky/config.yaml"
+      - "src/**"
+      - "packages/shared/package.json"
+      - "packages/shared/tsconfig.json"
+      - "packages/shared/src/**"
+      - "packages/domain/package.json"
+      - "packages/domain/tsconfig.json"
+      - "packages/domain/src/**"
+      - "services/reviewer/package.json"
+      - "services/reviewer/tsconfig.json"
+      - "services/reviewer/deploy.config.ts"
+      - "services/reviewer/src/**"
+      - "services/reviewer/migrations/**"
+      - "services/cockpit/package.json"
+      - "services/cockpit/tsconfig.json"
+      - "services/cockpit/src/**"
+      - "services/site/package.json"
+      - "scripts/verify-bundle-portability.ts"
+      - "scripts/ci/docker-build-with-mirrored-base.sh"
+      - "scripts/ci/bun-base-refs.sh"
+      - ".github/workflows/docker-build-smoke.yml"
   workflow_dispatch:
+
+# mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
+# `main` (and scheduled / manual runs) are never cancelled. Same block and same
+# reasoning as ci.yml — see the note there.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   docker-build-smoke:
@@ -46,9 +89,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The wrapper builds the committed Dockerfile unchanged; it only tells
+      # BuildKit to fetch the digest-pinned bun base from the GHCR mirror
+      # instead of Docker Hub (same digest, so the same content; mt#5281).
+      # The mirror package is public, so this job needs no registry login and
+      # no package permission. Only mirror-ci-images.yml, from main, writes it.
       - name: Build image (no run) — ${{ matrix.dockerfile }}
         run: |
-          docker build \
-            --file "${{ matrix.dockerfile }}" \
+          scripts/ci/docker-build-with-mirrored-base.sh "${{ matrix.dockerfile }}" \
             --tag docker-build-smoke:${{ strategy.job-index }} \
             .

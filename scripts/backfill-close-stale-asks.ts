@@ -39,7 +39,8 @@ import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { Ask, AskState } from "@minsky/domain/ask/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { bootstrapPersistence } from "./lib/backfill-common";
 
 /** Ask kinds this backfill is allowed to close. Everything else is untouched. */
 const TARGET_KINDS = new Set<string>(["authorization.approve", "quality.review"]);
@@ -54,40 +55,10 @@ interface Deps {
 }
 
 async function bootstrap(): Promise<Deps> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
   const { DrizzleAskRepository } = await import("@minsky/domain/ask/repository");
   const { createConfiguredTaskService } = await import("@minsky/domain/tasks/taskService");
 
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  // Narrow via SqlCapablePersistenceProvider per the base class's own doc
-  // comment ("callers that need typed connections should narrow via
-  // SqlCapablePersistenceProvider") — the runtime checks above already
-  // proved this shape; matches packages/domain/src/tasks/taskService.ts's
-  // identical narrowing precedent. `persistence` itself stays typed as
-  // PersistenceProvider so it can still be passed to
-  // createConfiguredTaskService below.
-  const sqlProvider = persistence as SqlCapablePersistenceProvider;
-  const connection = await sqlProvider.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
+  const { persistence, connection } = await bootstrapPersistence("Backfill");
 
   const askRepo = new DrizzleAskRepository(connection);
   const taskService = await createConfiguredTaskService({
@@ -230,8 +201,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(
-    `backfill-close-stale-asks failed: ${err instanceof Error ? err.message : String(err)}`
-  );
+  console.error(`backfill-close-stale-asks failed: ${getLoggableErrorSummary(err)}`);
   process.exit(1);
 });

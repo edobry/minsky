@@ -2,7 +2,7 @@
  * Session PR Get Subcommand
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { PullRequestInfo } from "../session-db";
 import type { SessionProviderInterface, SessionRecord } from "../types";
 import {
@@ -10,6 +10,7 @@ import {
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import { first } from "@minsky/shared/array-safety";
@@ -125,20 +126,7 @@ export async function sessionPrGet(
 
   try {
     // Resolve session context using existing resolver
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
-
-    // Get the session record
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
+    const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     // Check if session has PR information
     const pr = sessionRecord.pullRequest;
@@ -224,7 +212,7 @@ export async function sessionPrGet(
           finalPullRequest = repairedPrData;
         }
       } catch (repairError) {
-        log.debug(`GitHub API repair failed: ${getErrorMessage(repairError)}`);
+        log.debug(`GitHub API repair failed: ${getLoggableErrorSummary(repairError)}`);
         // Continue with original no-PR-found logic below
       }
     }
@@ -283,7 +271,7 @@ export async function sessionPrGet(
           finalPullRequest = enriched;
         }
       } catch (enrichError) {
-        log.debug(`GitHub PR enrichment skipped: ${getErrorMessage(enrichError)}`);
+        log.debug(`GitHub PR enrichment skipped: ${getLoggableErrorSummary(enrichError)}`);
       }
     }
 
@@ -305,7 +293,7 @@ export async function sessionPrGet(
           await gitService.execInRepository(sessionWorkdir, "git branch --show-current")
         ).trim();
       } catch (error) {
-        log.debug(`Could not get current branch: ${getErrorMessage(error)}`);
+        log.debug(`Could not get current branch: ${getLoggableErrorSummary(error)}`);
       }
     }
 
@@ -341,7 +329,7 @@ export async function sessionPrGet(
         }
       } catch (error) {
         log.debug(
-          `Failed to fetch live PR data, falling back to cached: ${getErrorMessage(error)}`
+          `Failed to fetch live PR data, falling back to cached: ${getLoggableErrorSummary(error)}`
         );
       }
     }

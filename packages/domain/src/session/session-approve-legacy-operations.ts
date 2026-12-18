@@ -28,13 +28,14 @@ import {
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../errors/index";
 import { taskIdSchema as TaskIdSchema } from "../schemas/common";
 import { log } from "@minsky/shared/logger";
 import { type GitServiceInterface } from "../git";
 import { createGitService } from "../git";
 import { TASK_STATUS } from "../tasks";
-import type { Task } from "../tasks/types";
+import type { Task, StatusWriteOutcome } from "../tasks/types";
 import { execAsync } from "@minsky/shared/exec";
 import { type WorkspaceUtilsInterface, getCurrentSession } from "../workspace";
 import * as WorkspaceUtils from "../workspace";
@@ -63,7 +64,7 @@ export async function approveSessionImpl(
     sessionDB: SessionProviderInterface;
     gitService?: GitServiceInterface;
     taskService?: {
-      setTaskStatus?: (taskId: string, status: string) => Promise<void>;
+      setTaskStatus?: (taskId: string, status: string) => Promise<StatusWriteOutcome>;
       getTaskStatus?: (taskId: string) => Promise<string | undefined>;
       getBackendForTask?: (taskId: string) => Promise<string>;
       getTask?: (taskId: string) => Promise<Task | null>;
@@ -353,7 +354,7 @@ The task exists but has no associated session to approve.
         log.debug("Successfully cleaned up local branches after merge");
       } catch (cleanupError) {
         // Log but don't fail the operation if cleanup fails
-        log.debug(`Branch cleanup failed (non-critical): ${getErrorMessage(cleanupError)}`);
+        log.debug(`Branch cleanup failed (non-critical): ${getLoggableErrorSummary(cleanupError)}`);
       }
     }
 

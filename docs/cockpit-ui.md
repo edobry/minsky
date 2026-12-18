@@ -7,16 +7,16 @@ what each surface is for and how to read it.
 
 ## The rail
 
-The persistent left navigation spine (mt#2397). Top to bottom: the New
+The persistent left navigation spine. Top to bottom: the New
 conversation action, the pinned Attention digest, the workstream spine
 (Workstreams / Digest), then the Browse entity entry points, with Settings and
 the build identity in the footer.
 
 Below the `md` breakpoint (768px) the rail is replaced by a slim top bar and a
-hamburger-triggered drawer carrying the same nav (mt#2604). The drawer is always
+hamburger-triggered drawer carrying the same nav. The drawer is always
 full-width — the collapse below applies to the desktop rail only.
 
-### Collapsing it (mt#3700)
+### Collapsing it
 
 The rail collapses from 240px to a 56px **icon rail**, to give a wide-canvas
 surface — the conversation film view above all, also the plant board and the
@@ -36,6 +36,30 @@ task graph — back ~184px of content width.
 - **Persistence:** stored per browser origin in `localStorage`, so it survives
   navigation and reload. If storage is unavailable the preference simply becomes
   session-ephemeral and the rail opens expanded.
+
+### The project filter
+
+A single Postgres can hold rows from several projects (ADR-021). When the rail
+knows 2+ projects, a "Filter by project" dropdown appears at the top of the
+rail (below the wordmark, above the New conversation action), letting you
+view one project's data at a time, or "All projects" (the default). The
+selection persists across navigation and reload (`localStorage`, matching the
+rail-collapse preference above), and every scoped widget/page on every route
+re-fetches under the new filter.
+
+Renders nothing for a single-project deployment — there is nothing to filter,
+so the control would be pure noise.
+
+**Per-option triage summary.** Each option in the open dropdown carries a
+muted one-line summary — e.g. "40 need you · 3 working" for a project with
+pending asks and active agents, or "clear" for a project with neither — so
+"which project needs me" is answerable at the point of choosing, without
+switching into that project first. The "All projects" option shows the
+cross-project aggregate. If a project's summary fails to load, the option
+reads "status unavailable" — never a fabricated "clear" — so an outage never
+reads as a healthy project. The summary line is a snapshot fetched while the
+dropdown is open; it does not change what the closed dropdown or the
+underlying filter behavior look like.
 
 ### Keyboard shortcuts
 
@@ -60,7 +84,7 @@ mapping, which is why window-close moved to `⌘⇧W`. On a list page or the
 dashboard there is no tab in view, so `⌘W` does nothing rather than closing the
 window out from under your working set.
 
-## The side peek (mt#3694)
+## The side peek
 
 Clicking an entity reference — an `mt#NNNN` in prose, an ask, a memory, a
 changeset, anywhere one is rendered — opens that entity in a **side pane over the
@@ -70,9 +94,8 @@ costs one Esc and returns you to what you were reading, with nothing left behind
 
 **"A reference" includes the ones an agent typed.** Whether the cockpit recognized
 a bare `mt#NNNN` in the text, or the agent wrote the link itself as
-`[mem#728](minsky://memory/…)`, the same click peeks. Until mt#4351 the second
-kind navigated away instead — which made memory and task links inside stored
-conversations behave differently from the identical reference on a memory or task
+`[mem#NNN](minsky://memory/…)`, the same click peeks. Memory and task links inside stored
+conversations therefore behave the same as the identical reference on a memory or task
 page, since that is the form agents are told to emit.
 
 Peeking deliberately does **not** open a tab. The tab strip records where you have
@@ -122,13 +145,12 @@ that is what the header's ↗ control is for.
 panes back. Nothing is persisted anywhere else: navigate away from the page you
 peeked FROM and the whole assembly is gone.
 
-Every routable entity type now renders a real pane body (mt#4069 closed the last
-four — asks, sessions, conversations and interceptors). The convention that got it
-there still holds: a peek renders the same component the entity's full page
+Every routable entity type renders a real pane body (asks, sessions, conversations and
+interceptors included). The convention that holds: a peek renders the same component the entity's full page
 renders, never a separate compact copy that could quietly drift out of agreement
 with it.
 
-### The pane is a glance column, not a narrow page (mt#4123)
+### The pane is a glance column, not a narrow page
 
 Same component, different render context — and the pane supplies the context:
 
@@ -149,8 +171,7 @@ Same component, different render context — and the pane supplies the context:
 Bodies find out which context they are in from their `WidgetVariant`: `peek`
 rather than `page-body`. `page-body` means "inside a route wrapper", and every
 route that uses it supplies padding and a measure the pane does not — composing it
-in a pane renders a page-density layout with the page removed from around it,
-which is what mt#4123 was filed for.
+in a pane renders a page-density layout with the page removed from around it.
 
 The geometry is verified in a real browser by
 `scripts/verify-peek-pane-layout.ts`, because none of it can be asserted under
@@ -161,10 +182,10 @@ happy-dom (no layout engine — every measurement reads 0).
 A single whole-system view: all of Minsky on one board, laid out on the VSM
 five-organ skeleton in a process-engineering (P&ID) visual language. Reached via
 the **Plant** entry in the cockpit rail, or directly at `/plant`. (The home
-page is the triage radiator since mt#2881 — needs-you band, fleet strip,
-substrate line — not a widget grid; navigation lives in the rail, mt#2398.
-The `/agents` fleet table defaults to **needs-me-first** ordering since
-mt#2884: rows needing the operator — an open bound ask, or a non-terminal PR
+page is the triage radiator — needs-you band, fleet strip,
+substrate line — not a widget grid; navigation lives in the rail.
+The `/agents` fleet table defaults to **needs-me-first** ordering:
+rows needing the operator — an open bound ask, or a non-terminal PR
 on a recently-active lane — rank above working/idle/done, with recency only
 within a band; the liveness dot and the needs-me badge are two independent
 status channels, and the absence of a badge is the calm state. An explicit
@@ -172,7 +193,7 @@ status channels, and the absence of a badge is the calm state. An explicit
 
 Its purpose is comprehension and observability-in-the-felt-sense: see the system's
 structure, watch it breathe, and build an intuitive model of its rhythms over time
-(the design rationale is task mt#2375).
+(the design rationale covers the living plant, four timescales and the honest-motion law).
 
 ### The organs
 
@@ -180,9 +201,9 @@ structure, watch it breathe, and build an intuitive model of its rhythms over ti
   REVIEW → DONE, with the CHANGES_REQUESTED recirculation arc.
 - **S2 · Coordination** — interlock valves (◇) on the S1 pipe (the derived hook fleet;
   "hook" names the Claude Code registration mechanics, "interlock" the domain
-  noun — see `src/cockpit/CLAUDE.md` §Vocabulary, mt#2626).
+  noun — see `src/cockpit/CLAUDE.md` §Vocabulary).
   The fleet's derived count is a badge on the DONE valve — see
-  [Slow-clock topology + interlock history](#slow-clock-topology--interlock-history-mt2602) below.
+  [Slow-clock topology + interlock history](#slow-clock-topology--interlock-history) below.
 - **S3 · Management + 3★** — instrument gauges, each drawn with its real alarm setpoint.
 - **S4 · Future** — backlog feed tank + deploy loop.
 - **S5 · Identity** — rules/decision-defaults canopy and the operator node.
@@ -202,20 +223,19 @@ sees a fully static board):
 - **Tank breath** — slow level oscillation on the tanks (`vsm-breath`).
 - **Ask pulse** — the seam circle pulses while an ask is pending (`vsm-ask-pulse`).
 
-No motion is ever decorative: a calm system reads calm. (The honest-motion law is
-specified in mt#2375.)
+No motion is ever decorative: a calm system reads calm. (The honest-motion law: motion appears only when something genuinely happens.)
 
 ### What's real in v1
 
-This is the v1 slice (mt#2376). Exactly **one** level is wired to live data: the
+This is the v1 slice. Exactly **one** level is wired to live data: the
 **READY tank** count, fetched from `/api/tasks`. Every other level/gauge is a
 clearly-marked placeholder (`—`).
 
-- **v2** (mt#2377) wires the fast-clock dot-motion from the `system_events` log
-  (extends mt#2092) so entities visibly move on real transitions.
-- **v3** (mt#2378) adds the time-scrubber and the phone vital-signs form factor.
+- **v2** wires the fast-clock dot-motion from the `system_events` log
+  so entities visibly move on real transitions.
+- **v3** adds the time-scrubber and the phone vital-signs form factor.
 
-### Slow-clock topology + interlock history (mt#2602)
+### Slow-clock topology + interlock history
 
 The board's SLOW timescale ("plant grows valves") is real: the S2 valve
 inventory and the Learning Loop's interlock count are derived from the live
@@ -227,12 +247,12 @@ constant.
   ~48); the DONE valve instead shows a small **`N interlocks`** badge with
   the derived total. Before the first slow-clock sweep completes, the badge
   is honestly absent rather than showing a fabricated zero.
-- **Interlock history** (absorbed into `/interceptors` by mt#4229; still reached
+- **Interlock history** (part of `/interceptors`; reached
   via the Learning Loop node's "interlock history →" link, which now lands on the
   catalog, and per-entry on `/interceptors/:name`) — for every derived interlock:
   its **install date** (from `git log`, oldest add-commit per hook file),
   a **commit link** to GitHub, and — where derivable — the **originating
-  `retrospective.fired` event** (mt#2537) that produced it. Retrospective
+  `retrospective.fired` event** that produced it. Retrospective
   correlation is two-tier: an exact match on the task ref parsed from the
   install commit's subject (`type(mt#N): ...`), falling back to the nearest
   preceding retrospective within a 14-day window. Neither match renders
@@ -249,15 +269,104 @@ defined in `src/cockpit/web/index.css` and documented in
 [`docs/brand-system.md`](brand-system.md) §2. They follow the brand system's
 semantic-token discipline — no raw hex on the surface.
 
-## Driven sessions (`/driven/:id`, mt#2750–mt#2752)
+## Agents / unified run list (`/agents`)
 
-The drive surface of the harness-host ladder (umbrella mt#2230): the cockpit
+The Agents page merges every kind of active work into one list — Minsky workspace
+sessions, standalone harness conversations, and collapsed subagent/unattributed
+groups — instead of separate pages per kind (the "unified run list"). Each row
+carries a **Kind** badge, and the control bar's **Kind** dropdown filters to one:
+
+| Kind badge       | Row represents                                                                                                                                                                                                                                                                                            | Click behavior                                                                                                                                                    |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Agent**        | A dispatched Minsky workspace session (`kind: "dispatched-agent"`).                                                                                                                                                                                                                                       | Opens the workspace detail route.                                                                                                                                 |
+| **Conversation** | A standalone harness conversation with no workspace link and no spawn parent (`kind: "principal-conversation"`) — e.g. the operator's own chat.                                                                                                                                                           | Opens the conversation route.                                                                                                                                     |
+| **Subagent**     | One or more subagent conversations collapsed under a parent that isn't in the current view (`kind: "subagent-group"`). Synthetic — not a real entity.                                                                                                                                                     | Not a link; expands to reveal the nested conversations, each of which links individually.                                                                         |
+| **Drivable**     | An app-started driven session — the input-capable surface at `/driven/:id`.                                                                                                                                                                                                                               | Opens the drive view.                                                                                                                                             |
+| **Unattributed** | The collapsed aggregate of every NULL-project-attribution conversation (and NULL-attributed subagent whose out-of-view parent can't be resolved) under a **specific** project filter. Synthetic — not a real entity, and only ever appears when `?project=` names one project rather than "All projects". | Not a link; expands to reveal the individual unattributed conversations, each of which links individually — same collapsed-container shape as **Subagent** above. |
+
+**Why "Unattributed" exists:** `agent_transcripts.project_id` is resolved
+best-effort at ingest and is nullable by design, so a specific project filter's
+window query includes every NULL-attribution conversation alongside the filtered
+project's own rows (never silently hiding one whose attribution failed to
+resolve). Rendering each as its own peer row floods a narrow filter — live-measured
+at a 45:2 ratio against one project's own activity — so they collapse into this
+one row instead. Full mechanism: `src/cockpit/widgets/run-merge.ts`'s module
+header ("Collapsed rendering under a narrow filter").
+
+## Messages (`/messages`)
+
+Cross-session peer messages, both halves against each other: what this project's
+conversations **sent** (a `SendMessage` tool call) and what they **received** (a
+delivered message carrying the harness's structured `origin` envelope). Reached
+via the **Messages** entry in the rail, between Agents and Asks. It is a read
+surface over transcripts already ingested — nothing here binds a socket or
+intercepts a message in flight; driving a conversation through that socket is a separate concern from this page.
+
+A top-level route rather than a tab under `/conversation/:id`, because the
+question it answers — "did that message land, and what else has been passing
+between my sessions" — is about the traffic BETWEEN conversations and has no
+single conversation to hang off.
+
+### Reading a row
+
+Each row carries its direction (**SENT** / **RECEIVED**), when it happened, and
+how its counterpart resolved. A paired row links **both** conversations: its own
+and the one at the other end.
+
+Received rows additionally show whether the peer was a **session peer** (another
+Claude Code session on this machine, over a Unix socket) or an **in-session
+agent** (a teammate or subagent inside one session). The harness marks both as
+`peer`, so merging them would present a subagent's message as though it came
+from another of your terminals. Receiver-side facts — the socket path, the
+sender's pid, `msg_id` — are shown as facts; none of them is the join key,
+because the sender's record carries none of them.
+
+### What "no delivery record found" means, and does not
+
+Correlation is on exact message text within a five-minute window (the harness's
+own `dialogExpiry`), because the two sides share no identifier. So:
+
+- A **paired** row means a send and a delivery were matched one-to-one.
+- **"ambiguous"** means the text matched more than one candidate. The page says
+  so and declines to pick; identical messages sent in the same instant are a real
+  property of the data, not a corner case.
+- **"no delivery record found"** on a send means exactly that — no delivery was
+  FOUND. It is not a claim that the message failed. A send to a subagent lands in
+  that subagent's transcript, and the vendor documentation additionally describes
+  held, refused, expired, over-size, burst-refused and loop-throttled outcomes.
+  The page therefore never totals sends-minus-deliveries into an "undelivered"
+  count, and you should not read it as one.
+
+### Coverage limits, stated on the page
+
+The page renders what it cannot see, in every state including the empty one —
+an empty feed is exactly when you need to know whether that means no traffic or
+no coverage:
+
+- **Local transcripts only.** A message appears only if at least one endpoint is
+  a conversation ingested on this machine; two remote or cloud sessions messaging
+  each other are invisible.
+- **Not real-time.** Latency is the transcript watcher's debounce plus ingest.
+- **Held and refused messages never arrive at all** — they exist only on the
+  sender's side.
+
+Two further gaps appear as counts when non-zero: deliveries whose raw envelope is
+not indexed in `transcript_lines` (not backfilled yet), and turns the
+tool-call index named that carry no send when read — the index drifting from the
+transcripts it derives from. The second is reported as a floor, not a
+measurement: sends the index failed to name are not detectable from this view.
+
+**An empty page is the expected state for most projects.**
+
+## Driven sessions (`/driven/:id`)
+
+The drive surface of the harness-host ladder: the cockpit
 daemon spawns a genuine `claude` binary as a managed child and the SPA renders
 its live stream with an input composer. **Local daemon only** — never mounted on
 the public (Railway) deployment; the invariant is genuine binary + the
 operator's own credentials + the operator's own machine.
 
-### Launching (mt#2752)
+### Launching
 
 - **From a task** — the task detail page (`/tasks/:id`) shows a **Start
   session** button for tasks in a startable (non-terminal) status. One click
@@ -271,15 +380,15 @@ operator's own credentials + the operator's own machine.
   `bypassPermissions` (headless print-mode sessions have no prompt UI to answer
   with); for task-bound sessions the isolated workspace clone is the
   containment.
-- **Model (mt#3040)** — each task-detail launch control carries a model picker
+- **Model** — each task-detail launch control carries a model picker
   beside the button. It defaults to **Sonnet** and offers the dispatch tiers
   (Sonnet / Opus / Haiku / Fable) from the registry in
   `src/cockpit/web/lib/dispatch-models.ts`; the selection is passed to the
   spawned binary as `--model <alias>`. It is a defaulted-with-visible-override
   control, not a required per-launch choice — leaving it untouched reproduces
-  the previous behavior exactly. Reach for a stronger tier when the task
-  warrants it (the originating case: "this one needs Fable").
-- **MCP tools (mt#3377)** — a driven session is provisioned with the `minsky`
+  the default behavior exactly. Reach for a stronger tier when the task
+  warrants it (e.g. "this one needs Fable").
+- **MCP tools** — a driven session is provisioned with the `minsky`
   MCP server explicitly, via `--mcp-config` plus `--strict-mcp-config`, so the
   agent has the `mcp__minsky__*` toolset rather than shelling out to the CLI.
   This is required because the child's working directory is a workspace clone,
@@ -287,10 +396,9 @@ operator's own credentials + the operator's own machine.
   lives in the main checkout and is gitignored, so a clone inherits none of it.
   `--strict-mcp-config` keeps the surface from varying with whichever claude.ai
   connectors and plugins the operator happens to have configured. Each session
-  costs one additional `minsky mcp start` process (~57 MB RSS, measured
-  2026-07-30); if concurrent driven sessions routinely exceed ~4, revisit
-  against the hosted-HTTP server option (mt#2141).
-- **Which servers (mt#4239)** — `cockpit.drivenSession.mcpServers` selects the
+  costs one additional `minsky mcp start` process (~57 MB RSS); if concurrent driven sessions routinely exceed ~4, revisit
+  against the hosted-HTTP server option.
+- **Which servers** — `cockpit.drivenSession.mcpServers` selects the
   set, resolved by name against the operator's `.mcp.json` in the **daemon's**
   checkout (not the session clone, which never has one) and copied verbatim.
   Default `["minsky", "github"]`; override with
@@ -304,12 +412,11 @@ operator's own credentials + the operator's own machine.
   unattended, and that server carries `execute_sql` / `apply_migration` against
   the production project — adding it is an explicit operator decision.
   **Remote/OAuth servers are refused outright**, with a log line naming the
-  server: a headless `claude -p` child cannot complete an OAuth flow (verified
-  live against claude 2.1.226; vendor-documented at
+  server: a headless `claude -p` child cannot complete an OAuth flow (vendor-documented at
   code.claude.com/docs/en/mcp), and because `-p` waits for pending servers before
   the first turn, emitting one would cost up to `MCP_TIMEOUT` — 30s by default —
   of dead latency on **every** spawn while still delivering no tools. Notion is
-  the motivating case and is tracked separately at mt#4242.
+  the motivating case, and an auth path a headless child can use is not available yet.
 
   Verify a real spawn with
   `bun scripts/verify-driven-session-mcp-config.ts <workspace> <daemon-checkout>`,
@@ -330,21 +437,21 @@ send this conversation a turn — and it is labeled **Drivable** (amber):
 - iTerm/externally-started sessions never get the marker; they are readable but
   not yet controllable.
 
-**Vocabulary (mt#3132).** The words "driven" and "observed" no longer appear in
+**Vocabulary.** The words "driven" and "observed" no longer appear in
 user-facing copy anywhere in the cockpit. They named an implementation
 distinction, not one the operator has any use for: the same conversation moves
 between those states over its life. The surfaced vocabulary is "drive view" (the
 input-capable surface) and "drivable" (a conversation the cockpit can currently
 send a turn to). Route strings, identifiers and code comments keep the old
-names — only the copy changed.
+names — only user-facing copy follows the surfaced vocabulary.
 
-### The conversation route accepts both id spaces (mt#3132)
+### The conversation route accepts both id spaces
 
 `/conversation/:id` is the read surface for every conversation, whichever
 pipeline delivered it, and it accepts **either** id:
 
 - a harness **conversation uuid**, or
-- an actuator's spawn-time **local id** — a permanently valid alias, resolved
+- a session driver's spawn-time **local id** — a permanently valid alias, resolved
   internally rather than redirected, so stored links keep working.
 
 Resolution is a lookup against the registry snapshot (`GET /api/driven-session`),
@@ -352,18 +459,19 @@ never a guess from the id's shape: a default local id is minted as
 `randomUUID()`, so it is uuid-shaped and indistinguishable from a conversation
 id by inspection, while an entity-thread local id is not uuid-shaped at all.
 
-Before the harness `init` frame an actuator has **no** conversation id — there
+Before the harness `init` frame a session driver has **no** conversation id — there
 is nothing to resolve the local id INTO — so the route renders a first-class
 "starting" state rather than a 404, and advances on its own when the frame
-arrives. An actuator that reached a terminal status without ever linking says so
+arrives. A session driver that reached a terminal status without ever linking says so
 instead of starting forever.
 
-**The route is read-only.** No composer, send path, or actuator channel is
+**The route is read-only.** No composer, send path, or session driver channel is
 reachable on it — it never opens the driven WebSocket at all. Controllability
-lives on `/driven/:id` until mt#3095's liveness-refusal gate exists and mt#3325
-can mount a composer here safely.
+lives on `/driven/:id`. Mounting a composer on this route is not built yet, and it would need the
+same presence-based refusal as attach (`POST /api/driven-session/attach`), because a second writer on
+a conversation's transcript silently forks its history.
 
-### Runs of agent actions fold behind one line (mt#4250)
+### Runs of agent actions fold behind one line
 
 A stretch of **three or more consecutive machinery turns** between two things
 the agent said renders as a single dim summary line rather than as N rows:
@@ -374,12 +482,12 @@ the agent said renders as a single dim summary line rather than as N rows:
 
 Click anywhere on the line to expand it into the individual rows; click again to
 collapse. Expansion is **two-stage** — the fold opens to the per-call rows, and
-each of those still has its own payload disclosure (mt#2790) beneath it. The
+each of those still has its own payload disclosure beneath it. The
 rows are genuinely absent while collapsed, not hidden with CSS, which is where
 the density comes from.
 
 **Nothing is ever lost.** Expanding a fold yields every action it stood for, in
-order. The summary is a view, never a replacement for the record (mt#3845 SC6).
+order. The summary is a view, never a replacement for the record.
 
 **What never folds**, so it cannot hide inside a calm-looking line:
 
@@ -394,8 +502,8 @@ order. The summary is a view, never a replacement for the record (mt#3845 SC6).
 **Mutating calls are always named.** The summary names every tool that CHANGED
 something (`tasks_spec_patch`, `session_commit`) and reduces read-only calls to
 a count. A tool the classifier does not recognise is named too, rather than
-assumed harmless. Classification comes from `packages/shared/src/tool-effect.ts`
-(mt#3847). This is deliberately unlike the Claude Code terminal, which renders
+assumed harmless. Classification comes from `packages/shared/src/tool-effect.ts`.
+This is deliberately unlike the Claude Code terminal, which renders
 `called minsky` and drops which tool ran — fine when you are watching your own
 agent live, wrong for someone auditing a run afterwards.
 
@@ -406,6 +514,34 @@ and the row marked.
 **Expand all / Collapse all** act on folds as well as on individual calls. Fold
 state is per-view only — nothing is remembered between visits, so a historical
 conversation reads the same on any day.
+
+### A subagent conversation opens with its dispatch brief
+
+A conversation dispatched by another agent begins with the brief that agent
+wrote. It renders as its own block — labelled **dispatch brief** on a violet
+rail matching the spawn-lineage colour, never under the operator's own label,
+because the parent AGENT composed it. The header carries the task, the
+workspace session, a `read-only` badge when the dispatch declared that intent,
+and an ascent link back to the exact `Agent` call that dispatched it. Generated
+tooling boilerplate is folded; Minsky's own prompt watermarks are stripped.
+
+**It is pinned above the thread, because it would otherwise be unreachable.**
+The brief is turn 0, and the thread is FETCHED a page at a time
+from the tail — so on any conversation longer than one page turn 0 has not been
+fetched at all, and it would sit several `load earlier turns` clicks away. The server
+sends it alongside the first page as a separate head block and the view renders
+it above the start boundary, so reading top-down gives the assignment, then what
+is still unfetched, then the turns.
+
+Consequences worth knowing when reading a conversation:
+
+- **The boundary count does not change.** `N earlier turns not loaded` still
+  counts real unfetched history; the brief is additive and is not one of them.
+- **The brief appears exactly once.** Page back far enough to fetch turn 0 and
+  the pinned copy stands down, because the real turn is now in the thread.
+- **No brief, no affordance.** A root conversation — or a subagent dispatched
+  before dispatch stamps existed — renders with no
+  empty container above the thread.
 
 ### Identity registration and deeplinks
 
@@ -418,31 +554,33 @@ page therefore resolves the live conversation with no cwd-matching heuristics.
 `minsky://` URI type set is pinned by ADR-022 stage 1); a banner on that page
 links through to the drive view when a driven session is bound.
 
-### Cost & usage (`/agents/cost`, mt#2753)
+### Cost & usage (`/agents/cost`)
 
 Every turn's terminal `result` event (per-turn `total_cost_usd`, token counts,
 cache-creation/cache-read tokens, per-model `modelUsage` mix, duration) is
 captured in the daemon host's event path and persisted to Postgres
 (`driven_session_cost`, one row per turn — reuses the reviewer-service
-cost-tracking shape from mt#2288/mt#2721 where sensible). The `/agents/cost`
+cost-tracking shape where sensible). The `/agents/cost`
 page (linked from the Agents page header) reads the `driven-session-cost`
 widget's rollup: a global aggregate (total spend at API rates, token totals, a
 daily/monthly spend projection at the observed cadence) plus a per-session
 breakdown table.
 
-**Billing-premise note (2026-07-13):** the 2026-06-15 Agent SDK / `claude -p`
-billing split was paused — headless usage currently draws from the operator's
+**Billing-premise note:** the Agent SDK / `claude -p`
+billing split is paused — headless usage draws from the operator's
 subscription at $0 marginal cost. These numbers are the API-RATE EQUIVALENT
 the stream's own `result` events report — consumption/rate observability and
-re-application readiness, not a live dollar bill. See memory `2d6cdbaf`.
+re-application readiness, not a live dollar bill.
 
-## Proposals (`/proposals`, mt#3331)
+## Proposals (`/proposals`)
 
 The operator-facing half of the EngProd toil-miner's curation gate (RFC Notion
 `3ac937f0-3cb4-816e-8af7-e5380f10a24b`, Phase 1). The miner mines recurring
-tool-call patterns from agent transcripts and files a BLOCKED
-`engprod-proposal` task per surviving cluster; this surface is where an
-operator reviews and disposes of those proposals.
+tool-call patterns from agent transcripts and files a TODO task tagged
+`engprod-proposal` per surviving cluster; this surface is where an
+operator reviews and disposes of those proposals. The tag is what keeps a
+pending proposal out of `tasks_available`: it makes the task's computed
+autonomy class `principal-gated` (`docs/autonomy-class.md`).
 
 Proposals are grouped by the mining run that produced them, each with its
 evidence block (tool sequence, occurrence frequency, distinct sessions,
@@ -452,15 +590,22 @@ scanned, clusters found, clusters sent to the LLM stage, suppressed
 breakdown, LLM errors), so an operator can tell a healthy quiet run ("nothing
 found this run") apart from one that errored.
 
-- **Accept** unblocks the task (`BLOCKED -> TODO`) into the normal task
-  lifecycle and records `accepted` in the ledger.
-- **Reject** requires a free-text reason, closes the task (`BLOCKED ->
-CLOSED`), and records `rejected` + the reason in the ledger — the ledger's
-  re-surface threshold reads this verdict to decide whether the same
-  recurring pattern is allowed to be re-proposed later (only once its
-  observed frequency at least doubles).
+- **Accept** swaps the task's `engprod-proposal` tag for `engprod-accepted`
+  (status untouched) and records `accepted` in the ledger. The task is now an
+  ordinary agent-filed TODO — `pull-only` under the computed class — and
+  routable.
+- **Reject** requires a free-text reason, closes the task (`-> CLOSED`), and
+  records `rejected` + the reason in the ledger — the ledger's re-surface
+  threshold reads this verdict to decide whether the same recurring pattern
+  is allowed to be re-proposed later (only once its observed frequency at
+  least doubles).
 
-Both actions write the task's status and the ledger's verdict in a single
+A proposal's disposition is derived from its task's status and tags, the
+same table the ledger's own reconciliation uses (`decideReconciliation`):
+CLOSED → rejected; `engprod-accepted`, or a status past TODO (someone planned
+it outside this page) → accepted; otherwise pending.
+
+Both actions write the task row and the ledger's verdict in a single
 database transaction — the ledger is the miner's only persistent memory of
 past decisions, so a task update that lands without its matching ledger
 write would let a rejected cluster silently reappear on the next mining run.
@@ -476,20 +621,23 @@ attributed to the wrong run.
 
 Read-only (no auth beyond the standard loopback/token gate — see
 `docs/architecture/cockpit.md`'s auth posture). Returns
-`{ runs: EngprodRunSummary[], proposals: EngprodProposalRow[] }`: every
-`engprod-proposal`-tagged task (any status — an already-actioned proposal
-still renders, showing its final disposition) plus the most recent mining
-runs. Grouping-by-run and ranking are derived client-side
+`{ runs: EngprodRunSummary[], proposals: EngprodProposalRow[] }`: every task
+tagged `engprod-proposal` or `engprod-accepted` (any status — an
+already-actioned proposal still renders, showing its final disposition),
+each row carrying its `tags`, plus the most recent mining runs.
+Grouping-by-run, ranking and disposition are derived client-side
 (`src/cockpit/web/lib/engprod-proposals.ts`).
 
 ### `POST /api/engprod/proposals/:taskId/accept`
 
 Mutation (bearer/cookie auth, same as every other cockpit mutation
-endpoint). No body. `404` if the task doesn't exist, `400` if it isn't
-tagged `engprod-proposal`, `409` if it isn't currently `BLOCKED` (already
-actioned), `500` if no matching ledger row exists (a hard failure — the task
-write is rolled back rather than left to diverge from the ledger). On
-success: `{ ok: true, taskId, status: "TODO" }`.
+endpoint). No body. `404` if the task doesn't exist, `400` if it carries
+neither proposal tag, `409` if it is no longer pending (already accepted or
+CLOSED — the error names which), `500` if no matching ledger row exists (a
+hard failure — the task write is rolled back rather than left to diverge
+from the ledger). On success: `{ ok: true, taskId, status, tags }` with the
+`engprod-proposal` tag replaced by `engprod-accepted` and the status
+unchanged.
 
 ### `POST /api/engprod/proposals/:taskId/reject`
 
@@ -505,11 +653,11 @@ optional and `taskId`/`cwd` mutually exclusive (400 when both are present):
 | Body                    | Behavior                                                                                   |
 | ----------------------- | ------------------------------------------------------------------------------------------ |
 | `{ "taskId": "mt#N" }`  | Task-bound: bind-or-create the task's workspace, spawn with cwd = the workspace directory. |
-| `{ "cwd": "/abs/dir" }` | Explicit-directory launch (the original mt#2750 shape).                                    |
+| `{ "cwd": "/abs/dir" }` | Explicit-directory launch (the original shape).                                            |
 | `{}`                    | Scratch: cwd defaults to the daemon's own working directory; no task binding.              |
 
 Optional on any shape: `"permissionMode": "bypassPermissions" \| "default"`, and
-`"model"` (mt#3040) — a dispatch-model id from
+`"model"` — a dispatch-model id from
 `src/cockpit/web/lib/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
 `"fable"`. When present it is resolved to the spawned binary's `--model <alias>`
 argument; an unrecognized id is rejected with `400` rather than silently falling
@@ -519,15 +667,15 @@ minskySessionId, permissionMode, status, pid, startedAt, exitCode, argv }` —
 `sessionId` is the spawn-time local id that addresses `/driven/:id` and the
 per-session WebSocket. Companions: `POST /api/driven-session/:id/stop`
 (graceful stop), `GET /api/driven-session` (registry snapshot, same row
-shape), and `GET /api/driven-session/turn-active` (mt#3048 — cheap "is any
+shape), and `GET /api/driven-session/turn-active` (cheap "is any
 session mid-turn" signal consumed by the cockpit-tray watcher's pre-restart
 gate; see `docs/architecture/cockpit.md`'s Operator endpoints table for
 detail).
 
 ### `POST /api/driven-session/attach`
 
-Attach an actuator to a conversation Minsky did **not** spawn — one the
-operator started in their own terminal (mt#3095). Body: `{ "conversationId":
+Attach a session driver to a conversation Minsky did **not** spawn — one the
+operator started in their own terminal. Body: `{ "conversationId":
 "<uuid>" }`. Mutation, same auth as the spawn route above.
 
 Unlike the spawn route, this does not create a conversation; it puts an input
@@ -539,7 +687,7 @@ session — same row shape, same WebSocket, same cost/link recording.
 | ------ | -------------------------------------------------------------------------------------- |
 | `201`  | Attached. Body is the same session summary the spawn route returns.                    |
 | `409`  | **Refused** — a writer holds (or may hold) the conversation. See below.                |
-| `423`  | Another _cockpit_ actuator won the advisory lock. A retry may succeed.                 |
+| `423`  | Another _cockpit_ session driver won the advisory lock. A retry may succeed.           |
 | `404`  | No on-disk transcript for that id, or one with no recoverable cwd.                     |
 | `400`  | Missing, empty, or syntactically impossible `conversationId` (rejected with zero I/O). |
 
@@ -548,7 +696,7 @@ two processes resuming one conversation both succeed and both append to the
 same transcript, recording the same `parentUuid` — a silent history fork with
 no error surface. So the cockpit refuses unless the conversation is
 demonstrably idle. Liveness comes from the hook-fed presence signal
-(`GET /api/conversation/:id/presence`, mt#3201):
+(`GET /api/conversation/:id/presence`):
 
 | Presence      | Attach | Rationale                                                         |
 | ------------- | ------ | ----------------------------------------------------------------- |
@@ -565,9 +713,114 @@ the reason code. `reason` is one of `live-writer`, `awaiting-human`,
 `possibly-wedged`, `no-telemetry`. A presence store that is unreachable refuses
 as `no-telemetry` rather than admitting.
 
-**Closed (mt#3453, merged 2026-07-31):** an attached conversation's pane used to
-open EMPTY and fill from its next turn. The drive channel now replays the
-conversation's on-disk history, so the pane opens with its prior turns.
+**History replay:** the drive channel replays an attached conversation's on-disk history,
+so the pane opens with its prior turns rather than empty.
+
+### Memory curation worklists
+
+`/memories` leads with five **worklists**. Each is a count whose
+click navigates the table to exactly that population, where the write actions below
+are available — so they are queue heads for curation, not statistics.
+
+| Worklist   | Predicate                                           | URL                                 |
+| ---------- | --------------------------------------------------- | ----------------------------------- |
+| Untagged   | `cardinality(tags) = 0`                             | `?mem_f_untagged=true`              |
+| Never read | `last_accessed_at IS NULL`                          | `?mem_f_neverAccessed=true`         |
+| Cold       | `last_accessed_at IS NOT NULL AND < now() - N days` | `?mem_f_cold=true&mem_f_coldDays=N` |
+| Duplicates | grouped by `md5(content)` — a page VIEW, read-only  | `?mem_view=duplicates`              |
+| Superseded | `superseded_by IS NOT NULL`                         | `?mem_f_onlySuperseded=true`        |
+
+**"Cold", not "stale", and the distinction is load-bearing.** `MemoryListFilter.unreadOrCold` is
+`last_accessed_at IS NULL **OR** older than N` — a union that SUBSUMES never-read, so it cannot
+render the two as separate lists. At its own 90-day default it returned 252
+rows against never-read's 251 when measured, because exactly one record in the corpus had been read but not
+within 90 days; built on it, two of the five worklists would have been the same list with
+near-identical counts. `cold` is therefore a separate, disjoint filter. Separately, "stale"
+already means something else here — `staleness.ts` emits `⚠️ POSSIBLY OBSOLETE` for a memory whose
+_tracking task_ shipped. The cohort chip is therefore labelled "Cold" and the field is named
+`unreadOrCold` (not `stale`), so the word means one thing in this
+codebase. Legacy `?mem_f_stale=true` links still filter and still light the chip: the old name is
+kept as a READ-ONLY alias at every layer that reads it (the page's cohort check, the list widget's
+filter state, the cockpit query parser, and the `memory.list` tool's `--stale` /
+`--staleness-days` params). Nothing writes it any more.
+
+The **Cold** default of 14 days is grounded in the measured read distribution, not chosen round:
+of 1,093 ever-read records, 805 were read within 7 days and 152 more within 14, after which the
+tail collapses (112 / 18 / 6).
+
+**Duplicates surfaces and never acts.** The dedup key decision and the cleanup are not settled yet, so
+the view exposes no destructive control and links out. Its content-only `md5(content)` key also
+catches renamed copies, which is why it reports a different population than a
+`(name, content)` key — that difference is an input to the dedup-key decision.
+
+A **growth panel** below the worklists shows creations per week over 8 weeks, split
+handoff/retrospective/other, leading with the handoff share.
+
+**Search mode overrides every filter.** When the toolbar's search box is non-empty the table
+queries `memories-search`, which applies no `mem_f_*` filter at all. Clicking a worklist or a
+cohort chip therefore clears the search first, and neither highlights while a search is active.
+
+### Memory curation write actions
+
+`/memories` and `/memory/:id` offer row-level and bulk write actions — edit
+tags, edit name/description, supersede, and hard delete (the widget transport is
+`GET`-only, so these go through dedicated mutation routes). Every mutation routes through the shared command registry
+(`memory.update` / `memory.supersede` / `memory.delete`), never
+`MemoryService` directly, per ADR-004: the command layer is where
+`checkDerivation`, `validateAssociations` (ADR-012's closed association-type
+vocabulary), and the `tracksTask` auto-derivation actually run, and a route
+calling the service would silently skip all of them.
+
+#### `PATCH /api/memories/:id`
+
+Mutation (same auth gate as every other cockpit mutation endpoint — see
+`docs/architecture/cockpit.md`'s auth posture). Body: any of `name`,
+`description`, `tags` (string array), `associations`
+(`Record<string, string[]>`). An unknown field, or a wrong-typed value for
+one of these, returns `400` without reaching the command layer. `404` if the
+memory does not exist. A non-empty `associations` value under a key outside
+ADR-012's vocabulary is rejected `400` by the command layer itself (the
+message names ADR-012 — this is the check that only exists because the route
+goes through the command layer rather than the bare service). On success:
+`{ record: MemoryRecord }`.
+
+#### `POST /api/memories/:id/supersede`
+
+Mutation. Body: `type`, `name`, `description`, `content`, `scope` (all
+required non-empty strings; `type`/`scope` must be a valid enum value) plus
+optional `projectId`, `tags`, `confidence`, `reason`. `400` on a
+missing/invalid required field or an unknown field. `404` if the old memory
+does not exist. On success: `{ old: MemoryRecord, replacement: MemoryRecord }`
+— the old row's `supersededBy` points at the replacement's id.
+
+**Actor attribution is server-ascribed, never caller-supplied.**
+`sourceAgentId`/`sourceSessionId` are not accepted in the request body at
+all — a request that includes either is rejected `400` as an unknown field —
+and every replacement record's `sourceAgentId` is unconditionally set
+server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant. This
+matches the ask-resolve route's rule (a `responder` read from the
+request body is forgeable by any caller once a permission bridge trusts it).
+
+#### `DELETE /api/memories/:id`
+
+Mutation. Hard delete — the row is removed and the memory's embedding row is
+best-effort removed from `memories_embeddings`. **There is no undo, and
+unlike tasks (`deleted_task_ids`) memory has no short-id tombstone table** —
+once a `mem#N` record is deleted, that short id can be reissued to a
+different, unrelated future record. The cockpit's delete-confirmation dialog
+states both consequences before the operator confirms. On success:
+`{ deleted: true, id }`.
+
+#### `POST /api/memories/bulk/retag` · `POST /api/memories/bulk/delete`
+
+Mutation. Both follow `operational-safety-dry-run-first`: body
+`{ "ids": string[], "execute"?: boolean }` (retag also takes
+`"tags": string[]`). `execute` defaults to `false` (preview) — the response
+lists exactly which records would change (id, current state, new state) with
+no write performed. Pass `execute: true` to apply. A selection larger than
+10 records (`BULK_RECORD_CAP`) is refused `400` regardless of `execute`,
+naming the `operational-safety-dry-run-first` discipline rather than
+silently truncating the selection.
 
 ### `GET /api/health`
 
@@ -582,7 +835,7 @@ the tray app's health poll:
 }
 ```
 
-The `db` field tracks the persistence-layer state (gh#1761):
+The `db` field tracks the persistence-layer state:
 
 | Value           | Meaning                                                                                                                                                                                                                                                                                               |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -596,16 +849,19 @@ health indicator reflects the `db` field in addition to overall HTTP reachabilit
 
 ## Cross-references
 
-- mt#2375 — Plant Board design (the living plant; four timescales; honest-motion law)
-- mt#2376 — v1 slice (this surface) · mt#2377 — v2 motion · mt#2378 — v3 scrubber/phone
-- mt#2602 — slow-clock topology auto-derivation + interlock history
-- mt#2626 — guard vocabulary alignment ("hook" = registration mechanics,
-  "interlock" = domain noun, "weld" = verb only); route renamed from
-  `/plant/weld-history`
-- mt#2230 / mt#2237 / mt#2750 / mt#2751 / mt#2752 / mt#2753 — harness-host ladder:
-  driven-session host, drive view, task-bound launch, cost/usage readout (the
+- Plant Board design: the living plant, four timescales, the honest-motion law; v1 slice, v2 motion,
+  v3 scrubber/phone (the §Plant Board surface)
+- Slow-clock topology auto-derivation + interlock history (§Slow-clock topology + interlock history)
+- Guard vocabulary: "hook" = registration mechanics, "interlock" = domain noun, "weld" = verb only;
+  "weld" does not appear in route names
+- Harness-host ladder: driven-session host, drive view, task-bound launch, cost/usage readout (the
   §Driven sessions surface)
-- mt#2397 / mt#2604 / mt#3700 — the rail: persistent spine, mobile drawer, desktop collapse
-  (the §The rail surface)
+- The rail: persistent spine, mobile drawer, desktop collapse (the §The rail surface)
+- Agents unified run list, project-scoped filtering, the NULL-attribution collapse (the §Agents /
+  unified run list surface)
+- Cross-session peer messages, sends and deliveries correlated, with selectable receiver rows (the §Messages surface); driving a
+  conversation through the same socket is a separate concern
+- Memory curation write path (retag / edit / supersede / delete), routed through the shared command
+  registry per ADR-004 (the §Memory curation surface)
 - [`docs/architecture/cockpit.md`](architecture/cockpit.md) — cockpit architecture reference
 - [`docs/brand-system.md`](brand-system.md) — tokens, motion budget, `prefers-reduced-motion`

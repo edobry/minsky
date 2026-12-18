@@ -22,6 +22,10 @@ import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persist
 import { SessionStatus } from "@minsky/domain/session/types";
 import type { SessionRecord } from "@minsky/domain/session/types";
 import { TASK_STATUS } from "@minsky/domain/tasks/taskConstants";
+import {
+  EMBEDDED_SKILLS_HEADER,
+  RECOMMENDED_SKILLS_HEADER,
+} from "@minsky/domain/session/prompt-generation";
 
 const throwingDep = () => {
   throw new Error("dispatch dependency should not be reached in this test");
@@ -480,5 +484,193 @@ describe("getTrackerForDispatch", () => {
       throw new Error("tracker factory rejected");
     }, 50);
     expect(result).toBeNull();
+  });
+});
+
+/**
+ * mt#5153 (closes mt#4510 SC1-2): the harness check reads the CALLER's identity
+ * over MCP, not the serving process's environment. The dependencies are the
+ * throwing stubs from `makeCommand()`, so a run that gets PAST the harness
+ * check fails on the first dependency it touches — a distinguishable error
+ * from the refusal, which is exactly the assertion: "not refused as
+ * standalone", without needing the pipeline to complete.
+ */
+describe("tasks_dispatch harness check reads the MCP caller, not the daemon env (mt#5153)", () => {
+  const HARNESS_VARS = [
+    "CLAUDECODE",
+    "CLAUDE_CODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_PROJECT_DIR",
+    "VSCODE_PID",
+    "CURSOR_SESSION_ID",
+    "CURSOR_TRACE_ID",
+  ];
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = {};
+    for (const v of HARNESS_VARS) {
+      saved[v] = process.env[v];
+      delete process.env[v];
+    }
+  });
+
+  afterEach(() => {
+    for (const v of HARNESS_VARS) {
+      if (saved[v] === undefined) delete process.env[v];
+      else process.env[v] = saved[v];
+    }
+  });
+
+  const STANDALONE_REFUSAL = /Detected harness: "standalone"/;
+
+  test("a Claude Code caller id under a bare environment is NOT refused as standalone", async () => {
+    const cmd = makeCommand();
+    let caught: unknown;
+    try {
+      await cmd.execute({
+        taskId: "mt#4510",
+        instructions: "i",
+        type: "implementation",
+        callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+        ...validPremise,
+      } as never);
+    } catch (error) {
+      caught = error;
+    }
+    // Past the harness check the throwing stubs fire; before mt#5153 this
+    // returned the refusal instead (the 2026-08-24 / 09-03 observations).
+    expect(caught).toBeDefined();
+    expect((caught as Error).message).not.toMatch(STANDALONE_REFUSAL);
+  });
+
+  test("an unrecognised caller id is refused, naming the witness and the working path", async () => {
+    const cmd = makeCommand();
+    const result = (await cmd.execute({
+      taskId: "mt#4510",
+      instructions: "i",
+      type: "implementation",
+      callerActorId: "unknown:proc:0123456789abcdef",
+      ...validPremise,
+    } as never)) as { success: boolean; harness?: string; error?: string };
+    expect(result.success).toBe(false);
+    expect(result.harness).toBe("standalone");
+    expect(result.error).toMatch(STANDALONE_REFUSAL);
+    expect(result.error).toContain("from the MCP client identity unknown:proc:0123456789abcdef");
+    expect(result.error).toContain("session_generate_prompt");
+  });
+
+  test("with no caller id and a bare environment (the CLI case) the refusal names the environment", async () => {
+    const cmd = makeCommand();
+    const result = (await cmd.execute({
+      taskId: "mt#4510",
+      instructions: "i",
+      type: "implementation",
+      ...validPremise,
+    } as never)) as { success: boolean; error?: string };
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("from this process's environment");
+  });
+
+  test("a Cursor caller id wins even when the daemon's own env says Claude Code (the witness is the caller, not the env)", async () => {
+    // The inverse of the first test: CLAUDECODE=1 in the env (a tray-spawned
+    // daemon, 2026-09-14) must NOT make a Cursor caller look like Claude Code.
+    process.env.CLAUDECODE = "1";
+    const cmd = makeCommand();
+    const result = (await cmd.execute({
+      taskId: "mt#4510",
+      instructions: "i",
+      type: "implementation",
+      callerActorId: "com.cursor.cursor:proc:0123456789abcdef",
+      ...validPremise,
+    } as never)) as { success: boolean; harness?: string };
+    expect(result.success).toBe(false);
+    expect(result.harness).toBe("cursor");
+  });
+});
+
+/**
+ * mt#5413: the harness this command resolves from the caller must also decide
+ * the prompt's shape. Before the fix the generator re-detected from the
+ * daemon's `process.env`; with that environment bare it answered `standalone`
+ * and embedded skill bodies inline (~150 KB), while the response still
+ * reported `harness: "claude-code"`.
+ *
+ * The environment is cleared here so the caller id is the ONLY Claude Code
+ * witness: a lean prompt can come from nowhere else. Reaches generation via the
+ * stranded-session resume path, as the mt#2695 suite does.
+ */
+describe("tasks_dispatch prompt shape follows the MCP caller (mt#5413)", () => {
+  const HARNESS_VARS = [
+    "CLAUDECODE",
+    "CLAUDE_CODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_PROJECT_DIR",
+    "VSCODE_PID",
+    "CURSOR_SESSION_ID",
+    "CURSOR_TRACE_ID",
+  ];
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = {};
+    for (const v of HARNESS_VARS) {
+      saved[v] = process.env[v];
+      delete process.env[v];
+    }
+  });
+
+  afterEach(() => {
+    for (const v of HARNESS_VARS) {
+      if (saved[v] === undefined) delete process.env[v];
+      else process.env[v] = saved[v];
+    }
+  });
+
+  test("a Claude Code caller under a bare environment gets no embedded skills", async () => {
+    const taskId = "mt#9413";
+    const taskService = new FakeTaskService({
+      initialTasks: [
+        { id: taskId, title: "mt#5413 fixture task", status: TASK_STATUS.IN_PROGRESS },
+      ],
+    });
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [
+        {
+          sessionId: `task-${taskId}`,
+          repoName: "minsky",
+          repoUrl: "https://github.com/edobry/minsky.git",
+          createdAt: new Date().toISOString(),
+          taskId,
+          status: SessionStatus.CREATED,
+        },
+      ],
+    });
+    const cmd = createTasksDispatchCommand(
+      () => new FakePersistenceProvider(),
+      async () => sessionProvider,
+      throwingDep as never,
+      () => taskService
+    );
+
+    const result = (await cmd.execute({
+      taskId,
+      instructions: "do the thing",
+      type: "implementation",
+      callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+      ...validPremise,
+    } as never)) as Record<string, unknown>;
+
+    expect(result.success).toBe(true);
+    expect(result.harness).toBe("claude-code");
+    expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt as string).not.toContain(EMBEDDED_SKILLS_HEADER);
+    expect(result.prompt as string).not.toContain(RECOMMENDED_SKILLS_HEADER);
   });
 });

@@ -54,6 +54,7 @@ import {
   closeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { UUID_RE } from "@minsky/shared/constants";
 
 // ---------------------------------------------------------------------------
 // Transcript JSONL types (minimal subset the detectors use)
@@ -360,6 +361,75 @@ export function resolveParentTranscriptLinesForPath(
 }
 
 // ---------------------------------------------------------------------------
+// Writer-scoped line resolution (mt#5108 — provenance guards)
+// ---------------------------------------------------------------------------
+
+/**
+ * Where {@link resolveWriterTranscriptLines} found the writer's lines.
+ *
+ * `writer-missing` is a distinct value rather than a fallback to `parent`
+ * because the two mean different things to a provenance guard: `parent` is a
+ * main-thread write judged against its own conversation; `writer-missing` is a
+ * subagent write whose transcript could not be located, and a guard that quietly
+ * judged it against the parent would be reproducing the miss this helper exists
+ * to close — under a verdict, where nobody would look for it.
+ */
+export type WriterTranscriptSource = "parent" | "writer" | "writer-missing";
+
+export interface WriterTranscriptLines {
+  lines: TranscriptLine[];
+  source: WriterTranscriptSource;
+}
+
+/**
+ * Resolve the lines of the transcript that recorded the CALLING agent's own
+ * tool calls — the WRITER of the artifact a provenance guard is about to judge.
+ *
+ * `ctx.transcriptLines` is the PARENT conversation's lines by construction
+ * (mt#3293; see `registry.ts`). That is right for the turn-extraction consumers
+ * the field was hoisted for, and wrong for a guard adjudicating a writer's
+ * CLAIM against the runs that back it: when a dispatched subagent runs the
+ * tests, runs the negative control, and calls `session_pr_create` itself — the
+ * `implementer` pattern — every run the record describes is in
+ * `<session-dir>/subagents/agent-<agent_id>.jsonl`, and the parent holds none
+ * of it. Measured over 30 days of subagent writes (306 records on 371 writes):
+ * judged against the parent, 201 undischarged; against the writer, 27.
+ *
+ * WRITER-ONLY, not parent+writer, and that was measured rather than reasoned
+ * out. The union bought nothing on the same population: every record it
+ * discharged beyond writer-only was either a parent run that happened AFTER the
+ * subagent's write (which a PreToolUse guard could never have seen) or a parent
+ * test run on a different task, hours earlier, discharging a block that was not
+ * about it. The orchestrator's runs are not the subagent's evidence.
+ *
+ * - No `agentId` → `parent`: `parentLines` returned unchanged, so a main-thread
+ *   write is judged exactly as before mt#5108.
+ * - `agentId` present and a candidate ends in `subagents/agent-<agentId>.jsonl`
+ *   → `writer`: that file parsed alone. The match is the directory-qualified
+ *   suffix `record-subagent-invocation.ts` uses, never a bare basename — a
+ *   similarly-named file outside a `subagents/` directory is not the writer.
+ * - `agentId` present and no such candidate → `writer-missing`, no lines. The
+ *   caller records `skipped`; see {@link WriterTranscriptSource} for why this
+ *   does not fall back to the parent.
+ *
+ * `resolveTranscriptCandidates` already places the per-agent file in the
+ * candidate list whenever `agent_id` is present (its third entry), so the path
+ * is known to every dispatched guard; this helper is the consumption side.
+ */
+export function resolveWriterTranscriptLines(
+  agentId: string | undefined,
+  transcriptCandidates: readonly string[] | undefined,
+  parentLines: TranscriptLine[],
+  parseTranscriptFn: (path: string) => TranscriptLine[] = parseTranscript
+): WriterTranscriptLines {
+  if (!agentId) return { lines: parentLines, source: "parent" };
+  const writerSuffix = join("subagents", `agent-${agentId}.jsonl`);
+  const writerPath = transcriptCandidates?.find((candidate) => candidate.endsWith(writerSuffix));
+  if (!writerPath) return { lines: [], source: "writer-missing" };
+  return { lines: parseTranscriptFn(writerPath), source: "writer" };
+}
+
+// ---------------------------------------------------------------------------
 // Per-session dedupe-log primitives (mt#3003 — shared dedup helpers)
 // ---------------------------------------------------------------------------
 
@@ -580,6 +650,52 @@ export function findRealPromptIndices(lines: TranscriptLine[]): number[] {
     if (isRealUserPrompt(line)) promptIndices.push(i);
   }
   return promptIndices;
+}
+
+/**
+ * The trailing `windowTurns` turns of the transcript, INCLUDING the current one.
+ *
+ * Walks backwards counting real-user-prompt boundaries and returns everything from
+ * the cutoff onward. A "turn" is the mt#2255 segment — `tool_result` lines do not
+ * split one — so this composes with {@link isRealUserPrompt} rather than
+ * re-deriving a boundary rule.
+ *
+ * ## Why it lives here (mt#4701)
+ *
+ * This module's own header calls it "the single definition of the turn-boundary
+ * logic", and a trailing-turn window is exactly that. The implementation was written
+ * for `pre-narration-detector.ts` (mt#2671, cross-turn suppression) and stayed
+ * private there, so the second detector needing a window would otherwise have had to
+ * copy it. Hoisting rather than copying is what keeps the boundary rule single.
+ *
+ * `pre-narration-detector.ts` consumes this export (its former private copy was
+ * deleted once it could be migrated, mt#5266).
+ *
+ * @param windowTurns turns to include. **Pass `>= 1`.** A window LARGER than the
+ *                    transcript yields the whole transcript, which is the safe
+ *                    direction for a caller looking back for evidence — but `0` and
+ *                    negatives do NOT: `boundaries >= windowTurns` is satisfied by
+ *                    the first boundary found walking backwards, so they collapse to
+ *                    the single most recent turn. That is the opposite of the safe
+ *                    direction, and a suppressor built on it would silently stop
+ *                    suppressing. Behaviour is preserved verbatim from the
+ *                    original `pre-narration-detector.ts` implementation rather than
+ *                    "fixed" here; pinned by a test.
+ */
+export function windowSlice(lines: TranscriptLine[], windowTurns: number): TranscriptLine[] {
+  let boundaries = 0;
+  let start = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line !== undefined && isRealUserPrompt(line)) {
+      boundaries++;
+      if (boundaries >= windowTurns) {
+        start = i;
+        break;
+      }
+    }
+  }
+  return lines.slice(start);
 }
 
 /** The just-completed turn plus the boundary a caller should treat as its start. */
@@ -880,6 +996,35 @@ export function findToolUseInputs(
   lines: TranscriptLine[],
   toolName: string
 ): Array<Record<string, unknown>> {
+  return findToolUseInputsMatching(lines, (name) => name === toolName);
+}
+
+/**
+ * {@link findToolUseInputs} with the name test supplied by the caller, so a
+ * caller that NORMALIZES names can reach the same inputs.
+ *
+ * This exists because the exact-match form above is a trap for exactly that
+ * caller. Live transcripts carry the MCP-prefixed spelling
+ * (`mcp__minsky__tasks_search`), so `findToolUseInputs(lines, "tasks_search")`
+ * returns ZERO on real data while returning the expected rows on a synthetic
+ * fixture written with bare names — the failure is invisible to a unit test and
+ * total in production. `normalizeToolName` in `./evidence-provenance-table`
+ * already owns that normalization for the membership tests; this lets the
+ * inputs be fetched through the same predicate rather than a second, divergent
+ * spelling rule.
+ *
+ * The predicate is passed the RAW name; normalize inside it.
+ *
+ * The `typeof n === "string"` guards are not a behavior change for
+ * {@link findToolUseInputs} (PR #3642 R1 asked): its predicate is `n === toolName`
+ * against a `string`, and no non-string value is ever `===` a string. The guards
+ * exist so an arbitrary caller predicate is handed a `string` rather than
+ * `unknown`.
+ */
+export function findToolUseInputsMatching(
+  lines: TranscriptLine[],
+  matches: (toolName: string) => boolean
+): Array<Record<string, unknown>> {
   const inputs: Array<Record<string, unknown>> = [];
   const pushInput = (raw: unknown): void => {
     inputs.push(raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {});
@@ -887,12 +1032,13 @@ export function findToolUseInputs(
   for (const line of lines) {
     if (line.type === "tool_use") {
       const n = line.name ?? line.tool_name;
-      if (n === toolName) pushInput(line.input);
+      if (typeof n === "string" && matches(n)) pushInput(line.input);
     }
     const content = line.message?.content;
     if (Array.isArray(content)) {
       for (const block of content as Array<Record<string, unknown>>) {
-        if (block && block["type"] === "tool_use" && block["name"] === toolName) {
+        const n = block?.["name"];
+        if (block && block["type"] === "tool_use" && typeof n === "string" && matches(n)) {
           pushInput(block["input"]);
         }
       }
@@ -1295,11 +1441,96 @@ export function extractLastUserMessage(lines: TranscriptLine[]): string {
   return "";
 }
 
-/** A full 36-char canonical UUID. */
-const BINDING_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** An ADR-029 numeric short id, e.g. `mem#1045`. */
 const BINDING_SHORT_ID_RE = /^(?:ask|mem|ws)#\d+$/i;
+
+/**
+ * Pair an entity's own ids by FIELD NAME — `id` holding a UUID beside `shortId`
+ * holding a short id (mt#4463).
+ *
+ * This exists because the value-shape rule below it cannot bind the canonical
+ * record shape. A Minsky entity record carries `projectId` as well as `id`, so
+ * it names two UUIDs and the uniqueness rule yields nothing. Measured over 654
+ * transcripts, every `memory_create` / `memory_get` result whose `projectId`
+ * held a UUID — 114 of them — bound NOTHING, against 929 of 930 that bound when
+ * it was null. The population became universal on 2026-08-25, when `projectId`
+ * went from near-never populated to always.
+ *
+ * **This does not weaken PR #3018 R1's guarantee, and the distinction is the
+ * point.** That rule exists so a pairing cannot depend on key ORDER: with only
+ * value shapes to go on, `{id, supersededBy}` has no non-arbitrary answer to
+ * "which UUID is this record's own", so refusing was correct. Naming the fields
+ * removes the question rather than answering it — `id` IS the record's own id
+ * by construction, in any key order. The value-shape rule stays as the fallback
+ * for shapes that invert the names, which is why `refs_status` (where `id`
+ * holds the SHORT id and `uuid` holds the UUID) still resolves through it.
+ *
+ * Returns null unless BOTH fields are present and both match their expected
+ * shape, so a record with an `id` that is not a UUID falls through untouched.
+ *
+ * **Cross-type consistency (PR #3378 R1).** A UUID carries no type, so nothing
+ * in the VALUES can prove that `id` belongs to the entity `shortId` names. Two
+ * layers bound that:
+ *
+ * 1. Here, when the object declares its own kind: a `kind` field holding a
+ *    recognised entity kind must AGREE with the short id's prefix, or this
+ *    returns null. `refs_status` rows carry `kind: "memory"`, so this is a real
+ *    check on a real shape rather than a hypothetical one.
+ * 2. In the CONSUMER, for every other shape: `partitionAuthorLinkedShortIds`
+ *    suppresses only when a link of the short id's OWN type targets the
+ *    resolved UUID (`targetsByType.get(parsed.kind)?.has(uuid)`). So a binding
+ *    that paired `mem#5` with an ask's UUID cannot cause a suppression unless
+ *    the message also links that UUID *as a memory*.
+ *
+ * A record that declares no kind and pairs mismatched ids is therefore still
+ * bound here — that is unavoidable without type information, and layer 2 is
+ * what makes it harmless. It is also not a regression: the value-shape rule
+ * below binds that same object today.
+ */
+const BINDING_KIND_BY_PREFIX: Record<string, string> = {
+  ask: "ask",
+  mem: "memory",
+  ws: "session",
+};
+
+/**
+ * Three outcomes, and the third is why this is not a nullable pair.
+ *
+ * `"not-applicable"` falls through to the value-shape rule; `"mismatch"` REFUSES
+ * the object outright. Collapsing the two would make the cross-type check inert:
+ * a `{id, shortId, kind}` that disagrees names exactly one UUID and one short id,
+ * so the value rule would bind the very pairing the check just rejected. Caught
+ * by PR #3378 R1's requested test, which failed against the first version of
+ * this guard for precisely that reason.
+ */
+type FieldNameBinding =
+  | { outcome: "bound"; shortId: string; uuid: string }
+  | { outcome: "mismatch" }
+  | { outcome: "not-applicable" };
+
+function bindEntityIdsByFieldName(node: Record<string, unknown>): FieldNameBinding {
+  const id = node["id"];
+  const shortId = node["shortId"];
+  if (typeof id !== "string" || typeof shortId !== "string") return { outcome: "not-applicable" };
+  if (!UUID_RE.test(id) || !BINDING_SHORT_ID_RE.test(shortId)) {
+    return { outcome: "not-applicable" };
+  }
+
+  // When the object names its own kind, it must agree with the short id's
+  // prefix. An unrecognised `kind` (a memory record's `type: "project"` lives
+  // in a different field, and other values are not entity kinds) is treated as
+  // "no declaration" rather than a mismatch, so this cannot refuse a shape that
+  // simply uses the word differently.
+  const declaredKind = node["kind"];
+  if (typeof declaredKind === "string") {
+    const declared = declaredKind.toLowerCase();
+    const known = Object.values(BINDING_KIND_BY_PREFIX).includes(declared);
+    const expected = BINDING_KIND_BY_PREFIX[shortId.slice(0, shortId.indexOf("#")).toLowerCase()];
+    if (known && declared !== expected) return { outcome: "mismatch" };
+  }
+
+  return { outcome: "bound", shortId: shortId.toLowerCase(), uuid: id.toLowerCase() };
+}
 
 /**
  * Harvest `<short id> -> <UUID>` bindings from the tool results in a transcript
@@ -1332,11 +1563,20 @@ const BINDING_SHORT_ID_RE = /^(?:ask|mem|ws)#\d+$/i;
  *
  * ## Ambiguity fails OPEN, at two levels
  *
- * Within one object: a binding is recorded only when the object names EXACTLY
- * ONE entity — one distinct UUID and one distinct short id among its own string
- * values. An object carrying a second UUID (a `supersededBy`, a foreign key, a
- * nested resource id) yields NOTHING rather than a guess, which is what keeps
- * the pairing from depending on key order (PR #3018 R1).
+ * Within one object, two paths are tried in order (mt#4463):
+ *
+ * 1. **By field name** — `id` holding a UUID beside `shortId` holding a short
+ *    id. This is the canonical Minsky entity shape, and naming the fields makes
+ *    the pairing unambiguous no matter what else the record carries. See
+ *    {@link bindEntityIdsByFieldName}; it is what lets a record with a populated
+ *    `projectId` bind at all.
+ * 2. **By value shape**, when path 1 does not apply — a binding is recorded only
+ *    when the object names EXACTLY ONE entity, one distinct UUID and one
+ *    distinct short id among its own string values. An object carrying a second
+ *    UUID (a foreign key, a nested resource id) yields NOTHING rather than a
+ *    guess, which is what keeps the pairing from depending on key order
+ *    (PR #3018 R1). This path is what resolves INVERTED shapes such as
+ *    `refs_status`, where `id` holds the short id and `uuid` holds the UUID.
  *
  * Across the transcript: if one short id is nonetheless seen bound to two
  * different UUIDs, the binding is DROPPED.
@@ -1368,15 +1608,36 @@ export function collectShortIdBindings(lines: TranscriptLine[]): Map<string, str
     // Distinctness (not raw count) is what the rule needs, because a legitimate
     // record can repeat one value across fields — `refs_status` emits the same
     // short id as both `ref` and `id` on every row.
-    const uuids = new Set<string>();
-    const shortIds = new Set<string>();
-    for (const value of Object.values(node as Record<string, unknown>)) {
-      if (typeof value !== "string") continue;
-      if (BINDING_UUID_RE.test(value)) uuids.add(value.toLowerCase());
-      else if (BINDING_SHORT_ID_RE.test(value)) shortIds.add(value.toLowerCase());
+    // mt#4463: try the FIELD-NAME pairing first. It answers the question the
+    // value-shape rule below has to refuse — which UUID is this record's own —
+    // so a canonical record carrying `projectId` beside `id` binds instead of
+    // yielding nothing. Falls through to the value rule for inverted shapes.
+    const byFieldName = bindEntityIdsByFieldName(node as Record<string, unknown>);
+
+    // A declared-kind mismatch refuses the OBJECT, not just the field-name path
+    // — falling through would let the value rule re-bind the rejected pairing.
+    // Recursion continues, so a nested object can still contribute.
+    if (byFieldName.outcome === "mismatch") {
+      for (const value of Object.values(node as Record<string, unknown>)) visit(value);
+      return;
     }
-    const uuid = uuids.size === 1 ? [...uuids][0] : undefined;
-    const shortId = shortIds.size === 1 ? [...shortIds][0] : undefined;
+
+    let uuid: string | undefined;
+    let shortId: string | undefined;
+    if (byFieldName.outcome === "bound") {
+      uuid = byFieldName.uuid;
+      shortId = byFieldName.shortId;
+    } else {
+      const uuids = new Set<string>();
+      const shortIds = new Set<string>();
+      for (const value of Object.values(node as Record<string, unknown>)) {
+        if (typeof value !== "string") continue;
+        if (UUID_RE.test(value)) uuids.add(value.toLowerCase());
+        else if (BINDING_SHORT_ID_RE.test(value)) shortIds.add(value.toLowerCase());
+      }
+      uuid = uuids.size === 1 ? [...uuids][0] : undefined;
+      shortId = shortIds.size === 1 ? [...shortIds][0] : undefined;
+    }
     if (uuid !== undefined && shortId !== undefined) {
       const existing = bindings.get(shortId);
       if (existing !== undefined && existing !== uuid) {

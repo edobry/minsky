@@ -42,14 +42,19 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
+import {
+  describeProviderResolutionFailure,
+  ensureHookDomainBootstrap,
+  escapeLike,
+} from "./domain-bootstrap";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
-import { CANARY_MODE_ENV, findRepoRoot, DEFAULT_FS, execWithPath } from "./types";
+import { CANARY_MODE_ENV, findRepoRoot, DEFAULT_FS, readBranchDiff } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { extractChangedOutputLabels, MAX_LABELS } from "./output-label-tokens";
 import type { ChangedOutputLabel } from "./output-label-tokens";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Overall sweep deadline.
@@ -93,11 +98,6 @@ export interface SweepResult {
   readonly labelsTried: ChangedOutputLabel[];
   readonly labelsDroppedAsUbiquitous: string[];
   readonly failed?: string;
-}
-
-/** LIKE metacharacters must be escaped or a label containing `_` over-matches. */
-export function escapeLike(token: string): string {
-  return token.replace(/([\\%_])/g, "\\$1");
 }
 
 /** The line containing the label — the evidence a reader needs to judge it. */
@@ -366,7 +366,7 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_STALE_SIGNAL_SWEEP";
 
 function isOverridden(): boolean {
   const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /**
@@ -385,7 +385,7 @@ export async function run(
   if (isOverridden()) return null;
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
   };
 
@@ -459,24 +459,4 @@ export async function run(
       })),
     },
   };
-}
-
-/**
- * The branch's diff against its merge-base with main.
- *
- * `main...HEAD` (three dots) and not `main..HEAD`: the two-dot form re-reports
- * every change main has made since the branch diverged, which would make the
- * sweep fire on labels this PR never touched.
- */
-function readBranchDiff(repoRoot: string): { text: string; failed?: string } {
-  const res = execWithPath(["git", "diff", "main...HEAD"], { cwd: repoRoot, timeout: 10_000 });
-  if (res.timedOut) return { text: "", failed: "git diff timed out" };
-  if (res.exitCode !== 0) {
-    // git's stderr on a failed `diff` is ASCII diagnostic text (ref names,
-    // "unknown revision"), and this only ever reaches a calibration record.
-    // eslint-disable-next-line custom/no-unsafe-string-truncation -- known-ASCII, see above
-    const detail = res.stderr.trim().slice(0, 200);
-    return { text: "", failed: `git diff exited ${res.exitCode}: ${detail}` };
-  }
-  return { text: res.stdout };
 }

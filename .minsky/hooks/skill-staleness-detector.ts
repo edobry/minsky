@@ -37,7 +37,7 @@
 // @see feedback_skill_copy_staleness_in_running_sessions — bridge memory
 // @see memory record b0b056f8-7fb8-493d-8cda-0945488b086d — synthesis frame
 
-import { readInput, writeOutput, findRepoRoot } from "./types";
+import { readInput, writeOutput, findRepoRoot, encodeProjectDir } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   appendFileSync,
@@ -53,6 +53,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -255,17 +256,6 @@ function walkInto(
 // ---------------------------------------------------------------------------
 // Baseline storage
 // ---------------------------------------------------------------------------
-
-/**
- * Encode a project directory path into a stable directory name. Mirrors the
- * Claude Code harness convention (replace `/` with `-`) so multiple hooks
- * keying off the same project share a consistent encoding.
- *
- * Exported for tests.
- */
-export function encodeProjectDir(absPath: string): string {
-  return absPath.replace(/[/\\]/g, "-").replace(/^-/, "");
-}
 
 /**
  * Resolve the per-session baseline file path under `~/.claude/skill-staleness/`.
@@ -507,8 +497,7 @@ export function decideAndUpdate(args: {
 
   // Opt-out: short-circuit before touching filesystem. Truthy = "1", "true",
   // "yes" (case-insensitive). Empty / unset / "0" / "false" = opt in.
-  const optOut = (args.env[OPT_OUT_ENV] ?? "").toLowerCase();
-  if (optOut === "1" || optOut === "true" || optOut === "yes") {
+  if (isTruthyEnvValue(args.env[OPT_OUT_ENV])) {
     return {
       injection: null,
       newBaseline: null,

@@ -13,6 +13,7 @@
  *   (or) bun test --preload ./tests/dom-setup.ts --preload ./tests/setup.ts
  *        --timeout=15000 src/cockpit/web/pages/ConversationPage.test.tsx
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -76,14 +77,8 @@ afterEach(() => {
 // Test helpers
 // ---------------------------------------------------------------------------
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-}
-
 function renderConversationPage(conversationId: string) {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0 });
   return render(
     <MemoryRouter initialEntries={[`/conversation/${conversationId}`]}>
       <QueryClientProvider client={queryClient}>
@@ -115,10 +110,10 @@ function mockFetches(conversationId: string, opts: { overviewLabel?: string } = 
     const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
     if (pathname === "/api/cockpit/context-inspector/snapshot") {
       return Promise.resolve(
-        new Response(
-          JSON.stringify({ agentSessionId: conversationId, blocks: [] }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
+        new Response(JSON.stringify({ agentSessionId: conversationId, blocks: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
       );
     }
     if (
@@ -159,13 +154,15 @@ describe("ConversationPage — unresolvable id tab hygiene (mt#2769)", () => {
     const conversationId = "mt2769-not-found-test";
     localStorage.removeItem("cockpit.tabs.v1");
     globalThis.fetch = mock(() =>
-      Promise.resolve(new Response(JSON.stringify({ error: { code: "session_not_found" } }), {
-        status: 404,
-        headers: { "Content-Type": "application/json" },
-      }))
+      Promise.resolve(
+        new Response(JSON.stringify({ error: { code: "session_not_found" } }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
     ) as unknown as typeof globalThis.fetch;
 
-    const queryClient = createTestQueryClient();
+    const queryClient = createTestQueryClient({ gcTime: 0 });
     const { getByText, getByTitle } = render(
       <MemoryRouter initialEntries={[`/conversation/${conversationId}`]}>
         <QueryClientProvider client={queryClient}>

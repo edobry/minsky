@@ -50,9 +50,8 @@
  *
  * `resolveToolMapping` below is the versioned adapter contract: an explicit
  * seed registry (keyed by BARE tool name, same normalization convention as
- * the cockpit's `tool-name.ts` `parseToolName` — reimplemented locally here
- * rather than imported, since `packages/domain` must not depend on the
- * `src/cockpit/web` frontend bundle), a generic name/server pattern fallback,
+ * the cockpit's `tool-name.ts` `parseToolName`; this module imports the domain
+ * package's own `parseToolName` from `tool-call-projection-fields.ts`), a generic name/server pattern fallback,
  * and a TOTAL fallback (`execute` + `unmapped: true`) that never drops an
  * event. `computeAdapterCoverage` reports the fraction of tool-call events
  * that avoided the total fallback (mt#3157 SC 2's coverage metric).
@@ -75,6 +74,7 @@ import {
   type EventVerb,
   type SemanticEvent,
 } from "./event-schema";
+import { parseToolName } from "./tool-call-projection-fields";
 
 // ── Adapter contract version ──────────────────────────────────────────────────
 
@@ -240,23 +240,6 @@ function resultContentText(content: unknown): string {
       .join("\n");
   }
   return "";
-}
-
-// ── Tool-name normalization (local reimplementation — see module doc) ───────
-
-interface ParsedToolName {
-  server: string | null;
-  name: string;
-}
-
-const MCP_NAME_RE = /^mcp__(.+?)__(.+)$/;
-
-function parseToolNameLocal(raw: string): ParsedToolName {
-  const m = MCP_NAME_RE.exec(raw);
-  if (m && m[1] !== undefined && m[2] !== undefined) {
-    return { server: m[1], name: m[2] };
-  }
-  return { server: null, name: raw };
 }
 
 // ── Target extraction ─────────────────────────────────────────────────────────
@@ -565,7 +548,7 @@ function inferVerbFromName(bareName: string): EventVerb | null {
 }
 
 function inferGenericMapping(rawName: string): ToolMapping | null {
-  const { server, name } = parseToolNameLocal(rawName);
+  const { server, name } = parseToolName(rawName);
   const verb = inferVerbFromName(name);
   if (!verb) return null;
   const realm = inferRealmFromServer(server, name) ?? "minsky-substrate";
@@ -576,7 +559,7 @@ function inferGenericMapping(rawName: string): ToolMapping | null {
 const FALLBACK_MAPPING: ToolMapping = { verb: "execute", realm: "unknown" };
 
 function resolveToolMapping(rawName: string): { mapping: ToolMapping; unmapped: boolean } {
-  const { name } = parseToolNameLocal(rawName);
+  const { name } = parseToolName(rawName);
   const explicit = EXPLICIT_TOOL_REGISTRY[name];
   if (explicit) return { mapping: explicit, unmapped: false };
   const inferred = inferGenericMapping(rawName);
@@ -593,7 +576,7 @@ function extractTargets(
 ): EventTarget[] {
   const extracted = mapping.extractTarget ? mapping.extractTarget(input, result, context) : null;
   if (!extracted) {
-    const { name } = parseToolNameLocal(rawName);
+    const { name } = parseToolName(rawName);
     return [{ realm: mapping.realm, id: `${mapping.realm}:${name}` }];
   }
   const list = Array.isArray(extracted) ? extracted : [extracted];

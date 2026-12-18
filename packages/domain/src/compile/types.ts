@@ -46,6 +46,48 @@ export interface MinskyCompileResult {
   /** Names of definitions skipped (e.g. validation failure) */
   definitionsSkipped: string[];
   /**
+   * Human-readable reason per skip, in the same order the skips occurred (mt#3119).
+   *
+   * `definitionsSkipped` carries NAMES, which makes a skip countable but not diagnosable — and
+   * the reasons already exist: every skip site builds a message and hands it to `SkipLogFn`.
+   * That sink defaults to `log.warn`, which the CLI discards (`resolveDiagnosticSink` returns
+   * `"discard"` for a `one-shot-command`, and `src/cli.ts` declares that role), so the reason
+   * was written and thrown away on every real invocation.
+   *
+   * Carried on the RESULT rather than fixed by re-pointing the default sink, deliberately:
+   * `log.cli` writes to the command's own stdout, which is correct for the CLI and wrong for a
+   * stdio-transport MCP process. Returning the reasons lets each renderer decide, and a caller
+   * that forgets to print them still gets `definitionsSkipped`.
+   */
+  skipReasons?: string[];
+  /**
+   * Monolithic outputs this run REFUSED to write because they are the user's
+   * own file, not Minsky's (mt#4986).
+   *
+   * Distinct from `skipReasons`, which explains why individual RULES were left
+   * out of an output that was still written. This says a whole OUTPUT FILE was
+   * left alone. The path is deliberately absent from `filesWritten` — reporting
+   * a file we declined to write as written is the false-completion class this
+   * task exists in.
+   *
+   * Carried on the result rather than logged, for the same reason `skipReasons`
+   * is (see above): the CLI discards `log.warn`, so a reason written to it is
+   * written and thrown away on every real invocation — and silence here
+   * reproduces the original defect in a quieter form.
+   */
+  skippedForeignOutputs?: { path: string; reason: string }[];
+  /**
+   * Per-file outputs that existed WITHOUT a generation banner and were written
+   * anyway because the run carried `--overwrite` (mt#5065).
+   *
+   * The complement of `skippedForeignOutputs`: that field records a refusal,
+   * this one records a replacement the operator explicitly asked for. Kept
+   * separate from `filesWritten` (where these paths ALSO appear) so a caller
+   * can tell "regenerated our own file" from "replaced someone else's on
+   * request" — the distinction that was invisible before the guard existed.
+   */
+  foreignOverwritten?: string[];
+  /**
    * Dry-run content.
    * - Single-file targets: the full file content.
    * - Multi-file targets: a concatenated summary (for display only).

@@ -812,10 +812,12 @@ and generalized by mt#2445 (which subsumed the recommendation-time-only mt#2494)
 
 When the spec (or amendment) **cites a memory ID, rule section, or doc passage** AND that
 citation is used to justify a **structural choice** (substrate, capability, abstraction
-boundary, "new vs extended pattern"), the agent MUST produce a three-step citation-and-mapping
-protocol BEFORE the structural choice is encoded. This is the factual-content sibling of gate
-(j): gate (j) verifies a categorization _label_ against its defining rule; gate (m) verifies a
-_factual claim_ against its cited source.
+boundary, "new vs extended pattern"), the agent MUST produce the five-step citation-and-mapping
+protocol below — **quote → map → scope-check → subject-check → verdict** — BEFORE the structural
+choice is encoded. This is the factual-content sibling of gate (j): gate (j) verifies a
+categorization _label_ against its defining rule; gate (m) verifies a _factual claim_ against its
+cited source. Gate (j) runs four steps and gate (m) runs five, and the steps they share by name
+are NOT the same checks, so name the gate when citing one.
 
 Rationale: the memory-snippet-conflation pattern. The agent retrieves a source correctly, then
 a salient phrase in it becomes the anchor for the rendering while adjacent qualifying sentences
@@ -828,17 +830,68 @@ and an explicit mapping the agent cannot fluently rationalize past.
 doc passage. If no cited claim drives a structural choice, the criterion passes automatically:
 "(m) No cited factual claim drives a structural choice — criterion passes."
 
-**Required three-step protocol (when triggered):**
+**Required five-step protocol — quote → map → scope-check → subject-check → verdict (when
+triggered):**
 
 1. **Verbatim quote** of the cited text — copied exactly from the source (`memory_get`, the
    rule file, the doc), not paraphrased. Paraphrase is where conflation re-enters.
 2. **Explicit mapping** of how the structural choice follows from the quote — one-to-one: what
    the quote actually says vs. what the spec asserts it supports. Name any gap.
-3. **Verdict:** "claim supported" / "claim not supported" / "claim ambiguous". If ambiguous or
+3. **Scope conditions — ENUMERATE them from the quote, then state whether each HOLDS.** Re-read
+   the text you transcribed in step 1 and LIST every condition it attaches to the figure or
+   fact: a payload size, a sample population, a version, a date, an environment, a hardware or
+   plan tier, a unit. Then, for each, say whether that condition obtains in the case at hand.
+   **"Does not hold" and "unknown" are BOTH `claim not supported`** — an unchecked condition is
+   not a satisfied one. If the quote carries none, write "no scope conditions in the quote";
+   that sentence is the discharge FOR THIS STEP ONLY, and it costs one line. **It discharges
+   nothing about step 4.** A quote with no conditions has told you what it does not QUALIFY; it
+   has told you nothing about what it is ABOUT, and the two are answered independently — the
+   quotes that reach step 4 and fail there are precisely the ones with nothing to enumerate here
+   (mt#4918).
+
+   **This is an enumeration over text you already have, not a judgment about which parts of the
+   quote look unusual.** That distinction is the entire step. The originating failure was a
+   conscientious agent transcribing `(~2KB each)` into its own audit and reading straight past
+   it, so any wording that depends on the qualifier STANDING OUT reproduces the failure it is
+   meant to prevent. Listing is mechanical; noticing is not, and noticing is what failed.
+
+   **Expect the arithmetic to feel like the hard part — it is not.** A figure that survives
+   careful, deliberately conservative arithmetic is precisely this step's target: the number is
+   correct about the population it was measured over and silent about yours. Same root as
+   `claim-confidence.mdc`'s pooled-population and regime-boundary cases (mem#1247, mem#1105);
+   all three produce an arithmetically correct number with no error to notice.
+
+   **Corollary for a DERIVED figure.** When the quote states a rate or latency and the spec
+   derives a DURATION or a TOTAL from it, the derivation inherits every condition on the rate —
+   and ages differently from it. The call COUNT is fixed by the code; the time per call is a
+   property of the payloads, and payloads grow. Re-measure before deriving a duration from a
+   cited latency.
+4. **Subject — name the question the cited text was WRITTEN TO ANSWER, name the question the
+   CLAIM answers, and state whether the first covers the second.** Three lines, in that order:
+   (a) the source's own question — set by its author's documentation goal, never by yours;
+   (b) the claim's question; (c) "covers" or "does not cover". A mismatch is `claim not
+   supported`, exactly as an unmet condition in step 3 is. Steps 1-3 cannot reach this: a quote
+   can be verbatim, primary-source, true, on-topic, and carry NO conditions to enumerate, and
+   still be about a narrower question than the one resting on it. Step 3 catches "the quote says
+   more than you noticed"; this step catches "the quote is about less than you asked" — opposite
+   directions, and neither catches the other.
+
+   **The primary source is set by the CLAIM'S kind, not by the citation's provenance.** For a
+   claim about the integration cost, effort, size, "drop-in"-ness, or runtime behaviour of a
+   third-party package, the shipped implementation — `node_modules/<pkg>/dist/**`, the code that
+   will actually run — is the primary source, and the vendor's docblock is a derived view of it:
+   prose written to answer "how do I use this?", and systematically silent on what it costs to
+   integrate with YOUR code, because that cost lives in the interaction between their code and
+   yours and no vendor doc is written to address it. So the falsifier for that claim kind is a
+   read of the shipped implementation, not a second docblock — run it before the verdict. Do not
+   record "primary source, verbatim" as though provenance settled coverage: being AT the source
+   is what separates this failure from every channel-fidelity case (a summarizer, a paraphrase, a
+   stale form), and getting closer to the source does not repair it.
+5. **Verdict:** "claim supported" / "claim not supported" / "claim ambiguous". If ambiguous or
    not supported, do not encode the structural choice — surface the gap; file an Ask if the
    source itself is unclear.
 
-A spec that cites a source to justify a structural choice without producing this three-step
+A spec that cites a source to justify a structural choice without producing this five-step
 output fails gate (m) and must not proceed to READY.
 
 **Worked example — mt#1852 / ADR-010 (2026-05-15).** The spec and ADR-010 §Substrate-constraint
@@ -852,15 +905,107 @@ the `project_supabase` memory. Walking gate (m):
    "session-pool mode on the same pooler." Two distinct axes — "session vs transaction pool mode"
    and "pooled vs direct connection" — were collapsed under the salient phrase "no LISTEN/NOTIFY."
    Gap: the spec's "bypass the pooler" is not in the source.
-3. **Verdict:** claim NOT supported. The structural choice as framed does not follow from the
+3. **Scope conditions:** the quote attaches the capability to **session-pool mode**, on **port
+   5432**, on **the same Supavisor**. Does that obtain here? The spec proposes bypassing
+   Supavisor entirely — so no, on the condition that carries the whole claim.
+4. **Subject:** the memory answers "which Supabase connection mode supports LISTEN/NOTIFY?";
+   the claim answers the same question. Covers — this example fails at mapping, not subject.
+5. **Verdict:** claim NOT supported. The structural choice as framed does not follow from the
    citation. Gate (m) blocks; the agent surfaces the gap instead of encoding the wrong framing
    (which is what shipped in ADR-010 commit `af07a249c`, later corrected via mt#1857).
+
+**Worked example — mt#4601 (2026-08-26): the qualifier was INSIDE the quote, and step 2 passed
+anyway.** This is the case step 3 was added for, and it is the harder of the two: mt#1852 above
+fails at MAPPING (the spec asserted something the quote does not say), which a careful reader
+catches. Here the mapping is FAITHFUL and the verdict is still wrong.
+
+Sizing a new sweep's tick timeout, the audit quoted `packages/domain/src/ai/request-resilience.ts`
+verbatim:
+
+> `batch of 20 (~2KB each)  p50 368ms  p90 449ms  max 449ms`
+
+and mapped it: *"2,000 candidates ÷ batch 20 = 100 calls; 100 × 449 ms (the MAX, not the median)
+≈ 45 s. **Verdict: claim supported**, and deliberately computed on the worst-case column so the
+bound is conservative."*
+
+Read against step 2 alone that mapping is sound — the quote says 449 ms per batch, the choice
+used 449 ms per batch, and it deliberately took the worst-case column. **Step 3 is where it
+breaks.** Enumerating the quote's conditions yields one: **`(~2KB each)`**, a payload size. Does
+it hold? The items being embedded are transcript turns, which are far larger — a measured batch
+took **8,054 ms, ~18x**. Condition does not hold → **claim NOT supported**, and the 45 s figure
+must be re-derived rather than used. (Step 4 passes here in one line: the docblock answers "how
+long does an embedding batch take?", which is the claim's question — the failure is a condition,
+not a subject. The next example is the inverse.)
+
+What shipping it would have cost: a 5-minute tick timeout that abandons every full backfill run
+— the exact starvation the task existed to remove, rebuilt through a new mechanism. Typecheck,
+lint, 713 tests, a passing negative control and two reviewer APPROVEs all passed over the wrong
+constant; nothing but a live run the author chose to extend caught it. Note also the **derived
+figure** corollary in step 3: the bad number was a DURATION derived from a cited latency, and
+the source docblock that stated it has been corrected in place
+(`packages/domain/src/transcripts/per-turn-embedding-pipeline.ts`) so the next reader cannot
+derive another one from it.
+
+**Worked example — mt#4608 (2026-09-02): the quote carried NO conditions, was primary-source and
+true, and steps 1-3 passed — step 4 is where it breaks.** Two claims in one session, both mine,
+the second written minutes after correcting the first. Both walk steps 1-3 clean: verbatim from
+the installed `.d.mts`, faithfully mapped, "no scope conditions in the quote".
+
+Instance A, sizing an MCP serving-entry replacement, asserted *"the Express integration is a
+single wrapper call,"* citing `CreateMcpHandlerOptions`' docblock:
+
+> Node frameworks (Express, Fastify, plain `node:http`) wrap the handler once with
+> `toNodeHandler(handler)` from `@modelcontextprotocol/node`.
+
+Step 4: (a) the sentence was written to answer *"how do I adapt this handler to a Node
+framework?"*; (b) the claim answers *"what does this integration cost?"*; (c) does not cover.
+**Claim NOT supported** — and the falsifier sat ~90 lines up in the SAME interface, already read
+into context: `legacy`'s docblock names the sessionful-deployment case and prescribes a dual-path
+router via `isLegacyRequest()`. The claim had already gone into a principal-facing ask.
+
+Instance B, minutes after correcting A, asserted *"stdio is the same shape, smaller,"* citing
+`ServeStdioOptions.legacy`:
+
+> `'serve'` (default) — the connection is pinned to a 2025-era instance from the same factory and
+> served exactly as a hand-wired stdio server serves it today.
+
+Step 4: (a) written to answer *"what goes over the wire under each mode?"*; (b) the claim answers
+*"what happens to the server INSTANCE across the connection's life?"*; (c) does not cover. Running
+the falsifier the step names — the shipped `stdio.mjs`, not another docblock — showed
+`connectInstance` calls `factory({ era })` fresh per invocation and `discardProbeInstance` calls
+`product.close()`, so one connection can construct, close, and reconstruct an instance, colliding
+with three live mechanisms our factory carries. **Claim NOT supported.**
+
+Why B followed A so fast: the correction to A was written as an instance fact ("*that* sentence
+is about Node adaptation") rather than as the class, and an instance-level correction leaves the
+habit intact. Step 4 is the class. The counter-case, so the step does not over-fire: citing
+`legacy`'s docblock for *"the default serves both revisions from one endpoint"* — (a) what the
+default mode does; (b) what the default mode does; (c) covers — passes in one line.
 
 Cross-reference: bridge memory `feedback_memory_snippet_conflation_at_artifact_write_time`
 (id `de54bd12-fa9a-4023-bc34-83a1832aefdb`) is the originating-pattern reference; once this gate
 ships, that memory's job becomes historical record + pointer here. Sibling gates: (j) label
 verification (mt#1820), and the gate-(iv) design-intent-assertion sub-check (mt#1676). The
 runtime-diagnosis sibling surface (citing a stale warning while debugging) is owned by mt#2216.
+
+**Step 3 (scope conditions) provenance: mt#4626**, from the mt#4601 incident above; bridge memory
+**mem#1285**, which retires to historical record now that this step ships. Registered as R22 on
+**mt#2544**, the `family:assertion-without-verification` anchor — the family's other two surfaces
+are mem#1247 (pooled population) and mem#1105 (regime boundary, shipped as mt#4284 into gate (o)
+step 3). Gate (o) step 3 covers the case where the falsifier is a QUERY the pass runs; step 3 here
+covers a CONSTANT cited from source. The two do not overlap, and neither reaches a scope-bound
+figure whose source states no qualifier at all — that residual is unowned and named in mt#4626's
+`## Does NOT cover`.
+
+**Step 4 (subject) provenance: mt#4918**, from the mt#4608 incident above; bridge memory
+**mem#1364**, which retires to historical record now that this step ships. Registered on
+**mt#2544** as the 2026-09-02 surface — the first in that family that is NOT a channel-fidelity
+failure, since the reader was at the source and still wrong. The same axis was found missing from
+gate (o) seven days later (mt#5002, mem#1381) and shipped there as gate (o) step 4 in the same
+task: (m) asks what a QUOTE is about, (o) asks what a PROBE was aimed at. The mechanizable slice —
+a cost/effort claim citing a `node_modules/**` doc in a session that read no implementation file
+from that package — belongs to the `code-mechanism-assertion` detector and is deliberately not
+bundled with the prose step.
 
 #### Gate criterion (n) — External-system integration provisioning enumeration
 
@@ -1005,6 +1150,20 @@ bias, not verification; the missing step is checking whether the failure ACTUALL
 it — run the failing command, read the live health/log signal, trace the actual event sequence — and
 record the observed evidence in the spec.
 
+**The claim has TWO sources and both are in scope (mt#4548).** A causal claim reaches the pass one
+of two ways, and everything below applies to both:
+
+- **INHERITED** — the claim the spec ARRIVED with. This is the case the gate was built for twice,
+  and the one its examples describe.
+- **AUTHORED** — a claim the planning pass writes ITSELF, most often after falsifying the inherited
+  one. Falsifying an inherited diagnosis does not license the replacement you put in its place.
+
+**The authored case is the one that reads as most satisfied.** Falsifying an inherited claim IS this
+gate working, and the pass has just done real measurement to earn the replacement — so the fresh
+claim inherits the credibility of the work that produced it. The stronger the pass, the larger the
+hole: a pass that merely accepted its spec leaves nothing new unverified, and a pass that overturned
+it leaves a brand-new cause with no gate behind it.
+
 **Why this gate exists (and why it was re-added).** It originally shipped as gate (l)
 "problem-statement verification" via mt#2091 / PR #1272 (2026-05-24), after mt#2083 shipped three
 fixes for a reviewer-timeout "problem" that production logs showed never happened (both timeouts
@@ -1020,9 +1179,16 @@ would have falsified it immediately.
 phrases: "X fails/throws/crashes/times out because Y", "the parser doesn't handle Q", "users see Y
 when Z", "the config doesn't support W", "the mechanism degrades under V", or any "reproduced" /
 "definitive diagnosis" claim whose evidence is a SIMULATION rather than an observation of the actual
-failing context. If the spec makes no runtime causal claim (a pure refactor, a docs edit, a
-greenfield feature with no "X is broken" premise), it passes automatically. State that explicitly:
-"(o) No runtime causal claim to verify — criterion passes."
+failing context. **It fires the same way on a claim the PASS authors** — if you falsify the spec's
+premise and write a replacement cause, that replacement is a runtime causal claim and re-triggers
+this gate on itself. If the spec makes no runtime causal claim AND the pass authors none (a pure
+refactor, a docs edit, a greenfield feature with no "X is broken" premise), it passes automatically.
+State that explicitly: "(o) No runtime causal claim to verify — criterion passes."
+
+**No over-fire on the ordinary case.** A pass that reproduces an inherited claim and proposes a fix
+for THAT reproduced cause passes cleanly — the cause was verified, so naming a fix is exactly what
+the gate wants. This amendment adds a requirement only where a cause is relied on WITHOUT having
+been reproduced; it is not a license to object to every plan (ADR-032).
 
 **Required when triggered.** Reproduce the asserted failure against the real system and record the
 observed evidence in the spec's `## Context` (or a `## Diagnosis` section):
@@ -1053,25 +1219,124 @@ observed evidence in the spec's `## Context` (or a `## Diagnosis` section):
    already written down two paragraphs above the percentiles: 15 of 25 timeout-carrying reviews
    fell on a single day. The clustering was measured, recorded, and then not applied to the choice
    of window — which is why this is a step rather than a caution.)
-4. **Record the observed result** — pass/fail, exit code, the live signal — as the evidence the fix
-   rests on. If the observed behavior contradicts the spec's claim, the problem statement is wrong:
+4. **When the claim names an ENTITY, the falsifier's SUBJECT is that entity — say which one you
+   aimed at and how you chose it.** Step 2 in its entity-shaped form (mt#4918; the QUOTE-shaped
+   form is gate (m) step 4). A causal claim usually names a specific service, queue, consumer,
+   owner, table, or process — and the probe you run takes that name as an ARGUMENT you typed.
+   Write down (a) the entity the probe was aimed at, and (b) how it was established: COMPUTED by
+   a function the system exports for exactly that attribution, or HAND-PICKED from a semantic
+   reading of "who consumes this?". **When the machinery exports a function that computes
+   entities of that type — the tell is a module the spec already cites by path, carrying an
+   export whose return type names the thing you are about to guess — run it and compare before
+   accepting any reproduction.** Your reading of "who consumes this?" is a hypothesis about that
+   function, not a substitute for it. A mismatch is `cause NOT reproduced`, whatever the probe
+   against the hand-picked entity returned. No such function → record "entity inferred" and
+   prefer a falsifier that does not depend on the guess.
+
+   **This survives every check steps 1-3 impose, which is why it is a step.** The probe can fail
+   (mem#704's shape does not apply), it is not a simulation, it runs against production, and its
+   population is the right one — and it still answers a question about the wrong subject. A
+   failing probe carries no marker distinguishing "the mechanism is broken" from "you named the
+   wrong entity": its output is TRUE about its argument and SILENT about the question. Membership
+   is not attribution — `isX(file) → true` says the file is in the set, not which member of the
+   set it maps to (mem#1381).
+   (mt#5002, 2026-09-09: the spec asserted *"the only service consuming the file is the cockpit,
+   and the cockpit has no main-push deploy"*, so a post-merge verification was unsatisfiable. The
+   pass ran `isDeploySurfaceFile("src/generated/interceptor-catalog.json")` → `true` and read the
+   cockpit workflow's path filter — both correct — and recorded **"Cause REPRODUCED"**; the task
+   went READY. `findAffectedServices([that file], …)` — exported from the SAME module the spec
+   cited by path, one export over from the predicate the pass had already imported — returns
+   `["minsky-mcp"]`, which deploys on every push to main. The claim was a conjunction; the
+   checkable conjunct was checked and the conjunction was recorded as reproduced. The name
+   `cockpit` appeared in the title, the summary, the acceptance test and the reproduction
+   command, and nobody compared it against the function that computes it. The deterministic half
+   of the containment — the post-merge reminder now NAMES the computed services instead of saying
+   "the affected service(s)" — shipped as mt#5002 itself; this step is the prose half, paired
+   with it rather than standing in for it.)
+5. **Record the observed result** — pass/fail, exit code, the live signal — as the evidence the fix
+   rests on, together with the entity it was observed on and how that entity was established
+   (step 4). If the observed behavior contradicts the spec's claim, the problem statement is wrong:
    surface the gap and re-scope BEFORE designing a fix.
+
+**Discharging an AUTHORED claim — pick one, and it cannot be neither (mt#4548).** The inherited case
+is discharged by reproducing the claim. An authored claim admits a second, cheaper discharge,
+because the pass may legitimately not know the cause yet:
+
+1. **Run the cause's own falsifier in this pass** — the same steps 1-5 above, applied to the claim
+   you just wrote. Then the Scope may name a specific fix.
+2. **Write the Scope to FINDING the cause, not to a named fix** — the honest option when the
+   falsifier is implementation work. The Scope says "identify the divergence"; it does not say
+   "source the key from X".
+
+**Not both-and-neither.** Labelling the cause unproven AND writing the Scope to a fix derived from
+it is the failure mode, not a compromise between the two. The hedge does not make the commitment
+provisional — it just puts the contradiction in two different sections where nothing compares them.
+
+**The artifact-level tell, which you can check by reading your own draft.** Before promoting to
+READY, grep the spec you are about to pass for a hedge — `not yet proven`, `unverified`,
+`hypothesis`, `localized`, `the implementation's first question` — and then read what `## Scope`,
+`## Success Criteria`, and every other gate's verdict actually commit to. **A cause hedged in one
+section and relied on in another is a gate-(o) failure**, and it is visible without running
+anything. This is the residue the originating incident left behind: one paragraph said "not yet
+proven", the Scope named the fix, and gate (p) recorded "EXTEND" on that basis. Nothing in the pass
+compared the three.
+
+**Audit-output requirement.** Gate (o)'s entry must say WHICH claim was reproduced — the symptom or
+the cause — and must not report the first as though it covered the second. A pass that measured a
+defect's RATE has reproduced the symptom; a pass that measured WHY has reproduced the cause. Write
+the verdict so a reader can tell them apart, e.g. *"symptom reproduced (5-9% hit rate, live logs);
+cause AUTHORED this pass and NOT reproduced — Scope written to finding it."* The originating
+incident's entry was accurate about the symptom and silent about the distinction, which is what let
+it read as full verification. **The entry must also say WHICH ENTITY the falsifier was aimed at
+and how that entity was established** (step 4) — e.g. *"aimed at `minsky-mcp`, computed by
+`findAffectedServices`"* or *"aimed at `cockpit`, inferred from its two importers; no attribution
+function found"*. mt#5002's entry named neither, which is what let a reproduction against the
+wrong service read as a reproduction of the cause.
 
 **Rigor-theater callout.** A confident "Diagnosis (definitive — reproduced)" section is exactly the
 shape that invites inheritance without re-verification. Treat a spec's own diagnosis as a HYPOTHESIS
-to reproduce, not a settled premise — especially a spec you did not author, or authored in a prior
-session.
+to reproduce, not a settled premise — and note that **a diagnosis you authored MINUTES ago in this
+same pass is the hardest case, not the safest one.** Per mem#736, self-authorship is an AGGRAVATING
+factor: what you retain is the intent that produced the claim, while the divergence lives in the
+specifics. An inherited diagnosis at least arrives looking like someone else's assertion; your own
+arrives already believed.
 
 **Disambiguation from adjacent gates.** Gate (m) verifies a spec's cited MEMORY/RULE/DOC claim
 against its source; gate (o) verifies a spec's asserted RUNTIME-BEHAVIOR claim against the live
 system. Premise-audit check (i) asks whether the parent investigation leaves premises open; gate (o)
 is the stronger, action-forcing requirement to REPRODUCE a runtime claim before building on it.
+Both gates carry a SUBJECT step at step 4 (mt#4918): (m) asks what question the cited TEXT was
+written to answer, (o) asks which ENTITY the PROBE was aimed at — the same axis over two evidence
+kinds, and one that neither gate's earlier steps reach, which is why it was missing from both.
+
+**Originating incident for the AUTHORED half — mt#4407 (2026-08-25).** A pass falsified the spec's
+inherited premise with real measurements (a dedup mechanism the spec called unbuilt had shipped
+three weeks earlier; its hit rate was 5-9% across every denominator tried), then authored a cause:
+*the two guards hash different derivations of the last assistant message.* One paragraph labelled it
+"Localized, not yet proven — this is the implementation's first question." The `## Scope`, written
+minutes later, committed to *"sourcing the sibling's key text from ADR-031's recorded
+`last_assistant_message`"*, and gate (p)'s verdict recorded "EXTEND — the repair applies ADR-031's
+own sub-operation (2)." The task went READY on that basis. At implementation the cause was false —
+reconstructing the turn from real transcripts reproduced the other guard's key **exactly, 6 of 6** —
+and two further hypotheses fell the same way. Gate (o) had reported a pass, correctly by its own
+text, because the claim it was pointed at WAS reproduced. **Recurrence-after-DONE against mt#2964**,
+whose restore was faithful to what mt#2445 deleted; the authored half was never in scope either
+time, because the gate was built twice from inherited-claim incidents and its text encodes that
+origin. Note the eventual toll on that one task: **five causal hypotheses, four dead**, and a fix
+proposed on an untested mechanism twice.
 
 Cross-references: mt#2091 / PR #1272 (original gate); mt#2083 (originating incident); mt#2445 (the
 letter-(l) reuse that clobbered it); mt#2958 (the recurrence that surfaced the loss); mt#2964 (this
-restore + the append-only convention above); memories `d77d2bd4` (problem-statement verification),
-`dc9f7ad8` (the mt#2958 retro), `7c83fed0` ("reproduce error before theorizing"), `8814a2e1`
-(verify diagnostic tools before building theories).
+restore + the append-only convention above); **mt#4548** (this authored-claim amendment); **mt#4407**
+(its originating incident); memories `d77d2bd4` (problem-statement verification), `dc9f7ad8` (the
+mt#2958 retro), `7c83fed0` ("reproduce error before theorizing"), `8814a2e1` (verify diagnostic
+tools before building theories), **mem#1253** (the bridge memory this amendment retires to
+historical record), **mem#736** (self-authorship is an aggravating factor). Sibling surfaces:
+**mt#4241** (the `code-mechanism-assertion` detector's `write-echo-backed` leg suppressing a claim
+the agent just wrote) and **mt#4301** (mechanizing `/create-task` §2c's causal-claim check at
+`tasks_create`) — same root, different surfaces. The narrower mechanizable slice of THIS gate — a
+hedge marker whose Scope names a derived fix — belongs to **mt#2755**, and must be added only AFTER
+this amendment, so what gets mechanized is the corrected gate rather than the inherited-only scope.
 
 #### Gate criterion (p) — First-party decision-record check
 
@@ -1375,8 +1640,8 @@ conversations, all of them this skill's gate reports).
 ## Gap Report (PLANNING — not yet READY)
 
 ### Blocking gaps
-- [criterion letter] [operator-actionable | self-resolving] <description of gap>
-- [criterion letter] [operator-actionable | self-resolving] <description of gap>
+- [criterion letter] [agent-actionable | operator-actionable | self-resolving] <description of gap>
+- [criterion letter] [agent-actionable | operator-actionable | self-resolving] <description of gap>
 
 ### Required actions before READY
 1. <concrete action the user or agent must take>
@@ -1387,6 +1652,35 @@ To re-run the gate after fixes: `/plan-task <task-id>`
 Step 2 item 6. If you are appending a LATER list, that is fine and expected; do not renumber
 this one.)
 ```
+
+   **If gate (o) is one of the failing criteria, ALSO write the falsified banner (mt#4561).**
+   A gate-(o) failure means the spec's asserted cause did NOT reproduce — the premise under the
+   whole task is dead. Recorded only as gap-report prose, nothing downstream can read it: a
+   repo-wide grep for a consumer of `## Gap Report` returns zero. The task keeps whatever active
+   status it had, and a later agent reads the status as availability while the body says the
+   premise is gone. That is the mt#3473 / ask#10163 failure, where a measured-and-killed pilot led
+   a principal-facing ask as its top option.
+
+   So EMIT the verdict rather than leaving it to be inferred. Prepend to the spec, **above
+   `## Summary`** — the position is what the reader lands on and what the check keys off:
+
+```
+> **PROBLEM STATEMENT FALSIFIED — YYYY-MM-DD.** Gate (o) did not reproduce the cause this spec
+> asserts. Evidence: `## Gap Report (PLANNING — not yet READY)`. Do not implement or recommend
+> this task until the problem statement is re-established.
+```
+
+   `PROBLEM STATEMENT FALSIFIED` is a literal token, defined once in
+   `.minsky/hooks/check-task-spec-read.ts` as `FALSIFIED_BANNER_TOKEN` and matched from there —
+   do not paraphrase it, and do not move it below a heading. Its position is load-bearing: the
+   check honours the banner ONLY in the top block, which is what keeps a spec that DISCUSSES
+   another task's falsification from firing. That leg advises (never denies) when an ask names a
+   task whose spec you have read and which carries this banner.
+
+   **Do NOT try to write this banner by inferring a verdict from prose later.** Reading the
+   verdict back out was measured over 897 active specs and rejected — a fixed phrase set fires on
+   94 with roughly one true positive, and 32 of those name a DIFFERENT task. The banner works
+   only because the step that already KNOWS the verdict writes it.
 
 4. **If any blocking gap requires a principal-owned decision** (a scope choice, a naming
    call, a framework selection, an architectural fork the user reserves) — route it through
@@ -1404,15 +1698,26 @@ this one.)
    is queued for them.
 
 6. **Classify every blocking gap before you end the turn — the ending depends on it.**
-   Each gap is one of two kinds, and the gap report records which (the marker in the template
+   Each gap is one of THREE kinds, and the gap report records which (the marker in the template
    above):
 
-   - **operator-actionable** — a human has to act: a missing spec section, an unanswered design
-     question, a scope or naming decision. Nothing resolves this but the principal.
+   - **agent-actionable** — YOU can discharge it, here, in this turn. A stale spec reference, a
+     criterion grounded in something that does not exist, an unreconciled overlap with another
+     task, a fix-shape call that names no reserved category. **This is the largest bucket and it
+     was missing until mt#4694** — see the counter-example below for what its absence costs.
+   - **operator-actionable** — a human has to act. **Positive citation required, exactly as a HALT
+     requires one** (mt#3596): name which category from `principal-context.mdc §Decisions Eugene
+     reserves` applies, OR quote the principal's words deferring this specific step. A gap that
+     can cite neither is **not** operator-actionable — it is agent-actionable, and the label is
+     the only thing standing between you and doing it.
    - **self-resolving** — an external condition clears it on its own, with no operator
      involvement: an open PR merging, a CI run finishing, a deploy completing, a rate-limit
      window resetting. Gate (g) hits are USUALLY this kind, because the usual blocker is
      someone else's in-flight PR.
+
+   **The citation requirement on the middle bucket is load-bearing, not tidiness.** Without it the
+   third bucket is optional, and `operator-actionable` stays the path of least resistance for
+   anything that is merely unresolved — which is exactly how the failure below happened.
 
    Then:
 
@@ -1446,9 +1751,18 @@ this one.)
      closing sentence promise only what the unconditional mechanism delivers — and note that a
      watch is invisible to the principal from the moment it is armed (`pr_watch_list` is its
      only reader), so "I've armed a watch" asks them to trust something they cannot see.
-   - **Any gap operator-actionable → the turn ends on the human, as above** — but say which half
-     is which, so the principal is not left tracking the self-resolving ones. Arm the watcher for
-     those anyway.
+   - **Any gap agent-actionable → do NOT stop. Discharge it in THIS turn, then report what you
+     did.** This is the same refusal-to-hand-over the self-resolving branch makes, applied to work
+     that is yours rather than to a wait that is nobody's. Repair the stale ref, write the missing
+     criterion, do the reconciliation, make the call. A gap you can fix and instead describe is the
+     `work-completion.mdc §Never notice an issue without acting on it` failure, arriving through a
+     checklist rather than through prose. If discharging it changes what the task needs, re-run the
+     gate on the repaired spec rather than ending on a report about it.
+   - **Any gap operator-actionable → the turn ends on the human, as above** — but ONLY once its
+     citation holds (see the definition above), and say which kind is which so the principal is not
+     left tracking the other two. Discharge the agent-actionable ones and arm the watcher for the
+     self-resolving ones BEFORE you end; a turn that stops on one operator gap while leaving three
+     of its own undone has handed over a report, not a decision.
 
    **Why this step exists.** `work-completion.mdc §External self-resolving waits` already
    required the watcher, was always-loaded, and lost anyway — because this branch used to end
@@ -1457,6 +1771,33 @@ this one.)
    ended with "once PR #3039 merges, re-running the gate on mt#4183 picks it up"; no watcher was
    armed, and the operator prompted to resume ~80 minutes later with the PR still open. This is a
    recurrence AFTER mt#2956 shipped that rule — see mem#641 R2.
+
+   **Worked counter-example — what the missing third bucket cost (mt#4694, 2026-08-27).** A
+   `/plan-task mt#3831` run failed its gate on four blocking gaps and labelled every one of them
+   `[operator-actionable]`. Re-read against what that label asserts:
+
+   | Gap | Labelled | Actually |
+   | --- | --- | --- |
+   | the proposed fix deviates from ADR-024 | operator-actionable | **agent's** — the same pass had established no reserved category was nameable |
+   | unreconciled overlap with a sibling task | operator-actionable | **agent's** — the pass then did half of it unprompted |
+   | a criterion grounded in a corpus that does not exist | operator-actionable | **agent's** — a spec repair |
+   | a criterion written against a CLOSED task | operator-actionable | **agent's** — fixed in the same turn, by the same pass that labelled it operator-actionable |
+
+   Three of four mislabelled, and the fourth was FIXED by the agent while still carrying the label
+   that says a human has to act. The turn then ended per the routing above. The principal prompted
+   twice — *"Can we keep going?"*, then *"why did you stop?"*
+
+   **The mislabel was not carelessness, and that is the whole reason this bucket exists.** With
+   only two options offered, `self-resolving` is plainly wrong for a gap no external event clears,
+   so an agent answering honestly picks the nearer of two wrong labels — and `operator-actionable`
+   routes the turn to the human on its own authority. The step PRODUCED the stop rather than
+   permitting it. A second, independent instance is on record in the opposite direction: mt#4506's
+   gap report labels a subsume-or-coordinate decision `[self-resolving]`, which no external event
+   clears either. Two passes, two mislabels, opposite directions, one missing option.
+
+   Note where this sits relative to mt#3596: that task closed the RATIONALE path into an
+   unwarranted stop — a halt must now name a reserved category. This closes the LABEL path into the
+   same stop, which asserts no category at all and so had nothing for a citation test to catch.
 
 **Example (h) failure.** For a task that renames a config key (e.g., `sessionDbPath` →
 `sessiondb.path`) whose spec says "Sole consumer is `~/.config/minsky/config.yaml`":
@@ -1532,7 +1873,7 @@ To re-run the gate after fixes: `/plan-task mt#XXXX`
 
 **Example (m) failure.** For a task whose spec cites the `project_supabase` memory to justify
 a "dedicated direct Postgres connection bypassing Supavisor's transaction pooler" without
-producing the three-step citation-and-mapping protocol:
+producing the five-step citation-and-mapping protocol:
 
 ```
 ## Gap Report for mt#1852 (PLANNING — not yet READY)
@@ -1546,8 +1887,10 @@ producing the three-step citation-and-mapping protocol:
   salient phrase "no LISTEN/NOTIFY." Verdict: claim NOT supported.
 
 ### Required actions before READY
-1. Produce the three-step protocol: verbatim-quote `project_supabase`, map the substrate choice
-   to the quote, state the verdict.
+1. Produce the five-step protocol: verbatim-quote `project_supabase`, map the substrate choice
+   to the quote, enumerate the quote's scope conditions and state whether each holds, name the
+   question the memory was written to answer and whether it covers the claim's, then state the
+   verdict.
 2. Re-frame the substrate decision to match the source (session-pool mode on the same pooler),
    or cite a different source that actually supports the direct-connection bypass.
 

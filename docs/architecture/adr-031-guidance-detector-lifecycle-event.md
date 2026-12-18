@@ -4,14 +4,14 @@
 
 **Accepted** (2026-07-31)
 
-Task **mt#3292**. The event-axis sibling of **ADR-024** (which decides the detection _mechanism_
-— regex vs embedding vs learned — and deliberately does not touch the _event_). Read together:
-ADR-024 answers "how does a detector match?", this ADR answers "when does it look, and at what?"
+The event-axis sibling of **ADR-024** (which decides the detection _mechanism_ — regex vs embedding
+vs learned — and deliberately does not touch the _event_). Read together: ADR-024 answers "how
+does a detector match?", this ADR answers "when does it look, and at what?"
 
 No principal ratification gate was triggered. The option that would have required one — moving
 injection to `Stop`, which changes when and how the principal receives guidance — is rejected
-below; the chosen option leaves the injection moment and the attention model exactly as they are
-today. See `## The principal-facing axis`.
+below; the chosen option leaves the injection moment and the attention model exactly as they are.
+See `## The principal-facing axis`.
 
 ## Context
 
@@ -19,7 +19,7 @@ Eleven guidance detectors read the just-completed turn out of `transcript_path` 
 `UserPromptSubmit`. Claude Code's hooks reference says not to.
 
 **Verbatim, from the raw markdown of `https://code.claude.com/docs/en/hooks.md`** (fetched with
-`curl`, HTTP 200, 242,078 bytes, 2026-07-29; line numbers are into that file). The raw read is
+`curl`, HTTP 200, 242,078 bytes; line numbers are into that file). The raw read is
 load-bearing: a _summarizing_ fetch of the same page returned a different "verbatim" Stop-section
 quote containing a caveat that does not appear in the source.
 
@@ -37,35 +37,37 @@ Line 2196, Stop section:
 > such as read-aloud or notification hooks, use this field rather than reading `transcript_path`:
 > the transcript file isn't guaranteed to include the final message at Stop time on all versions.
 
-This is the seventh change in one area. Six prior fixes — mt#2255 (boundary lines), mt#2357
-(skill-body boundaries), mt#2824 (synthetic-interrupt exclusion), mt#3003 (stale-turn dedup),
-mt#3273 (elision), mt#3280 (window anchoring) — and five of the six corrected _how the turn window
-is computed from a file the vendor documents as possibly-stale_. The recurrence, not any single
-bug, is the argument that the substrate needed deciding rather than the arithmetic needing another
-patch.
+The turn-window computation must handle six cases: boundary lines, skill-body boundaries,
+synthetic-interrupt exclusion, stale-turn dedup, elision, and window anchoring. Five of the six
+are consequences of _how the turn window is computed from a file the vendor documents as
+possibly-stale_. Because they share that root, the substrate needs deciding rather than the
+arithmetic needing another patch.
 
 ### What the family actually is
 
 All eleven `extractLastAssistantTurn` callers register on `UserPromptSubmit`; none registers on
 `Stop`. Classified by the symbol each one's run path uses:
 
-| #   | Module                                     | Symbol evidence                                                                                | Verdict         |
-| --- | ------------------------------------------ | ---------------------------------------------------------------------------------------------- | --------------- |
-| 1   | `wall-of-text-detector.ts`                 | `extractFinalAssistantText(turnLines)` only — the last assistant line carrying text            | **text-only**   |
-| 2   | `causal-premise-detector.ts`               | `extractToolUseNames(turnLines)` → `hasToolBacking`                                            | tool-inspecting |
-| 3   | `retrospective-trigger-scanner.ts`         | `hasRetrospectiveSkillInvocation` — scans `tool_use` blocks for `Skill{skill:"retrospective"}` | tool-inspecting |
-| 4   | `substrate-bypass-detector.ts`             | `extractToolUseNames(turnLines)` → `hasExecution`                                              | tool-inspecting |
-| 5   | `pre-narration-detector.ts`                | `extractWindowToolUseNames(lines, TRAILING_WINDOW_TURNS)` — a MULTI-turn window                | tool-inspecting |
-| 6   | `ask-routing-deferral-detector.ts`         | `turnHasAsksCreate` → `extractToolUseNames`                                                    | tool-inspecting |
-| 7   | `code-mechanism-assertion-detector.ts`     | read-class `tool_use` INPUTs + all `tool_result` CONTENT                                       | tool-inspecting |
-| 8   | `constructed-identifier-batch-detector.ts` | `extractToolUseBlocksByMessage` — `tool_use` blocks grouped per assistant message              | tool-inspecting |
-| 9   | `build-claim-injection-detector.ts`        | `findToolUseInputs` over file-edit + command tools; `*session_pr_merge` presence               | tool-inspecting |
-| 10  | `silent-stretch-detector.ts`               | counts `tool_use` blocks per run AND reads per-line `timestamp`s                               | tool-inspecting |
-| 11  | `operator-deferral-detector.ts`            | `findToolUseInputs(turnLines, "Bash"/"session_exec")` → `hasProbeEvidence`                     | tool-inspecting |
+| #   | Module                                     | Symbol evidence                                                                                | Verdict                                                                                                                                                                                            |
+| --- | ------------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `wall-of-text-detector.ts`                 | the largest assistant text block of the turn (transcript window), plus the recorded final text | not text-only: the over-budget leg keys on the LARGEST assistant text block of the turn, not the final one, because the principal reads the whole turn and a wall in an earlier block must be seen |
+| 2   | `causal-premise-detector.ts`               | `extractToolUseNames(turnLines)` → `hasToolBacking`                                            | tool-inspecting                                                                                                                                                                                    |
+| 3   | `retrospective-trigger-scanner.ts`         | `hasRetrospectiveSkillInvocation` — scans `tool_use` blocks for `Skill{skill:"retrospective"}` | tool-inspecting                                                                                                                                                                                    |
+| 4   | `substrate-bypass-detector.ts`             | `extractToolUseNames(turnLines)` → `hasExecution`                                              | tool-inspecting                                                                                                                                                                                    |
+| 5   | `pre-narration-detector.ts`                | `extractWindowToolUseNames(lines, TRAILING_WINDOW_TURNS)` — a MULTI-turn window                | tool-inspecting                                                                                                                                                                                    |
+| 6   | `ask-routing-deferral-detector.ts`         | `turnHasAsksCreate` → `extractToolUseNames`                                                    | tool-inspecting                                                                                                                                                                                    |
+| 7   | `code-mechanism-assertion-detector.ts`     | read-class `tool_use` INPUTs + all `tool_result` CONTENT                                       | tool-inspecting                                                                                                                                                                                    |
+| 8   | `constructed-identifier-batch-detector.ts` | `extractToolUseBlocksByMessage` — `tool_use` blocks grouped per assistant message              | tool-inspecting                                                                                                                                                                                    |
+| 9   | `build-claim-injection-detector.ts`        | `findToolUseInputs` over file-edit + command tools; `*session_pr_merge` presence               | tool-inspecting                                                                                                                                                                                    |
+| 10  | `silent-stretch-detector.ts`               | counts `tool_use` blocks per run AND reads per-line `timestamp`s                               | tool-inspecting                                                                                                                                                                                    |
+| 11  | `operator-deferral-detector.ts`            | `findToolUseInputs(turnLines, "Bash"/"session_exec")` → `hasProbeEvidence`                     | tool-inspecting                                                                                                                                                                                    |
 
-**Ten of eleven are tool-inspecting; exactly one is text-only.** `last_assistant_message` carries
-assistant TEXT only, so it can fully serve exactly one module. Module 10 is the hardest case under
-any option: it needs per-line timestamps, which `last_assistant_message` cannot supply at all.
+**Ten of eleven are tool-inspecting; none is text-only.** `last_assistant_message` carries
+assistant TEXT only, and the final block alone is not what `wall-of-text-detector` measures, so it
+cannot fully serve any module. `last_assistant_message` cannot supply a block that is not the final
+one, so `wall-of-text-detector` reads the transcript window for its earlier blocks — the same
+source sub-operation (3) reads for tool calls. Module 10 is the hardest case under any option: it
+needs per-line timestamps, which `last_assistant_message` cannot supply at all.
 
 ### Two facts that constrain every option
 
@@ -104,17 +106,19 @@ different question and is answered under `## The principal-facing axis`.
 "Detect the just-completed turn" is not atomic. It is four separable sub-operations, and framing
 the problem as "which event?" conflated them:
 
-| Sub-operation                        | Best source                             | Where it goes                                                                                       |
-| ------------------------------------ | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| (1) locate the turn window           | transcript boundaries                   | **`Stop`** — the tail needs no second bounding prompt; this is where all six prior fixes were spent |
-| (2) capture the final assistant TEXT | `last_assistant_message`                | **`Stop`** — handed over directly; the vendor's actual recommendation                               |
-| (3) read the turn's TOOL CALLS       | transcript only — no alternative exists | **`UserPromptSubmit`** — strictly more flush time                                                   |
-| (4) inject guidance                  | `hookSpecificOutput.additionalContext`  | **`UserPromptSubmit`** — unchanged; preserves today's attention model                               |
+| Sub-operation                        | Best source                             | Where it goes                                                                                    |
+| ------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| (1) locate the turn window           | transcript boundaries                   | **`Stop`** — the tail needs no second bounding prompt; this is where those six cases are handled |
+| (2) capture the final assistant TEXT | `last_assistant_message`                | **`Stop`** — handed over directly; the vendor's actual recommendation                            |
+| (3) read the turn's TOOL CALLS       | transcript only — no alternative exists | **`UserPromptSubmit`** — strictly more flush time                                                |
+| (4) inject guidance                  | `hookSpecificOutput.additionalContext`  | **`UserPromptSubmit`** — unchanged; preserves today's attention model                            |
 
 Concretely: a new `Stop`-side **recorder** persists the just-completed turn's stable boundary key
 (the opening prompt line's `uuid`/`timestamp`) together with `last_assistant_message`. At the next
 `UserPromptSubmit`, detectors slice the transcript against that **recorded** anchor instead of
-re-deriving it, and use the recorded final text for (2).
+re-deriving it, and use the recorded final text for (2). Sub-operation (2) prefers the recorded
+value for the FINAL block (`resolveFinalAssistantText`), which keeps the lag-tolerance this
+decision buys.
 
 Two pieces of this already exist and were built for exactly this purpose:
 
@@ -126,19 +130,20 @@ Two pieces of this already exist and were built for exactly this purpose:
 
 **Degradation is the property that makes this safe.** When no anchor was recorded — `StopFailure`
 on an API-error turn, a session that died without a `Stop`, a first run before the recorder ships —
-prompt-time detection falls back to mt#3280's `resolveCompletedTurn`, i.e. to option (a) exactly as
-it behaves today. This option cannot lose a turn relative to the status quo; it can only fail to
-improve one.
+prompt-time detection falls back to the lag-tolerant `resolveCompletedTurn`, i.e. to option (a)
+exactly as it behaves today. This option cannot lose a turn relative to the status quo; it can only
+fail to improve one.
 
 ### Options rejected
 
-**(a) Keep detect-and-inject at `UserPromptSubmit` on mt#3280's resolver.** The status quo plus the
-lag-tolerant resolver. Cost: the anchor is still _inferred_ from prompt boundaries every turn, which
-is the exact computation six prior fixes were spent correcting. mt#3280 made the inference
-lag-tolerant; it did not remove the inference. Rejected as insufficient, but retained as this
-decision's **fallback path**, which is why it is not really "rejected" so much as demoted.
-_Final turn of a conversation:_ not scanned by any prompt-time detector — covered only by the two
-`Stop` guards. _API-error turn:_ scanned normally at the next prompt (no `Stop` dependency).
+**(a) Keep detect-and-inject at `UserPromptSubmit` on the lag-tolerant `resolveCompletedTurn`
+resolver.** The status quo plus the lag-tolerant resolver. Cost: the anchor is still _inferred_
+from prompt boundaries every turn, which is the exact computation behind the six failure modes above,
+correcting. The resolver made the inference lag-tolerant; it did not remove the inference.
+Rejected as insufficient, but retained as this decision's **fallback path**, which is why it is not
+really "rejected" so much as demoted. _Final turn of a conversation:_ not scanned by any
+prompt-time detector — covered only by the two `Stop` guards. _API-error turn:_ scanned normally at
+the next prompt (no `Stop` dependency).
 
 **(b) Detect at `Stop`, persist the finding, inject at the next `UserPromptSubmit`.** Rejected on
 three counts. It reads tool calls at the moment of _least_ flush (see the second constraining fact).
@@ -149,13 +154,10 @@ _Final turn:_ detected but never delivered. _API-error turn:_ lost entirely (`St
 is ignored, so no finding is recorded).
 
 **(c) Split by detector — text-only detectors move to `Stop`, tool-inspecting ones stay.** The
-classification above resolves this empirically: it moves **exactly one module**
-(`wall-of-text-detector`). That is not a middle path; it is option (a) with one exception, and it
-buys a split codebase — two turn-resolution disciplines to keep in sync — for a single detector's
-benefit. Rejected. (Under the chosen option, `wall-of-text-detector` gets the same benefit anyway:
-the recorded `last_assistant_message` is exactly what `extractFinalAssistantText` is reconstructing.)
-_Final turn:_ covered for the one moved detector, not for the other ten. _API-error turn:_ lost for
-the one moved detector.
+classification above resolves this empirically: there is no module `last_assistant_message` could
+fully serve, so the split option has nothing left to buy. It would not be a middle path; it would
+be option (a) plus a split codebase — two turn-resolution disciplines to keep in sync. Rejected.
+_Final turn:_ covered only by the two `Stop` guards. _API-error turn:_ lost for any moved detector.
 
 **(d) Detect AND inject at `Stop` via `hookSpecificOutput.additionalContext`.** The option the
 falsified premise had ruled out, and the one that most looks like "just follow the vendor guidance."
@@ -165,8 +167,8 @@ Rejected on the attention model plus a live defect:
   hooks.md, it _continues the conversation_ so Claude can act on it, bounded by `stop_hook_active`
   and an 8-consecutive-continuation cap. Eleven advisory detectors each able to independently wake
   the agent and continue a turn is a materially different product, not a plumbing change.
-- **mt#2005 is an open, unfixed defect on exactly this path** — "Stop-hook replay-without-rerun:
-  cached block-reason re-injected across turn-end attempts." Migrating eleven detectors onto a
+- **There is an open, unfixed defect on exactly this path** — Stop-hook replay-without-rerun: a
+  cached block-reason is re-injected across turn-end attempts. Migrating eleven detectors onto a
   known-broken injection path is not a trade this evidence supports.
 - It still reads tool calls at the moment of least flush.
 
@@ -176,31 +178,33 @@ entirely.
 
 ### What the calibration data shows — and does not
 
-The success criterion for this decision required grounding the lag comparison in observed data
-rather than doc-reading. `.minsky/retrospective-trigger-calibration.jsonl` is the only natural A/B
-available: the prompt-time `retrospective-trigger-scanner` and the Stop-time `turn-end-retro-scan`
-write the _same_ log under `calibrationLog: "retrospective-trigger"`, and Stop-side records are
+The lag comparison is grounded in observed data rather than doc-reading.
+`.minsky/retrospective-trigger-calibration.jsonl` is the only natural A/B available: the
+prompt-time `retrospective-trigger-scanner` and the Stop-time `turn-end-retro-scan` write the
+_same_ log under `calibrationLog: "retrospective-trigger"`, and Stop-side records are
 distinguishable by their `stop_hook_active` / `channel` fields.
 
-As of 2026-07-31 the log holds 30 records: **23 prompt-side** (2026-05-24 → 2026-07-31) and
-**7 Stop-side** (2026-07-21 → 2026-07-26, the Stop guard having shipped 2026-07-21 via mt#2357).
+At the time of the decision the log held 30 records: **23 prompt-side** (2026-05-24 → 2026-07-31)
+and **7 Stop-side** (2026-07-21 → 2026-07-26, the Stop guard having shipped 2026-07-21).
 Restricted to the window where both surfaces were live (2026-07-21 onward), the same detector
 family fired **7 times at `Stop` and once at `UserPromptSubmit`.**
 
 **That 7:1 is suggestive, not decisive, and it must not be cited as a clean result.** Three
 confounds, each sufficient on its own to explain it:
 
-1. The window overlaps the mt#3280 mis-anchoring defect, which was live until 2026-07-29 and caused
-   prompt-time detectors to scan the wrong turn. The comparison cannot separate "`Stop` is the
-   better surface" from "the prompt-side was broken for most of the window."
+1. The window overlaps a mis-anchoring defect in the prompt-time window resolver, live until
+   2026-07-29, which caused prompt-time detectors to scan the wrong turn. The comparison cannot
+   separate "`Stop` is the better surface" from "the prompt-side was broken for most of the
+   window."
 2. The two surfaces have different suppression rules — the `Stop` guard is dedup-bounded to one
-   continuation beat; the prompt-time scanner carries the mt#3003 stale-turn dedup.
+   continuation beat; the prompt-time scanner carries the stale-turn dedup.
 3. n = 8 in-window.
 
 What it does support is narrow and is the thing this ADR acts on: the prompt-side surface was
 under-firing, and the cause was the _anchor_. The chosen option fixes the anchor without moving the
-read or the injection. The honest measurement — a post-mt#3280, post-recorder comparison over a
-window where both surfaces are healthy — is specified as the gate in `## Consequences`.
+read or the injection. The honest measurement — a comparison over a window where both surfaces are
+healthy (after the window-resolver fix and with the recorder live) — is specified as the gate in
+`## Consequences`.
 
 ## The principal-facing axis
 
@@ -218,8 +222,8 @@ gate fires then.
 
 ## Consequences
 
-**Positive.** Removes the inference that six of seven fixes in this area were spent correcting: the
-turn boundary becomes _recorded_ rather than _re-derived_. Gives the one text-only detector the
+**Positive.** Removes the inference behind most of the failure modes above: the
+turn boundary becomes _recorded_ rather than _re-derived_. Gives the final assistant text the
 vendor-recommended source for free. Preserves the maximum-flush read for the ten tool-inspecting
 detectors, and preserves the principal's attention model exactly. Degrades to today's behavior
 rather than to a gap.
@@ -238,6 +242,9 @@ places: `.minsky/hooks/transcript.ts` (accept a recorded anchor, fall back to `r
 when absent), the shared guard-context resolution that already loads transcript candidates once per
 dispatch (D6), and one new `Stop`-side recorder guard plus its store. Each of the eleven changes at
 most its window-source call; several change nothing if the shared helper is swapped underneath them.
+The implementation (the `Stop`-side anchor recorder, its store, the `transcript.ts`
+window-resolution change and its fallback) is separate work; its acceptance tests are the test of
+this record's migration-cost claim.
 
 **Calibration-log schema and watermarks are unaffected.** No detector's log name or record shape
 changes, so `calibration-review-watermarks.json` — which keys by log name — needs no migration. The
@@ -246,8 +253,8 @@ to a calibration log.
 
 **Measurement gate for any further move.** Before any future phase reconsiders `Stop`-side detection
 or injection, re-run the `retrospective-trigger` comparison over a window in which both surfaces are
-healthy — post-mt#3280 and post-recorder — with the dedup asymmetry controlled for. The 7:1 above
-does not clear that bar and must not be cited as if it does.
+healthy — after the window-resolver fix and with the recorder live — with the dedup asymmetry
+controlled for. The 7:1 above does not clear that bar and must not be cited as if it does.
 
 ## Why this deviates from the vendor's stated guidance
 
@@ -264,7 +271,7 @@ guidance for what it actually covers and deviates for what it does not.**
   `UserPromptSubmit`, where the file has had the most time to flush, rather than at `Stop`, where it
   has had the least. Reading a possibly-lagging file _later_ is the lag-minimizing option, not a
   disregard of the warning.
-- **Residual exposure, stated plainly:** the transcript may still lag at prompt-submit time. mt#3280's
+- **Residual exposure, stated plainly:** the transcript may still lag at prompt-submit time.
   `resolveCompletedTurn` makes the window resolution tolerant of that lag rather than assuming a
   fixed prompt offset, and the recorded anchor removes the boundary inference entirely. Neither makes
   the file synchronous. A turn whose tool calls have not been flushed by the time the principal's
@@ -277,23 +284,20 @@ pointer in that file exists for.
 
 ## References
 
-- Task **mt#3292** (this decision); tactical predecessor **mt#3280** (lag-tolerant window resolver —
-  required under every option, shipped independently, commit `fbdc12539`).
-- **Implementation: mt#3490** — the `Stop`-side anchor recorder, its store, the `transcript.ts`
-  window-resolution change and its fallback. This ADR decides; mt#3490 builds. Its acceptance tests
-  are the test of this record's migration-cost claim.
+- Tactical predecessor: the lag-tolerant window resolver (`resolveCompletedTurn`) — required under
+  every option, shipped independently (commit `fbdc12539`).
 - **ADR-024** — detection-mechanism ladder for the guidance-hook family (the mechanism axis; this
-  ADR is its event-axis sibling). Task mt#2263.
+  ADR is its event-axis sibling).
 - **ADR-028** — guard-hook dispatcher consolidation (D1 `dispatch-stop.ts`, D6 shared context
-  resolution — the plumbing the recorder extends). Task mt#2357.
-- Prior fixes in this area: mt#2255, mt#2357, mt#2824, mt#3003, mt#3273, mt#3280.
-- **mt#2005** (TODO) — Stop-hook replay-without-rerun bug; the live defect that helps rule out
+  resolution — the plumbing the recorder extends).
+- Known open defect: Stop-hook replay-without-rerun bug; the live defect that helps rule out
   option (d).
-- **mt#3293** (PLANNING) — the orthogonal axis: WHICH transcript array the same eleven detectors
-  read (flattened parent+subagent). Shares this decision's blast radius; coordinate on ordering.
-- Vendor source: `https://code.claude.com/docs/en/hooks.md`, read as raw markdown 2026-07-29 —
-  lines 632 (`transcript_path` lag), 674 (stdout-to-context events), 2048 (`agent_transcript_path`),
-  2196 (`last_assistant_message`), ~2270 (`Stop` `additionalContext`), ~2288 (`StopFailure`).
+- The orthogonal axis — WHICH transcript array the same eleven detectors read (flattened
+  parent+subagent) — is a separate open decision. It shares this decision's blast radius; coordinate
+  on ordering.
+- Vendor source: `https://code.claude.com/docs/en/hooks.md`, read as raw markdown — lines 632
+  (`transcript_path` lag), 674 (stdout-to-context events), 2048 (`agent_transcript_path`), 2196
+  (`last_assistant_message`), ~2270 (`Stop` `additionalContext`), ~2288 (`StopFailure`).
 - Existing precedents this decision builds on: `extractFinalTurn` and `resolveCompletedTurn`
   (`.minsky/hooks/transcript.ts`), `turn-end-scan-store.ts`, and the two shipped `Stop` guards
   `turn-end-retro-scan` / `turn-end-untaken-action-scan`.

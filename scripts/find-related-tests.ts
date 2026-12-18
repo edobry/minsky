@@ -10,11 +10,15 @@
  *   1. Sibling test — `src/foo/bar.ts` changed => `src/foo/bar.test.ts` (if it
  *      exists) is related. A changed `*.test.ts` file is trivially related to
  *      itself.
- *   2. Reverse-dependency-graph walk — build an import graph over the same
- *      file scope `scripts/run-tests-main.ts` uses (ROOTS, minus
- *      EXCLUDE_DIR_PREFIXES — notably src/mcp, whose tests must run in
- *      per-file isolation per mt#2665; see scripts/run-related-tests.ts for
- *      how a directly-changed src/mcp sibling test is still handled safely),
+ *   2. Reverse-dependency-graph walk — build an import graph over the
+ *      SELECTOR's file scope: `GRAPH_ROOTS`, minus EXCLUDE_DIR_PREFIXES
+ *      (notably src/mcp, whose tests must run in per-file isolation per
+ *      mt#2665; see scripts/run-related-tests.ts for how a directly-changed
+ *      src/mcp sibling test is still handled safely). `GRAPH_ROOTS` is
+ *      `scripts/run-tests-main.ts`'s `ROOTS` plus the selector-only roots it
+ *      does NOT execute — `./.minsky/hooks` today (mt#4521). The two scopes
+ *      were identical until then; see that constant's doc comment for why
+ *      they had to diverge,
  *      then breadth-first-walk the REVERSE edges (importers, not imports)
  *      from each changed file up to `maxDepth` hops. Any `*.test.ts` file
  *      reached this way — because it imports the changed file directly, or
@@ -33,10 +37,12 @@
  * which is why `DEFAULT_MAX_DEPTH` is deliberately tight — see its doc comment
  * for the measurements.
  *
- * Depth is bounded (default 6) and the caller (scripts/run-related-tests.ts)
- * additionally caps the total related-test count -- a widely-imported
- * low-level utility (e.g. a shared logger) can otherwise pull in a large
- * fraction of the suite, defeating the "fast" purpose of this gate.
+ * Depth is bounded by `DEFAULT_MAX_DEPTH` (3 since mt#3765 lowered it from 6).
+ * The caller (scripts/run-related-tests.ts) bounds the run by WALL-CLOCK budget,
+ * not by a related-test COUNT — mt#3765 removed the former count cap because it
+ * skipped tests silently while a slow-but-small set still blew the budget. A
+ * widely-imported low-level utility (e.g. a shared logger) can otherwise pull in
+ * a large fraction of the suite, defeating the "fast" purpose of this gate.
  *
  * All filesystem access is routed through the injectable `FsLike` interface
  * (default: real `node:fs`) so tests can pass an in-memory mock filesystem
@@ -46,7 +52,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
-import { ROOTS, shouldExclude } from "./run-tests-main";
+import { GRAPH_ROOTS, shouldExclude } from "./run-tests-main";
 
 const TS_EXT_RE = /\.tsx?$/;
 const TEST_SUFFIX_RE = /\.test\.tsx?$/;
@@ -95,6 +101,8 @@ function readTextFile(fs: FsLike, p: string): string {
  *   - `import ... from "x"` / `export ... from "x"`
  *   - `require("x")`
  *   - dynamic `import("x")`
+ *   - dynamic `import(IDENT)` where IDENT is bound to a string literal in the
+ *     SAME module (mt#4945) — see {@link IDENTIFIER_IMPORT_RE}
  */
 export function extractImportSpecifiers(content: string): string[] {
   const specifiers = new Set<string>();
@@ -109,7 +117,226 @@ export function extractImportSpecifiers(content: string): string[] {
       if (spec) specifiers.add(spec);
     }
   }
+  for (const [, spec] of resolveIdentifierImports(content)) {
+    if (spec !== null) specifiers.add(spec);
+  }
   return [...specifiers];
+}
+
+/**
+ * `import(IDENT)` — a dynamic import whose specifier is a bare identifier rather
+ * than a literal.
+ *
+ * The literal form two patterns up already produces an edge; `\s*` spans
+ * newlines, so a wrapped `import(\n  "x"\n)` is covered too. This is the residue:
+ * the specifier is a NAME, so nothing in the call expression says what is imported.
+ */
+const IDENTIFIER_IMPORT_RE = /\bimport\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)/g;
+
+/**
+ * Blank out comments and string CONTENTS, preserving length and quote characters.
+ *
+ * Returned string is the same length as the input, so an index into it is an index
+ * into the original — which is how {@link resolveIdentifierImports} finds a binding on
+ * the masked text and then reads the literal's VALUE back out of the source.
+ *
+ * ## Why this exists (PR #3605 R1, both BLOCKING findings)
+ *
+ * The first draft stripped line comments with a plain regex over raw source, and this
+ * is what that does. Reproduced:
+ *
+ *     const url = "http://example.com"; const { X } = await import(M);
+ *
+ * The `//` inside the URL opened a "comment" and erased the rest of the line —
+ * including the `import(M)` — so the file was NOT flagged as carrying an unresolved
+ * dynamic import. That is a silent false negative in exactly the direction SC3 exists
+ * to prevent: an edge that is invisible reads as an edge that is absent.
+ *
+ * A one-pass scanner is the root fix rather than a bigger regex, because the two
+ * failures the reviewer found (a comment delimiter inside a string, and a code-shaped
+ * form inside a string) are the same defect — regex has no notion of which characters
+ * are code. It also retires the residual this module previously documented and worked
+ * around by careful test naming.
+ *
+ * KNOWN BOUND, and it is small: a regex LITERAL containing a quote or a comment
+ * delimiter (`/["']/`) is not distinguished from division, because that needs real
+ * parsing. The failure direction is a mis-masked region, which yields either a missing
+ * binding (→ conservative inclusion, safe) or a missing import (→ the pre-existing
+ * behaviour before this PR). No such literal exists in the 6 files this feature reads
+ * today.
+ */
+export function maskNonCode(src: string): string {
+  const out = src.split("");
+  const n = src.length;
+  const blank = (i: number): void => {
+    if (out[i] !== "\n") out[i] = " ";
+  };
+  let i = 0;
+  while (i < n) {
+    const c = src[i];
+    const next = src[i + 1];
+    if (c === "/" && next === "/") {
+      while (i < n && src[i] !== "\n") blank(i++);
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      blank(i++);
+      blank(i++);
+      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) blank(i++);
+      if (i < n) {
+        blank(i++);
+        blank(i++);
+      }
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      i++; // the opening quote stays, so a binding regex can still see it
+      while (i < n && src[i] !== c) {
+        if (src[i] === "\\") {
+          blank(i++);
+          if (i < n) blank(i++);
+          continue;
+        }
+        blank(i++);
+      }
+      i++; // the closing quote stays too
+      continue;
+    }
+    i++;
+  }
+  return out.join("");
+}
+
+/**
+ * Resolve each `import(IDENT)` against a same-module `const IDENT = "literal"`.
+ *
+ * Returns one entry per CALL SITE: `[identifier, specifier | null]`, where `null`
+ * means the binding was not found as a string literal in this module. Call sites
+ * rather than a deduped specifier set, because {@link findRelatedTestFiles} needs
+ * to know that an unresolved one EXISTS (mt#4945 SC3) — a dropped edge must not
+ * read as an absent one, which is the failure this whole task exists to remove.
+ *
+ * ## Why a module-scoped binding lookup is the right bound
+ *
+ * Measured on this tree at the time of writing: **16 `import(IDENT)` call sites
+ * across 6 test files, and 16 of 16 bind to a same-file string literal.** Zero are
+ * computed, imported from elsewhere, or parameterised. So this bound covers the
+ * entire real population while staying purely lexical — no AST, no scope analysis,
+ * and no new dependency on a fast gate whose partition budget is 60s.
+ *
+ * It is deliberately NOT scope-aware: a shadowed binding or a re-assignment would
+ * resolve to the first literal declaration found. That is acceptable here for the
+ * same reason the data-read edge accepts it — an edge only survives if
+ * `resolveSpecifier` maps it to a real file, so a wrong guess yields no edge
+ * rather than a wrong one. Over-selection is the failure direction this module
+ * already documents as accepted; under-selection is the one it does not.
+ */
+export function resolveIdentifierImports(content: string): Array<[string, string | null]> {
+  const code = maskNonCode(content);
+  const out: Array<[string, string | null]> = [];
+  for (const match of code.matchAll(IDENTIFIER_IMPORT_RE)) {
+    const name = match[1];
+    if (!name) continue;
+    out.push([name, resolveConstStringBinding(code, content, name)]);
+  }
+  return out;
+}
+
+/**
+ * Find `const NAME = "<literal>"` and return the literal, or null.
+ *
+ * `const` ONLY — deliberately, and this is a behaviour change from the first draft
+ * (PR #3605 R1 BLOCKING #2). A `let`/`var` can be reassigned after its initializer:
+ *
+ *     let M = "a/b";
+ *     M = "c/d";
+ *     await import(M);
+ *
+ * and this scan is not flow-aware, so it would confidently return the STALE `"a/b"`.
+ * A wrong specifier is worse than none: it can resolve to a real file and manufacture
+ * an edge to the wrong subject, and — the part that matters for SC3 — a non-null answer
+ * SUPPRESSES conservative inclusion, so a genuinely unresolvable case would be masked
+ * by a confident wrong one. Returning null for a reassignable binding routes it to
+ * conservative inclusion instead, which is the safe direction. All 16 real call sites
+ * use `const`, so this narrowing costs nothing measured.
+ *
+ * `code` is the masked projection and `src` the original; they are the same length, so
+ * the literal's VALUE is read back out of `src` at the offsets found in `code`.
+ */
+function resolveConstStringBinding(code: string, src: string, name: string): string | null {
+  // `$` is the only regex metacharacter the identifier charset admits, so escaping it
+  // is exact rather than approximate.
+  const escaped = name.replace(/\$/g, "\\$");
+  const binding = new RegExp(`\\bconst\\s+${escaped}\\s*(?::[^=\\n]+)?=\\s*["'\`]`);
+  const match = binding.exec(code);
+  if (!match) return null;
+
+  const quoteIndex = match.index + match[0].length - 1;
+  const quote = src[quoteIndex];
+  let value = "";
+  for (let j = quoteIndex + 1; j < src.length && src[j] !== quote; j++) {
+    // A module specifier never spans lines; an unterminated literal is a parse the
+    // scanner got wrong, and null routes it to conservative inclusion.
+    if (src[j] === "\n") return null;
+    // An escaped character is one character, and the escaped quote is NOT the
+    // terminator (PR #3605 R2 NON-BLOCKING). Without this, `"a\"b/mod"` truncated to
+    // `a\` — a wrong value, and a wrong value is worse than none because a non-null
+    // answer suppresses conservative inclusion.
+    if (src[j] === "\\" && j + 1 < src.length) {
+      value += src[j + 1];
+      j++;
+      continue;
+    }
+    value += src[j];
+  }
+  if (value.length === 0) return null;
+  // A template with an INTERPOLATION is computed, not static — the value is only
+  // known at runtime (PR #3605 R2 BLOCKING). Returning its raw text would hand back
+  // `${base}/mod` as though it were a specifier AND, worse, suppress the SC3
+  // conservative inclusion that a computed specifier is exactly what should trigger.
+  if (value.includes("${")) return null;
+  return value;
+}
+
+/**
+ * True when this module has an `import(IDENT)` whose specifier could not be recovered.
+ *
+ * Drives the conservative inclusion in {@link findRelatedTestFiles} (SC3): a file whose
+ * edge exists but is invisible must not be treated the same as a file with no edge.
+ *
+ * Both directions of error were observed while building this, and both are now handled
+ * by {@link maskNonCode} rather than by a second regex pass:
+ *
+ * - **False POSITIVE.** The first draft flagged `find-related-tests.test.ts` itself,
+ *   because that file's own prose writes the call form out to explain the feature —
+ *   documentation read as code. Cost: one wasted file in EVERY selection, forever.
+ * - **False NEGATIVE.** The fix for the above stripped `//` from raw text, so a `//`
+ *   inside a string (`"http://example.com"`) erased the rest of the line — including a
+ *   real `import(M)` after it. Cost: exactly the silent drop SC3 forbids
+ *   (PR #3605 R1 BLOCKING #1).
+ *
+ * They are one defect — a matcher with no notion of which characters are code — which
+ * is why the remedy is a single masking pass rather than another special case.
+ */
+export function hasUnresolvedIdentifierImport(content: string): boolean {
+  return resolveIdentifierImports(content).some(([, spec]) => spec === null);
+}
+
+/**
+ * The operator-facing line for SC3's conservative inclusion, or null when there is
+ * nothing to announce.
+ *
+ * A pure function returning the message rather than a `console.error` call inline,
+ * so the signal is assertable without patching a collaborator this module reaches
+ * itself (`testing-standards.mdc §Testable Design`; the emit stays in
+ * {@link findRelatedTestFiles}, which is the imperative shell).
+ */
+export function formatConservativeInclusionNotice(testFiles: Set<string>): string | null {
+  if (testFiles.size === 0) return null;
+  return (
+    `find-related-tests: conservatively including ${testFiles.size} test file(s) whose ` +
+    `dynamic import specifier could not be resolved: ${[...testFiles].sort().join(", ")}`
+  );
 }
 
 export interface PackageExportsInfo {
@@ -280,8 +507,23 @@ export function resolveSpecifier(
   return null;
 }
 
-/** Collect every `.ts`/`.tsx` file under ROOTS, excluding EXCLUDE_DIR_PREFIXES (mirrors run-tests-main.ts's walk, but for ALL source files, not just *.test.ts). */
-export function collectAllProjectFiles(repoRoot: string, fs: FsLike = realFs): string[] {
+/**
+ * Collect every `.ts`/`.tsx` file under the GRAPH scope, excluding
+ * EXCLUDE_DIR_PREFIXES (mirrors run-tests-main.ts's walk, but for ALL source files,
+ * not just *.test.ts).
+ *
+ * Defaults to `GRAPH_ROOTS`, not `ROOTS` (mt#4521): what this selector must SEE is a
+ * different question from what the pre-push runner must EXECUTE, and `.minsky/hooks`
+ * is the case where the answers differ. `roots` is injectable for the same reason
+ * `discoverTestFiles(roots = ROOTS)` is — so a caller (or a measurement harness) can
+ * compare scopes without a second process, where cold-vs-warm cache would confound
+ * the comparison.
+ */
+export function collectAllProjectFiles(
+  repoRoot: string,
+  fs: FsLike = realFs,
+  roots: readonly string[] = GRAPH_ROOTS
+): string[] {
   const out: string[] = [];
   const walk = (dir: string): void => {
     let entries: string[];
@@ -307,7 +549,7 @@ export function collectAllProjectFiles(repoRoot: string, fs: FsLike = realFs): s
       }
     }
   };
-  for (const root of ROOTS) {
+  for (const root of roots) {
     walk(toPosix(root.replace(/^\.\//, "")));
   }
   return out;
@@ -407,6 +649,19 @@ export function toRepoRelative(rawPath: string): string | null {
   return normalized.replace(/^\.\//, "");
 }
 
+/** What one pass over the test tree yields. */
+export interface DataReadScan {
+  /** referencedFile -> TEST files naming it as a literal (mt#4224). */
+  graph: Map<string, Set<string>>;
+  /**
+   * TEST files carrying an `import(IDENT)` whose specifier could not be recovered
+   * (mt#4945 SC3). These have an edge the selector knows it cannot see, which is a
+   * different thing from having no edge — {@link findRelatedTestFiles} includes them
+   * in EVERY selection rather than letting the gap read as absence.
+   */
+  unresolvedDynamicImportTests: Set<string>;
+}
+
 /**
  * Build the data-read graph: referencedFile -> Set of TEST files naming it (mt#4224).
  *
@@ -430,8 +685,9 @@ export function buildDataReadGraph(
   testFiles: string[],
   repoRoot: string,
   fs: FsLike = realFs
-): Map<string, Set<string>> {
+): DataReadScan {
   const graph = new Map<string, Set<string>>();
+  const unresolvedDynamicImportTests = new Set<string>();
   for (const testFile of testFiles) {
     let content: string;
     try {
@@ -439,6 +695,11 @@ export function buildDataReadGraph(
     } catch {
       continue;
     }
+    // mt#4945 SC3, collected HERE because this loop already holds every test
+    // file's content — the alternative was a second read pass over ~1,300 files
+    // on a gate whose partition budget is 60s. Nothing about the data-read edge
+    // needs it; it rides along on the I/O.
+    if (hasUnresolvedIdentifierImport(content)) unresolvedDynamicImportTests.add(testFile);
     // TWO idioms appear in this corpus, and both are fully static — the difference is
     // only what the literal is relative TO:
     //
@@ -467,7 +728,85 @@ export function buildDataReadGraph(
       }
     }
   }
-  return graph;
+  return { graph, unresolvedDynamicImportTests };
+}
+
+/**
+ * Directories whose whole POPULATION is asserted over by a census test (mt#4508).
+ *
+ * The three edges above all key on an individual FILE: a sibling by name, an importer,
+ * or a test naming that file as a literal. A census test has none of those relationships
+ * to the module it would catch — it asserts over the directory's whole membership, so it
+ * is related to a file it has never heard of, precisely BECAUSE that file is new.
+ *
+ * That gap is why adding a `.minsky/hooks/<name>.ts` module selected ZERO tests
+ * (measured 2026-08-24: `find-related-tests .minsky/hooks/zz-scratch-probe.ts` → empty),
+ * so every local check passed and the first signal was a full CI run on an
+ * already-reviewed PR. Adding one hook module obliges several separate registries, and
+ * an author currently learns the count by exhausting it one CI round at a time.
+ *
+ * Deliberately a DECLARED scope rather than a repo-wide heuristic. A general
+ * "test that reads a directory" rule would fire for changes anywhere in the tree, and
+ * over-inclusion in this selector is not free — per `DEFAULT_MAX_DEPTH` below, a bloated
+ * related set overruns the pre-commit wall-clock budget and blocks the commit outright.
+ * Keying on a named directory bounds the cost to exactly the tree that needs it and
+ * leaves every other change's selection byte-identical.
+ *
+ * Note this list does NOT go stale the way the registries it guards do: adding a hook
+ * module requires no edit here — the edge fires on the DIRECTORY. Only adding a whole
+ * new censused tree would.
+ */
+export const DIRECTORY_CENSUS_TESTS: ReadonlyArray<{
+  readonly dir: string;
+  readonly tests: readonly string[];
+}> = [
+  {
+    dir: ".minsky/hooks",
+    // `hook-module-inventory.test.ts` is the one that fires on mere ADDITION — it walks
+    // the live tree and fails with the new module listed as `unclassified` plus a
+    // bucket-count mismatch. `interceptor-coordinates.test.ts` censuses the DESCRIPTION
+    // population rather than the tree, so it fires a step later, once the module is
+    // described; it is selected here too so the author sees the whole obligation in one
+    // run instead of discovering it on the next round.
+    tests: [
+      ".minsky/hooks/hook-module-inventory.test.ts",
+      ".minsky/hooks/interceptor-coordinates.test.ts",
+    ],
+  },
+];
+
+/**
+ * Census tests owed by a changed repo-relative path, or `[]` if it is not a member of any
+ * censused POPULATION.
+ *
+ * Membership is narrower than "sits under the directory", and deliberately mirrors what the
+ * census actually enumerates (PR #3289 R1). `hook-module-inventory.test.ts` derives its
+ * population as `readdirSync(HOOKS_DIR).filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts"))`,
+ * so three kinds of path under the directory are NOT in it and must not pull the census tests in:
+ *
+ *   - a **test file** — editing a hook's own `.test.ts` body changes neither census
+ *   - a **nested** path (`fixtures/x.json`) — that `readdirSync` is non-recursive
+ *   - a **non-`.ts`** file — `.tsx` included, since the filter is `.ts`-exact
+ *
+ * Matching on a segment boundary also keeps a sibling directory sharing a name prefix
+ * (`.minsky/hooks-archive/x.ts`) from claiming `.minsky/hooks`.
+ */
+export function censusTestsFor(changedFile: string): string[] {
+  const out: string[] = [];
+  for (const scope of DIRECTORY_CENSUS_TESTS) {
+    const prefix = `${scope.dir}/`;
+    if (!changedFile.startsWith(prefix)) continue;
+    const name = changedFile.slice(prefix.length);
+    if (name.includes("/")) continue;
+    // `.ts` exactly — deliberately NOT the module-level `TS_EXT_RE`, which also matches
+    // `.tsx` (PR #3289 R2). The census filters `f.endsWith(".ts") && !f.endsWith(".test.ts")`,
+    // and a hook is a node process rather than a component, so a `.tsx` under this tree
+    // would not be in the population it enumerates. Mirroring the predicate means mirroring
+    // its extension too, or the claim above is only approximately true.
+    if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
+    out.push(...scope.tests);
+  }
+  return out;
 }
 
 /**
@@ -496,6 +835,13 @@ export interface FindRelatedTestsOptions {
   maxDepth?: number;
   /** Injectable filesystem -- defaults to real node:fs. */
   fs?: FsLike;
+  /**
+   * Graph scope to walk. Defaults to `GRAPH_ROOTS` (mt#4521). Injectable so a
+   * measurement harness can compare scopes in ONE process — comparing across two
+   * processes confounds the difference with cold-vs-warm filesystem cache, which is
+   * how mt#4508 first measured 635ms vs 352ms for a change that was actually 316 vs 315.
+   */
+  roots?: readonly string[];
 }
 
 /**
@@ -510,6 +856,7 @@ export function findRelatedTestFiles(
 ): string[] {
   const maxDepth = opts.maxDepth ?? DEFAULT_MAX_DEPTH;
   const fs = opts.fs ?? realFs;
+  const roots = opts.roots ?? GRAPH_ROOTS;
 
   // EVERY existing changed path, not only TS (mt#4224). The TS filter used to live
   // here, which discarded a changed `.md`/`.mdc` before any graph work and returned
@@ -530,12 +877,49 @@ export function findRelatedTestFiles(
   //    Built lazily — a commit whose changed files no test names pays one tree walk
   //    and no more, and a commit that touches nothing existing returned above.
   {
-    const testFiles = collectAllProjectFiles(repoRoot, fs).filter((f) => TEST_SUFFIX_RE.test(f));
-    const dataReadGraph = buildDataReadGraph(testFiles, repoRoot, fs);
+    const testFiles = collectAllProjectFiles(repoRoot, fs, roots).filter((f) =>
+      TEST_SUFFIX_RE.test(f)
+    );
+    const { graph: dataReadGraph, unresolvedDynamicImportTests } = buildDataReadGraph(
+      testFiles,
+      repoRoot,
+      fs
+    );
     for (const file of allChanged) {
       const readers = dataReadGraph.get(file);
       if (!readers) continue;
       for (const reader of readers) related.add(reader);
+    }
+    // mt#4945 SC3 — conservative inclusion. A test whose subject is reached through
+    // an `import(IDENT)` we could not resolve has an edge that exists and is
+    // invisible; dropping it silently is precisely the "clean pass that is not
+    // clean" this task exists to remove, so it joins EVERY selection instead.
+    //
+    // Measured at 0 files on this tree, so it costs nothing today and fails safe
+    // when the first genuinely-computed specifier lands.
+    //
+    // ANNOUNCED, not silent (PR #3605 R1 NON-BLOCKING #3). A widening nobody can see
+    // is its own version of the problem this branch exists to fix: the selection grows
+    // and the reason is invisible. One stderr line names the files and the cause, so a
+    // future "why did the gate get slower" question is answerable from the run itself.
+    // stderr rather than stdout because `run-related-tests.ts` parses neither, but a
+    // human reading a gate failure sees both — and it stays off the selection list that
+    // other tooling reads.
+    const notice = formatConservativeInclusionNotice(unresolvedDynamicImportTests);
+    if (notice !== null) console.error(notice);
+    for (const test of unresolvedDynamicImportTests) related.add(test);
+  }
+
+  // 0b. Directory-census edges (mt#4508): a test asserting over the whole population of
+  //     a declared directory. Seeded from `allChanged` rather than the TS-only
+  //     `normalizedChanged` because membership is decided by `censusTestsFor`, which
+  //     applies the census's OWN predicate (direct child, `.ts`, non-test) rather than
+  //     this function's admission filter. Gated on existence for the same reason every
+  //     other edge here is: a declared test that has been renamed or deleted must produce
+  //     no edge rather than a path bun cannot run.
+  for (const file of allChanged) {
+    for (const censusTest of censusTestsFor(file)) {
+      if (fs.existsSync(join(repoRoot, censusTest))) related.add(censusTest);
     }
   }
 
@@ -558,7 +942,7 @@ export function findRelatedTestFiles(
   //    ROOTS/EXCLUDE_DIR_PREFIXES as scripts/run-tests-main.ts.
   const graphSeeds = normalizedChanged.filter((f) => !shouldExclude(f));
   if (graphSeeds.length > 0) {
-    const allFiles = collectAllProjectFiles(repoRoot, fs);
+    const allFiles = collectAllProjectFiles(repoRoot, fs, roots);
     const pkgExportsMap = loadPackageExportsMaps(repoRoot, fs);
     const revGraph = buildReverseDependencyGraph(allFiles, repoRoot, pkgExportsMap, fs);
 

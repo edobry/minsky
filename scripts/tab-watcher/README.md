@@ -12,9 +12,9 @@ source, a generated/installed tree holds what actually executes, and a check mak
 loud.
 
 `~/Library/LaunchAgents/com.local.claude-tab-watcher.plist` runs the **installed** copy, so the
-installed copy is what executes and this directory is what code search finds. That asymmetry is
-what let the two diverge for three months (mt#3873): the repo copy went stale and its tab-launch
-mechanism silently created nothing, while the live copy quietly accumulated fixes nobody reviewed.
+installed copy is what executes and this directory is what code search finds. That asymmetry
+lets the two diverge unnoticed: the repo copy goes stale while the live copy accumulates fixes
+nobody reviewed.
 
 **Do not edit `~/.claude/scripts/*.sh` by hand.** Edit here, then `install.sh install`. A hand-edit
 is not detected by anything except `install.sh drift`.
@@ -33,8 +33,7 @@ diff and the remedy. It reports **every** drifted file in one run rather than st
 first.
 
 `INSTALLED_SCRIPTS` in `install.sh` is the single list both `install` and `drift` iterate — adding
-a file there is what brings it under the drift check. `resume-tabs-in-place.sh` existed only in the
-installed location until mt#3873, which is exactly how it escaped version control.
+a file there is what brings it under the drift check.
 
 ## Files
 
@@ -49,8 +48,9 @@ installed location until mt#3873, which is exactly how it escaped version contro
 ## Retention
 
 `HISTORY_KEEP` defaults to **120** — at the 30s cadence that is roughly an hour of rolling history
-(~35 KB/file). It was 10 (five minutes), which could not survive a reboot: the watcher restarting
-after an unclean shutdown pruned the pre-crash inventory before anyone could get to it.
+(~35 KB/file). Do not set it much lower: a short window cannot survive a reboot, because the
+watcher restarting after an unclean shutdown prunes the pre-crash inventory before anyone can get
+to it.
 
 `archive_pre_boot_snapshot` additionally preserves the last snapshot taken **before the current
 boot** as `preboot-<timestamp>.json`, written once per boot and never a pruning candidate. Rolling
@@ -61,11 +61,11 @@ thing anyone actually wants after a panic.
 
 `resume-from-snapshot.sh` rebuilds windows from each session's `iterm_window_id`, which
 `tab-watcher.sh` gets by asking iTerm over AppleScript. When iTerm is **wedged** — the case a
-crash snapshot exists for — it never answers, and before mt#4080 every session was simply
-recorded with an empty window id: indistinguishable from iTerm genuinely having one window. The
-snapshot looked complete and the layout was silently gone.
+crash snapshot exists for — it never answers. Recording every session with an
+empty window id in that case would be indistinguishable from iTerm genuinely having one window:
+the snapshot would look complete and the layout would be silently gone.
 
-Every snapshot now carries two fields, and a third when it applies:
+Every snapshot therefore carries two fields, and a third when it applies:
 
 | field                   | values                      | meaning                                       |
 | ----------------------- | --------------------------- | --------------------------------------------- |
@@ -82,9 +82,49 @@ source — chaining would keep re-dating a stale layout.
 
 `resume-from-snapshot.sh` prints a warning when it restores from a snapshot whose dump was
 unavailable, naming whether the grouping was recovered (and from when) or is simply gone.
-**Snapshots written before mt#4080 carry none of these fields and are read as observed** — which
-is the right default for them, since they were only ever written when the dump succeeded or
-failed silently.
+**Snapshots that lack these fields are read as observed**, the safe default for snapshots
+written without dump-status tracking.
+
+## Which conversation a tab holds
+
+Each snapshot row carries the `session_id` that `resume-from-snapshot.sh` hands to
+`claude --resume`, so a wrong id reopens the wrong conversation. The watcher gets it by asking
+Claude Code: once per cycle it runs `claude agents --json`, which Claude Code documents as the
+supported way to read session state from another program
+(<https://code.claude.com/docs/en/agent-view>), and looks each process up by pid. That listing
+reports the conversation a process holds **now**, so it follows a `/clear`.
+
+| field               | where    | values                           | meaning                            |
+| ------------------- | -------- | -------------------------------- | ---------------------------------- |
+| `session_id_source` | each row | `claude-agents` / `argv` / empty | where that row's id came from      |
+| `session_listing`   | top      | `ok` / `unavailable` / `skipped` | did the listing answer this cycle? |
+
+- **`claude-agents`** — from the listing, accepted only when the listing's start time for that pid
+  matches the start time `ps` reports (within 5s). A pid number reused by another process fails
+  that match.
+- **`argv`** — the `--resume <id>` the tab was launched with, used only when the listing has
+  nothing for the process. It is correct until the first `/clear` and stale after it.
+- **empty** — neither source answered. The row keeps its window, tty and title, and
+  `resume-from-snapshot.sh` skips it with a warning.
+
+An id claimed by two rows is kept only by the one row that got it from the listing; otherwise no
+row keeps it. `jsonl` is the transcript for that exact id and nothing else: a tab that was opened
+and never prompted has an id and an empty `jsonl`.
+
+`session_listing: unavailable` means the watcher asked and got nothing usable, so every id in
+that snapshot is launch-time or empty. `skipped` means no Claude CLI was running. The watcher asks
+the newest running CLI binary; set `TAB_WATCHER_CLAUDE_BIN` to ask a specific one.
+
+**A snapshot without these fields has unreliable ids.** The watcher that wrote it gave every tab
+started with a bare `claude` the newest transcript in its project directory, so tabs in one
+project share an id. `resume-from-snapshot.sh` warns about any such snapshot and refuses one
+whose ids repeat; `--skip-duplicates` restores the rows whose id is unshared, and
+`resume-tabs-in-place.sh` matches the rest by tab title. It also warns when a snapshot's ids are
+launch-time `argv` values.
+
+Not handled yet: the watcher only sees CLI processes whose binary path matches
+`CLAUDE_BIN_PATTERN` (default: `~/.local/share/claude/versions/`). A CLI installed elsewhere, such
+as a Homebrew cask, is not snapshotted at all unless that variable is set to match it.
 
 ## Restoring
 
@@ -104,14 +144,14 @@ ls -t ~/.claude/tab-state/snapshot-*.json
 Defaults worth knowing:
 
 - **Window-grouped.** Sessions that shared an iTerm window are restored as tabs of one new window.
-  `--flat` gives the pre-2026-08-05 behavior of one window per session.
+  `--flat` restores one window per session.
 - **Staggered.** `--stagger` (default 3s) and `--min-free-gb` (default 8) pace the restore.
   Restoring a large snapshot at once is the documented trigger for a logd-watchdog forced reboot:
   aggregate Claude RSS pushes free pages low, logd's drain-mem queue stalls in the same malloc
   path, and the watchdog fires at 40s.
 - **Already-running sessions are skipped**, so a partial restore can be re-run safely.
   `--no-skip-running` overrides, but resuming a session that already has a live process gives two
-  processes appending to one transcript — see mem#707 R9 for what that costs.
+  processes appending to one transcript.
 
 `--limit <n>` stages a large restore; `--window <id>` restores one recorded window (repeatable).
 

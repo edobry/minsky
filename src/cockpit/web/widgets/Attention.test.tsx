@@ -11,6 +11,7 @@
  *
  * Run via: bun run test:components
  */
+import { jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -23,10 +24,6 @@ afterEach(() => {
   cleanup();
   global.fetch = originalFetch;
 });
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as Response;
-}
 
 function fallback(): Response {
   return jsonResponse({ state: "degraded", reason: "not mocked" });
@@ -85,6 +82,17 @@ describe("Attention DigestRow — Shape 3: ask.parentTaskId (mt#3187)", () => {
     expect(taskLink?.closest('a[href="/asks"]')).toBeNull();
 
     await waitFor(() => expect(taskLink?.textContent).toBe("mt#50"));
+  });
+
+  test("stuck.unblock priority badge uses the design-system amber, not red (mt#5364)", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const { container } = renderRow(baseAsk({ kind: "stuck.unblock" }));
+    const badge = Array.from(container.querySelectorAll("span")).find(
+      (el) => el.textContent === "P1"
+    );
+    expect(badge).toBeDefined();
+    expect(badge?.className).toContain("bg-warn-amber");
+    expect(badge?.className).not.toContain("bg-destructive");
   });
 
   test("absent parentTaskId renders no task link, and the row link is unaffected", () => {

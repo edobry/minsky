@@ -15,7 +15,7 @@
  * One row per LOCAL SESSION (not per turn — contrast
  * ./driven-session-cost-schema.ts, which is one row per turn). `localId` is
  * the daemon's spawn-time id (see `DrivenSessionRecord.localId`'s doc comment
- * in driven-session-host.ts) and is stable across an actuator swap (a
+ * in driven-session-host.ts) and is stable across a session driver swap (a
  * resume-respawn constructs a NEW in-memory record but keeps the same
  * `localId` — see the R1 delta #3 "record replacement, not mutation"
  * constraint) — so this table's PK never changes across a resume.
@@ -33,7 +33,7 @@
  * (deleted cwd, spawn-died-before-init, policy-blocked respawn) is persisted
  * as `"unrecoverable"` with `unrecoverableReason` set (R1 delta #2).
  *
- * `actuatorGeneration` counts actuator swaps (R1 delta #3) — incremented each
+ * `driverGeneration` counts session driver swaps (R1 delta #3) — incremented each
  * time a resume-respawn replaces the in-memory record; persisted so cost
  * continuity (R1 delta #7) can attribute rows to a generation without
  * resetting/double-counting across a respawn.
@@ -53,6 +53,11 @@
  */
 
 import { pgTable, text, integer, timestamp, index, uuid, bigint } from "drizzle-orm/pg-core";
+import {
+  DEFAULT_AUTH_MODE,
+  DEFAULT_HARNESS_KIND,
+  DEFAULT_TRANSPORT_ID,
+} from "./driven-session-defaults";
 
 /**
  * Persisted status range (superset of the in-memory `DrivenSessionStatus` in
@@ -76,6 +81,37 @@ export const drivenSessionsTable = pgTable(
     localId: text("local_id").primaryKey(),
     harnessSessionId: text("harness_session_id"),
 
+    /**
+     * Harness-agnostic drive-record fields (mt#4935, ADR-047 §Consequences).
+     * All four are plain `text` columns holding a closed set of string
+     * values — NOT Postgres `ENUM` types — matching this table's own
+     * convention documented on {@link PersistedDrivenSessionStatus} above:
+     * cheap to extend without an enum migration, which matters here because
+     * the harness/transport sets are explicitly expected to grow (mt#4936,
+     * the ACP sibling).
+     */
+
+    /** Which harness drives this session — `"claude-code"` today. */
+    harnessKind: text("harness_kind").notNull().default(DEFAULT_HARNESS_KIND),
+    /** Which `DriverTransport` (src/cockpit/driver-transport.ts) spawned/spawns
+     * it — `DriverTransport.id`, e.g. `"claude-stream-json"`. Read by
+     * `selectDriverTransport()` (src/cockpit/driven-session-host.ts) to pick
+     * the transport implementation for a resume. */
+    transportId: text("transport_id").notNull().default(DEFAULT_TRANSPORT_ID),
+    /**
+     * The harness's OWN conversation id, in the harness's own id space.
+     * For `harness_kind = "claude-code"` this is the SAME value as
+     * `harness_session_id` above — that column stays as a compatibility
+     * column/alias until the stage-2 ADR-022 rename retires it (mt#2527);
+     * this one is the harness-agnostic name a non-Claude harness (mt#4936)
+     * will also populate. Nullable for the same reason `harness_session_id`
+     * is: unknown until the child's `init` event links it.
+     */
+    harnessConversationId: text("harness_conversation_id"),
+    /** Credential/identity posture this drive runs under — `"subscription"`
+     * or `"api-key"` (`DriverAuthMode`, src/cockpit/driver-transport.ts). */
+    authMode: text("auth_mode").notNull().default(DEFAULT_AUTH_MODE),
+
     cwd: text("cwd").notNull(),
     permissionMode: text("permission_mode").notNull(),
     taskId: text("task_id"),
@@ -93,9 +129,9 @@ export const drivenSessionsTable = pgTable(
     pid: integer("pid"),
     pidCmdline: text("pid_cmdline"),
 
-    // Actuator-swap generation counter (R1 delta #3/#7) — 0 for the
+    // Session driver-swap generation counter (R1 delta #3/#7) — 0 for the
     // original spawn, incremented once per resume-respawn.
-    actuatorGeneration: integer("actuator_generation").notNull().default(0),
+    driverGeneration: integer("driver_generation").notNull().default(0),
 
     startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
     /**
@@ -249,11 +285,11 @@ export const drivenSessionConversationsTable = pgTable(
     harness: text("harness").notNull(),
 
     /**
-     * `driven_sessions.actuator_generation` AT ADOPTION TIME. That column
-     * counts actuator swaps but is overwritten with the rest of the row; here
+     * `driven_sessions.driver_generation` AT ADOPTION TIME. That column
+     * counts session driver swaps but is overwritten with the rest of the row; here
      * each generation finally gets a durable per-generation record (RFC §5).
      */
-    actuatorGeneration: integer("actuator_generation").notNull().default(0),
+    driverGeneration: integer("driver_generation").notNull().default(0),
 
     adoptedAt: timestamp("adopted_at", { withTimezone: true }).defaultNow().notNull(),
 

@@ -10,23 +10,19 @@
  * This renders the real `Rail` (not the button in isolation) because the
  * defect lived in the wiring between them, not in either one alone.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, cleanup, fireEvent, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { Rail } from "./Rail";
 import { NewConversationProvider } from "../hooks/useNewConversation";
 import { ProjectProvider } from "../lib/project-context";
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
-  });
-}
+import { stubProjectsRoute } from "../lib/test-support/projects";
 
 function renderRail() {
   return render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={createTestQueryClient({ gcTime: 0, disableMutationRetry: true })}>
       <MemoryRouter initialEntries={["/tasks"]}>
         {/* ProjectProvider is Rail's other required ancestor — `ProjectSelector`
             throws without it, the same house convention `useNewConversation`
@@ -65,6 +61,7 @@ beforeEach(() => {
       headers: { "Content-Type": "application/json" },
     });
   }) as unknown as typeof globalThis.fetch;
+  stubProjectsRoute();
 });
 
 afterEach(() => {

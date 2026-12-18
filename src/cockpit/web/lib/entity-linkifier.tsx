@@ -27,7 +27,7 @@
  * @see mt#2536 — PR/changeset linkification
  * @see mt#2769 — conversation (harness agentSessionId) linkification
  */
-import { createElement, Fragment } from "react";
+import { createElement } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Root, Element, ElementContent } from "hast";
@@ -103,7 +103,16 @@ export function buildEntityIndex(opts: {
   sessionIds: string[];
   askIds: string[];
   memoryIds: string[];
-  /** PR numbers (as strings) for open/draft changesets. Gates `PR #N` linkification. */
+  /**
+   * Changeset ids for open/draft PRs. Gates `PR #N` linkification.
+   *
+   * Since mt#4724 an entry is either a BARE PR number (the default project) or
+   * a QUALIFIED `owner/repo#N` (any other project). Only the bare form can be
+   * hit by the `PR #N` tokenizer, which is the intended reading: a bare `PR #N`
+   * in prose means the default project's PR N — the same rule the server's
+   * `/api/changeset/:id` applies — and a second project's PR of the same number
+   * stays plain text rather than linking to the wrong PR.
+   */
   changesetIds?: string[];
   /**
    * Harness agentSessionIds (conversation ids — distinct id-space from `sessionIds`
@@ -297,7 +306,15 @@ export function tokenizeEntities(text: string, index: EntityIndex): EntityToken[
     // reordering and self-documenting (mt#2536 R1: reviewer flagged positional
     // brittleness in the prior `match[0..6]` destructuring).
     const fullMatch = match[0];
-    const { minskyUri, taskId, uuid: uuidCandidate, httpsUrl, prRef, prNumber, shortId } = match.groups ?? {};
+    const {
+      minskyUri,
+      taskId,
+      uuid: uuidCandidate,
+      httpsUrl,
+      prRef,
+      prNumber,
+      shortId,
+    } = match.groups ?? {};
     const matchStart = match.index;
 
     if (matchStart > lastIndex) pushText(text.slice(lastIndex, matchStart));
@@ -423,26 +440,12 @@ export function linkifyText(
   });
 }
 
-// ---------------------------------------------------------------------------
-// React component wrapper (optional convenience)
-// ---------------------------------------------------------------------------
-
-/**
- * Renders `text` with entity references converted to in-SPA links.
- *
- * Usage: replace `{element.text}` in a `<p>` with `<LinkifiedText text={element.text} index={entityIndex} />`.
- */
-export function LinkifiedText({
-  text,
-  index,
-}: {
-  text: string;
-  index: EntityIndex;
-}): React.ReactElement {
-  const nodes = linkifyText(text, index);
-  // Use Fragment so the caller's <p> stays as the wrapper.
-  return createElement(Fragment, null, ...nodes);
-}
+// `LinkifiedText`, the React wrapper that used to live here, moved to
+// `../components/LinkifiedText.tsx` in mt#4630. It renders through `<EntityRef>`
+// now, and `EntityRef` → `use-entity-index` → this module is an import cycle —
+// so the component belongs on the `components/` side of the layering, like
+// `<Prose>` and `<JsonView>`, which import this module rather than the reverse.
+// `linkifyText` above is unchanged and still returns bare `<Link>` elements.
 
 // ---------------------------------------------------------------------------
 // rehype plugin — entity-linkify inside a Markdown (hast) tree (mt#2550)
@@ -528,8 +531,9 @@ export function pathToEntity(path: string): {
   if (path.includes("?") || path.includes("#")) return null;
   // `/<segment>/<encodedId>` — first path segment maps 1:1 to a
   // RoutableEntityType (entityToPath's switch, inverted).
-  const match =
-    /^\/(tasks|ask|memory|agents|changeset|conversation|interceptors)\/(.+)$/.exec(path);
+  const match = /^\/(tasks|ask|memory|agents|changeset|conversation|interceptors)\/(.+)$/.exec(
+    path
+  );
   if (!match) return null;
   const [, segment, encodedId] = match;
   const SEGMENT_TO_TYPE: Record<string, RoutableEntityType> = {

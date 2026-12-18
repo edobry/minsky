@@ -227,14 +227,24 @@ import {
   identityForServiceDir,
   type ServiceIdentity,
 } from "../packages/domain/src/deployment/health-identity";
+import { isLoopbackUrl } from "../packages/domain/src/deployment/loopback";
 // mt#3921 — the verdict scorer lives outside this file because this file calls
 // main() at module scope; a test cannot import it without running the monitor.
 import {
   scoreService,
   type AlertClass,
   type CheckOutcome,
+  type CheckSummary,
   type ServiceCheckSummary,
 } from "../packages/domain/src/deployment/monitor-verdict";
+// mt#1495 — check (d)'s decision: what a service's DB-pool recovery counters
+// mean. Same split and the same reason as the two imports around it.
+import {
+  combineRecoveryReadings,
+  readRecycleCounters,
+  readRetryCounters,
+  toRecoveryCheckSummary,
+} from "../packages/domain/src/deployment/monitor-recovery-alarm";
 // mt#3963 — likewise for the resolution side: which classes a run observed as
 // recovered, and whether that recovery has been sustained long enough to close
 // the P0 it opened.
@@ -251,7 +261,22 @@ import {
 
 // mt#2782: the secondary alert channel's decisions — coalesce, payload shape,
 // and reading the response as an OUTCOME rather than a transport status.
-import { runAskAlert } from "../packages/domain/src/deployment/monitor-ask-alert";
+import {
+  runAskAlert,
+  runAskRecoveryClose,
+} from "../packages/domain/src/deployment/monitor-ask-alert";
+import { withMcpSession } from "../packages/domain/src/deployment/monitor-mcp-session";
+import {
+  GHCR_REGISTRY_HOST,
+  type ParsedGhcrImageRef,
+  parseGhcrImageRef,
+  DIGEST_LAG_MIN_SUSTAINED_INTERVAL_MS,
+  formatPendingPairMarker,
+  parsePendingPairMarker,
+  formatPendingFirstObservedMarker,
+  parsePendingFirstObservedMarker,
+  isDigestLagSustainedByElapsedTime,
+} from "./lib/digest-lag-markers";
 
 // ---------------------------------------------------------------------------
 // Service definitions — discovered at runtime from deploy.config.ts files
@@ -271,6 +296,15 @@ interface ServiceDef {
    * the digest-lag check has no registry tag to compare against for those.
    */
   image: string | null;
+  /**
+   * mt#5327 — the declared platform. A `local` service runs as a process on an
+   * operator's machine: its health is probed like any other, but there is no
+   * Railway deployment or registry image to check, and a down instance is
+   * fixed by restarting it, which {@link ServiceDef.restartHint} names.
+   */
+  platform: "railway" | "local";
+  /** mt#5327 — for a local service, how to restart it; null otherwise. */
+  restartHint: string | null;
 }
 
 /**
@@ -314,15 +348,44 @@ async function discoverServices(repoRoot: string): Promise<ServiceDef[]> {
     }
 
     const cfg = mod.default;
-    if (!cfg || typeof cfg !== "object" || !("platform" in cfg) || !("railway" in cfg)) {
+    if (!cfg || typeof cfg !== "object" || !("platform" in cfg)) {
       console.warn(`[discovery] ${name}/deploy.config.ts has unexpected shape — skipping`);
+      continue;
+    }
+    const healthUrl =
+      "healthUrl" in cfg ? ((cfg as { healthUrl?: string | null }).healthUrl ?? null) : null;
+
+    // mt#5327: a local target keeps a dormant Railway block for moving back,
+    // which says nothing about the running process. Its health URL is still
+    // probed; the Railway-deploy and registry-digest checks do not apply.
+    const platform = (cfg as { platform: unknown }).platform;
+    if (platform === "local") {
+      const local = (cfg as { local?: Record<string, unknown> }).local ?? {};
+      const startCommand = typeof local["startCommand"] === "string" ? local["startCommand"] : null;
+      const workingDirectory =
+        typeof local["workingDirectory"] === "string" ? local["workingDirectory"] : null;
+      discovered.push({
+        name,
+        serviceId: "",
+        healthUrl,
+        image: null,
+        platform: "local",
+        restartHint:
+          startCommand && workingDirectory
+            ? `on the machine that runs it, restart it with \`${startCommand}\` (to pick up new code, first update the checkout that holds \`${workingDirectory}\`)`
+            : "restart the local process",
+      });
+      continue;
+    }
+    if (platform !== "railway" || !("railway" in cfg)) {
+      console.warn(
+        `[discovery] ${name}/deploy.config.ts: platform "${String(platform)}" without a usable block — skipping`
+      );
       continue;
     }
 
     const railway = (cfg as { railway: Record<string, unknown> }).railway;
     const serviceId = typeof railway["serviceId"] === "string" ? railway["serviceId"] : "";
-    const healthUrl =
-      "healthUrl" in cfg ? ((cfg as { healthUrl?: string | null }).healthUrl ?? null) : null;
 
     // mt#3251 — extract the configured image ref (image-source deploys only).
     // `railway.source.image` is a string on image-source configs (reviewer,
@@ -336,7 +399,7 @@ async function discoverServices(repoRoot: string): Promise<ServiceDef[]> {
         ? ((source as Record<string, unknown>)["image"] as string)
         : null;
 
-    discovered.push({ name, serviceId, healthUrl, image });
+    discovered.push({ name, serviceId, healthUrl, image, platform: "railway", restartHint: null });
   }
 
   return discovered;
@@ -466,7 +529,6 @@ async function fetchLatestDeployment(
 // at all — a HEAD-only digest, as this function did before R1, cannot see
 // the `mediaType`/`manifests` fields needed to tell the two shapes apart.
 
-const GHCR_REGISTRY_HOST = "ghcr.io";
 const GHCR_TIMEOUT_MS = 10_000;
 const MANIFEST_ACCEPT_HEADER = [
   "application/vnd.docker.distribution.manifest.v2+json",
@@ -480,29 +542,6 @@ const GHCR_INDEX_MEDIA_TYPES = new Set([
   "application/vnd.oci.image.index.v1+json",
   "application/vnd.docker.distribution.manifest.list.v2+json",
 ]);
-
-interface ParsedGhcrImageRef {
-  repository: string;
-  tag: string;
-}
-
-/**
- * Parse an image ref of the form "ghcr.io/<owner>/<name>:<tag>". Returns
- * null for anything not hosted on ghcr.io — this monitor only knows how to
- * look up GHCR digests; a future non-GHCR image-source config would need
- * its own lookup, not a silent mis-parse of this one.
- */
-function parseGhcrImageRef(image: string): ParsedGhcrImageRef | null {
-  const prefix = `${GHCR_REGISTRY_HOST}/`;
-  if (!image.startsWith(prefix)) return null;
-  const rest = image.slice(prefix.length);
-  const colonIndex = rest.lastIndexOf(":");
-  if (colonIndex <= 0 || colonIndex === rest.length - 1) return null;
-  const repository = rest.slice(0, colonIndex);
-  const tag = rest.slice(colonIndex + 1);
-  if (!repository || !tag) return null;
-  return { repository, tag };
-}
 
 /** Result of fetching a GHCR manifest, with enough shape info to compare correctly. */
 interface GhcrManifestResult {
@@ -626,6 +665,17 @@ interface HealthProbeResult {
    */
   identityWarning: string | null;
   error: string | null;
+  /**
+   * The response body parsed as JSON, or `null` when it was absent/unparseable
+   * (mt#1495).
+   *
+   * Deliberately NOT derived from `bodySnippet`: that is capped at 200 chars for
+   * issue-body readability, so anything past the first couple of fields is gone.
+   * Check (d) reads `dbRecycle`, which sits well beyond that cap on the cockpit's
+   * payload — parsing the snippet would have silently reported "no counters
+   * present" for a service that publishes them.
+   */
+  parsedBody: unknown;
 }
 
 async function probeHealth(
@@ -659,16 +709,21 @@ async function probeHealth(
     //    during rollout for services that are perfectly healthy. Tightening
     //    this to a hard failure once all four services carry the field is
     //    tracked as a follow-up.
+    // Parsed once, here, and shared by the identity assertion below and check (d)
+    // (mt#1495). `parsedJson` stays null on a non-JSON body so check (d) can tell
+    // "not JSON" from "JSON without dbRecycle"; the identity assertion keeps its
+    // original behaviour of falling back to the raw text, which it handles.
+    let parsedJson: unknown = null;
+    try {
+      parsedJson = JSON.parse(bodyText);
+    } catch {
+      parsedJson = null;
+    }
+
     let identityWarning: string | null = null;
     let identityFailed = false;
     if (expectedIdentity && res.status === 200) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(bodyText);
-      } catch {
-        parsed = bodyText;
-      }
-      const identity = assertServiceIdentity(parsed, expectedIdentity);
+      const identity = assertServiceIdentity(parsedJson ?? bodyText, expectedIdentity);
       if (!identity.ok) {
         if (identity.reason === "wrong-service") {
           identityFailed = true;
@@ -683,6 +738,7 @@ async function probeHealth(
       bodySnippet,
       identityWarning,
       error: identityFailed ? `Wrong application deployed on this host — ${identityWarning}` : null,
+      parsedBody: parsedJson,
     };
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === "AbortError";
@@ -692,6 +748,7 @@ async function probeHealth(
       bodySnippet: "",
       identityWarning: null,
       error: isTimeout ? `Timeout after ${HEALTH_TIMEOUT_MS}ms` : String(err),
+      parsedBody: null,
     };
   } finally {
     clearTimeout(timeoutId);
@@ -750,15 +807,20 @@ async function githubRequest<T>(
  * Used as the de-duplication key: search for an open issue with this exact title.
  */
 function issueTitle(serviceName: string, failureClass: AlertClass): string {
-  const classLabel =
-    failureClass === "deploy-failed"
-      ? "Deploy FAILED/CRASHED"
-      : failureClass === "health-down"
-        ? "Health check DOWN"
-        : failureClass === "check-failed"
-          ? "Monitor checks could not run — service state UNKNOWN"
-          : "Deployed image digest lags registry";
-  return `[P0] ${serviceName}: ${classLabel}`;
+  // A Record, not a ternary chain (mt#1495). The chain this replaces ended in a
+  // bare `: "Deployed image digest lags registry"` default, so adding a fifth
+  // AlertClass silently titled it as a digest lag — and since the title is the
+  // de-duplication key, two different failure classes would have collapsed onto
+  // one P0 issue. `Record<AlertClass, string>` makes the same omission a compile
+  // error instead.
+  const CLASS_LABELS: Record<AlertClass, string> = {
+    "deploy-failed": "Deploy FAILED/CRASHED",
+    "health-down": "Health check DOWN",
+    "check-failed": "Monitor checks could not run — service state UNKNOWN",
+    "digest-lag": "Deployed image digest lags registry",
+    "recovery-degraded": "DB-pool recovery is stranding connections",
+  };
+  return `[P0] ${serviceName}: ${CLASS_LABELS[failureClass]}`;
 }
 
 /**
@@ -996,80 +1058,8 @@ async function alertViaGitHubIssue(
 /** Label for the cross-run pending-observation tracker issues. Distinct from P0_LABEL. */
 const DIGEST_LAG_PENDING_LABEL = "digest-lag-pending";
 
-/**
- * mt#3284 — minimum wall-clock time that must elapse between the FIRST and
- * a LATER observation of the same (deployedDigest, registryDigest) pair
- * before the sustained-check escalates to a P0. Two runs close together in
- * time (e.g. two manual `workflow_dispatch` invocations ~20s apart) satisfy
- * the "same pair observed again" condition trivially without the lag
- * actually being SUSTAINED in wall-clock terms — this is exactly what
- * produced the false positive in issue #2363 during mt#3251's own live
- * verification.
- *
- * Set deliberately just UNDER the workflow's normal 10-minute cron cadence
- * (.github/workflows/post-deploy-health-monitor.yml's `*\/10 * * * *`
- * schedule) so a normal scheduled pair still satisfies this threshold on
- * the very next tick with no added delay — the threshold only rejects runs
- * that are ABNORMALLY close together (manual re-invocations), never the
- * routine 10-minute cadence.
- */
-const DIGEST_LAG_MIN_SUSTAINED_INTERVAL_MS = 8 * 60 * 1000; // 8 minutes
-
 function pendingTrackerTitle(serviceName: string): string {
   return `[pending] ${serviceName}: digest-lag observation (not yet escalated)`;
-}
-
-/** Machine-parseable marker line embedded in a pending tracker issue's body. */
-function formatPendingPairMarker(deployedDigest: string, registryDigest: string): string {
-  return `PENDING_DIGEST_PAIR: ${deployedDigest}|${registryDigest}`;
-}
-
-const PENDING_PAIR_RE = /PENDING_DIGEST_PAIR:\s*(\S+)\|(\S+)/;
-
-function parsePendingPairMarker(
-  body: string | null
-): { deployed: string; registry: string } | null {
-  if (!body) return null;
-  const match = PENDING_PAIR_RE.exec(body);
-  if (!match) return null;
-  const [, deployed, registry] = match;
-  if (!deployed || !registry) return null;
-  return { deployed, registry };
-}
-
-/**
- * mt#3284 — machine-parseable marker for the FIRST-OBSERVATION timestamp,
- * persisted alongside the digest pair so a later run can read back WHEN the
- * lag was first seen and measure elapsed wall-clock time, not just count
- * runs.
- */
-function formatPendingFirstObservedMarker(firstObservedAtIso: string): string {
-  return `PENDING_DIGEST_FIRST_OBSERVED_AT: ${firstObservedAtIso}`;
-}
-
-const PENDING_FIRST_OBSERVED_RE = /PENDING_DIGEST_FIRST_OBSERVED_AT:\s*(\S+)/;
-
-/** Returns the ISO timestamp string, or null if absent/unparseable as a date. */
-function parsePendingFirstObservedMarker(body: string | null): string | null {
-  if (!body) return null;
-  const match = PENDING_FIRST_OBSERVED_RE.exec(body);
-  if (!match) return null;
-  const [, isoString] = match;
-  if (!isoString || Number.isNaN(Date.parse(isoString))) return null;
-  return isoString;
-}
-
-/**
- * mt#3284 — pure decision function: has enough wall-clock time elapsed
- * between `nowMs` and the pair's FIRST-OBSERVATION timestamp to treat the
- * lag as genuinely SUSTAINED (rather than two runs that merely happened to
- * land close together)? Extracted as a pure, I/O-free function specifically
- * so the smoke test (scripts/smoke-post-deploy-health-monitor.ts) can
- * exercise this exact decision logic without needing live GitHub state.
- */
-function isDigestLagSustainedByElapsedTime(nowMs: number, firstObservedAtIso: string): boolean {
-  const elapsedMs = nowMs - Date.parse(firstObservedAtIso);
-  return elapsedMs >= DIGEST_LAG_MIN_SUSTAINED_INTERVAL_MS;
 }
 
 /** Builds the pending-tracker issue body, embedding both machine-parseable markers. */
@@ -1443,9 +1433,26 @@ async function resolveP0IfRecovered(
 // Secondary alert: MCP asks_create (best-effort)
 // ---------------------------------------------------------------------------
 
-const MINSKY_MCP_URL = "https://minsky-mcp-production.up.railway.app/mcp";
-const MCP_TIMEOUT_MS = 15_000;
+// The session shell — the init handshake, the JSON-RPC envelope, and the
+// SSE-aware body read — lives in
+// `packages/domain/src/deployment/monitor-mcp-session.ts` as of mt#4012.
+//
+// It was inline here, and that is the whole reason its defect survived: this
+// script calls `main()` at module scope, so nothing can import it, so the one
+// piece of the channel whose correctness is a claim about the WIRE was
+// unreachable from any test or probe. The only thing that ever exercised it was
+// a production outage. `scripts/verify-monitor-ask-channel.ts` now drives the
+// same code path against a live server on demand.
+//
+// Decisions and response reading stay in `monitor-ask-alert.ts`, pure and
+// tested; this file keeps the orchestration.
 
+/**
+ * SECONDARY alert channel: raise an ask for a failing service (mt#2782).
+ *
+ * Thin over `withMcpSession` + `runAskAlert` — the list/decide/create/verify
+ * sequence is in the domain module.
+ */
 async function alertViaMcp(
   mcpAuthToken: string,
   service: string,
@@ -1453,107 +1460,63 @@ async function alertViaMcp(
   subject: string,
   details: string
 ): Promise<void> {
-  // JSON-RPC asks_create over HTTP MCP (mt#2782).
-  //
-  // This path had never created an ask AND logged "sent successfully" every
-  // time, because it checked only the HTTP status — a JSON-RPC error comes back
-  // as 200 with an `error` member. Three things changed:
-  //   1. the registered tool name, not the Claude Code harness prefix;
-  //   2. declared params only (title/question/metadata), not subject/body/priority;
-  //   3. success is the RETURNED ASK ID. `parseAskCreateResponse` treats an
-  //      accepted call that created nothing as a failure, which is the case
-  //      "it didn't throw" cannot see.
-  // It also coalesces, so a sustained outage does not open one ask per 10-minute
-  // tick. Decisions live in the domain module; the fetches stay here.
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), MCP_TIMEOUT_MS);
+  const result = await withMcpSession({ authToken: mcpAuthToken }, (callTool) =>
+    runAskAlert({ callTool, service, failureClass, subject, details })
+  );
 
-  try {
-    // Initialize MCP session first.
-    const initRes = await fetch(MINSKY_MCP_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${mcpAuthToken}`,
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2024-11-05",
-          capabilities: {},
-          clientInfo: { name: "post-deploy-health-monitor", version: "1.0" },
-        },
-      }),
-      signal: controller.signal,
-    });
+  if (result.outcome === "coalesced") {
+    console.log(
+      `[mcp] asks_create skipped — ask ${result.existingAskId} is already open for ` +
+        `${service}/${failureClass} (coalesced)`
+    );
+    return;
+  }
 
-    if (!initRes.ok) {
-      throw new Error(`MCP init HTTP ${initRes.status}`);
-    }
+  console.log(`[mcp] asks_create created ask ${result.askId} for ${service}/${failureClass}`);
+}
 
-    // Extract session ID from response headers (minsky-mcp uses Mcp-Session-Id).
-    const sessionId = initRes.headers.get("mcp-session-id");
-    if (!sessionId) {
-      throw new Error("MCP init response missing mcp-session-id header");
-    }
-
-    const callTool = async (id: number, name: string, args: object): Promise<unknown> => {
-      const res = await fetch(MINSKY_MCP_URL, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${mcpAuthToken}`,
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-          "mcp-session-id": sessionId,
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id,
-          method: "tools/call",
-          params: { name, arguments: args },
-        }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        // Still checked — a transport failure is a real failure. It is just no
-        // longer treated as the ONLY way this can fail.
-        throw new Error(`MCP ${name} HTTP ${res.status}`);
-      }
-      // Deliberately untyped at this boundary: the two parsers in
-      // monitor-ask-alert.ts take `unknown` and do the narrowing, which is where
-      // the shape assertions are tested. Typing it here would be a claim about
-      // the wire format that nothing checks.
-      const parsed: unknown = await res.json();
-      return parsed;
-    };
-
-    // List -> decide -> create -> verify. The sequence lives in the domain
-    // module so it is testable end-to-end with an injected caller (PR #2888 R1);
-    // this shell owns only the session and the JSON-RPC envelope.
-    let nextRequestId = 2;
-    const result = await runAskAlert({
-      callTool: (name, args) => callTool(nextRequestId++, name, args),
+/**
+ * Retire the ask a recovered class left open (mt#4012).
+ *
+ * The ask-channel counterpart of `resolveP0IfRecovered`, called from the same
+ * loop and gated by the same evidence. Without it, `decideAskAlert`'s coalesce
+ * turns into a leak: one ask per incident instead of one per tick is right, but
+ * an ask opened for a class that later recovers would otherwise stay open
+ * forever — the exact gap mt#3963 closed on the GitHub-issue side.
+ *
+ * **Only call this for a class `observedRecoveredClasses` reports.** That
+ * function requires positive evidence the detecting check RAN and found no
+ * problem, so a check that could not run closes nothing. "No alert fired this
+ * run" is not recovery.
+ */
+async function retireAskOnRecoveryViaMcp(
+  mcpAuthToken: string,
+  service: string,
+  failureClass: string,
+  runRef: string
+): Promise<void> {
+  const result = await withMcpSession({ authToken: mcpAuthToken }, (callTool) =>
+    runAskRecoveryClose({
+      callTool,
       service,
       failureClass,
-      subject,
-      details,
-    });
+      reason:
+        `post-deploy-health-monitor observed ${service}/${failureClass} recovered ` +
+        `(${runRef}). Retiring the alert; no answer was needed.`,
+    })
+  );
 
-    if (result.outcome === "coalesced") {
-      console.log(
-        `[mcp] asks_create skipped — ask ${result.existingAskId} is already open for ` +
-          `${service}/${failureClass} (coalesced)`
-      );
-      return;
-    }
-
-    console.log(`[mcp] asks_create created ask ${result.askId} for ${service}/${failureClass}`);
-  } finally {
-    clearTimeout(timeoutId);
+  if (result.outcome === "none") {
+    // Routine: most recovered classes never had an ask open. Logged at all only
+    // because this channel's history is of silent no-ops that read as success.
+    console.log(`  [mcp] no open ask for ${service}/${failureClass} — nothing to retire`);
+    return;
   }
+
+  console.log(
+    `  [mcp] retired ask ${result.askId} for ${service}/${failureClass} ` +
+      `(${result.disposition})`
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1595,8 +1558,10 @@ function notApplicableCheck(detail: string) {
 }
 
 async function checkService(svc: ServiceDef, railwayToken: string | null): Promise<CheckResult> {
-  // Skip services without a provisioned Railway serviceId.
-  if (!svc.serviceId) {
+  const isLocal = svc.platform === "local";
+  // Skip Railway services without a provisioned serviceId. A local service has
+  // none by design (mt#5327) and is still health-probed below.
+  if (!isLocal && !svc.serviceId) {
     return {
       service: svc.name,
       deployStatus: null,
@@ -1618,6 +1583,7 @@ async function checkService(svc: ServiceDef, railwayToken: string | null): Promi
         deploy: notApplicableCheck("serviceId not provisioned"),
         health: notApplicableCheck("serviceId not provisioned"),
         digest: notApplicableCheck("serviceId not provisioned"),
+        recovery: notApplicableCheck("serviceId not provisioned"),
       },
     };
   }
@@ -1635,7 +1601,13 @@ async function checkService(svc: ServiceDef, railwayToken: string | null): Promi
   let deployOutcome: CheckOutcome = "ok";
   let deployDetail: string | null = null;
 
-  if (railwayToken) {
+  if (isLocal) {
+    // mt#5327: no platform holds a deploy record for a local process; the
+    // health probe below is the whole observation.
+    deployStatus = "LOCAL";
+    deployOutcome = "not-applicable";
+    deployDetail = "local process — no platform deployment record";
+  } else if (railwayToken) {
     try {
       deployment = await fetchLatestDeployment(svc.serviceId, railwayToken);
       if (deployment) {
@@ -1673,25 +1645,66 @@ async function checkService(svc: ServiceDef, railwayToken: string | null): Promi
 
   // A service with no configured health endpoint has nothing to probe — that
   // is a design fact, not a failure to observe one.
-  const healthOutcome: CheckOutcome = svc.healthUrl ? "ok" : "not-applicable";
-  let healthDetail: string | null = svc.healthUrl ? null : "no healthUrl configured";
+  //
+  // mt#5336: so does a loopback-only URL (the local MCP daemon). This monitor
+  // runs on a GitHub runner, where 127.0.0.1 is the RUNNER — a probe would
+  // describe it, never the service, and fail forever. `not-applicable` is
+  // silence: it raises no alert and observes no recovery.
+  const loopbackOnly = svc.healthUrl !== null && isLoopbackUrl(svc.healthUrl);
+  const probeUrl = loopbackOnly ? null : svc.healthUrl;
+  const healthOutcome: CheckOutcome = probeUrl ? "ok" : "not-applicable";
+  let healthDetail: string | null = probeUrl
+    ? null
+    : loopbackOnly
+      ? `loopback-only healthUrl (${svc.healthUrl}) — reachable only on the machine that runs it; not probed from here`
+      : "no healthUrl configured";
+  /** The parsed /health body, reused by check (d) below (mt#1495). */
+  let healthBody: unknown = null;
 
-  if (svc.healthUrl) {
+  if (probeUrl) {
     // mt#3148: resolve the expected identity from the service DIRECTORY name
     // (they differ — `services/cockpit` emits `minsky-cockpit`). Null for a
     // service with no identifiable endpoint, which skips the assertion rather
     // than failing it.
-    const probe = await probeHealth(svc.healthUrl, identityForServiceDir(svc.name));
+    const probe = await probeHealth(probeUrl, identityForServiceDir(svc.name));
     healthOk = probe.ok;
     healthStatus = probe.statusCode;
     healthError = probe.error;
     healthAlert = !probe.ok;
+    healthBody = probe.parsedBody;
     // An unreachable endpoint is an observation, not an unrunnable check: the
     // probe ran and the service failed to answer.
     healthDetail = probe.ok
       ? `HTTP ${probe.statusCode}`
       : (probe.error ?? `HTTP ${probe.statusCode ?? "timeout"}`);
   }
+
+  // --- (d) DB-pool recovery counters (mt#1495) ---
+  // Reads `dbRecycle` off the SAME body check (b) already fetched — no extra
+  // request, no extra credential. Only the cockpit publishes these today, so for
+  // every other service this resolves to `not-applicable` and is silent.
+  //
+  // Gated on the health probe having actually answered: when (b) failed there is
+  // no body to read, and reporting (d) as its own unrunnable check would raise a
+  // second alert for one underlying fault. The `check-failed` class de-dups per
+  // service, but the detail would name a consequence as if it were a cause.
+  const recoverySummary: CheckSummary = !probeUrl
+    ? {
+        outcome: "not-applicable",
+        detail: "health endpoint not probed from here — nothing to read counters from",
+        problem: false,
+      }
+    : !healthOk
+      ? {
+          outcome: "not-applicable",
+          detail: "health probe did not answer — check (b) owns this failure",
+          problem: false,
+        }
+      : toRecoveryCheckSummary(
+          // mt#4562: both DB recovery mechanisms, folded into one check. The
+          // more severe reading wins so a healthy sibling cannot mask a fault.
+          combineRecoveryReadings([readRecycleCounters(healthBody), readRetryCounters(healthBody)])
+        );
 
   // --- (c) Digest-lag check (mt#3251) ---
   // Only applies to image-source deploys (svc.image set from deploy.config.ts's
@@ -1805,6 +1818,7 @@ async function checkService(svc: ServiceDef, railwayToken: string | null): Promi
       deploy: { outcome: deployOutcome, detail: deployDetail, problem: deployAlert },
       health: { outcome: healthOutcome, detail: healthDetail, problem: healthAlert },
       digest: { outcome: digestOutcome, detail: digestDetail, problem: digestLagAlert },
+      recovery: recoverySummary,
     },
   };
 }
@@ -1860,7 +1874,9 @@ function formatHealthDownDetails(svc: ServiceDef, result: CheckResult): string {
     result.healthError ? `- **Error:** ${result.healthError}` : null,
     `- **Deploy status:** \`${result.deployStatus ?? "unknown"}\` (for context)`,
     "",
-    "**Action:** Check Railway dashboard and service logs.",
+    svc.restartHint
+      ? `**Action:** This service runs locally; ${svc.restartHint}, and check that its tunnel is up.`
+      : "**Action:** Check Railway dashboard and service logs.",
   ]
     .filter((l) => l !== null)
     .join("\n");
@@ -1881,6 +1897,41 @@ function formatDigestLagDetails(svc: ServiceDef, result: CheckResult): string {
     "",
     "**Action:** check the service's deploy workflow run history for recent failures, fix the " +
       "underlying cause, then manually trigger a redeploy.",
+  ].join("\n");
+}
+
+/**
+ * P0 body for check (d) — the DB-pool recovery mechanism reported a failed
+ * teardown (mt#1495).
+ *
+ * Takes no `CheckResult`: unlike its three siblings, everything this alert knows
+ * is already in `reason`, which `monitor-recovery-alarm.ts` renders from the
+ * counters themselves (how many recycles, how many abandoned, when the last one
+ * was). Threading the result through only to ignore it would suggest there is
+ * more context available here than there is.
+ */
+function formatRecoveryDegradedDetails(svc: ServiceDef, reason: string): string {
+  return [
+    `- **Service:** \`${svc.name}\``,
+    `- **Health URL:** \`${svc.healthUrl ?? "unknown"}\``,
+    `- **Why:** ${reason}`,
+    "",
+    "**What this means:** the service is UP and answering health checks — this is not an " +
+      "outage. Its DB connection pool is failing to release connections when it recycles, so " +
+      "each recycle strands sockets that stay ESTABLISHED for the life of the process. Left " +
+      "alone this exhausts the shared Supavisor client budget and takes down every service, " +
+      "not just this one.",
+    "",
+    "**Why this alert exists:** for months this failure was recorded ONLY as a `log.warn` — 88 " +
+      "abandoned closes and zero clean ones went unnoticed until an unrelated investigation " +
+      "happened to grep the daemon log (mt#4515). mt#4549 made the outcome a counter; this " +
+      "check is what reads it.",
+    "",
+    "**Action:** read `dbRecycle` on the service's `/api/health` for the current split, then " +
+      "check whether `PostgresPersistenceProvider.close()` is still passing postgres-js a " +
+      "`timeout` (`CLOSE_TIMEOUT_SECONDS`). An abandoned close post-mt#4515 means the driver's " +
+      "own destroy path failed too, which is a new fault rather than the old one recurring — " +
+      "`scripts/verify-close-terminates-wedged-pool.ts` reproduces a wedged pool on demand.",
   ].join("\n");
 }
 
@@ -1964,7 +2015,9 @@ async function main(): Promise<void> {
     // Log current state.
     console.log(`  Deploy status: ${result.deployStatus ?? "n/a"}`);
     if (result.deployId) console.log(`  Deploy ID:     ${result.deployId}`);
-    if (svc.healthUrl) {
+    if (svc.healthUrl && isLoopbackUrl(svc.healthUrl)) {
+      console.log(`  Health:        not probed — loopback-only (${svc.healthUrl})`);
+    } else if (svc.healthUrl) {
       console.log(
         `  Health:        HTTP ${result.healthStatus ?? "timeout"} — ${result.healthOk ? "OK" : "FAIL"}`
       );
@@ -2028,22 +2081,51 @@ async function main(): Promise<void> {
         runRef,
         dryRun
       );
+
+      // mt#4012 — the same retirement, one channel over. The coalesce added by
+      // mt#2782 means a sustained outage opens ONE ask instead of one per tick;
+      // without this, that one ask stays open after the condition clears. Same
+      // loop, same recovery evidence, same dry-run posture as the P0 path above,
+      // and best-effort for the same reason `alertViaMcp` is: the secondary
+      // channel must never break the primary.
+      if (mcpAuthToken && !dryRun) {
+        try {
+          await retireAskOnRecoveryViaMcp(mcpAuthToken, svc.name, recoveredClass, runRef);
+        } catch (err) {
+          console.warn(`  [mcp] ask retirement failed (non-fatal): ${err}`);
+        }
+      } else if (mcpAuthToken && dryRun) {
+        console.log(`  [dry-run] Would retire any open ask for ${svc.name}/${recoveredClass}`);
+      }
     }
+
+    // A Record, not a ternary chain (mt#1495) — same reason as `issueTitle`. The
+    // chain this replaces fell through to `formatCheckFailedDetails` for anything
+    // unrecognized, so a new class would have been written into the P0 body as
+    // "the monitor's checks could not run" — describing the alert as the OPPOSITE
+    // of what it is, since check (d) firing means the check ran fine and found a
+    // fault. Exhaustive keys make the omission a compile error.
+    const ALERT_BODY: Record<AlertClass, (reason: string) => string> = {
+      "deploy-failed": () => formatDeployFailedDetails(svc, result),
+      "health-down": () => formatHealthDownDetails(svc, result),
+      "digest-lag": () => formatDigestLagDetails(svc, result),
+      "check-failed": (reason) => formatCheckFailedDetails(svc, result, reason),
+      "recovery-degraded": (reason) => formatRecoveryDegradedDetails(svc, reason),
+    };
 
     const alerts = score.alerts.map((alert) => ({
       class: alert.class,
-      details:
-        alert.class === "deploy-failed"
-          ? formatDeployFailedDetails(svc, result)
-          : alert.class === "health-down"
-            ? formatHealthDownDetails(svc, result)
-            : alert.class === "digest-lag"
-              ? formatDigestLagDetails(svc, result)
-              : formatCheckFailedDetails(svc, result, alert.reason),
+      details: ALERT_BODY[alert.class](alert.reason),
     }));
 
     if (score.verdict === "HEALTHY") {
       console.log(`  Status: HEALTHY`);
+      continue;
+    }
+    if (score.verdict === "UNOBSERVED") {
+      // mt#5336: no check could run from here (a loopback-only local service).
+      // Not an outage, and not evidence it is up either.
+      console.log(`  Status: UNOBSERVED — no check is applicable from this host`);
       continue;
     }
 

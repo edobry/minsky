@@ -29,7 +29,7 @@ import {
 } from "../../command-registry";
 import { log } from "@minsky/shared/logger";
 import { patchSection } from "./section-patch";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { EmbeddingService } from "@minsky/domain/ai/embeddings/types";
 import type { VectorStorage } from "@minsky/domain/storage/vector/types";
 import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service";
@@ -41,8 +41,15 @@ import type {
   MemoryCreateInput,
   MemorySearchResult,
 } from "@minsky/domain/memory/types";
-import { MEMORY_TYPES, MEMORY_SCOPES } from "@minsky/domain/memory/types";
+import { MEMORY_TYPES, MEMORY_SCOPES, toMemorySummary } from "@minsky/domain/memory/types";
 import { checkDerivation } from "@minsky/domain/memory/validation";
+import {
+  validateAssociations,
+  summarizeAssociationIssues,
+  TRACKS_TASK_ASSOCIATION,
+  ASSOCIATION_TYPE_TUPLE,
+} from "@minsky/domain/memory/associations";
+import { extractTrackingTaskRefs } from "@minsky/domain/memory/staleness";
 import { emitSystemEventBestEffort } from "../system-event-emit";
 import { memoriesTable } from "@minsky/domain/storage/schemas/memory-embeddings";
 import {
@@ -80,8 +87,12 @@ const memorySearchParams = {
     required: false as const,
   },
   projectId: {
-    schema: z.string(),
-    description: "Filter by project identifier",
+    // uuid FK to projects.id (mt#4668) — validated here, at the command boundary, so a
+    // malformed value is rejected with a message naming the parameter (mt#3155's MCP
+    // parse-on-provided-value path; normalizeCliParameters mirrors it on the CLI side)
+    // rather than reaching the driver as a raw 22P02 cast error.
+    schema: z.string().uuid(),
+    description: "Filter by project identifier (uuid)",
     required: false as const,
   },
   excludeSuperseded: {
@@ -89,6 +100,12 @@ const memorySearchParams = {
     description: "When true, exclude superseded memories from results",
     required: false as const,
     defaultValue: false,
+  },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+    required: false as const,
   },
   allProjects: {
     schema: z.boolean().optional(),
@@ -120,8 +137,9 @@ const memoryListParams = {
     required: false as const,
   },
   projectId: {
-    schema: z.string(),
-    description: "Filter by project identifier",
+    // uuid FK to projects.id (mt#4668) — see memorySearchParams.projectId's comment.
+    schema: z.string().uuid(),
+    description: "Filter by project identifier (uuid)",
     required: false as const,
   },
   excludeSuperseded: {
@@ -130,17 +148,73 @@ const memoryListParams = {
     required: false as const,
     defaultValue: false,
   },
-  stale: {
+  unreadOrCold: {
     schema: z.boolean(),
     description:
-      "When true, filter to memories never accessed or older than the staleness threshold",
+      "When true, filter to memories never read OR last read longer ago than the threshold",
+    required: false as const,
+    defaultValue: false,
+  },
+  unreadOrColdDays: {
+    schema: z.number().int().positive(),
+    description: "Threshold (in days) for the --unread-or-cold filter; defaults to 90",
+    required: false as const,
+  },
+  // Deprecated aliases for the two params above, renamed by mt#4799 because
+  // "stale" already means "this memory's tracking task shipped" everywhere else
+  // in the codebase (`staleness.ts`, `task-state-assertion.ts`). Kept working
+  // rather than broken: this is an agent-facing tool surface, so a caller
+  // outside the repo can be passing --stale today and there is no way to find
+  // them. How the pair combines is `foldUnreadOrColdAliases` below.
+  stale: {
+    schema: z.boolean(),
+    description: "DEPRECATED alias for --unread-or-cold (mt#4799).",
     required: false as const,
     defaultValue: false,
   },
   stalenessDays: {
     schema: z.number().int().positive(),
-    description: "Threshold (in days) for the --stale filter; defaults to 90",
+    description: "DEPRECATED alias for --unread-or-cold-days (mt#4799).",
     required: false as const,
+  },
+  // mt#4767 curation filters. Added here as well as in the cockpit so the two
+  // surfaces can express the same populations — a filter the UI can reach and
+  // the tool cannot is how the two drift.
+  untagged: {
+    schema: z.boolean(),
+    description: "When true, filter to memories carrying no tags at all",
+    required: false as const,
+    defaultValue: false,
+  },
+  neverAccessed: {
+    schema: z.boolean(),
+    description:
+      "When true, filter to memories never read since creation. Narrower than " +
+      "--unread-or-cold, " +
+      "which also matches records that WERE read but not recently",
+    required: false as const,
+    defaultValue: false,
+  },
+  cold: {
+    schema: z.boolean(),
+    description:
+      "When true, filter to memories that were read at least once but not within " +
+      "--cold-days. Disjoint from --never-accessed; --unread-or-cold is the union of the two",
+    required: false as const,
+    defaultValue: false,
+  },
+  coldDays: {
+    schema: z.number().int().positive(),
+    description: "Threshold (in days) for the --cold filter; defaults to 14",
+    required: false as const,
+  },
+  onlySuperseded: {
+    schema: z.boolean(),
+    description:
+      "When true, return ONLY superseded memories. Not the inverse of " +
+      "--exclude-superseded, which can exclude them but never restrict to them",
+    required: false as const,
+    defaultValue: false,
   },
   limit: {
     schema: z.number().int().positive(),
@@ -157,6 +231,12 @@ const memoryListParams = {
     schema: z.string(),
     description:
       "Filter by association target ID (e.g., 'mt#2053'). Must be used together with associationType.",
+    required: false as const,
+  },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
     required: false as const,
   },
   allProjects: {
@@ -176,6 +256,35 @@ const memoryListParams = {
   until: {
     schema: z.string(),
     description: "Only include memories created on/before this time (YYYY-MM-DD or 7d/24h/30m)",
+    required: false as const,
+  },
+  // mt#4761: sort/dir/offset/tags/nameContains — applied IN SQL by
+  // MemoryService.list(). Previously this surface capped results in-memory
+  // (applyListCap) with no ordering, sorting, or offset support at all.
+  sort: {
+    schema: z.enum(["created", "updated", "lastAccessed", "accessCount", "shortId", "name"]),
+    description:
+      "Sort field, applied in SQL. Defaults to 'created' (ignored when unreadOrCold:true)",
+    required: false as const,
+  },
+  dir: {
+    schema: z.enum(["asc", "desc"]),
+    description: "Sort direction. Defaults to 'desc' (ignored when unreadOrCold:true)",
+    required: false as const,
+  },
+  offset: {
+    schema: z.number().int().nonnegative(),
+    description: "Rows to skip, applied via SQL OFFSET. Defaults to 0",
+    required: false as const,
+  },
+  tags: {
+    schema: z.array(z.string()),
+    description: "Filter by tags — AND semantics: a matching record must carry EVERY listed tag",
+    required: false as const,
+  },
+  nameContains: {
+    schema: z.string(),
+    description: "Case-insensitive substring filter over name",
     required: false as const,
   },
   // mt#2817: opt-in compact projection — id/name/type/description/tags/dates,
@@ -229,8 +338,9 @@ const memoryCreateParams = {
     defaultValue: MEMORY_SCOPES.project,
   },
   projectId: {
-    schema: z.string().nullable(),
-    description: "Project identifier (required when scope=project)",
+    // uuid FK to projects.id (mt#4668) — see memorySearchParams.projectId's comment.
+    schema: z.string().uuid().nullable(),
+    description: "Project identifier (uuid; required when scope=project)",
     required: false as const,
   },
   tags: {
@@ -254,9 +364,17 @@ const memoryCreateParams = {
     required: false as const,
   },
   associations: {
-    schema: z.record(z.string(), z.array(z.string())),
-    description:
-      'Structured entity associations (e.g., { tracksTask: ["mt#2053"] }). See ADR-012 for type-string conventions.',
+    // Key type is the CLOSED ADR-012 vocabulary (mt#4448), so the CLI/MCP parameter help
+    // lists the allowed keys and a bad one fails at the schema rather than at the runtime
+    // validator. The runtime check in `execute` still runs — it also validates id SHAPES,
+    // which a key enum cannot express. PR #3295 R1 (non-blocking).
+    // `partialRecord`, NOT `record` (mt#4528). In Zod 4 an enum-keyed `z.record` is
+    // EXHAUSTIVE: it requires every enum member to be present, so `z.record` here demanded
+    // all eight association types on every call and rejected every valid partial map —
+    // including `{tracksTask: ["mt#1"]}`. `partialRecord` keeps the property this schema is
+    // for (an out-of-vocabulary key is rejected) without the one it must not have.
+    schema: z.partialRecord(z.enum(ASSOCIATION_TYPE_TUPLE), z.array(z.string())),
+    description: `Structured entity associations (e.g., { tracksTask: ["mt#2053"] }). Allowed keys: ${ASSOCIATION_TYPE_TUPLE.join(", ")}. See ADR-012.`,
     required: false as const,
   },
   force: {
@@ -299,8 +417,9 @@ const memoryUpdateParams = {
     required: false as const,
   },
   projectId: {
-    schema: z.string().nullable(),
-    description: "New project identifier",
+    // uuid FK to projects.id (mt#4668) — see memorySearchParams.projectId's comment.
+    schema: z.string().uuid().nullable(),
+    description: "New project identifier (uuid)",
     required: false as const,
   },
   tags: {
@@ -324,9 +443,16 @@ const memoryUpdateParams = {
     required: false as const,
   },
   associations: {
+    // DELIBERATELY still `z.string()` keys, unlike create above (PR #3295 R1). This command's
+    // merge semantics make an empty array a key REMOVAL, and the keys most needing removal are
+    // precisely the out-of-vocabulary ones. An enum here would make the 26 divergent records
+    // uncleanable through the supported path — the schema would reject the very key you are
+    // trying to delete. The runtime validator enforces the vocabulary for non-empty writes and
+    // exempts removals; see `validateAssociations(..., "update")`.
     schema: z.record(z.string(), z.array(z.string())),
     description:
-      "Merge associations: new keys added, existing keys replaced, keys set to [] removed.",
+      "Merge associations: new keys added, existing keys replaced, keys set to [] removed. " +
+      "Non-empty values must use an ADR-012 type; any key may be set to [] to remove it.",
     required: false as const,
   },
 } satisfies CommandParameterMap;
@@ -388,6 +514,12 @@ const memorySimilarParams = {
     description: "Minimum similarity score threshold",
     required: false as const,
   },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+    required: false as const,
+  },
   allProjects: {
     schema: z.boolean().optional(),
     description:
@@ -429,8 +561,9 @@ const memorySupersededParams = {
     required: true as const,
   },
   projectId: {
-    schema: z.string().nullable(),
-    description: "Project identifier for the replacement",
+    // uuid FK to projects.id (mt#4668) — see memorySearchParams.projectId's comment.
+    schema: z.string().uuid().nullable(),
+    description: "Project identifier for the replacement (uuid)",
     required: false as const,
   },
   tags: {
@@ -575,8 +708,73 @@ async function resolveMemoryService(
 
   const db = connection as MemoryServiceDb;
 
-  const { MemoryService: MemoryServiceClass } = await import("@minsky/domain/memory");
-  return new MemoryServiceClass({ db, vectorStorage, embeddingService });
+  // mt#1709: the tasks table lives in the same Postgres connection, so read-time staleness
+  // annotation costs one extra query per search and no new service dependency. Taken off
+  // the barrel rather than a deep path — that specifier is already proven to resolve at
+  // runtime here, and a deep import's `exports` resolution is exactly the class of thing
+  // that typechecks clean and fails on first execution (mt#2760).
+  const {
+    MemoryService: MemoryServiceClass,
+    createTaskStatusLookup,
+    createInterveningTaskLookup,
+  } = await import("@minsky/domain/memory");
+  return new MemoryServiceClass({
+    db,
+    vectorStorage,
+    embeddingService,
+    taskStatusLookup: createTaskStatusLookup(db),
+    // mt#4452: trigger 2. Same connection, same reasoning as above — `tasks` and `task_specs`
+    // live beside `memories`, so this costs a query on the few records that carry a dated
+    // measurement and no new service dependency.
+    interveningTaskLookup: createInterveningTaskLookup(db),
+  });
+}
+
+// ─── mt#4799 deprecated-alias folding ────────────────────────────────────────
+
+/**
+ * The alias-bearing subset of `memory.list`'s params (mt#4799).
+ *
+ * Named `...AliasInput`, not `...AliasParams`: it is a projection this helper
+ * takes, not a handler's param type, and `custom/no-hand-rolled-command-params`
+ * reserves the `*Params` namespace for types derived from a params map.
+ */
+export interface UnreadOrColdAliasInput {
+  unreadOrCold?: boolean;
+  stale?: boolean;
+  unreadOrColdDays?: number;
+  stalenessDays?: number;
+}
+
+/**
+ * Fold the deprecated `stale` / `stalenessDays` params into the current
+ * `unreadOrCold` / `unreadOrColdDays` names (mt#4799).
+ *
+ * **The two halves combine DIFFERENTLY, and neither is an oversight.** PR #3593
+ * R1 caught a comment here claiming `unreadOrCold` "wins when both are
+ * supplied". It does not — and for the flag it cannot:
+ *
+ * - **The flag ORs.** Both params declare `defaultValue: false`, so an omitted
+ *   flag and an explicit `--unread-or-cold=false` arrive at this function
+ *   identically. There is no value a caller can send meaning "off, and override
+ *   the alias", so precedence is not expressible here; the honest semantics are
+ *   "either flag turns the filter on", which is also what a caller passing
+ *   only the deprecated name expects.
+ * - **The threshold uses `??`, which IS precedence.** `unreadOrColdDays` has no
+ *   default, so `undefined` genuinely distinguishes "not supplied" from any
+ *   real value, and an explicit current-name threshold beats the alias.
+ *
+ * Extracted from the inline expression so the asymmetry is stated once and
+ * asserted directly, rather than being re-derived from two operators.
+ */
+export function foldUnreadOrColdAliases(params: UnreadOrColdAliasInput): {
+  unreadOrCold: boolean;
+  unreadOrColdDays: number | undefined;
+} {
+  return {
+    unreadOrCold: Boolean(params.unreadOrCold || params.stale),
+    unreadOrColdDays: params.unreadOrColdDays ?? params.stalenessDays,
+  };
 }
 
 // ─── ADR-021 project scope resolution ────────────────────────────────────────
@@ -590,7 +788,8 @@ async function resolveMemoryService(
  */
 async function resolveMemoryProjectScope(
   allProjects: boolean | undefined,
-  ctx: CommandExecutionContext
+  ctx: CommandExecutionContext,
+  workspace?: string
 ): Promise<string | undefined> {
   if (allProjects) return undefined;
 
@@ -606,24 +805,27 @@ async function resolveMemoryProjectScope(
   }
 
   try {
-    const { resolveProjectIdentity } = await import("@minsky/domain/project/identity");
-    const { resolveProjectScope } = await import("@minsky/domain/project/scope-resolver");
-    const { isAllProjects } = await import("@minsky/domain/project/scope");
-    const identity = resolveProjectIdentity({ repoPath: process.cwd() });
-    if (identity.kind !== "resolved") return undefined;
-    const rawDb = await persistence.getDatabaseConnection();
-    if (!rawDb) return undefined;
-    const { type: _t, ...db } =
-      rawDb as import("@minsky/domain/project/scope-resolver").ScopeResolverDb &
-        Record<string, unknown>;
-    const scope = await resolveProjectScope(
-      identity,
-      db as import("@minsky/domain/project/scope-resolver").ScopeResolverDb
+    const { resolveReadScope, readScopeToProjectScope } = await import(
+      "@minsky/domain/project/read-scope"
     );
+    const { isAllProjects } = await import("@minsky/domain/project/scope");
+    const rawDb = await persistence.getDatabaseConnection();
+    // Null handle included (PR #3763 R1): the helper classifies it, so an
+    // explicit workspace with no DB reads nothing rather than everything.
+    // Pass the handle through UNCOPIED (mt#4509). This previously read
+    // `const { type: _t, ...db } = rawDb`, and an object rest-spread copies only own
+    // enumerable properties — drizzle defines `select` on the prototype, so every copy
+    // arrived without it and every call threw `db.select is not a function`. The stripped
+    // `type` key does not exist on the handle, so the destructuring bought nothing.
+    //
+    // mt#5155: the caller's `workspace` outranks the process cwd (the shared daemon's
+    // cwd is the spawner's, ADR-038); an explicit workspace naming no project reads
+    // nothing rather than everything.
+    const scope = readScopeToProjectScope(await resolveReadScope({ workspace }, rawDb, "memory"));
     return isAllProjects(scope) ? undefined : scope;
   } catch (err: unknown) {
     log.debug("[memory] Project scope resolution failed; defaulting to all projects", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return undefined;
   }
@@ -656,7 +858,7 @@ async function resolveMemoryDbForPrefix(
     return connection ? (connection as MemoryServiceDb) : null;
   } catch (err: unknown) {
     log.debug("[memory] DB resolution for id-prefix lookup failed", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }
@@ -719,7 +921,11 @@ export function registerMemoryCommands(
       const service = await resolveMemoryService(deps, ctx ?? {});
 
       // ADR-021 / mt#2416: resolve project scope for this query.
-      const projectScope = await resolveMemoryProjectScope(params.allProjects, ctx ?? {});
+      const projectScope = await resolveMemoryProjectScope(
+        params.allProjects,
+        ctx ?? {},
+        params.workspace
+      );
 
       try {
         const response = await service.search(params.query, {
@@ -735,7 +941,7 @@ export function registerMemoryCommands(
 
         return response;
       } catch (error) {
-        log.error("[memory.search] Search failed", { error: getErrorMessage(error) });
+        log.error("[memory.search] Search failed", { error: getLoggableErrorSummary(error) });
         return { results: [], backend: "none" as const, degraded: true };
       }
     },
@@ -759,9 +965,12 @@ export function registerMemoryCommands(
       const id = await resolveMemoryIdInput(params.id, ctx ?? {});
 
       const service = await resolveMemoryService(deps, ctx ?? {});
-      const record = await service.get(id);
+      // mt#4743: the annotating read. `search()` has carried a staleness verdict since
+      // mt#1709 while this path — the one an agent takes when a handoff or a spec named a
+      // record BY ID — returned the row unannotated, which is the load-bearing case.
+      const result = await service.getWithStaleness(id);
 
-      if (!record) {
+      if (!result) {
         // mt#2696 R1: name both what the caller passed AND how it was
         // interpreted (full UUID vs prefix) rather than echoing the raw
         // input unconditionally — a resolved prefix that no longer matches
@@ -781,7 +990,13 @@ export function registerMemoryCommands(
         throw new Error(message);
       }
 
-      return record;
+      // mt#4743: ADDITIVE. Every field of the record stays at the path it has always been
+      // at and `staleness` sits alongside them, so no existing `memory.get` consumer sees a
+      // shape change; the key is absent entirely for a record that declares no retirement
+      // relationship, matching `MemorySearchResult`'s optional-not-"current" convention.
+      return result.staleness === undefined
+        ? result.record
+        : { ...result.record, staleness: result.staleness };
     },
   });
 
@@ -790,7 +1005,12 @@ export function registerMemoryCommands(
     id: "memory.list",
     category: CommandCategory.MEMORY,
     name: "list",
-    description: "Browse memory records with optional type/scope/project filters.",
+    description:
+      "Browse memory records with optional type/scope/project filters, sorted and paginated " +
+      "in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort " +
+      "(created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, " +
+      "--tags (AND semantics — every listed tag must be present), and --name-contains " +
+      "(case-insensitive substring match).",
     parameters: memoryListParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.list", {
@@ -803,7 +1023,11 @@ export function registerMemoryCommands(
       const service = await resolveMemoryService(deps, ctx ?? {});
 
       // ADR-021 / mt#2416: resolve project scope for this query.
-      const projectScope = await resolveMemoryProjectScope(params.allProjects, ctx ?? {});
+      const projectScope = await resolveMemoryProjectScope(
+        params.allProjects,
+        ctx ?? {},
+        params.workspace
+      );
 
       // mt#2817: since/until accept the same YYYY-MM-DD / 7d/24h/30m forms as
       // tasks_list's since/until — resolve to ISO strings before handing to
@@ -812,44 +1036,73 @@ export function registerMemoryCommands(
       const sinceTs = parseTime(params.since);
       const untilTs = parseTime(params.until);
 
-      const records = await service.list({
+      // mt#4761: sort/dir/offset/tags/nameContains forwarded to the domain
+      // filter, which now applies them (plus limit) IN SQL — a filter that
+      // existed only for the cockpit was a second implementation waiting to
+      // happen. `limit` is passed through too: MemoryService.list() defaults
+      // it to DEFAULT_LIST_CAP (500) when omitted, matching pre-mt#4761
+      // behavior for this surface.
+      const listFilter = {
         type: params.type,
         scope: params.scope,
         projectId: params.projectId,
         projectScope,
         excludeSuperseded: params.excludeSuperseded,
-        stale: params.stale,
-        stalenessDays: params.stalenessDays,
+        // mt#4799: the deprecated aliases fold in here, so the domain surface
+        // sees only the current names. See {@link foldUnreadOrColdAliases} for
+        // why the two halves combine DIFFERENTLY.
+        ...foldUnreadOrColdAliases(params),
+        untagged: params.untagged,
+        neverAccessed: params.neverAccessed,
+        cold: params.cold,
+        coldDays: params.coldDays,
+        onlySuperseded: params.onlySuperseded,
         association:
           params.associationType && params.associationTarget
             ? { type: params.associationType, targetId: params.associationTarget }
             : undefined,
         since: sinceTs !== null ? new Date(sinceTs).toISOString() : undefined,
         until: untilTs !== null ? new Date(untilTs).toISOString() : undefined,
-      });
+        sort: params.sort,
+        dir: params.dir,
+        limit: params.limit,
+        offset: params.offset,
+        tags: params.tags,
+        nameContains: params.nameContains,
+      };
 
-      // mt#2817: loud cap — never silently drop rows past a default limit.
-      // `total` is the true count of everything matching the filters above
-      // (the SQL query already applied since/until/type/scope/etc, so the
-      // fetched array IS the full matching set before this cap).
-      const { applyListCap } = await import("@minsky/domain/utils/list-pagination");
-      const { items: cappedRecords, meta: truncation } = applyListCap(records, params.limit);
+      const records = await service.list(listFilter);
+
+      // mt#4761 (PR #3488 R1 NON-BLOCKING 2): `applyListCap` runs
+      // UNCONDITIONALLY — the returned/truncated computation must not assume
+      // `list()` already capped to `params.limit`. A `MemoryServiceSurface`
+      // fake that ignores `limit` entirely (returns the full unfiltered set,
+      // e.g. `memory-commands.test.ts`'s fake) needs this exactly as much as
+      // the real SQL-backed service does, which already returns a page at
+      // most `params.limit` long — capping an already-capped array is a
+      // no-op, so this is safe either way.
+      const { applyListCap, computeListTruncation } = await import(
+        "@minsky/domain/utils/list-pagination"
+      );
+      const capped = applyListCap(records, params.limit);
+      const cappedRecords: MemoryRecord[] = capped.items;
+      let truncation: { returned: number; total: number; truncated: boolean } = capped.meta;
+
+      // Prefer a true SQL count over `applyListCap`'s own `total` (which is
+      // only accurate when `records` already held every matching row —
+      // false once `list()` applies its own SQL-side cap).
+      if (service.count) {
+        const total = await service.count(listFilter);
+        truncation = computeListTruncation(total, cappedRecords.length);
+      }
 
       // mt#2817: opt-in compact projection — strip content (and every other
       // non-summary field) so a browse-style query doesn't ship multi-KB
       // bodies the caller didn't ask for. Default (summary:false) is
-      // unchanged from the pre-mt#2817 shape.
-      const outputRecords = params.summary
-        ? cappedRecords.map((r) => ({
-            id: r.id,
-            name: r.name,
-            type: r.type,
-            description: r.description,
-            tags: r.tags,
-            createdAt: r.createdAt,
-            updatedAt: r.updatedAt,
-          }))
-        : cappedRecords;
+      // unchanged from the pre-mt#2817 shape. mt#4761: reuses the SAME
+      // projection the cockpit's memories-list widget now uses
+      // (`toMemorySummary`), so the two surfaces cannot drift.
+      const outputRecords = params.summary ? cappedRecords.map(toMemorySummary) : cappedRecords;
 
       return { records: outputRecords, ...truncation };
     },
@@ -877,6 +1130,44 @@ export function registerMemoryCommands(
           source: issue.source,
           name: params.name,
         });
+      }
+
+      // ADR-012 vocabulary check (mt#4448). Deliberately NOT gated on `force`: that flag
+      // bypasses the derivation heuristic above, which is a judgment call about content.
+      // The association vocabulary is a closed set, and an override would restore the exact
+      // condition the mt#4448 census measured — 26 of 28 records keyed on invented strings.
+      const associationIssues = validateAssociations(params.associations);
+      const associationError = summarizeAssociationIssues(associationIssues);
+      if (associationError) {
+        throw new Error(associationError);
+      }
+
+      // Derive `tracksTask` from a retirement clause the author already wrote (mt#4448).
+      // The other half of the write-side criterion: rejecting bad keys stops the corpus
+      // getting worse, but the reason 1198 of 1226 records carry NO association is that
+      // setting one is a separate thing to remember. An author who writes "Tracking task:
+      // mt#X" in the body has already stated the relationship; making them restate it as a
+      // structured argument is the step that does not happen.
+      //
+      // Reuses `extractTrackingTaskRefs` — the CALIBRATED extractor mt#1709 shipped, which
+      // requires an explicit retirement RELATIONSHIP rather than a bare task mention. A
+      // looser pattern here would mint exactly the noise this task removed from the backfill.
+      //
+      // Only fires when the caller supplied no `tracksTask`: an explicit argument always wins,
+      // including an explicit empty array.
+      const associations = { ...(params.associations ?? {}) };
+      if (associations[TRACKS_TASK_ASSOCIATION] === undefined) {
+        const derived = extractTrackingTaskRefs({
+          content: params.content,
+          ...(params.description === undefined ? {} : { description: params.description }),
+        });
+        if (derived.source === "text" && derived.refs.length > 0) {
+          associations[TRACKS_TASK_ASSOCIATION] = derived.refs;
+          log.debug("[memory.create] derived tracksTask from a retirement clause", {
+            name: params.name,
+            refs: derived.refs,
+          });
+        }
       }
 
       const service = await resolveMemoryService(deps, ctx ?? {});
@@ -907,7 +1198,7 @@ export function registerMemoryCommands(
         sourceAgentId: params.sourceAgentId ?? null,
         sourceSessionId: params.sourceSessionId ?? null,
         confidence: params.confidence ?? null,
-        associations: params.associations,
+        associations,
       };
 
       const record = await service.create(input);
@@ -942,6 +1233,17 @@ export function registerMemoryCommands(
       // error rather than letting a non-uuid reach the driver as a cast.
       const { id: rawId, ...updateFields } = params;
       const id = await resolveMemoryIdInput(rawId, ctx ?? {});
+
+      // ADR-012 vocabulary check (mt#4448), in `update` mode: an empty value array is a
+      // key REMOVAL under this command's merge semantics and stays legal for any key, so
+      // the divergent keys can be cleaned up through the supported path. A non-empty value
+      // under an unknown key is rejected exactly as it is on create.
+      const associationError = summarizeAssociationIssues(
+        validateAssociations(updateFields.associations, "update")
+      );
+      if (associationError) {
+        throw new Error(associationError);
+      }
 
       const service = await resolveMemoryService(deps, ctx ?? {});
       const record = await service.update(id, updateFields);
@@ -1050,7 +1352,11 @@ export function registerMemoryCommands(
       const service = await resolveMemoryService(deps, ctx ?? {});
 
       // ADR-021 / mt#2939: resolve project scope for this similarity query.
-      const projectScope = await resolveMemoryProjectScope(params.allProjects, ctx ?? {});
+      const projectScope = await resolveMemoryProjectScope(
+        params.allProjects,
+        ctx ?? {},
+        params.workspace
+      );
 
       const results: MemorySearchResult[] = await service.similar(id, {
         limit: params.limit ?? 10,

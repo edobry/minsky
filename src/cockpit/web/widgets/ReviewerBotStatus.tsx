@@ -2,6 +2,9 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
+import { formatRelative } from "../lib/format";
+import { Row } from "../components/WidgetRow";
+import { AnomalyBanner } from "../components/AnomalyBanner";
 
 // Mirrors ReviewerBotStatusPayload in src/cockpit/widgets/reviewer-bot-status.ts.
 // No server imports on the frontend (cockpit web is a separate module graph).
@@ -65,17 +68,10 @@ interface ReviewerBotStatusPayload {
 // Utility helpers
 // ---------------------------------------------------------------------------
 
-function formatRelative(isoTimestamp: string | null): string {
+/** Relative time; "—" for null, "unknown" for an unparseable timestamp (the shared helper's string). */
+export function formatTimestampAgo(isoTimestamp: string | null): string {
   if (!isoTimestamp) return "—";
-  const diffMs = Date.now() - new Date(isoTimestamp).getTime();
-  if (isNaN(diffMs)) return "unknown";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
+  return formatRelative(isoTimestamp);
 }
 
 function formatLatencyMs(ms: number | null): string {
@@ -112,36 +108,6 @@ function verdictTotal(counts: VerdictCounts): number {
 function verdictRatio(counts: VerdictCounts, key: keyof VerdictCounts): number | null {
   const total = verdictTotal(counts);
   return total > 0 ? counts[key] / total : null;
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center justify-between py-1.5 border-b border-border last:border-0 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums text-right max-w-[60%]">{children}</dd>
-    </div>
-  );
-}
-
-function AnomalyBanner({
-  message,
-  variant = "error",
-}: {
-  message: string;
-  variant?: "error" | "warning";
-}) {
-  return (
-    <div
-      className={cn(
-        "mb-2 rounded px-2 py-1 text-xs",
-        variant === "error"
-          ? "bg-destructive/10 text-destructive"
-          : "bg-amber-500/10 text-amber-500"
-      )}
-    >
-      {message}
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +233,7 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
               <span className="text-destructive">{health.statusCode ?? "no response"}</span>
             )}
             <span className="text-xs text-muted-foreground" title={health.lastProbeAt}>
-              probed {formatRelative(health.lastProbeAt)}
+              probed {formatTimestampAgo(health.lastProbeAt)}
             </span>
           </span>
         </Row>
@@ -390,7 +356,9 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         {/* Field 14: Last webhook received */}
         <Row label="Last webhook">
           {db !== null && db.lastWebhookReceivedAt ? (
-            <span title={db.lastWebhookReceivedAt}>{formatRelative(db.lastWebhookReceivedAt)}</span>
+            <span title={db.lastWebhookReceivedAt}>
+              {formatTimestampAgo(db.lastWebhookReceivedAt)}
+            </span>
           ) : (
             <span className="text-muted-foreground">—</span>
           )}

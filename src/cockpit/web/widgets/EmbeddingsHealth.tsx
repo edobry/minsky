@@ -4,6 +4,8 @@ import { LinkCard } from "../components/ui/link-card";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
+import { formatRelative } from "../lib/format";
+import { statusDotClass } from "../lib/status-dot";
 
 const EMBEDDINGS_LINK_LABEL = "View embedding infrastructure details";
 
@@ -19,17 +21,6 @@ interface EmbeddingsHealthPayload {
   errorCountLastHour: number;
   degradedReason: string | null;
   coverage: CoverageStats | null;
-}
-
-function statusColor(status: EmbeddingsHealthPayload["status"]): string {
-  switch (status) {
-    case "healthy":
-      return "bg-emerald-500";
-    case "degraded":
-      return "bg-amber-500";
-    case "exhausted":
-      return "bg-destructive";
-  }
 }
 
 function statusLabel(status: EmbeddingsHealthPayload["status"]): string {
@@ -60,18 +51,6 @@ function CoverageRow({ label, indexed, total }: { label: string; indexed: number
   );
 }
 
-function formatRelative(isoTimestamp: string): string {
-  const diffMs = Date.now() - new Date(isoTimestamp).getTime();
-  if (isNaN(diffMs)) return "unknown";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
-
 // ---------------------------------------------------------------------------
 // Chrome-agnostic body — no Card/CardHeader/CardTitle in any branch
 // ---------------------------------------------------------------------------
@@ -82,9 +61,7 @@ interface EmbeddingsHealthBodyProps {
 
 function EmbeddingsHealthBody({ query }: EmbeddingsHealthBodyProps) {
   if (query.isError) {
-    return (
-      <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>
-    );
+    return <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>;
   }
 
   if (query.isLoading || !query.data) {
@@ -104,7 +81,7 @@ function EmbeddingsHealthBody({ query }: EmbeddingsHealthBodyProps) {
       {/* Status badge row — mirrors the original CardHeader status area */}
       <div className="flex items-center gap-1.5 mb-2">
         <span
-          className={cn("inline-block h-2 w-2 rounded-full", statusColor(payload.status))}
+          className={cn("inline-block h-2 w-2 rounded-full", statusDotClass(payload.status))}
           aria-label={`Status: ${statusLabel(payload.status)}`}
         />
         <span

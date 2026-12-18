@@ -10,25 +10,12 @@ import type { AIConfig } from "./schemas/ai";
 import type { GitHubConfig } from "./schemas/github";
 import type { BackendConfig } from "./schemas/backend";
 import { TaskBackend } from "./backend-detection";
+import { POSTGRES_URL_REGEX } from "./schemas/base";
 import { getErrorMessage } from "../schemas/error";
 
-export interface ValidationError {
-  field: string;
-  message: string;
-  code: string;
-}
+import type { ValidationError, ValidationWarning, ValidationResult } from "./types";
 
-export interface ValidationWarning {
-  field: string;
-  message: string;
-  code: string;
-}
-
-export interface ValidationResult {
-  valid: boolean;
-  errors: ValidationError[];
-  warnings: ValidationWarning[];
-}
+export type { ValidationError, ValidationWarning, ValidationResult } from "./types";
 
 export interface ConfigValidator {
   validateConfiguration(): ValidationResult;
@@ -281,7 +268,6 @@ export class DefaultConfigValidator implements ConfigValidator {
    */
   private isValidPostgresConnectionString(connectionString: string): boolean {
     // Basic validation for PostgreSQL connection string format
-    const postgresRegex = /^postgresql:\/\/[^:]+:[^@]+@[^:]+:\d+\/[^?]+(\?.*)?$/;
-    return postgresRegex.test(connectionString);
+    return POSTGRES_URL_REGEX.test(connectionString);
   }
 }

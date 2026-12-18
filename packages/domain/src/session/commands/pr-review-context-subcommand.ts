@@ -5,13 +5,14 @@
  * CI checks, diff, and task spec in parallel.
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
 import {
   MinskyError,
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
@@ -96,18 +97,7 @@ export async function sessionPrReviewContext(
 
   try {
     // Resolve session
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
-
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
+    const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     // Require an existing PR
     const prNumber = sessionRecord.pullRequest?.number;
@@ -199,7 +189,7 @@ async function fetchTaskSpec(
     const result = await taskService.getTaskSpecContent(taskId);
     return result.content;
   } catch (error) {
-    log.debug(`Could not fetch task spec for ${taskId}: ${getErrorMessage(error)}`);
+    log.debug(`Could not fetch task spec for ${taskId}: ${getLoggableErrorSummary(error)}`);
     return null;
   }
 }
@@ -240,7 +230,9 @@ async function fetchReviewThreads(
 
     return await getPRReviewThreads(gh, prNumber);
   } catch (error) {
-    log.debug(`Could not fetch review threads for PR #${prNumber}: ${getErrorMessage(error)}`);
+    log.debug(
+      `Could not fetch review threads for PR #${prNumber}: ${getLoggableErrorSummary(error)}`
+    );
     return { threads: [], truncated: false };
   }
 }

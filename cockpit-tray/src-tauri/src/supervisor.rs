@@ -41,6 +41,10 @@ pub(crate) mod daemon_core;
 /// per-daemon policy, and `registry` is the data both are driven by.
 pub(crate) mod registry;
 
+/// The reviewer's stop gate (mt#5352): a reviewer stop waits for its in-flight
+/// reviews before the generic stop path runs.
+pub(crate) mod reviewer_gate;
+
 pub(crate) use registry::DaemonId;
 
 // Only what the cockpit policy layer actually calls. `should_takeover_adopted`,
@@ -54,15 +58,18 @@ pub(crate) use registry::DaemonId;
 // and the extraction must not churn their import lists — `path_env`,
 // `resolve_program`, `open_log`, `teardown` and `SpawnedPgid` all keep working
 // at their old paths.
+use daemon_core::daemon_labels;
+use reviewer_gate::{wait_for_reviewer_idle, GateOutcome, GatedOp, IdleGate};
+
 pub(crate) use daemon_core::{
     breaches_ceiling, classify_exit, daemon_memory_bytes, daemon_start_time, decide_action,
-    format_duration, handle_health_down_no_child, kill_group, kill_pid, kill_pid_force,
-    log_tail_last_line, open_log, path_env, pid_on_port, port_holder, port_in_use, probe_health,
-    record_spawned, resolve_program, spawn_daemon, take_spawned, teardown, throttle_ok,
-    DaemonAction, DaemonLabels, DaemonSpawnSpec, ExitClass, NoChildCounters, NoChildEffect,
-    SpawnedPgids, SupervisedDaemon, ALERT_COOLDOWN, HTTP_FAILURE_POLL_THRESHOLD,
-    MEMORY_CEILING_BYTES, POLL_INTERVAL, RESPAWN_THROTTLE, RESTART_STORM_THRESHOLD,
-    RESTART_STORM_WINDOW,
+    escalate_unreleased_port, format_duration, handle_health_down_no_child, kill_group,
+    kill_group_force, kill_pid, kill_pid_force, log_tail_last_line, open_log, path_env,
+    pid_on_port, port_holder, port_in_use, probe_health, record_spawned, resolve_program,
+    spawn_daemon, take_spawned, teardown, throttle_ok, DaemonAction, DaemonLabels, DaemonSpawnSpec,
+    Escalation, ExitClass, NoChildCounters, NoChildEffect, SpawnedPgids, StopTarget,
+    SupervisedDaemon, ALERT_COOLDOWN, HTTP_FAILURE_POLL_THRESHOLD, MEMORY_CEILING_BYTES,
+    POLL_INTERVAL, RESPAWN_THROTTLE, RESTART_STORM_THRESHOLD, RESTART_STORM_WINDOW,
 };
 
 /// The cockpit daemon's health endpoint and the identity its body must carry.
@@ -74,34 +81,74 @@ pub(crate) use daemon_core::{
 pub(crate) const COCKPIT_HEALTH_PATH: &str = "/api/health";
 pub(crate) const COCKPIT_SERVICE: &str = "minsky-cockpit";
 
-/// Consecutive /api/health polls with db != "ok" before a principal alert fires.
-/// At POLL_INTERVAL = 5s → 24 polls ≈ 2 min (spec requirement: "DB degraded > 2 min").
+/// Consecutive health polls reporting the daemon cannot serve DB-backed work,
+/// before this watchdog acts.
 ///
-/// Stays in the policy layer rather than the core: only the cockpit daemon's
-/// health body carries a `db` field at all.
-const DB_DEGRADED_POLL_THRESHOLD: u32 = 24;
+/// At POLL_INTERVAL = 5s → 24 polls ≈ 2 min (spec requirement: "DB degraded > 2
+/// min"). Grounded in the poll cadence rather than a round number of seconds,
+/// which is also what makes it robust: change POLL_INTERVAL and the wall-clock
+/// bound moves with it rather than silently meaning something else.
+///
+/// **A single degraded poll is common and self-clears** — observed live
+/// 2026-08-24T23:58Z, cockpit daemon at `db: "degraded"` with
+/// `consecutiveDegraded: 1`, back to `ok` within 30s with no recycle and no
+/// intervention. A threshold of 1 would have restarted a daemon that was about
+/// to recover by itself, which is why this is 24 and not a smaller number.
+///
+/// No longer policy-layer state (mt#4472): it applied only to the cockpit
+/// because "only the cockpit daemon's health body carries a `db` field at all",
+/// and mt#4471 gave the MCP daemon `db` and `ready`.
+const NOT_READY_POLL_THRESHOLD: u32 = 24;
+
+/// Minimum gap between two not-ready RESTARTS of the same entry (mt#4472).
+///
+/// The threshold above bounds how long a daemon must be unserving before the
+/// FIRST restart. This bounds the second: after a restart, the counter resets
+/// and has to climb again, so the natural floor is already ~2 min — but only
+/// while the restart actually takes effect. A daemon that comes back and is
+/// immediately unserving again (the database itself being down, which a restart
+/// cannot fix — the spec's `## Does NOT cover`) would otherwise re-restart on
+/// that same 2-minute cadence indefinitely.
+///
+/// 10 min = 5x the detection threshold: long enough that a restart-cannot-fix
+/// condition costs at most ~6 restarts an hour rather than ~30, and short
+/// enough that a genuinely wedged daemon is not left unserving for a working
+/// session. The restart-storm watchdog (`RESTART_STORM_THRESHOLD` over
+/// `RESTART_STORM_WINDOW`) is the second, independent backstop and alerts the
+/// principal when restarts cluster regardless of which path triggered them.
+const NOT_READY_RESTART_COOLDOWN: Duration = Duration::from_secs(600);
 
 /// The cockpit daemon's contribution to the supervision core's string seam
 /// (mt#3990). Registering a second daemon means adding a second value of this
 /// type, not editing `daemon_core`.
-pub(crate) const COCKPIT_LABELS: DaemonLabels = DaemonLabels {
-    display_name: "Cockpit",
-    running: LABEL_RUNNING,
-    stopped: LABEL_STOPPED,
-    starting: LABEL_STARTING,
-    stderr_log_hint: "~/.local/state/minsky/logs/cockpit-stderr.log",
-};
+/// The cockpit daemon's labels, from its name written once (mt#4233).
+///
+/// The name was `"Cockpit"` until then. Bare, it read as the APP — it is also
+/// the product name, the window title, the tray tooltip and the quit item —
+/// while the sibling entry read "MCP daemon", so a menu asked "which one is the
+/// daemon?" answered with the wrong one. Operator's call, ask#9153, answered
+/// 2026-08-22 ("Cockpit daemon / MCP daemon", no role gloss).
+pub(crate) const COCKPIT_LABELS: DaemonLabels = daemon_labels!(
+    "Cockpit daemon",
+    "~/.local/state/minsky/logs/cockpit-stderr.log"
+);
 
-pub(crate) const LABEL_RUNNING: &str = "Cockpit: running";
-const LABEL_STOPPED: &str = "Cockpit: stopped";
-const LABEL_STARTING: &str = "Cockpit: starting...";
 /// Daemon status line while a pre-flight bundle rebuild runs before spawn (mt#2297).
-pub(crate) const LABEL_BUILDING: &str = "Cockpit: rebuilding bundle...";
+///
+/// The one cockpit status line OUTSIDE `DaemonLabels` — nothing else has a web
+/// bundle — so it is the single place the name literal is still written twice.
+/// `concat!` takes literal TOKENS, not `const` idents, so it cannot be spliced
+/// from `COCKPIT_LABELS.display_name`; `every_cockpit_status_line_carries_the_daemon_name`
+/// pins the two together instead, and fails if a rename touches only one.
+pub(crate) const LABEL_BUILDING: &str = "Cockpit daemon: rebuilding bundle...";
+// `LABEL_RUNNING` / `LABEL_STOPPED` / `LABEL_STARTING` lived here until mt#4233.
+// They are now generated by `daemon_labels!` from the name above, so the cockpit
+// declares its name once rather than once per status line.
+//
 // `LABEL_START_FAILED` / `LABEL_NO_REPO` / `LABEL_NO_BUN` lived here until
 // mt#3815. They are now rendered by `failure_label` from the entry's own
 // `display_name`, so each daemon's failures are attributed to it rather than
-// all reading "Cockpit:". The cockpit's renderings are unchanged, byte for
-// byte, since its display name IS "Cockpit".
+// all reading "Cockpit:".
 
 /// The cockpit daemon's log filenames within the shared daemon log directory
 /// (`daemon_core::open_log` resolves the directory). Named once so the spawn's
@@ -158,11 +205,29 @@ pub(crate) struct SupervisorHandle(pub(crate) mpsc::UnboundedSender<SupervisorCm
 pub(crate) enum SupervisorCmd {
     Start(DaemonId),
     Stop(DaemonId),
-    /// Operator-explicit restart (tray menu "Restart Daemon"), plus the
-    /// internal port-conflict retry paths above. Never gated on driven-session
-    /// turn activity — an explicit operator action always restarts
-    /// immediately. Contrast `AutoRestart` below.
+    /// Restart with no operator behind it: the internal port-conflict retry
+    /// paths above, and the `AutoRestart` background task's re-send once the
+    /// turn-active gate clears. Never gated on driven-session turn activity
+    /// itself — the gate lives on `AutoRestart`, which re-sends this once it
+    /// passes. Never notifies: a source-change auto-restart fires on every save
+    /// now that mt#4230 widened the watcher root, and a toast per save is noise.
+    /// Contrast `OperatorRestart` below and `AutoRestart` further down.
     Restart(DaemonId),
+    /// The tray menu's "Restart" leaf, and ONLY that (mt#4233).
+    ///
+    /// Mechanically identical to `Restart` — it delegates to the same
+    /// `restart_entry` — but a DISTINCT variant, because the handler otherwise
+    /// cannot tell an operator click from a watcher fire: `AutoRestart` re-sends
+    /// `Restart` through this same channel, so hanging the notification off the
+    /// `Restart` arm would toast on every watcher restart as well.
+    ///
+    /// It exists because success was silent. Every other tray notification fires
+    /// on FAILURE, so a restart that hit the WRONG daemon was observationally
+    /// identical to one that worked — which is what turned the 2026-08-17
+    /// mis-click into a false "the restart mechanism is broken" investigation,
+    /// including a subagent dispatched on that premise. The mis-click itself was
+    /// nearly free; the silence is what made it expensive.
+    OperatorRestart(DaemonId),
     /// Automatic restart triggered by a backend-source change
     /// (`watcher_backend::start_backend_watcher`, mt#2299). Gated by the
     /// mt#3048 turn-active check (RFC "Conversation-first drive" Phase 1
@@ -191,6 +256,11 @@ pub(crate) enum SupervisorCmd {
     /// source watcher — but carries the id like its siblings so the turn-active
     /// gate stays one mechanism if a future entry ever needs it.
     AutoRestart(DaemonId),
+    /// The reviewer's idle gate (mt#5352) has let a deferred stop or restart
+    /// through. Sent by the gate's background task with the generation it was
+    /// started for; the operation is read from the entry's `idle_gate`, so the
+    /// latest request wins and a waiter orphaned by a Start releases nothing.
+    IdleGateCleared(DaemonId, u64),
     Shutdown,
     /// A cockpit-web source file changed at runtime — rebuild the bundle
     /// without disturbing the running daemon (mt#2297).
@@ -320,6 +390,37 @@ pub(crate) struct Sup {
     /// What this daemon needs beyond generic supervision. The cockpit has a
     /// lot; the MCP daemon has none, which is the whole reason the split exists.
     pub(crate) policy: DaemonPolicy,
+    /// Polls remaining before an operator-clicked restart is reported as failed
+    /// (mt#4233); `None` when no restart is awaiting its outcome.
+    ///
+    /// Supervision state rather than cockpit policy — an operator can click
+    /// Restart on any entry — so it sits on `Sup` beside `daemon`, not in
+    /// `CockpitPolicy`. It stays HERE rather than on `SupervisedDaemon` because
+    /// it is a tray-UI concern: the daemon-agnostic core has no notion of an
+    /// operator, and mt#3990's split is what keeps it from acquiring one.
+    pub(crate) pending_operator_restart: Option<u32>,
+    /// A stop or restart waiting on the reviewer's idle gate (mt#5352). Only
+    /// the reviewer entry ever requests one.
+    pub(crate) idle_gate: IdleGate,
+    /// The operator stopped this daemon and has not started it since. While
+    /// set, the no-child poll arm leaves the port alone instead of taking it
+    /// over: a Stop that the watchdog undoes five seconds later is not a Stop.
+    pub(crate) held_stopped: bool,
+    /// The reviewer's launchd job could not be confirmed gone at bring-up
+    /// (mt#5352), so launchd may still own the process on this port. Every
+    /// lifecycle path leaves the entry alone while set; only Start, or the
+    /// menu's Restart, retries the cutover.
+    pub(crate) cutover_blocked: bool,
+    /// The reviewer's launchd job has been confirmed absent once (mt#5352).
+    /// The cutover is one-time: a later Start of an entry the tray already
+    /// owns does not re-run it, so a transient `launchctl` failure then cannot
+    /// strip supervision from a reviewer the tray is running.
+    pub(crate) cutover_done: bool,
+    /// The operator's last Stop could not free the port, even after SIGKILL
+    /// escalation. Kept until the port frees or the operator starts or
+    /// restarts the daemon, so the next poll reports the failed Stop instead
+    /// of relabelling a survivor "running".
+    pub(crate) stop_failed: bool,
 }
 
 /// The per-daemon policy layer (mt#3815).
@@ -335,6 +436,10 @@ pub(crate) enum DaemonPolicy {
     /// the generic core and nothing else — which is the property mt#3990's
     /// extraction claimed and this variant demonstrates.
     Mcp,
+    /// The reviewer (mt#5352) carries no policy STATE either. What sets it apart
+    /// is behavior: a stop or restart waits for its in-flight reviews first
+    /// (`reviewer_gate`), and nothing restarts it on a source change.
+    Reviewer,
 }
 
 /// The four fields that mean nothing for any daemon but the cockpit. They were
@@ -346,19 +451,26 @@ pub(crate) struct CockpitPolicy {
     /// Newest backend-source mtime at the moment the daemon was (re)started — the
     /// "source version" the running daemon reflects (mt#2299).
     pub(crate) daemon_source_mtime: Option<SystemTime>,
-    /// Number of consecutive POLL_INTERVAL polls where db != "ok".
-    /// Reset to 0 on the first "ok" poll.
-    consecutive_db_degraded: u32,
-    /// Instant of the last DB-degraded alert toast; reset to `None` when
-    /// condition clears.
-    last_db_alert: Option<Instant>,
+    // mt#4472 moved `consecutive_db_degraded` and `last_db_alert` out of here
+    // and onto `SupervisedDaemon`. They were cockpit-only because the cockpit
+    // was the only entry publishing a readiness signal; it no longer is.
 }
 
 impl Sup {
     /// A registry entry for `id`, with every piece of supervision state at its
     /// "nothing has happened" value.
     fn new(id: DaemonId, daemon: SupervisedDaemon, policy: DaemonPolicy) -> Self {
-        Self { id, daemon, policy }
+        Self {
+            id,
+            daemon,
+            policy,
+            pending_operator_restart: None,
+            idle_gate: IdleGate::default(),
+            held_stopped: false,
+            cutover_blocked: false,
+            cutover_done: false,
+            stop_failed: false,
+        }
     }
 
     /// The cockpit policy state, or `None` for any other entry.
@@ -369,7 +481,7 @@ impl Sup {
     pub(crate) fn cockpit_mut(&mut self) -> Option<&mut CockpitPolicy> {
         match &mut self.policy {
             DaemonPolicy::Cockpit(p) => Some(p),
-            DaemonPolicy::Mcp => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer => None,
         }
     }
 
@@ -378,7 +490,7 @@ impl Sup {
     fn source_mtime(&self) -> Option<SystemTime> {
         match &self.policy {
             DaemonPolicy::Cockpit(p) => p.daemon_source_mtime,
-            DaemonPolicy::Mcp => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer => None,
         }
     }
 
@@ -479,12 +591,35 @@ fn spawn_plan(
             registry::MCP_STDERR_LOG,
             &registry::MCP_SPAWN_ENV,
         ),
+        DaemonId::Reviewer => (
+            registry::reviewer_spawn_args(),
+            registry::REVIEWER_STDOUT_LOG,
+            registry::REVIEWER_STDERR_LOG,
+            // local-start.ts resolves its own credentials and `.env.local`
+            // loads from the working directory (see `spawn_cwd`); only the port
+            // is pinned, so the child serves the port this entry probes.
+            &registry::REVIEWER_SPAWN_ENV,
+        ),
     }
 }
 
-/// A failure label for this entry, in its own name. The cockpit's renderings
-/// are byte-identical to the constants these replaced (`display_name` is
-/// `"Cockpit"`), so nothing an operator sees for the cockpit changed.
+/// Where this entry's daemon runs. The repo root for the cockpit and the MCP
+/// daemon; the reviewer's package directory for the reviewer, because Bun loads
+/// `.env.local` from the working directory and the reviewer's lives there.
+fn spawn_cwd(id: DaemonId, repo_root: &Path) -> PathBuf {
+    match id {
+        DaemonId::Reviewer => repo_root.join(registry::REVIEWER_SUBDIR),
+        DaemonId::Cockpit | DaemonId::Mcp => repo_root.to_path_buf(),
+    }
+}
+
+/// A failure label for this entry, in its own name — `"Cockpit daemon: bun not
+/// found"`, `"MCP daemon: start failed (see logs)"`.
+///
+/// This doc claimed the cockpit's renderings were byte-identical to the
+/// constants mt#3815 replaced, on the grounds that `display_name` was
+/// `"Cockpit"`. mt#4233 renamed it to `"Cockpit daemon"`, so that is no longer
+/// true and the parenthetical is gone rather than merely dated.
 fn failure_label(sup: &Sup, what: &str) -> String {
     format!("{}: {what}", sup.daemon.labels.display_name)
 }
@@ -494,7 +629,7 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
         Some(b) => b,
         None => {
             eprintln!(
-                "[cockpit-tray] bun not found on PATH — cannot spawn the {} daemon",
+                "[cockpit-tray] bun not found on PATH — cannot spawn the {}",
                 sup.daemon.labels.display_name
             );
             let label = failure_label(sup, "bun not found");
@@ -531,10 +666,11 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
         }
     }
     let (args, stdout_log, stderr_log, extra_env) = spawn_plan(sup);
+    let cwd = spawn_cwd(sup.id, &repo_root);
     match spawn_daemon(&DaemonSpawnSpec {
         program: &bun,
         args: &args,
-        cwd: &repo_root,
+        cwd: &cwd,
         path_env: path,
         stdout_log,
         stderr_log,
@@ -563,7 +699,7 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
         }
         Err(e) => {
             eprintln!(
-                "[cockpit-tray] {} daemon spawn failed: {e}",
+                "[cockpit-tray] {} spawn failed: {e}",
                 sup.daemon.labels.display_name
             );
             let label = failure_label(sup, "start failed (see logs)");
@@ -579,7 +715,7 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
 /// be true for the port-owner kill path. Callers compute `adopted_ok` from a
 /// fresh health probe so a conflict (someone else on the supervised port) is
 /// left untouched.
-fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) {
+fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) -> StopTarget {
     let port = sup.daemon.port;
     if let Some(mut child) = sup.daemon.child.take() {
         // Only THIS entry's process group — the other registered daemon's is
@@ -591,11 +727,106 @@ fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) 
         }
         let _ = child.kill();
         let _ = child.wait();
+        return match pgid {
+            Some(pgid) => StopTarget::SpawnedGroup { pgid },
+            None => StopTarget::SpawnedChildOnly {
+                health_confirmed: adopted_ok,
+            },
+        };
     } else if adopted_ok {
         if let Some(pid) = pid_on_port(port, path) {
             kill_pid(pid);
+            return StopTarget::PortHolder { pid };
+        }
+        // The kill was authorized and lsof resolved nothing — the stop attempt
+        // used to end HERE, silently, which is one of the ways mt#4800's stale
+        // daemon kept the port. The caller can now see it happened.
+        return StopTarget::PortHolderUnresolved;
+    }
+    StopTarget::Untouched
+}
+
+/// Grace a SIGTERMed daemon gets to exit AND release its socket before the
+/// escalation tier. Matches the TS side's `killZombie` default (2s), and covers
+/// the kernel's socket teardown, which outlives process death (mt#4205's
+/// observed kill-without-replace race).
+const PORT_RELEASE_GRACE_MS: u64 = 2_000;
+/// How often the release wait re-probes the port.
+const PORT_RELEASE_POLL_MS: u64 = 150;
+
+/// Poll until `port` stops answering the bind probe, or the budget elapses.
+/// Returns whether the port is free.
+async fn wait_port_free(port: u16, budget_ms: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(budget_ms);
+    loop {
+        if !port_in_use(port) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(PORT_RELEASE_POLL_MS)).await;
+    }
+}
+
+/// Stop this entry's daemon and WAIT until its port is actually released,
+/// escalating to SIGKILL when the polite stop did not take (mt#4800). Returns
+/// whether the port is free — the caller spawns only on `true`, because a spawn
+/// into a held port exits with the CLI's incumbent-preserve refusal, gets
+/// classified `AdoptedIncumbent` on the reprobe, and quietly re-adopts the very
+/// daemon the restart meant to replace. That loop is how two merged fixes
+/// stayed invisible for 25+ minutes on 2026-08-31 while every log looked calm.
+///
+/// This replaces the fixed 500ms sleep the stop→spawn sites used: the wait is
+/// SHORTER in the common case (first re-probe at 150ms) and — the actual point
+/// — it can tell the difference between a released port and a survived stop.
+async fn stop_and_release_port(
+    sup: &mut Sup,
+    spawned: &SpawnedPgids,
+    path: &str,
+    adopted_ok: bool,
+) -> bool {
+    let port = sup.daemon.port;
+    let target = do_stop(sup, spawned, path, adopted_ok);
+    if wait_port_free(port, PORT_RELEASE_GRACE_MS).await {
+        return true;
+    }
+    let holder_now = pid_on_port(port, path);
+    match escalate_unreleased_port(target, holder_now) {
+        Escalation::KillGroup { pgid } => {
+            eprintln!(
+                "[cockpit-tray] {} still holds port {port} after SIGTERM grace; SIGKILLing its process group {pgid}",
+                sup.daemon.labels.display_name
+            );
+            kill_group_force(pgid);
+        }
+        Escalation::KillPid { pid } => {
+            eprintln!(
+                "[cockpit-tray] {} still holds port {port} after SIGTERM grace; SIGKILLing pid {pid}",
+                sup.daemon.labels.display_name
+            );
+            kill_pid_force(pid);
+        }
+        Escalation::TermThenKill { pid } => {
+            eprintln!(
+                "[cockpit-tray] port {port} held by pid {pid}, which never got the stop signal; sending SIGTERM then SIGKILL",
+            );
+            kill_pid(pid);
+            if wait_port_free(port, PORT_RELEASE_GRACE_MS).await {
+                return true;
+            }
+            kill_pid_force(pid);
+        }
+        Escalation::Refuse => {
+            eprintln!(
+                "[cockpit-tray] port {port} is still held after stopping {}, and its holder ({}) cannot be attributed to the daemon we stopped — leaving it alone",
+                sup.daemon.labels.display_name,
+                holder_now.map_or("unresolved".to_string(), |p| format!("pid {p}")),
+            );
+            return false;
         }
     }
+    wait_port_free(port, PORT_RELEASE_GRACE_MS).await
 }
 
 // `health_ok(client, port)` lived here: a bare 2xx check against the cockpit's
@@ -628,8 +859,6 @@ fn build_registry() -> Vec<Sup> {
                 DaemonPolicy::Cockpit(CockpitPolicy {
                     last_build_label: None,
                     daemon_source_mtime: None,
-                    consecutive_db_degraded: 0,
-                    last_db_alert: None,
                 }),
             ),
             DaemonId::Mcp => Sup::new(
@@ -641,6 +870,16 @@ fn build_registry() -> Vec<Sup> {
                     registry::MCP_SERVICE,
                 ),
                 DaemonPolicy::Mcp,
+            ),
+            DaemonId::Reviewer => Sup::new(
+                id,
+                SupervisedDaemon::new(
+                    registry::REVIEWER_LABELS,
+                    registry::REVIEWER_PORT,
+                    registry::REVIEWER_HEALTH_PATH,
+                    registry::REVIEWER_SERVICE,
+                ),
+                DaemonPolicy::Reviewer,
             ),
         })
         .collect()
@@ -667,9 +906,18 @@ async fn adopt_running(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, p
             // 2026-06-04 8-day-stale case) — restart it (kill the
             // health-confirmed daemon, respawn fresh) so new widget
             // registrations / routes load before we report ready (mt#2299).
-            do_stop(sup, spawned, path, true);
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            do_spawn(app, sup, spawned, path);
+            if stop_and_release_port(sup, spawned, path, true).await {
+                do_spawn(app, sup, spawned, path);
+            } else {
+                // Same shape as restart_entry's blocked branch: a spawn into
+                // the held port would refuse and re-adopt the stale daemon.
+                eprintln!(
+                    "[cockpit-tray] {} stale-adoption restart blocked: port {} was not released",
+                    sup.daemon.labels.display_name, sup.daemon.port
+                );
+                report_conflict(app, sup, path);
+                clear_uptime(app, sup);
+            }
         }
         AdoptDecision::Fresh {
             started,
@@ -694,6 +942,35 @@ async fn bring_up(
     path: &str,
     client: &reqwest::Client,
 ) {
+    // mt#5352 cutover: the reviewer ran as the launchd job
+    // `local.minsky.reviewer` before this entry existed. Two supervisors on
+    // one port would each restart what the other stops, so the job is removed,
+    // and its absence confirmed, before the first adopt-or-spawn decision. If
+    // launchd may still own the reviewer the tray takes NO ownership: adopting
+    // it would leave a tray Restart racing launchd's keep-alive.
+    //
+    // Once the job is gone, a server it started may still be draining (launchd
+    // kills its wrapper after the job's exit timeout, not the server). Adopting
+    // that server below is safe, since nothing else supervises it any more, and
+    // the poll loop respawns it once it exits.
+    if sup.id == DaemonId::Reviewer && !sup.cutover_done {
+        match crate::launchd::remove_launchd_job(registry::REVIEWER_LAUNCHD_LABEL) {
+            crate::launchd::LaunchdRemoval::Absent => {
+                sup.cutover_blocked = false;
+                sup.cutover_done = true;
+            }
+            crate::launchd::LaunchdRemoval::Removed => {
+                sup.cutover_blocked = false;
+                sup.cutover_done = true;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            crate::launchd::LaunchdRemoval::Failed => {
+                sup.cutover_blocked = true;
+                report_cutover_blocked(app, sup);
+                return;
+            }
+        }
+    }
     let port = sup.daemon.port;
     match decide_action(entry_is_ours(client, sup).await, port_in_use(port)) {
         DaemonAction::Adopt => adopt_running(app, sup, spawned, path).await,
@@ -741,7 +1018,28 @@ async fn stop_entry(
     let port = sup.daemon.port;
     let had_child = sup.daemon.child.is_some();
     let h = entry_is_ours(client, sup).await;
-    do_stop(sup, spawned, path, h);
+    if had_child || h {
+        // Ours: stop it and confirm the port actually freed, escalating to
+        // SIGKILL if the polite stop did not take (mt#4800). Without the
+        // confirmation a reviewer server still draining after its wrapper was
+        // killed would keep answering /health, and the next poll would report
+        // it running again (mt#5352, PR #3971 R3).
+        if !stop_and_release_port(sup, spawned, path, h).await {
+            eprintln!(
+                "[cockpit-tray] {} stop: port {port} still held after escalation",
+                sup.daemon.labels.display_name
+            );
+            // Not stopped, whatever was signalled: say so rather than report
+            // a Stop that did not happen.
+            sup.stop_failed = true;
+            let label = failure_label(sup, &format!("stop failed: port {port} still held"));
+            set_status(app, sup, &label);
+            clear_uptime(app, sup);
+            return;
+        }
+    } else {
+        do_stop(sup, spawned, path, h);
+    }
     if !had_child && !h && port_in_use(port) {
         // A foreign process owns the port — we didn't (and won't) kill it.
         report_conflict(app, sup, path);
@@ -765,11 +1063,161 @@ async fn restart_entry(
     if sup.daemon.child.is_none() && !h && port_in_use(port) {
         // Foreign listener owns the port — refuse to restart over it.
         report_conflict(app, sup, path);
-    } else {
-        do_stop(sup, spawned, path, h);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    } else if stop_and_release_port(sup, spawned, path, h).await {
         do_spawn(app, sup, spawned, path);
+    } else {
+        // The port never freed. Spawning anyway would exit against the
+        // incumbent and re-adopt it (see stop_and_release_port) — surface the
+        // held port instead of restarting into a silent no-op (mt#4800).
+        eprintln!(
+            "[cockpit-tray] {} restart blocked: port {port} was not released — not spawning into a bind that will refuse",
+            sup.daemon.labels.display_name
+        );
+        report_conflict(app, sup, path);
+        clear_uptime(app, sup);
     }
+}
+
+/// A lifecycle action, as far as the operator-intent and cutover holds care.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifecycle {
+    /// The menu's Stop.
+    Stop,
+    /// A restart with no operator behind it: a source-change auto-restart, a
+    /// port-conflict retry.
+    Restart,
+    /// The menu's Restart.
+    OperatorRestart,
+    /// Quitting the tray.
+    Shutdown,
+    /// A poll tick.
+    Poll,
+    /// Our child exited and the supervisor would decide whether to respawn.
+    ChildExit,
+    /// No child of ours and the supervisor would take the port over.
+    NoChildTakeover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Proceed,
+    Ignore,
+    /// Bring the entry up again, which retries the launchd cutover.
+    RetryCutover,
+}
+
+/// Whether a lifecycle action may run, given the two holds on an entry. Pure,
+/// so every transition is testable without a tray.
+///
+/// - A blocked cutover (mt#5352) means launchd may still own the process, so
+///   nothing acts on it: not a Stop, not a restart, not a quit, not a poll.
+///   The menu's Restart retries the cutover instead (as Start does).
+/// - An operator Stop holds until the operator starts or restarts the daemon:
+///   automatic restarts, child exits and the no-child takeover all leave it
+///   down.
+fn lifecycle_verdict(action: Lifecycle, sup: &Sup) -> Verdict {
+    verdict_for(action, sup.held_stopped, sup.cutover_blocked)
+}
+
+fn verdict_for(action: Lifecycle, held_stopped: bool, cutover_blocked: bool) -> Verdict {
+    if cutover_blocked {
+        return match action {
+            Lifecycle::OperatorRestart => Verdict::RetryCutover,
+            _ => Verdict::Ignore,
+        };
+    }
+    if held_stopped {
+        return match action {
+            Lifecycle::Restart | Lifecycle::ChildExit | Lifecycle::NoChildTakeover => {
+                Verdict::Ignore
+            }
+            Lifecycle::Stop
+            | Lifecycle::OperatorRestart
+            | Lifecycle::Shutdown
+            | Lifecycle::Poll => Verdict::Proceed,
+        };
+    }
+    Verdict::Proceed
+}
+
+/// Whether a Stop that could not free its port is still the state to report:
+/// only while the operator's Stop holds and something still holds the port.
+/// Pure, so the transition is testable without a tray.
+fn failed_stop_still_holds(held_stopped: bool, port_held: bool) -> bool {
+    held_stopped && port_held
+}
+
+fn report_cutover_blocked(app: &AppHandle, sup: &mut Sup) {
+    let label = failure_label(sup, "launchd job still loaded (see logs)");
+    set_status(app, sup, &label);
+    clear_uptime(app, sup);
+}
+
+/// The tray menu's Restart: [`restart_entry`] plus the outcome notification
+/// (mt#4233).
+async fn operator_restart_entry(
+    app: &AppHandle,
+    sup: &mut Sup,
+    spawned: &SpawnedPgids,
+    path: &str,
+    client: &reqwest::Client,
+) {
+    restart_entry(app, sup, spawned, path, client).await;
+    if sup.daemon.child.is_some() {
+        // Spawned — which is NOT the same as serving (PR #3398 R1). Hand the
+        // verdict to the poll loop, which already asks the only question that
+        // settles it.
+        sup.pending_operator_restart = Some(OPERATOR_RESTART_CONFIRM_POLLS);
+    } else {
+        // Refused over a foreign listener, or the spawn never started. Already
+        // settled — do not make the operator wait out the confirm window for an
+        // answer we have.
+        notify_operator_restart(app, sup, false);
+    }
+}
+
+/// Defer a reviewer stop or restart until its in-flight reviews finish
+/// (mt#5352). Returns `true` when the operation was deferred, in which case the
+/// caller does nothing now and `IdleGateCleared` performs it later.
+///
+/// Every other entry returns `false` immediately and stops as before.
+///
+/// A second request while a wait is running replaces the pending operation
+/// rather than starting a second wait, so the operator's latest click is the
+/// one that runs.
+fn defer_behind_idle_gate(
+    app: &AppHandle,
+    sup: &mut Sup,
+    op: GatedOp,
+    client: &reqwest::Client,
+) -> bool {
+    if !matches!(sup.policy, DaemonPolicy::Reviewer) {
+        return false;
+    }
+    let Some(generation) = sup.idle_gate.request(op) else {
+        // A waiter is already running; it will release `op`.
+        return true;
+    };
+    let Some(handle) = app.try_state::<SupervisorHandle>() else {
+        // No channel to report back on: stop now rather than never.
+        sup.idle_gate.abandon();
+        return false;
+    };
+    let tx = handle.0.clone();
+    let client = client.clone();
+    let id = sup.id;
+    let port = sup.daemon.port;
+    let name = sup.daemon.labels.display_name;
+    tokio::spawn(async move {
+        let outcome = wait_for_reviewer_idle(&client, port).await;
+        if outcome == GateOutcome::CeilingReached {
+            eprintln!(
+                "[cockpit-tray] {name}: reviews still in flight after the idle ceiling — stopping anyway"
+            );
+        }
+        let _ = tx.send(SupervisorCmd::IdleGateCleared(id, generation));
+    });
+    true
 }
 
 /// What the supervisor does after one of its own children exits, per
@@ -870,14 +1318,23 @@ async fn handle_child_exit(
 /// The healthy-poll arm's per-daemon half: what to do when this entry answered
 /// and identified itself.
 ///
-/// The cockpit's `db` watchdog lives here rather than in the core because only
-/// its `/api/health` publishes a `db` field at all.
+/// The not-ready watchdog lives here rather than in the core because the
+/// READING of the health body is per-entry (`db` for the cockpit, `ready` for
+/// the MCP daemon); the counters it drives are generic and live on
+/// `SupervisedDaemon` (mt#4472).
+///
+/// Returns what the watchdog decided rather than acting on it. A restart needs
+/// `spawned`, `path` and a `client` and is `async`; this function has none of
+/// those and is sync, so returning the decision keeps the IO in `poll_entry`
+/// and leaves the decision itself unit-testable without a daemon
+/// (`testing-standards.mdc §Testable Design`).
+#[must_use]
 fn handle_healthy_poll(
     app: &AppHandle,
     sup: &mut Sup,
     probe: &daemon_core::HealthProbe,
     poll_now: Instant,
-) {
+) -> Option<String> {
     // An answer from the right service that is not 2xx: the daemon is up and
     // says it is unwell. Restarting cannot fix what a 503 reports (mt#2949), so
     // this is a LABEL, not a lifecycle decision.
@@ -888,68 +1345,186 @@ fn handle_healthy_poll(
         );
         set_status(app, sup, &label);
         refresh_uptime(app, sup);
-        return;
+        return None;
     }
 
-    let db = match &sup.policy {
-        DaemonPolicy::Cockpit(_) => Some(db_status_from_body(probe.body.as_ref())),
-        DaemonPolicy::Mcp => None,
-    };
-    let Some(db) = db else {
-        let running = sup.daemon.labels.running;
-        set_status(app, sup, running);
-        refresh_uptime(app, sup);
-        return;
-    };
+    let readiness = readiness_from_body(&sup.policy, probe.body.as_ref());
 
-    // --- Watchdog: DB-degraded detection (cockpit policy) ---
-    match db {
-        DbStatus::Ok => {
-            if let Some(p) = sup.cockpit_mut() {
-                if p.consecutive_db_degraded > 0 {
+    // --- Watchdog: not-ready detection (mt#4472) ---
+    let mut restart_reason: Option<String> = None;
+    match readiness {
+        Readiness::Serving | Readiness::Abstain => {
+            if sup.daemon.consecutive_not_ready > 0 {
+                eprintln!(
+                    "[watchdog] {} recovered after {} not-ready polls",
+                    sup.daemon.labels.display_name, sup.daemon.consecutive_not_ready
+                );
+            }
+            sup.daemon.consecutive_not_ready = 0;
+            // Condition cleared — next episode re-alerts immediately.
+            sup.daemon.last_not_ready_alert = None;
+        }
+        Readiness::NotServing(state) => {
+            sup.daemon.consecutive_not_ready += 1;
+            let alert_cooldown_elapsed = sup
+                .daemon
+                .last_not_ready_alert
+                .map(|t| poll_now.duration_since(t) >= ALERT_COOLDOWN)
+                .unwrap_or(true);
+            let restart_cooldown_elapsed = sup
+                .daemon
+                .last_not_ready_restart
+                .map(|t| poll_now.duration_since(t) >= NOT_READY_RESTART_COOLDOWN)
+                .unwrap_or(true);
+            let outcome = assess_not_ready(
+                sup.daemon.consecutive_not_ready,
+                alert_cooldown_elapsed,
+                restart_cooldown_elapsed,
+            );
+
+            // The duration is derived from OUR OWN poll count, never from a
+            // timestamp in the daemon's body (mt#4472).
+            //
+            // The decision stands; its original stated reason did not (mt#4538).
+            // That reason read "`dbHealth.lastAttemptAt` is frozen at process
+            // boot", generalized from one 102-minute window in which the field
+            // sat at the boot instant. It is not frozen — it dates an INIT
+            // ATTEMPT, and init happens only at boot and on a re-init, so it
+            // holds precisely when nothing has been re-attempted. Two live reads
+            // on 2026-08-25 found it 2384s and 3769s PAST boot, each coincident
+            // with a logged pool recycle.
+            //
+            // The real reason is stronger: an init-attempt stamp is not a
+            // not-ready duration on any daemon, moving or still, so no reading
+            // of it would have answered this question. `dbHealth.lastSuccessAt`
+            // (added by mt#4538) IS the field that dates reachability, and this
+            // watchdog still does not read it — what we need is how long WE have
+            // observed not-ready, which is our own poll count, not the daemon's
+            // view of its database.
+            let sustained_secs = sup.daemon.consecutive_not_ready as u64 * POLL_INTERVAL.as_secs();
+
+            if outcome.alert || outcome.restart {
+                let reason = format!(
+                    "{} has been unable to serve DB-backed work ({state}) for {sustained_secs}s. \
+                     Check logs: {}",
+                    sup.daemon.labels.display_name, sup.daemon.labels.stderr_log_hint,
+                );
+                if outcome.alert {
+                    notify_daemon_unhealthy(app, sup.daemon.labels.display_name, &reason);
+                    eprintln!("[watchdog] not-ready alert: {}", reason);
+                    sup.daemon.last_not_ready_alert = Some(poll_now);
+                }
+                if outcome.restart {
+                    // SC4: the restart is attributable — reason AND the observed
+                    // duration, so it never reads as a spontaneous respawn.
                     eprintln!(
-                        "[watchdog] DB recovered after {} degraded polls",
-                        p.consecutive_db_degraded
+                        "[watchdog] not-ready RESTART of {} after {sustained_secs}s unserving \
+                         ({state}) — RFC \"Thin hooks\" §Answerer recovery",
+                        sup.daemon.labels.display_name,
                     );
+                    sup.daemon.last_not_ready_restart = Some(poll_now);
+                    // The counter restarts with the daemon: the replacement has
+                    // not been observed unserving yet, and carrying the old
+                    // streak forward would re-trip the threshold on its first
+                    // bad poll.
+                    sup.daemon.consecutive_not_ready = 0;
+                    restart_reason = Some(reason);
                 }
-                p.consecutive_db_degraded = 0;
-                // Condition cleared — next episode re-alerts immediately.
-                p.last_db_alert = None;
-            }
-        }
-        db_state => {
-            let mut alert: Option<String> = None;
-            if let Some(p) = sup.cockpit_mut() {
-                p.consecutive_db_degraded += 1;
-                if p.consecutive_db_degraded > DB_DEGRADED_POLL_THRESHOLD {
-                    let cooldown_elapsed = p
-                        .last_db_alert
-                        .map(|t| poll_now.duration_since(t) >= ALERT_COOLDOWN)
-                        .unwrap_or(true);
-                    if cooldown_elapsed {
-                        let sustained_secs =
-                            p.consecutive_db_degraded as u64 * POLL_INTERVAL.as_secs();
-                        alert = Some(format!(
-                            "Cockpit DB has been {db_state:?} for {sustained_secs}s — \
-                             circuit-breaker may be active. Check Supabase connectivity \
-                             and ~/.local/state/minsky/logs/cockpit-stderr.log",
-                        ));
-                        p.last_db_alert = Some(poll_now);
-                    }
-                }
-            }
-            if let Some(reason) = alert {
-                notify_daemon_unhealthy(app, &reason);
-                eprintln!("[watchdog] DB-degraded alert: {}", reason);
             }
         }
     }
-    // Daemon HTTP is up (DB degraded or not) — still show running: the daemon
-    // serves UI requests; only DB writes fail.
+    // Daemon HTTP is up (serving or not) — still show running: it answers UI
+    // requests either way; only DB-backed work fails.
     let running = sup.daemon.labels.running;
     set_status(app, sup, running);
     // mt#2299: keep the uptime line ticking while healthy.
     refresh_uptime(app, sup);
+    restart_reason
+}
+
+/// Whether a health body says the daemon can currently serve DB-backed work.
+///
+/// Per-entry because the two daemons publish different fields — which is not an
+/// inconsistency to normalize away here: `ready` is the MCP daemon's own
+/// end-to-end verdict (mt#4471 races a real round trip against a timer), while
+/// the cockpit publishes the raw `db` state. Reading each one's actual signal
+/// beats inventing a lowest common denominator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Readiness {
+    /// Serving. Resets the counter.
+    Serving,
+    /// Answering, but reporting it cannot serve. Carries the operator-facing
+    /// state word for the alert text.
+    NotServing(String),
+    /// The body does not say, or says not-ready for an EXPECTED reason. Treated
+    /// exactly like `Serving` for counting purposes: this watchdog's action is
+    /// destructive, so "cannot tell" must never accumulate toward it.
+    Abstain,
+}
+
+fn readiness_from_body(policy: &DaemonPolicy, body: Option<&serde_json::Value>) -> Readiness {
+    match policy {
+        DaemonPolicy::Cockpit(_) => match db_status_from_body(body) {
+            DbStatus::Ok => Readiness::Serving,
+            // `Unknown` means the body carried no `db` field we understood —
+            // abstain rather than counting it as a fault.
+            DbStatus::Unknown => Readiness::Abstain,
+            other => Readiness::NotServing(format!("db: {other:?}").to_lowercase()),
+        },
+        DaemonPolicy::Mcp => {
+            // SC5: `unconfigured` is `ready: false` BY DESIGN — the offline/dev
+            // boot, which `health-payload.ts` documents and the CI bundle-boot
+            // smoke gate depends on. Restarting it would loop forever on a
+            // daemon that is behaving exactly as intended.
+            let mode = body
+                .and_then(|v| v.get("persistence"))
+                .and_then(|v| v.get("mode"))
+                .and_then(|v| v.as_str());
+            if mode == Some("unconfigured") {
+                return Readiness::Abstain;
+            }
+            match body.and_then(|v| v.get("ready")).and_then(|v| v.as_bool()) {
+                Some(true) => Readiness::Serving,
+                Some(false) => Readiness::NotServing("db: degraded".to_string()),
+                // No `ready` field at all: a daemon built before mt#4471. Absent
+                // is not false — treating it as not-ready would restart-loop
+                // every older build.
+                None => Readiness::Abstain,
+            }
+        }
+        // The reviewer's health body carries no readiness field: a reviewer
+        // that cannot reach its database fails its reviews loudly rather than
+        // reporting not-ready, so there is nothing here to count.
+        DaemonPolicy::Reviewer => Readiness::Abstain,
+    }
+}
+
+/// What the not-ready watchdog does this poll. Pure: no clock, no IO, no
+/// `Sup` — every input is a value, so the threshold and both cooldowns are
+/// testable without a daemon or a running tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NotReadyOutcome {
+    alert: bool,
+    restart: bool,
+}
+
+fn assess_not_ready(
+    consecutive_not_ready: u32,
+    alert_cooldown_elapsed: bool,
+    restart_cooldown_elapsed: bool,
+) -> NotReadyOutcome {
+    if consecutive_not_ready <= NOT_READY_POLL_THRESHOLD {
+        // Below the threshold nothing happens — the single transient degraded
+        // poll (observed live, self-cleared in <30s) must not reach either arm.
+        return NotReadyOutcome {
+            alert: false,
+            restart: false,
+        };
+    }
+    NotReadyOutcome {
+        alert: alert_cooldown_elapsed,
+        restart: restart_cooldown_elapsed,
+    }
 }
 
 /// One poll tick for ONE registry entry.
@@ -963,7 +1538,19 @@ async fn poll_entry(
     path: &str,
     client: &reqwest::Client,
 ) {
+    if lifecycle_verdict(Lifecycle::Poll, sup) == Verdict::Ignore {
+        report_cutover_blocked(app, sup);
+        return;
+    }
     let port = sup.daemon.port;
+    if sup.stop_failed {
+        if failed_stop_still_holds(sup.held_stopped, port_in_use(port)) {
+            let label = failure_label(sup, &format!("stop failed: port {port} still held"));
+            set_status(app, sup, &label);
+            return;
+        }
+        sup.stop_failed = false;
+    }
     let probe = probe_health(client, port, sup.daemon.health_path).await;
     let ours = probe.is_ours(sup.daemon.expected_service);
     let poll_now = Instant::now();
@@ -982,14 +1569,14 @@ async fn poll_entry(
             .unwrap_or(true);
         if cooldown_elapsed {
             let reason = format!(
-                "{} {} daemon restarts in the last {}m — possible crash-loop. \
+                "{} {} restarts in the last {}m — possible crash-loop. \
                  Check logs: {}",
                 sup.daemon.restart_timestamps.len(),
                 sup.daemon.labels.display_name,
                 RESTART_STORM_WINDOW.as_secs() / 60,
                 sup.daemon.labels.stderr_log_hint,
             );
-            notify_daemon_unhealthy(app, &reason);
+            notify_daemon_unhealthy(app, sup.daemon.labels.display_name, &reason);
             sup.daemon.last_restart_alert = Some(poll_now);
             eprintln!("[watchdog] restart-storm alert: {}", reason);
         }
@@ -1036,6 +1623,7 @@ async fn poll_entry(
             if cooldown_elapsed {
                 notify_daemon_unhealthy(
                     app,
+                    sup.daemon.labels.display_name,
                     &format!(
                         "{} exceeded its {} MB memory ceiling and was terminated. It is being \
                          restarted automatically — no action needed unless this repeats. Logs: {}",
@@ -1107,7 +1695,29 @@ async fn poll_entry(
             sup.daemon.last_process_started_at_ms = probe.process_started_at_ms;
         }
 
-        handle_healthy_poll(app, sup, &probe, poll_now);
+        // mt#4472: the watchdog DECIDES in `handle_healthy_poll` and the restart
+        // happens here, where `spawned`/`path`/`client` are in scope and we can
+        // await. `restart_entry` already refuses to restart over a foreign
+        // listener, so the not-ready path inherits that safety rather than
+        // re-implementing it.
+        //
+        // Reconciling with the rule three lines into `handle_healthy_poll`
+        // ("Restarting cannot fix what a 503 reports (mt#2949), so this is a
+        // LABEL, not a lifecycle decision"): that still holds and is untouched.
+        // It governs a NON-2xx answer — the daemon reporting an upstream fault
+        // it is merely relaying. This path is the opposite case: a 2xx answer
+        // whose body says the daemon's OWN pool is not serving, which a restart
+        // demonstrably does fix (`minsky mcp restart --execute` cleared exactly
+        // this twice on 2026-08-24) and which the Accepted RFC "Thin hooks"
+        // §Answerer recovery requires a supervisor restart for.
+        if let Some(reason) = handle_healthy_poll(app, sup, &probe, poll_now) {
+            notify_daemon_unhealthy(
+                app,
+                sup.daemon.labels.display_name,
+                &format!("Restarting: {reason}"),
+            );
+            restart_entry(app, sup, spawned, path, client).await;
+        }
         return;
     }
 
@@ -1137,6 +1747,13 @@ async fn poll_entry(
             // deciding what its exit MEANT.
             sup.daemon.child = None;
             let _ = take_spawned(spawned, sup.id.slug());
+            if lifecycle_verdict(Lifecycle::ChildExit, sup) == Verdict::Ignore {
+                // Stopped on purpose while the child was still winding down.
+                let stopped = sup.daemon.labels.stopped;
+                set_status(app, sup, stopped);
+                clear_uptime(app, sup);
+                return;
+            }
             // The discriminator (mt#3814): re-probe rather than match a log
             // line. An exit-0 that lost a benign bind race leaves an incumbent
             // of ours serving; an exit-0 self-termination leaves nothing.
@@ -1161,12 +1778,12 @@ async fn poll_entry(
                     let sustained_secs =
                         sup.daemon.consecutive_http_failed as u64 * POLL_INTERVAL.as_secs();
                     let reason = format!(
-                        "{} daemon has been unresponsive for {sustained_secs}s \
+                        "{} has been unresponsive for {sustained_secs}s \
                          while its process is still alive — possible hang. \
                          Check logs: {}",
                         sup.daemon.labels.display_name, sup.daemon.labels.stderr_log_hint,
                     );
-                    notify_daemon_unhealthy(app, &reason);
+                    notify_daemon_unhealthy(app, sup.daemon.labels.display_name, &reason);
                     sup.daemon.last_http_alert = Some(poll_now);
                     eprintln!(
                         "[watchdog] sustained HTTP-failure (child alive) alert: {}",
@@ -1184,6 +1801,12 @@ async fn poll_entry(
             // The counters and the labels both come off the core's record
             // (mt#3990). `labels` is copied out first because the effect
             // closure below needs its own `&mut sup` borrow.
+            if lifecycle_verdict(Lifecycle::NoChildTakeover, sup) == Verdict::Ignore {
+                // Stopped on purpose: nothing to take over or respawn.
+                let stopped = sup.daemon.labels.stopped;
+                set_status(app, sup, stopped);
+                return;
+            }
             let labels = sup.daemon.labels;
             let mut counters = NoChildCounters::take_from(&mut sup.daemon);
             handle_health_down_no_child(
@@ -1194,7 +1817,9 @@ async fn poll_entry(
                 &labels,
                 || port_in_use(port),
                 |eff| match eff {
-                    NoChildEffect::Notify(reason) => notify_daemon_unhealthy(app, &reason),
+                    NoChildEffect::Notify(reason) => {
+                        notify_daemon_unhealthy(app, labels.display_name, &reason)
+                    }
                     NoChildEffect::Spawn => do_spawn(app, sup, spawned, path),
                     NoChildEffect::SetStatus(label) => set_status(app, sup, label),
                     NoChildEffect::ClearUptime => clear_uptime(app, sup),
@@ -1226,9 +1851,10 @@ fn run_supervisor(
         let _web_watcher = cockpit_source_root(&path)
             .and_then(|root| start_web_watcher(&app, &cockpit_web_src(&root)));
         // mt#2299: runtime backend-source watcher. Sibling of `_web_watcher`;
-        // dispatches `Restart` (not `Rebuild`) on a backend `.ts`/`.mts`/`.cts`
-        // change. `web/**` is excluded so a frontend edit never restarts the
-        // daemon. Gated on `cockpit_backend_root` (BACKEND source presence), NOT
+        // dispatches `Restart` (not `Rebuild`) on a backend module change
+        // (`.ts`/`.mts`/`.cts`/`.json`) anywhere under `src/` or `packages/*/src`
+        // (mt#4230, mt#5060). `web/**` is excluded so a frontend edit never
+        // restarts the daemon. Gated on `cockpit_backend_root` (BACKEND source presence), NOT
         // `cockpit_source_root` (web presence) — reviewer R1 B1: the web gate
         // made the whole feature silently no-op when `web/` was absent.
         //
@@ -1259,17 +1885,91 @@ fn run_supervisor(
                 cmd = rx.recv() => match cmd {
                     Some(SupervisorCmd::Start(id)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
+                            // A Start after a gated Stop answers it: the gate's
+                            // eventual clear then finds nothing to do.
+                            sup.idle_gate.cancel();
+                            sup.held_stopped = false;
+                            sup.stop_failed = false;
                             bring_up(&app, sup, &spawned, &path, &client).await;
                         }
                     }
                     Some(SupervisorCmd::Stop(id)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
-                            stop_entry(&app, sup, &spawned, &path, &client).await;
+                            // An operator who restarts and then immediately
+                            // stops has answered the question themselves;
+                            // without this they would get "Could not restart"
+                            // for a daemon they deliberately stopped.
+                            sup.pending_operator_restart = None;
+                            if lifecycle_verdict(Lifecycle::Stop, sup) == Verdict::Proceed {
+                                sup.held_stopped = true;
+                                if !defer_behind_idle_gate(&app, sup, GatedOp::Stop, &client) {
+                                    stop_entry(&app, sup, &spawned, &path, &client).await;
+                                }
+                            }
                         }
                     }
                     Some(SupervisorCmd::Restart(id)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
-                            restart_entry(&app, sup, &spawned, &path, &client).await;
+                            if lifecycle_verdict(Lifecycle::Restart, sup) == Verdict::Proceed
+                                && !defer_behind_idle_gate(&app, sup, GatedOp::Restart, &client)
+                            {
+                                restart_entry(&app, sup, &spawned, &path, &client).await;
+                            }
+                        }
+                    }
+                    // The operator clicked Restart on this daemon's submenu.
+                    // Identical mechanism to the arm above — deliberately the
+                    // same `restart_entry` — plus the confirmation toast, which
+                    // hangs HERE and not there because `AutoRestart` re-sends
+                    // `Restart` and would otherwise toast on every source save
+                    // (mt#4233).
+                    Some(SupervisorCmd::OperatorRestart(id)) => {
+                        if let Some(sup) = entry_mut(&mut entries, id) {
+                            match lifecycle_verdict(Lifecycle::OperatorRestart, sup) {
+                                Verdict::RetryCutover => {
+                                    sup.held_stopped = false;
+                                    sup.stop_failed = false;
+                                    bring_up(&app, sup, &spawned, &path, &client).await;
+                                }
+                                Verdict::Ignore => {}
+                                Verdict::Proceed => {
+                                    sup.held_stopped = false;
+                                    sup.stop_failed = false;
+                                    if !defer_behind_idle_gate(
+                                        &app,
+                                        sup,
+                                        GatedOp::OperatorRestart,
+                                        &client,
+                                    ) {
+                                        operator_restart_entry(
+                                            &app, sup, &spawned, &path, &client,
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(SupervisorCmd::IdleGateCleared(id, generation)) => {
+                        if let Some(sup) = entry_mut(&mut entries, id) {
+                            let released = sup.idle_gate.release(generation);
+                            if sup.cutover_blocked {
+                                continue;
+                            }
+                            match released {
+                                Some(GatedOp::Stop) => {
+                                    stop_entry(&app, sup, &spawned, &path, &client).await;
+                                }
+                                Some(GatedOp::Restart) => {
+                                    restart_entry(&app, sup, &spawned, &path, &client).await;
+                                }
+                                Some(GatedOp::OperatorRestart) => {
+                                    operator_restart_entry(&app, sup, &spawned, &path, &client)
+                                        .await;
+                                }
+                                // Orphaned by a Start in the meantime.
+                                None => {}
+                            }
                         }
                     }
                     Some(SupervisorCmd::AutoRestart(id)) => {
@@ -1359,6 +2059,9 @@ fn run_supervisor(
                         // process group inside do_stop) or our health-confirmed
                         // adopted daemon. (mt#2305; PR #1558 reviewer R3.)
                         for sup in entries.iter_mut() {
+                            if lifecycle_verdict(Lifecycle::Shutdown, sup) != Verdict::Proceed {
+                                continue;
+                            }
                             let h = entry_is_ours(&client, sup).await;
                             do_stop(sup, &spawned, &path, h);
                         }
@@ -1372,6 +2075,12 @@ fn run_supervisor(
                     // the concurrency would be worth.
                     for sup in entries.iter_mut() {
                         poll_entry(&app, sup, &spawned, &path, &client).await;
+                        // Settle any operator-clicked restart against the label
+                        // that poll just produced (mt#4233, PR #3398 R1). Hung
+                        // HERE rather than inside `poll_entry` because that
+                        // function returns early on several paths, and a
+                        // pending restart must be resolved on every one of them.
+                        resolve_pending_operator_restart(&app, sup);
                     }
                 }
             }
@@ -1421,13 +2130,141 @@ fn db_status_from_body(body: Option<&serde_json::Value>) -> DbStatus {
 /// Fire a best-effort OS-toast when the daemon is self-reporting unhealthy (mt#2578).
 /// Mirrors `watcher_web::notify_build_failure`; ignored if notification permission
 /// is unavailable.
-fn notify_daemon_unhealthy(app: &AppHandle, reason: &str) {
+/// Toast that a supervised daemon is unhealthy.
+///
+/// Takes the entry's display name rather than hardcoding one (PR #3299 R1).
+/// Every caller is per-entry — the restart-storm, sustained-HTTP-failure,
+/// memory-ceiling and not-ready watchdogs all run once per registered daemon —
+/// so a fixed "Cockpit" title was already the wrong shape and became visibly
+/// wrong when mt#4472 let the MCP entry raise these: the operator would get a
+/// toast blaming the cockpit for an MCP wedge, which is worse than no toast,
+/// because it points triage at the wrong process.
+fn notify_daemon_unhealthy(app: &AppHandle, display_name: &str, reason: &str) {
     let _ = app
         .notification()
         .builder()
-        .title("Cockpit daemon unhealthy")
+        .title(unhealthy_title(display_name))
         .body(reason)
         .show();
+}
+
+/// How many polls an operator-clicked restart waits for its outcome before it is
+/// reported failed (mt#4233, PR #3398 R1).
+///
+/// Deliberately not a new number: `HTTP_FAILURE_POLL_THRESHOLD` is already this
+/// supervisor's bound for "the daemon is not answering", so a restart that has
+/// produced no healthy poll within it has not produced a working daemon by the
+/// definition the file already uses. It bounds only the FAILURE case — success
+/// fires on the first healthy poll, normally one or two ticks.
+const OPERATOR_RESTART_CONFIRM_POLLS: u32 = HTTP_FAILURE_POLL_THRESHOLD;
+
+/// What a pending operator-restart should do on this poll (mt#4233, PR #3398 R1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestartOutcome {
+    /// The daemon is serving — report success.
+    Confirmed,
+    /// The supervisor's own label says it is not up, or the wait ran out.
+    Failed,
+    /// Still booting; keep waiting, with this many polls left.
+    Pending(u32),
+}
+
+/// Decide a pending restart's fate from the label the poll loop just set.
+///
+/// Pure, and split from the notification for exactly that reason — the
+/// alternative is a decision observable only by watching for a macOS toast.
+/// It reads the supervisor's OWN verdict rather than re-deriving one: `running`
+/// is set only after a health probe answered *from the right service*
+/// (mt#3148/mt#3142), which is the confirming signal a spawned-process check
+/// does not have.
+fn classify_restart_outcome(
+    status: Option<&str>,
+    labels: &DaemonLabels,
+    polls_left: u32,
+) -> RestartOutcome {
+    if status == Some(labels.running) {
+        return RestartOutcome::Confirmed;
+    }
+    if status != Some(labels.starting) {
+        // Any other label is the supervisor saying the daemon is not up:
+        // `stopped`, a `start failed: <tail>` from a crash-loop, a port
+        // conflict. No reason to hold the operator until the deadline.
+        return RestartOutcome::Failed;
+    }
+    match polls_left.checked_sub(1) {
+        Some(0) | None => RestartOutcome::Failed,
+        Some(left) => RestartOutcome::Pending(left),
+    }
+}
+
+/// Resolve a pending operator restart against this tick's status label.
+fn resolve_pending_operator_restart(app: &AppHandle, sup: &mut Sup) {
+    let Some(polls_left) = sup.pending_operator_restart else {
+        return;
+    };
+    match classify_restart_outcome(
+        sup.daemon.last_status.as_deref(),
+        &sup.daemon.labels,
+        polls_left,
+    ) {
+        RestartOutcome::Pending(left) => sup.pending_operator_restart = Some(left),
+        RestartOutcome::Confirmed => {
+            sup.pending_operator_restart = None;
+            notify_operator_restart(app, sup, true);
+        }
+        RestartOutcome::Failed => {
+            sup.pending_operator_restart = None;
+            notify_operator_restart(app, sup, false);
+        }
+    }
+}
+
+/// Confirm an operator-triggered restart — success OR failure (mt#4233).
+///
+/// Reports the OUTCOME, and "outcome" means SERVING, not SPAWNED. The first cut
+/// fired this the instant `do_spawn` held a process, which reviewer R1 caught: a
+/// daemon that crash-loops on bind — the case README.md's "Restart-failure
+/// surface" bullet is about — is spawned and dead milliseconds later, and would
+/// have produced a cheerful "Restarted". Success now waits for a healthy poll
+/// via `resolve_pending_operator_restart`; only the two outcomes already settled
+/// before any poll notify immediately — a restart refused over a foreign
+/// listener, and a spawn that never started (no bun, no repo root, a refused
+/// pre-flight rebuild).
+///
+/// Only `OperatorRestart` reaches here, and that matters in both directions: the
+/// source-change watcher re-sends plain `Restart` and must stay silent (it fires
+/// on every save now that mt#4230 widened the watcher root), while the not-ready
+/// watchdog calls `restart_entry` directly and already raises its own
+/// `"Restarting: {reason}"` alert — so neither double-notifies.
+fn notify_operator_restart(app: &AppHandle, sup: &Sup, ok: bool) {
+    let name = sup.daemon.labels.display_name;
+    let builder = app.notification().builder();
+    let builder = if ok {
+        builder
+            .title(format!("Restarted {name}"))
+            .body(format!("Serving :{}.", sup.daemon.port))
+    } else {
+        builder.title(format!("Could not restart {name}")).body(
+            sup.daemon
+                .last_status
+                .clone()
+                .unwrap_or_else(|| "See the tray status line for why.".to_string()),
+        )
+    };
+    let _ = builder.show();
+}
+
+/// The unhealthy toast's title.
+///
+/// Extracted (mt#4233) so the doubling it used to carry is testable. The literal
+/// was `"{display_name} daemon unhealthy"`, which was correct only while
+/// `display_name` was the bare product name. mt#4472 gave the MCP entry — whose
+/// name was ALREADY "MCP daemon" — the ability to raise these, and every toast
+/// it raised from then until this change was titled "MCP daemon daemon
+/// unhealthy". `display_name` now carries the class word for both entries, so
+/// the suffix is gone rather than conditional.
+fn unhealthy_title(display_name: &str) -> String {
+    format!("{display_name} unhealthy")
 }
 
 // ---------------------------------------------------------------------------
@@ -1671,6 +2508,154 @@ mod tests {
     /// match the port in the 2026-06-04 incident this task fixes.
     const CONFIGURED_PORT: u16 = 4317;
 
+    // -----------------------------------------------------------------------
+    // Not-ready watchdog (mt#4472).
+    //
+    // Both units under test are pure, which is the point of splitting the
+    // DECISION out of `handle_healthy_poll`: the threshold, both cooldowns and
+    // every per-entry body reading are asserted here with no daemon, no tray,
+    // no clock and no HTTP.
+    // -----------------------------------------------------------------------
+
+    fn cockpit_policy() -> DaemonPolicy {
+        DaemonPolicy::Cockpit(CockpitPolicy {
+            last_build_label: None,
+            daemon_source_mtime: None,
+        })
+    }
+
+    /// AT4 — a single transient not-ready poll must not trigger anything.
+    ///
+    /// Not a hypothetical: on 2026-08-24T23:58Z the cockpit daemon was observed
+    /// at `db: "degraded"` with `consecutiveDegraded: 1` and was back to `ok`
+    /// within 30s, no recycle, no intervention. A watchdog that acted on one
+    /// poll would have restarted a daemon that was already recovering.
+    #[test]
+    fn a_single_not_ready_poll_does_nothing() {
+        let outcome = assess_not_ready(1, true, true);
+        assert!(!outcome.alert);
+        assert!(!outcome.restart);
+    }
+
+    /// The threshold is a STRICT crossing: at the threshold nothing fires, one
+    /// poll past it both fire. Pinning the boundary keeps a later refactor from
+    /// turning `>` into `>=` unnoticed and halving the detection window.
+    #[test]
+    fn the_threshold_is_crossed_not_reached() {
+        let at = assess_not_ready(NOT_READY_POLL_THRESHOLD, true, true);
+        assert!(!at.alert, "at the threshold nothing fires");
+        assert!(!at.restart);
+
+        let past = assess_not_ready(NOT_READY_POLL_THRESHOLD + 1, true, true);
+        assert!(past.alert, "one poll past the threshold, both fire");
+        assert!(past.restart);
+    }
+
+    /// AT3 — the rate limit. Past the threshold with the RESTART cooldown still
+    /// running, the principal is still alerted but the daemon is not restarted
+    /// again. This is what bounds a daemon whose not-ready cause a restart
+    /// cannot fix (the spec's `## Does NOT cover`).
+    #[test]
+    fn the_restart_cooldown_suppresses_the_restart_but_not_the_alert() {
+        let outcome = assess_not_ready(NOT_READY_POLL_THRESHOLD + 1, true, false);
+        assert!(outcome.alert);
+        assert!(!outcome.restart, "restart is rate-limited independently");
+    }
+
+    /// The two cooldowns are independent in both directions — an alert already
+    /// sent this episode must not suppress a due restart.
+    #[test]
+    fn the_alert_cooldown_does_not_gate_the_restart() {
+        let outcome = assess_not_ready(NOT_READY_POLL_THRESHOLD + 1, false, true);
+        assert!(!outcome.alert);
+        assert!(outcome.restart);
+    }
+
+    /// AT2 / SC5 — the negative control. The MCP daemon's offline/dev boot is
+    /// `ready: false` BY DESIGN, and the CI bundle-boot-smoke gate depends on
+    /// that 200. It must never be counted as a fault, or the tray would restart
+    /// a correctly-behaving daemon forever.
+    #[test]
+    fn an_unconfigured_mcp_daemon_is_never_counted_not_ready() {
+        let body = serde_json::json!({
+            "service": "minsky-mcp",
+            "ready": false,
+            "persistence": { "mode": "unconfigured" },
+        });
+        assert_eq!(
+            readiness_from_body(&DaemonPolicy::Mcp, Some(&body)),
+            Readiness::Abstain,
+        );
+    }
+
+    /// A daemon built before mt#4471 publishes no `ready` field at all. Absent
+    /// is not false: reading it as not-ready would restart-loop every older
+    /// build, which is the failure mode that makes an over-eager watchdog worse
+    /// than none.
+    #[test]
+    fn a_health_body_without_ready_abstains_rather_than_faulting() {
+        let body = serde_json::json!({ "service": "minsky-mcp", "status": "ok" });
+        assert_eq!(
+            readiness_from_body(&DaemonPolicy::Mcp, Some(&body)),
+            Readiness::Abstain,
+        );
+        assert_eq!(
+            readiness_from_body(&DaemonPolicy::Mcp, None),
+            Readiness::Abstain
+        );
+    }
+
+    /// The MCP entry participates at all — the half of mt#4472 that the
+    /// pre-existing cockpit-only watchdog could not do, and the entry where the
+    /// 2026-08-23 incident actually happened.
+    #[test]
+    fn the_mcp_entry_reports_readiness_from_its_ready_field() {
+        let serving = serde_json::json!({
+            "service": "minsky-mcp",
+            "ready": true,
+            "persistence": { "mode": "connected" },
+        });
+        assert_eq!(
+            readiness_from_body(&DaemonPolicy::Mcp, Some(&serving)),
+            Readiness::Serving,
+        );
+
+        let wedged = serde_json::json!({
+            "service": "minsky-mcp",
+            "ready": false,
+            "db": "degraded",
+            "persistence": { "mode": "connected" },
+        });
+        assert!(matches!(
+            readiness_from_body(&DaemonPolicy::Mcp, Some(&wedged)),
+            Readiness::NotServing(_),
+        ));
+    }
+
+    /// The cockpit entry keeps reading `db`, which is the signal it actually
+    /// publishes — it has no `ready` field (verified live 2026-08-24).
+    #[test]
+    fn the_cockpit_entry_reports_readiness_from_its_db_field() {
+        let serving = serde_json::json!({ "service": "minsky-cockpit", "db": "ok" });
+        assert_eq!(
+            readiness_from_body(&cockpit_policy(), Some(&serving)),
+            Readiness::Serving,
+        );
+
+        let degraded = serde_json::json!({ "service": "minsky-cockpit", "db": "degraded" });
+        assert!(matches!(
+            readiness_from_body(&cockpit_policy(), Some(&degraded)),
+            Readiness::NotServing(_),
+        ));
+
+        // No `db` key at all — abstain, not fault.
+        let silent = serde_json::json!({ "service": "minsky-cockpit" });
+        assert_eq!(
+            readiness_from_body(&cockpit_policy(), Some(&silent)),
+            Readiness::Abstain,
+        );
+    }
+
     /// mt#3990: the cockpit's argv is now DATA handed to the daemon-agnostic
     /// spawn rather than a literal inside it, so the thing the extraction could
     /// silently have changed — what the daemon is actually started with — is
@@ -1729,6 +2714,143 @@ mod tests {
         std::fs::write(dir.join("src/cli.ts"), b"// test").expect("write");
         assert!(has_cli_source(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- mt#4233: lifecycle-entry naming + the class-word suffix ---
+
+    /// The rename's whole point: `display_name` now CARRIES the class word, so
+    /// alert prose must not append it. The title format was
+    /// `"{display_name} daemon unhealthy"`, which was fine while the name was
+    /// bare — but mt#4472 let the MCP entry raise these, and that entry was
+    /// already called "MCP daemon", so every toast it raised in production from
+    /// then until mt#4233 was titled "MCP daemon daemon unhealthy".
+    #[test]
+    fn the_unhealthy_title_says_daemon_exactly_once_for_every_entry() {
+        for labels in [COCKPIT_LABELS, registry::MCP_LABELS] {
+            let title = unhealthy_title(labels.display_name);
+            assert_eq!(
+                title.to_lowercase().matches("daemon").count(),
+                1,
+                "the class word must appear once, carried by the name itself: {title}"
+            );
+            assert!(
+                title.starts_with(labels.display_name),
+                "the toast must name the daemon it is about: {title}"
+            );
+        }
+    }
+
+    /// Every cockpit status line derives from the one name literal — including
+    /// `LABEL_BUILDING`, which sits outside `DaemonLabels` because nothing else
+    /// has a web bundle, and is therefore the single place the literal is still
+    /// written twice. This test is what makes that duplication safe: a rename
+    /// touching only one of the two fails here.
+    #[test]
+    fn every_cockpit_status_line_carries_the_daemon_name() {
+        let prefix = format!("{}: ", COCKPIT_LABELS.display_name);
+        for line in [
+            COCKPIT_LABELS.running,
+            COCKPIT_LABELS.stopped,
+            COCKPIT_LABELS.starting,
+            LABEL_BUILDING,
+        ] {
+            assert!(
+                line.starts_with(&prefix),
+                "a status line must read `<name>: <state>`, got: {line}"
+            );
+        }
+    }
+
+    /// The status lines two surfaces outside this crate assert VERBATIM, pinned
+    /// so a rename cannot silently desync them: `scripts/smoke-status.sh` locates
+    /// the tray's status row by the `"Cockpit daemon: "` title prefix and then
+    /// compares the running/stopped lines exactly, and `README.md`'s status table
+    /// lists all four. Neither is reachable from `cargo test`, so this is the
+    /// only thing standing between a rename and a smoke check that SKIPs
+    /// forever with "status menu item not found".
+    #[test]
+    fn the_cockpit_status_lines_are_pinned() {
+        assert_eq!(COCKPIT_LABELS.display_name, "Cockpit daemon");
+        assert_eq!(COCKPIT_LABELS.running, "Cockpit daemon: running");
+        assert_eq!(COCKPIT_LABELS.stopped, "Cockpit daemon: stopped");
+        assert_eq!(COCKPIT_LABELS.starting, "Cockpit daemon: starting...");
+        assert_eq!(LABEL_BUILDING, "Cockpit daemon: rebuilding bundle...");
+    }
+
+    // --- mt#4233 / PR #3398 R1: operator-restart outcome, not action ---
+
+    /// The reviewer's blocking finding, as a test. A spawned process is not a
+    /// serving daemon: the first cut toasted "Restarted" as soon as `do_spawn`
+    /// held a child, so a daemon that crash-loops on bind — spawned, then dead
+    /// milliseconds later — reported success. Success must require the
+    /// supervisor's own `running` label, which is set only after a health probe
+    /// answered from the right service.
+    #[test]
+    fn a_restart_is_confirmed_only_by_a_healthy_poll() {
+        let l = COCKPIT_LABELS;
+        assert_eq!(
+            classify_restart_outcome(Some(l.running), &l, 12),
+            RestartOutcome::Confirmed
+        );
+        // Still booting — keep waiting rather than guessing either way.
+        assert_eq!(
+            classify_restart_outcome(Some(l.starting), &l, 12),
+            RestartOutcome::Pending(11)
+        );
+    }
+
+    /// The crash-loop case the finding named. `start failed: <tail>` is the
+    /// label a daemon that exited within the respawn-throttle window gets, and
+    /// it must report failure immediately — not wait out the confirm window,
+    /// since the supervisor has already reached a verdict.
+    #[test]
+    fn a_crash_loop_reports_failure_without_waiting_out_the_window() {
+        let l = COCKPIT_LABELS;
+        for label in [
+            "Cockpit daemon: start failed: TypeError (see logs)",
+            "Cockpit daemon: bun not found",
+            "Cockpit daemon: :3737 held by pid 4242 (not started by tray)",
+            l.stopped,
+        ] {
+            assert_eq!(
+                classify_restart_outcome(Some(label), &l, 12),
+                RestartOutcome::Failed,
+                "a non-running label is the supervisor's own verdict: {label}"
+            );
+        }
+    }
+
+    /// A daemon stuck on "starting..." forever must not leave the operator with
+    /// no answer at all. The window is a backstop, not the normal path.
+    #[test]
+    fn a_daemon_that_never_becomes_healthy_reports_failure_at_the_deadline() {
+        let l = COCKPIT_LABELS;
+        assert_eq!(
+            classify_restart_outcome(Some(l.starting), &l, 1),
+            RestartOutcome::Failed
+        );
+        assert_eq!(
+            classify_restart_outcome(Some(l.starting), &l, 0),
+            RestartOutcome::Failed
+        );
+    }
+
+    /// Per-entry, so a healthy COCKPIT cannot confirm a restart of the MCP
+    /// daemon. Both label sets flow through the same function, and matching the
+    /// wrong one is how a two-entry registry silently reports on the wrong
+    /// process — which is this task's whole subject.
+    #[test]
+    fn one_daemons_running_label_does_not_confirm_the_others_restart() {
+        let mcp = registry::MCP_LABELS;
+        assert_eq!(
+            classify_restart_outcome(Some(COCKPIT_LABELS.running), &mcp, 12),
+            RestartOutcome::Failed,
+            "the cockpit's label must not confirm an MCP restart"
+        );
+        assert_eq!(
+            classify_restart_outcome(Some(mcp.running), &mcp, 12),
+            RestartOutcome::Confirmed
+        );
     }
 
     // --- mt#2299: adopt-decision + uptime + conflict + error-tail helpers ---
@@ -1839,6 +2961,85 @@ mod tests {
     /// The policy split is the load-bearing half of mt#3990's extraction: the
     /// cockpit carries build/source/db state and the MCP entry carries none.
     #[test]
+    fn an_operator_stop_survives_every_automatic_path() {
+        for action in [
+            Lifecycle::Restart,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            assert_eq!(
+                verdict_for(action, true, false),
+                Verdict::Ignore,
+                "{action:?}"
+            );
+        }
+        assert_eq!(
+            verdict_for(Lifecycle::OperatorRestart, true, false),
+            Verdict::Proceed
+        );
+        assert_eq!(
+            verdict_for(Lifecycle::Shutdown, true, false),
+            Verdict::Proceed
+        );
+    }
+
+    #[test]
+    fn a_blocked_cutover_stops_every_action_but_a_retry() {
+        for action in [
+            Lifecycle::Stop,
+            Lifecycle::Restart,
+            Lifecycle::Shutdown,
+            Lifecycle::Poll,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            for held in [false, true] {
+                assert_eq!(
+                    verdict_for(action, held, true),
+                    Verdict::Ignore,
+                    "{action:?}"
+                );
+            }
+        }
+        assert_eq!(
+            verdict_for(Lifecycle::OperatorRestart, false, true),
+            Verdict::RetryCutover
+        );
+    }
+
+    #[test]
+    fn a_failed_stop_is_reported_until_the_port_frees_or_the_operator_acts() {
+        assert!(failed_stop_still_holds(true, true));
+        assert!(
+            !failed_stop_still_holds(true, false),
+            "the port freed later"
+        );
+        assert!(
+            !failed_stop_still_holds(false, true),
+            "Start or Restart cleared the hold"
+        );
+    }
+
+    #[test]
+    fn with_no_hold_every_action_proceeds() {
+        for action in [
+            Lifecycle::Stop,
+            Lifecycle::Restart,
+            Lifecycle::OperatorRestart,
+            Lifecycle::Shutdown,
+            Lifecycle::Poll,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            assert_eq!(
+                verdict_for(action, false, false),
+                Verdict::Proceed,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_the_cockpit_entry_carries_cockpit_policy() {
         let mut entries = build_registry();
         for entry in entries.iter_mut() {
@@ -1847,7 +3048,7 @@ mod tests {
                     entry.cockpit_mut().is_some(),
                     "the cockpit entry owns the bundle/source/db state"
                 ),
-                DaemonId::Mcp => assert!(
+                DaemonId::Mcp | DaemonId::Reviewer => assert!(
                     entry.cockpit_mut().is_none(),
                     "a second daemon must not inherit a build label or a db counter"
                 ),

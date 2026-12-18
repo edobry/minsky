@@ -26,6 +26,8 @@
  * importing `src/hooks/workspace-copy-detector.ts`).
  */
 
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
+
 /**
  * Marker lines delimiting the generated `bun build` invocation inside the
  * root Dockerfile. Everything between these two lines (exclusive) is
@@ -72,10 +74,6 @@ export interface ApplyBunBuildBlockError {
   error: string;
 }
 
-function escapeRegExpLiteral(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 /**
  * Matches every `BUN_BUILD_BLOCK_START ... BUN_BUILD_BLOCK_END` span
  * (non-greedy, so adjacent blocks aren't swallowed into one match; `g`
@@ -89,7 +87,7 @@ function escapeRegExpLiteral(s: string): string {
  * case). Caught by reviewer-bot mt#3091 PR #2305 R1 BLOCKING.
  */
 const BLOCK_SPAN_RE = new RegExp(
-  `${escapeRegExpLiteral(BUN_BUILD_BLOCK_START)}[\\s\\S]*?${escapeRegExpLiteral(BUN_BUILD_BLOCK_END)}`,
+  `${escapeRegExp(BUN_BUILD_BLOCK_START)}[\\s\\S]*?${escapeRegExp(BUN_BUILD_BLOCK_END)}`,
   "g"
 );
 

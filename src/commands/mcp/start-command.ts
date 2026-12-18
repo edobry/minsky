@@ -2,6 +2,12 @@ import fs from "fs";
 import path from "path";
 import { createServer } from "http";
 import { Command } from "commander";
+// mt#5029: the server's advertised version tracks `package.json`. It was a
+// `"1.0.0"` literal — a number this package has never carried — so every MCP
+// client completing an `initialize` handshake was told something that was not
+// merely stale but had never been true. See `advertised-version.ts` for why the
+// value is named there rather than read inline.
+import { MCP_ADVERTISED_VERSION } from "./advertised-version";
 // mt#1719 Intervention 2: `express`, `launchInspector`/`isInspectorAvailable`,
 // and `resolveOAuthProvider` were top-level imports. They are HTTP-only
 // (express, OAuth) or inspector-only (inspector-launcher) — pulling them
@@ -14,7 +20,7 @@ import { CommandMapper } from "../../mcp/command-mapper";
 import { RetryingInitController } from "../../mcp/init-retry";
 import { log, setProcessRole } from "@minsky/shared/logger";
 import { SharedErrorHandler } from "../../adapters/shared/error-handling";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { createProjectContext } from "../../types/project";
 import { exit } from "@minsky/shared/process";
 import { CommandCategory } from "../../adapters/shared/command-registry";
@@ -24,9 +30,18 @@ import { registerSessionFileTools } from "../../adapters/mcp/session-files";
 import { registerSessionEditTools } from "../../adapters/mcp/session-edit-tools";
 import { registerKnowledgeResources } from "../../adapters/mcp/knowledge-resources";
 import { MCP_CATEGORY_ADAPTERS } from "./discovery-config";
-import { buildAndStartScheduler } from "./scheduler-wiring";
+import { buildAndStartScheduler, buildScheduler, startScheduler } from "./scheduler-wiring";
 import { assessPersistenceHealth } from "@minsky/domain/persistence/health";
-import { buildMcpHealthResponse } from "../../mcp/health-payload";
+import {
+  createReadinessProbe,
+  type ReadinessProbe,
+  type ReadinessResult,
+} from "@minsky/domain/persistence/readiness-probe";
+import { buildMcpHealthResponse, type McpRuntimeIdentity } from "../../mcp/health-payload";
+import { createDaemonSchemaMonitor } from "../../mcp/schema-status-wiring";
+import { defaultLoadedBuildCommitDeps, resolveLoadedBuildCommit } from "../../mcp/source-freshness";
+import { resolveDeeplinkBridge } from "../../mcp/deeplink-bridge";
+import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 
 // Re-export the dispatch table for consumers that prefer importing from
@@ -44,11 +59,24 @@ export { MCP_CATEGORY_ADAPTERS } from "./discovery-config";
 import { setHostedMode } from "@minsky/domain/configuration/guard";
 import { hasLocalGitCapability } from "@minsky/domain/utils/git-exec";
 import { isHostedMcpServer, resolveMcpTransport } from "../../cli-discriminators";
-import { MCPClientCapabilityRegistry } from "../../mcp/client-capabilities";
+import { MCPConnectionTracker } from "../../mcp/client-capabilities";
 import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { EventEmitterWithTryEmit } from "@minsky/domain/events/emitter";
 import { isEnrichmentEnabled } from "../../mcp/middleware/memory-enrichment";
+import { getBootWiringIssues, runWhenPersistenceLive } from "../../mcp/boot-persistence-wiring";
+import {
+  type InstructionsBundleHolder,
+  type OAuthProviderRef,
+  type SchedulerHolder,
+  attachBundleServer,
+  wireDispatchTrackerOnRecovery,
+  wireInstructionsBundle,
+  wireKnowledgeScheduler,
+  wireMemoryEnrichment,
+  wireOAuthProvider,
+  wireWakeBridge,
+} from "../../mcp/boot-persistence-consumers";
 import {
   isInstructionsBundleEnabled,
   composeMemoryBundle,
@@ -158,7 +186,9 @@ export async function validateOAuthBearer(
   try {
     result = await oauthProvider.validateToken(bearer);
   } catch (err) {
-    log.error("[mt#1666] validateToken threw unexpectedly", { error: getErrorMessage(err) });
+    log.error("[mt#1666] validateToken threw unexpectedly", {
+      error: getLoggableErrorSummary(err),
+    });
     return { ok: false, reason: "malformed" };
   }
 
@@ -332,7 +362,7 @@ function resolveProjectContext(
   } catch (error) {
     log.cliError(`Invalid repository path: ${repositoryPath}`);
     if (SharedErrorHandler.isDebugMode() && error instanceof Error) {
-      log.cliError(getErrorMessage(error));
+      log.cliError(getLoggableErrorSummary(error));
     }
     exit(1);
   }
@@ -417,7 +447,7 @@ async function startHttpServer(
     localDaemon?: boolean;
   },
   projectContext?: ReturnType<typeof createProjectContext>,
-  oauthProvider?: OAuthIdentityProvider,
+  oauthProviderRef: OAuthProviderRef = { current: undefined },
   container?: AppContainerInterface
 ): Promise<void> {
   // mt#1719 Intervention 2: function-local dynamic import. Express is only
@@ -495,6 +525,7 @@ async function startHttpServer(
   // the local Claude Code daemon path); else fall through to OAuth validation when
   // oauthProvider is available.
   app.all(options.endpoint, async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
     const authRequired = auth.enabled || !!oauthProvider;
     if (authRequired) {
       const header = req.header("authorization") ?? req.header("Authorization");
@@ -590,7 +621,7 @@ async function startHttpServer(
       await server.handleHttpRequest(req, res);
     } catch (error) {
       log.error("HTTP request handling failed", {
-        error: getErrorMessage(error),
+        error: getLoggableErrorSummary(error),
       });
       if (!res.headersSent) {
         res.status(500).json({
@@ -614,7 +645,120 @@ async function startHttpServer(
   // connection string WAS configured but initialization failed — a genuine
   // outage): only the latter flips this endpoint to 503. See
   // packages/domain/src/persistence/health.ts for the full rationale.
-  app.get("/health", (_req, res) => {
+  // mt#4471: bound on the readiness round trip, DERIVED from the ceiling it has
+  // to fit inside rather than picked as a round number
+  // (`decision-defaults.mdc §Thresholds`, CEILING case).
+  //
+  // The binding constraint is the tray supervisor's own HTTP request timeout:
+  // `cockpit-tray/src-tauri/src/supervisor.rs:1244` sets `.timeout(2s)` on the
+  // health request, inside a `POLL_INTERVAL` of 5s
+  // (`supervisor/daemon_core.rs:51`). A probe slower than that budget makes the
+  // whole request time out, and a timed-out request reads as "daemon DOWN"
+  // rather than "daemon not ready" — two states with opposite recoveries. So
+  // this must sit BELOW 2s with room for the rest of the response, not merely
+  // below the poll interval.
+  //
+  // A healthy `select 1` is single-digit milliseconds, so 1500ms is ~2 orders
+  // of magnitude of headroom over normal and still leaves 500ms of the tray's
+  // budget. If that Rust timeout ever changes, this must change with it.
+  const HEALTH_READINESS_PROBE_TIMEOUT_MS = 1_500;
+
+  // mt#4471: one probe per process, created lazily on the first `/health` that
+  // finds a connected provider. Deduplication lives inside the probe; this
+  // memo just avoids rebuilding the closure per request.
+  let readinessProbe: ReadinessProbe | undefined;
+
+  /**
+   * Build the probe bound to a specific provider. Extracted so startup can warm
+   * it (below) with the same closure the route uses — a second closure would
+   * open a second connection and defeat the point.
+   */
+  const ensureReadinessProbe = (provider: PersistenceProvider): ReadinessProbe => {
+    readinessProbe ??= createReadinessProbe({
+      timeoutMs: HEALTH_READINESS_PROBE_TIMEOUT_MS,
+      runProbeQuery: async () => {
+        // The TAGGED-TEMPLATE path, deliberately — not `.unsafe()`. mt#2773's
+        // guard wraps `.unsafe()` with its own FIFO, so a probe sent through it
+        // would report on that queue rather than on the pool. Since mt#4473
+        // that queue also carries drizzle, which makes the distinction sharper
+        // rather than weaker: a probe behind the admission gate would be
+        // REFUSED after the admission deadline during exactly the condition it
+        // exists to measure, reporting our own backpressure instead of the
+        // pool's state. This acquires a real pool connection exactly as an
+        // ordinary query does, which is what makes it end-to-end.
+        const raw = await (
+          provider as PersistenceProvider & {
+            getRawSqlConnection?: () => Promise<unknown>;
+          }
+        ).getRawSqlConnection?.();
+        if (!raw) {
+          throw new Error("provider reports SQL capability but exposes no raw connection");
+        }
+        const sql = raw as (strings: TemplateStringsArray) => Promise<unknown>;
+        await sql`select 1`;
+      },
+    });
+    return readinessProbe;
+  };
+
+  // mt#4471: WARM the pool at startup, because postgres.js connects lazily and
+  // the first query pays TCP + TLS + auth.
+  //
+  // Found by live verification, not by the unit tests, which all passed: a
+  // freshly booted daemon's FIRST `/health` measured 1.505s and reported
+  // `ready: false` with the saturation reason, while calls 2-4 returned
+  // `ready: true` in ~90ms. That is a false negative — the daemon was healthy
+  // and merely cold — and it is exactly the reading that would make a
+  // health-driven supervisor (mt#4472) restart a working process.
+  //
+  // Fire-and-forget: the result is discarded because it is not a verdict about
+  // anything yet, and a rejection cannot escape (the probe never rejects). Its
+  // only job is to have paid the handshake before anything polls.
+  //
+  // RESIDUAL, stated rather than implied: `max_lifetime` (30-60 min) recycles
+  // connections, so a later probe can still land on a fresh connect and blip
+  // not-ready. That is why mt#4472 requires a PERSISTENCE threshold rather than
+  // acting on a single poll — one blip that clears on the next poll is expected
+  // behaviour here, not a degraded daemon.
+  {
+    const bootProvider = container?.has("persistence")
+      ? (container.get("persistence") as PersistenceProvider)
+      : undefined;
+    if (bootProvider && assessPersistenceHealth(bootProvider).mode === "connected") {
+      void ensureReadinessProbe(bootProvider).check();
+    }
+  }
+
+  // mt#5388: nothing applies migrations for this daemon, so it checks whether
+  // the ones it shipped with are in the database and says so on `/health`.
+  // Created here, at boot, because that is when it fixes the list of
+  // migrations it compares against; the first snapshot starts the ledger read
+  // in the background so a daemon that starts behind logs it without waiting
+  // for a poll.
+  const schemaMonitor = createDaemonSchemaMonitor(() =>
+    container?.has("persistence")
+      ? (container.get("persistence") as PersistenceProvider)
+      : undefined
+  );
+  schemaMonitor.snapshot({
+    mayRead:
+      container?.has("persistence") === true &&
+      assessPersistenceHealth(container.get("persistence") as PersistenceProvider).mode ===
+        "connected",
+  });
+
+  // mt#5336: read once, here at boot. A later checkout must not change what
+  // `/health` reports, because the running code does not change with it.
+  // `commit` is the LOADED build's commit (the launcher's build stamp for a
+  // bundle), never just the checkout's HEAD, which can name a merge a stale
+  // bundle does not contain. Unknown is omitted, not guessed.
+  const runtimeIdentity: McpRuntimeIdentity = {
+    commit: resolveLoadedBuildCommit(import.meta.dir, defaultLoadedBuildCommitDeps),
+    // `timeOrigin` is the process start in epoch ms, not this route's registration.
+    startedAt: new Date(performance.timeOrigin).toISOString(),
+  };
+
+  app.get("/health", async (_req, res) => {
     // `container.get()` is synchronous by design: `AppServices["persistence"]`
     // is typed as a plain `BasePersistenceProvider`, not a Promise. All async
     // factory resolution already happened inside `container.initialize()`
@@ -633,8 +777,61 @@ async function startHttpServer(
     // this route runs, rather than a copy of it. The per-field rationale moved
     // there with it — including why `unconfigured` stays a 200 while `ready` is
     // false, which is the invariant `bundle-boot-smoke` depends on.
-    const health = buildMcpHealthResponse(persistenceHealth, new Date().toISOString());
+    // mt#4471: `mode === "connected"` only says a SQL-capable provider object
+    // exists. Round-trip it, so a pool that has stopped serving reports
+    // not-ready instead of the `ready: true` this endpoint answered twice
+    // during the 2026-08-23 outage.
+    //
+    // Skipped when there is nothing to round-trip against: `unconfigured` is
+    // the offline/dev boot (already `ready: false` without a probe, and the
+    // state `bundle-boot-smoke` asserts a 200 against), and `unavailable` is
+    // already reporting the outage on its own evidence.
+    let readiness: ReadinessResult | undefined;
+    if (persistence && persistenceHealth.mode === "connected") {
+      readiness = await ensureReadinessProbe(persistence).check();
+    }
+    // mt#5388: a snapshot, never a wait. The tray gives this route 2s, and a
+    // ledger read on a busy pool has no bound, so the read runs in the
+    // background and this reports the last answer. It may start a read only
+    // behind a passing probe; when the probe failed, an earlier `behind` is
+    // still reported (and `unknown` if there was none) so a degraded poll
+    // cannot make a known mismatch disappear.
+    const schema =
+      persistenceHealth.mode === "connected"
+        ? schemaMonitor.snapshot({ mayRead: readiness?.ok === true })
+        : undefined;
+    // mt#4562: the route is the imperative shell — it reads the module-level
+    // retry counters and hands them to the pure builder, which only renders.
+    const health = buildMcpHealthResponse(
+      persistenceHealth,
+      new Date().toISOString(),
+      readiness,
+      getPgRetryCounters(),
+      runtimeIdentity,
+      getBootWiringIssues(),
+      schema
+    );
     res.status(health.statusCode).json(health.body);
+  });
+
+  // mt#4604: https → minsky:// deeplink bridge. Public like /health — the whole
+  // point is that a link pasted into Notion/GitHub/Slack works for a reader who
+  // holds no bearer token. Posture this route must keep (PR #3362 R1): no auth,
+  // no per-request or per-user state in the body (only the entity URI and the
+  // id-derived label), no host self-reference, and Cache-Control: no-store on
+  // every response so an intermediary never caches whatever a future edit
+  // emits. Express percent-decodes params, so an id containing an encoded `/`
+  // (%2F) would be split by the router and truncate req.params.id — fine for
+  // every current id shape (task short ids, uuids, PR numbers, guard names),
+  // none of which may contain `/`; revisit with a wildcard param if one ever
+  // can.
+  app.get("/r/:type/:id", (req, res) => {
+    const result = resolveDeeplinkBridge(req.params.type, req.params.id);
+    res
+      .status(result.status)
+      .type(result.contentType)
+      .set("Cache-Control", result.cacheControl)
+      .send(result.body);
   });
 
   // OAuth discovery + Dynamic Client Registration (mt#1634c).
@@ -651,6 +848,7 @@ async function startHttpServer(
   // succeed before the SDK has any auth credentials to send, otherwise
   // the fall-through never fires. The bodies leak no internal state.
   app.get("/.well-known/oauth-authorization-server", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
     if (!oauthProvider) {
       res.status(503).json({
         error: "service_unavailable",
@@ -662,7 +860,7 @@ async function startHttpServer(
       const metadata = await oauthProvider.discoveryMetadata(req);
       res.json(metadata);
     } catch (err) {
-      log.error("OAuth discovery metadata error", { error: getErrorMessage(err) });
+      log.error("OAuth discovery metadata error", { error: getLoggableErrorSummary(err) });
       res.status(500).json({
         error: "server_error",
         error_description: "Failed to build OAuth authorization server metadata",
@@ -671,6 +869,7 @@ async function startHttpServer(
   });
 
   app.get("/.well-known/oauth-protected-resource", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
     if (!oauthProvider) {
       res.status(503).json({
         error: "service_unavailable",
@@ -682,7 +881,7 @@ async function startHttpServer(
       const metadata = await oauthProvider.protectedResourceMetadata(req);
       res.json(metadata);
     } catch (err) {
-      log.error("OAuth protected-resource metadata error", { error: getErrorMessage(err) });
+      log.error("OAuth protected-resource metadata error", { error: getLoggableErrorSummary(err) });
       res.status(500).json({
         error: "server_error",
         error_description: "Failed to build OAuth protected resource metadata",
@@ -691,6 +890,7 @@ async function startHttpServer(
   });
 
   app.post("/register", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
     if (!oauthProvider) {
       res.status(400).json({
         error: "registration_not_supported",
@@ -704,7 +904,7 @@ async function startHttpServer(
       res.status(201).json(result);
     } catch (err) {
       const message = getErrorMessage(err);
-      log.error("DCR /register error", { error: message });
+      log.error("DCR /register error", { error: getLoggableErrorSummary(err) });
       // RFC 7591 §3.2.2: registration errors use error + error_description
       res.status(400).json({
         error: "invalid_client_metadata",
@@ -720,6 +920,7 @@ async function startHttpServer(
   // When no provider is available (no DB), returns 503 service_unavailable —
   // consistent with the discovery endpoint pattern from mt#1664.
   app.get("/oauth/authorize", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
     if (!oauthProvider) {
       res.status(503).json({
         error: "service_unavailable",
@@ -730,7 +931,7 @@ async function startHttpServer(
     try {
       await oauthProvider.authorize(req, res);
     } catch (err) {
-      log.error("OAuth authorize error", { error: getErrorMessage(err) });
+      log.error("OAuth authorize error", { error: getLoggableErrorSummary(err) });
       if (!res.headersSent) {
         res.status(500).json({
           error: "server_error",
@@ -741,6 +942,7 @@ async function startHttpServer(
   });
 
   app.post("/oauth/token", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
     if (!oauthProvider) {
       res.status(503).json({
         error: "service_unavailable",
@@ -751,7 +953,7 @@ async function startHttpServer(
     try {
       await oauthProvider.token(req, res);
     } catch (err) {
-      log.error("OAuth token error", { error: getErrorMessage(err) });
+      log.error("OAuth token error", { error: getLoggableErrorSummary(err) });
       if (!res.headersSent) {
         res.status(500).json({
           error: "server_error",
@@ -766,6 +968,7 @@ async function startHttpServer(
   // NOT bare /interaction/ — oidc-provider's interaction routes always have at
   // least one path segment after /interaction/ (e.g. /interaction/:uid, /interaction/:uid/abort).
   app.all(/^\/interaction\/[^/]+/, async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
     if (!oauthProvider) {
       res.status(503).json({
         error: "service_unavailable",
@@ -776,7 +979,7 @@ async function startHttpServer(
     try {
       await oauthProvider.forwardInteraction(req, res);
     } catch (err) {
-      log.error("OAuth interaction error", { error: getErrorMessage(err) });
+      log.error("OAuth interaction error", { error: getLoggableErrorSummary(err) });
       if (!res.headersSent) {
         res.status(500).json({
           error: "server_error",
@@ -796,6 +999,7 @@ async function startHttpServer(
   // require a uid segment, so the bare /oauth/authorize → /auth (rewritten) path
   // from mt#1731 is unaffected.
   app.all(/^\/auth\/[^/]+/, async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
     if (!oauthProvider) {
       res.status(503).json({
         error: "service_unavailable",
@@ -806,7 +1010,7 @@ async function startHttpServer(
     try {
       await oauthProvider.forwardInteraction(req, res);
     } catch (err) {
-      log.error("OAuth /auth/<uid> error", { error: getErrorMessage(err) });
+      log.error("OAuth /auth/<uid> error", { error: getLoggableErrorSummary(err) });
       if (!res.headersSent) {
         res.status(500).json({
           error: "server_error",
@@ -862,7 +1066,7 @@ async function startHttpServer(
         // Non-fatal: a daemon nobody can discover still serves every client
         // that has the static URL, which is all of them today.
         log.warn("Failed to write the local MCP daemon discovery file (non-fatal)", {
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
       }
     }
@@ -883,7 +1087,7 @@ async function startHttpServer(
   // to discriminate.
   httpServer.on("error", (error: NodeJS.ErrnoException) => {
     if (error.code !== "EADDRINUSE") {
-      log.cliError(`HTTP server error: ${getErrorMessage(error)}`);
+      log.cliError(`HTTP server error: ${getLoggableErrorSummary(error)}`);
       exit(1);
       return;
     }
@@ -1002,7 +1206,7 @@ async function buildWakeServiceForBridge(container: AppContainerInterface): Prom
     return { service: wakeRepo, resolver };
   } catch (err) {
     log.debug("[mt#1661] buildWakeServiceForBridge threw", {
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }
@@ -1046,7 +1250,7 @@ async function buildMemoryServiceForSpike(
     });
   } catch (err) {
     log.debug("[mt#1588] buildMemoryServiceForSpike threw", {
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }
@@ -1114,7 +1318,7 @@ export async function buildSubagentDispatchTracker(
     return true;
   } catch (err) {
     log.debug("[mt#1738] buildSubagentDispatchTracker threw", {
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
     return false;
   }
@@ -1198,7 +1402,7 @@ export function wireSubagentDispatchTrackerWithRetry(
       return result === TIMEOUT_SENTINEL ? false : result;
     } catch (err) {
       log.debug("[mt#3044] SubagentDispatchTracker wire-retry attempt threw", {
-        error: getErrorMessage(err),
+        error: getLoggableErrorSummary(err),
       });
       return false;
     } finally {
@@ -1211,6 +1415,47 @@ export function wireSubagentDispatchTrackerWithRetry(
     }
   })();
   return subagentTrackerWireAttemptInFlight;
+}
+
+/**
+ * Build the OAuth identity provider for HTTP DCR + discovery from the
+ * container's SQL persistence, or undefined when no DB connection is
+ * available yet.
+ */
+async function buildOAuthProviderForHttp(
+  container: AppContainerInterface,
+  endpointPath: string
+): Promise<OAuthIdentityProvider | undefined> {
+  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
+  const persistenceAny = persistence as Record<string, unknown> | undefined;
+  if (!persistenceAny || typeof persistenceAny["getDatabaseConnection"] !== "function") {
+    return undefined;
+  }
+  const db = await (
+    persistenceAny["getDatabaseConnection"] as () => Promise<
+      import("drizzle-orm/postgres-js").PostgresJsDatabase | null
+    >
+  )();
+  if (!db) {
+    log.warn("[mt#1664] No DB connection available; OAuth provider not wired yet");
+    return undefined;
+  }
+  // Best-effort: undefined lets the provider use its defaults
+  // (provider = "in-process", issuer derived from request host).
+  let oauthConfig: import("@minsky/domain/configuration/schemas/oauth").OAuthConfig;
+  try {
+    const { getConfiguration } = await import("@minsky/domain/configuration/index");
+    const fullConfig = getConfiguration() as {
+      oauth?: import("@minsky/domain/configuration/schemas/oauth").OAuthConfig;
+    };
+    oauthConfig = fullConfig.oauth;
+  } catch {
+    oauthConfig = undefined;
+  }
+  // mt#1719 Intervention 2: function-local dynamic import. The OAuth provider
+  // pulls in oidc-provider + Koa; deferring keeps it off the stdio import graph.
+  const { resolveOAuthProvider } = await import("@minsky/domain/oauth/registry");
+  return resolveOAuthProvider(oauthConfig, { db, endpointPath });
 }
 
 /**
@@ -1243,7 +1488,7 @@ async function buildEmbeddingsEventEmitter(
     return await buildEventEmitterFromProvider(await resolveContainerPersistence(container));
   } catch (err) {
     log.debug("[mt#2568] buildEmbeddingsEventEmitter threw", {
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }
@@ -1271,7 +1516,7 @@ async function wireEmbeddingsHealthTracker(container: AppContainerInterface): Pr
     return true;
   } catch (err) {
     log.debug("[mt#2147] wireEmbeddingsHealthTracker threw", {
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
     return false;
   }
@@ -1416,16 +1661,25 @@ export function createStartCommand(
 
         const projectContext = resolveProjectContext(options.repo);
 
-        // mt#1457: build the MCP-backed capability registry and wire it both
-        // into the container (for asks.create / router consumers) and into
-        // the MinskyMCPServer (for register/unregister of Server instances).
-        // The CLI composition root (`createCliContainer`) registers a no-op
-        // by default; this override replaces it for MCP-server execution so
-        // routing decisions reflect actual host capabilities.
-        const clientCapabilityRegistry = new MCPClientCapabilityRegistry();
-        if (container) {
-          container.set("clientCapabilityRegistry", clientCapabilityRegistry);
-        }
+        // mt#1457, rescoped by mt#4451: build the connection tracker and hand
+        // it to MinskyMCPServer for register/unregister of Server instances.
+        //
+        // It is deliberately NOT set into the container under
+        // `clientCapabilityRegistry` any more. That override existed so
+        // "routing decisions reflect actual host capabilities", and it did —
+        // but it reflected the capabilities of the WHOLE FLEET. Under ADR-038's
+        // shared daemon every conversation registers into this one process, so
+        // a single elicitation-capable client made `hasElicitation()` true for
+        // asks filed by every other connection, and the dispatch then targeted
+        // whichever `Server` the `Set` yielded first rather than the caller's.
+        //
+        // Host capabilities now reach the router per REQUEST instead:
+        // `src/mcp/server.ts` builds a `SingleConnectionCapabilityRegistry`
+        // from the connection handling each CallTool and passes it down as
+        // `CommandExecutionContext.callerCapabilities`. Leaving this key at the
+        // container's no-op default is what makes a caller with no resolvable
+        // connection resolve to "no elicitation".
+        const connectionTracker = new MCPConnectionTracker();
 
         // mt#1625 spike: compose the static memory bundle BEFORE the
         // MinskyMCPServer constructor so the SDK Server receives the bundle
@@ -1433,44 +1687,38 @@ export function createStartCommand(
         // call is needed (list by accessCount, not semantic search), so this
         // adds ~10-50ms to cold start rather than ~835ms. R1 BLOCKING #2 fix
         // — replaces the previous post-construction private-field mutation.
-        let instructionsBundle: string | undefined;
+        // mt#5325: subscribed before the first attempt, so a DB outage at boot
+        // is answered by composing the bundle on recovery (installed into the
+        // server once it exists; see attachBundleServer below).
+        const bundleHolder: InstructionsBundleHolder = {};
         if (isInstructionsBundleEnabled()) {
           if (container) {
-            try {
-              const memSvcForBundle = await buildMemoryServiceForSpike(container);
-              if (memSvcForBundle) {
-                const bundle = await composeMemoryBundle(memSvcForBundle);
-                if (bundle) {
-                  instructionsBundle = bundle;
-                  log.debug("[mt#1625] Instructions bundle composed", {
-                    bundleChars: bundle.length,
-                  });
-                }
-              }
-            } catch (err) {
-              log.debug("[mt#1625] Instructions bundle composition failed; proceeding without it", {
-                error: getErrorMessage(err),
-              });
-            }
+            await wireInstructionsBundle(
+              container,
+              async () => {
+                const memSvcForBundle = await buildMemoryServiceForSpike(container);
+                return memSvcForBundle ? composeMemoryBundle(memSvcForBundle) : null;
+              },
+              bundleHolder
+            );
           } else {
             // R1 NON-BLOCKING #2: explicit diagnostic for the
             // flag-set-but-container-absent case (some test/CLI paths invoke
-            // mcp start without a DI container). Previously this was silently
-            // skipped, leaving operators puzzled about why the env var had no
-            // effect.
+            // mcp start without a DI container).
             log.cli(
               "[mt#1625] MINSKY_MCP_INSTRUCTIONS_BUNDLE is set but no DI container is available — bundle composition skipped. This flag requires a persistence-backed container."
             );
           }
         }
+        const instructionsBundle = bundleHolder.bundle;
 
         // Prepare server configuration
         const serverConfig = {
           name: "Minsky MCP Server",
-          version: "1.0.0", // TODO: Import from package.json
+          version: MCP_ADVERTISED_VERSION,
           projectContext,
           transportType: transportType as "stdio" | "http",
-          clientCapabilityRegistry,
+          connectionTracker,
           ...(instructionsBundle && { instructions: instructionsBundle }),
           ...(transportType === "http" && {
             httpConfig: {
@@ -1503,6 +1751,8 @@ export function createStartCommand(
         const { MinskyMCPServer } = await import("../../mcp/server");
         profileCheckpoint("after_sdk_load");
         const server = new MinskyMCPServer(serverConfig);
+
+        attachBundleServer(bundleHolder, server);
         profileCheckpoint("server_constructed");
 
         // Register tools via adapter-based approach. Note: tool DEFINITIONS
@@ -1578,7 +1828,7 @@ export function createStartCommand(
               log.error("[mt#1962] container.initialize() failed", {
                 attempt: result.attempt,
                 consecutiveFailures: result.consecutiveFailures,
-                error: getErrorMessage(result.error),
+                error: getLoggableErrorSummary(result.error),
               });
             },
           });
@@ -1621,19 +1871,11 @@ export function createStartCommand(
         // at runtime takes effect immediately (the middleware short-circuits)
         // even though the MemoryService stays wired. Setting the var from
         // unset → "1" at runtime requires a restart for wiring to take effect.
+        //
+        // mt#5325: when persistence is down at boot, the wiring is retried on
+        // the container's recovery notification instead of staying a no-op.
         if (container && isEnrichmentEnabled()) {
-          buildMemoryServiceForSpike(container)
-            .then((memoryService) => {
-              if (memoryService) {
-                server.setMemoryService(memoryService);
-                log.debug("[mt#1588] Memory enrichment middleware wired (opt-in)");
-              }
-            })
-            .catch((err) => {
-              log.debug("[mt#1588] Memory enrichment middleware unavailable", {
-                error: getErrorMessage(err),
-              });
-            });
+          void wireMemoryEnrichment(container, server, () => buildMemoryServiceForSpike(container));
         }
 
         // mt#1661 v0: wire wake-pending service + session resolver for the
@@ -1643,19 +1885,9 @@ export function createStartCommand(
         // only the unambiguous addressing case (caller args carry session/task).
         // No env-var gate — the wake_pending table only fills when reconcile
         // runs, so an empty table makes the middleware a quiet no-op.
+        // mt#5325: retried on persistence recovery, like memory enrichment above.
         if (container) {
-          buildWakeServiceForBridge(container)
-            .then((wired) => {
-              if (wired) {
-                server.setWakeService(wired.service, wired.resolver);
-                log.debug("[mt#1661] Wake-enrichment middleware wired");
-              }
-            })
-            .catch((err) => {
-              log.debug("[mt#1661] Wake-enrichment middleware unavailable", {
-                error: getErrorMessage(err),
-              });
-            });
+          void wireWakeBridge(container, server, () => buildWakeServiceForBridge(container));
         }
 
         // mt#1738: wire the SubagentDispatchTracker singleton so debug.systemInfo
@@ -1691,9 +1923,14 @@ export function createStartCommand(
             SubagentDispatchTracker.registerWireAttempt(() =>
               wireSubagentDispatchTrackerWithRetry(container)
             );
+            wireDispatchTrackerOnRecovery(
+              container,
+              () => SubagentDispatchTracker.isWired(),
+              () => wireSubagentDispatchTrackerWithRetry(container)
+            );
           } catch (err) {
             log.debug("[mt#3044] Could not register SubagentDispatchTracker wire-retry callback", {
-              error: getErrorMessage(err),
+              error: getLoggableErrorSummary(err),
             });
           }
 
@@ -1705,7 +1942,7 @@ export function createStartCommand(
             })
             .catch((err) => {
               log.debug("[mt#1738] SubagentDispatchTracker unavailable", {
-                error: getErrorMessage(err),
+                error: getLoggableErrorSummary(err),
               });
             });
         }
@@ -1738,7 +1975,7 @@ export function createStartCommand(
             });
           } catch (err) {
             log.debug("[mt#2568] Could not register Ask state-counts builder", {
-              error: getErrorMessage(err),
+              error: getLoggableErrorSummary(err),
             });
           }
 
@@ -1757,7 +1994,7 @@ export function createStartCommand(
             })
             .catch((err) => {
               log.debug("[mt#2265] Ask state-counts provider unavailable", {
-                error: getErrorMessage(err),
+                error: getLoggableErrorSummary(err),
               });
             });
         }
@@ -1790,7 +2027,7 @@ export function createStartCommand(
             log.debug(
               "[mt#2568] Could not register EmbeddingsHealthTracker event-emitter builder",
               {
-                error: getErrorMessage(err),
+                error: getLoggableErrorSummary(err),
               }
             );
           }
@@ -1805,7 +2042,7 @@ export function createStartCommand(
             })
             .catch((err) => {
               log.debug("[mt#2147] EmbeddingsHealthTracker unavailable", {
-                error: getErrorMessage(err),
+                error: getLoggableErrorSummary(err),
               });
             });
         }
@@ -1837,7 +2074,7 @@ export function createStartCommand(
               }
             } catch (err) {
               log.debug("[mt#2562] PresenceClaimRepository pre-warm unavailable", {
-                error: getErrorMessage(err),
+                error: getLoggableErrorSummary(err),
               });
             }
           })();
@@ -1851,51 +2088,14 @@ export function createStartCommand(
         // Requires a SQL-capable persistence provider (Postgres). Falls back to
         // undefined (provider-less mode) when no DB is available — the route handlers
         // return 503/400 gracefully in that case.
-        let oauthProvider: OAuthIdentityProvider | undefined;
+        // mt#5325: the provider needs the DB. When it is down at boot the routes
+        // serve 503/400 until it returns; the ref is filled on recovery, and
+        // the route handlers read it per request.
+        const oauthProviderRef: OAuthProviderRef = { current: undefined };
         if (transportType === "http" && container) {
-          try {
-            const persistence = container.has("persistence")
-              ? container.get("persistence")
-              : undefined;
-            const persistenceAny = persistence as Record<string, unknown> | undefined;
-            if (persistenceAny && typeof persistenceAny["getDatabaseConnection"] === "function") {
-              const db = await (
-                persistenceAny["getDatabaseConnection"] as () => Promise<
-                  import("drizzle-orm/postgres-js").PostgresJsDatabase | null
-                >
-              )();
-              if (db) {
-                // Read oauth config from the configuration subsystem (best-effort).
-                // Falls back to undefined so the provider uses its defaults
-                // (provider = "in-process", issuer derived from request host).
-                let oauthConfig: import("@minsky/domain/configuration/schemas/oauth").OAuthConfig;
-                try {
-                  const { getConfiguration } = await import("@minsky/domain/configuration/index");
-                  const fullConfig = getConfiguration() as {
-                    oauth?: import("@minsky/domain/configuration/schemas/oauth").OAuthConfig;
-                  };
-                  oauthConfig = fullConfig.oauth;
-                } catch {
-                  oauthConfig = undefined;
-                }
-                // mt#1719 Intervention 2: function-local dynamic import.
-                // OAuth provider pulls in oidc-provider + Koa middleware
-                // closure; deferring keeps it off the stdio import graph.
-                const { resolveOAuthProvider } = await import("@minsky/domain/oauth/registry");
-                oauthProvider = resolveOAuthProvider(oauthConfig, {
-                  db,
-                  endpointPath: normalizeEndpointPath(options.endpoint),
-                });
-                log.debug("[mt#1664] OAuth provider wired for HTTP DCR + discovery endpoints");
-              } else {
-                log.warn("[mt#1664] No DB connection available; OAuth provider not wired");
-              }
-            }
-          } catch (err) {
-            log.warn("[mt#1664] OAuth provider construction failed; proceeding without it", {
-              error: getErrorMessage(err),
-            });
-          }
+          await wireOAuthProvider(container, oauthProviderRef, () =>
+            buildOAuthProviderForHttp(container, normalizeEndpointPath(options.endpoint))
+          );
         }
 
         // Launch inspector if requested
@@ -1959,7 +2159,7 @@ export function createStartCommand(
               localDaemon: Boolean(options.localDaemon),
             },
             projectContext,
-            oauthProvider,
+            oauthProviderRef,
             container
           );
         } else {
@@ -1978,9 +2178,10 @@ export function createStartCommand(
         import("../../adapters/shared/commands/tasks/startup-embedding-sweep")
           .then(({ triggerStartupEmbeddingSweep }) => {
             if (!container) return;
-            return triggerStartupEmbeddingSweep(
-              container.get("persistence"),
-              container.get("taskService")
+            // mt#5325: deferred until persistence is live, so a boot-time
+            // outage runs the sweep on recovery instead of skipping it.
+            return runWhenPersistenceLive(container, "startup-embedding-sweep", (persistence) =>
+              triggerStartupEmbeddingSweep(persistence, container.get("taskService"))
             );
           })
           // mt#3370: de-silenced, for the same reason mt#2192 de-silenced the
@@ -1992,7 +2193,7 @@ export function createStartCommand(
           // be invisible when it breaks.
           .catch((err) => {
             log.warn("Startup embedding sweep failed (best-effort)", {
-              error: err instanceof Error ? err.message : String(err),
+              error: getLoggableErrorSummary(err),
             });
           });
 
@@ -2000,13 +2201,15 @@ export function createStartCommand(
         import("../../adapters/shared/commands/transcripts/startup-transcript-ingest")
           .then(({ triggerStartupTranscriptIngest }) => {
             if (!container) return;
-            return triggerStartupTranscriptIngest(container.get("persistence"));
+            return runWhenPersistenceLive(container, "startup-transcript-ingest", (persistence) =>
+              triggerStartupTranscriptIngest(persistence)
+            );
           })
           // mt#2192 (SC2): de-silence the boot sweep — a failed startup ingest
           // must leave an operator-findable signal, not vanish into .catch(()=>{}).
           .catch((err) => {
             log.warn("Startup transcript ingest failed (best-effort)", {
-              error: err instanceof Error ? err.message : String(err),
+              error: getLoggableErrorSummary(err),
             });
           });
 
@@ -2018,11 +2221,13 @@ export function createStartCommand(
         import("../../mcp/disconnect-event-sweep")
           .then(({ triggerMcpDisconnectEventSweep }) => {
             if (!container) return;
-            return triggerMcpDisconnectEventSweep(container.get("persistence"));
+            return runWhenPersistenceLive(container, "disconnect-event-sweep", (persistence) =>
+              triggerMcpDisconnectEventSweep(persistence)
+            );
           })
           .catch((err) => {
             log.warn("mcp.disconnect event sweep failed (best-effort)", {
-              error: err instanceof Error ? err.message : String(err),
+              error: getLoggableErrorSummary(err),
             });
           });
 
@@ -2031,21 +2236,58 @@ export function createStartCommand(
         // than one missed daemon sweep, so this server's ~100 restarts a day do not become
         // ~100 ledger reads a day. The cockpit daemon keeps its own sweep — this is
         // redundancy across two process lifetimes, not a relocation.
+        //
+        // mt#4938 SC2: this chain can settle before `container.initialize()`'s pass reaches
+        // the "persistence" key — the daemon log carried 8 `Service "persistence" is not
+        // available` failures against 8 successes. `triggerProdStateBootRefreshWhenReady`
+        // waits for `container.has("persistence")` (bounded, polling — never a second
+        // `container.initialize()` call, which could race the in-flight one) before
+        // resolving it, so this call site can no longer hit that race.
+        //
+        // PR #3615 R2: a dedicated AbortController rather than threading through the
+        // `cleanup()` closure below — a shutdown signal should stop THIS best-effort wait
+        // promptly (its own timer is already `unref()`'d, so it cannot hold the process open
+        // by itself, but there is no reason to let it keep polling once the process is on its
+        // way out). Scoped to this one wait; does not participate in `cleanup()`'s drain
+        // sequence or its `shutdownInFlight` guard.
+        const prodStateReadyAbort = new AbortController();
+        // `.once` is absent from this project's narrowed ambient `process` type (only `.on` is
+        // — see the sibling `process.on("SIGTERM", cleanup)` below); `.on` is fine here since
+        // `AbortController.abort()` is idempotent — a second signal delivery aborts a
+        // already-aborted controller harmlessly.
+        process.on("SIGTERM", () => prodStateReadyAbort.abort());
+        process.on("SIGINT", () => prodStateReadyAbort.abort());
         import("../../mcp/prod-state-boot-refresh")
-          .then(({ triggerProdStateBootRefresh }) => {
+          .then(({ triggerProdStateBootRefreshWhenReady }) => {
             if (!container) return;
-            return triggerProdStateBootRefresh(container.get("persistence"));
+            return triggerProdStateBootRefreshWhenReady(container, undefined, {
+              signal: prodStateReadyAbort.signal,
+            });
           })
           .catch((err) => {
             log.warn("Prod-state boot refresh failed (best-effort)", {
-              error: err instanceof Error ? err.message : String(err),
+              error: getLoggableErrorSummary(err),
             });
           });
 
         // Start the knowledge sync scheduler (best-effort; non-blocking)
         // ADR-002: scheduler is only constructed here, inside the MCP server start
         // path — never from `minsky --help` or any CLI-only code path.
-        const scheduler = await buildAndStartScheduler(container);
+        // mt#5325: waits for persistence to recover rather than keeping the
+        // in-memory fallback storage it would get from the degraded provider.
+        const schedulerHolder: SchedulerHolder<
+          NonNullable<Awaited<ReturnType<typeof buildAndStartScheduler>>>
+        > = { current: null, closed: false };
+        if (container) {
+          void wireKnowledgeScheduler(
+            container,
+            schedulerHolder,
+            () => buildScheduler(container),
+            startScheduler
+          );
+        } else {
+          schedulerHolder.current = await buildAndStartScheduler(container);
+        }
 
         // Hard timeout for drain+close path (mt#1417).
         // Configurable via PG_DRAIN_TIMEOUT_MS; defaults to 5000ms.
@@ -2094,12 +2336,14 @@ export function createStartCommand(
                 removeDiscoveryRecord(process.pid);
               } catch (error) {
                 log.warn("Failed to remove the local MCP daemon discovery file (non-fatal)", {
-                  error: getErrorMessage(error),
+                  error: getLoggableErrorSummary(error),
                 });
               }
             }
             try {
               // Stop the scheduler first so in-flight syncs complete before closing.
+              schedulerHolder.closed = true;
+              const scheduler = schedulerHolder.current;
               if (scheduler) {
                 await scheduler.stop();
                 log.debug("[scheduler] Knowledge sync scheduler stopped");
@@ -2107,7 +2351,7 @@ export function createStartCommand(
               await server.drain();
             } catch (error) {
               log.warn("Error during server cleanup", {
-                error: getErrorMessage(error),
+                error: getLoggableErrorSummary(error),
               });
             }
             // Release DB sockets promptly so another MCP instance (e.g. Railway
@@ -2126,7 +2370,7 @@ export function createStartCommand(
               }
             } catch (error) {
               log.warn("Error closing persistence during shutdown", {
-                error: getErrorMessage(error),
+                error: getLoggableErrorSummary(error),
               });
             }
           };
@@ -2284,11 +2528,11 @@ export function createStartCommand(
           // of the same one.
           transportType: resolveMcpTransport(options).transport,
           withInspector: options.withInspector || false,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
           stack: error instanceof Error ? error.stack : undefined,
         });
 
-        log.cliError(`Failed to start MCP server: ${getErrorMessage(error)}`);
+        log.cliError(`Failed to start MCP server: ${getLoggableErrorSummary(error)}`);
         exit(1);
       }
     });

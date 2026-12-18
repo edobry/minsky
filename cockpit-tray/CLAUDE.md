@@ -1,6 +1,6 @@
 # cockpit-tray — Tauri menu-bar app: dev, test, ship
 
-Auto-loads when any file under `cockpit-tray/**` is read. This is the Minsky Cockpit **tray app** (Tauri v2, macOS menu bar): it supervises a REGISTRY of local daemons — the cockpit daemon and, since mt#3815, the local MCP daemon (`mcp start --local-daemon`) — and hosts the in-app cockpit window. The cockpit **web UI** is a different layer — `src/cockpit/**` (see `src/cockpit/CLAUDE.md` + the `cockpit-design` skill).
+Auto-loads when any file under `cockpit-tray/**` is read. This is the Minsky Cockpit **tray app** (Tauri v2, macOS menu bar): it supervises a REGISTRY of local daemons — the cockpit daemon, the local MCP daemon (`mcp start --local-daemon`, since mt#3815) and the PR reviewer (`services/reviewer`, since mt#5352) — and hosts the in-app cockpit window. The cockpit **web UI** is a different layer — `src/cockpit/**` (see `src/cockpit/CLAUDE.md` + the `cockpit-design` skill).
 
 For depth on this app — daemon lifecycle, status labels, auto-rebuild, testing tiers — read `cockpit-tray/README.md`. For the agent dev/test/ship mental model, invoke the **`cockpit-tray-dev`** skill.
 
@@ -8,7 +8,7 @@ For depth on this app — daemon lifecycle, status labels, auto-rebuild, testing
 
 "Why don't I see my change?" almost always means these two were confused:
 
-- **cockpit-web** (`src/cockpit/web/**`, `src/cockpit/server.ts`) — the running tray **auto-rebuilds the bundle (mt#2297) and auto-restarts the daemon (mt#2299)** on source change. No manual tray rebuild; just refresh the window.
+- **cockpit-web** (`src/cockpit/web/**`, `src/cockpit/server.ts`) — the running tray **auto-rebuilds the bundle (mt#2297) and auto-restarts the daemon (mt#2299)** on source change. The restart fires on any non-test module under `src/**` or `packages/*/src` (mt#4230, mt#5060), not just `src/cockpit`. No manual tray rebuild; just refresh the window.
 - **tray binary** (`cockpit-tray/src-tauri/**`) — the `.app` itself (menu, window, supervision). **NOT** auto-rebuilt; the installed app is a static bundle. A merged Rust change is invisible until rebuilt. mt#2219 was this layer.
 
 ## Dev loop (tray-binary changes)

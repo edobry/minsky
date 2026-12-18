@@ -22,25 +22,28 @@
 import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import { formatTaskIdForDisplay } from "@minsky/domain/tasks/task-id-utils";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
-import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
-import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { describeWidgetDegradedReason } from "../db-providers";
+import {
+  createTaskGraphDepsFactory,
+  normaliseStatus,
+  type TaskGraphWidgetDeps,
+  type TaskStatus,
+} from "./task-graph-shared";
 
 // ---------------------------------------------------------------------------
-// Public shapes — mirrored verbatim in Workstreams.tsx (no server imports
-// allowed on the frontend). Keep in sync.
+// Public shapes — mirrored in Workstreams.tsx (no server imports allowed on
+// the frontend). Keep in sync, with ONE standing exception, stated here
+// because "verbatim" used to be claimed and is not true (PR #3523 R1): the
+// frontend may declare a field OPTIONAL that is required here, when a
+// freshly-built bundle can receive a payload from a not-yet-restarted daemon
+// — the bundle and the daemon are rebuilt by separate watchers (mt#2297 /
+// mt#2299). `altitude` and `projectId` are both that case, and each carries
+// the reason at its own declaration on the frontend side. The reverse
+// (required on the frontend, optional here) is always drift.
 // ---------------------------------------------------------------------------
 
-/** Status union shared with the task-graph widget */
-export type TaskStatus =
-  | "TODO"
-  | "READY"
-  | "IN-PROGRESS"
-  | "IN-REVIEW"
-  | "DONE"
-  | "BLOCKED"
-  | "CLOSED"
-  | "PLANNING";
+/** Status union shared with the task-graph widget (defined in task-graph-shared.ts) */
+export type { TaskStatus };
 
 /** A single child task row within a workstream card */
 export interface WorkstreamChild {
@@ -71,6 +74,12 @@ export interface WorkstreamCard {
    * render-side against the decision-defaults thresholds.
    */
   lastActivityAt: string | null;
+  /**
+   * The PARENT task's owning project uuid (mt#4773) — a workstream belongs to
+   * its root's project. Resolved to a label client-side (`projectLabelById`)
+   * for the all-projects badge; null for a legacy/unscoped root.
+   */
+  projectId: string | null;
 }
 
 /**
@@ -109,33 +118,11 @@ export interface WorkstreamsPayload {
 // Deps type injected by the factory
 // ---------------------------------------------------------------------------
 
-export interface WorkstreamsDeps {
-  taskService: TaskServiceInterface;
-  taskGraphService: TaskGraphService;
-}
+export type WorkstreamsDeps = TaskGraphWidgetDeps;
 
 // ---------------------------------------------------------------------------
 // Status helpers
 // ---------------------------------------------------------------------------
-
-const KNOWN_STATUSES = new Set([
-  "TODO",
-  "READY",
-  "IN-PROGRESS",
-  "IN-REVIEW",
-  "DONE",
-  "BLOCKED",
-  "CLOSED",
-  "PLANNING",
-]);
-
-function normaliseStatus(raw: string): TaskStatus {
-  const upper = raw.toUpperCase();
-  if (KNOWN_STATUSES.has(upper)) {
-    return upper as TaskStatus;
-  }
-  return "TODO";
-}
 
 /**
  * A child in a non-terminal status keeps the workstream "active" (mt#3010:
@@ -238,15 +225,34 @@ export function createWorkstreamsWidget(getDeps: () => Promise<WorkstreamsDeps>)
     async fetch(ctx: WidgetContext): Promise<WidgetData> {
       try {
         const altitude = parseAltitude(ctx.query?.["altitude"]);
-        const { taskService, taskGraphService } = await getDeps();
+        const { taskService, taskGraphService, getDb } = await getDeps();
 
-        // Fetch all tasks (no limit — we want the full picture)
-        const tasks = await taskService.listTasks({});
+        // Project scope (mt#4727): ?project=<slug> resolved to a project
+        // uuid, defaulting to ALL_PROJECTS when omitted/"all" — same
+        // resolution rules as every other cockpit project-scoped read
+        // (mt#2418 pattern, task-list.ts:91-93). resolveCockpitProjectScope
+        // owns its own db-fetch and never throws (fail-open to ALL_PROJECTS
+        // on any resolution failure — PR #2056 R1), so a scoping problem can
+        // never take this widget down.
+        const { resolveCockpitProjectScope } = await import("../project-scope");
+        const projectScope = await resolveCockpitProjectScope(ctx.query?.["project"], { getDb });
+
+        // Fetch all tasks in scope (no limit — we want the full picture).
+        // ADR-046 (mt#2911): work packages are excluded by kind — a package is
+        // a claimable bundle, not a workstream node, and its members are
+        // reference rows rather than graph edges, so one must never render as
+        // a card or a child here.
+        const tasks = (await taskService.listTasks({ projectScope })).filter(
+          (t) => t.kind !== "work-package"
+        );
 
         // Build a map from task ID → task for quick lookup and orphan filtering
         const taskMap = new Map(tasks.map((t) => [t.id, t]));
 
-        // Fetch all parent relationships.
+        // Fetch all parent relationships. NOT project-scoped itself — the
+        // orphan filter just below (both endpoints must be present in the
+        // already-scoped `taskMap`) is what confines the rendered cards to
+        // the resolved project, same double-duty as task-graph.ts (mt#4727).
         // Edge semantics: fromTaskId = child, toTaskId = parent
         // (same as task-graph-service.ts addParent: "edge direction is child→parent")
         const parentRelationships = await taskGraphService.getAllRelationships("parent");
@@ -322,6 +328,7 @@ export function createWorkstreamsWidget(getDeps: () => Promise<WorkstreamsDeps>)
             doneChildCount,
             blockedChildCount,
             lastActivityAt,
+            projectId: parentTask.projectId ?? null,
           });
         }
 
@@ -352,44 +359,11 @@ export function createWorkstreamsWidget(getDeps: () => Promise<WorkstreamsDeps>)
 // ---------------------------------------------------------------------------
 // Default production widget
 //
-// Uses the cockpit-wide PersistenceService singleton (shared-persistence.ts).
+// Uses the cockpit-wide PersistenceService singleton (shared-persistence.ts);
+// this widget owns its own epoch-keyed deps cache.
 // ---------------------------------------------------------------------------
 
-import { createEpochKeyedCache, getSharedPersistenceService } from "../shared-persistence";
-
-/**
- * Deps cached per persistence epoch (mt#3721).
- *
- * Both `taskService` and `taskGraphService` close over the provider (and, for
- * the graph service, the raw Drizzle connection) they were constructed from, so
- * a pool recycle (`recycleSharedPersistence`, mt#3638) leaves them querying a
- * torn-down pool — which postgres-js rejects forever, since `CONNECTION_ENDED`
- * is raised off an `ending` flag nothing clears. Before mt#3721 this cache had
- * no epoch check; it happened to read `ok` during the originating incident only
- * because it was built AFTER that recycle, which is timing, not immunity.
- */
-const defaultDepsFactory = createEpochKeyedCache(async (): Promise<WorkstreamsDeps> => {
-  const { createConfiguredTaskService } = await import("@minsky/domain/tasks/taskService");
-  const { TaskGraphService } = await import("@minsky/domain/tasks/task-graph-service");
-
-  const svc = await getSharedPersistenceService();
-  const provider = svc.getProvider();
-
-  const taskService = await createConfiguredTaskService({
-    workspacePath: process.cwd(),
-    persistenceProvider: provider,
-  });
-
-  // TaskGraphService needs a raw Drizzle DB connection
-  const sqlProvider =
-    provider as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-  const db = await sqlProvider.getDatabaseConnection();
-  const taskGraphService = new TaskGraphService(
-    db as import("drizzle-orm/postgres-js").PostgresJsDatabase
-  );
-
-  return { taskService, taskGraphService };
-});
+const defaultDepsFactory = createTaskGraphDepsFactory();
 
 /** Default workstreams widget — ready to drop into WIDGET_REGISTRY */
 export const workstreamsWidget: WidgetModule = createWorkstreamsWidget(defaultDepsFactory);

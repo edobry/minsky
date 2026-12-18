@@ -4,14 +4,14 @@
 > PreToolUse gates listed below; there is no `hook-files.mdc` index entry because it adds no
 > new guard, no new override env var, and no new decision.
 
-`session_pr_merge` accepts **two** optional selectors — `task` and `sessionId`. Until mt#3355,
-five merge gates read only `tool_input.task` and exited `allow` the moment it was empty, so a
-merge invoked by `sessionId` — a documented, first-class way to call the tool — bypassed all of
-them at once with no warning emitted.
+`session_pr_merge` accepts **two** optional selectors — `task` and `sessionId`. A gate that reads
+only `tool_input.task` and exits `allow` the moment it is empty is bypassed by a merge invoked by
+`sessionId` — a documented, first-class way to call the tool — with no warning emitted. All five
+merge gates would be bypassed at once.
 
-`.minsky/hooks/merge-gate-task-resolution.ts` is the one place that resolution now happens.
+`.minsky/hooks/merge-gate-task-resolution.ts` is the one place that resolution happens.
 
-## The defect this closes (mt#3355)
+## The defect this closes
 
 Measured over 316–318 recorded invocations per gate in `~/.local/state/minsky/fire-log.jsonl`:
 **36 real merges (11.4–11.6%) were evaluated by no gate at all.** An `allow` from a gate that
@@ -22,10 +22,9 @@ This is the second shape of the invocation-path failure class in `CLAUDE.md §In
 required for event/poll mechanisms`: _it runs; a dependency inside it is dead, and the failure
 is converted into the same value a legitimately clean result produces._
 
-The three `mt#3244` defect merges (PRs #2324, #2329, #2330, all 2026-07-26) are all in that
-set. PR #2324 added 12 new test files and 3 new `scripts/*.ts` with no `Execution evidence`
-marker and no `[unverified-tests]` prefix — under an evaluating gate it would have been a hard
-**deny**.
+A merge that adds new test files and new `scripts/*.ts` with no `Execution evidence` marker and no
+`[unverified-tests]` prefix is a hard **deny** under an evaluating gate; under a gate that never
+resolved the task, it passes.
 
 ## Resolution order
 
@@ -38,9 +37,9 @@ marker and no `[unverified-tests]` prefix — under an evaluating gate it would 
 The fallback is deliberately **DB-free** — not the DB-backed session lookup
 `record-subagent-invocation.ts` uses — to preserve the hooks' self-containment invariant
 (`.minsky/hooks/SPEC.md`). That constraint was recorded by the resolver's original home,
-`block-subagent-merge-without-grant.ts`, which mt#3355 lifted the implementation out of; that
-guard now delegates and keeps its `string | null` signature, since it treats an unresolvable id
-as default-deny and has no use for the source.
+`block-subagent-merge-without-grant.ts`; that guard delegates to the shared module and keeps its
+`string | null` signature, since it treats an unresolvable id as default-deny and has no use for
+the source.
 
 ## What the fallback does NOT recover
 
@@ -50,10 +49,9 @@ resolves to `unresolved`. Those merges are correctly _warned about_ rather than 
 allowed, but they are **not** recovered into a full check.
 
 The fire log records neither `cwd` nor `tool_input`, so the split between recovered and
-merely-warned merges could not be measured before this shipped. That is what
+merely-warned merges cannot be measured from it directly. That is what
 `FireLogEntry.taskResolutionSource` exists for: it makes the recovery rate observable instead of
-assumed. `mt#3350` depends on that signal to know whether its own calibration sample is
-complete.
+assumed. A calibration task depends on that signal to know whether its own sample is complete.
 
 ## Fire-log field
 
@@ -73,11 +71,10 @@ holder, every exit point after the assignment carries the source by construction
 - `require-deploy-verification-before-merge.ts`
 - `require-growth-justification-before-merge.ts`
 - `block-out-of-band-merge.ts` — resolves inside its `session_pr_merge` branch, _after_ repo
-  derivation. Its pre-mt#3355 defect was subtler: it passed `""` to `resolvePrBodyFromTask`,
-  which returns `null` on an empty task, and `null` was treated as "no PR exists for this
-  branch — legitimate, allow silently". The non-evaluation was indistinguishable from a genuine
-  no-PR result. (mt#3355 Success Criterion 4 asked whether this gate was affected; it was, and
-  it is fixed the same way.)
+  derivation. Without resolution its defect was subtler: it passed `""` to
+  `resolvePrBodyFromTask`, which returns `null` on an empty task, and `null` was treated as "no PR
+  exists for this branch — legitimate, allow silently". The non-evaluation was indistinguishable
+  from a genuine no-PR result.
 - `block-subagent-merge-without-grant.ts` — delegates via `resolveTaskIdFromInput`.
 
 ## Tests
@@ -88,11 +85,11 @@ rationale, as `merge-gates-git-path-regression.test.ts`), with `MINSKY_STATE_DIR
 temp directory so the real fire log stays clean.
 
 Payload shapes come from `.minsky/hooks/fixtures/session-pr-merge-payloads.json` rather than
-being hand-authored — per mem#705, a hand-written fixture tests the reader against itself, which
-is how mt#3066's verification passed while production skipped every merge.
+being hand-authored — a hand-written fixture tests the reader against itself, which is how a
+verification can pass while production skips every merge.
 
 ## Cross-references
 
-mt#3355 (this mechanism) · mt#3244 (the gates' trigger sets and evidence standards — a
-different concern) · mt#3339 (evidence under non-canonical headings) · mt#3350 (depends on the
-`taskResolutionSource` signal) · mt#3084 (the fire-log wiring that made the defect measurable).
+The gates' trigger sets and evidence standards (a different concern) · evidence under
+non-canonical headings · the calibration task that depends on the `taskResolutionSource` signal ·
+the fire-log wiring that makes the defect measurable.

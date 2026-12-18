@@ -8,6 +8,16 @@ describe("normalizeClientInfoNameToKind", () => {
   const cases: Array<[string | undefined, (typeof KNOWN_KINDS)[keyof typeof KNOWN_KINDS]]> = [
     // Empirically verified (mt#953 live capture)
     ["claude-code", KNOWN_KINDS.CLAUDE_CODE],
+    // Claude desktop app, Chat tab (mt#5326, observed in its mcp-server log)
+    ["claude-ai", KNOWN_KINDS.CLAUDE_DESKTOP],
+    // Claude desktop app, Code tab via app-configured servers (mt#5331, observed
+    // in the daemon's Layer-1 fallback log)
+    ["local-agent-mode-minsky", KNOWN_KINDS.CLAUDE_DESKTOP],
+    ["local-agent-mode-other-server", KNOWN_KINDS.CLAUDE_DESKTOP],
+    ["Local-Agent-Mode-Minsky", KNOWN_KINDS.CLAUDE_DESKTOP],
+    // The bare prefix names no server and a near-miss is not the prefix
+    ["local-agent-mode", KNOWN_KINDS.UNKNOWN],
+    ["my-local-agent-mode-minsky", KNOWN_KINDS.UNKNOWN],
     // OpenAI Codex variants
     ["codex-tui", KNOWN_KINDS.CODEX],
     ["codex_vscode", KNOWN_KINDS.CODEX],

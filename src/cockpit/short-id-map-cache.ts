@@ -33,7 +33,9 @@
 import * as fs from "fs";
 import * as path from "path";
 import { getStateDir, atomicWriteJSON } from "./lifecycle";
+import { describeQueryFailure, describeSourceFailure } from "./source-failure-log";
 import { log } from "@minsky/shared/logger";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 
 /**
  * Cache filename under the Minsky state dir. The CONSUMER hook hard-codes this
@@ -83,11 +85,6 @@ export interface ShortIdMapRecord {
   entries: ShortIdEntries;
 }
 
-/** Minimal raw-SQL surface (matches the persistence provider's `getRawSqlConnection()`). */
-export interface UnsafeSql {
-  unsafe: (query: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>>;
-}
-
 /**
  * Strip the `<prefix>#` from a stored short id, returning the numeric part the
  * map is keyed by. Returns null for anything that is not `<letters>#<digits>` —
@@ -132,7 +129,7 @@ export async function buildShortIdEntries(sql: UnsafeSql): Promise<ShortIdEntrie
     } catch (err) {
       log.warn("short-id-map-cache: family query failed", {
         table: source.table,
-        message: err instanceof Error ? err.message : String(err),
+        message: describeQueryFailure(err),
       });
     }
   }
@@ -158,7 +155,7 @@ export function writeShortIdMapCache(
     return true;
   } catch (err) {
     log.warn("short-id-map-cache: failed to write cache", {
-      message: err instanceof Error ? err.message : String(err),
+      message: describeSourceFailure(err),
     });
     return false;
   }

@@ -18,8 +18,10 @@ import type {
   DeleteTaskOptions,
   BackendCapabilities,
   TaskMetadata,
+  StatusWriteOutcome,
 } from "./types";
 import type { TaskSpecContentResult } from "./taskService";
+import type { TaskOrigin } from "../provenance/types";
 import { isAllProjects } from "../project/scope";
 import { log } from "@minsky/shared/logger";
 import {
@@ -204,14 +206,27 @@ export class MinskyTaskBackend implements TaskBackend {
     return task?.status;
   }
 
-  async setTaskStatus(id: string, status: string): Promise<void> {
-    await this.db
+  /**
+   * mt#4457: `.returning()` is load-bearing, not decoration. Without it this method
+   * discarded the update result entirely and declared `Promise<void>`, so an UPDATE
+   * matching zero rows — which Postgres reports without raising — was indistinguishable
+   * from one that changed the row. Returning the affected ids lets the caller refuse
+   * to report success for a write that did not land.
+   *
+   * `.returning()` is used rather than a driver rowcount because the count's shape is
+   * postgres-js-specific; a returned id list means the same thing under any drizzle
+   * driver, so this does not silently change meaning if the driver is swapped.
+   */
+  async setTaskStatus(id: string, status: string): Promise<StatusWriteOutcome> {
+    const updated = await this.db
       .update(tasksTable)
       .set({
         status: status as (typeof TaskStatus)[keyof typeof TaskStatus],
         updatedAt: new Date(),
       })
-      .where(eq(tasksTable.id, id));
+      .where(eq(tasksTable.id, id))
+      .returning({ id: tasksTable.id });
+    return { recordsAffected: updated.length };
   }
 
   async createTaskFromTitleAndSpec(
@@ -243,6 +258,7 @@ export class MinskyTaskBackend implements TaskBackend {
           kind,
           backend: this.name,
           tags,
+          origin: options?.origin ?? null,
           createdAt: insertedAt,
           updatedAt: insertedAt,
         };
@@ -293,8 +309,17 @@ export class MinskyTaskBackend implements TaskBackend {
           kind: options?.kind || "implementation",
           createdAt: now,
           updatedAt: now,
-          // Project scoping (ADR-021, mt#2416): stamp project uuid when available
-          projectId: this.currentProjectId ?? null,
+          // Project scoping (ADR-021, mt#2416): stamp project uuid when available.
+          // mt#4808: a PER-CALL `options.projectId` wins over the
+          // construction-time value. The constructed one comes from whatever
+          // context the service was built in — correct for the ordinary
+          // same-project case, and uncorrectable on the MCP path, which injects
+          // a boot singleton. Without this seam a task whose subject belongs to
+          // another project could only ever be stamped with the server's.
+          projectId: options?.projectId ?? this.currentProjectId ?? null,
+          // Creation channel (mt#5136): whatever the filing code path stamped;
+          // an omission lands as NULL ("unknown"), never as a guessed value.
+          origin: options?.origin ?? null,
         })
         .onConflictDoNothing()
         .returning({ id: tasksTable.id });
@@ -352,8 +377,17 @@ export class MinskyTaskBackend implements TaskBackend {
           kind: options?.kind || "implementation",
           createdAt: now,
           updatedAt: now,
-          // Project scoping (ADR-021, mt#2416): stamp project uuid when available
-          projectId: this.currentProjectId ?? null,
+          // Project scoping (ADR-021, mt#2416): stamp project uuid when available.
+          // mt#4808: a PER-CALL `options.projectId` wins over the
+          // construction-time value. The constructed one comes from whatever
+          // context the service was built in — correct for the ordinary
+          // same-project case, and uncorrectable on the MCP path, which injects
+          // a boot singleton. Without this seam a task whose subject belongs to
+          // another project could only ever be stamped with the server's.
+          projectId: options?.projectId ?? this.currentProjectId ?? null,
+          // Creation channel (mt#5136): whatever the filing code path stamped;
+          // an omission lands as NULL ("unknown"), never as a guessed value.
+          origin: options?.origin ?? null,
         })
         .onConflictDoNothing()
         .returning({ id: tasksTable.id });
@@ -390,6 +424,7 @@ export class MinskyTaskBackend implements TaskBackend {
       kind,
       backend: this.name,
       tags,
+      origin: options?.origin ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -530,11 +565,18 @@ export class MinskyTaskBackend implements TaskBackend {
     // one caller that needed a spec-CONTENT baseline had to fall back to the
     // tasks-table row timestamp, which any status transition bumps. Widening
     // the cast is the whole fix: no extra query, no migration.
+    //
+    // mt#4420 widens it once more, for `created_at`. The three write paths
+    // above set `createdAt` only on INSERT — both upserts carry it in their
+    // `.values()` and omit it from `.onConflictDoUpdate`'s `set`, and
+    // `updateTaskMetadata` is a bare UPDATE of `content` + `updatedAt` — so it
+    // is the one spec-side timestamp an incidental edit cannot move. Same
+    // widening, same absence of a query or a migration.
     const specRows = (await this.db
       .select()
       .from(taskSpecsTable)
       .where(eq(taskSpecsTable.taskId, taskId))
-      .limit(1)) as Array<{ content: string; updatedAt: Date | null }>;
+      .limit(1)) as Array<{ content: string; updatedAt: Date | null; createdAt: Date | null }>;
 
     const specRow = specRows.length > 0 ? first(specRows, "task spec content query") : undefined;
 
@@ -546,6 +588,9 @@ export class MinskyTaskBackend implements TaskBackend {
       // row at all" both mean "no baseline available" and normalize to
       // undefined, which consumers must not read as a clean pass.
       specUpdatedAt: specRow?.updatedAt ?? undefined,
+      // Spec AUTHORING timestamp — the drift floor (mt#4420). Normalizes the
+      // same way and for the same reason.
+      specCreatedAt: specRow?.createdAt ?? undefined,
       section,
     };
   }
@@ -560,6 +605,8 @@ export class MinskyTaskBackend implements TaskBackend {
     kind?: string | null;
     createdAt?: Date | null;
     updatedAt?: Date | null;
+    projectId?: string | null;
+    origin?: TaskOrigin | null;
   }): Task {
     let tags: string[] = [];
     if (row.tags) {
@@ -576,6 +623,8 @@ export class MinskyTaskBackend implements TaskBackend {
       kind: row.kind ?? "implementation",
       backend: this.name,
       tags,
+      projectId: row.projectId ?? null,
+      origin: row.origin ?? null,
       ...(row.createdAt ? { createdAt: row.createdAt } : {}),
       ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
     };

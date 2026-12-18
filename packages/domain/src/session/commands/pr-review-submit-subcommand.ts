@@ -13,13 +13,11 @@
  * This supersedes the narrower event-type token workaround from mt#1065.
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveGithubSessionBackend } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
-import { MinskyError, ResourceNotFoundError, ValidationError } from "../../errors/index";
+import { MinskyError } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import type { TokenRole } from "../../auth/token-provider";
-import { createRepositoryBackend, RepositoryBackendType } from "../../repository/index";
-import type { RepositoryBackendConfig } from "../../repository/index";
 import type { ReviewComment } from "../../repository/github-pr-review";
 
 export interface SessionPrReviewSubmitDependencies {
@@ -76,43 +74,12 @@ export async function sessionPrReviewSubmit(
 ): Promise<SessionPrReviewSubmitResult> {
   const { sessionDB } = deps;
 
-  // Resolve session
-  const resolvedContext = await resolveSessionContextWithFeedback({
-    sessionId: params.sessionId,
-    task: params.task,
-    repo: params.repo,
-    sessionProvider: sessionDB,
-    allowAutoDetection: true,
-  });
-
-  const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-  if (!sessionRecord) {
-    throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-  }
-
-  // Only GitHub-backed sessions are supported for review submission
-  if (sessionRecord.backendType !== "github") {
-    throw new ValidationError(
-      `session.pr.review.submit only supports GitHub-backed sessions. ` +
-        `This session uses backend: ${sessionRecord.backendType ?? "unknown"}`
-    );
-  }
-
-  // Require an existing PR
-  const prNumber = sessionRecord.pullRequest?.number;
-  if (!prNumber) {
-    throw new ResourceNotFoundError(
-      `No pull request found for session '${resolvedContext.sessionId}'. ` +
-        `Use 'minsky session pr create' to create a PR first.`
-    );
-  }
-
-  // Build repository backend (picks up TokenProvider with bot token when configured)
-  const config: RepositoryBackendConfig = {
-    type: RepositoryBackendType.GITHUB,
-    repoUrl: sessionRecord.repoUrl,
-  };
-  const backend = await createRepositoryBackend(config, sessionDB);
+  // Resolve session, require GitHub backend + existing PR, build backend
+  const { resolvedContext, backend, prNumber } = await resolveGithubSessionBackend(
+    params,
+    sessionDB,
+    "session.pr.review.submit"
+  );
 
   if (!backend.review.submitReview) {
     throw new MinskyError(

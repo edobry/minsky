@@ -212,6 +212,7 @@ Use `mcp__minsky__session_pr_create` with:
 - `type`: one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `revert`, `merge`
 - `body`: the PR description (starts with `## Summary`, never duplicates the title)
 - `task`: the task ID
+- `draft: false` unless the user explicitly requests a draft. The reviewer skips drafts.
 
 The tool automatically:
 
@@ -219,11 +220,17 @@ The tool automatically:
 - Sets task status to IN-REVIEW
 - Pushes the branch
 
+Check GitHub's draft flag before waiting for review. For a normal PR, verify
+`test "$(gh pr view "$PR_URL" --json isDraft --jq .isDraft)" = false`.
+If you accidentally created a draft, mark it ready and confirm that
+`minsky-reviewer[bot]` starts on the current head. For an explicitly requested
+draft, leave it in draft and skip the review wait.
+
 ### 6. Stop working on the session branch
 
 After PR creation, do NOT continue **implementing new scope** on the session branch. Follow-up commits limited to addressing reviewer findings ARE expected during review iteration — this is the normal path and is what `/merge-coordination` step 7a and `/orchestrate` Error recovery presume. New work outside the PR's stated scope must start a new session.
 
-**Next steps once the PR is open:** the `minsky-reviewer[bot]` fires automatically; drive the PR via `session_pr_wait-for-review`. For webhook-miss diagnosis and bypass-merge procedure, consult `/merge-coordination` §7a and §8. For in-flight branch-divergence checks during multi-round iteration, consult `/orchestrate` Error recovery.
+**Next steps once the PR is ready:** drive the PR via `session_pr_wait-for-review`. If the reviewer is absent, check `observability_reviewer_events` for the PR and current head before retriggering. For webhook-miss diagnosis and bypass-merge procedure, consult `/merge-coordination` §7a and §8. For in-flight branch-divergence checks during multi-round iteration, consult `/orchestrate` Error recovery.
 
 **Doing other work before the review lands? Pass `session` when you arm the watch (mt#1593).** `session_pr_wait-for-review` blocks, which is right when you intend to act on the review immediately. For the do-other-work case the mechanism is `pr_watch_create` — and it is deliverable ONLY if the create call carries `session:` (or `sessionId:`). `extractSessionId` (`src/adapters/shared/commands/pr-watch.ts`) reads exactly those two parameter names off the call itself; with neither present the watch stores a null `parentSessionId` and can never wake you. The miss IS recorded server-side (registration logs `pr_watch.no_session_id`), but it never reaches your tool results — so nothing tells YOU at the time. You are session-bound here, so unlike `/plan-task` the delivery conjunction is satisfiable — `session.pr.get` and `session.pr.list` are both on `WAKE_ENRICHMENT_ALLOWLIST` and both take a session argument — so no paired background poll is needed. mt#1594 will return deliverability as a create-time fact, retiring this paragraph.
 

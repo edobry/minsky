@@ -34,13 +34,14 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import {
   conversationIdParam,
   deprecatedConversationAlias,
   resolveConversationId,
 } from "./conversation-id-param";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { SpawnsPipelineRunResult } from "@minsky/domain/transcripts/agent-spawns-pipeline";
 
@@ -104,29 +105,7 @@ export function registerTranscriptSpawnsExtractCommand(
       }
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.spawns-extract requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.spawns-extract");
 
       // ── Construct pipeline ────────────────────────────────────────────────
       const { AgentSpawnsPipeline } = await import(
@@ -146,7 +125,7 @@ export function registerTranscriptSpawnsExtractCommand(
           log.info("transcripts.spawns-extract --all: pipeline complete", { ...pipelineResult });
         } catch (err) {
           log.error("transcripts.spawns-extract --all: pipeline failed", {
-            error: getErrorMessage(err),
+            error: getLoggableErrorSummary(err),
           });
           throw err;
         }
@@ -180,7 +159,7 @@ export function registerTranscriptSpawnsExtractCommand(
         });
       } catch (err) {
         log.error(`transcripts.spawns-extract --session=${sessionId}: pipeline failed`, {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
         throw err;
       }

@@ -28,8 +28,10 @@
 
 import { spawn, type ChildProcess } from "child_process";
 import { Transform, type Readable, type Writable } from "stream";
+import { BYTES_PER_MB } from "@minsky/shared/constants";
 import { log } from "@minsky/shared/logger";
 import { DisconnectTracker, type McpDisconnectCause } from "../disconnect-tracker";
+import { resolveMinskyServerSpawn } from "../resolve-server-command";
 import {
   PROXY_RESTART_TOOL_NAME,
   PROXY_RESTART_NUDGE_TEXT,
@@ -53,8 +55,10 @@ import { resolveHarnessPid } from "@minsky/shared/conversation-pid-map";
 import { armChildMemoryCeiling, writeChildBreachRecord } from "./child-memory-ceiling";
 import type { MemoryCeilingBreach, StoppableWatcher } from "../orphan-exit";
 
-/** Default command for the inner MCP server. */
-const DEFAULT_CHILD_COMMAND = "minsky";
+// The default child COMMAND is no longer a constant (mt#4475): it is derived
+// from the running process by `resolveMinskyServerSpawn`, so the supervisor
+// respawns this build rather than whatever `minsky` is on $PATH. Only the args
+// stay constant, and only for the branch where a caller names its own executable.
 /** Default args for the inner MCP server. */
 const DEFAULT_CHILD_ARGS = ["mcp", "start"];
 
@@ -90,9 +94,6 @@ const STDERR_TAIL_MAX_CHARS = 4000;
  */
 const LAST_TRANSPORT_EVENT_MAX_CHARS = 500;
 
-/** Byte→MB divisor for the mt#4112 breach log's human-readable fields. */
-const BYTES_PER_MB = 1024 * 1024;
-
 /**
  * `serverName` used for disconnect-tracker events recorded BY THE PROXY
  * (mt#2830), distinct from the inner server's own `"Minsky MCP Server"` /
@@ -105,7 +106,13 @@ const BYTES_PER_MB = 1024 * 1024;
 export const PROXY_DISCONNECT_SERVER_NAME = "minsky-proxy";
 
 export interface ProxyOptions {
-  /** Command to spawn as the inner MCP server. Default: "minsky" */
+  /**
+   * Command to spawn as the inner MCP server.
+   *
+   * Default: derived from the running process (mt#4475) — `argv[0]` plus the
+   * entry script, so the supervisor respawns THIS build. Supplying it opts out
+   * of that derivation entirely and takes `childArgs` verbatim.
+   */
   childCommand?: string;
   /** Arguments for the inner MCP server command. Default: ["mcp", "start"] */
   childArgs?: string[];
@@ -341,8 +348,23 @@ export class MinskyStdioProxy {
   }
 
   constructor(options: ProxyOptions = {}) {
-    this.childCommand = options.childCommand ?? DEFAULT_CHILD_COMMAND;
-    this.childArgs = options.childArgs ?? DEFAULT_CHILD_ARGS;
+    // mt#4475. `childCommand` and `childArgs` cannot be defaulted independently
+    // any more: when we derive the executable from this process, the entry
+    // script has to travel WITH it as the first argument, so a caller that
+    // names its own executable must get its own args untouched.
+    if (options.childCommand !== undefined) {
+      // Caller named the executable — honor it exactly. This is the path the
+      // proxy tests take (`childCommand: "bun"`), and the operator escape hatch.
+      this.childCommand = options.childCommand;
+      this.childArgs = options.childArgs ?? DEFAULT_CHILD_ARGS;
+    } else {
+      // Derive both, so the supervisor respawns THIS build rather than whatever
+      // `minsky` happens to be on the child's $PATH — which on a machine with no
+      // global install was nothing at all.
+      const resolved = resolveMinskyServerSpawn(options.childArgs ?? DEFAULT_CHILD_ARGS);
+      this.childCommand = resolved.command;
+      this.childArgs = resolved.args;
+    }
     this.conversationAgentId =
       options.conversationAgentId !== undefined
         ? options.conversationAgentId
@@ -411,6 +433,9 @@ export class MinskyStdioProxy {
       );
     }
     this.setupSignalHandlers();
+    // Before the first spawn pipes stdin: the listener must be in place before
+    // any byte — or EOF — is read off the upstream (mt#5096).
+    this.watchUpstreamStdin();
     this.armChildMemoryCeiling();
     await this.spawnChild();
   }
@@ -523,6 +548,28 @@ export class MinskyStdioProxy {
     // Wire the inbound path: stdin → inbound-transform → child.stdin
     this.inboundTransform = this.createInboundTransform();
     (proc.stdin as Readable).pipe(this.inboundTransform).pipe(child.stdin as Writable);
+
+    // A child that exits before the proxy finishes writing to it — a crash on
+    // boot, or the `true` stand-in the tests spawn — closes the pipe under us,
+    // and the next write (the ready probe below is the usual one) surfaces as
+    // EPIPE. That arrives ASYNCHRONOUSLY as an `error` event on the stream, so
+    // the try/catch around the write never sees it, and an `error` with no
+    // listener is an uncaught exception. Bun ≤ 1.3 dropped this silently;
+    // 1.4 emits it the way Node always has (mt#3835). The `close` handler
+    // owns what happens next — classify the exit and respawn — so this only
+    // has to keep the proxy alive long enough for that to run.
+    (child.stdin as Writable).on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EPIPE") {
+        // Expected: the child exited before we finished writing. The `close`
+        // handler is about to run and will classify + respawn.
+        log.debug("[proxy] child.stdin EPIPE (child exited first)", { error: err.message });
+        return;
+      }
+      // Anything else on this stream is not a known-benign shape — keep the
+      // proxy alive (the alternative is an uncaught exception), but say so at
+      // a level that reaches the operator's diagnostics (PR #3721 R2).
+      log.warn("[proxy] Unexpected child.stdin error", { code: err.code, error: err.message });
+    });
 
     // Wire the outbound path: child.stdout → outbound-transform → stdout
     this.outboundTransform = this.createOutboundTransform();
@@ -1217,31 +1264,76 @@ export class MinskyStdioProxy {
   }
 
   /**
-   * Install SIGTERM and SIGINT handlers.
-   * Sets `isShuttingDown=true`, forwards the signal to the child,
-   * then exits after the child terminates (or times out).
+   * End the proxy: stop respawning, disarm the memory bound, end the child
+   * gracefully, exit 0.
+   *
+   * One method for every "the proxy's reason to exist is gone" trigger — a
+   * SIGTERM/SIGINT, or the upstream closing its end of the pipe (mt#5096) —
+   * so the two paths cannot drift apart. Idempotent: `isShuttingDown` is set
+   * first, and `onChildClose` reads it to exit rather than respawn when the
+   * child's `close` lands before `killChild` resolves.
+   *
+   * Exit 0 on every trigger, including upstream EOF: a closed reader is a
+   * normal way for a pipeline to end (the same reasoning as `installBrokenPipeGuard`
+   * in `@minsky/shared/logger`), and the MCP spec's stdio shutdown sequence
+   * has the client close stdin first and WAIT for the server to exit.
+   */
+  private async shutdown(trigger: string): Promise<void> {
+    if (this.isShuttingDown) return;
+    this.isShuttingDown = true;
+
+    log.debug("[proxy] Shutting down", { trigger });
+
+    // mt#4112: disarm before the kill below, so a tick landing mid-teardown
+    // cannot start a restart of the child we are deliberately stopping.
+    this.childMemoryWatcher?.stop();
+    this.childMemoryWatcher = null;
+
+    // `killChild` short-circuits when the child has already exited — which is
+    // the usual case on upstream EOF, since the pipe propagates `end` to the
+    // child's stdin and the inner server exits on it — and SIGTERM→SIGKILLs a
+    // child that has not.
+    if (this.child && this.child.pid) {
+      await this.killChild(this.child);
+    }
+
+    process.exit(0);
+  }
+
+  /**
+   * Install SIGTERM and SIGINT handlers — both route to {@link shutdown}.
    */
   private setupSignalHandlers(): void {
-    const handleSignal = async (signal: NodeJS.Signals) => {
-      if (this.isShuttingDown) return;
-      this.isShuttingDown = true;
+    proc.on("SIGTERM", () => void this.shutdown("SIGTERM"));
+    proc.on("SIGINT", () => void this.shutdown("SIGINT"));
+  }
 
-      log.debug("[proxy] Signal received; shutting down", { signal });
-
-      // mt#4112: disarm before the kill below, so a tick landing mid-teardown
-      // cannot start a restart of the child we are deliberately stopping.
-      this.childMemoryWatcher?.stop();
-      this.childMemoryWatcher = null;
-
-      if (this.child && this.child.pid) {
-        await this.killChild(this.child);
-      }
-
-      process.exit(0);
-    };
-
-    proc.on("SIGTERM", () => void handleSignal("SIGTERM"));
-    proc.on("SIGINT", () => void handleSignal("SIGINT"));
+  /**
+   * Treat the upstream closing its end of the pipe as a shutdown (mt#5096).
+   *
+   * Without this the proxy never learns its client is gone. The pipe
+   * propagates `end` to `child.stdin`, the inner server exits clean on
+   * `stdin_close`, `onChildClose` classifies that as the staleness-exit shape
+   * it exists to absorb, and respawns — into the same already-ended stdin.
+   * Measured 2026-09-11 against a client that died without signaling: 38
+   * full inner-server boots in ~25 s, each one creating a persistence
+   * provider and rewriting the daemon-state file, with nothing to bound it
+   * (clean exits are excluded from the crash-loop counter by design).
+   *
+   * The MCP spec's stdio shutdown is exactly this signal: the client closes
+   * the server's stdin FIRST and waits for it to exit, sending SIGTERM only if
+   * it does not. A spec-following client therefore paid one wasted respawn per
+   * normal exit before this listener; one that dies without signaling paid the
+   * loop. The ADR-038 shim already ends on `stdin` `end` (`src/mcp/shim/main.ts`).
+   *
+   * `once` on both `end` and `close`: `end` is the EOF; `close` follows it, and
+   * on a stream destroyed without a clean EOF may be the only one of the two
+   * that fires. {@link shutdown} is idempotent, so the second is a no-op.
+   */
+  private watchUpstreamStdin(): void {
+    const stdin = proc.stdin as Readable;
+    stdin.once("end", () => void this.shutdown("upstream stdin end"));
+    stdin.once("close", () => void this.shutdown("upstream stdin close"));
   }
 
   /** For testing: expose internal state. */

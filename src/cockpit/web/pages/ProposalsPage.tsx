@@ -7,8 +7,9 @@
  * evidence block (tool sequence, frequency, sessions, chain length) and
  * inline Accept/Reject actions.
  *
- * Accept unblocks the task into the normal lifecycle (BLOCKED -> TODO) and
- * records `accepted` in the ledger; reject closes the task and records
+ * Accept swaps the task's `engprod-proposal` tag for `engprod-accepted` (mt#5130
+ * — the tag, not a BLOCKED status, is what keeps a pending proposal out of
+ * `tasks_available`) and records `accepted` in the ledger; reject closes the task and records
  * `rejected` + the supplied reason — both writes happen atomically on the
  * server (../../routes/engprod-proposals.ts's `db.transaction()`).
  *
@@ -23,6 +24,7 @@
  * the /digest page's split.
  */
 import { useState } from "react";
+import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
@@ -40,7 +42,7 @@ import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { entityToPath } from "../lib/entity-codec";
 import { cn } from "../lib/utils";
-import { formatRelative } from "../widgets/AskDetail";
+import { formatRelative } from "../lib/format";
 import {
   fetchEngprodProposals,
   acceptProposal,
@@ -289,7 +291,7 @@ function ProposalRow({
   actions: ProposalActions;
   onRequestReject: (target: RejectTarget) => void;
 }) {
-  const disposition = deriveDisposition(proposal.status);
+  const disposition = deriveDisposition(proposal);
   const pending = actions.pendingTaskId === proposal.taskId;
   const rowError = actions.errorsByTaskId[proposal.taskId];
 
@@ -332,9 +334,7 @@ function ProposalRow({
                 className="h-6 px-2 text-xs"
                 disabled={pending}
                 aria-label={`Reject ${proposal.taskId}`}
-                onClick={() =>
-                  onRequestReject({ taskId: proposal.taskId, title: proposal.title })
-                }
+                onClick={() => onRequestReject({ taskId: proposal.taskId, title: proposal.title })}
               >
                 Reject
               </Button>
@@ -395,7 +395,11 @@ function RunSection({
 }) {
   return (
     <div className="rounded-md border border-border bg-card/50" data-testid="engprod-run-group">
-      {group.run ? <RunHeader run={group.run} /> : <UnassignedRunHeader count={group.proposals.length} />}
+      {group.run ? (
+        <RunHeader run={group.run} />
+      ) : (
+        <UnassignedRunHeader count={group.proposals.length} />
+      )}
       {group.proposals.length > 0 && (
         <div className="flex flex-col">
           {group.proposals.map((p, i) => (
@@ -446,7 +450,7 @@ export function ProposalsPage() {
 
   const { runs, proposals } = query.data ?? { runs: [], proposals: [] };
   const groups = groupProposalsByRun(runs, proposals);
-  const pendingCount = proposals.filter((p) => deriveDisposition(p.status) === "pending").length;
+  const pendingCount = proposals.filter((p) => deriveDisposition(p) === "pending").length;
 
   return (
     <div className="p-4 max-w-5xl mx-auto w-full space-y-3">
@@ -457,6 +461,9 @@ export function ProposalsPage() {
           {runs.length === 1 ? "" : "s"}
         </span>
       </div>
+      {/* Deliberately global (mt#4727 census: Minsky's own eng-process
+          tooling); say so while a project filter is active (mt#4773). */}
+      <InstanceScopeCue />
 
       {groups.length === 0 ? (
         <div className="py-12 text-center">

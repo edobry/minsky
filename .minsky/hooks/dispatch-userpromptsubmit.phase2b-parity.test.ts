@@ -47,6 +47,12 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       // mt#3997 — registered immediately before inject-dispatch-watchdog
       "inject-memory-capture",
       "inject-dispatch-watchdog",
+      // mt#3564 — registered immediately before memory-search. Not part of the
+      // Phase 2a/2b legacy-settings.json migration this test otherwise pins
+      // byte-for-byte; it is a new state injector, and its position among the
+      // other injectors carries no meaning beyond keeping the family contiguous
+      // (the merged block is ordered by contextPriority, not array position).
+      "inject-ask-responses",
       "memory-search",
       "skill-staleness-detector",
       "mcp-daemon-staleness-detector",
@@ -60,6 +66,12 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       "pre-narration-detector",
       "causal-premise-detector",
       "negative-existence-claim-detector",
+      // mt#2428 — appended after its nearest sibling rather than at the block's
+      // end. This list pins RELATIVE order against the pre-migration
+      // settings.json block; a guard registered after that migration has no
+      // pre-migration position to preserve, so placement beside the detector it
+      // most resembles is the readable choice.
+      "secret-request-in-chat-detector",
       "code-mechanism-assertion-detector",
       "ask-routing-deferral-detector",
       // mt#3125 — root-tier sibling of the guidance-detector family above
@@ -95,6 +107,10 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       // re-sort, and every pre-existing name keeps its relative position — which
       // is the property this assertion exists to guard.
       "context-fill-gauge",
+      // mt#4701 — appended at the TAIL of PROMPT_SCAN_GUARDS, so every existing
+      // co-firing sequence above is byte-identical; it lands here rather than
+      // last because the cadence detector below is deliberately relocated.
+      "cross-turn-hedge-detector",
       // calibration-review-cadence-detector is relocated to stay the true
       // LAST entry across the mt#2812 x mt#2824 merge (2026-07-16) — see
       // registry.ts's comment on this registration.
@@ -227,6 +243,9 @@ describe("Phase 2b parity: auto-session-title", () => {
     const cliSessionId = "parity-auto-title-cli";
     const runSessionId = "parity-auto-title-run";
     const label = { taskId: "mt#9999", title: "Parity fixture" };
+    // The guard titles a conversation at most once (mt#5289); these ids are fixed.
+    rmSync(`/tmp/claude-session-title-applied-${cliSessionId}`, { force: true });
+    rmSync(`/tmp/claude-session-title-applied-${runSessionId}`, { force: true });
     writeFileSync(`/tmp/claude-session-label-${cliSessionId}.json`, JSON.stringify(label));
     writeFileSync(`/tmp/claude-session-label-${runSessionId}.json`, JSON.stringify(label));
 

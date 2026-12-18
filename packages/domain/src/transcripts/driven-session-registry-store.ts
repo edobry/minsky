@@ -55,6 +55,21 @@ import {
 export interface UpsertDrivenSessionInput {
   localId: string;
   harnessSessionId?: string | null;
+  /** Which harness drives this session (mt#4935). Defaults to `"claude-code"`,
+   * matching the schema column's own default — every caller predating this
+   * task keeps writing the same value it always implicitly meant. */
+  harnessKind?: string;
+  /** Which `DriverTransport` spawned/spawns it (mt#4935), by `DriverTransport.id`.
+   * Defaults to `"claude-stream-json"` (the schema column's own default). */
+  transportId?: string;
+  /** The harness's own conversation id (mt#4935) — for Claude Code, the same
+   * value as `harnessSessionId`. Nullable for the same reason that field is:
+   * unknown until the child's `init` event links it. */
+  harnessConversationId?: string | null;
+  /** Credential/identity posture this drive runs under (mt#4935) —
+   * `"subscription"` or `"api-key"`. Defaults to `"subscription"` (the
+   * schema column's own default). */
+  authMode?: string;
   cwd: string;
   permissionMode: string;
   taskId?: string | null;
@@ -63,11 +78,11 @@ export interface UpsertDrivenSessionInput {
   unrecoverableReason?: string | null;
   pid?: number | null;
   pidCmdline?: string | null;
-  actuatorGeneration?: number;
+  driverGeneration?: number;
   /** The principal-selected model alias (mt#3040), e.g. "fable" — persisted
    * so a restart-recovery resume (mt#3038) preserves it. */
   model?: string | null;
-  /** ISO timestamp of the ORIGINAL spawn (stable across an actuator swap — see schema docblock). */
+  /** ISO timestamp of the ORIGINAL spawn (stable across a session driver swap — see schema docblock). */
   startedAt: string;
 }
 
@@ -90,6 +105,10 @@ export async function upsertDrivenSessionRecord(
     const values = {
       localId: input.localId,
       harnessSessionId: input.harnessSessionId ?? null,
+      harnessKind: input.harnessKind ?? "claude-code",
+      transportId: input.transportId ?? "claude-stream-json",
+      harnessConversationId: input.harnessConversationId ?? null,
+      authMode: input.authMode ?? "subscription",
       cwd: input.cwd,
       permissionMode: input.permissionMode,
       taskId: input.taskId ?? null,
@@ -99,7 +118,7 @@ export async function upsertDrivenSessionRecord(
       pid: input.pid ?? null,
       pidCmdline: input.pidCmdline ?? null,
       model: input.model ?? null,
-      actuatorGeneration: input.actuatorGeneration ?? 0,
+      driverGeneration: input.driverGeneration ?? 0,
       startedAt: new Date(input.startedAt),
       updatedAt: new Date(),
     };
@@ -124,7 +143,7 @@ export interface RecordConversationAdoptionInput {
   localId: string;
   harnessSessionId: string;
   harness: string;
-  actuatorGeneration?: number;
+  driverGeneration?: number;
   adoptionReason: AdoptionReason;
 }
 
@@ -151,7 +170,7 @@ export async function recordConversationAdoption(
       localId: input.localId,
       harnessSessionId: input.harnessSessionId,
       harness: input.harness,
-      actuatorGeneration: input.actuatorGeneration ?? 0,
+      driverGeneration: input.driverGeneration ?? 0,
       adoptionReason: input.adoptionReason,
       adoptedAt: new Date(),
     });
@@ -275,6 +294,10 @@ export async function resolveReplacedConversationId(
 interface RawDrivenSessionRow {
   local_id: string;
   harness_session_id: string | null;
+  harness_kind: string;
+  transport_id: string;
+  harness_conversation_id: string | null;
+  auth_mode: string;
   cwd: string;
   permission_mode: string;
   task_id: string | null;
@@ -284,7 +307,7 @@ interface RawDrivenSessionRow {
   pid: number | null;
   pid_cmdline: string | null;
   model: string | null;
-  actuator_generation: number;
+  driver_generation: number;
   started_at: Date | string;
   updated_at: Date | string;
 }
@@ -294,6 +317,10 @@ export function mapRawDrivenSessionRow(raw: RawDrivenSessionRow): DrivenSessionR
   return {
     localId: raw.local_id,
     harnessSessionId: raw.harness_session_id,
+    harnessKind: raw.harness_kind,
+    transportId: raw.transport_id,
+    harnessConversationId: raw.harness_conversation_id,
+    authMode: raw.auth_mode,
     cwd: raw.cwd,
     permissionMode: raw.permission_mode,
     taskId: raw.task_id,
@@ -303,7 +330,7 @@ export function mapRawDrivenSessionRow(raw: RawDrivenSessionRow): DrivenSessionR
     pid: raw.pid,
     pidCmdline: raw.pid_cmdline,
     model: raw.model,
-    actuatorGeneration: raw.actuator_generation,
+    driverGeneration: raw.driver_generation,
     startedAt: raw.started_at instanceof Date ? raw.started_at : new Date(raw.started_at),
     updatedAt: raw.updated_at instanceof Date ? raw.updated_at : new Date(raw.updated_at),
   };

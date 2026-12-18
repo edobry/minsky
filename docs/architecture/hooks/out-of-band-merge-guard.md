@@ -1,14 +1,14 @@
 # Out-of-Band Merge Guard
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Detail extracted from `.minsky/rules/hook-files.mdc` — cross-references and worked examples
+> for this hook/guard. The compiled rule corpus carries only a terse index entry; this file is the
+> durable detail.
 
 A PreToolUse hook on `mcp__minsky__session_pr_merge` and on `Bash`/`session_exec` (when the
 command invokes `gh api PUT /pulls/N/merge`) blocks a merge when the PR body documents a
-coupled out-of-band coordination step. Mt#1681 / PR #1013 was merged with a documented
-"out-of-band" Railway service-config flip that was never executed; the codebase + Railway
-entered a half-shipped state where the next push would crash the build. This hook catches
+coupled out-of-band coordination step. The failure mode: a PR merged with a documented
+"out-of-band" Railway service-config flip that is never executed leaves the codebase + Railway
+in a half-shipped state where the next push crashes the build. This hook catches
 that class at the merge surface.
 
 **Hook file:** `.claude/hooks/block-out-of-band-merge.ts`
@@ -18,17 +18,17 @@ that class at the merge surface.
 1. Resolves the PR number — for `session_pr_merge`, via `gh pr list --head task/<id>`; for
    the `gh api PUT` bypass path, by extracting `<N>` from the URL pattern `/pulls/<N>/merge`.
 2. Fetches the PR body via `gh pr view <N> --json body`.
-3. Scans the body for trigger phrases (case-insensitive — 2 standalone + 3 pair-required
-   per mt#2002/mt#2019, down from 6 at the mt#1020 R1 count): `post-merge config`,
-   `serviceInstanceUpdate` (standalone), `Railway config change`, `rootDirectory`,
-   `dockerfilePath` (pair-required). `out-of-band` is a PAIR_PARTNER but not a trigger
-   (see Pair-requirement section below).
-   Each phrase is either a literal substring of the mt#1681 PR body or a Railway/GraphQL
-   identifier with near-zero benign use.
+3. Scans the body for trigger phrases (case-insensitive — 2 standalone + 3 pair-required):
+   `post-merge config`, `serviceInstanceUpdate` (standalone), `Railway config change`,
+   `rootDirectory`, `dockerfilePath` (pair-required). `out-of-band` is a PAIR_PARTNER but not a
+   trigger (see Pair-requirement section below).
+   The two standalone phrases are each either a literal coordination instruction
+   ("post-merge config") or a Railway/GraphQL identifier with near-zero benign use; the three
+   pair-required phrases are generic enough that they need a pair partner to fire.
 4. On match, blocks with a structured message naming each matched phrase, a short surrounding
    excerpt for context, and the override mechanism.
 
-**Markdown-aware filtering (mt#1707):** before substring scanning, the hook elides three
+**Markdown-aware filtering:** before substring scanning, the hook elides three
 markdown contexts that carry textual references rather than coordination instructions, per
 CommonMark:
 
@@ -45,9 +45,9 @@ The elision pass replaces matched content with same-length whitespace, preservin
 character positions so excerpts in the denial message still slice from the ORIGINAL
 body and show real surrounding context. Trigger phrases in bare prose (e.g., "after
 merge, set rootDirectory to empty") continue to fire — only textual references in
-markdown contexts are filtered out. Originating false-positive: mt#1701 PR #1021
-(2026-05-09) DEPLOY.md docs update, where field-name references in code spans tripped
-the substring matcher and the author worked around it by paraphrasing in the PR body.
+markdown contexts are filtered out. The false positive this prevents: a DEPLOY.md docs update
+whose field-name references in code spans trip the substring matcher, so the author has to
+paraphrase them in the PR body.
 
 **Known limitation:** CommonMark "lazy continuation" — a blockquote paragraph wrapped
 onto subsequent lines without a leading `>` marker — is not elided on the wrapped lines.
@@ -56,14 +56,13 @@ This is rare in PR bodies (CommonMark renderers do handle it, but humans usually
 the `>` marker per line); flagged here so a future false-positive can be diagnosed
 quickly.
 
-**Pair-requirement (mt#2002, narrowed mt#2019):** the trigger phrases are split into two
-categories:
+**Pair-requirement:** the trigger phrases are split into two categories:
 
 - **STANDALONE phrases** (fire on any bare-prose occurrence): `post-merge config`,
   `serviceInstanceUpdate`. These describe coordination shapes with no benign use pattern.
-  `out-of-band` was removed from this category in mt#2019 to prevent false positives
+  `out-of-band` is not in this category, to prevent false positives
   on architectural prose (e.g., "out-of-band consumers" describing module callers in
-  the import graph — originating incident mt#2010 PR #1217). It remains a PAIR_PARTNER.
+  the import graph). It is a PAIR_PARTNER.
 - **PAIR-REQUIRED phrases** (fire only when paired with a partner in the same
   CommonMark paragraph): `rootDirectory`, `dockerfilePath`, `Railway config change`.
   These are Railway/config-field identifiers that legitimately appear in PR bodies
@@ -77,25 +76,19 @@ the combination is the strong signal; when it appears alone, it's likely a refer
 `out-of-band` is a PAIR_PARTNER (activates pair-required phrases when co-occurring)
 but is NOT itself a trigger — it doesn't fire alone on architectural prose.
 
-Originating false-positive cluster (mt#2002): PR #1028 self-fire on mt#1707 (docs
-referencing Railway field names); PR #1204 self-fire on mt#1964 chunk 1
-(synthesizer-shipping description). Both bypassed via `MINSKY_ACK_OOB_MERGE=1`
-before mt#2002 shipped; post-mt#2002 the bare-prose mentions are correctly suppressed
-unless a partner is in the same paragraph.
-
-Additional false-positive fixed by mt#2019: mt#2010 PR #1217 used "out-of-band
-consumers (smoke scripts, unit tests)" to describe module callers in architectural
-prose. The hook fired; the author worked around by rephrasing. After mt#2019,
-bare `out-of-band` in architectural prose no longer fires. The originating
-mt#1681 true-positive still fires via `serviceInstanceUpdate` in bare prose.
+False-positive classes the pair-requirement suppresses: docs referencing Railway field names
+(bare-prose mentions of `rootDirectory` etc. with no partner in the paragraph), synthesizer-shipping
+descriptions, and architectural prose such as "out-of-band consumers (smoke scripts, unit tests)"
+describing module callers. A bare-prose `serviceInstanceUpdate` is sufficient on its own to fire,
+because it is a Railway/GraphQL mutation name with no benign use in a PR body.
 
 **Known limitation:** historical-incident descriptions that put both a pair-required
-phrase AND a partner in the same paragraph (e.g., "mt#1681 PR #1013 (rootDirectory
+phrase AND a partner in the same paragraph (e.g., "task mt#NNNN PR #NNNN (rootDirectory
 flip documented as out-of-band)") still fire under pair-requirement because the
 pair-partner is in the same paragraph. Resolving this without breaking the actual
-mt#1681-style coordination signal requires a different mechanism (e.g.,
+coordination signal requires a different mechanism (e.g.,
 `## Originating-Context` heading exclusion or NLP-based intent classification) and
-is out of scope for mt#2002.
+is not handled yet.
 
 **On block:** the hook denies with this shape:
 
@@ -113,18 +106,17 @@ deferred with operator acknowledgment).
 a warning to stderr and ALLOWS the merge. This matches `check-branch-fresh.ts` — the hook
 should never block a merge for reasons unrelated to its own concern.
 
-**Tracking task:** mt#1695. **Originating incident:** mt#1681 PR #1013 (2026-05-09) — Railway
-`rootDirectory` + `dockerfilePath` flip was documented as "out-of-band, post-merge" in the PR
-body but never executed; the auto-mode classifier denied the GraphQL mutation post-merge,
-leaving the deploy in a half-shipped state.
+**Failure mode guarded against:** a Railway `rootDirectory` + `dockerfilePath` flip documented
+as "out-of-band, post-merge" in the PR body but never executed; the auto-mode classifier denies
+the GraphQL mutation post-merge, leaving the deploy in a half-shipped state.
 
-**Relationship to mt#1626 (`/plan-task` gate criterion (h)):** mt#1626 is the planning-time
+**Relationship to `/plan-task` gate criterion (h):** that criterion is the planning-time
 complement — it catches contract-propagation gaps at task-planning time. This hook is the
-merge-time complement; both fire independently. mt#1626's gate has a coverage hole when a
-task doesn't go through `/plan-task` (mt#1681 was planned via main agent and bypassed it).
+merge-time complement; both fire independently. The planning gate has a coverage hole when a
+task doesn't go through `/plan-task`.
 This hook catches the class at the actual decision point regardless of the planning path.
 
-## Task-id resolution (mt#3355)
+## Task-id resolution
 
 This gate resolves its task id through the shared `merge-gate-task-resolution.ts` module, which
 prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather

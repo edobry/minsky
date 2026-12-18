@@ -36,7 +36,7 @@ interface FakeRow {
   unrecoverableReason: string | null;
   pid: number | null;
   pidCmdline: string | null;
-  actuatorGeneration: number;
+  driverGeneration: number;
   startedAt: Date;
   updatedAt: Date;
 }
@@ -65,7 +65,7 @@ function toRawRow(row: FakeRow) {
     unrecoverable_reason: row.unrecoverableReason,
     pid: row.pid,
     pid_cmdline: row.pidCmdline,
-    actuator_generation: row.actuatorGeneration,
+    driver_generation: row.driverGeneration,
     started_at: row.startedAt,
     updated_at: row.updatedAt,
   };
@@ -121,6 +121,7 @@ function asPg(db: FakeDb) {
 }
 
 const BYPASS_PERMISSIONS = "bypassPermissions";
+const DEFAULT_TRANSPORT_ID = "claude-stream-json";
 
 const BASE_INPUT: UpsertDrivenSessionInput = {
   localId: "local-1",
@@ -188,10 +189,37 @@ describe("upsertDrivenSessionRecord", () => {
     expect((secondUpdatedAt as Date).getTime()).toBeGreaterThan((firstUpdatedAt as Date).getTime());
   });
 
-  test("defaults actuatorGeneration to 0 when omitted", async () => {
+  test("defaults driverGeneration to 0 when omitted", async () => {
     const stores = makeStores();
     await upsertDrivenSessionRecord(asPg(makeDb(stores)), BASE_INPUT);
-    expect(stores.rows[0]?.actuatorGeneration).toBe(0);
+    expect(stores.rows[0]?.driverGeneration).toBe(0);
+  });
+
+  // mt#4935 — the harness-agnostic fields default to today's only values,
+  // matching the schema column defaults, when the caller omits them.
+  test("defaults harnessKind/transportId/authMode when omitted, and leaves harnessConversationId null", async () => {
+    const stores = makeStores();
+    await upsertDrivenSessionRecord(asPg(makeDb(stores)), BASE_INPUT);
+    const row = stores.rows[0] as unknown as Record<string, unknown>;
+    expect(row.harnessKind).toBe("claude-code");
+    expect(row.transportId).toBe(DEFAULT_TRANSPORT_ID);
+    expect(row.harnessConversationId).toBeNull();
+    expect(row.authMode).toBe("subscription");
+  });
+
+  test("writes an explicit harnessKind/transportId/harnessConversationId/authMode verbatim", async () => {
+    const stores = makeStores();
+    await upsertDrivenSessionRecord(asPg(makeDb(stores)), {
+      ...BASE_INPUT,
+      harnessKind: "codex",
+      transportId: DEFAULT_TRANSPORT_ID,
+      harnessConversationId: "conv-1",
+      authMode: "api-key",
+    });
+    const row = stores.rows[0] as unknown as Record<string, unknown>;
+    expect(row.harnessKind).toBe("codex");
+    expect(row.harnessConversationId).toBe("conv-1");
+    expect(row.authMode).toBe("api-key");
   });
 });
 
@@ -200,6 +228,10 @@ describe("mapRawDrivenSessionRow", () => {
     const mapped = mapRawDrivenSessionRow({
       local_id: "local-1",
       harness_session_id: "harness-1",
+      harness_kind: "claude-code",
+      transport_id: DEFAULT_TRANSPORT_ID,
+      harness_conversation_id: "harness-1",
+      auth_mode: "subscription",
       cwd: "/tmp/x",
       permission_mode: "default",
       task_id: "mt#3038",
@@ -208,7 +240,7 @@ describe("mapRawDrivenSessionRow", () => {
       unrecoverable_reason: null,
       pid: 1234,
       pid_cmdline: "claude -p ...",
-      actuator_generation: 2,
+      driver_generation: 2,
       model: null,
       started_at: new Date("2026-07-22T18:00:00.000Z"),
       updated_at: new Date("2026-07-22T18:05:00.000Z"),
@@ -216,7 +248,12 @@ describe("mapRawDrivenSessionRow", () => {
     expect(mapped.localId).toBe("local-1");
     expect(mapped.harnessSessionId).toBe("harness-1");
     expect(mapped.status).toBe("reconnecting");
-    expect(mapped.actuatorGeneration).toBe(2);
+    expect(mapped.driverGeneration).toBe(2);
+    // mt#4935
+    expect(mapped.harnessKind).toBe("claude-code");
+    expect(mapped.transportId).toBe(DEFAULT_TRANSPORT_ID);
+    expect(mapped.harnessConversationId).toBe("harness-1");
+    expect(mapped.authMode).toBe("subscription");
   });
 });
 
@@ -240,7 +277,7 @@ describe("getDrivenSessionRecord", () => {
       unrecoverableReason: null,
       pid: null,
       pidCmdline: null,
-      actuatorGeneration: 1,
+      driverGeneration: 1,
       startedAt: new Date("2026-07-22T18:00:00.000Z"),
       updatedAt: new Date("2026-07-22T18:00:00.000Z"),
     };
@@ -283,7 +320,7 @@ describe("listNonTerminalDrivenSessions", () => {
         unrecoverableReason: null,
         pid: null,
         pidCmdline: null,
-        actuatorGeneration: 1,
+        driverGeneration: 1,
         startedAt: new Date(),
         updatedAt: new Date(),
       },
@@ -298,7 +335,7 @@ describe("listNonTerminalDrivenSessions", () => {
         unrecoverableReason: null,
         pid: 42,
         pidCmdline: "claude -p",
-        actuatorGeneration: 0,
+        driverGeneration: 0,
         startedAt: new Date(),
         updatedAt: new Date(),
       },

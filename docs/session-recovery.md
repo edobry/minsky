@@ -34,8 +34,8 @@ abandoned record and start over**. Only when neither applies is there genuinely 
 If you see:
 
 ```
-Nothing to recover for mt#1234: there is no session record for it AND no remote branch
-'task/mt-1234' on https://github.com/...
+Nothing to recover for mt#NNNN: there is no session record for it AND no remote branch
+'task/mt-NNNN' on https://github.com/...
 ```
 
 the likeliest explanation is that the task **is already done**. Post-merge cleanup deletes the
@@ -45,13 +45,13 @@ shape of a merged task, not a fault.
 Check before treating it as a problem:
 
 ```
-minsky tasks status get mt#1234        # DONE means merged; stop here
+minsky tasks status get mt#NNNN        # DONE means merged; stop here
 ```
 
 To start genuinely new work on the task instead, drop the flag:
 
 ```
-minsky session start --task mt#1234
+minsky session start --task mt#NNNN
 ```
 
 ## Behavior notes
@@ -68,8 +68,19 @@ minsky session start --task mt#1234
 - **A failed fetch or checkout is an error.** Recovery never silently falls back to branching off
   main; the half-built session and its directory are removed and the error surfaces.
 
+## Starting from inside a session workspace
+
+`minsky session start` on the CLI refuses with "Cannot start session from within another session"
+when your shell is inside a session workspace. `cd` to the main checkout and run it again.
+
+The `session_start` MCP tool, and `tasks_dispatch`, do **not** make that check. The MCP server is
+a long-lived process: its own working directory and inherited `PWD` describe where it was last
+(re)started, not where the calling agent is, and the agent's location never reaches the server. A
+check against the server's own location refused calls from agents that were not in any session.
+So over MCP, starting a session for the right task is the caller's responsibility — the server
+cannot tell whether the request came from inside another workspace.
+
 ## Related
 
 - `docs/session-workspace-tools.md` — the session file-access tools.
-- mt#3166 (this contract), mt#2895 (the abandoned-CREATED-state case), mt#3106 (routing the
-  recover-path delete through the guarded delete — tracked separately).
+- Not handled yet: routing the recover-path delete through the guarded delete.

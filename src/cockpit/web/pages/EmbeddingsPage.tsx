@@ -1,10 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { cn } from "../lib/utils";
 import { useState } from "react";
+import { formatRelative } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Types — mirrors server-side shapes
@@ -74,21 +76,6 @@ async function triggerReindex(consumer: string): Promise<{ success: boolean; mes
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
 
 function statusColor(status: EmbeddingsHealthSummary["status"]): string {
   switch (status) {
@@ -209,9 +196,7 @@ function CoverageTable({
                       <span className="ml-1.5 text-xs text-muted-foreground">(standalone)</span>
                     )}
                     {c.queryFailed && (
-                      <span className="ml-1.5 text-xs text-destructive">
-                        (query error)
-                      </span>
+                      <span className="ml-1.5 text-xs text-destructive">(query error)</span>
                     )}
                   </td>
                   <td className="py-2 text-right tabular-nums">{c.total}</td>
@@ -376,6 +361,12 @@ export function EmbeddingsPage() {
   return (
     <div className="p-4 max-w-5xl mx-auto w-full space-y-4">
       <h1 className="text-base font-semibold text-foreground">Embeddings Infrastructure</h1>
+      {/* Instance-level by design — the census decision lives in this file's
+          FRONTEND_SCOPE_ALLOWLIST entry (scope-census.ts), NOT here: the
+          literal marker phrase would double-declare and trip the census's
+          staleness check. The cue says so while a project filter is active
+          (mt#4773). */}
+      <InstanceScopeCue className="mt-1" />
 
       {overviewQuery.isLoading ? (
         <LoadingState message="Loading..." variant="page" />

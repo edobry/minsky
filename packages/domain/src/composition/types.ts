@@ -55,10 +55,17 @@ export interface AppServices {
   taskRoutingService: TaskRoutingService;
 
   /**
-   * MCP client capability registry — surfaces the active client's advertised
-   * capabilities (e.g., `elicitation`) to the Ask router. Defaults to a no-op
-   * registry when no MCP host is attached. Replaced at the MCP composition
-   * root by the per-connection-aware `MCPClientCapabilityRegistry` (mt#1457).
+   * Caller-agnostic fallback for client capabilities. In practice this stays at
+   * the no-op default: real host capabilities reach the Ask router per REQUEST,
+   * as `CommandExecutionContext.callerCapabilities`, not through this key.
+   *
+   * mt#4451: this doc previously called the MCP composition root's override
+   * "per-connection-aware", and the MCP root did replace this key with it. It
+   * was not per-connection — it answered for every registered connection at
+   * once, which under ADR-038's shared daemon meant one client's capabilities
+   * decided routing for asks filed by all the others. That override is gone;
+   * anything reading this key now gets a caller-agnostic answer, which is the
+   * safe one for a caller whose connection cannot be resolved.
    */
   clientCapabilityRegistry: ClientCapabilityRegistry;
 }
@@ -115,4 +122,15 @@ export interface AppContainerInterface {
    * Called during application shutdown (e.g., CLI exit, MCP server stop).
    */
   close(): Promise<void>;
+
+  /**
+   * Run `listener` each time `key` recovers from a degraded boot: a background
+   * retry replaced its substitute with a real instance and the keys registered
+   * after it were rebuilt. For code outside the container that captured the
+   * degraded value once. Returns an unsubscribe function. Optional: a test
+   * double without it simply never reports recovery.
+   */
+  onRecovered?(key: ServiceKey, listener: () => void | Promise<void>): () => void;
+  /** True while `key` is live but its dependents are still being rebuilt (mt#5325). */
+  isRecovering?(key: ServiceKey): boolean;
 }

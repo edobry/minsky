@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted (2026-07-07). D3's override-var consolidation re-confirmed 2026-08-20 (ask#9323); Phase 7's
-execution is owned by mt#4428. The measured population and the rest of the decision live in D3's
+Accepted (2026-07-07). D3's override-var consolidation re-confirmed 2026-08-20; Phase 7's
+execution is separate, tracked work. The measured population and the rest of the decision live in D3's
 status note — deliberately not restated here, because that number moves and two copies drift.
 
 ## Context
@@ -39,11 +39,9 @@ processes spawn** — `auto-session-title`, `inject-current-time`, `inject-git-s
 `pre-narration-detector`, `causal-premise-detector`, `code-mechanism-assertion-detector`,
 `ask-routing-deferral-detector`, `calibration-review-cadence-detector`. Their configured
 `timeout` values sum to **115 seconds** — the worst-case cumulative budget if execution ever
-serializes or backpressures (the mt#2618 spec's "13 spawns / 105s" figure predates the 14th
-hook, `calibration-review-cadence-detector`, landing; the number has grown monotonically with
-every new detector). A single `mcp__minsky__session_pr_merge` call triggers 4 PreToolUse
+serializes or backpressures (the number grows with every new detector). A single `mcp__minsky__session_pr_merge` call triggers 4 PreToolUse
 hooks whose timeouts sum to **150 seconds**, several of which independently call `gh pr list`
-/ `gh api` for overlapping PR data — the exact redundancy mt#2617 (shared PR-fetch) exists to
+/ `gh api` for overlapping PR data — the exact redundancy a shared PR-fetch exists to
 remove.
 
 Anthropic's own hooks documentation states matched hooks within one matcher run in parallel
@@ -95,8 +93,7 @@ A structured grep across `.claude/hooks/*.ts` (27 vars), `src/hooks/*.ts` (7 var
 overlapping with the harness-hook set), and the `HOOK_ONLY_ENV_VARS` registry in
 `packages/domain/src/configuration/sources/environment.ts` (3 additional vars registered for
 non-hook, domain-level guards outside both directories) totals **34 distinct
-`MINSKY_SKIP_*`/`MINSKY_ACK_*`/`MINSKY_FORCE_*` env vars** — matching the count in this task's
-originating spec. Each is independently registered (per the mt#1788
+`MINSKY_SKIP_*`/`MINSKY_ACK_*`/`MINSKY_FORCE_*` env vars**. Each is independently registered (per the
 `custom/no-unregistered-minsky-env-var` ESLint rule), independently parsed, and independently
 audit-logged with a slightly different message format. 27 of the 34 belong to the Claude Code
 harness-hook family this ADR targets directly; 7 belong to the already-consolidated
@@ -107,128 +104,108 @@ later.
 
 ### Three unresolved gaps folded into this task (2026-07-07 scope addition)
 
-During the mt#2607 burndown (18 tasks merged same-day via parallel implementer-subagent
-dispatch), two dispatched subagents (mt#2612 → PR #1792, mt#2615 → PR #1795) executed
-`session_pr_merge` despite explicit no-merge instructions in their dispatch prompts. Both
-outcomes were sound (reviewer-`APPROVE`, CI green) — but the _mechanism_ that would have
-prevented an unsound one doesn't exist: `.claude/hooks/block-subagent-bypass-merge.ts`
-matches only `Bash` / `mcp__minsky__session_exec` commands containing `gh api PUT
-.../pulls/N/merge` — it does not match `mcp__minsky__session_pr_merge` at all (verified: no
-`PreToolUse` matcher entry in `.claude/settings.json` targets `session_pr_merge` with an
-`agent_id` check; the 4 hooks that DO match `session_pr_merge`
+Two gaps in guard coverage motivate the dispatcher's framework services.
+
+**Gap 1: instruction-only merge policy cannot enforce authorization.** A dispatch prompt's "do NOT
+merge the PR" is the only control on a subagent calling `session_pr_merge`, and no hook checks
+the caller's `agent_id`. `.claude/hooks/block-subagent-bypass-merge.ts` matches only `Bash` /
+`mcp__minsky__session_exec` commands containing `gh api PUT .../pulls/N/merge`; it does not match
+`mcp__minsky__session_pr_merge` at all. The 4 hooks that DO match `session_pr_merge`
 (`require-review-before-merge`, `require-execution-evidence-before-merge`,
-`require-deploy-verification-before-merge`, `block-out-of-band-merge`) check PR-review-state
-and PR-body content, never the caller's `agent_id`). Instruction-tier compliance ("do NOT
-merge the PR" in the dispatch prompt) was the _only_ control, and it failed 2 of 6 times that
-session (~33%). Separately, mt#2637 (fixed, PR #1806) found `check-task-spec-read.ts` resolved
-the wrong `transcript_path` for background-Agent-dispatched subagents — their hook input's
-`transcript_path` points at the _parent_ session's top-level transcript, not their own
-per-agent file at `<session>/subagents/agent-<agentId>.jsonl` — producing false-positive
-blocks. The fix (`resolveTranscriptCandidates()` in `.claude/hooks/transcript.ts`) is a
-one-off patch to one guard; the same naive-transcript-path bug class is latent in every other
-guard that reads `transcript_path` directly.
+`require-deploy-verification-before-merge`, `block-out-of-band-merge`) check PR review state and
+PR-body content, never the caller. Observed instruction-tier failure rate: 2 of 6 dispatches (the
+resulting merges were sound, but no mechanism would have stopped an unsound one).
 
-### Composability constraint: the hooks-compile-pipeline redo (mt#2304)
+**Gap 2: a background subagent's hook-input `transcript_path` is not its own transcript.** It
+points at the _parent_ session's top-level transcript, not the subagent's per-agent file at
+`<session>/subagents/agent-<agentId>.jsonl`, so a guard that reads `transcript_path` directly
+(`check-task-spec-read.ts` was the observed case) produces false-positive blocks.
+`resolveTranscriptCandidates()` in `.claude/hooks/transcript.ts` fixes it for one guard; the same
+naive-transcript-path bug class is latent in every other guard that reads `transcript_path`
+directly.
 
-`.claude/hooks/*.ts` are hand-authored today with no Minsky-native canonical source — the one
-asymmetry against skills (`.minsky/skills/` → `.claude/skills/`), rules (`.minsky/rules/` →
-`.claude/rules/` + `CLAUDE.md`), and agents (`.minsky/agents/` → `.claude/agents/`), all of
-which compile via the unified `compile` pipeline (ADR-016 / mt#2280,
-`packages/domain/src/compile/`). mt#2304 closes that asymmetry: `.minsky/hooks/` becomes the
-canonical source, compiled to `.claude/hooks/` outputs (shebang + `// Generated by minsky
-compile` banner + `chmod 0755`), via a new `claude-hooks` compile target mirroring the
-existing `claude-skills`/`claude-agents` targets. mt#2304's PR #1562 was closed as stale
-2026-07-07 (3-week-old branch, main restructured underneath it by this same burndown); a fresh
-implementation on current `main` is imminent, salvaging the reviewed
-`packages/domain/src/compile/targets/claude-hooks.ts` compile-target code and
-`.minsky/hooks/SPEC.md`. **This ADR's dispatcher/registry design must compose with, not
-compete against, that redo** — see Decision 1's "self-contained" constraint and the Migration
-Plan's Phase 1 sequencing.
+### Composability constraint: the hooks-compile-pipeline redo
 
-### Adjacent-but-distinct prior art: the mt#1035 detector framework
+`.minsky/hooks/` is the canonical source for guard hooks, compiled to `.claude/hooks/` outputs
+(shebang + `// Generated by minsky compile` banner + `chmod 0755`) via the `claude-hooks` compile
+target (`packages/domain/src/compile/targets/claude-hooks.ts`), mirroring the `claude-skills` /
+`claude-agents` targets. This closes the asymmetry against skills (`.minsky/skills/` →
+`.claude/skills/`), rules (`.minsky/rules/` → `.claude/rules/` + `CLAUDE.md`), and agents
+(`.minsky/agents/` → `.claude/agents/`), all of which compile via the unified `compile` pipeline
+(ADR-016, `packages/domain/src/compile/`). **This ADR's dispatcher/registry design composes with,
+not competes against, that pipeline** — see Decision 1's constraint on the framework's location and
+the Migration Plan's Phase 1 sequencing.
 
-`packages/domain/src/detectors/` (mt#1035, mt#1543) already defines a `Detector` interface,
+### Adjacent-but-distinct prior art: the detector framework
+
+`packages/domain/src/detectors/` already defines a `Detector` interface,
 `DetectionContext`, and a dismissal store — but it is the **attention-allocation / System 3\***
 framework, consumed by the MCP server process itself to route findings into the Asks
 subsystem (`signalToAskIntent`). It is architecturally distinct from what this ADR addresses:
 Claude Code **harness lifecycle hooks** run as separate OS processes spawned by the Claude
-Code client, outside the MCP server's process, and must remain **self-contained with no
-imports from `packages/domain/`** (`.claude/hooks/SPEC.md`: "They are self-contained — no
-imports from `src/` — so they work even when the main codebase has type errors").
-**[SUPERSEDED 2026-08-20 by the amendment directly below — both the requirement and its
-"type errors" rationale. Do not read this sentence on its own.]** This ADR's
-dispatcher framework preserves that invariant — it lives inside the hooks tree
-(`.minsky/hooks/framework/` → `.claude/hooks/framework/`), not in `packages/domain/`. A future
-convergence between the two "detector" concepts is plausible but explicitly out of scope here.
+Code client, outside the MCP server's process. A future convergence between the two "detector"
+concepts is plausible and in scope of the detector-convergence work, not of this ADR's dispatcher
+decision.
 
-> **Amendment (2026-08-20, mt#4373) — the self-containment invariant is RETIRED, and the reason
-> above was wrong.** The convergence this paragraph parks as "plausible but explicitly out of scope"
-> is now IN scope, under mt#4368. Authority: a principal decision taken 2026-08-20, selecting
-> "Import freely; retire the invariant" from a routed option set. Hook modules may import
-> `packages/domain`. Two things this does NOT change are stated at the end of this amendment.
->
-> **The stated reason does not survive contact with the runtime.** "So they work even when the main
-> codebase has type errors" is not a real failure mode. Hooks run under Bun, which strips TypeScript
-> types at import and never type-checks, so a hook importing a type-broken domain module loads and
-> runs normally. Reproduced 2026-08-20 with both directions observed:
->
-> ```
-> $ bun node_modules/typescript/bin/tsc --noEmit --strict typebroken.ts
-> typebroken.ts(2,14): error TS2322: Type 'string' is not assignable to type 'number'.
->
-> $ bun importer.ts
-> imported OK; decide('deny') = true | broken = this is not a number
-> bun exit code: 0
-> ```
->
-> The control establishes the module really is type-broken; the run establishes that an importer
-> loads it, calls its exported function, gets the right answer, and prints the type-violating value
-> along the way. The sentence was inherited verbatim from a `.claude/hooks/SPEC.md` that no longer
-> exists, and repeated for a year without being tested.
->
-> **What actually breaks an importing hook** is narrower, and this repo has hit every case.
-> `.minsky/hooks/domain-bootstrap.ts` (mt#3019) documents two: importing
-> `packages/domain/src/persistence/factory` throws _"tsyringe requires a reflect polyfill"_ **at
-> module load** unless `reflect-metadata` was imported first — outside
-> `resolvePersistenceProvider`'s try/catch, so it never degrades to the documented `null` return;
-> and `PersistenceService.initialize()` throws _"Configuration not initialized"_ unless the
-> process-global config system was initialized — inside that try, so it DOES degrade to `null` and
-> reads as "DB unavailable". The third is module resolution: a relative import reaching a tree that
-> is not present.
->
-> **The cost signature is silence, not breakage**, which is why this class is worth naming precisely.
-> `record-subagent-invocation.ts` was missing both bootstrap layers for the entire life of the
-> `subagent_invocations` table — 62 rows written 2026-07-08 to 2026-07-22, none carrying a
-> hook-written column — and a 2s connect-timeout override sitting under a measured 2.3–2.6s socket
-> floor made every DB-backed hook resolve a null provider and fail open, deterministically, for
-> weeks (mt#3879). The dispatcher's own fail-open-on-throw (mt#2597) is what converts each of these
-> into a quiet non-blocking guard rather than a visible error.
->
-> **ADR-026 narrows the hazard to a small subset.** Its two-tier convention puts stateful services
-> holding a lifecycle on tsyringe (tier 1) and "leaf / stateless domain functions" on an explicit
-> required `deps` parameter with "no container involvement, no decorators" (tier 2). A guard
-> decision function is tier 2, and the detectors already in `packages/domain/src/detectors/` follow
-> it — `flakiness-attribution.ts` and `negative-existence-claim.ts` have zero imports; only the two
-> `*-factory.ts` modules touch DI. A tier-2 extraction carries no import-time side effect at all.
-> The bootstrap obligation binds only on guards that reach persistence: 14 modules when ADR-041
-> §Question 4 enumerated them (2026-08-14), 20 on 2026-08-20. Re-measure rather than quoting.
->
-> **Two things this amendment does NOT retire:**
->
-> 1. **The tier-2 observability baseline.** `.minsky/hooks/SPEC.md` requires
->    `record-conversation-run-state.ts`, `transcript-ingest-on-session-end.ts` and their contract
->    module `types.ts` to keep a transitive import closure of node stdlib + same-directory files
->    only — not even `@minsky/shared`. That set is what `minsky init` provisions for OTHER projects
->    (`packages/domain/src/setup/hook-provisioning.ts`), and it runs from an arbitrary install path
->    where no `packages/domain` resolves. It is a module-resolution fact, not a convention, and
->    `self-containment.test.ts` enforces it — including a test that executes the baseline "in a bare
->    directory with no `packages/` sibling".
-> 2. **This ADR's D1 dispatcher decision**, which is about process topology, not imports.
->
-> Observation, not changed here: the paths this paragraph names —
-> `.minsky/hooks/framework/` → `.claude/hooks/framework/` — do not exist. The dispatcher and registry
-> live directly at `.minsky/hooks/dispatcher.ts` and `.minsky/hooks/registry*.ts`. A reader
-> following the path above finds nothing.
+**Hook modules may import `packages/domain`.** The invariant that hooks are self-contained, with no
+imports from `src/` or `packages/`, is retired by a principal decision (2026-08-20: "Import freely;
+retire the invariant"). The invariant's stated reason — "so they work even when the main codebase
+has type errors" — is not a real failure mode. Hooks run under Bun, which strips TypeScript
+types at import and never type-checks, so a hook importing a type-broken domain module loads and
+runs normally:
+
+```
+$ bun node_modules/typescript/bin/tsc --noEmit --strict typebroken.ts
+typebroken.ts(2,14): error TS2322: Type 'string' is not assignable to type 'number'.
+
+$ bun importer.ts
+imported OK; decide('deny') = true | broken = this is not a number
+bun exit code: 0
+```
+
+The control establishes the module really is type-broken; the run establishes that an importer
+loads it, calls its exported function, gets the right answer, and prints the type-violating value
+along the way.
+
+**What actually breaks an importing hook** is narrower. `.minsky/hooks/domain-bootstrap.ts`
+documents two: importing `packages/domain/src/persistence/factory` throws _"tsyringe requires a
+reflect polyfill"_ **at module load** unless `reflect-metadata` was imported first — outside
+`resolvePersistenceProvider`'s try/catch, so it never degrades to the documented `null` return;
+and `PersistenceService.initialize()` throws _"Configuration not initialized"_ unless the
+process-global config system was initialized — inside that try, so it DOES degrade to `null` and
+reads as "DB unavailable". The third is module resolution: a relative import reaching a tree that
+is not present.
+
+**The cost signature is silence, not breakage**, which is why this class is worth naming
+precisely. A hook missing both bootstrap layers writes `subagent_invocations` rows carrying no
+hook-written column, and a 2s connect-timeout override sitting under a measured 2.3–2.6s socket
+floor makes every DB-backed hook resolve a null provider and fail open, deterministically. The
+dispatcher's own fail-open-on-throw is what converts each of these into a quiet non-blocking guard
+rather than a visible error.
+
+**ADR-026 narrows the hazard to a small subset.** Its two-tier convention puts stateful services
+holding a lifecycle on tsyringe (tier 1) and "leaf / stateless domain functions" on an explicit
+required `deps` parameter with "no container involvement, no decorators" (tier 2). A guard
+decision function is tier 2, and the detectors already in `packages/domain/src/detectors/` follow
+it — `flakiness-attribution.ts` and `negative-existence-claim.ts` have zero imports; only the two
+`*-factory.ts` modules touch DI. A tier-2 extraction carries no import-time side effect at all.
+The bootstrap obligation binds only on guards that reach persistence: the count of such modules
+moves (14 in one enumeration, 20 in a later one), so re-measure rather than quoting.
+
+**Two things this decision does NOT retire:**
+
+1. **The tier-2 observability baseline.** `.minsky/hooks/SPEC.md` requires
+   `record-conversation-run-state.ts`, `transcript-ingest-on-session-end.ts` and their contract
+   module `types.ts` to keep a transitive import closure of node stdlib + same-directory files
+   only — not even `@minsky/shared`. That set is what `minsky init` provisions for OTHER projects
+   (`packages/domain/src/setup/hook-provisioning.ts`), and it runs from an arbitrary install path
+   where no `packages/domain` resolves. It is a module-resolution fact, not a convention, and
+   `self-containment.test.ts` enforces it — including a test that executes the baseline "in a bare
+   directory with no `packages/` sibling".
+2. **This ADR's D1 dispatcher decision**, which is about process topology, not imports.
+
+The dispatcher and registry live directly at `.minsky/hooks/dispatcher.ts` and
+`.minsky/hooks/registry*.ts`.
 
 ### Related decisions already made
 
@@ -257,11 +234,10 @@ step-by-step shape.
 
 **Output aggregation** (a concrete implementation constraint surfaced by researching Claude
 Code's hook contract): a hook's `stdout` must be exactly one JSON object. **This is enforced by
-Claude Code silently, and destructively (mt#3625): on PreToolUse, stdout carrying ANYTHING besides
+Claude Code silently, and destructively: on PreToolUse, stdout carrying ANYTHING besides
 that object causes the harness to discard the hook's ENTIRE output — the guard's `deny` never
-takes effect, the tool runs, and nothing is logged. Measured with controls (mt#3612 / PR #2573);
-the dispatcher violated it on its own audit paths for months. Guard diagnostics therefore go to
-STDERR, and the dispatcher deliberately exposes no general-purpose stdout writer beside the JSON
+takes effect, the tool runs, and nothing is logged. Measured with controls. Guard diagnostics
+therefore go to STDERR, and the dispatcher deliberately exposes no general-purpose stdout writer beside the JSON
 emitter.** For deny-capable
 events (`PreToolUse`), the dispatcher **short-circuits on the first `deny`** — preserving
 today's implicit "first hook's denial fires first" ordering (documented ad hoc in
@@ -271,9 +247,8 @@ injection-capable events (`UserPromptSubmit`, `PostToolUse`), the dispatcher **c
 every matched guard's `additionalContext` fragment (registry order, one guard's output per
 paragraph) into a single consolidated `HookOutput`.
 
-**Amendment (2026-08-03, mt#3612) — `updatedInput`, a third output shape.** The two rules above
-cover the only two shapes that existed when this ADR was accepted. Claude Code's PreToolUse
-contract carries a third: `hookSpecificOutput.updatedInput`, which REPLACES the tool's arguments
+**`updatedInput`, a third output shape.** The two rules above cover two output shapes. Claude
+Code's PreToolUse contract carries a third: `hookSpecificOutput.updatedInput`, which REPLACES the tool's arguments
 before it runs. Neither existing rule applies — "concatenate" is meaningless for a replacement
 value, and "first `deny` wins" is about short-circuiting, not about choosing among values. The
 rule, now explicit rather than implied:
@@ -284,20 +259,18 @@ rule, now explicit rather than implied:
   tool input, so merging would resurrect fields the first guard deliberately changed.
 
   The stderr choice is load-bearing, and it sharpens the "exactly one JSON object" constraint this
-  section already states. Measured live (mt#3612 / PR #2573): a PreToolUse hook emitting ONE
+  section already states. Measured live: a PreToolUse hook emitting ONE
   non-JSON line ahead of a well-formed JSON object had its **entire output discarded** — the tool
   ran with its original arguments. Controls: the identical hook with JSON-only stdout applied the
   rewrite; adding a single junk line, with everything else held constant, reverted it. So the
   constraint is not merely a convention for readability — violating it silently voids the hook's
   decision, with no error surfaced anywhere.
 
-  **Consequence for the paths that predate this amendment (mt#3625):** the dispatcher's override
-  audit line (`buildOverrideAuditLine`) and its `outcome.auditLines` pass-through both write to
-  STDOUT before any JSON is emitted. By the finding above, any dispatch in which one of those
-  fires AND a later guard emits a `deny` or `additionalContext` has that JSON discarded by Claude
-  Code — a silently dropped deny. That is a pre-existing defect surfaced by this amendment's
-  verification, not introduced by it; it is filed as mt#3625 rather than fixed here, since it
-  touches guard paths outside this task's scope.
+  **Consequence for the dispatcher's own audit paths:** the override audit line
+  (`buildOverrideAuditLine`) and the `outcome.auditLines` pass-through both write to STDERR; the
+  dispatcher's only stdout writer is the JSON emitter. Were either to write to stdout before the
+  JSON, any dispatch in which one of them fires AND a later guard emits a `deny` or
+  `additionalContext` would have that JSON discarded by Claude Code — a silently dropped deny.
 
 - **Registry order, not last-write-wins.** This deliberately does NOT follow `sessionTitle`
   (Phase 2b), which is last-write-wins. That rule is documented in `GuardOutcome` as moot — only
@@ -306,7 +279,7 @@ rule, now explicit rather than implied:
   declares.
 - **A `deny` beats a rewrite.** A guard returning both gets the deny; the tool never runs, so its
   arguments are irrelevant. This follows from the short-circuit above rather than adding to it —
-  it is stated here because it was previously only an accident of statement order in the loop.
+  it is stated here so it is not left as an accident of statement order in the loop.
 - **Absent when unset.** When no guard returns the field, the key is omitted from the emitted JSON
   entirely — not emitted as `null` or `{}`.
 - **Not silently dropped off-event.** Claude Code honors `updatedInput` on PreToolUse only. The
@@ -316,24 +289,16 @@ rule, now explicit rather than implied:
 
 Evidential note: the vendor contract for this field is documented, and the installed Claude Code
 2.1.220 bundle's own embedded hook documentation lists it under `hookSpecificOutput` as "Modified
-tool input (PreToolUse only)". mt#3612 additionally verifies the end-to-end behaviour live rather
+tool input (PreToolUse only)". The end-to-end behaviour was also verified live rather
 than resting on either document.
 
-**Self-contained constraint preserved.** The dispatcher and its shared framework services
-(D2–D6) live inside the hooks tree — `.minsky/hooks/framework/` (compiled to
-`.claude/hooks/framework/` per mt#2304) — never imported from `packages/domain/`. This
-preserves the documented invariant that hooks keep working even when the main codebase has
-type errors. **[The invariant and this "type errors" rationale are SUPERSEDED 2026-08-20 —
-see the amendment directly below. The dispatcher-topology decision itself stands.]**
+**Framework location.** The dispatcher and its shared framework services
+(D2–D6) live inside the hooks tree — `.minsky/hooks/` (compiled to `.claude/hooks/` via the
+`claude-hooks` target) — rather than in `packages/domain/`; hook modules may nonetheless import
+`packages/domain` (see §Context → "Adjacent-but-distinct prior art"). D1's decision is a claim about
+process topology, not about imports: one dispatcher process per lifecycle event.
 Individual guard modules remain plain exported functions, unit-testable exactly
 as today.
-
-> **Amendment (2026-08-20, mt#4373).** The invariant this paragraph preserves is RETIRED, and its
-> stated reason — type errors — was never a real failure mode; see the amendment under §Context
-> → "Adjacent-but-distinct prior art" for the reproduction and for what actually breaks an
-> importing hook. **D1's own decision is unaffected**: one dispatcher process per lifecycle event
-> is a claim about process topology, not about imports, and it stands. What changes is only that a
-> guard module reached through it may now import `packages/domain`.
 
 **Async carve-out.** Genuinely fire-and-forget work that must not block the dispatcher's
 budget (`transcript-ingest-on-session-end.ts`'s `minsky transcripts ingest` subprocess,
@@ -359,10 +324,9 @@ interface GuardRegistration {
 }
 ```
 
-**Note added 2026-08-21 (mt#3757) — `timeoutMs` is now ENFORCED, and not as a flat cut.**
-This ADR declared the field as a per-guard budget; until mt#3757 the dispatcher loop read
-it nowhere and a single hung guard rode to the host cap, losing every already-computed
-verdict silently. The enforced deadline is **slack-aware and host-bounded**:
+**`timeoutMs` is ENFORCED, and not as a flat cut.**
+This ADR declares the field as a per-guard budget; an unenforced budget lets a single hung guard
+ride to the host cap, losing every already-computed verdict silently. The enforced deadline is **slack-aware and host-bounded**:
 `min(declared + unspent budget from earlier guards on this event, the event's remaining
 host budget)`. A flat cut at the declared value was measured against 730,951 fire-log
 records and rejected — ten of 56 registered guards already exceed their declaration in
@@ -391,56 +355,47 @@ function checkOverride(guardName: string, env = process.env): OverrideResult;
 ```
 
 — in the framework parses the var, checks membership, and emits **one** consistent audit-log
-line format: `[dispatcher:<event>] OVERRIDE: guard=<name> session=<id> ts=<iso>` (matching the
-existing audit-line convention so it stays a non-JSON stdout line Claude Code's hook-output
-parser ignores, per the sibling-hook convention already documented in CLAUDE.md). During a
+line format: `[dispatcher:<event>] OVERRIDE: guard=<name> session=<id> ts=<iso>`, written to
+**stderr** (never stdout: any non-JSON stdout line voids the hook's whole output, per D1). During a
 deprecation window, the framework **also** recognizes each legacy var name (a lookup table
 mapping `MINSKY_SKIP_CALIBRATION_CADENCE` → `calibration-review-cadence-detector`, etc.) and
 emits a one-line "migrate to `MINSKY_HOOK_OVERRIDE=<name>`" deprecation notice on use; legacy
-vars are removed once the deprecation window closes (Migration Plan, Phase 6). This directly
-reduces the `custom/no-unregistered-minsky-env-var` (mt#1788) registration surface from 34
+vars are removed once the deprecation window closes (Migration Plan, Phase 7). This directly
+reduces the `custom/no-unregistered-minsky-env-var` registration surface from 34
 entries to 1, and — because `checkOverride()` is a framework service, not a per-guard
 function — also fixes the redundant-truthy-parser problem inside the already-consolidated
 `src/hooks/pre-commit.ts` (D3 has payoff independent of the process-model migration).
 
 `checkOverride()` later grows a second, complementary channel — an optional `scope` parameter
-that additionally consults a mid-session-reachable grant file — see D8 below (Phase-7 adjunct,
-mt#2658).
+that additionally consults a mid-session-reachable grant file — see D8 below (Phase-7 adjunct).
 
-#### D3 status — re-confirmed 2026-08-20, execution owned by mt#4428
+#### D3 status — re-confirmed 2026-08-20, execution owned by a separate task
 
-Half of D3 shipped: `MINSKY_HOOK_OVERRIDE` exists, is registered, is honored by
+Half of D3 is in place: `MINSKY_HOOK_OVERRIDE` exists, is registered, is honored by
 `.minsky/hooks/dispatcher.ts`, and is documented in `hook-files.mdc`. The other half — retiring the
-bespoke per-guard vars (Phase 7 below) — had no owning task, and practice ran the other way: every
-guard shipped since acceptance minted a new bespoke var.
+bespoke per-guard vars (Phase 7 below) — is not handled yet, and without a ratchet each new guard
+mints another bespoke var.
 
-**Measured population of `operator-override` entries in `HOOK_ONLY_ENV_VAR_CATEGORIES`:**
+**Population of `operator-override` entries in `HOOK_ONLY_ENV_VAR_CATEGORIES`:** 34 when this ADR
+was accepted, 99 at the latest measurement (2026-08-22) — roughly triple the surface D3 exists to
+collapse to 1.
 
-| date                               | count  |
-| ---------------------------------- | ------ |
-| 2026-07-07 (this ADR's acceptance) | 34     |
-| 2026-08-17                         | 91     |
-| 2026-08-19                         | 93     |
-| 2026-08-22                         | **99** |
+**The decision was put to the operator and answered 2026-08-20: "Consolidate to one
+variable."** D3 stands as written and Phase 7's override-var retirement is to be executed; a
+separate task owns it, including a ratchet that fails the build when a new `operator-override`
+entry appears, so the count cannot resume growing after the migration.
 
-The surface D3 exists to collapse to 1 has roughly tripled, +6 of that in three days.
-
-**The decision was put to the operator as ask#9323 (mt#4292) and answered 2026-08-20:
-"Consolidate to one variable."** D3 stands as written and Phase 7's override-var retirement is to be
-executed; **mt#4428 owns it**, including a ratchet that fails the build when a new
-`operator-override` entry appears, so the count cannot resume growing after the migration.
-
-Two things that decided it, neither of which was in D3 or D8 when they were written:
+Two things decided it:
 
 - The accepted RFC **"Thin hooks — guard logic moves into the local daemon"** (2026-08-11) keeps the
   per-invocation hook as a thin relay whose jobs include forwarding _"the override environment and
   grant context the daemon cannot see"_. Once that lands, the override surface must be marshalled
   across a process boundary on every gated call — one well-known variable, versus enumerating 99
-  names or shipping the whole environment. D3's own stated payoff (shrinking the mt#1788
+  names or shipping the whole environment. D3's own stated payoff (shrinking the
   registration surface) is housekeeping; this is a structural cost that scales with the population.
-- Consolidating shrinks mt#3065's blast radius — the `.env.local` path that silently grants any
-  `MINSKY_SKIP_*`/`MINSKY_FORCE_*` — from 99 names to one. That does not settle mt#3065's own
-  question about whether the path should have that breadth at all.
+- Consolidating shrinks the blast radius of the `.env.local` path that silently grants any
+  `MINSKY_SKIP_*`/`MINSKY_FORCE_*` from 99 names to one. That does not settle the separate question
+  of whether the path should have that breadth at all.
 
 This changes nothing about D8: the grant file remains the separate agent-reachable mid-session
 channel, and Phase 7 retires the bespoke names, not the env-var channel.
@@ -450,19 +405,49 @@ channel, and Phase 7 retires the bespoke names, not the env-var channel.
 One function, `logCalibrationRecord(guardName: string, record: CalibrationRecord)`, replaces
 the 6 independently hand-rolled `appendCalibrationRecord()` implementations. Records land in a
 **shared schema** — `{ timestamp, session_id, guard, matched, matchedPhrases?,
-hadSameTurnVerification?, ...guardSpecificPayload }` — written to
-`.minsky/calibration/<guard-name>.jsonl` (one file per guard, preserving the existing
-per-guard file boundary the mt#2619 `calibration-review-cadence-detector` /
-`CALIBRATION_LOG_REGISTRY` (`src/domain/calibration/calibration-sweep.ts`) already expects) OR
-optionally a single `.minsky/calibration.jsonl` with `guard` as a discriminator column — the
-Phase 1 implementation task decides based on which shape keeps `CALIBRATION_LOG_REGISTRY`
-simplest. Either way, the **schema** becomes shared and the **registration** (which guards log
+hadSameTurnVerification?, ...guardSpecificPayload }` — one file per guard, preserving the existing
+per-guard file boundary the `calibration-review-cadence-detector` /
+`CALIBRATION_LOG_REGISTRY` (`src/domain/calibration/calibration-sweep.ts`) already expects (the
+file's location is given below). The **schema** becomes shared and the **registration** (which guards log
 calibration, and their diversity-signal field) is derivable from D2's registry rather than
 hardcoded per-log in `calibration-sweep.ts` as it is today.
 
+**Location.** Calibration and evaluation records live in the **state dir, project-keyed**, not in
+any repo working tree: `calibrationLogPath` / `evaluationLogPath` (`.minsky/hooks/dispatcher.ts`)
+resolve under `getMinskyStateDir()` (`~/.local/state/minsky/`, overridable via
+`MINSKY_STATE_DIR`), nested under `projects/<key>/` where `<key>` is a stable hash of the repo
+root — so records from different Minsky-managed repos on one machine never collide in a shared
+file. A repo-rooted location (`.minsky/calibration/<guard-name>.jsonl`, or per-guard
+`.minsky/<guard-name>-calibration.jsonl`) would put these files into **every Minsky-managed
+project's working tree**, where only this repo's own `.gitignore` would ignore them — a landmine
+for every other managed project. Accordingly nothing writes into any working tree for this
+family, and the `.gitignore` patterns `**/.minsky/*-calibration.jsonl` /
+`**/.minsky/*-evaluations.jsonl` are retired rather than left as dead denylist. See
+`docs/architecture/guard-calibration-stream-inventory.md` for the per-stream location column and
+`packages/domain/src/guard-events/stream-sources.ts` (the `"state-dir"` location every stream
+declares) for the mechanism.
+
+The one stream outside the calibration/evaluation family, `subagent-model-mismatch`
+(`family: "special"`, written by `.minsky/hooks/verify-subagent-model.ts`), is also state-dir and
+**flat**, alongside `fire-log` and `guard-health-log`, rather than project-keyed: `project_id` is
+resolved from each record's `session_id` by `attachProjectIds`
+(`packages/domain/src/guard-events/ingest-service.ts`) and never from the file path, so
+project-keying buys no attribution the row does not already carry.
+
+**The `"repo"` member of `GuardEventStreamLocation` does not exist.** Declaring a repo-rooted
+stream is a TYPE ERROR — this ADR's invariant is enforced by the compiler rather than by a
+periodic sweep, which matters because a directory-scoped sweep repeatedly missed "one more
+writer".
+
+The **schema** and **registration** decisions this section makes are independent of the
+filesystem location. What reads these records (the file-based `CALIBRATION_LOG_REGISTRY` sweep vs.
+a future `guard_events` DB read) is out of scope here; one known reader
+(`src/adapters/shared/commands/calibration.ts`) still resolves a pre-state-dir path and is not
+handled yet.
+
 ### D5 — Subagent merge policy: default-deny with an explicit, auditable capability grant
 
-Of the three options the spec poses — (a) blanket `agent_id`-non-empty deny, (b) unconditional
+Of three options — (a) blanket `agent_id`-non-empty deny, (b) unconditional
 allow when review+CI are green, (c) a per-dispatch capability flag — **this ADR decides (c),
 default-deny**, not a reflexive (a):
 
@@ -471,7 +456,7 @@ default-deny**, not a reflexive (a):
   `agent_id` is present AND no live capability grant matches. This preserves the _already-
   documented_ policy (`/implement-task` §9 "Subagent carve-out": subagents stop at PR
   creation; the main agent drives convergence) as a **structural** guarantee instead of an
-  instruction-only one — closing the exact gap the 2-of-6 failures exposed.
+  instruction-only one — closing the exact gap the 2 of 6 observed failures exposed.
 - **Escape valve: an explicit, TTL-bound capability grant.** A lightweight MCP tool call
   (Phase 3 implementation detail: either a new `session_dispatch_authorize_merge` tool, or an
   option folded into `session_generate_prompt`) that the **dispatching** agent — main, or an
@@ -486,10 +471,10 @@ default-deny**, not a reflexive (a):
   collision an orchestrator watching in aggregate would have caught (the exact class
   `parallel-work-guard.ts` exists to catch, at `session_start`/`tasks_create` time — merge
   time has no equivalent check today). Blanket allow removes the one checkpoint before an
-  **irreversible** action: merge auto-sets the task to DONE (per the mt#2511/mt#2515
-  task-hijack-guard family's explicit framing, "auto-DONE is irreversible").
-- **Why not reflexive (a) with no escape valve:** it would regress the exact throughput the
-  mt#2607 burndown demonstrated — 18 tasks merged same-day via parallel implementer dispatch —
+  **irreversible** action: merge auto-sets the task to DONE (per the task-hijack-guard family's
+  explicit framing, "auto-DONE is irreversible").
+- **Why not reflexive (a) with no escape valve:** it would regress the throughput a parallel-implementer burndown
+  demonstrates (18 tasks merged in one day)
   by funneling every merge back through the main agent's own bounded tool budget, making the
   orchestrator a serialization bottleneck for work it had already scoped as independent and
   low-risk. (c)'s grant is strictly _safer_ than (b) — nothing about it weakens
@@ -501,8 +486,8 @@ it — see Migration Plan Phase 3.
 
 ### D6 — Framework-level input plumbing: transcript resolution at the dispatcher boundary
 
-Institutionalize the mt#2637 fix (`resolveTranscriptCandidates()` in
-`.claude/hooks/transcript.ts`, shipped PR #1806) as a **framework guarantee**, not a per-guard
+Institutionalize the `resolveTranscriptCandidates()` fix (in
+`.claude/hooks/transcript.ts`) as a **framework guarantee**, not a per-guard
 opt-in. The dispatcher resolves the full set of transcript candidates **once**, before
 invoking any guard — using `resolveTranscriptCandidates(transcript_path, agent_id)` to cover
 both the main-thread case and the background-subagent case (parent transcript +
@@ -514,8 +499,8 @@ themselves** — they receive already-resolved inputs as function parameters. Th
 entire **class** of "guard written against `transcript_path` naively, breaks for
 background-dispatched subagents" bugs at the framework boundary, rather than requiring each of
 the ~14 `UserPromptSubmit`-plus-`check-task-spec-read` guards to remember to call the helper
-correctly (mt#2637 was one instance; the bug class was latent in every other transcript-reading
-guard until this ADR's dispatcher lands). The same principle extends to `readHostCap()` — today
+correctly (the `check-task-spec-read` false positive was one instance; the bug class is latent in every
+transcript-reading guard that resolves the path itself). The same principle extends to `readHostCap()` — today
 each of 14 processes independently re-reads and re-parses `.claude/settings.json`; the
 dispatcher reads it once per event and derives per-guard sub-budgets from `deriveBudgets()`.
 
@@ -558,23 +543,21 @@ registry entry itself, reviewed against a lint for schema completeness, is the a
 "a new `.ts` file plus a new `settings.json` block plus a new env var" stops being a unit of
 friction that makes people hesitate (correctly or not) to add a check.
 
-### D8 — Guard-override reachability: file-based grant channel (Phase-7 adjunct, mt#2658)
+### D8 — Guard-override reachability: file-based grant channel (Phase-7 adjunct)
 
 Every guard override today — including D3's own unified `MINSKY_HOOK_OVERRIDE` — is an
 environment variable read by the hook subprocess, which inherits the **harness's launch-time
 env**. An agent mid-session structurally cannot self-serve any such override for
 MCP-tool-matched guards: setting the var via a `Bash` call does not propagate to the sibling
-harness subprocess the guard hook actually runs in. This was hit twice on 2026-07-07 —
-`MINSKY_FORCE_DUPLICATE_OK` unreachable when the duplicate-child matcher false-positived on
-generic shared tokens ("dispatcher", "phase") during this very ADR's own child-task filing
-(the workaround at the time was retitling the child to dodge the heuristic — the exact
-anti-pattern `feedback_use_sanctioned_cli_override_for_mcp_scoped_guards_dont_retitle_to_dodge`
-warns against), and mt#2637's spec independently documenting the same unreachability for
-`MINSKY_SKIP_SPEC_READ_CHECK`.
+harness subprocess the guard hook actually runs in. Two instances: `MINSKY_FORCE_DUPLICATE_OK` is
+unreachable when the duplicate-child matcher false-positives on generic shared tokens
+("dispatcher", "phase") — and the wrong workaround is retitling the child to dodge the heuristic,
+the anti-pattern `feedback_use_sanctioned_cli_override_for_mcp_scoped_guards_dont_retitle_to_dodge`
+warns against — and `MINSKY_SKIP_SPEC_READ_CHECK` is unreachable in the same way.
 
-mt#2651's D5 capability-grant store (`.minsky/hooks/merge-grant-store.ts`) already proved the
+D5's capability-grant store (`.minsky/hooks/merge-grant-store.ts`) already proves the
 reachable alternative: a small, auditable, TTL-bound JSON file the guard reads at decision
-time, writable mid-session via a script call. mt#2658 generalizes that ONE-guard-scoped
+time, writable mid-session via a script call. D8 generalizes that ONE-guard-scoped
 pattern (`session_pr_merge` capability, implicitly scoped to `taskId`) into a store any guard
 can use, explicitly keyed by `(guardName, scope)`:
 
@@ -582,7 +565,7 @@ can use, explicitly keyed by `(guardName, scope)`:
   `GuardGrant { guardName, scope, issuedAt, ttlMs, issuedBy?, reason }`. `reason` is
   **mandatory** — every issuance is necessarily an audit record, preserving the
   deliberate-friction property env vars accidentally provided (a grant can never be issued
-  silently, matching this ADR's Success-Criteria framing for mt#2658).
+  silently).
 - **`checkOverride()` (D3) grows an optional `scope` parameter.** When supplied, and the env
   var didn't already override the guard, `checkOverride` additionally consults the grant store
   for a valid, unexpired `(guardName, scope)` match before returning `overridden: false`.
@@ -612,10 +595,10 @@ the reachability gap env vars structurally cannot close: an env var set via `Bas
 never reaches the sibling hook subprocess, no matter how the operator or agent expresses it.
 This task explicitly does **not** migrate every legacy per-guard env var onto the grant-store
 pattern — that remains Phase 7's scope (see Migration Plan below, "deprecation-shim removal");
-mt#2658 adds the reachable channel alongside the existing ones for guards that need
+D8 adds the reachable channel alongside the existing ones for guards that need
 mid-session override capability, and records this two-channel split (env var = operator-level
 standing override; grant file = agent-reachable mid-session override) as the intended
-**override end-state** — Phase 7's eventual retirement is of the 33 remaining _bespoke_
+**override end-state** — Phase 7's eventual retirement is of the remaining _bespoke_
 per-guard env vars in favor of the unified `MINSKY_HOOK_OVERRIDE`, not of the env-var channel
 itself.
 
@@ -624,17 +607,17 @@ itself.
 **Easier:**
 
 - `UserPromptSubmit` drops from 14 spawned processes to 1; `mcp__minsky__session_pr_merge`
-  drops from 4 to 1 (further simplified once mt#2617's shared PR-fetch lands underneath it).
+  drops from 4 to 1 (further simplified by a shared PR-fetch underneath it).
 - New guards cost a registry entry, not a new file + settings.json edit + new env var.
 - One `checkOverride()` / `logCalibrationRecord()` implementation instead of 34 vars and 6+
   hand-rolled calibration writers; `custom/no-unregistered-minsky-env-var`'s registration
   surface shrinks by ~33 entries.
 - Guard-ordering semantics (first-deny-wins) become an explicit, testable registry property
   instead of an implicit `settings.json` array-order accident.
-- The mt#2637 transcript-resolution bug class is closed structurally for every current and
+- The transcript-resolution bug class is closed structurally for every current and
   future transcript-reading guard, not patched per-instance.
 - Subagent merge policy becomes a structural, auditable grant instead of an instruction the
-  subagent can (and twice did) ignore.
+  subagent can (and in 2 of 6 observed dispatches did) ignore.
 - `settings.json`'s copy-pasted matcher strings (e.g. `"Edit|Write|NotebookEdit"` duplicated
   across 3 blocks) become a derived artifact instead of 3 independently-hand-maintained facts.
 
@@ -645,27 +628,29 @@ itself.
   where today a broken hook file fails independently. Mitigated by the deny-capable guards'
   coverage-receipt gate and by migrating the **lowest-risk** event first (Migration Plan).
 - Guard modules lose their independent `if (import.meta.main)` CLI-invocability once fully
-  migrated (Phase 6) — debugging a single guard in isolation requires either keeping a thin
+  migrated (Phase 7) — debugging a single guard in isolation requires either keeping a thin
   dev-only CLI wrapper or invoking it through a small in-repo test harness. A CLI wrapper is a
-  cheap, explicit Phase 6 deliverable if this friction proves real in practice.
+  cheap, explicit Phase 7 deliverable if this friction proves real in practice.
 
-  **The friction proved real, and the harness shipped: `scripts/run-dispatcher-scenario.ts`
-  (mt#3756).** On 2026-08-03 three separate hand-rolled harnesses were built in one day to
-  verify dispatcher behavior end to end — twice for mt#3612's `updatedInput`, once for
-  mt#3625's stdout-swallowing. Each registered fixture guards into the LIVE dispatcher on the
-  operator's real state dir, because no contained way to do it existed. That wrote 19 records
-  into the production fire-log and ran an unreviewed guard returning `deny` against real
-  `Bash` calls in the operator's own conversation. The harness runs the real `runDispatcher`
-  with synthetic registrations inside an isolated `MINSKY_STATE_DIR` / `CLAUDE_PROJECT_DIR`,
-  and ships both of those verifications as named scenarios. Use it rather than hand-rolling;
+  `scripts/run-dispatcher-scenario.ts` is the contained harness for verifying dispatcher behavior
+  end to end. It runs the real `runDispatcher` with synthetic registrations inside an isolated
+  `MINSKY_STATE_DIR` / `CLAUDE_PROJECT_DIR`. Without it, verification must register fixture guards
+  into the LIVE dispatcher on the operator's real state dir, which writes records into the
+  production fire-log (19 in one observed case) and runs an unreviewed guard returning `deny` against real `Bash` calls in
+  the operator's own conversation. Use it rather than hand-rolling;
   `scripts/audit-fire-log.ts` is the read-side check that catches it when someone doesn't.
 
-  Note this is NOT the same need as a unit test: `dispatcher.test.ts` injects
-  `recordFireLogFn` and `resolveDispatchContextFn`, so it never exercises the real writer or
-  the real context resolution — which is why those three verifications reached for the live
-  dispatcher in the first place.
+  The harness ships three named scenarios (`--list`): `override-deny-precedence` (a guard's audit
+  line must not void a later guard's deny, per D1's stdout rule), `updated-input-first-wins` (two
+  guards rewriting the tool's arguments: the first in registry order wins and the later rewrite is
+  discarded with a named audit line), and `agent-dispatch-stamp` (the real `record-agent-dispatch`
+  guard, run through the real dispatcher, emits `updatedInput` whose prompt carries a parseable
+  stamp). It is NOT the same need as a unit test: `dispatcher.test.ts`
+  injects `recordFireLogFn` and `resolveDispatchContextFn`, so it never exercises the real writer
+  or the real context resolution — which is why end-to-end verification otherwise reaches for the
+  live dispatcher.
 
-- The registry is a new artifact that must itself compile correctly (mt#2304 dependency) —
+- The registry is a new artifact that must itself compile correctly (a dependency on the hooks compile pipeline) —
   Phase 1 cannot land independently of a working `.minsky/hooks/` → `.claude/hooks/` compile
   target for at least the dispatcher + framework files, even if individual guard migration is
   deferred.
@@ -676,19 +661,17 @@ itself.
 
 ## Migration plan
 
-Sequenced per the spec's explicit guidance: **detector family first** (adopts mt#2263/ADR-024's
+Sequenced as follows: **detector family first** (adopts ADR-024's
 existing shared-mechanism precedent; lowest blast radius, all injection-only); **merge-gate
-stack after mt#2617 lands** (shared PR-fetch changes those hooks' internal shape anyway — land
+stack after the shared PR-fetch refactor lands** (shared PR-fetch changes those hooks' internal shape anyway — land
 that refactor first on the current architecture, then migrate the simplified result).
 
 - **Phase 0 (this ADR).** Decision only. No code.
 - **Phase 1 — Framework primitives.** Build the dispatcher core, registry schema + loader,
   `checkOverride()`, `logCalibrationRecord()`, and the D6 transcript/host-cap resolution-at-
-  boundary, self-contained under `.minsky/hooks/framework/` (compiled via mt#2304's
-  `claude-hooks` target). Ships inert alongside the existing per-hook files — no behavior
-  change yet. **Depends on mt#2304's redo landing first** (or lands directly at
-  `.claude/hooks/framework/` and gets folded into `.minsky/hooks/` when mt#2304 merges, per
-  operator sequencing preference at implementation time).
+  boundary, under `.minsky/hooks/` (compiled via the `claude-hooks` target). Ships inert alongside
+  the existing per-hook files — no behavior change yet. **Depends on the `claude-hooks` compile
+  target** existing first.
 - **Phase 2 — Migrate all 14 `UserPromptSubmit` hooks onto one dispatcher.** Two sub-waves:
   (2a) the 7 guidance detectors (`substrate-bypass-detector` through
   `calibration-review-cadence-detector`) — highest scaffold-duplication payoff, all
@@ -698,11 +681,11 @@ that refactor first on the current architecture, then migrate the simplified res
   blast radius for a dispatcher bug).
 - **Phase 3 — Subagent merge-policy structural gate (D5).** Independent of the dispatcher
   migration; can land in parallel with Phase 1/2. Implements the capability-grant mechanism
-  and the `session_pr_merge` `PreToolUse` check. High priority given the observed 33% failure
+  and the `session_pr_merge` `PreToolUse` check. High priority given the observed 2-of-6 failure
   rate of instruction-only enforcement.
 - **Phase 4 — Migrate the `session_pr_merge` merge-gate stack** (`require-review-before-merge`,
   `require-execution-evidence-before-merge`, `require-deploy-verification-before-merge`,
-  `block-out-of-band-merge`) onto the dispatcher. **Blocked on mt#2617** landing first — these
+  `block-out-of-band-merge`) onto the dispatcher. **Blocked on the shared PR-fetch refactor** landing first — these
   are deny-capable and share redundant PR-data fetches; refactor the fetch on the current
   architecture, verify correctness, then migrate the simplified guards.
 - **Phase 5 — Migrate the remaining `PreToolUse` blocks**: the `Bash`/`session_exec`
@@ -714,11 +697,11 @@ that refactor first on the current architecture, then migrate the simplified res
 - **Phase 6 — Migrate `PostToolUse`, `Stop`/`SubagentStop`, `SessionStart`, `SessionEnd`**
   (fewer entries each; lower urgency; opportunistic alongside sibling work).
 - **Phase 7 — Retirement.** Remove the legacy override vars after the deprecation window
-  (**the override-var half is owned by mt#4428 as of 2026-08-20 — see D3's status note**);
+  (**the override-var half is owned by a separate task as of 2026-08-20 — see D3's status note**);
   regenerate `.claude/settings.json`'s `hooks` block as a compile output derived from the
   registry; remove standalone `if (import.meta.main)` entrypoints from fully-migrated guard
   modules (keep a thin dev CLI wrapper if Phase-6 debugging friction proves real); audit every
-  remaining transcript-reading guard for D6 compliance (close the mt#2637 bug class
+  remaining transcript-reading guard for D6 compliance (close the transcript-resolution bug class
   completely, not just the one instance already fixed).
 
 ## Community practice (gate (l))
@@ -738,10 +721,12 @@ hook frameworks/power-user projects, and general plugin-registry precedent (ESLi
   precedent for "declarative registry + single dispatcher per lifecycle event," specifically
   for the tool this ADR targets.
 - **Extend.** Neither ESLint nor the Elixir `claude` package needs a compiled-source pipeline
-  (mt#2304) or calibration-telemetry-as-a-service (D4) — both are Minsky-specific needs (a
+
+  or calibration-telemetry-as-a-service (D4) — both are Minsky-specific needs (a
   canonical-source-to-harness-output compile step already used for skills/rules/agents; guards
   that are behavioral _detectors_ emitting FP-calibration data, not pure lint rules). This ADR
   extends the matched pattern with those two Minsky-specific framework services.
+
 - **Deviate.** From Anthropic's own documented default — same-matcher hooks run in parallel,
   each its own process (code.claude.com/docs/en/hooks) — this ADR deliberately deviates,
   consolidating to one process per event regardless of Claude Code's own parallelism, because
@@ -763,21 +748,20 @@ hook frameworks/power-user projects, and general plugin-registry precedent (ESLi
 
 ## Appendix: draft child-task decomposition (NOT filed — for review after ADR acceptance)
 
-Per the spec's instruction, no `tasks_create` calls were made. The following is a draft
-breakdown for review; final task titles/scoping happen at filing time, sequenced against the
-Migration Plan phases above.
+The following is a draft breakdown for review; final task titles/scoping happen at filing time,
+sequenced against the Migration Plan phases above.
 
 1. **Guard-dispatcher framework primitives** (Phase 1) — dispatcher core, registry
    schema+loader, `checkOverride()`, `logCalibrationRecord()`, D6 transcript/host-cap
-   resolution-at-boundary. Depends on: mt#2304 redo landing (or lands in parallel and folds in).
+   resolution-at-boundary. Depends on: the `claude-hooks` compile target (or lands in parallel and folds in).
 2. **Migrate `UserPromptSubmit` guidance-detector family onto the dispatcher** (Phase 2a) — 7
-   detectors, shared calibration schema. Adopts/closes mt#2263.
+   detectors, shared calibration schema. Adopts ADR-024's shared mechanism.
 3. **Migrate remaining `UserPromptSubmit` hooks onto the dispatcher** (Phase 2b) — 7 hooks,
    completes the highest-volume event (target: 14 → 1 spawn).
 4. **Subagent merge-policy structural gate** (Phase 3) — capability-grant mechanism +
    `session_pr_merge` `PreToolUse` check per D5. Independent; can start immediately.
 5. **Migrate the `session_pr_merge` merge-gate stack onto the dispatcher** (Phase 4) — 4
-   guards. Depends on: mt#2617 (shared PR-fetch) merged first.
+   guards. Depends on: the shared PR-fetch refactor merged first.
 6. **Migrate remaining `PreToolUse` blocks onto the dispatcher** (Phase 5) — bypass-merge
    family, write-guard families, `session_start`/`tasks_create`/`tasks_status_set` families,
    `check-branch-fresh`, GitHub-MCP-PR-write ban.
@@ -786,35 +770,33 @@ Migration Plan phases above.
 8. **Retire legacy override vars + generate `settings.json` from the registry** (Phase 7) —
    deprecation-shim removal, registry-derived `settings.json` `hooks` block, remove standalone
    guard entrypoints (or ship a thin dev CLI wrapper if needed).
-9. **Audit and close the mt#2637 transcript-resolution bug class across all guards** (folds
+9. **Audit and close the transcript-resolution bug class across all guards** (folds
    into Phase 2/5/6 as each guard migrates, but tracked as an explicit completeness check
    against every guard that reads `transcript_path`, not just the one instance already fixed).
-10. **Guard-override reachability: file-based grant channel** (D8, mt#2658) — SHIPPED, ahead
+10. **Guard-override reachability: file-based grant channel** (D8) — SHIPPED, ahead
     of the Migration Plan's own sequencing: independent of the Phase 1–7 dispatcher migration
-    (mirroring D5's independence), generalizes mt#2651's merge-grant store into
+    (mirroring D5's independence), generalizes D5's merge-grant store into
     `.minsky/hooks/guard-grant-store.ts`, extends `checkOverride()` with the optional `scope`
     parameter, adds `scripts/grant-guard-override.ts`, and wires the duplicate-child matcher
     onto the channel as the first (and motivating) consumer.
 
 ## Cross-references
 
-- **Depends on / composes with:** mt#2304 (`.minsky/hooks/` → `.claude/hooks/` compile
-  pipeline redo — the canonical-source home for the dispatcher, registry, and migrated guard
-  modules); ADR-016 (compile pipeline convergence — the pipeline mt#2304 extends).
-- **Sequenced after:** mt#2617 (shared PR-fetch across the merge-gate stack — Phase 4
+- **Depends on / composes with:** the `.minsky/hooks/` → `.claude/hooks/` compile pipeline (the
+  canonical-source home for the dispatcher, registry, and migrated guard modules); ADR-016 (compile
+  pipeline convergence — the pipeline that compile target extends).
+- **Sequenced after:** the shared PR-fetch refactor across the merge-gate stack (Phase 4
   dependency).
-- **Adopts:** mt#2263 / ADR-024 (detection-mechanism ladder for the guidance-hook family — the
-  matching-logic layer this ADR's process layer wraps); mt#2651 (D5 merge-grant store — the
-  narrower, single-guard-scoped precedent D8 generalizes).
-- **Originating incidents:** mt#2607 (July 2026 holistic audit — findings F1/F2/F4/F9, the
-  "organizational scar tissue" framing); mt#2612 PR #1792 and mt#2615 PR #1795 (subagent
-  bypass-merge instances motivating D5); mt#2637 (transcript-resolution bug motivating D6);
-  the 2026-07-07 `MINSKY_FORCE_DUPLICATE_OK` unreachability during this ADR's own child-task
-  filing, and mt#2637's independent documentation of the same unreachability for
-  `MINSKY_SKIP_SPEC_READ_CHECK` (both motivating D8).
+- **Adopts:** ADR-024 (detection-mechanism ladder for the guidance-hook family — the
+  matching-logic layer this ADR's process layer wraps); D5's merge-grant store (the narrower,
+  single-guard-scoped precedent D8 generalizes).
+- **Motivating evidence:** a July 2026 holistic audit of the guard family (the "organizational
+  scar tissue" framing); two subagent bypass-merge instances (D5); the transcript-resolution bug
+  (D6); the unreachability of `MINSKY_FORCE_DUPLICATE_OK` and `MINSKY_SKIP_SPEC_READ_CHECK`
+  mid-session (D8).
 - **In-repo precedent:** `src/hooks/pre-commit.ts` (the single-dispatcher, pluggable-pure-
   checks counter-example this ADR generalizes to the Claude Code hook family).
-- **Distinct-but-adjacent:** `packages/domain/src/detectors/` (mt#1035/mt#1543 — the
+- **Distinct-but-adjacent:** `packages/domain/src/detectors/` (the
   attention-allocation System 3\* detector framework; explicitly out of scope, see Context).
 - **Framework files referenced:** `.claude/hooks/types.ts` (`readHostCap`, `deriveBudgets`,
   `readInput`, `writeOutput`), `.claude/hooks/transcript.ts` (`resolveTranscriptCandidates`,
@@ -824,4 +806,3 @@ merge.ts` (the D5 structural template), `.claude/hooks/SPEC.md` (behavioral-spec
   generalized grant store), `.claude/hooks/merge-grant-store.ts` (D5's narrower precedent),
   `scripts/grant-guard-override.ts` (D8's issuance surface), `scripts/grant-subagent-merge.ts`
   (D5's issuance surface — the shape D8's script mirrors).
-- **Implementation task:** mt#2658 — D8's tracking task.

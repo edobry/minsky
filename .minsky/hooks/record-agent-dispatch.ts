@@ -43,6 +43,7 @@
 // JSON object (mt#3625), and this guard's output includes `updatedInput` — so a
 // stray stdout write here would silently drop the stamp it exists to emit.
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
 import { CANARY_MODE_ENV } from "./types";
@@ -83,7 +84,7 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_AGENT_DISPATCH_RECORD";
 
 function isOverridden(): boolean {
   const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /** Outcome of the dispatch-row write, for the audit line and the calibration record. */
@@ -227,7 +228,7 @@ export async function run(
     return {
       auditLines: [`[record-agent-dispatch] skipped: ${decision.reason}\n`],
       calibration: {
-        ts: new Date().toISOString(),
+        timestamp: new Date().toISOString(),
         sessionId: input.session_id ?? null,
         outcome: "skipped",
         reason: decision.reason,
@@ -243,7 +244,7 @@ export async function run(
   };
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     toolUseId: decision.stamp.parentToolUseId,
     agentType: decision.agentType,

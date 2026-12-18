@@ -31,9 +31,10 @@
  *   (or) bun test --preload ./tests/dom-setup.ts --preload ./tests/setup.ts
  *        --timeout=15000 src/cockpit/web/pages/WorkspaceDetailPage.switcher.test.tsx
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, waitFor, cleanup } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { WorkspaceDetailPage } from "./WorkspaceDetailPage";
 import { TabsProvider } from "../lib/tabs";
@@ -62,10 +63,6 @@ afterEach(() => {
   cleanup();
   globalThis.fetch = originalFetch;
 });
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-}
 
 function mockFetches(conversations: CandidateFixture[]) {
   globalThis.fetch = mock((url: string) => {
@@ -112,7 +109,7 @@ function mockFetches(conversations: CandidateFixture[]) {
 }
 
 function renderWorkspaceDetailPage() {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0 });
   return render(
     <MemoryRouter initialEntries={[`/agents/${WORKSPACE_ID}`]}>
       <QueryClientProvider client={queryClient}>

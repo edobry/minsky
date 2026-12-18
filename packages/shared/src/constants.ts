@@ -7,6 +7,7 @@ export const DEFAULT_DEV_PORT = 3000;
 
 // Network and size constants
 export const BYTES_PER_KB = 1024;
+export const BYTES_PER_MB = 1024 * 1024;
 export const HTTP_OK = 200;
 
 // Time constants
@@ -14,3 +15,7 @@ export const MINUTE_IN_SECONDS = 60;
 
 // Timeout constants
 export const DEFAULT_TIMEOUT_MS = 30000;
+
+// RFC-4122 textual UUID shape (any version), case-insensitive, anchored. No `g` flag, so
+// `.test()` carries no `lastIndex` state across calls.
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

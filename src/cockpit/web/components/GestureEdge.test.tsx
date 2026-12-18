@@ -31,14 +31,7 @@ function renderEdge(props: Record<string, unknown>) {
   return render(
     <svg>
       {/* @ts-expect-error - partial EdgeProps is sufficient for these paths */}
-      <GestureEdge
-        id="e1"
-        sourceX={0}
-        sourceY={0}
-        targetX={100}
-        targetY={100}
-        {...props}
-      />
+      <GestureEdge id="e1" sourceX={0} sourceY={0} targetX={100} targetY={100} {...props} />
     </svg>
   );
 }

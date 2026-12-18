@@ -2,6 +2,9 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
+import { formatRelative } from "../lib/format";
+import { Row } from "../components/WidgetRow";
+import { AnomalyBanner } from "../components/AnomalyBanner";
 
 // Mirrors McpServerStatusPayload in src/cockpit/widgets/mcp-server-status.ts.
 type DeploymentStatus =
@@ -99,18 +102,6 @@ function deployStatusColor(status: string): string {
   }
 }
 
-function formatRelative(isoTimestamp: string): string {
-  const diffMs = Date.now() - new Date(isoTimestamp).getTime();
-  if (isNaN(diffMs)) return "unknown";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
-
 function formatDuration(ms: number): string {
   const sec = Math.floor(ms / 1000);
   if (sec < 60) return `${sec}s`;
@@ -124,15 +115,6 @@ function shortSha(hash: string | null): string {
   return hash.slice(0, 7);
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center justify-between py-1.5 border-b border-border last:border-0 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums text-right max-w-[60%]">{children}</dd>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Chrome-agnostic body — no Card/CardHeader/CardTitle in any branch
 // ---------------------------------------------------------------------------
@@ -143,9 +125,7 @@ interface McpServerStatusBodyProps {
 
 function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
   if (query.isError) {
-    return (
-      <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>
-    );
+    return <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>;
   }
 
   if (query.isLoading || !query.data) {
@@ -182,28 +162,43 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
       </div>
 
       {payload.anomalies.m1HealthFailing && (
-        <div className="mb-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
-          M1 — Health check failing for {formatDuration(payload.health.consecutiveFailureMs)}.
-          Hosted MCP is down; check Railway.
-        </div>
+        <AnomalyBanner
+          message={
+            <>
+              M1 — Health check failing for {formatDuration(payload.health.consecutiveFailureMs)}.
+              Hosted MCP is down; check Railway.
+            </>
+          }
+        />
       )}
       {payload.anomalies.m2DeployFailed && payload.deploy && (
-        <div className="mb-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
-          M2 — Latest deploy outcome is {payload.deploy.status}. Revert or push a fix.
-        </div>
+        <AnomalyBanner
+          message={
+            <>M2 — Latest deploy outcome is {payload.deploy.status}. Revert or push a fix.</>
+          }
+        />
       )}
       {payload.anomalies.m3RestartLoop && (
-        <div className="mb-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
-          M3 — Restart loop: more than 3 restarts in the last hour. Read deployment logs and
-          identify the crash cause.
-        </div>
+        <AnomalyBanner
+          message={
+            <>
+              M3 — Restart loop: more than 3 restarts in the last hour. Read deployment logs and
+              identify the crash cause.
+            </>
+          }
+        />
       )}
       {payload.anomalies.m4ResourceNearLimit && (
-        <div className="mb-2 rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-500">
-          M4 — Resource near limit (CPU {formatPercent(payload.metrics?.cpuPercent ?? null)},
-          memory {formatPercent(payload.metrics?.memoryPercent ?? null)}). Consider upgrading the
-          Railway plan.
-        </div>
+        <AnomalyBanner
+          variant="warning"
+          message={
+            <>
+              M4 — Resource near limit (CPU {formatPercent(payload.metrics?.cpuPercent ?? null)},
+              memory {formatPercent(payload.metrics?.memoryPercent ?? null)}). Consider upgrading
+              the Railway plan.
+            </>
+          }
+        />
       )}
 
       <dl>

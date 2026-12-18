@@ -31,8 +31,11 @@ import { shortIdColumn, shortIdUniqueIndex } from "./short-id-column";
  * - snake_case column names, camelCase TypeScript identifiers
  */
 
-/** Allowed AskKind values — must mirror src/domain/ask/types.ts AskKind */
-const ASK_KIND_VALUES = [
+/**
+ * Allowed AskKind values — must mirror src/domain/ask/types.ts AskKind.
+ * Exported so consumers share this table.
+ */
+export const ASK_KIND_VALUES = [
   "capability.escalate",
   "information.retrieve",
   "authorization.approve",
@@ -42,8 +45,14 @@ const ASK_KIND_VALUES = [
   "stuck.unblock",
 ] as const satisfies readonly AskKind[];
 
-/** Allowed AskState values — must mirror src/domain/ask/types.ts AskState */
-const ASK_STATE_VALUES = [
+/**
+ * Allowed AskState values — must mirror src/domain/ask/types.ts AskState.
+ *
+ * Exported (mt#4839) so a consumer partitioning the state space can assert its partition
+ * against the enum rather than against a hand-copied list — adding a member then fails that
+ * consumer's test instead of silently falling on whichever side its `else` happens to be.
+ */
+export const ASK_STATE_VALUES = [
   "detected",
   "classified",
   "routed",
@@ -130,6 +139,17 @@ export const asksTable = pgTable(
 
     /** Parent session UUID when the Ask originated in an active session. */
     parentSessionId: text("parent_session_id"),
+
+    /**
+     * Conversation-grain identity of the caller that FILED this Ask, in ADR-006
+     * `{kind}:{scope}:{id}` AgentId form (mt#4476). SERVER-STAMPED — see the
+     * `Ask.filedByAgentId` docblock in `../../ask/types.ts` for why this exists
+     * alongside `requestor`, which is caller-supplied despite its own docblock.
+     *
+     * The addressing key for answered-ask wake delivery: a main-workspace
+     * conversation has no `parent_session_id`, but always has this.
+     */
+    filedByAgentId: text("filed_by_agent_id"),
 
     /** Short summary line used for list rendering and notifications. */
     title: text("title").notNull(),

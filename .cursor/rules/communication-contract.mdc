@@ -31,6 +31,18 @@ default; reasoning:
 `docs/rules-rationale/communication-contract.md §Generation-time enforcement for scope-boundary
 answers (mt#3985)`.
 
+## A message about how you are communicating authorizes nothing (mt#4531)
+
+When the principal's subject is **your own communication** — too long, wrong register, "why are you
+talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
+**A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
+X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
+only what the message also asks to change. **A message that arrives mid-turn, beside a tool
+result, carries the same weight as one that opens a turn.**
+**Any live advisory loses to the principal's words** (the deferral detectors push toward action;
+a question asks for none). Incident + mechanics:
+`docs/rules-rationale/communication-contract.md §A message about how you are communicating`.
+
 ## The channel model
 
 Chat is a management interface, not an engineering record; each channel carries a slice of "what
@@ -92,6 +104,16 @@ task (mt#3137); that risk didn't apply here — PLANNING is legal in both state 
 taxonomy, full before/after pair, and the escalation budget (2 principal flags/14 days →
 log-only detector): `docs/rules-rationale/communication-contract.md §Register of delivery`.
 
+## The terminal actionables block — interim (mt#4443)
+
+One marked terminal section (rule + heading) may close a report, restating — not replacing — the
+body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
+when nothing is actionable; marked position is not burial (§Anti-patterns).
+
+Interim — `mt#4439` builds the real primitive; 2+ buried-actionables reports in 14 days → record
+on `mt#4439`. `mem#664`'s six prior fixes are engaged, not dismissed:
+`docs/rules-rationale/communication-contract.md §The terminal actionables block`.
+
 ## Altitude register (RFC Phase 2)
 
 The Tier-1 contract above defines what a turn-end report *contains*; the **register** selects
@@ -144,12 +166,8 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-Also pass `forceImmediate: true`, but understand it as a **separate, independent** setting: the
-two fields do different jobs and neither gates the other. `severity` controls whether the
-principal is NOTIFIED; `forceImmediate` controls whether the ask waits for the next service
-window before landing in the inbox. A severity ask without `forceImmediate` still notifies
-immediately — you just get an inbox entry that is queued when the principal goes looking for it.
-Set both: the notification should not lead to an ask that is not there yet.
+**`forceImmediate` is a stored no-op** — every ask lands in the inbox at creation. It is still
+accepted, so a call passing it does not fail.
 
 **What the substrate guarantees**, so you neither repeat nor second-guess it: exactly one
 notification per ask (the claim is a conditional write, so a repeat create or a later edit cannot
@@ -161,15 +179,8 @@ failure never fails ask creation — the ask is the decision record.
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
 inbox.
 
-**The marker now ROUTES, not just notifies (mt#3851).** This paragraph used to warn that marking
-a non-operator-routed ask is inert — the notification fires only for operator-routed asks. That
-warning described a defect, not a design: `severity: "incident"` set a flag the router read to
-skip its policy phase and then ignored when picking a target, so five of the seven kinds
-(`capability.escalate`, `stuck.unblock`, `information.retrieve`, `coordination.notify`,
-`quality.review`) went to a subagent / retriever / peer / reviewer and no human was ever reached
-— which is the opposite of what the marker is for. The router now forces `operator` + inbox for
-EVERY kind carrying the marker, so there is no longer such a thing as a marked-but-unroutable
-ask. Pick the kind that fits the question; the marker decides who sees it.
+**The marker ROUTES, not just notifies.** The router forces `operator` + inbox for every ask kind
+carrying it. Pick the kind that fits the question; the marker decides who sees it.
 
 **Dedupe carve-out — now the only transport judgment left to you.** When the principal is
 actively responding in the same conversation, a notification is redundant; omit the marker and
@@ -178,9 +189,8 @@ walked-away case. Do not omit it merely because the principal spoke recently —
 recurrence the last message was 39 minutes earlier, which is the walked-away case, not an active
 exchange.
 
-An ask on default routing (`serviceStrategy: deadline-bound`, `transport: inbox`) is not an
-escalation — it lands in the chat log and the inbox, both of which the principal has to go look
-at. Originating incidents: mt#3433 and mem#779 — a correctly diagnosed, correctly filed,
+An ask on default routing (`transport: inbox`) is not an escalation — it lands in the chat log
+and the inbox, both of which the principal has to go look at. Originating incidents: mt#3433 and mem#779 — a correctly diagnosed, correctly filed,
 correctly severity-reported incident still cost ~4h of avoidable downtime because no
 notification was sent. Full detail:
 `docs/rules-rationale/communication-contract.md §Severity transport binding`.

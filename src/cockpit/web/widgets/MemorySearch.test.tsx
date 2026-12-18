@@ -9,12 +9,15 @@
  *
  * Run via: bun run test:components
  */
+import { jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemorySearch } from "./MemorySearch";
 import type { MemoryRecord } from "@minsky/domain/memory/types";
+import { ProjectProvider } from "../lib/project-context";
+import { stubProjectsRoute } from "../lib/test-support/projects";
 
 const originalFetch = global.fetch;
 
@@ -22,10 +25,6 @@ afterEach(() => {
   cleanup();
   global.fetch = originalFetch;
 });
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as Response;
-}
 
 function baseRecord(overrides: Partial<MemoryRecord> = {}): MemoryRecord {
   return {
@@ -69,12 +68,15 @@ async function renderAndSearch(records: MemoryRecord[]) {
     }
     return jsonResponse({ state: "degraded", reason: "not mocked" });
   }) as unknown as typeof fetch;
+  stubProjectsRoute();
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const result = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <MemorySearch />
+        <ProjectProvider>
+          <MemorySearch />
+        </ProjectProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );

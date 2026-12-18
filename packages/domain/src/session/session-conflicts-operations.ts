@@ -10,8 +10,8 @@ import { getCurrentSessionContext } from "../workspace";
 import type { SessionProviderInterface } from "./index";
 import { getSessionDirImpl } from "./session-lifecycle-operations";
 import { getCurrentWorkingDirectory } from "@minsky/shared/process";
-import { execAsync } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
+import { findFilesToScan } from "../git/find-files-to-scan";
 
 export interface SessionConflictScanOptions {
   format?: "json" | "text";
@@ -171,114 +171,6 @@ export async function scanSessionConflicts(
 
     throw error;
   }
-}
-
-/**
- * Find files to scan based on pattern or default git files
- */
-async function findFilesToScan(repoPath: string, pattern?: string): Promise<string[]> {
-  try {
-    let command: string;
-
-    if (pattern) {
-      // Use find with pattern
-      command = `find . -name "${pattern}" -type f`;
-    } else {
-      // Use git ls-files to get tracked files
-      command = "git ls-files";
-    }
-
-    const { stdout } = await execAsync(command, { cwd: repoPath });
-    const files = stdout
-      .toString()
-      .trim()
-      .split("\n")
-      .filter((file) => file.length > 0)
-      .filter((file) => !file.startsWith(".git/"))
-      .filter((file) => isTextFile(file));
-
-    log.debug("Found files to scan", { count: files.length, pattern });
-    return files;
-  } catch (error) {
-    log.error("Error finding files to scan", { error, repoPath, pattern });
-    return [];
-  }
-}
-
-/**
- * Check if a file is likely a text file (simple heuristic)
- */
-function isTextFile(fileName: string): boolean {
-  const textExtensions = [
-    ".ts",
-    ".js",
-    ".tsx",
-    ".jsx",
-    ".json",
-    ".md",
-    ".txt",
-    ".yml",
-    ".yaml",
-    ".xml",
-    ".html",
-    ".css",
-    ".scss",
-    ".less",
-    ".py",
-    ".java",
-    ".c",
-    ".cpp",
-    ".h",
-    ".hpp",
-    ".cs",
-    ".php",
-    ".rb",
-    ".go",
-    ".rs",
-    ".sh",
-    ".bash",
-    ".zsh",
-    ".sql",
-    ".toml",
-    ".ini",
-    ".conf",
-    ".config",
-  ];
-
-  const binaryExtensions = [
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".bmp",
-    ".ico",
-    ".svg",
-    ".pdf",
-    ".zip",
-    ".tar",
-    ".gz",
-    ".rar",
-    ".7z",
-    ".exe",
-    ".dll",
-    ".so",
-    ".dylib",
-    ".bin",
-    ".o",
-    ".obj",
-    ".a",
-    ".lib",
-  ];
-
-  const ext = fileName.toLowerCase().substring(fileName.lastIndexOf("."));
-
-  // If it's explicitly a binary extension, skip it
-  if (binaryExtensions.includes(ext)) {
-    return false;
-  }
-
-  // If it's a known text extension or has no extension, include it
-  return textExtensions.includes(ext) || !ext;
 }
 
 /**

@@ -48,7 +48,7 @@
 import { CANARY_MODE_ENV } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
-import { splitOutsideQuotes } from "./command-shape";
+import { splitOutsideQuotes, stripSurroundingQuotes } from "./command-shape";
 
 export const OVERRIDE_ENV = "MINSKY_ALLOW_CONCURRENT_BULK_MUTATION";
 
@@ -109,23 +109,8 @@ interface PrefixState {
   seenTimeout: boolean;
 }
 
-/**
- * Strip ONE layer of matching surrounding quotes.
- *
- * `bun 'scripts/x.ts' --execute` is an ordinary invocation, and an anchored whole-token pattern
- * would miss it (PR #3023 R1) — a silent false negative, the direction that matters most for a
- * guard whose job is to catch a second writer. Only a MATCHED pair is stripped, so a token
- * carrying one stray quote from a split-up quoted string (`"text`) is left as-is and still fails
- * the script test.
- */
-function stripQuotes(token: string): string {
-  const first = token[0];
-  if ((first === '"' || first === "'") && token.length >= 2 && token.endsWith(first)) {
-    return token.slice(1, -1);
-  }
-  return token;
-}
-
+// Tokens are unquoted with the shared `stripSurroundingQuotes`: `bun 'scripts/x.ts' --execute` is an
+// ordinary invocation that an anchored whole-token pattern would miss (PR #3023 R1).
 /**
  * Whether the token at `index` can precede the command WITHOUT being it.
  *
@@ -152,8 +137,8 @@ function stripQuotes(token: string): string {
  * interpreter option**. The residue is a false NEGATIVE, so it degrades recall only.
  */
 function isPrefixTokenAt(tokens: readonly string[], index: number, state: PrefixState): boolean {
-  const token = stripQuotes(tokens[index] ?? "");
-  const previous = index > 0 ? stripQuotes(tokens[index - 1] ?? "") : undefined;
+  const token = stripSurroundingQuotes(tokens[index] ?? "");
+  const previous = index > 0 ? stripSurroundingQuotes(tokens[index - 1] ?? "") : undefined;
 
   if (ASSIGNMENT_PATTERN.test(token)) return true;
   if (INTERPRETERS.has(token) || WRAPPERS.has(token)) return true;
@@ -237,7 +222,7 @@ export function findBulkMutationInvocation(command: string): BulkMutationInvocat
     let scriptIndex = -1;
     const state: PrefixState = { seenLauncher: false, seenTimeout: false };
     for (let index = 0; index < tokens.length; index++) {
-      const token = stripQuotes(tokens[index] ?? "");
+      const token = stripSurroundingQuotes(tokens[index] ?? "");
       if (SCRIPT_TOKEN_PATTERN.test(token)) {
         scriptIndex = index;
         break;
@@ -254,13 +239,13 @@ export function findBulkMutationInvocation(command: string): BulkMutationInvocat
     const flag = EXECUTE_FLAGS.find((candidate) =>
       tokens
         .slice(scriptIndex + 1)
-        .map(stripQuotes)
+        .map(stripSurroundingQuotes)
         // Whole-argument match: `--execute-after=…` is a different flag, not this one.
         .some((token) => token === candidate || token.startsWith(`${candidate}=`))
     );
     if (!flag) continue;
 
-    const scriptPath = stripQuotes(tokens[scriptIndex] ?? "");
+    const scriptPath = stripSurroundingQuotes(tokens[scriptIndex] ?? "");
     const scriptName = scriptPath.split("/").pop() ?? scriptPath;
     return { scriptPath, scriptName, flag };
   }
@@ -358,7 +343,7 @@ export function decide(
 /** The fields every calibration record carries, whatever the outcome. */
 function recordBase(input: ToolHookInput, invocation: BulkMutationInvocation) {
   return {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     toolName: input.tool_name ?? null,
     scriptPath: invocation.scriptPath,

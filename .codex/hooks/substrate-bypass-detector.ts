@@ -38,7 +38,7 @@
 // @see .claude/hooks/skill-staleness-detector.ts — sibling UserPromptSubmit hook (staleness)
 // @see .claude/hooks/drive-pr-to-convergence.ts — sibling PostToolUse hook (additionalContext pattern)
 
-import { readInput, findRepoRoot } from "./types";
+import { readInput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -47,9 +47,12 @@ import {
   extractToolUseNames,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { logCalibrationRecord } from "./dispatcher";
+import { elideMarkdownContexts } from "./elision";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Public API: exported constants and detection result type
@@ -86,9 +89,8 @@ export const VERBAL_COMMITMENT_PATTERNS: RegExp[] = [
  */
 export const OPERATOR_INSTRUCTION_SKIP_ENV_VAR = "MINSKY_SKIP_OPERATOR_INSTRUCTION_TRIGGER";
 
-/** Calibration log for the operator-instruction surface (repo-root relative). */
-const OPERATOR_INSTRUCTION_CALIBRATION_LOG =
-  ".minsky/operator-instruction-trigger-calibration.jsonl";
+/** Calibration stream NAME for the operator-instruction surface (mt#4752). */
+const OPERATOR_INSTRUCTION_CALIBRATION_LOG_NAME = "operator-instruction-trigger";
 
 /**
  * Operator-instruction-as-feature-delivery trigger phrases (mt#2303): the agent
@@ -394,7 +396,7 @@ export function detectSkillBypass(turnLines: TranscriptLine[]): DetectionResult 
   let firstMatch = "";
   for (const marker of RETRO_SECTION_MARKERS) {
     // Match as markdown heading: # ... marker ... (case-insensitive)
-    const re = new RegExp(`^#{1,6}\\s+.*${escapeRegex(marker)}`, "im");
+    const re = new RegExp(`^#{1,6}\\s+.*${escapeRegExp(marker)}`, "im");
     if (re.test(text)) {
       const key = marker.toLowerCase();
       matchedNormalized.add(key);
@@ -562,7 +564,7 @@ export function detectOperatorInstructionAfterMerge(turnLines: TranscriptLine[])
     return { matched: false };
   }
   const hasRetroShape = RETRO_SECTION_MARKERS.some((m) =>
-    new RegExp(`^#{1,6}\\s+.*${escapeRegex(m)}`, "im").test(text)
+    new RegExp(`^#{1,6}\\s+.*${escapeRegExp(m)}`, "im").test(text)
   );
   if (hasRetroShape) return { matched: false };
 
@@ -591,36 +593,9 @@ export function detectOperatorInstructionAfterMerge(turnLines: TranscriptLine[])
   return { matched: false };
 }
 
-/**
- * Elide markdown contexts that carry textual references rather than coordination
- * instructions (inline code spans, fenced code blocks, blockquotes).
- *
- * The elision replaces matched content with same-length whitespace to preserve
- * character positions for accurate snippet extraction.
- *
- * Reusable by multiple detectors that need markdown-aware filtering.
- */
-export function elideMarkdownContexts(text: string): string {
-  let result = text;
-
-  // Elide fenced code blocks (``` or ~~~ fences, 3+ markers)
-  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
-    " ".repeat(m.length)
-  );
-
-  // Elide inline code spans (variable backtick run length)
-  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
-
-  // Elide blockquote lines (up to 3 leading spaces + one or more > markers)
-  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
-
-  return result;
-}
-
 /** True when the operator-instruction calibration surface is skipped via env (mt#2303). */
 function isOperatorInstructionSkipped(): boolean {
-  const v = process.env[OPERATOR_INSTRUCTION_SKIP_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(process.env[OPERATOR_INSTRUCTION_SKIP_ENV_VAR]);
 }
 
 /**
@@ -629,16 +604,19 @@ function isOperatorInstructionSkipped(): boolean {
  * — mirrors silent-stretch-detector). Fail-safe: never throws.
  */
 function appendOperatorInstructionCalibration(record: Record<string, unknown>): void {
-  try {
-    const logPath = resolve(findRepoRoot(process.cwd()), OPERATOR_INSTRUCTION_CALIBRATION_LOG);
-    const dir = dirname(logPath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    appendFileSync(logPath, `${JSON.stringify(record)}\n`, "utf-8");
-  } catch (err) {
-    process.stderr.write(
-      `[substrate-bypass-detector] Failed to write operator-instruction calibration log: ${err instanceof Error ? err.message : String(err)}\n`
-    );
-  }
+  // mt#4752: the shared helper derives the path from the stream NAME, so the
+  // filename cannot drift from the convention the .gitignore globs encode.
+  //
+  // BEHAVIOUR CHANGE, deliberate. This previously read `findRepoRoot(process.cwd())`
+  // directly. The helper's chain is
+  // `projectDir ?? CLAUDE_PROJECT_DIR ?? fallbackCwd ?? process.cwd()`, so
+  // `CLAUDE_PROJECT_DIR` now takes precedence where nothing did before — the
+  // resolved path differs whenever that variable is set and points somewhere
+  // other than the cwd's repo root. That is the mt#3745 ordering and the point
+  // of the migration, not an accident: a raw cwd is routinely a repo
+  // subdirectory or a session workspace. No cwd is passed because this writer
+  // never had one to pass.
+  logCalibrationRecord(OPERATOR_INSTRUCTION_CALIBRATION_LOG_NAME, record);
 }
 
 /**
@@ -762,14 +740,6 @@ export function buildReminder(surfaces: MatchedSurface[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// Escape helper
-// ---------------------------------------------------------------------------
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// ---------------------------------------------------------------------------
 // Dispatcher-compatible pure function (ADR-028 D1/D2 — mt#2652 Phase 2a)
 // ---------------------------------------------------------------------------
 
@@ -784,10 +754,7 @@ function escapeRegex(s: string): string {
  */
 export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -898,10 +865,7 @@ export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome 
 export async function main(): Promise<void> {
   // Check override env var first
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -935,7 +899,7 @@ export async function main(): Promise<void> {
     lines = resolveParentTranscriptLinesForPath(transcriptPath, input.agent_id);
   } catch (err) {
     console.error(
-      `[substrate-bypass-detector] Failed to read transcript: ${err instanceof Error ? err.message : String(err)}`
+      `[substrate-bypass-detector] Failed to read transcript: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }
@@ -949,7 +913,7 @@ export async function main(): Promise<void> {
     turnLines = extractLastAssistantTurn(lines);
   } catch (err) {
     console.error(
-      `[substrate-bypass-detector] Failed to extract assistant turn: ${err instanceof Error ? err.message : String(err)}`
+      `[substrate-bypass-detector] Failed to extract assistant turn: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }
@@ -973,7 +937,7 @@ export async function main(): Promise<void> {
     }
   } catch (err) {
     console.error(
-      `[substrate-bypass-detector] Verbal commitment detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[substrate-bypass-detector] Verbal commitment detection error: ${getLoggableErrorSummary(err)}`
     );
   }
 
@@ -988,7 +952,7 @@ export async function main(): Promise<void> {
     }
   } catch (err) {
     console.error(
-      `[substrate-bypass-detector] Skill bypass detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[substrate-bypass-detector] Skill bypass detection error: ${getLoggableErrorSummary(err)}`
     );
   }
 
@@ -1003,7 +967,7 @@ export async function main(): Promise<void> {
     }
   } catch (err) {
     console.error(
-      `[substrate-bypass-detector] DB substrate bypass detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[substrate-bypass-detector] DB substrate bypass detection error: ${getLoggableErrorSummary(err)}`
     );
   }
 
@@ -1019,7 +983,7 @@ export async function main(): Promise<void> {
     }
   } catch (err) {
     console.error(
-      `[substrate-bypass-detector] Passive outcome detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[substrate-bypass-detector] Passive outcome detection error: ${getLoggableErrorSummary(err)}`
     );
   }
 

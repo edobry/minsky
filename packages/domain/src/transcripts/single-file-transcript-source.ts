@@ -31,6 +31,8 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
+import { safeReadFile } from "./safe-read-file";
+import { parseJsonlLine } from "./transcript-line-fields";
 
 const HARNESS = "claude_code";
 const JSONL_EXT = ".jsonl";
@@ -93,8 +95,12 @@ export class SingleFileTranscriptSource implements TranscriptSource {
     }
   }
 
-  /** Reads the single configured file; the `agentSessionId` argument is ignored. */
-  async *readSession(
+  /**
+   * Reads the single configured file with NO retention filter (mt#4573); the
+   * `agentSessionId` argument is ignored. See `TranscriptSource.readSessionRaw`
+   * for why the unfiltered stream is the one `transcript_lines` captures from.
+   */
+  async *readSessionRaw(
     _agentSessionId: AgentSessionId,
     _jsonlPath?: string
   ): AsyncIterable<RawTurnLine> {
@@ -103,10 +109,24 @@ export class SingleFileTranscriptSource implements TranscriptSource {
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed);
+      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
       if (!parsed) continue;
-      if (typeof parsed.type !== "string" || !RETAINED_TYPES.has(parsed.type)) continue;
       yield parsed as RawTurnLine;
+    }
+  }
+
+  isRetainedLine(line: RawTurnLine): boolean {
+    return typeof line.type === "string" && RETAINED_TYPES.has(line.type);
+  }
+
+  /** Reads the single configured file; the `agentSessionId` argument is ignored. */
+  async *readSession(
+    agentSessionId: AgentSessionId,
+    jsonlPath?: string
+  ): AsyncIterable<RawTurnLine> {
+    for await (const parsed of this.readSessionRaw(agentSessionId, jsonlPath)) {
+      if (!this.isRetainedLine(parsed)) continue;
+      yield parsed;
     }
   }
 
@@ -129,7 +149,7 @@ export class SingleFileTranscriptSource implements TranscriptSource {
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed);
+      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
       if (!parsed) continue;
       const cwd = parsed.cwd;
       if (typeof cwd === "string" && cwd.length > 0) return cwd;
@@ -143,22 +163,4 @@ interface JsonlLine {
   timestamp?: unknown;
   cwd?: unknown;
   [key: string]: unknown;
-}
-
-function parseJsonlLine(line: string): JsonlLine | null {
-  try {
-    const parsed: unknown = JSON.parse(line);
-    if (typeof parsed !== "object" || parsed === null) return null;
-    return parsed as JsonlLine;
-  } catch {
-    return null;
-  }
-}
-
-async function safeReadFile(path: string): Promise<string | null> {
-  try {
-    return String(await fs.readFile(path, "utf-8"));
-  } catch {
-    return null;
-  }
 }

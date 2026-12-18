@@ -66,10 +66,11 @@
  */
 
 import "reflect-metadata";
+import { bootstrapDb } from "./lib/backfill-common";
 
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { and, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import type { AgentSessionId } from "@minsky/domain/transcripts/transcript-source";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Deliberately small: each row's `transcript` JSONB can be large (a full
@@ -99,41 +100,6 @@ function parseArgs(argv: string[]): Args {
   const afterIdArg = argv.find((a) => a.startsWith("--after-id="));
   const afterId = afterIdArg ? afterIdArg.slice("--after-id=".length) : undefined;
   return { execute, batchSize, afterId };
-}
-
-/** Mirrors backfill-agent-transcript-turns.ts's bootstrapDb() convention for scripts/. */
-async function bootstrapDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-
-  interface SqlCapablePersistence {
-    getDatabaseConnection: () => Promise<PostgresJsDatabase | null>;
-  }
-  const isSqlCapablePersistence = (p: unknown): p is SqlCapablePersistence =>
-    !!p &&
-    !!(p as { capabilities?: { sql?: boolean } }).capabilities?.sql &&
-    typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
-
-  if (!isSqlCapablePersistence(persistence)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
-  return connection;
 }
 
 /** Structured final report — printed on every exit path, success or failure. */
@@ -267,9 +233,7 @@ async function main(): Promise<void> {
         }
       } catch (err) {
         failed++;
-        console.error(
-          `  error on ${row.agentSessionId}: ${err instanceof Error ? err.message : String(err)}`
-        );
+        console.error(`  error on ${row.agentSessionId}: ${getLoggableErrorSummary(err)}`);
       }
     }
 
@@ -284,9 +248,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(
-    `backfill-agent-transcripts-model failed: ${err instanceof Error ? err.message : String(err)}`
-  );
+  console.error(`backfill-agent-transcripts-model failed: ${getLoggableErrorSummary(err)}`);
   if (err instanceof Error && err.cause) {
     console.error("cause:", JSON.stringify(err.cause, Object.getOwnPropertyNames(err.cause)));
   }

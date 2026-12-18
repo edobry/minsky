@@ -7,6 +7,62 @@
 import type { GitServiceInterface } from "../git/types";
 import type { FsLike } from "../interfaces/fs-like";
 import type { ProjectScope } from "../project/scope";
+import type { TaskOrigin } from "../provenance/types";
+
+/**
+ * What a status write actually did, as reported by the backend's own store (mt#4457).
+ *
+ * `setTaskStatus` used to return `Promise<void>`, so the only signal a caller had was
+ * "no exception was thrown". That is not the same question as "did the row change":
+ * a Postgres UPDATE matching zero rows raises nothing, and the CLI/MCP adapter above
+ * it reported a hardcoded `changed: true` regardless. A status write that did not land
+ * was therefore indistinguishable from one that did, at every layer.
+ *
+ * Backends return the count rather than a boolean so the caller can tell "did not
+ * land" (0) from "landed" (1) from "matched more rows than it should have" (>1) —
+ * the last being a corruption signal a boolean would silently discard.
+ */
+export interface StatusWriteOutcome {
+  /**
+   * Records the write affected. 0 means the write did NOT persist and the caller
+   * must treat the operation as failed, regardless of the absence of an error.
+   */
+  recordsAffected: number;
+}
+
+/**
+ * A status write that returned without error and did not persist (mt#4457).
+ *
+ * A distinct class rather than a bare `Error` (PR #3342 R1) so callers can
+ * discriminate it from a validation failure, a Zod error, or a backend fault —
+ * the three have different remedies, and a caller that cannot tell them apart
+ * will retry the ones it should surface and surface the ones it should retry.
+ */
+export class StatusWriteDidNotPersistError extends Error {
+  readonly taskId: string;
+  readonly fromStatus: string;
+  readonly toStatus: string;
+  readonly recordsAffected: number;
+
+  constructor(args: {
+    taskId: string;
+    fromStatus: string;
+    toStatus: string;
+    recordsAffected: number;
+  }) {
+    super(
+      `Status write for ${args.taskId} did not persist: the update matched ` +
+        `${args.recordsAffected} records (intended ${args.fromStatus} -> ${args.toStatus}). ` +
+        `The task's status is unchanged. This is a failed write, not a no-op — ` +
+        `do not treat it as success.`
+    );
+    this.name = "StatusWriteDidNotPersistError";
+    this.taskId = args.taskId;
+    this.fromStatus = args.fromStatus;
+    this.toStatus = args.toStatus;
+    this.recordsAffected = args.recordsAffected;
+  }
+}
 
 /**
  * Simple backend capabilities interface
@@ -59,6 +115,20 @@ export interface Task {
   backend?: string;
   /** Parent task ID if this is a subtask (populated from task graph, not stored in backend) */
   parentTaskId?: string;
+  /**
+   * Owning project's uuid (ADR-021, mt#2416) — null for a legacy/unscoped
+   * row. Populated by DB-backed backends from `tasksTable.projectId`;
+   * consumers resolve it to a slug/displayName via the cockpit's
+   * `/api/projects` list (mt#4729) rather than a second join here.
+   */
+  projectId?: string | null;
+  /**
+   * The channel that created the task (mt#5136): `human`, `agent`, or
+   * `automated`, stamped by the creating code path. `null` for a row that
+   * predates the column (unknown, which the autonomy classifier reads as
+   * not-human); absent on backends that do not store it (GitHub Issues).
+   */
+  origin?: TaskOrigin | null;
   metadata?: Record<string, unknown>;
   spec?: string;
   tags?: string[];
@@ -80,7 +150,7 @@ export interface TaskBackend {
   listTasks(options?: TaskListOptions): Promise<Task[]>;
   getTask(id: string): Promise<Task | null>;
   getTaskStatus(id: string): Promise<string | undefined>;
-  setTaskStatus(id: string, status: string): Promise<void>;
+  setTaskStatus(id: string, status: string): Promise<StatusWriteOutcome>;
   createTaskFromTitleAndSpec(
     title: string,
     spec: string,
@@ -137,6 +207,28 @@ export interface CreateTaskOptions {
    * not registered, the call fails with a clear error (mt#2572 Bug 4).
    */
   backend?: string;
+  /**
+   * Project to stamp on the new row, resolved PER CALL (mt#4808).
+   *
+   * Overrides the backend's construction-time `currentProjectId`, which comes
+   * from whatever context the service was built in. That value is right for the
+   * ordinary same-project case and wrong whenever the task's subject belongs
+   * elsewhere — and it cannot be corrected after construction, because the MCP
+   * path injects a boot singleton. Omit to keep the constructed value.
+   *
+   * Resolved by `project/new-task-project.ts`: explicit location → parent
+   * task's project → filing context.
+   */
+  projectId?: string;
+  /**
+   * The channel creating the task (mt#5136). Set by the CODE PATH that files
+   * it — the shared `tasks.create` command stamps `agent`, a loop stamps
+   * `automated` — never forwarded from a caller's payload: the shared
+   * command declares no `origin` parameter, so the MCP boundary rejects one
+   * (mt#2778). Omitted → NULL on the row ("unknown"), which the autonomy
+   * classifier already treats as not-human, so a forgotten site fails safe.
+   */
+  origin?: TaskOrigin;
 }
 
 /**
