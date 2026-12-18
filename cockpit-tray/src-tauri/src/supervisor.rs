@@ -411,6 +411,11 @@ pub(crate) struct Sup {
     /// lifecycle path leaves the entry alone while set; only Start, or the
     /// menu's Restart, retries the cutover.
     pub(crate) cutover_blocked: bool,
+    /// The reviewer's launchd job has been confirmed absent once (mt#5352).
+    /// The cutover is one-time: a later Start of an entry the tray already
+    /// owns does not re-run it, so a transient `launchctl` failure then cannot
+    /// strip supervision from a reviewer the tray is running.
+    pub(crate) cutover_done: bool,
 }
 
 /// The per-daemon policy layer (mt#3815).
@@ -458,6 +463,7 @@ impl Sup {
             idle_gate: IdleGate::default(),
             held_stopped: false,
             cutover_blocked: false,
+            cutover_done: false,
         }
     }
 
@@ -941,11 +947,15 @@ async fn bring_up(
     // kills its wrapper after the job's exit timeout, not the server). Adopting
     // that server below is safe, since nothing else supervises it any more, and
     // the poll loop respawns it once it exits.
-    if sup.id == DaemonId::Reviewer {
+    if sup.id == DaemonId::Reviewer && !sup.cutover_done {
         match crate::launchd::remove_launchd_job(registry::REVIEWER_LAUNCHD_LABEL) {
-            crate::launchd::LaunchdRemoval::Absent => sup.cutover_blocked = false,
+            crate::launchd::LaunchdRemoval::Absent => {
+                sup.cutover_blocked = false;
+                sup.cutover_done = true;
+            }
             crate::launchd::LaunchdRemoval::Removed => {
                 sup.cutover_blocked = false;
+                sup.cutover_done = true;
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
             crate::launchd::LaunchdRemoval::Failed => {
@@ -1002,7 +1012,21 @@ async fn stop_entry(
     let port = sup.daemon.port;
     let had_child = sup.daemon.child.is_some();
     let h = entry_is_ours(client, sup).await;
-    do_stop(sup, spawned, path, h);
+    if had_child || h {
+        // Ours: stop it and confirm the port actually freed, escalating to
+        // SIGKILL if the polite stop did not take (mt#4800). Without the
+        // confirmation a reviewer server still draining after its wrapper was
+        // killed would keep answering /health, and the next poll would report
+        // it running again (mt#5352, PR #3971 R3).
+        if !stop_and_release_port(sup, spawned, path, h).await {
+            eprintln!(
+                "[cockpit-tray] {} stop: port {port} still held after escalation",
+                sup.daemon.labels.display_name
+            );
+        }
+    } else {
+        do_stop(sup, spawned, path, h);
+    }
     if !had_child && !h && port_in_use(port) {
         // A foreign process owns the port — we didn't (and won't) kill it.
         report_conflict(app, sup, path);
