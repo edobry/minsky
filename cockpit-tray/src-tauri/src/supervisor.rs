@@ -1023,6 +1023,12 @@ async fn stop_entry(
                 "[cockpit-tray] {} stop: port {port} still held after escalation",
                 sup.daemon.labels.display_name
             );
+            // Not stopped, whatever was signalled: say so rather than report
+            // a Stop that did not happen.
+            let label = failure_label(sup, &format!("stop failed: port {port} still held"));
+            set_status(app, sup, &label);
+            clear_uptime(app, sup);
+            return;
         }
     } else {
         do_stop(sup, spawned, path, h);
