@@ -1498,16 +1498,16 @@ export function rotateLogIfNeeded(path: string, maxBytes: number, fs: LogFsDeps)
  * Append `entry`, stamped with the hook's version `v`, as one JSON line after rotating if
  * needed. Failures are silent so log issues never propagate to the hook's caller.
  */
-export function appendVersionedLogEntry<E extends { v?: string }>(
+export function writeLog<E extends object>(
   entry: E,
-  version: string,
   path: string,
-  maxBytes: number,
-  fs: LogFsDeps
+  fs: LogFsDeps,
+  version: string,
+  maxBytes: number
 ): void {
   try {
     rotateLogIfNeeded(path, maxBytes, fs);
-    const stamped: E = { v: version, ...entry };
+    const stamped = { v: version, ...entry };
     fs.appendFileSync(path, `${JSON.stringify(stamped)}\n`, "utf8");
   } catch {
     // intentional-swallow: logging is best-effort.

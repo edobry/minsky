@@ -32,11 +32,11 @@
 // @see feedback_temporary_mechanism_budget — discipline this hook is bound by
 
 import {
-  appendVersionedLogEntry,
   execWithPath,
   readHostCap,
   readInput,
   rotateLogIfNeeded,
+  writeLog,
   writeOutput,
   CANARY_MODE_ENV,
 } from "./types";
@@ -533,19 +533,7 @@ const REAL_FS_DEPS: LogFsDeps = {
 // `LogFsDeps` and `rotateLogIfNeeded` live in `types.ts`; re-exported because the test imports
 // them from here.
 export type { LogFsDeps };
-export { rotateLogIfNeeded };
-
-/**
- * Append a log entry as one JSON line. Failures are silent so log issues
- * never propagate to the user prompt.
- */
-export function writeLog(
-  entry: LogEntry,
-  path: string = LOG_PATH,
-  fs: LogFsDeps = REAL_FS_DEPS
-): void {
-  appendVersionedLogEntry(entry, HOOK_VERSION, path, LOG_ROTATE_BYTES, fs);
-}
+export { rotateLogIfNeeded, writeLog };
 
 // ---------------------------------------------------------------------------
 // Braintrust emission (mt#1813 — Phase 1a of the trace-shape RFC)
@@ -849,7 +837,7 @@ export async function run(
     entry: LogEntry,
     outcome: GuardOutcome | null
   ): Promise<GuardOutcome | null> => {
-    writeLog(entry);
+    writeLog(entry, LOG_PATH, REAL_FS_DEPS, HOOK_VERSION, LOG_ROTATE_BYTES);
     await emitBraintrust(entry);
     return outcome;
   };
@@ -988,7 +976,7 @@ if (import.meta.main) {
     // Braintrust emission is fire-and-await with internal failure swallowed; the
     // local log is the source of truth and is never blocked by instrumentation.
     const recordAndExit = async (entry: LogEntry): Promise<never> => {
-      writeLog(entry);
+      writeLog(entry, LOG_PATH, REAL_FS_DEPS, HOOK_VERSION, LOG_ROTATE_BYTES);
       await emitBraintrust(entry);
       process.exit(0);
     };
@@ -1038,18 +1026,24 @@ if (import.meta.main) {
       };
       writeOutput(degradedOutput);
 
-      writeLog({
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "degraded",
-        degraded: true,
-        backend: response.backend,
-        latencyMs,
-        warning,
-      });
+      writeLog(
+        {
+          ts: new Date().toISOString(),
+          sessionId,
+          promptPrefix,
+          promptLength: prompt.length,
+          skipped: true,
+          skipReason: "degraded",
+          degraded: true,
+          backend: response.backend,
+          latencyMs,
+          warning,
+        },
+        LOG_PATH,
+        REAL_FS_DEPS,
+        HOOK_VERSION,
+        LOG_ROTATE_BYTES
+      );
       await emitBraintrust({
         ts: new Date().toISOString(),
         sessionId,

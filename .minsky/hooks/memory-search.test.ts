@@ -785,7 +785,9 @@ describe("writeLog", () => {
         skipReason: "trivial",
       },
       "/mock/test.log",
-      fs
+      fs,
+      HOOK_VERSION,
+      1_000_000
     );
     const contents = fs.files.get("/mock/test.log") ?? "";
     const parsed = JSON.parse(contents.trim());
@@ -799,7 +801,9 @@ describe("writeLog", () => {
     writeLog(
       { ts: "t", sessionId: "s", promptPrefix: "p", promptLength: 1, skipped: true },
       "/mock/v.log",
-      fs
+      fs,
+      HOOK_VERSION,
+      1_000_000
     );
     const parsed = JSON.parse((fs.files.get("/mock/v.log") ?? "").trim());
     expect(parsed.v).toBe(HOOK_VERSION);
@@ -810,12 +814,16 @@ describe("writeLog", () => {
     writeLog(
       { ts: "t1", sessionId: "s", promptPrefix: "p1", promptLength: 1, skipped: true },
       "/mock/multi.log",
-      fs
+      fs,
+      HOOK_VERSION,
+      1_000_000
     );
     writeLog(
       { ts: "t2", sessionId: "s", promptPrefix: "p2", promptLength: 1, skipped: false },
       "/mock/multi.log",
-      fs
+      fs,
+      HOOK_VERSION,
+      1_000_000
     );
     const lines = (fs.files.get("/mock/multi.log") ?? "").trim().split("\n");
     expect(lines).toHaveLength(2);
@@ -841,7 +849,9 @@ describe("writeLog", () => {
       writeLog(
         { ts: "x", sessionId: "x", promptPrefix: "x", promptLength: 1, skipped: true },
         "/mock/whatever.log",
-        failingFs
+        failingFs,
+        HOOK_VERSION,
+        1_000_000
       );
     }).not.toThrow();
   });

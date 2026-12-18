@@ -71,7 +71,7 @@
 import * as fs from "fs";
 import * as path from "path";
 
-import { COMMAND_TOOL_NAMES as COMMAND_TOOL_NAME_LIST } from "./types";
+import { COMMAND_TOOL_NAMES } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { leadingTokenOf, splitPipeline, splitTopLevel } from "./command-shape";
@@ -80,7 +80,7 @@ import { extractToolResultText, TOOL_DENIAL_MARKER } from "./transcript";
 const OVERRIDE_ENV = "MINSKY_ALLOW_CLI_SUBSTITUTION";
 
 /** Tools whose input carries a shell command string. */
-const COMMAND_TOOL_NAMES: ReadonlySet<string> = new Set(COMMAND_TOOL_NAME_LIST);
+const COMMAND_TOOL_NAME_SET: ReadonlySet<string> = new Set(COMMAND_TOOL_NAMES);
 
 /** Any successful call to one of these means the MCP surface is live — nothing to report. */
 const MCP_TOOL_NAME_PATTERN = /^mcp__minsky__/;
@@ -425,7 +425,7 @@ function isSubstitutionToolUse(
   manifest: ManifestNode | null
 ): boolean {
   if (manifest === null) return false;
-  if (!COMMAND_TOOL_NAMES.has(name)) return false;
+  if (!COMMAND_TOOL_NAME_SET.has(name)) return false;
   const command = (input as Record<string, unknown> | undefined)?.["command"];
   if (typeof command !== "string" || command === "") return false;
   return scanCommand(command, manifest).matched;
@@ -552,7 +552,7 @@ export async function run(
   ctx: DispatchContext
 ): Promise<GuardOutcome | null> {
   if (isOverridden()) return null;
-  if (!COMMAND_TOOL_NAMES.has(input.tool_name ?? "")) return null;
+  if (!COMMAND_TOOL_NAME_SET.has(input.tool_name ?? "")) return null;
 
   const toolInput = input.tool_input ?? {};
   const command = typeof toolInput["command"] === "string" ? (toolInput["command"] as string) : "";

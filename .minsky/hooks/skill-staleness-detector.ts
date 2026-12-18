@@ -37,13 +37,7 @@
 // @see feedback_skill_copy_staleness_in_running_sessions — bridge memory
 // @see memory record b0b056f8-7fb8-493d-8cda-0945488b086d — synthesis frame
 
-import {
-  appendVersionedLogEntry,
-  readInput,
-  writeOutput,
-  findRepoRoot,
-  encodeProjectDir,
-} from "./types";
+import { writeLog, readInput, writeOutput, findRepoRoot, encodeProjectDir } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   appendFileSync,
@@ -446,10 +440,6 @@ export interface LogEntry {
   error?: string;
 }
 
-export function writeLog(entry: LogEntry, path: string = LOG_PATH, fs: FsDeps = REAL_FS): void {
-  appendVersionedLogEntry(entry, HOOK_VERSION, path, LOG_ROTATE_BYTES, fs);
-}
-
 // ---------------------------------------------------------------------------
 // Hook entry point
 // ---------------------------------------------------------------------------
@@ -599,12 +589,18 @@ if (import.meta.main) {
   const projectDir = input.cwd ? findRepoRoot(input.cwd) : input.cwd;
 
   if (!projectDir) {
-    writeLog({
-      ts: new Date().toISOString(),
-      sessionId,
-      skipped: true,
-      skipReason: "no-cwd",
-    });
+    writeLog(
+      {
+        ts: new Date().toISOString(),
+        sessionId,
+        skipped: true,
+        skipReason: "no-cwd",
+      },
+      LOG_PATH,
+      REAL_FS,
+      HOOK_VERSION,
+      LOG_ROTATE_BYTES
+    );
     process.exit(0);
   }
 
@@ -628,6 +624,12 @@ if (import.meta.main) {
     writeOutput(output);
   }
 
-  writeLog({ ts: new Date().toISOString(), ...decision.log });
+  writeLog(
+    { ts: new Date().toISOString(), ...decision.log },
+    LOG_PATH,
+    REAL_FS,
+    HOOK_VERSION,
+    LOG_ROTATE_BYTES
+  );
   process.exit(0);
 }
