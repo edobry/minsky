@@ -7,6 +7,7 @@ export const DEFAULT_DEV_PORT = 3000;
 
 // Network and size constants
 export const BYTES_PER_KB = 1024;
+export const BYTES_PER_MB = 1024 * 1024;
 export const HTTP_OK = 200;
 
 // Time constants

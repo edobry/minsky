@@ -17,8 +17,8 @@ import {
   shortIdNumericPart,
   writeShortIdMapCache,
   type ShortIdMapRecord,
-  type UnsafeSql,
 } from "./short-id-map-cache";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 
 const ASK_UUID = "b3a3da5f-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
 const MEM_UUID = "1aa78e4a-5148-461c-b3a0-e7bba039d704";

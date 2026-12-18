@@ -70,7 +70,7 @@ import {
   META_WATCHDOG_STALL_MULTIPLIER,
 } from "../cockpit/sweepers";
 import { getProdStateCachePath, refreshProdStateCache } from "../cockpit/prod-state-cache";
-import type { UnsafeSql } from "../cockpit/prod-state-cache";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 
 /**
  * How stale the cache must be before a boot refreshes it.

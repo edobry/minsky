@@ -28,6 +28,7 @@
 
 import { spawn, type ChildProcess } from "child_process";
 import { Transform, type Readable, type Writable } from "stream";
+import { BYTES_PER_MB } from "@minsky/shared/constants";
 import { log } from "@minsky/shared/logger";
 import { DisconnectTracker, type McpDisconnectCause } from "../disconnect-tracker";
 import { resolveMinskyServerSpawn } from "../resolve-server-command";
@@ -92,9 +93,6 @@ const STDERR_TAIL_MAX_CHARS = 4000;
  * a full payload capture, so it is truncated aggressively.
  */
 const LAST_TRANSPORT_EVENT_MAX_CHARS = 500;
-
-/** Byte→MB divisor for the mt#4112 breach log's human-readable fields. */
-const BYTES_PER_MB = 1024 * 1024;
 
 /**
  * `serverName` used for disconnect-tracker events recorded BY THE PROXY

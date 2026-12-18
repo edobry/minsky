@@ -1878,7 +1878,10 @@ export function startProdStateRefreshSweeper(intervalMs?: number): () => void {
         refresh: async (sql, nowIso) => {
           const { refreshProdStateCache } = await import("./prod-state-cache");
           return refreshProdStateCache(
-            sql as import("./prod-state-cache").UnsafeSql | null | undefined,
+            sql as
+              | import("@minsky/domain/persistence/schema-drift-detector").UnsafeSql
+              | null
+              | undefined,
             nowIso
           );
         },
@@ -1942,7 +1945,10 @@ export function startShortIdMapSweeper(intervalMs?: number): () => void {
       // here — an existing one is stopped from being thrown away.
       return {
         ok: await refreshShortIdMapCache(
-          sql as import("./short-id-map-cache").UnsafeSql | null | undefined,
+          sql as
+            | import("@minsky/domain/persistence/schema-drift-detector").UnsafeSql
+            | null
+            | undefined,
           Date.now()
         ),
       };

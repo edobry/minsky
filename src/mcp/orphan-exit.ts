@@ -56,6 +56,7 @@
  *     reuses the same ppid-at-startup signal to skip arming it there.
  */
 
+import { BYTES_PER_MB } from "@minsky/shared/constants";
 import { log } from "@minsky/shared/logger";
 import { readProcessMemory } from "@minsky/shared/process-memory";
 
@@ -340,8 +341,6 @@ export const DEFAULT_MEMORY_CEILING_MB = 2048;
 
 /** Default poll interval (ms) for the resident-memory ceiling watcher. */
 export const DEFAULT_MEMORY_CEILING_POLL_INTERVAL_MS = 30_000;
-
-const BYTES_PER_MB = 1024 * 1024;
 
 /**
  * Read the current process's swap-inclusive memory in bytes, or `null` when it

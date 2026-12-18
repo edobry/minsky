@@ -58,6 +58,7 @@ import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { handleOctokitError, classifyOctokitError } from "./github-error-handler";
 import { type GitHubContext, createOctokit } from "./github-pr-operations";
 import { inflateRawSync } from "node:zlib";
+import { utf8ByteLength } from "../guard-events/parsing";
 
 // ── Public types ──────────────────────────────────────────────────────────
 
@@ -342,11 +343,6 @@ function applyTailLines(text: string, tailLines: number | undefined): string {
   const omitted = lines.length - tailLines;
   const kept = lines.slice(-tailLines).join("\n");
   return `[... ${omitted} earlier line(s) omitted (tailLines=${tailLines}) ...]\n${kept}`;
-}
-
-/** UTF-8 byte length of a string — the project's `Buffer` shim omits `Buffer.byteLength`. */
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).length;
 }
 
 /**
