@@ -59,7 +59,6 @@ import {
 import type { Ask, AskKind, AskState, AskOption, ContextRef } from "@minsky/domain/ask/types";
 import { reconcile, type ReconcileResult } from "@minsky/domain/ask/reconciler";
 import { getOpenIncidentAsks } from "@minsky/domain/ask/queries";
-import {} from "@minsky/domain/ask/wake-on-respond";
 import {
   policyFirstRoute,
   buildPolicyClosedEvent,

@@ -23,7 +23,6 @@ import type { PrWatch, PrWatchEvent } from "@minsky/domain/pr-watch/types";
 import { runWatcher, type WatcherResult } from "@minsky/domain/pr-watch/watcher";
 import { makeProductionGithubPrClient } from "@minsky/domain/pr-watch/github-client";
 import { SystemOperatorNotify } from "@minsky/domain/notify/operator-notify";
-import {} from "@minsky/domain/ask/wake-on-respond";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { trySqlDatabase } from "./resolve-sql-database";
 import { buildCompositeWakeSink, buildTokenProviderFromConfig } from "./watch-wiring";
