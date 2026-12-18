@@ -1,6 +1,6 @@
 # Minsky benchmark pilot
 
-Run the local grading controls with one command from any directory.
+Run the local grading controls with one command. The launcher changes into its own directory, so any path to it works; from the repository root:
 
 ```sh
 evals/controls
@@ -47,8 +47,9 @@ This directory began as a standalone checkout at `~/minsky-harbor` and moved her
 
 - `suite/` is a clone of `https://github.com/scaleapi/SWE-bench_Pro-os.git` pinned to `66f92766bba642462d4bbe5479e83f91f9211862`. The launchers check that commit.
 - `.venv/` is rebuilt from `uv.lock` by `uv run --locked`.
-- `jobs/` and `*.log` hold raw trial output.
-- `pilot/dev/bun`, `pilot/dev/compiler/`, `pilot/dev/compiler.tgz` and `pilot/dev/arm/` are the Bun binary, the tsgo package and Linux libraries used by the development pilot.
+- `jobs/` and `*.log` hold raw trial output. Probe transcripts (`pilot/probe*/result.jsonl`, `result.stderr`), `pilot/dev/probe.jsonl` and the container memory samples in `pilot/dev/memory` are raw output too; their derived metrics and reports are kept.
+- `pilot/pairs.jobs` indexes the local control jobs that `pilot/gate` and `pilot/analyze.py` read. `pilot/screen-controls` and `pilot/allocator/recheck` append to it, so run the screen controls on a new machine before `./screen`. The task list it pairs with, `pilot/screen.paths`, is committed.
+- `pilot/dev/bun`, `pilot/dev/compiler/`, `pilot/dev/compiler.tgz` (pinned by the committed `pilot/dev/compiler.json`) and `pilot/dev/arm/` are the Bun binary, the tsgo package and Linux libraries used by the development pilot.
 - `pilot/allocator/` keeps its build scripts, but the jemalloc source tarball and built `.so` files are ignored.
 - `pilot/check-init/home/`, `repo/` and `db*` are a disposable Minsky fixture, including a database credential.
 

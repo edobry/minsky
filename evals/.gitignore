@@ -12,13 +12,14 @@ pilot/*.job
 pilot/*.jobs
 pilot/*.memory
 pilot/*.paths
+!pilot/screen.paths
 pilot/latest.job
 pilot/matrix/
 
 # Vendored binaries and toolchains, restored locally rather than committed.
 pilot/dev/bun
-pilot/dev/compiler/
-pilot/dev/compiler.tgz
+pilot/dev/compiler*
+!pilot/dev/compiler.json
 pilot/dev/arm/
 pilot/allocator/*.tar.*
 pilot/allocator/*.orig.*
@@ -27,8 +28,13 @@ pilot/allocator/*.orig.*
 # database record that carries a connection credential.
 pilot/check-init/home/
 pilot/check-init/repo/
-pilot/check-init/db
-pilot/check-init/db.*
+pilot/check-init/db*
 
 # Editor backups of files that are already in this tree.
 .backup-*/
+
+# Raw run output: streamed agent transcripts, stderr and monitoring samples.
+pilot/dev/memory
+pilot/dev/probe.jsonl
+pilot/probe*/result.jsonl
+pilot/probe*/result.stderr
