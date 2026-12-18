@@ -85,7 +85,7 @@ import {
   WATERMARK_STORE_FILENAME,
   LAST_WARNED_STORE_FILENAME,
 } from "@minsky/shared/calibration-review-store-paths";
-import { readInput, writeOutput, findRepoRoot } from "./types";
+import { readInput, writeOutput, findRepoRoot, formatAge } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 // mt#3744 deliberately removed the `./domain-bootstrap` import: this hook no longer resolves
 // a persistence provider on the per-turn path. `resolveAskStates` reads a cached snapshot the
@@ -589,20 +589,6 @@ export function resolveAskStates(
 /** `[label](minsky://ask/<uuid>)` per cockpit-deeplinks.mdc, so the id is openable from the line. */
 function askDeeplink(askId: string, shortId?: string): string {
   return `[${shortId ?? askId.slice(0, 8)}](minsky://ask/${askId})`;
-}
-
-/**
- * Humanize a duration in ms to a compact "Nm" / "Nh" / "Nd" string. Mirrors
- * `inject-prod-state.ts`'s helper of the same name — a snapshot's age is what makes a
- * staleness line actionable, and "1h" reads faster than a raw timestamp difference.
- */
-export function formatAge(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "unknown";
-  const mins = Math.floor(ms / 60000);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }
 
 /**

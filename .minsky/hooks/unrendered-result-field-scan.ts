@@ -23,7 +23,7 @@
 
 import { findUnrenderedResultFields } from "./unrendered-result-fields";
 import type { UnrenderedField } from "./unrendered-result-fields";
-import { CANARY_MODE_ENV, findRepoRoot, DEFAULT_FS, execWithPath } from "./types";
+import { CANARY_MODE_ENV, findRepoRoot, DEFAULT_FS, readBranchDiff } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
@@ -64,26 +64,6 @@ export function buildUnrenderedFieldWarning(fields: UnrenderedField[]): string {
     "say so in the PR body."
   );
   return lines.join("\n");
-}
-
-/**
- * The branch's diff against its merge-base with main.
- *
- * `main...HEAD` (three dots), not `main..HEAD`: the two-dot form re-reports
- * every change main has made since the branch diverged, which would make the
- * scan fire on fields this PR never added.
- */
-function readBranchDiff(repoRoot: string): { text: string; failed?: string } {
-  const res = execWithPath(["git", "diff", "main...HEAD"], { cwd: repoRoot, timeout: 10_000 });
-  if (res.timedOut) return { text: "", failed: "git diff timed out" };
-  if (res.exitCode !== 0) {
-    // git's stderr on a failed `diff` is ASCII diagnostic text (ref names,
-    // "unknown revision"), and this only ever reaches a calibration record.
-    // eslint-disable-next-line custom/no-unsafe-string-truncation -- known-ASCII, see above
-    const detail = res.stderr.trim().slice(0, 200);
-    return { text: "", failed: `git diff exited ${res.exitCode}: ${detail}` };
-  }
-  return { text: res.stdout };
 }
 
 /**

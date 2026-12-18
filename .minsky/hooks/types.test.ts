@@ -13,6 +13,9 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   emitHookFiredOnDeny,
+  encodeProjectDir,
+  formatAge,
+  typecheckRootsStateFile,
   writeOutput,
   execSync,
   execWithPath,
@@ -686,5 +689,45 @@ describe("readPositiveIntEnv", () => {
     // The ceiling scales with the guard's own default, not an absolute number.
     expect(readPositiveIntEnv("X", 10, { X: "100" })).toBe(100);
     expect(readPositiveIntEnv("X", 10, { X: "101" })).toBe(10);
+  });
+});
+
+describe("formatAge", () => {
+  test.each([
+    [5 * 60000, "5m"],
+    [90 * 60000, "1h"],
+    [49 * 3600000, "2d"],
+    [0, "0m"],
+  ] as const)("%i ms -> %s", (ms, expected) => {
+    expect(formatAge(ms)).toBe(expected);
+  });
+
+  test("negative/NaN -> unknown", () => {
+    expect(formatAge(-1)).toBe("unknown");
+    expect(formatAge(NaN)).toBe("unknown");
+  });
+});
+
+describe("encodeProjectDir", () => {
+  test("replaces forward slashes with dashes and strips leading dash", () => {
+    expect(encodeProjectDir("/Users/edobry/Projects/minsky")).toBe("Users-edobry-Projects-minsky");
+  });
+
+  test("replaces backslashes with dashes (Windows-style paths)", () => {
+    expect(encodeProjectDir("C:\\Users\\edobry\\Projects\\minsky")).toBe(
+      "C:-Users-edobry-Projects-minsky"
+    );
+  });
+});
+
+describe("typecheckRootsStateFile", () => {
+  test("keys by session id, with a main suffix when there is no agent id", () => {
+    expect(typecheckRootsStateFile("s1", undefined)).toBe(
+      "/tmp/claude-typecheck-roots-s1-main.txt"
+    );
+  });
+
+  test("keys by session id and agent id for a subagent", () => {
+    expect(typecheckRootsStateFile("s1", "a9")).toBe("/tmp/claude-typecheck-roots-s1-a9.txt");
   });
 });

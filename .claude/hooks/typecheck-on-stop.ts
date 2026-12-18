@@ -10,7 +10,7 @@
 // Consolidates: typecheck-on-stop.sh, typecheck-on-subagent-stop.sh, typecheck-tracked-roots.sh
 
 import { existsSync, readFileSync, unlinkSync } from "fs";
-import { readInput, execSync, resolveTsgoBinary } from "./types";
+import { readInput, execSync, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { StopHookInput } from "./types";
 import { recordFireLogEntry } from "./fire-log";
 
@@ -25,9 +25,7 @@ const agentId = input.agent_id;
 // Registered on both Stop and SubagentStop; the agent_id is what tells them apart.
 const FIRE_LOG_EVENT = agentId ? "SubagentStop" : "Stop";
 // Determine state file: keyed by session_id and (if subagent) agent_id
-const stateFile = agentId
-  ? `/tmp/claude-typecheck-roots-${sessionId}-${agentId}.txt`
-  : `/tmp/claude-typecheck-roots-${sessionId}-main.txt`;
+const stateFile = typecheckRootsStateFile(sessionId, agentId);
 
 // Collect unique project roots from state file
 let roots: string[] = [];

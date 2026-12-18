@@ -29,12 +29,12 @@
 // @see packages/domain/src/transcripts/pr-author-link-writer.ts — the write it performs
 
 import { readInput } from "./types";
+import { resolveWorkspaceSessionId } from "./stamp-session-creator-link";
 import type { ToolHookInput } from "./types";
 // mt#3046: STATIC — installs the tsyringe reflect polyfill before any domain
 // module loads. The dynamic persistence import below needs it, and a dynamic
 // import cannot install it retroactively.
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
-import { isObject } from "@minsky/shared/is-object";
 
 const COVERED_TOOL_NAME = "mcp__minsky__session_pr_create";
 const LOG_PREFIX = "[stamp-pr-author-link]";
@@ -54,44 +54,6 @@ const LOG_PREFIX = "[stamp-pr-author-link]";
  * is what the fail-open contract already expects.
  */
 const DB_DEADLINE_MS = 8000;
-
-/**
- * Pull the Minsky workspace session id out of the `session_pr_create` payload.
- *
- * The tool accepts either `sessionId` or `task`, and its response carries the
- * session record. Mirrors `resolveSessionContext` in
- * `post-merge-unasked-direction-scan.ts` — same payload family, same shapes.
- *
- * WHY `task` IS NOT RESOLVED DIRECTLY (PR #2232 R1). A `task` value is a task
- * id, not a workspace id; mapping one to the other needs a database lookup the
- * hook would have to perform before it can do anything useful. It does not
- * need to: on success `session_pr_create` returns the session record, so the
- * `tool_result.session.sessionId` branch below already covers the task-only
- * input shape. This PR is itself the proof — it was created with
- * `task: "mt#3101"` and no `sessionId`, and the result carried
- * `session.sessionId`. A task-only call that FAILS has no PR to attribute
- * anyway. Covered by a regression test.
- *
- * Exported for tests.
- */
-export function resolveWorkspaceSessionId(input: ToolHookInput): string | null {
-  const params = input.tool_input ?? {};
-  const result = input.tool_result ?? {};
-
-  if (typeof params["sessionId"] === "string" && params["sessionId"]) {
-    return params["sessionId"];
-  }
-  if (typeof params["session"] === "string" && params["session"]) {
-    return params["session"];
-  }
-  if (isObject(result["session"]) && typeof result["session"]["sessionId"] === "string") {
-    return result["session"]["sessionId"] || null;
-  }
-  if (typeof result["sessionId"] === "string" && result["sessionId"]) {
-    return result["sessionId"];
-  }
-  return null;
-}
 
 /**
  * The harness conversation id — the id the transcript is stored under.
