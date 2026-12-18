@@ -25,6 +25,9 @@ import {
 } from "./hook-provisioning";
 import { OBSERVED_HOOK_EVENTS } from "../conversation-run-state/event-mapping";
 
+const RUN_STATE_HOOK = "record-conversation-run-state.ts";
+const INGEST_HOOK = "transcript-ingest-on-session-end.ts";
+
 const SOURCE_DIR = "/fake/minsky/.claude/hooks";
 const INSTALL_DIR = "/fake/state/minsky/hooks";
 const REPO = "/fake/project";
@@ -78,7 +81,7 @@ describe("baseline registration", () => {
       const groups = reg[event];
       expect(groups).toBeDefined();
       const commands = (groups ?? []).flatMap((g) => g.hooks.map((h) => h.command));
-      expect(commands).toContain(path.join(INSTALL_DIR, "record-conversation-run-state.ts"));
+      expect(commands).toContain(path.join(INSTALL_DIR, RUN_STATE_HOOK));
     }
   });
 
@@ -94,8 +97,8 @@ describe("baseline registration", () => {
     const commands = (buildBaselineRegistration(INSTALL_DIR)["SessionEnd"] ?? []).flatMap((g) =>
       g.hooks.map((h) => h.command)
     );
-    expect(commands).toContain(path.join(INSTALL_DIR, "record-conversation-run-state.ts"));
-    expect(commands).toContain(path.join(INSTALL_DIR, "transcript-ingest-on-session-end.ts"));
+    expect(commands).toContain(path.join(INSTALL_DIR, RUN_STATE_HOOK));
+    expect(commands).toContain(path.join(INSTALL_DIR, INGEST_HOOK));
   });
 
   test("every command carries the harness timeout budget", () => {
@@ -106,11 +109,19 @@ describe("baseline registration", () => {
     expect(timeouts.length).toBeGreaterThan(0);
     expect(new Set(timeouts)).toEqual(new Set([BASELINE_HOOK_TIMEOUT_SECONDS]));
   });
+
+  test("the run-state writer runs async; the session-end ingest does not (mt#5419)", () => {
+    const reg = buildBaselineRegistration(INSTALL_DIR);
+    const entries = Object.values(reg).flatMap((groups) => groups.flatMap((g) => g.hooks));
+    const runState = entries.filter((h) => h.command.endsWith(RUN_STATE_HOOK));
+    expect(runState.length).toBeGreaterThan(0);
+    expect(runState.every((h) => h.async === true)).toBe(true);
+    const ingest = entries.filter((h) => h.command.endsWith(INGEST_HOOK));
+    expect(ingest.every((h) => h.async === undefined)).toBe(true);
+  });
 });
 
 describe("findMissingBaselineRegistration (mt#5154)", () => {
-  const INGEST_HOOK = "transcript-ingest-on-session-end.ts";
-
   test("a freshly merged settings file is missing nothing", () => {
     const registration = buildBaselineRegistration(INSTALL_DIR);
     const merged = mergeHookRegistration({}, registration, INSTALL_DIR);
