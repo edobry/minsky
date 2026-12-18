@@ -133,6 +133,7 @@ import {
   logEvaluationRecord,
 } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Calibration gate — GRADUATED to injection (mt#3399)
@@ -839,9 +840,7 @@ export async function main(): Promise<void> {
     boundaries = findTurnBoundaryTimestamps(lines);
     measurement = measureSilentStretch(turnLines, boundaries.turnStartTimestamp);
   } catch (err) {
-    console.error(
-      `[silent-stretch-detector] Measurement error: ${err instanceof Error ? err.message : String(err)}`
-    );
+    console.error(`[silent-stretch-detector] Measurement error: ${getLoggableErrorSummary(err)}`);
     process.exit(0);
   }
 

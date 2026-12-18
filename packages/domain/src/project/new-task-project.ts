@@ -49,6 +49,7 @@ import { eq } from "drizzle-orm";
 import { tasksTable } from "../storage/schemas/task-embeddings";
 import { log } from "@minsky/shared/logger";
 import { isTaskProjectDb, type TaskProjectDb } from "./task-project-repo";
+import { getLoggableErrorSummary } from "../errors/index";
 
 // ---------------------------------------------------------------------------
 // The decision (pure)
@@ -120,7 +121,7 @@ export async function resolveTaskProjectId(
   } catch (err) {
     log.debug("[new-task-project] parent project lookup failed; falling back (mt#4808)", {
       taskId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return undefined;
   }
@@ -153,7 +154,7 @@ export async function resolveLocationProjectId(
   } catch (err) {
     log.debug("[new-task-project] location project lookup failed; falling back (mt#4808)", {
       location,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return undefined;
   }

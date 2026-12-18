@@ -18,7 +18,7 @@
  */
 
 import type { AppContainerInterface, AppServices } from "@minsky/domain/composition/types";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { isDegradedSubstitute } from "@minsky/domain/persistence/unconfigured-provider";
 import { log } from "@minsky/shared/logger";
 
@@ -104,7 +104,7 @@ export async function wireOnPersistence(
     try {
       return await attempt();
     } catch (err) {
-      log.warn(`[mt#5325] ${name}: wiring attempt failed`, { error: getErrorMessage(err) });
+      log.warn(`[mt#5325] ${name}: wiring attempt failed`, { error: getLoggableErrorSummary(err) });
       return false;
     }
   };

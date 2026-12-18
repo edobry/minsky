@@ -49,6 +49,7 @@ import { join } from "path";
 import { parse as yamlParse } from "yaml";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { safeTruncate } from "../src/utils/safe-truncate";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 interface Expectation {
   clientName: string;
@@ -170,7 +171,7 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (error) => {
-    console.error(`FAIL(2): ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`FAIL(2): ${getLoggableErrorSummary(error)}`);
     process.exit(2);
   }
 );

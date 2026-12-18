@@ -36,7 +36,7 @@ import {
   DRIVEN_OPERATOR_INPUT_EVENT_TYPE,
   type DrivenSessionRecord,
 } from "../src/cockpit/driven-session-host";
-import { sleep } from "@minsky/shared/sleep";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const OPERATOR_TEXT = "reply with the single word ACK and nothing else";
 const TURN_TIMEOUT_MS = 90_000;
@@ -68,7 +68,7 @@ async function waitFor(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
-    await sleep(POLL_MS);
+    await new Promise((r) => setTimeout(r, POLL_MS));
   }
   throw new Error(`timed out after ${timeoutMs}ms waiting for: ${describe}`);
 }
@@ -153,6 +153,6 @@ async function main(): Promise<number> {
 main()
   .then((code) => process.exit(code))
   .catch((err) => {
-    console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`FAIL: ${getLoggableErrorSummary(err)}`);
     process.exit(1);
   });

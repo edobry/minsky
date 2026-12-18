@@ -26,7 +26,7 @@
 import "reflect-metadata";
 
 import { selectOwnClaims } from "../src/adapters/shared/commands/tasks/claims-command";
-import { sleep } from "@minsky/shared/sleep";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`ASSERTION FAILED: ${message}`);
@@ -63,7 +63,7 @@ async function main() {
     // ── AT3 setup: A claims, then B claims the same subject ──────────────────
     console.log("[smoke-claims-release] 1. Agent A claims...");
     const claimA = await repo.upsertClaim({ subjectKind, subjectId, actorId: actorA });
-    await sleep(25);
+    await new Promise((r) => setTimeout(r, 25));
     console.log("[smoke-claims-release] 2. Agent B claims the same subject...");
     await repo.upsertClaim({ subjectKind, subjectId, actorId: actorB });
 
@@ -132,6 +132,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("[smoke-claims-release] FAIL:", err instanceof Error ? err.message : String(err));
+  console.error("[smoke-claims-release] FAIL:", getLoggableErrorSummary(err));
   process.exit(1);
 });

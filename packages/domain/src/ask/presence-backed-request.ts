@@ -28,6 +28,7 @@
 import { log } from "@minsky/shared/logger";
 
 import type { Ask, AskState } from "./types";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /**
  * Ask states in which a presence-backed request is still awaiting the principal.
@@ -215,7 +216,7 @@ export async function resolveSatisfiedPresenceRequests<K>(
       log.warn(`${shape.label} resolver: could not close a satisfied request`, {
         askId: entry.ask.id,
         key: shape.identity(entry.key),
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
   }

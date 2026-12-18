@@ -35,7 +35,7 @@ import { join } from "path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { safeTruncate } from "../src/utils/safe-truncate";
 import { argValue } from "./lib/long-flag-args";
-import { sleep } from "@minsky/shared/sleep";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 function resolveBearerToken(): string | undefined {
   // An explicit `--token-path` wins over the environment (mem#1392): a shell
@@ -214,7 +214,7 @@ async function main(): Promise<void> {
     // by THIS call: the row whose lastRefreshedAt is newest.
     const before = Date.now();
     await call(client, "tasks_get", { taskId: task, workspace, json: true });
-    await sleep(2000);
+    await new Promise((r) => setTimeout(r, 2000));
     const claims = await call(client, "tasks_claims_list", { taskId: task, json: true });
     const rows = ((claims.claims as Array<Json>) ?? []).map((c) => ({
       actorId: String(c.actorId ?? ""),
@@ -240,6 +240,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`FAIL: ${getLoggableErrorSummary(error)}`);
   process.exit(1);
 });

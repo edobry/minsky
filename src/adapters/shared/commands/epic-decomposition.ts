@@ -25,7 +25,7 @@ import { eq, and, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory, defineCommand } from "../command-registry";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import {
   taskRelationshipsTable,
@@ -279,7 +279,7 @@ export function registerEpicDecompositionCommands(container?: AppContainerInterf
           return buildAuditResult(epicId, snapshots.length, candidates);
         } catch (error) {
           log.error("epic-decomposition.audit failed", {
-            error: getErrorMessage(error),
+            error: getLoggableErrorSummary(error),
             epicId,
           });
           throw error;

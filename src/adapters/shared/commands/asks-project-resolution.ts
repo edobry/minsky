@@ -16,6 +16,7 @@
 import { log } from "@minsky/shared/logger";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Resolve the current project's uuid for project-scoped Ask reads and writes
@@ -54,7 +55,7 @@ export async function resolveCurrentProjectScope(
     return isAllProjects(scope) ? undefined : scope;
   } catch (err: unknown) {
     log.debug(`[${caller}] Project scope resolution failed; defaulting to unscoped`, {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return undefined;
   }
@@ -105,7 +106,7 @@ export async function resolveNewAskProjectId(
     } catch (err: unknown) {
       log.debug(`[${caller}] Parent-task project lookup failed; falling back (mt#4772)`, {
         parentTaskId,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
   }

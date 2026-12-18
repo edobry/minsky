@@ -6,6 +6,7 @@ import {
   workPackageTransfersTable,
 } from "../storage/schemas/work-package-schema";
 import { refreshTransfersSectionAfterWrite } from "./work-package-transfers-projection";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /**
  * Work-package claim/release (ADR-046, mt#2911).
@@ -162,7 +163,7 @@ export async function emitStatusChanged(
     const { log } = await import("@minsky/shared/logger");
     log.warn("task.status_changed: event emission failed (best-effort, swallowed)", {
       taskId: payload.taskId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }

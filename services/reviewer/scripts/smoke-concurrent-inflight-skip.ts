@@ -96,7 +96,7 @@ import {
   findEvents,
   type HarnessMode,
 } from "./inflight-skip-harness";
-import { sleep } from "@minsky/shared/sleep";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const NEGATIVE_CONTROL = process.argv.includes("--negative-control");
 
@@ -231,7 +231,7 @@ async function waitForHealth(port: number, timeoutMs: number): Promise<boolean> 
     } catch {
       // Not up yet — retry.
     }
-    await sleep(250);
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return false;
 }
@@ -300,7 +300,7 @@ async function waitForLiveMarker(
       LIMIT 1`;
     const row = rows[0];
     if (row !== undefined) return row.head_sha;
-    await sleep(250);
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return null;
 }
@@ -341,7 +341,7 @@ async function readSkipCheckRunConclusion(headSha: string): Promise<string | nul
   } catch (err: unknown) {
     console.warn(
       `inflight-skip: could not read check-runs for ${headSha}: ` +
-        `${err instanceof Error ? err.message : String(err)}`
+        `${getLoggableErrorSummary(err)}`
     );
     return null;
   }
@@ -413,7 +413,7 @@ async function main(): Promise<void> {
     const deadline = Date.now() + SKIP_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (findEvents(lines, SKIP_EVENT).some((e) => e["delivery_id"] === deliveryB)) break;
-      await sleep(250);
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
 
     if (!NEGATIVE_CONTROL) {

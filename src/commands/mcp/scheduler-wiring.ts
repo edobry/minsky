@@ -10,7 +10,7 @@
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { KnowledgeSyncScheduler } from "@minsky/domain/knowledge/ingestion/scheduler";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Build and start a `KnowledgeSyncScheduler` from configured knowledge sources.
@@ -41,10 +41,12 @@ export function startScheduler(scheduler: Pick<KnowledgeSyncScheduler, "start" |
   try {
     scheduler.start();
   } catch (err) {
-    log.warn(`[scheduler] Failed to start knowledge sync scheduler: ${getErrorMessage(err)}`);
+    log.warn(
+      `[scheduler] Failed to start knowledge sync scheduler: ${getLoggableErrorSummary(err)}`
+    );
     scheduler.stop().catch((stopErr: unknown) => {
       log.warn(
-        `[scheduler] Failed to stop partially started scheduler: ${getErrorMessage(stopErr)}`
+        `[scheduler] Failed to stop partially started scheduler: ${getLoggableErrorSummary(stopErr)}`
       );
     });
     return false;
@@ -127,7 +129,7 @@ export async function buildScheduler(
         });
       } catch (err) {
         log.warn(
-          `[scheduler] Could not build provider for source "${src.name}": ${getErrorMessage(err)}`
+          `[scheduler] Could not build provider for source "${src.name}": ${getLoggableErrorSummary(err)}`
         );
         // Exclude this source from the scheduler but continue with others.
       }
@@ -145,7 +147,7 @@ export async function buildScheduler(
       deps,
       onError: (sourceName, error) => {
         log.error(`[scheduler] Sync error for source "${sourceName}"`, {
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
       },
     });
@@ -153,7 +155,9 @@ export async function buildScheduler(
     log.debug(`[scheduler] Knowledge sync scheduler built (${sources.length} source(s))`);
     return scheduler;
   } catch (err) {
-    log.warn(`[scheduler] Failed to start knowledge sync scheduler: ${getErrorMessage(err)}`);
+    log.warn(
+      `[scheduler] Failed to start knowledge sync scheduler: ${getLoggableErrorSummary(err)}`
+    );
     return null;
   }
 }

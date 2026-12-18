@@ -11,6 +11,7 @@ import { homedir } from "os";
 import { log } from "@minsky/shared/logger";
 import type { LoadedProjectConfigFile } from "./project";
 import { loadConfigFile, validateConfigFile } from "./config-file-format";
+import { getLoggableErrorSummary } from "../../errors/index";
 
 /**
  * User configuration file locations
@@ -55,7 +56,7 @@ export function loadUserConfiguration(): Record<string, unknown> {
       } catch (error) {
         // Log warning but continue to next file
         log.warn(
-          `Warning: Failed to load user config from ${configPath}: ${error instanceof Error ? error.message : String(error)}`
+          `Warning: Failed to load user config from ${configPath}: ${getLoggableErrorSummary(error)}`
         );
       }
     }

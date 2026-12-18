@@ -8,6 +8,7 @@
 import { readFileSync, existsSync } from "fs";
 import { parse } from "yaml";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "../../errors/index";
 
 /**
  * Load configuration from a specific file
@@ -30,9 +31,7 @@ export function loadConfigFile(filePath: string): Record<string, unknown> | null
         return null;
     }
   } catch (error) {
-    log.warn(
-      `Warning: Failed to parse config file ${filePath}: ${error instanceof Error ? error.message : String(error)}`
-    );
+    log.warn(`Warning: Failed to parse config file ${filePath}: ${getLoggableErrorSummary(error)}`);
     return null;
   }
 }

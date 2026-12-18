@@ -11,6 +11,7 @@ import type { PartialConfiguration } from "../schemas";
 import { log } from "@minsky/shared/logger";
 import { deepMergeConfigs } from "../deep-merge";
 import { loadConfigFile, validateConfigFile } from "./config-file-format";
+import { getLoggableErrorSummary } from "../../errors/index";
 
 /**
  * Canonical project configuration location.
@@ -74,7 +75,7 @@ export function loadProjectConfiguration(workingDir?: string): Partial<PartialCo
         }
       } catch (error) {
         log.warn(
-          `Warning: Failed to load project config from ${configPath}: ${error instanceof Error ? error.message : String(error)}`
+          `Warning: Failed to load project config from ${configPath}: ${getLoggableErrorSummary(error)}`
         );
       }
     }

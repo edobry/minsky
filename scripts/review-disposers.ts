@@ -33,6 +33,7 @@ import {
   hasReviewTriple,
   type DisposerRegistration,
 } from "../packages/domain/src/ask/disposer-registry";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const sqlOnly = process.argv.includes("--sql-only");
 
@@ -129,7 +130,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((err: unknown) => {
-    console.error(`[review-disposers] failed: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`[review-disposers] failed: ${getLoggableErrorSummary(err)}`);
     process.exit(1);
   });
 }

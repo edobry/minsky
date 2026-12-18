@@ -14,6 +14,7 @@ import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import { createEpochKeyedCache, getSharedPersistenceService } from "../shared-persistence";
 import { describeWidgetDegradedReason } from "../db-providers";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Public shapes — mirrored in TaskList.tsx (no server imports on frontend)
@@ -131,7 +132,7 @@ async function resolveProjectSlugMap(
     log.warn(
       `[cockpit] project-slug lookup failed for task-list; every row's project will read null ` +
         `(a lookup failure must never take a widget down)`,
-      { error: err instanceof Error ? err.message : String(err) }
+      { error: getLoggableErrorSummary(err) }
     );
     return new Map();
   }
