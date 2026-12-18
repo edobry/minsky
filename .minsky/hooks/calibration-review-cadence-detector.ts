@@ -73,12 +73,12 @@
 //      points the agent at when a log is review-due
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { getMinskyStateDir, getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import {
   calibrationReviewStorePath,
+  projectStateKey,
   WATERMARK_STORE_FILENAME,
   LAST_WARNED_STORE_FILENAME,
 } from "@minsky/shared/calibration-review-store-paths";
@@ -138,16 +138,10 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_CALIBRATION_CADENCE";
 // (now-empty) location makes it report nothing, silently, forever — the
 // exact can't-fail-probe class mt#4748's R1 fix exists to prevent.
 //
-// `projectStateKey` is duplicated (not imported) from the guard-events
-// ingest module (its `ingest-runtime.ts`) / `dispatcher.ts` — same
-// no-cross-dependency convention: importing that ingest module here
-// would pull its `drizzle-orm` / DB-schema imports into every UserPromptSubmit
-// hook invocation's cold start, for one leaf pure function. MUST compute the
-// IDENTICAL value from the IDENTICAL `repoRoot` input as the write side, or
-// this reader looks in the wrong project's subdirectory.
-function projectStateKey(repoRoot: string): string {
-  return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);
-}
+// `projectStateKey` is imported from `@minsky/shared` — the same function the write
+// side (`dispatcher.ts`) uses, so this reader looks in the same project subdirectory.
+// (It deliberately does NOT come from the guard-events ingest module, whose
+// `drizzle-orm` / DB-schema imports would land in every UserPromptSubmit cold start.)
 
 /**
  * Resolve a `CALIBRATION_LOG_REGISTRY` / derived-entry `path` (still
