@@ -87,13 +87,14 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-function renderFetching(turnIndex?: number) {
+function renderFetching(turnIndex?: number, onNotFound?: () => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <ConversationView
         sessionId={CONVERSATION}
         turnTarget={turnIndex === undefined ? undefined : { turnIndex }}
+        onNotFound={onNotFound}
       />
     </QueryClientProvider>
   );
@@ -154,5 +155,56 @@ describe("ConversationView — a FAILED older page while paging to an address (P
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.getByText("turn-10 body")).toBeDefined());
     expect(snapshotCursors).toEqual([null, String(TOTAL - PAGE), String(TOTAL - PAGE)]);
+  });
+});
+
+describe("ConversationView — an older-page 404 is not a missing conversation (PR #3929 R2)", () => {
+  test("shows the retry panel and never reports the conversation not found", async () => {
+    globalThis.fetch = mock((input: string) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/cockpit/context-inspector/snapshot") {
+        const before = url.searchParams.get("before");
+        snapshotCursors.push(before);
+        if (before !== null) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: "not found", code: "not_found" }), {
+              status: 404,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(page(TOTAL - PAGE)), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("Not found", { status: 404 }));
+    }) as unknown as typeof globalThis.fetch;
+
+    const onNotFound = mock(() => {});
+    renderFetching(10, onNotFound);
+    await waitFor(() => expect(screen.getByTestId("turn-address-page-failed")).toBeDefined());
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(onNotFound).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+  });
+
+  test("a 404 on the FIRST page still reports the conversation not found", async () => {
+    // The control: the gate must narrow not-found to the first page, not
+    // remove it — mt#2769's tab pruning depends on this path.
+    globalThis.fetch = mock(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: "not found", code: "not_found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    ) as unknown as typeof globalThis.fetch;
+
+    const onNotFound = mock(() => {});
+    renderFetching(undefined, onNotFound);
+    await waitFor(() => expect(onNotFound).toHaveBeenCalled());
   });
 });

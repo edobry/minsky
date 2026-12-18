@@ -1122,7 +1122,16 @@ function ConversationFetcher({
   // `SnapshotError` type it classifies — this component never keys on raw
   // `code === "..."` strings or bare status numbers, so a server-side contract
   // drift has exactly one client site to update.
-  const errClass = query.isError ? classifySnapshotError(query.error) : null;
+  //
+  // Only the FIRST page's error says anything about the conversation (PR #3929
+  // R2). A failed OLDER page leaves the fetched tail in `query.data` while still
+  // setting `isError`, so classifying it would turn a transient 404 on history
+  // into "conversation not found" — the host would prune a valid tab, and the
+  // whole thread would be replaced by an error the reader had already
+  // scrolled past. An older-page failure is handled where the page was asked
+  // for: the address retry panel below, or the reader's next scroll to the top.
+  const loadError = query.isError && !query.isFetchNextPageError;
+  const errClass = loadError ? classifySnapshotError(query.error) : null;
   const wrongIdSpace = errClass === "wrong_id_space";
   // mt#3131 (D3/D5): the server rejects a syntactically-invalid id (not even
   // UUID-shaped) BEFORE any DB lookup, so it can never mean "still running" —
@@ -1189,7 +1198,7 @@ function ConversationFetcher({
     );
   }
 
-  if (query.isError) {
+  if (loadError) {
     // Fail LOUD on the wrong-id-space mistake (mt#2525 / mt#2420): a workspace
     // session id was passed where a harness conversation id is required. This
     // must NOT fall through to the "no transcript yet" empty state — that was
