@@ -26,6 +26,7 @@ import { SystemOperatorNotify } from "@minsky/domain/notify/operator-notify";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { trySqlDatabase } from "./resolve-sql-database";
 import { buildCompositeWakeSink, buildTokenProviderFromConfig } from "./watch-wiring";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -343,7 +344,7 @@ export function registerPrWatchCommands(container?: AppContainerInterface): void
           log.warn(
             "pr.watch.run: EventEmitter resolution failed (proceeding without event emission)",
             {
-              error: emitErr instanceof Error ? emitErr.message : String(emitErr),
+              error: getLoggableErrorSummary(emitErr),
             }
           );
         }

@@ -30,6 +30,7 @@ import type {
 } from "@minsky/domain/persistence/types";
 import { log } from "@minsky/shared/logger";
 import { assertTestEnvironment } from "@minsky/domain/utils/test-only-seam";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Default deadline for the one-time PersistenceService init sequence
@@ -468,7 +469,7 @@ export async function refreshDbReachability(
     noteFailure(err);
     noteDegradedObservation();
     log.warn("[shared-persistence] DB reachability probe failed to start", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
       failureKind: _lastFailure?.kind,
     });
     return _dbStatus;
@@ -500,7 +501,7 @@ export async function refreshDbReachability(
     // `unknown` overwrite it.
     noteFailure(err);
     log.warn("[shared-persistence] DB reachability probe rejected after its deadline", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
       cause: err instanceof Error && err.cause !== undefined ? String(err.cause) : undefined,
       failureKind: _lastFailure?.kind,
     });
@@ -525,7 +526,7 @@ export async function refreshDbReachability(
     noteFailure(err);
     noteDegradedObservation();
     log.warn("[shared-persistence] DB unreachable from this daemon", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
       status: _dbStatus,
       failureKind: _lastFailure?.kind,
     });
@@ -995,7 +996,7 @@ function closeAbandonedService(svc: PersistenceService): void {
     })
     .catch((err: unknown) => {
       const elapsedMs = Date.now() - startedAt;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = getLoggableErrorSummary(err);
       // Two very different events reach here (PR #3319 R1), and only the first is
       // the alarm. Discriminated on the deadline's own marker rather than on its
       // message, which is prose a later edit would silently break.
@@ -1181,7 +1182,7 @@ export function startDbRetryBackoff(
       stopped = true;
     } catch (err) {
       // Still down — schedule next attempt.
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = getLoggableErrorSummary(err);
       log.warn(`[shared-persistence] DB retry failed (${msg}); next attempt in ${intervalMs}ms`);
       if (!stopped) {
         retryHandle = setTimeout(() => void attempt(), intervalMs);

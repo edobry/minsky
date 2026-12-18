@@ -32,6 +32,7 @@ import type { NextFunction, Request, Response } from "express";
 import { ALL_PROJECTS, type ProjectScope } from "@minsky/domain/project/scope";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Structural enforcement (mt#4730): every Express request handled after this
@@ -122,7 +123,7 @@ export async function resolveCockpitProjectScope(
     log.warn(
       `[cockpit] project-scope resolution failed for slug "${projectParam}"; ` +
         `falling back to ALL_PROJECTS (a scoping failure must never take a widget down)`,
-      { error: err instanceof Error ? err.message : String(err) }
+      { error: getLoggableErrorSummary(err) }
     );
     return ALL_PROJECTS;
   }
@@ -168,7 +169,7 @@ export function createProjectScopeMiddleware(options?: {
         log.warn(
           "[cockpit] project-scope middleware: unexpected rejection resolving scope; " +
             "falling back to ALL_PROJECTS (a scoping failure must never hang a request)",
-          { error: err instanceof Error ? err.message : String(err) }
+          { error: getLoggableErrorSummary(err) }
         );
         req.projectScope = ALL_PROJECTS;
       })

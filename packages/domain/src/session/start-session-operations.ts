@@ -5,6 +5,7 @@ import {
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../errors/index";
 import { taskIdSchema as TaskIdSchema } from "../schemas/common";
 import type { SessionStartParameters } from "../schemas";
@@ -226,7 +227,7 @@ async function deriveRepoArgSlug(
   } catch (err) {
     log.debug("[session.start] could not read origin for repo argument (mt#4758)", {
       repo,
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
     return undefined;
   }
@@ -279,7 +280,7 @@ async function resolveSessionIdentity(args: {
     // Best-effort: with no reachable db the session keeps today's
     // config-derived identity rather than failing to start.
     log.debug("[session.start] project identity unavailable; using config-derived identity", {
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
   } finally {
     if (ownedProvider) {
@@ -287,7 +288,7 @@ async function resolveSessionIdentity(args: {
         await ownedProvider.close();
       } catch (closeErr: unknown) {
         log.debug("[session.start] failed to close identity-resolution provider (swallowed)", {
-          error: getErrorMessage(closeErr),
+          error: getLoggableErrorSummary(closeErr),
         });
       }
     }
@@ -878,7 +879,7 @@ async function executeMutations(
     // not behaviorally different (both leave resolvedProjectId undefined).
     const stage = dbForScopeResolution ? "project-scope resolution" : "fallback DB resolution";
     log.debug(`[session.start] ${stage} failed; session.project_id will be NULL`, {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   } finally {
     if (ownedPersistenceProvider) {
@@ -890,7 +891,7 @@ async function executeMutations(
         // and swallow.
         log.debug(
           "[session.start] Failed to close fallback persistence provider (best-effort, swallowed)",
-          { error: closeErr instanceof Error ? closeErr.message : String(closeErr) }
+          { error: getLoggableErrorSummary(closeErr) }
         );
       }
     }
@@ -971,8 +972,8 @@ async function executeMutations(
       } catch (cleanupError) {
         log.error("Failed to cleanup session record after git error", {
           sessionId,
-          gitError: getErrorMessage(gitError),
-          cleanupError: getErrorMessage(cleanupError),
+          gitError: getLoggableErrorSummary(gitError),
+          cleanupError: getLoggableErrorSummary(cleanupError),
         });
       }
     }
@@ -983,8 +984,8 @@ async function executeMutations(
       } catch (cleanupError) {
         log.error("Failed to cleanup session directory after git error", {
           sessionDir,
-          gitError: getErrorMessage(gitError),
-          cleanupError: getErrorMessage(cleanupError),
+          gitError: getLoggableErrorSummary(gitError),
+          cleanupError: getLoggableErrorSummary(cleanupError),
         });
       }
     }

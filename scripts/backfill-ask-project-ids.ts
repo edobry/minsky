@@ -48,6 +48,7 @@ import type { SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { ASK_STATE_VALUES } from "@minsky/domain/storage/schemas/ask-schema";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // Re-exported: this script's tests import it from here.
 export { parseIntFlag };
@@ -350,7 +351,7 @@ async function main(): Promise<void> {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."
     );
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(getLoggableErrorSummary(err));
     process.exit(0);
   }
 
@@ -435,9 +436,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((err) => {
-    console.error(
-      `backfill-ask-project-ids failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    console.error(`backfill-ask-project-ids failed: ${getLoggableErrorSummary(err)}`);
     process.exit(1);
   });
 }

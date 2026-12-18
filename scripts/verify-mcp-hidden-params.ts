@@ -20,6 +20,7 @@
  *   bun scripts/verify-mcp-hidden-params.ts
  */
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/server";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /** Tools that declare a `mcpHidden` parameter, and the param each hides. */
 const EXPECTATIONS = [
@@ -174,9 +175,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(
-    "[verify-mcp-hidden-params] FAIL:",
-    err instanceof Error ? err.message : String(err)
-  );
+  console.error("[verify-mcp-hidden-params] FAIL:", getLoggableErrorSummary(err));
   process.exit(1);
 });

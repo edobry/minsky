@@ -13,7 +13,7 @@ import { RuleService } from "../../rules";
 import { deriveRulePresets, resolveActiveRules, type RuleTierInfo } from "../rule-selection";
 import { readRuleSelectionConfig } from "../selection-resolution";
 import { loadRuleCorpus } from "../corpus";
-import { ValidationError, getErrorMessage } from "../../errors/index";
+import { ValidationError, getLoggableErrorSummary } from "../../errors/index";
 import type { RulesSelectionConfig, RulesConfigResult, RulesPresetsResult } from "./types";
 
 // ─── Rules Selection Config ──────────────────────────────────────────────────
@@ -106,7 +106,7 @@ async function knownRuleIds(workspacePath: string): Promise<Set<string>> {
     // rather than swallowed, so a genuinely broken rules directory is visible.
     log.debug("rules selection: could not list on-disk rules while validating an id", {
       workspacePath,
-      error: getErrorMessage(error),
+      error: getLoggableErrorSummary(error),
     });
   }
 
@@ -118,7 +118,7 @@ async function knownRuleIds(workspacePath: string): Promise<Set<string>> {
     // on-disk ids collected above still make validation meaningful, and
     // `resolveRuleCorpusDir` has already failed loudly by the time we get here.
     log.debug("rules selection: could not load the shipped corpus while validating an id", {
-      error: getErrorMessage(error),
+      error: getLoggableErrorSummary(error),
     });
   }
 

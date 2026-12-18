@@ -123,6 +123,7 @@ import {
   type RepoTarget,
   type GetInstallationCoverageFn,
 } from "./sweeper-repo-targets";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Public configuration interface
@@ -882,7 +883,7 @@ export async function runSweep(
               event: "sweeper.alert_sink_unhandled",
               pr: m.number,
               headSha: m.headSha,
-              error: sinkErr instanceof Error ? sinkErr.message : String(sinkErr),
+              error: getLoggableErrorSummary(sinkErr),
             });
           });
           const emitOutcome = askEmitter

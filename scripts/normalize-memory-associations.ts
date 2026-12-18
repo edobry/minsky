@@ -172,7 +172,7 @@ export function writeSnapshotExclusive(path: string, snapshot: unknown): string 
 async function main() {
   const execute = process.argv.includes("--execute");
 
-  const memoryService = await buildMemoryService("Normalization");
+  const memoryService = await buildMemoryService("Normalization", "vector-first");
   // Census, not a page: this script decides a WRITE set from what it sees, so a capped read
   // would report a clean result over a fraction of the corpus (mt#4783). Throws on a short scan.
   const all = await listEveryMemory(memoryService);

@@ -38,6 +38,7 @@ import { projectsTable } from "@minsky/domain/storage/schemas/projects-schema";
 import { setProjectDisplayNameIfUnset } from "@minsky/domain/project/projects-repository";
 import { deriveDisplayNameFromSlug } from "@minsky/domain/project/slug";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Read + apply
@@ -124,9 +125,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((err) => {
-    console.error(
-      `backfill-project-display-names failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    console.error(`backfill-project-display-names failed: ${getLoggableErrorSummary(err)}`);
     process.exit(1);
   });
 }

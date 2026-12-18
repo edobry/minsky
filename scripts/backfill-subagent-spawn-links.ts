@@ -39,6 +39,7 @@
 import "reflect-metadata";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { bootstrapDb } from "./lib/backfill-common";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 async function main(): Promise<void> {
   let db: PostgresJsDatabase;
@@ -48,7 +49,7 @@ async function main(): Promise<void> {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."
     );
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(getLoggableErrorSummary(err));
     process.exit(0);
   }
 
@@ -67,7 +68,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((err) => {
-    console.error("Backfill crashed:", err instanceof Error ? err.message : String(err));
+    console.error("Backfill crashed:", getLoggableErrorSummary(err));
     process.exit(1);
   });
 }

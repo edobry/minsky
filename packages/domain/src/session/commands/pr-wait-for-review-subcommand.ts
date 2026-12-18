@@ -41,6 +41,7 @@ import {
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import type { RepositoryBackend, ReviewListEntry } from "../../repository/index";
@@ -51,6 +52,7 @@ import {
 } from "../../repository/review-verdict";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import type { TokenProvider, TokenRole } from "../../auth/token-provider";
+import { clamp } from "../../utils/clamp";
 import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
 import { DEFAULT_CHECK_RUN_NAME } from "./pr-check-run-submit-subcommand";
 
@@ -584,10 +586,6 @@ export type SessionPrWaitForReviewResult =
   | SessionPrWaitForReviewMatch
   | SessionPrWaitForReviewTimeout;
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
 /**
  * Normalize a GitHub login for comparison: lowercase, and strip a trailing
  * `[bot]` suffix. GitHub App identities present their login as `<app>[bot]`
@@ -787,7 +785,7 @@ export async function fetchReviewerCheckRunState(
   } catch (checkRunError) {
     log.debug(
       `session_pr_wait_for_review: PR #${prNumber} final check-run-state fetch failed ` +
-        `(mt#2777 SC#1, best-effort). ${getErrorMessage(checkRunError)}`
+        `(mt#2777 SC#1, best-effort). ${getLoggableErrorSummary(checkRunError)}`
     );
     return null;
   }
@@ -1256,7 +1254,7 @@ export async function sessionPrWaitForReview(
         log.debug(
           `session_pr_wait_for_review: PR #${prNumber} final authoritative reviews-list ` +
             `re-read failed (mt#2777 SC#1, best-effort); reporting timeout from the last ` +
-            `successful poll instead. ${getErrorMessage(finalError)}`
+            `successful poll instead. ${getLoggableErrorSummary(finalError)}`
         );
       }
 

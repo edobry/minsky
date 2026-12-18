@@ -68,6 +68,7 @@ import {
   PersistenceInitTimeoutError,
   type DbStatus,
 } from "./shared-persistence";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // getCachedPersistenceProvider — shared bootstrap step
@@ -122,7 +123,7 @@ export async function describeServerPersistenceUnavailability(): Promise<string>
     return describePersistenceUnavailability(await getCachedPersistenceProvider());
   } catch (err: unknown) {
     log.warn("cockpit: persistence unavailable", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return describeFailedPersistenceInit(err);
   }
@@ -794,11 +795,7 @@ export async function getDefaultChangesetRepoRef(): Promise<ChangesetRepoRef | n
       parseGitHubRepoRef(repoUrl) ??
       (github?.owner && github?.repo ? { owner: github.owner, repo: github.repo } : null);
   } catch (err) {
-    log.debug(
-      `[cockpit] default changeset repo unresolved: ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
+    log.debug(`[cockpit] default changeset repo unresolved: ${getLoggableErrorSummary(err)}`);
     _defaultChangesetRepo = null;
   }
   return _defaultChangesetRepo;
@@ -844,9 +841,9 @@ export async function getProjectRepoRefBySlug(slug: string): Promise<ChangesetRe
     return parseGitHubRepoRef(row?.repoUrl) ?? fromSlug;
   } catch (err) {
     log.debug(
-      `[cockpit] project repo lookup for "${slug}" degraded to slug derivation: ${
-        err instanceof Error ? err.message : String(err)
-      }`
+      `[cockpit] project repo lookup for "${slug}" degraded to slug derivation: ${getLoggableErrorSummary(
+        err
+      )}`
     );
     return fromSlug;
   }
@@ -920,11 +917,7 @@ export async function getServerChangesetService(
     // Never swallow silently: a dead credential path is indistinguishable from
     // "no live data" at the endpoint, which is exactly how a degraded page
     // looks healthy. Log the real reason.
-    log.debug(
-      `[cockpit] changeset service construction failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
+    log.debug(`[cockpit] changeset service construction failed: ${getLoggableErrorSummary(err)}`);
     return null;
   }
 }
@@ -958,11 +951,7 @@ export async function getServerChecksReader(
     return (headSha: string) =>
       getCheckRunsForRef({ owner: deps.repo.owner, repo: deps.repo.repo }, headSha, octokit);
   } catch (err) {
-    log.debug(
-      `[cockpit] checks reader construction failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
+    log.debug(`[cockpit] checks reader construction failed: ${getLoggableErrorSummary(err)}`);
     return null;
   }
 }

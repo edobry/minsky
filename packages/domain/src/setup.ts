@@ -22,6 +22,7 @@ import {
 import { provisionProjectRow, type ProvisionProjectRowDeps } from "./project/provision";
 import { log } from "@minsky/shared/logger";
 import type { HarnessSource } from "./runtime/harness-detection";
+import { getLoggableErrorSummary } from "./errors/index";
 
 export interface SetupOptions {
   repoPath: string;
@@ -336,7 +337,7 @@ export async function performSetup(
       await provisionProjectRow(dbConnection.connectionString, { repoPath }, provisionDeps);
     } catch (err) {
       log.warn("[setup] project-row provisioning failed; setup still succeeded", {
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
   }

@@ -43,7 +43,7 @@ import { buildMemoryService } from "./lib/memory-service";
 async function main() {
   const execute = process.argv.includes("--execute");
 
-  const memoryService = await buildMemoryService();
+  const memoryService = await buildMemoryService("Backfill", "embedding-first");
   // Census, not a page. `list({})` here silently capped at 500 over a 1,347-record corpus and
   // printed a plausible count (mt#4783); this throws on a short scan instead.
   const allMemories = await listEveryMemory(memoryService);

@@ -14,6 +14,7 @@ import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/t
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { log } from "@minsky/shared/logger";
 import type { CommandExecutionContext } from "../command-registry";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /** The non-null Drizzle connection a SQL-capable persistence provider hands out. */
 type SqlDatabase = NonNullable<
@@ -76,7 +77,7 @@ export async function trySqlDatabase(
     return db ?? null;
   } catch (err: unknown) {
     log.warn(warnMessage, {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }

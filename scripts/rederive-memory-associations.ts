@@ -204,7 +204,7 @@ async function main(): Promise<void> {
   const tokenIdx = argv.indexOf("--token");
   const suppliedToken = tokenIdx >= 0 ? argv[tokenIdx + 1] : undefined;
 
-  const memoryService = await buildMemoryService("Re-derivation");
+  const memoryService = await buildMemoryService("Re-derivation", "embedding-first");
   const all = await listEveryMemory(memoryService);
 
   const withTracks = all.filter((m) => {

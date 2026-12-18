@@ -94,6 +94,7 @@ import { runReview, type RunReviewDeps, type ReviewResult } from "./review-worke
 import { createOctokit, getAppIdentity } from "./github-client";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -552,7 +553,7 @@ export async function recoverPendingReviews(
       log.warn("boot_recovery.lookup_failed", {
         event: "boot_recovery.lookup_failed",
         pr: first.target.prNumber,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
       return null;
     }

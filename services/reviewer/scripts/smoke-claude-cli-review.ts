@@ -18,6 +18,7 @@
  */
 import { runClaudeCliReview } from "../src/claude-cli-provider";
 import { buildCriticConstitution } from "../src/prompt";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const args = process.argv.slice(2);
 const execute = args.includes("--execute");
@@ -148,8 +149,6 @@ try {
   );
   process.exit(pass ? 0 : 1);
 } catch (err) {
-  console.log(
-    JSON.stringify({ pass: false, model, error: err instanceof Error ? err.message : String(err) })
-  );
+  console.log(JSON.stringify({ pass: false, model, error: getLoggableErrorSummary(err) }));
   process.exit(1);
 }

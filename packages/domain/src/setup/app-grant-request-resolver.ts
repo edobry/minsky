@@ -37,6 +37,7 @@ import {
 import type { GitHubAppTokenProvider } from "../auth/github-app-token-provider";
 import type { TokenRole } from "../auth/token-provider";
 import { APP_GRANT_REQUEST_RESPONDER, APP_GRANT_REQUEST_SHAPE } from "./app-grant-request";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /**
  * States a pending request can be sitting in when the sweep finds it.
@@ -97,7 +98,7 @@ export function createAppCoverageOracle(provider: GitHubAppTokenProvider) {
         // visible rather than reading as a request nobody has answered.
         log.warn("app-grant resolver: coverage probe failed", {
           role,
-          error: err instanceof Error ? err.message : String(err),
+          error: getLoggableErrorSummary(err),
         });
         continue;
       }
