@@ -24,7 +24,8 @@
  * @see mt#4010 — slice 1
  * @see mt#4057 — slice 2 (health, cost, activity)
  */
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
+import { Breadcrumb } from "../components/Breadcrumb";
 import {
   useInterceptors,
   COVERAGE_GAP_LABELS,
@@ -619,16 +620,9 @@ export function InterceptorDetailPage() {
 
   return (
     <div className="p-4 w-full max-w-3xl mx-auto" data-testid="interceptor-detail-page">
-      <nav
-        className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3"
-        aria-label="Breadcrumb"
-      >
-        <Link to="/interceptors" className="hover:text-foreground transition-colors">
-          Interceptors
-        </Link>
-        <span aria-hidden="true">/</span>
+      <Breadcrumb to="/interceptors" label="Interceptors">
         <span className="text-foreground font-mono">{name}</span>
-      </nav>
+      </Breadcrumb>
 
       <InterceptorDetail name={name ?? ""} />
     </div>

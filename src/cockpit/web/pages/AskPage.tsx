@@ -25,7 +25,8 @@
  * snapshot, which declared live asks "no longer pending" whenever the
  * snapshot was empty or stale (deeplink into a fresh cockpit boot).
  */
-import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
+import { useParams, useNavigate, useLocation } from "react-router-dom";
+import { Breadcrumb } from "../components/Breadcrumb";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AskDetail,
@@ -159,19 +160,12 @@ export function AskPage() {
   return (
     <div className="p-4 max-w-3xl mx-auto w-full">
       {/* Breadcrumb */}
-      <nav
-        className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3"
-        aria-label="Breadcrumb"
-      >
-        <Link to="/asks" className="hover:text-foreground transition-colors">
-          Asks
-        </Link>
-        <span aria-hidden="true">/</span>
+      <Breadcrumb to="/asks" label="Asks">
         {/* displayId=ask.shortId (mt#2965): the breadcrumb renders before the
-            per-id fetch settles, so this falls back to the raw uuid from the
-            URL param (askId) while loading or for a legacy pre-backfill ask. */}
+        per-id fetch settles, so this falls back to the raw uuid from the
+        URL param (askId) while loading or for a legacy pre-backfill ask. */}
         <CopyId type="ask" id={askId} displayId={ask?.shortId} />
-      </nav>
+      </Breadcrumb>
 
       {query.isPending ? (
         <LoadingState message="Loading ask…" />

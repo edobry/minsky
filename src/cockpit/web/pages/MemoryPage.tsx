@@ -6,7 +6,8 @@
  * tab, and lineage/similar navigation is URL navigation (each hop is a
  * history entry and retargets the same memory tab path).
  */
-import { useParams, useNavigate, Link } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
+import { Breadcrumb } from "../components/Breadcrumb";
 import { useQuery } from "@tanstack/react-query";
 import { MemoryDetailBody, type MemoriesDetailPayload } from "../widgets/MemoryDetail";
 import { CopyId } from "../components/CopyId";
@@ -37,16 +38,9 @@ export function MemoryPage() {
   return (
     <div className="p-4 w-full max-w-3xl mx-auto">
       {/* Breadcrumb */}
-      <nav
-        className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3"
-        aria-label="Breadcrumb"
-      >
-        <Link to="/memories" className="hover:text-foreground transition-colors">
-          Memories
-        </Link>
-        <span aria-hidden="true">/</span>
+      <Breadcrumb to="/memories" label="Memories">
         <CopyId type="memory" id={memoryId} displayId={shortId} />
-      </nav>
+      </Breadcrumb>
 
       {memoryId ? (
         <MemoryDetailBody

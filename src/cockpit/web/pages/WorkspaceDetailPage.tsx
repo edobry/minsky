@@ -13,6 +13,7 @@
  * harness agentSessionId and lands on the Conversation tab by default.
  */
 import { useParams, Link } from "react-router-dom";
+import { Breadcrumb } from "../components/Breadcrumb";
 import { useQuery } from "@tanstack/react-query";
 import { RunDetail, fetchWorkspaceDetail, type WorkspaceDetailPayload } from "../widgets/RunDetail";
 import { CopyId } from "../components/CopyId";
@@ -54,16 +55,9 @@ export function WorkspaceDetailPage() {
           keySpace="workspace"
           chrome={
             <div className="flex flex-col gap-0.5">
-              <nav
-                className="flex items-center gap-1.5 text-xs text-muted-foreground"
-                aria-label="Breadcrumb"
-              >
-                <Link to="/agents" className="hover:text-foreground transition-colors">
-                  Agents
-                </Link>
-                <span aria-hidden="true">/</span>
+              <Breadcrumb to="/agents" label="Agents" className="">
                 <CopyId type="session" id={sessionId} displayId={shortId} />
-              </nav>
+              </Breadcrumb>
               {/* mt#3554 — the pinned region used to hold the breadcrumb alone,
                   so scrolling deep into a transcript left nothing on screen
                   naming the run. `taskTitle` is the same label the Agents list
