@@ -49,7 +49,6 @@ import { join } from "path";
 import { parse as yamlParse } from "yaml";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { safeTruncate } from "../src/utils/safe-truncate";
-import { argValue } from "./lib/long-flag-args";
 
 interface Expectation {
   clientName: string;
@@ -61,6 +60,11 @@ const CASES: Expectation[] = [
   { clientName: "cursor", expect: { harness: "cursor", source: "mcp-client" } },
   { clientName: "some-unknown-editor", expect: { refusalNames: "client" } },
 ];
+
+function argValue(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  return idx === -1 ? undefined : process.argv[idx + 1];
+}
 
 function resolveBearerToken(): string | undefined {
   // An explicit `--token-path` wins over the environment: a shell spawned by
