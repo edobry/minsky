@@ -23,6 +23,7 @@ import {
   buildAgentToml,
   escapeTomlBasicString,
   escapeTomlMultilineString,
+  codexUnsupportedReason,
 } from "./codex-agents";
 import type { MinskyCompileFsDeps } from "../types";
 import type { AgentDefinition } from "../../definitions/types";
@@ -203,9 +204,18 @@ describe("escapeTomlMultilineString", () => {
 
   it("breaks a run of three quotes so it cannot close the string early", () => {
     const escaped = escapeTomlMultilineString('before """ after');
-    expect(escaped).toBe('before \\""" after');
+    expect(escaped).toBe('before \\"\\"\\" after');
     // The delimiter sequence no longer appears unescaped.
     expect(escaped).not.toMatch(/(^|[^\\])"""/);
+  });
+
+  it("escapes EVERY quote in a longer run, so no three raw quotes remain", () => {
+    // Escaping only the first quote of a four-quote run left three raw quotes
+    // behind — a closing delimiter in the middle of the prompt.
+    for (const n of [4, 5, 6, 9]) {
+      const escaped = escapeTomlMultilineString(`a ${'"'.repeat(n)} b`);
+      expect(escaped).toBe(`a ${'\\"'.repeat(n)} b`);
+    }
   });
 
   it("escapes a trailing quote that would fuse with the closing delimiter", () => {
@@ -225,6 +235,10 @@ describe("escapeTomlMultilineString", () => {
 
 /** The TOML key carrying the prompt body — repeated across assertions below. */
 const DEV_INSTRUCTIONS = "developer_instructions";
+
+/** Fixture paths for the auditor agent, shared across the target tests below. */
+const AUDITOR_SOURCE = "/ws/.minsky/agents/auditor/agent.ts";
+const AUDITOR_TOML = "/ws/.codex/agents/auditor.toml";
 
 function makeAgent(overrides: Partial<AgentDefinition> = {}): AgentDefinition {
   return {
@@ -283,6 +297,43 @@ describe("buildAgentToml", () => {
     expect(parsedFromBare[DEV_INSTRUCTIONS]).toBe("# Auditor");
   });
 
+  // Value equality through a real TOML parser, one case per escaping rule.
+  // Each of these failed against the previous serializer: the quote runs and
+  // the control characters as parse errors, the whitespace and CRLF cases as a
+  // different value than the source.
+  const ROUND_TRIP_CASES: Array<[string, string]> = [
+    ["a four-quote run mid-prompt", 'a """" b'],
+    ["a five-quote run mid-prompt", 'a """"" b'],
+    ["a six-quote run mid-prompt", 'a """""" b'],
+    ["a trailing two-quote run", 'ends ""'],
+    ["a trailing four-quote run", 'ends """"'],
+    ["an indented first line", "    code block\nnext"],
+    ["a leading tab", "\tTabbed"],
+    ["a raw BEL control character", "ring \u0007 bell"],
+    ["a bare CR", "a\rb"],
+    ["a CRLF line ending", "line1\r\nline2"],
+    ["a trailing backslash", "ends with \\"],
+    ["a backslash before a quote run", 'x \\""" y'],
+  ];
+  for (const [label, prompt] of ROUND_TRIP_CASES) {
+    it(`round-trips ${label}`, () => {
+      const parsed = Bun.TOML.parse(buildAgentToml(makeAgent({ prompt }))) as Record<
+        string,
+        unknown
+      >;
+      expect(parsed[DEV_INSTRUCTIONS]).toBe(prompt);
+    });
+  }
+
+  it("keeps leading blank lines beyond the one stripped newline", () => {
+    // Exactly one leading newline is stripped by design (see the test above);
+    // the line-continuation must not swallow the blank lines after it.
+    const parsed = Bun.TOML.parse(
+      buildAgentToml(makeAgent({ prompt: "\n\n\nafter blanks" }))
+    ) as Record<string, unknown>;
+    expect(parsed[DEV_INSTRUCTIONS]).toBe("\n\nafter blanks");
+  });
+
   it("round-trips through a TOML parser with the body intact", () => {
     // The strongest available check: Bun ships a TOML parser (parse-only), so
     // the emitter's output is validated by something other than itself.
@@ -308,25 +359,63 @@ describe("codexAgentsTarget — identity and output location", () => {
 
   it("compiles a definition to <name>.toml", async () => {
     const agent = makeAgent();
-    const fs = makeFakeFs({ "/ws/.minsky/agents/auditor/agent.ts": "" });
+    const fs = makeFakeFs({ [AUDITOR_SOURCE]: "" });
     const target = makeCodexAgentsTarget(async () => ({ default: agent }));
 
     const result = await target.compile({}, "/ws", fs);
 
     expect(result.definitionsIncluded).toEqual(["auditor"]);
-    expect(result.filesWritten).toEqual(["/ws/.codex/agents/auditor.toml"]);
-    expect(fs.written["/ws/.codex/agents/auditor.toml"]).toContain('name = "auditor"');
+    expect(result.filesWritten).toEqual([AUDITOR_TOML]);
+    expect(fs.written[AUDITOR_TOML]).toContain('name = "auditor"');
   });
 
   it("skips a definition whose name disagrees with its directory", async () => {
     // Same invariant the Claude target enforces: listOutputFiles only sees
     // dirNames, so a mismatch would make --check permanently stale.
-    const fs = makeFakeFs({ "/ws/.minsky/agents/auditor/agent.ts": "" });
+    const fs = makeFakeFs({ [AUDITOR_SOURCE]: "" });
     const target = makeCodexAgentsTarget(async () => ({ default: makeAgent({ name: "other" }) }));
 
     const result = await target.compile({}, "/ws", fs);
 
     expect(result.definitionsIncluded).toEqual([]);
     expect(result.definitionsSkipped).toEqual(["auditor"]);
+  });
+
+  it("withholds an agent with a tools allowlist, which Codex cannot enforce (R1)", async () => {
+    // The Claude profile is read-only because its frontmatter says so; this
+    // target emits no tool restriction, so a Codex profile would carry the
+    // prompt's "you cannot modify code" with every tool still available.
+    const fs = makeFakeFs({ [AUDITOR_SOURCE]: "" });
+    const target = makeCodexAgentsTarget(async () => ({
+      default: makeAgent({ tools: ["Read", "Grep"] }),
+    }));
+
+    const result = await target.compile({}, "/ws", fs);
+
+    expect(result.filesWritten).toEqual([]);
+    expect(result.definitionsSkipped).toEqual(["auditor"]);
+    expect(fs.written[AUDITOR_TOML]).toBeUndefined();
+    expect(result.skipReasons?.some((r) => r.includes("tools allowlist"))).toBe(true);
+  });
+
+  it("does not expect a withheld agent's file, so --check cannot report it missing", async () => {
+    const fs = makeFakeFs({
+      [AUDITOR_SOURCE]: "",
+      "/ws/.minsky/agents/implementer/agent.ts": "",
+    });
+    const target = makeCodexAgentsTarget(async (path: string) => ({
+      default: path.includes("/auditor/")
+        ? makeAgent({ tools: ["Read"] })
+        : makeAgent({ name: "implementer" }),
+    }));
+
+    const expected = await target.listOutputFiles({}, "/ws", fs);
+
+    expect(expected).toEqual(["/ws/.codex/agents/implementer.toml"]);
+  });
+
+  it("negative control: an agent WITHOUT an allowlist is still emitted", () => {
+    expect(codexUnsupportedReason(makeAgent())).toBeNull();
+    expect(codexUnsupportedReason(makeAgent({ tools: [] }))).not.toBeNull();
   });
 });

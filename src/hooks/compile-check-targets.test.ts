@@ -18,7 +18,10 @@ import {
   claudeHooksCompileAffected,
   classifyCompileHooksRegenError,
 } from "./pre-commit";
-import { regenerateStagedClaudeHooks } from "./claude-hooks-compile-regen";
+import {
+  regenerateStagedClaudeHooks,
+  parseCompileFilesWritten,
+} from "./claude-hooks-compile-regen";
 import type { MonolithicOwnership } from "../../packages/domain/src/compile/monolithic-ownership";
 
 describe("compileCheckTargets (mt#2497, extended mt#2304, mt#3058)", () => {
@@ -341,12 +344,19 @@ describe("regenerateStagedClaudeHooks orchestration (mt#2977 AT#1-3)", () => {
     statusOut?: string;
     execThrows?: unknown;
     addThrows?: boolean;
+    /** The compile's reported `filesWritten`; `null` = stdout carries no report. */
+    written?: string[] | null;
   }) {
-    const calls = { exec: 0, add: 0, logs: [] as string[] };
+    const calls = { exec: 0, add: 0, addedPaths: [] as string[], logs: [] as string[] };
+    const written =
+      cfg.written === undefined
+        ? [`${projectRoot}/${HOOK_OUT}`, `${projectRoot}/.claude/hooks/newhook.ts`]
+        : cfg.written;
     const runGit = async (args: string[]): Promise<string> => {
       if (args.includes("--cached")) return cfg.stagedOut;
       if (args[0] === "add") {
         calls.add++;
+        calls.addedPaths.push(...args.slice(args.indexOf("--") + 1));
         if (cfg.addThrows) throw new Error("add failed");
         return "";
       }
@@ -356,7 +366,7 @@ describe("regenerateStagedClaudeHooks orchestration (mt#2977 AT#1-3)", () => {
     const exec = async (): Promise<unknown> => {
       calls.exec++;
       if (cfg.execThrows !== undefined) throw cfg.execThrows;
-      return {};
+      return { stdout: written === null ? "" : JSON.stringify({ filesWritten: written }) };
     };
     const logLine = (l: string) => calls.logs.push(l);
     return { deps: { projectRoot, runGit, exec, logLine }, calls };
@@ -418,6 +428,43 @@ describe("regenerateStagedClaudeHooks orchestration (mt#2977 AT#1-3)", () => {
     expect(result.message).toContain("compile regeneration failed");
     expect(calls.add).toBe(0);
     expect(calls.logs.some((l) => l.includes("SyntaxError: boom"))).toBe(true);
+  });
+
+  test("an untracked file the compile did not write is NOT staged (mt#3854 R1)", async () => {
+    // A scratch file sitting in a hook output directory is dirty in the same
+    // porcelain listing as the real outputs; only the compile's own report can
+    // tell them apart.
+    const { deps, calls } = makeDeps({
+      stagedOut: HOOK_SRC,
+      statusOut: [` M ${HOOK_OUT}`, "?? .codex/hooks/scratch-notes.ts"].join("\n"),
+    });
+    const result = await regenerateStagedClaudeHooks(deps);
+    expect(result.success).toBe(true);
+    expect(calls.addedPaths).toEqual([HOOK_OUT]);
+    expect(calls.logs.some((l) => l.includes("Left unstaged") && l.includes("scratch-notes"))).toBe(
+      true
+    );
+  });
+
+  test("parseCompileFilesWritten reads the report past log lines that contain braces", () => {
+    const stdout = [
+      '[compile] withholding "x": reason with {braces} in it',
+      JSON.stringify({ filesWritten: ["/r/.codex/hooks/a.ts"] }, null, 2),
+    ].join("\n");
+    expect(parseCompileFilesWritten(stdout)).toEqual(["/r/.codex/hooks/a.ts"]);
+    expect(parseCompileFilesWritten("no report here")).toBeNull();
+  });
+
+  test("a compile that reports no filesWritten fails loudly and stages nothing", async () => {
+    const { deps, calls } = makeDeps({
+      stagedOut: HOOK_SRC,
+      statusOut: ` M ${HOOK_OUT}`,
+      written: null,
+    });
+    const result = await regenerateStagedClaudeHooks(deps);
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("filesWritten");
+    expect(calls.add).toBe(0);
   });
 
   test("AT#3: restage failure → fails loudly", async () => {

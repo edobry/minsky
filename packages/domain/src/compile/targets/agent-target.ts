@@ -126,6 +126,14 @@ export interface AgentTargetConfig {
   sharedOutputDirectory: boolean;
   /** Serialize a validated definition to this harness's on-disk format. */
   buildContent(agent: AgentDefinition): string;
+  /**
+   * Why this harness cannot faithfully emit `agent`, or null when it can. A
+   * withheld agent is recorded as a skip and is not an expected output, so
+   * `--check` does not report it missing. Setting this makes
+   * `listOutputFiles` load every definition, since the answer depends on its
+   * contents.
+   */
+  unsupportedReason?(agent: AgentDefinition): string | null;
 }
 
 /** Build an agent target for one harness, injecting a dynamic-import fn for tests. */
@@ -154,7 +162,23 @@ export function makeAgentTarget(
     ): Promise<string[]> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
       const dirNames = await discoverAgentDirNames(workspacePath, fs);
-      return dirNames.map((name) => outputPath(workspacePath, name));
+      const unsupported = config.unsupportedReason;
+      if (!unsupported) return dirNames.map((name) => outputPath(workspacePath, name));
+
+      const expected: string[] = [];
+      for (const name of dirNames) {
+        const sourcePath = join(agentSourceDir(workspacePath), name, "agent.ts");
+        let withheld = false;
+        try {
+          const extracted = extractAgentDefinition(await dynamicImport(sourcePath), sourcePath);
+          withheld = !("error" in extracted) && unsupported(extracted.agent) !== null;
+        } catch {
+          // intentional-swallow: an unimportable definition stays EXPECTED, as it
+          // was before this filter existed; `compile` reports the import failure.
+        }
+        if (!withheld) expected.push(outputPath(workspacePath, name));
+      }
+      return expected;
     },
 
     async compile(
@@ -208,6 +232,13 @@ export function makeAgentTarget(
             `${label} skipping "${dirName}": directory name does not match ` +
               `agent.name "${agent.name}" — rename one so they match`
           );
+          definitionsSkipped.push(dirName);
+          continue;
+        }
+
+        const unsupported = config.unsupportedReason?.(agent) ?? null;
+        if (unsupported !== null) {
+          recordSkip(`${label} withholding "${dirName}": ${unsupported}`);
           definitionsSkipped.push(dirName);
           continue;
         }

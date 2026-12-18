@@ -71,6 +71,41 @@ export interface ClaudeHooksRegenDeps {
   exec: (command: string, options: { cwd: string; timeout: number }) => Promise<unknown>;
 }
 
+/**
+ * The absolute paths a `compile --target <t>` run reports in its stdout JSON
+ * (`{ "filesWritten": [...] }`), or null when stdout carries no such object.
+ * Pure + exported for unit testing.
+ */
+export function parseCompileFilesWritten(stdout: unknown): string[] | null {
+  if (typeof stdout !== "string") return null;
+  // The report is preceded on stdout by any skip warnings the compile logged,
+  // and a warning can itself contain a brace — so start at the first LINE that
+  // opens with one, which is where the pretty-printed report begins.
+  const start = stdout.search(/^\{/m);
+  if (start < 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout.slice(start));
+  } catch {
+    // intentional-swallow: an unparseable report is returned as null, and the
+    // caller fails the step loudly rather than guessing what was written.
+    return null;
+  }
+  const written = (parsed as { filesWritten?: unknown }).filesWritten;
+  if (!Array.isArray(written)) return null;
+  return written.filter((p): p is string => typeof p === "string");
+}
+
+/**
+ * True when the repo-relative `path` is one of the compile's written files.
+ * Matched by path SUFFIX rather than by resolving against the project root, so
+ * a symlinked or `/private`-prefixed temp root cannot make a real output look
+ * foreign.
+ */
+function isCompileOutput(path: string, written: readonly string[]): boolean {
+  return written.some((w) => w === path || w.endsWith(`/${path}`));
+}
+
 function nonEmptyLines(stdout: string): string[] {
   return stdout
     .split("\n")
@@ -124,12 +159,23 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
     hookTargets.push("codex-hooks");
   }
 
+  // Every path the compile reports writing. Only these are restaged: a file the
+  // compiler did not write — a scratch file left under `.codex/hooks/`, say —
+  // must never be swept into an unrelated hook-source commit.
+  const written: string[] = [];
   try {
     for (const target of hookTargets) {
-      await deps.exec(`bun run src/cli.ts compile --target ${target}`, {
+      const result = await deps.exec(`bun run src/cli.ts compile --target ${target}`, {
         cwd: projectRoot,
         timeout: 30000,
       });
+      const files = parseCompileFilesWritten((result as { stdout?: unknown } | undefined)?.stdout);
+      if (files === null) {
+        const message = `compile --target ${target} reported no filesWritten list, so its outputs cannot be told apart from other files in the directory`;
+        logLine(`❌ ${message}. Nothing was restaged.`);
+        return { success: false, message, exitCode: 1 };
+      }
+      written.push(...files);
     }
   } catch (error) {
     const result = classifyCompileHooksRegenError(error);
@@ -138,6 +184,7 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
   }
 
   let changedFiles: string[];
+  let notWritten: string[];
   try {
     // `git status --porcelain` (NOT `git diff --name-only`) so a BRAND-NEW
     // generated hook output — untracked, and therefore invisible to
@@ -156,12 +203,14 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
       // dirty worktree the operator did not make.
       ...hookTargets.map((t) => (t === "codex-hooks" ? ".codex/hooks/" : ".claude/hooks/")),
     ]);
-    changedFiles = porcelain
+    const dirty = porcelain
       .split("\n")
       .filter((l) => l.length > 0)
       .filter((l) => l.startsWith("??") || (l.length > 1 && l[1] !== " "))
       .map((l) => l.slice(3).trim())
       .filter((l) => l.length > 0);
+    changedFiles = dirty.filter((p) => isCompileOutput(p, written));
+    notWritten = dirty.filter((p) => !isCompileOutput(p, written));
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
     logLine(`❌ Could not inspect regenerated claude-hooks output: ${errMsg}`);
@@ -170,6 +219,12 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
       message: `Could not inspect regenerated claude-hooks output: ${errMsg}`,
       exitCode: 1,
     };
+  }
+
+  if (notWritten.length > 0) {
+    logLine(
+      `ℹ️ Left unstaged (in a hook output directory, but not written by the compile): ${notWritten.join(", ")}`
+    );
   }
 
   if (changedFiles.length === 0) {

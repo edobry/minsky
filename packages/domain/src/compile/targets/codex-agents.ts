@@ -69,30 +69,63 @@ export function escapeTomlBasicString(value: string): string {
 }
 
 /**
- * Escape a value for a TOML **multi-line basic string** (the `"""..."""` form).
+ * Control characters TOML forbids raw inside a MULTI-LINE basic string: the
+ * basic-string set above plus CR. Tab and LF stay raw — LF is the point of the
+ * multi-line form. A raw CR is rejected outright and a raw CRLF reads back as
+ * LF, so either way the value would not survive a round trip.
+ */
+// eslint-disable-next-line no-control-regex -- emitting valid TOML requires escaping exactly this set
+const TOML_MULTILINE_CONTROL_CHARS = new RegExp("[\\u0000-\\u0008\\u000B-\\u001F\\u007F]", "g");
+
+/** The whitespace the opening line-continuation would trim, mapped to its escape. */
+const LEADING_WHITESPACE_ESCAPES: Record<string, string> = {
+  " ": "\\u0020",
+  "\t": "\\t",
+  "\n": "\\n",
+};
+
+function escapeMultilineControl(ch: string): string {
+  if (ch === "\r") return "\\r";
+  return `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`;
+}
+
+/**
+ * Escape a value for a TOML **multi-line basic string**, as `buildAgentToml`
+ * emits it: after an opening `"""` plus line-continuation, before a closing
+ * line-continuation plus `"""`.
  *
- * Newlines and quotes are allowed raw here, which is the whole point — an agent
- * prompt is thousands of lines of Markdown and escaping every newline would
- * make the output unreadable and unreviewable. Two things still must be
- * handled, and both are real in this corpus rather than theoretical:
+ * Newlines and quotes stay raw where TOML allows, which is the whole point — an
+ * agent prompt is thousands of lines of Markdown, and escaping every newline
+ * would make the output unreviewable. What must be escaped:
  *
- * 1. **Backslashes** — TOML treats `\` as an escape introducer inside multi-line
- *    basic strings too, so a prompt containing a regex like `\bfoo\b` would
- *    otherwise be silently mangled on parse. Agent prompts in this repo DO
- *    contain regexes.
- * 2. **A run of three or more quotes** — `"""` inside the body would terminate
- *    the string early. Escaping the first quote of any such run is sufficient
- *    and leaves ordinary `"quoted"` prose untouched.
- *
- * A trailing quote immediately before the closing delimiter is also escaped:
- * `..."` + `"""` would read as four quotes and end the string one character early.
+ * 1. **Backslashes** — an escape introducer here too. Agent prompts in this
+ *    repo contain regexes.
+ * 2. **Every quote in a run of three or more.** Escaping only the first quote
+ *    of a four-quote run leaves three raw quotes, which close the string.
+ * 3. **A trailing run of quotes**, so the body cannot fuse with the closing
+ *    delimiter. Split off BEFORE the other rules, so a quote that rule 2
+ *    already escaped is never escaped twice.
+ * 4. **Control characters other than tab and LF**, CR included.
+ * 5. **A leading whitespace character.** The opening line-continuation trims
+ *    every space, tab and newline after it, so an indented first line or
+ *    leading blank lines would vanish. Escaping the first one is enough: an
+ *    escape sequence is not whitespace, so trimming stops there and the rest is
+ *    kept verbatim.
  */
 export function escapeTomlMultilineString(value: string): string {
-  const backslashEscaped = value.replace(/\\/g, "\\\\");
-  // Escape the leading quote of any run of 3+ quotes.
-  const quoteEscaped = backslashEscaped.replace(/"{3,}/g, (run) => `\\"${run.slice(1)}`);
-  // A body ending in a quote would fuse with the closing delimiter.
-  return quoteEscaped.endsWith('"') ? `${quoteEscaped.slice(0, -1)}\\"` : quoteEscaped;
+  const trailingQuotes = /"*$/.exec(value)?.[0] ?? "";
+  const core = value.slice(0, value.length - trailingQuotes.length);
+
+  let out =
+    core
+      .replace(/\\/g, "\\\\")
+      .replace(/"{3,}/g, (run) => '\\"'.repeat(run.length))
+      .replace(TOML_MULTILINE_CONTROL_CHARS, escapeMultilineControl) +
+    '\\"'.repeat(trailingQuotes.length);
+
+  const leading = LEADING_WHITESPACE_ESCAPES[out[0] ?? ""];
+  if (leading !== undefined) out = leading + out.slice(1);
+  return out;
 }
 
 /**
@@ -141,6 +174,27 @@ export function buildAgentToml(agent: AgentDefinition): string {
   ].join("\n");
 }
 
+/**
+ * Why an agent cannot be emitted for Codex, or null when it can.
+ *
+ * A `tools` allowlist is a structural restriction on the Claude side, and the
+ * prompts of those agents say so ("you cannot modify code"). This target emits
+ * no tool restriction (see `buildAgentToml`), so a Codex profile for such an
+ * agent would carry the claim without the enforcement — an agent told it is
+ * read-only while holding every tool. Withholding it is the honest output until
+ * a Codex-side restriction is mapped (mt#4431). An agent with no allowlist is
+ * unrestricted on both sides and emits unchanged.
+ */
+export function codexUnsupportedReason(agent: AgentDefinition): string | null {
+  if (agent.tools !== undefined) {
+    return (
+      "declares a tools allowlist, which this target cannot enforce in Codex; " +
+      "emitting it would ship the prompt's restriction claim without the restriction"
+    );
+  }
+  return null;
+}
+
 /** Build the codex-agents target, injecting a dynamic-import function for tests. */
 function makeCodexAgentsTarget(
   dynamicImport: DynamicImportFn = realDynamicImport
@@ -157,6 +211,7 @@ function makeCodexAgentsTarget(
       // failure instead of the silent fossil mt#3854 was filed about.
       sharedOutputDirectory: false,
       buildContent: buildAgentToml,
+      unsupportedReason: codexUnsupportedReason,
     },
     dynamicImport
   );
