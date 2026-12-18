@@ -17,6 +17,14 @@
 // Claude desktop app's provisional title — the first prompt's leading words —
 // which it replaces. See `hasDeliberateTitle`.
 //
+// **Generated titles (mt#5415).** The cockpit's conversation-title sweeper
+// appends `{"conversationTitle": ...}` lines for conversations that never
+// started a workspace. A task label in the same file wins. A generated title is
+// applied verbatim, never over a task title or a rename, never to a conversation
+// whose transcript shows `session_start` for two or more distinct tasks (the
+// mt#5289 orchestrator rule), and it records a separate marker holding the
+// title, so a later generated or task title can still replace it.
+//
 // @see .minsky/hooks/registry.ts — ADR-028 Phase 2b (mt#2687): `run()` below
 //      is the dispatcher-compatible entry point invoked in-process by
 //      `./dispatch-userpromptsubmit.ts`. The CLI entrypoint is gated on
@@ -47,6 +55,43 @@ export function titleAppliedMarkerPath(sessionId: string): string {
   return `/tmp/claude-session-title-applied-${sessionId}`;
 }
 
+/** Marker holding the last generated title applied to this conversation (mt#5415). */
+export function generatedTitleMarkerPath(sessionId: string): string {
+  return `/tmp/claude-session-title-generated-${sessionId}`;
+}
+
+export interface ParsedLabelFile {
+  taskLabels: SessionLabel[];
+  /** `conversationTitle` values, in file order. */
+  generatedTitles: string[];
+}
+
+/** Parse every line of a label file; lines of neither shape are skipped. */
+export function parseLabelFile(contents: string): ParsedLabelFile {
+  const taskLabels: SessionLabel[] = [];
+  const generatedTitles: string[] = [];
+  for (const line of contents.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      // intentional-swallow: an unparseable line is not a label; the others still count
+      continue;
+    }
+    // `null`, a number or an array parses but is not a label.
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+    const data = parsed as Partial<SessionLabel> & { conversationTitle?: unknown };
+    if (typeof data.taskId === "string" && typeof data.title === "string") {
+      taskLabels.push({ taskId: data.taskId, title: data.title });
+    } else if (typeof data.conversationTitle === "string" && data.conversationTitle.trim()) {
+      generatedTitles.push(data.conversationTitle.trim());
+    }
+  }
+  return { taskLabels, generatedTitles };
+}
+
 /**
  * The single label a label file names, or null.
  *
@@ -57,19 +102,10 @@ export function titleAppliedMarkerPath(sessionId: string): string {
  * orchestrating, and none of those tasks is the conversation's own.
  */
 export function selectSessionLabel(contents: string): SessionLabel | null {
-  const labels: SessionLabel[] = [];
-  for (const line of contents.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const data = JSON.parse(trimmed) as Partial<SessionLabel>;
-      if (typeof data.taskId === "string" && typeof data.title === "string") {
-        labels.push({ taskId: data.taskId, title: data.title });
-      }
-    } catch {
-      // intentional-swallow: an unparseable line is not a label; the others still count
-    }
-  }
+  return selectTaskLabel(parseLabelFile(contents).taskLabels);
+}
+
+function selectTaskLabel(labels: SessionLabel[]): SessionLabel | null {
   const first = labels[0];
   if (!first) return null;
   const distinctTasks = new Set(labels.map((l) => l.taskId));
@@ -123,6 +159,36 @@ export function readTranscriptTitleState(contents: string): TranscriptTitleState
   return { currentTitle, firstPrompt };
 }
 
+/** Cheap prefilter for a line that may carry a `session_start` tool call. */
+const SESSION_START_TOOL_PATTERN = /(^|__)session_start$/;
+
+/**
+ * Distinct task ids this conversation passed to `session_start` (mt#5415).
+ * Read from the transcript so it also covers turns whose label file was
+ * consumed before generated titles existed.
+ */
+export function readStartedTaskIds(contents: string): Set<string> {
+  const taskIds = new Set<string>();
+  for (const line of contents.split("\n")) {
+    if (!line.includes("session_start") || !line.includes("tool_use")) continue;
+    let record: { type?: unknown; message?: { content?: unknown } };
+    try {
+      record = JSON.parse(line) as typeof record;
+    } catch {
+      continue;
+    }
+    if (record.type !== "assistant" || !Array.isArray(record.message?.content)) continue;
+    for (const block of record.message.content as Array<Record<string, unknown>>) {
+      if (block?.type !== "tool_use" || typeof block.name !== "string") continue;
+      if (!SESSION_START_TOOL_PATTERN.test(block.name)) continue;
+      const input = block.input as { task?: unknown; taskId?: unknown } | undefined;
+      const taskId = input?.task ?? input?.taskId;
+      if (typeof taskId === "string" && taskId.trim()) taskIds.add(taskId.trim());
+    }
+  }
+  return taskIds;
+}
+
 /**
  * Whether the conversation already carries a title the relay must not replace
  * (mt#5347).
@@ -134,23 +200,35 @@ export function readTranscriptTitleState(contents: string): TranscriptTitleState
  * ever stops being a prefix of the first prompt, this answers "deliberate" and
  * keeps it: it fails toward not renaming.
  */
-export function hasDeliberateTitle(state: TranscriptTitleState): boolean {
+export function hasDeliberateTitle(
+  state: TranscriptTitleState,
+  generatedTitle: string | null = null
+): boolean {
   const title = state.currentTitle?.trim();
   if (!title) return false;
+  // A title this relay generated earlier is replaceable (mt#5415).
+  if (generatedTitle !== null && title === generatedTitle.trim()) return false;
   const prompt = state.firstPrompt?.trim();
   return !(prompt && prompt.startsWith(title));
 }
 
-function transcriptHasDeliberateTitle(transcriptPath: string | undefined): boolean {
-  if (!transcriptPath) return false;
-  let contents: string;
+function readTranscript(transcriptPath: string | undefined): string | null {
+  if (!transcriptPath) return null;
   try {
-    contents = readFileSync(transcriptPath, "utf8");
+    return readFileSync(transcriptPath, "utf8");
   } catch {
     // intentional-swallow: an unreadable transcript gives no evidence of a title; titling proceeds as before mt#5347
-    return false;
+    return null;
   }
-  return hasDeliberateTitle(readTranscriptTitleState(contents));
+}
+
+function readGeneratedMarker(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8").trim() || null;
+  } catch {
+    // intentional-swallow: no marker means no generated title has been applied
+    return null;
+  }
 }
 
 function removeQuietly(path: string): void {
@@ -164,6 +242,8 @@ function removeQuietly(path: string): void {
 export interface SessionTitlePaths {
   label: string;
   marker: string;
+  /** Generated-title marker; defaults to {@link generatedTitleMarkerPath}. */
+  generatedMarker?: string;
   /** The conversation's transcript JSONL (`transcript_path`), read for its current title. */
   transcript?: string;
   /** Test seam: runs after the label is claimed and before it is read. */
@@ -210,20 +290,43 @@ export function consumeSessionTitle(
   removeQuietly(claimed);
 
   if (existsSync(paths.marker)) return null;
-  if (transcriptHasDeliberateTitle(paths.transcript)) return null;
 
-  const label = selectSessionLabel(contents);
-  if (!label) return null;
-  const { taskId, title } = label;
+  const generatedMarker = paths.generatedMarker ?? generatedTitleMarkerPath(sessionId);
+  const transcript = readTranscript(paths.transcript);
+  const state = transcript === null ? null : readTranscriptTitleState(transcript);
+  if (state && hasDeliberateTitle(state, readGeneratedMarker(generatedMarker))) return null;
 
-  try {
-    writeFileSync(paths.marker, `${taskId}\n`, { encoding: "utf8", flag: "wx" });
-  } catch {
-    // intentional-swallow: EEXIST means a concurrent consumer titled first; any other error means the at-most-once record cannot be kept, so no title
-    return null;
+  const parsed = parseLabelFile(contents);
+  if (parsed.taskLabels.length > 0) {
+    const label = selectTaskLabel(parsed.taskLabels);
+    if (!label) return null;
+    const { taskId, title } = label;
+
+    try {
+      writeFileSync(paths.marker, `${taskId}\n`, { encoding: "utf8", flag: "wx" });
+    } catch {
+      // intentional-swallow: EEXIST means a concurrent consumer titled first; any other error means the at-most-once record cannot be kept, so no title
+      return null;
+    }
+
+    return `${taskId} — ${title}`;
   }
 
-  return `${taskId} — ${title}`;
+  const generated = parsed.generatedTitles[parsed.generatedTitles.length - 1];
+  if (!generated) return null;
+  // Unlike a task label, a generated title needs the transcript: without it
+  // neither a rename nor an orchestrating conversation can be ruled out.
+  if (transcript === null || state === null) return null;
+  if (state.currentTitle?.trim() === generated) return null;
+  if (readStartedTaskIds(transcript).size >= 2) return null;
+
+  try {
+    writeFileSync(generatedMarker, `${generated}\n`, "utf8");
+  } catch {
+    // intentional-swallow: without the marker a later task title could not tell this title from a rename, so apply none
+    return null;
+  }
+  return generated;
 }
 
 /**
