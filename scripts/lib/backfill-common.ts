@@ -9,12 +9,25 @@
 import "reflect-metadata";
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { PersistenceProvider } from "@minsky/domain/persistence/types";
+
+/** A SQL-capable persistence provider plus the Postgres connection it provides. */
+export interface BootstrappedPersistence {
+  persistence: PersistenceProvider;
+  connection: PostgresJsDatabase;
+}
 
 /**
- * Boot the CLI container and return its SQL-capable Postgres connection.
- * Throws when the configured persistence provider has no SQL connection.
+ * Boot the CLI container and return its SQL-capable persistence provider along
+ * with the Postgres connection it hands out. Throws when the configured
+ * provider has no SQL connection. Callers that also need the provider itself
+ * (e.g. to build vector storage) use this; the rest use `bootstrapDb`.
+ *
+ * `label` is the subject of the error messages ("<label> requires a
+ * SQL-capable persistence provider (Postgres)."), so each script keeps its own
+ * wording (e.g. "Dedupe", "Verification"). Defaults to "Backfill".
  */
-export async function bootstrapDb(): Promise<PostgresJsDatabase> {
+export async function bootstrapPersistence(label = "Backfill"): Promise<BootstrappedPersistence> {
   const { initializeConfiguration, CustomConfigFactory } = await import(
     "@minsky/domain/configuration"
   );
@@ -47,14 +60,23 @@ export async function bootstrapDb(): Promise<PostgresJsDatabase> {
     typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
 
   if (!isSqlCapablePersistence(persistence)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
+    throw new Error(`${label} requires a SQL-capable persistence provider (Postgres).`);
   }
 
   const connection = await persistence.getDatabaseConnection();
   if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
+    throw new Error(`${label} requires an initialized Postgres database connection.`);
   }
-  return connection;
+  return { persistence: persistence as PersistenceProvider, connection };
+}
+
+/**
+ * Boot the CLI container and return its SQL-capable Postgres connection.
+ * Throws when the configured persistence provider has no SQL connection.
+ * `label` is forwarded to `bootstrapPersistence` (error-message subject).
+ */
+export async function bootstrapDb(label = "Backfill"): Promise<PostgresJsDatabase> {
+  return (await bootstrapPersistence(label)).connection;
 }
 
 /** Epoch millis for a timestamp; unparseable values sort last. */

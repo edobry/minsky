@@ -36,55 +36,14 @@
 // before its first query (mt#3178; same class as mt#3019 / mt#3176).
 import "reflect-metadata";
 
-import type { MemoryServiceSurface, MemoryServiceDb } from "@minsky/domain/memory/memory-service";
 import { extractTrackingTaskRefs } from "@minsky/domain/memory/staleness";
 import { listEveryMemory } from "./lib/list-every-memory";
-
-async function buildMemoryService(): Promise<MemoryServiceSurface> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-  const { createEmbeddingServiceFromConfig } = await import(
-    "@minsky/domain/ai/embedding-service-factory"
-  );
-  const { createVectorStorageForDomain } = await import(
-    "@minsky/domain/storage/vector/vector-storage-factory"
-  );
-  const { MemoryService } = await import("@minsky/domain/memory");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
-
-  const db = connection as MemoryServiceDb;
-  const embeddingService = await createEmbeddingServiceFromConfig();
-  const vectorStorage = await createVectorStorageForDomain("memory", 1536, persistence);
-
-  return new MemoryService({ db, vectorStorage, embeddingService });
-}
+import { buildMemoryService } from "./lib/memory-service";
 
 async function main() {
   const execute = process.argv.includes("--execute");
 
-  const memoryService = await buildMemoryService();
+  const memoryService = await buildMemoryService("Backfill", "embedding-first");
   // Census, not a page. `list({})` here silently capped at 500 over a 1,347-record corpus and
   // printed a plausible count (mt#4783); this throws on a short scan instead.
   const allMemories = await listEveryMemory(memoryService);

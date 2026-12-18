@@ -38,14 +38,13 @@
  * @see mt#3173 / ask#6801 — the sibling sweep this mirrors
  */
 
-// tsyringe (used by createCliContainer's DI container below) requires this polyfill — without it
+// tsyringe (used by bootstrapDb's DI container) requires this polyfill — without it
 // the documented `bun scripts/...` invocation throws "tsyringe requires a reflect polyfill"
 // (mt#2768).
 import "reflect-metadata";
-import { parseIntFlag } from "./lib/backfill-common";
+import { bootstrapDb, parseIntFlag } from "./lib/backfill-common";
 import { and, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { subagentInvocationsTable } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
@@ -170,36 +169,6 @@ export function checkScopeMatch(
 // DB access
 // ---------------------------------------------------------------------------
 
-async function getDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  const sqlProvider = persistence as SqlCapablePersistenceProvider;
-  const connection = await sqlProvider.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
-
-  return connection as PostgresJsDatabase;
-}
-
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -212,7 +181,7 @@ async function main(): Promise<void> {
 
   let db: PostgresJsDatabase;
   try {
-    db = await getDb();
+    db = await bootstrapDb();
   } catch (err) {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."
