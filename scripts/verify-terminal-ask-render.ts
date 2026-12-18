@@ -57,6 +57,7 @@
  * `scripts/verify-interceptors-axes-render.ts` (mt#4056).
  */
 import { writeFileSync } from "node:fs";
+import { cdp, evaluate, openTab, sleep } from "./lib/cdp-tab";
 import { preflightCockpit, skip } from "./lib/verify-preflight";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
@@ -106,52 +107,6 @@ if (!TERMINAL_STATES.has(ask.state)) {
 console.log(`ask           : ${ASK_ID} (${ask.state})`);
 
 // --- CDP plumbing (shape follows verify-interceptors-axes-render.ts) ------
-
-type CdpResult = {
-  result?: { value?: string };
-  data?: string;
-  exceptionDetails?: unknown;
-};
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Write a full-page PNG.
@@ -249,28 +204,9 @@ async function teardownAll(): Promise<void> {
 
 let ws: WebSocket;
 try {
-  // PUT, not GET. Chrome requires PUT on `/json/new` (a DNS-rebinding
-  // hardening); GET is answered 405. Measured against this repo's dev canary
-  // on 2026-08-13: `GET /json/new?about:blank` -> 405, `PUT` -> 200. Flagged as
-  // "CDP expects GET" in PR #2961 R1 — following that would have broken the
-  // script. Same call shape as `scripts/verify-interceptors-axes-render.ts`
-  // and `scripts/verify-cockpit-shell-scroll.ts`.
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(ROUTE)}`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url: ROUTE });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   await teardownAll();
   console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);

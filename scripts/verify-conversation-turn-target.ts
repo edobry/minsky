@@ -57,6 +57,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { cdp, evaluate, openTab, sleep } from "./lib/cdp-tab";
 import { preflightCockpit, skip } from "./lib/verify-preflight";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
@@ -203,8 +204,6 @@ console.log(
   }`
 );
 
-type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
-
 /** One reading of where the addressed element ended up, taken in-page. */
 type Landing = {
   /** Whether the addressed element is in the DOM at all — assertion 1. */
@@ -222,48 +221,6 @@ type Landing = {
   portBottom: number | null;
   threadMounted: boolean;
 };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    // Latch so a late timer cannot reject an already-settled promise — the
-    // per-call-timer discipline the sibling verify scripts document.
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Read the landing for one address.
@@ -334,24 +291,11 @@ async function landingFor(
   target: Target,
   { expectMounted }: { expectMounted: boolean }
 ): Promise<Landing> {
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
-  const tab = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  const closeTab = () => fetch(`${CDP}/json/close/${tab.id}`);
-  teardown.push(closeTab);
-  const ws = new WebSocket(tab.webSocketDebuggerUrl);
+  const tab = await openTab({ cdpUrl: CDP, url });
+  teardown.push(tab.close);
+  const ws = tab.ws;
   try {
-    await new Promise<void>((res, rej) => {
-      const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-      ws.addEventListener("open", () => {
-        clearTimeout(timer);
-        res();
-      });
-      ws.addEventListener("error", () => {
-        clearTimeout(timer);
-        rej(new Error("CDP socket failed"));
-      });
-    });
-    await cdp(ws, "Runtime.enable");
+    // openTab has already enabled Runtime and focus emulation (mt#4349).
     await cdp(ws, "Emulation.setDeviceMetricsOverride", {
       width: 1400,
       height: 900,
@@ -376,8 +320,7 @@ async function landingFor(
     }
     return landing;
   } finally {
-    ws.close();
-    await closeTab().catch(() => {});
+    await tab.close();
   }
 }
 

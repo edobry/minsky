@@ -75,6 +75,7 @@
  * `scripts/verify-conversation-live-tail.ts` (mt#3376/mt#3445).
  */
 import { writeFileSync } from "node:fs";
+import { cdp as sharedCdp, openTab, sleep } from "./lib/cdp-tab";
 import { preflightCockpit } from "./lib/verify-preflight";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
@@ -95,8 +96,6 @@ const SETTLE_QUIET_SAMPLES = 3;
  * finished page.
  */
 const MIN_OBSERVE_MS = 700;
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // --- Prerequisites -------------------------------------------------------
 
@@ -204,38 +203,13 @@ const ROUTES: RouteSpec[] = [
   },
 ];
 
-// --- CDP plumbing (shape follows verify-cockpit-shell-scroll.ts) ---------
+// --- CDP plumbing (shared harness: lib/cdp-tab.ts) ----------------------
 
-type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    // Latch + clear on every exit path so a late timer cannot reject an
-    // already-settled promise.
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 45_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
+// Every command keeps the 45s per-command timeout this script had before it
+// moved onto the shared harness (whose default is 30s); mt#5354 changed no
+// timeouts.
+function cdp(ws: WebSocket, method: string, params: Record<string, unknown> = {}) {
+  return sharedCdp(ws, method, params, { timeoutMs: 45_000 });
 }
 
 async function evaluate(ws: WebSocket, expression: string): Promise<string> {
@@ -539,30 +513,9 @@ async function teardownAll(): Promise<void> {
 
 let ws: WebSocket;
 try {
-  // PUT, not GET — required, not stylistic. Chrome rejects the GET form
-  // outright: `GET /json/new?...` answers 405 with "Using unsafe HTTP verb GET
-  // to invoke /json/new. This action supports only PUT verb." (verified against
-  // Chrome/150.0.7871.187, the shared dev canary, 2026-08-04). Switching to GET
-  // for looking more canonical would break this script (PR #2637 R1). The
-  // sibling `verify-cockpit-shell-scroll.ts` uses PUT for the same reason.
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(`${COCKPIT}/`)}`, {
-    method: "PUT",
-  });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url: `${COCKPIT}/` });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   await teardownAll();
   console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
@@ -638,7 +591,7 @@ async function measureRoute(route: RouteSpec): Promise<RouteResult> {
 }
 
 try {
-  await cdp(ws, "Runtime.enable");
+  // openTab has already enabled Runtime and focus emulation (mt#4349).
   await cdp(ws, "Page.enable");
   // Runs before any page script on EVERY subsequent document, which is the only
   // way to wrap `fetch` ahead of the app taking its own reference to it.
