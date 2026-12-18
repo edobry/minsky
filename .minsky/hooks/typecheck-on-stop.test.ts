@@ -262,6 +262,7 @@ function makeProject(name: string, source: string): string {
 interface HookRun {
   exitCode: number;
   stdout: Record<string, unknown>;
+  stderr: string;
 }
 
 async function runHook(
@@ -287,8 +288,12 @@ async function runHook(
     stderr: "pipe",
     env: { ...process.env, MINSKY_STATE_DIR: stateDir },
   });
-  const [text, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-  return { exitCode, stdout: text ? (JSON.parse(text) as Record<string, unknown>) : {} };
+  const [text, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { exitCode, stdout: text ? (JSON.parse(text) as Record<string, unknown>) : {}, stderr };
 }
 
 function fireLogDecisions(sessionId: string): string[] {
@@ -324,6 +329,10 @@ describe("E2E: real compiler, repeated unchanged TS2322 (mt#5424 acceptance test
     expect(runs[0]?.exitCode).toBe(2);
     expect(runs[0]?.stdout.decision).toBe("block");
     expect(String(runs[0]?.stdout.reason)).toContain("error TS2322");
+    // mt#5431: on exit 2 the reason must be on stderr — Codex reads only stderr there, and
+    // with stderr empty it records the hook as Failed and ends the turn.
+    expect(runs[0]?.stderr).toContain("error TS2322");
+    expect(runs[0]?.stderr).toBe(String(runs[0]?.stdout.reason));
 
     // AT2: blocks until the bound, then a loud unresolved end — never a clean pass.
     for (let i = 1; i < REPEAT_BOUND - 1; i++) {

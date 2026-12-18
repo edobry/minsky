@@ -172,6 +172,7 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 - **Event**: Stop, SubagentStop
 - **Input (stdin JSON)**: `session_id`, `agent_id`, `hook_event_name`, `cwd`, `stop_hook_active`
 - **Output (stdout JSON)**: a block (`decision: "block"` + `reason`) or, at the repeat bound, an unresolved end (`continue: false` + `stopReason` + `systemMessage`)
+- **Output (stderr, block only)**: the same `reason` text. On exit 2 the harness reads stderr, not stdout: Claude Code feeds it to the model, and Codex records exit 2 with empty stderr as a **failed** hook and ends the turn without blocking (mt#5431, observed live on Codex 0.177.4)
 - **Exit code**: 0 (pass, or unresolved end) or 2 (block — forces Claude to continue)
 - **Timeout**: 60s
 
