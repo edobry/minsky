@@ -1,7 +1,7 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, DEV as DATA, ROOT
+from agent.profile import Profile, DEV as DATA, ROOT, host
 
 def delta(rc, out, known):
     """Remove at most one occurrence of each exact baseline line. Never hides a new line."""
@@ -40,6 +40,7 @@ def executed_tests(profile:Profile, out):
 def instance(profile:Profile, revision=None):
     mounts=[]
     for src,target in profile.mounts:
+        src=host(src)
         if not Path(src).exists(): raise RuntimeError(f'Missing development mount {src}')
         mounts+=['-v',f'{src}:{target}:ro']
     env=[a for k,v in profile.env.items() for a in ('--env',f'{k}={v}')]

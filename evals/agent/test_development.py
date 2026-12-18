@@ -26,6 +26,18 @@ class ProfileTests(unittest.TestCase):
     def setUp(self):
         self.element, self.nodebb = resolve(ELEMENT), resolve(NODEBB)
 
+    def test_profiles_and_records_hold_no_machine_paths(self):
+        from agent.profile import RECORDS, host, ROOT
+        for profile in (self.element, self.nodebb):
+            for src, _ in profile.mounts:
+                self.assertFalse(src.startswith('/'), src)
+                self.assertEqual(host(src), str(ROOT/src))
+            for c in profile.compose: self.assertFalse(c.startswith('/'), c)
+        for record in RECORDS.glob('*.json'):
+            text = record.read_text()
+            self.assertNotIn('/Users/', text, record.name)
+            self.assertNotIn('minsky-harbor', text, record.name)
+
     def test_profiles_come_from_each_task(self):
         e, n = self.element, self.nodebb
         self.assertTrue(e.image.endswith(':'+ELEMENT))

@@ -88,15 +88,15 @@
   "runner": "jest",
   "mounts": [
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/bun",
+      "pilot/dev/bun",
       "/opt/bun"
     ],
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/arm",
+      "pilot/dev/arm",
       "/lib/aarch64-linux-gnu"
     ],
     [
-      "/Users/edobry/minsky-harbor/pilot/dev/arm/ld-linux-aarch64.so.1",
+      "pilot/dev/arm/ld-linux-aarch64.so.1",
       "/lib/ld-linux-aarch64.so.1"
     ]
   ],
