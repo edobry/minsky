@@ -100,6 +100,7 @@ export function useThreadWindow({
   scrollportRef,
   pinnedRef,
   unfetchedTurns = 0,
+  olderCursor,
 }: {
   /** Every renderable turn the client HOLDS, hidden ones included. */
   totalTurns: number;
@@ -116,6 +117,16 @@ export function useThreadWindow({
    * of a 600-turn conversation opened on `~50 / 50`.
    */
   unfetchedTurns?: number;
+  /**
+   * The server's paging cursor for older turns (`window.nextBefore`): turns
+   * below it have not been fetched. `null` once nothing older remains;
+   * `undefined` for a snapshot that was never paged.
+   *
+   * The ONLY signal that a page landed above the reader (PR #3929 R1). It moves
+   * when, and only when, an older page arrives, whereas `unfetchedTurns` is a
+   * readout estimate that a live append at the tail also lowers.
+   */
+  olderCursor?: number | null;
   /** Changing this resets the window back to the tail. */
   sessionKey: string | undefined;
   /** The element that actually scrolls the thread; resolved by the consumer. */
@@ -358,7 +369,7 @@ export function useThreadWindow({
    */
   const lastCommitRef = useRef<{
     sessionKey: string | undefined;
-    unfetchedTurns: number;
+    olderCursor: number | null | undefined;
     scrollHeight: number;
   } | null>(null);
 
@@ -373,7 +384,11 @@ export function useThreadWindow({
    * reader down by the whole page's height. Measured against a real 954-block
    * transcript: 126px prepended, scroll offset moved 0px.
    *
-   * A page has landed exactly when `unfetchedTurns` drops within one session.
+   * A page has landed exactly when the older-turns cursor ADVANCES within one
+   * session: it was a number and is now smaller, or `null` (the last page).
+   * Keyed on the cursor rather than on `unfetchedTurns` because that estimate
+   * also drops when a live turn appends at the TAIL, and correcting for growth
+   * below a reader parked in history would move them (PR #3929 R1).
    * The baseline is the scroll height at the PREVIOUS commit, which is the last
    * point the DOM is known to have measured pre-page; the same known bound as
    * the reveal correction applies (other height changes in that interval are
@@ -387,14 +402,16 @@ export function useThreadWindow({
       port &&
       previous &&
       previous.sessionKey === sessionKey &&
-      unfetchedTurns < previous.unfetchedTurns &&
+      typeof previous.olderCursor === "number" &&
+      (olderCursor === null ||
+        (typeof olderCursor === "number" && olderCursor < previous.olderCursor)) &&
       !revealPendingRef.current
     ) {
       port.scrollTop += port.scrollHeight - previous.scrollHeight;
     }
     lastCommitRef.current = {
       sessionKey,
-      unfetchedTurns,
+      olderCursor,
       scrollHeight: port?.scrollHeight ?? 0,
     };
   });

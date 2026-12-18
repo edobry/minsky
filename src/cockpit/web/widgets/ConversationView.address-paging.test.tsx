@@ -12,7 +12,7 @@
  * with `fetch` stubbed to serve two pages of one 100-turn conversation.
  */
 import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ConversationView } from "./ConversationView";
 import type {
@@ -117,5 +117,42 @@ describe("ConversationView — addressed turn on an unfetched page (mt#5358)", (
     renderFetching();
     await waitFor(() => expect(screen.getByText("turn-99 body")).toBeDefined());
     expect(snapshotCursors).toEqual([null]);
+  });
+});
+
+describe("ConversationView — a FAILED older page while paging to an address (PR #3929 R1)", () => {
+  test("stops after one failed request and offers an explicit retry", async () => {
+    let failOlder = true;
+    globalThis.fetch = mock((input: string) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/cockpit/context-inspector/snapshot") {
+        const before = url.searchParams.get("before");
+        snapshotCursors.push(before);
+        // 400: a status `snapshotRetry` refuses to retry, so any further
+        // request is the effect looping, not the query's own retry policy.
+        if (before !== null && failOlder) {
+          return Promise.resolve(new Response("bad", { status: 400 }));
+        }
+        const body = page(before === null ? TOTAL - PAGE : Number(before) - PAGE);
+        return Promise.resolve(
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("Not found", { status: 404 }));
+    }) as unknown as typeof globalThis.fetch;
+
+    renderFetching(10);
+    await waitFor(() => expect(screen.getByTestId("turn-address-page-failed")).toBeDefined());
+    // Give a looping effect time to show itself before asserting it did not.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(snapshotCursors).toEqual([null, String(TOTAL - PAGE)]);
+
+    failOlder = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByText("turn-10 body")).toBeDefined());
+    expect(snapshotCursors).toEqual([null, String(TOTAL - PAGE), String(TOTAL - PAGE)]);
   });
 });

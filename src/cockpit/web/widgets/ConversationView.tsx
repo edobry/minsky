@@ -57,6 +57,7 @@ import type { ConversationId, WorkspaceId } from "@minsky/domain/ids";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
+import { Button } from "../components/ui/button";
 import { useLiveTail, useConversationLiveTail } from "../hooks/useLiveTail";
 import type { ExpandSignal } from "../components/ConversationElementRenderers";
 import { SpawnParentBacklink } from "../components/SpawnParentBacklink";
@@ -470,6 +471,7 @@ function ConversationThread({
     scrollportRef,
     pinnedRef,
     unfetchedTurns,
+    olderCursor: snapshot.window?.nextBefore,
   });
 
   // Serving an incoming turn address — resolve, reveal, land (mt#3791). Called
@@ -1159,10 +1161,33 @@ function ConversationFetcher({
     turnTarget !== undefined &&
     mergedSnapshot !== undefined &&
     addressAwaitsOlderPage(turnTarget.turnIndex, mergedSnapshot.window?.nextBefore);
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, isFetchNextPageError } = query;
+  // Stops on a FAILED page (PR #3929 R1). A failed `fetchNextPage` keeps the
+  // pages already held and the same cursor, so without this gate the effect saw
+  // the same unresolved address the moment `isFetchingNextPage` dropped and
+  // requested the same page again, forever, including on a 4xx that
+  // `snapshotRetry` deliberately refuses to retry. Retrying is the reader's
+  // call, through the explicit control rendered below.
   useEffect(() => {
-    if (awaitingAddressedPage && hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [awaitingAddressedPage, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (awaitingAddressedPage && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
+      void fetchNextPage();
+    }
+  }, [awaitingAddressedPage, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+
+  if (awaitingAddressedPage && isFetchNextPageError) {
+    return (
+      <div
+        className={cn("flex flex-col items-center gap-2 py-10 text-center", className)}
+        data-testid="turn-address-page-failed"
+      >
+        <ErrorState prefix="Couldn't load the linked turn" error={query.error} />
+        <Button size="sm" variant="outline" onClick={() => void fetchNextPage()}>
+          Retry
+        </Button>
+        <ThreadFooter tail={tail} />
+      </div>
+    );
+  }
 
   if (query.isError) {
     // Fail LOUD on the wrong-id-space mistake (mt#2525 / mt#2420): a workspace

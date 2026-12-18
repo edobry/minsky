@@ -383,7 +383,18 @@ try {
   console.log(`parked:   ${JSON.stringify(parked)}`);
   console.log(`revealed: ${JSON.stringify(revealed)}`);
 
-  if (!revealed.atStart && olderAbove(revealed) === beforeOlder) {
+  // The verdict re-applies the settled guard the poll loop used (PR #3929 R1). A
+  // poll that timed out mid-crossing leaves a spinner in place of the count,
+  // which parses as 0 above, so it would read as a completed crossing and send
+  // an unfinished fetch into the geometry check below.
+  const revealSettled = !revealed.revealing && !revealed.loadingOlder;
+  results["revealSettled"] = revealSettled;
+  if (!revealSettled) {
+    failures.push(
+      `the crossing at the top never settled within the poll window ` +
+        `(revealing=${revealed.revealing}, loadingOlder=${revealed.loadingOlder})`
+    );
+  } else if (!revealed.atStart && olderAbove(revealed) === beforeOlder) {
     failures.push(
       `scrolling near the top did not bring in older turns without a click: ` +
         `hiddenBefore=${revealed.hiddenBefore}, unfetchedBefore=${revealed.unfetchedBefore} ` +
