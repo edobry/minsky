@@ -289,9 +289,12 @@ How to read each state:
 - **`unknown`** means the comparison was not made. It is not evidence the schema is current, and
   it is not evidence of pending migrations either, so do not apply migrations on it alone. Read
   `reason`: a daemon that just started has not finished its first read yet (ask again in a few
-  seconds); a database that is not serving queries cannot be read; a migration file that could
-  not be read at startup needs a fixed checkout and a restart. `minsky persistence check` makes
-  the same comparison by hand.
+  seconds); a database that is not serving queries cannot be read; a ledger read that did not
+  finish within 5 seconds was abandoned and is retried about 30 seconds later; a migration file
+  that could not be read at startup needs a fixed checkout and a restart. A database with no
+  ledger table at all is also `unknown`, not `behind`: that is what a new, empty database looks
+  like, and also what one that lost its ledger looks like, and the daemon cannot tell them apart.
+  `minsky persistence check` makes the same comparison by hand.
 
 - **`current`** is re-read every 5 minutes.
 

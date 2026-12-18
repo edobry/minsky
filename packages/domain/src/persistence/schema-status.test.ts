@@ -4,11 +4,11 @@ import {
   APPLY_MIGRATIONS_COMMAND,
   SCHEMA_CURRENT_FRESH_MS,
   SCHEMA_NOT_CURRENT_FRESH_MS,
-  SCHEMA_READ_OVERDUE_MS,
   createSchemaStatusMonitor,
   type SchemaStatus,
 } from "./schema-status";
 import {
+  MigrationLedgerMissingError,
   loadMigrationManifest,
   pendingMigrationTags,
   readAppliedMigrationHashes,
@@ -74,10 +74,26 @@ describe("readAppliedMigrationHashes", () => {
     );
   });
 
-  test("a missing ledger table is an empty set, without querying the table", async () => {
+  test("a missing ledger table is an error, not an empty set, and the table is not queried", async () => {
     const { sql, queries } = ledger(null);
-    expect((await readAppliedMigrationHashes(sql)).size).toBe(0);
+    const err = await readAppliedMigrationHashes(sql).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MigrationLedgerMissingError);
     expect(queries).toHaveLength(1);
+  });
+
+  test("an abort cancels the query that is in flight", async () => {
+    let cancelled = 0;
+    const sql: SqlTag = () =>
+      Object.assign(new Promise<unknown>(() => {}), {
+        cancel: () => {
+          cancelled += 1;
+        },
+      });
+    const abort = new AbortController();
+    void readAppliedMigrationHashes(sql, abort.signal).catch(() => {});
+    await Promise.resolve();
+    abort.abort();
+    expect(cancelled).toBe(1);
   });
 });
 
@@ -96,7 +112,7 @@ describe("pendingMigrationTags", () => {
     expect(pendingMigrationTags(manifest, new Set([HASH_FIRST, "other"]))).toEqual(["0001_second"]);
   });
 
-  test("an empty ledger leaves everything pending, in journal order", () => {
+  test("a ledger with no rows leaves everything pending, in journal order", () => {
     expect(pendingMigrationTags(manifest, new Set())).toEqual(["0000_first", "0001_second"]);
   });
 });
@@ -106,27 +122,37 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 };
 
-/** A monitor over a scripted reader and a hand-driven clock. */
+/** A monitor over a scripted reader, a hand-driven clock and hand-fired read timeouts. */
 function harness(reads: Array<() => Promise<string[]>>) {
   let now = Date.parse("2026-12-18T00:00:00.000Z");
   let readCount = 0;
+  const timeouts: Array<() => void> = [];
+  const signals: AbortSignal[] = [];
   const changes: SchemaStatus["state"][] = [];
   const monitor = createSchemaStatusMonitor({
-    readPendingTags: () => {
+    readPendingTags: (signal) => {
       const next = reads[readCount];
       readCount += 1;
+      signals.push(signal);
       if (!next) throw new Error("unexpected extra read");
       return next();
     },
     nowMs: () => now,
+    wait: () => new Promise<void>((resolve) => timeouts.push(resolve)),
     onChange: (status) => changes.push(status.state),
   });
   return {
     changes,
+    signals,
     advance: (ms: number) => {
       now += ms;
     },
     reads: () => readCount,
+    /** Fires the timeout of the most recently started read. */
+    timeOut: async (): Promise<void> => {
+      timeouts[timeouts.length - 1]?.();
+      await settle();
+    },
     /** Snapshot, let any read it started land, snapshot again. */
     read: async (mayRead = true): Promise<SchemaStatus> => {
       monitor.snapshot({ mayRead });
@@ -204,19 +230,61 @@ describe("createSchemaStatusMonitor", () => {
     expect(h.reads()).toBe(0);
   });
 
-  test("an outstanding read is not started twice, and is reported overdue after the bound", async () => {
+  test("an outstanding read is not started twice", async () => {
     const h = harness([never]);
 
     h.snapshot();
     await settle();
-    h.advance(SCHEMA_READ_OVERDUE_MS);
-    const status = h.snapshot();
-    expect(status.state === "unknown" && status.reason).toContain("outstanding for 5s");
-
     h.advance(SCHEMA_NOT_CURRENT_FRESH_MS);
     h.snapshot();
     await settle();
     expect(h.reads()).toBe(1);
+  });
+
+  test("a read that hangs is aborted at the bound and reported as unknown", async () => {
+    const h = harness([never]);
+
+    h.snapshot();
+    await settle();
+    await h.timeOut();
+
+    const status = h.snapshot(false);
+    expect(status.state === "unknown" && status.reason).toContain("did not finish within");
+    expect(h.signals[0]?.aborted).toBe(true);
+  });
+
+  test("after a hung refresh, a later read succeeds without a restart", async () => {
+    // behind, then a refresh that never returns, then the migration is applied.
+    const h = harness([async () => ["0001_second"], never, async () => []]);
+
+    await h.read();
+    h.advance(SCHEMA_NOT_CURRENT_FRESH_MS);
+    h.snapshot();
+    await settle();
+    await h.timeOut();
+    expect(h.snapshot(false).state).toBe("behind");
+
+    h.advance(SCHEMA_NOT_CURRENT_FRESH_MS);
+    expect((await h.read()).state).toBe("current");
+    expect(h.reads()).toBe(3);
+  });
+
+  test("a result that lands after its read timed out is dropped", async () => {
+    let finish: ((tags: string[]) => void) | undefined;
+    const h = harness([
+      () =>
+        new Promise<string[]>((resolve) => {
+          finish = resolve;
+        }),
+    ]);
+
+    h.snapshot();
+    await settle();
+    await h.timeOut();
+    finish?.([]);
+    await settle();
+
+    expect(h.snapshot(false).state).toBe("unknown");
   });
 
   test("onChange fires on a change of state, not on every reading", async () => {

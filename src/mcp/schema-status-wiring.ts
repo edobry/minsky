@@ -51,7 +51,7 @@ export function logSchemaStatusChange(
 export interface DaemonSchemaMonitorDeps extends Partial<SchemaStatusMonitorDeps> {
   /** Loads the manifest. Called once, at creation. */
   loadManifest?: () => MigrationManifestEntry[];
-  readAppliedHashes?: (sql: SqlTag) => Promise<ReadonlySet<string>>;
+  readAppliedHashes?: (sql: SqlTag, signal?: AbortSignal) => Promise<ReadonlySet<string>>;
 }
 
 /**
@@ -77,7 +77,7 @@ export function createDaemonSchemaMonitor(
   }
 
   return createSchemaStatusMonitor({
-    readPendingTags: async () => {
+    readPendingTags: async (signal) => {
       if (!manifest) {
         throw new Error(
           `the migrations shipped with this build could not be read at startup: ${manifestError?.message}`
@@ -87,10 +87,11 @@ export function createDaemonSchemaMonitor(
       if (!raw) throw new Error("no SQL connection is available");
       // The tagged-template path, like the readiness probe: it takes a real
       // pool connection instead of waiting in the `.unsafe()` admission queue.
-      return pendingMigrationTags(manifest, await readAppliedHashes(raw as SqlTag));
+      return pendingMigrationTags(manifest, await readAppliedHashes(raw as SqlTag, signal));
     },
     onChange: (status, previous) => logSchemaStatusChange(status, previous),
     nowMs: deps.nowMs,
+    wait: deps.wait,
     ...(deps.onChange ? { onChange: deps.onChange } : {}),
   });
 }

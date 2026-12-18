@@ -60,7 +60,8 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 };
 const SQL_PROVIDER: RawSqlSource = { getRawSqlConnection: async () => () => Promise.resolve([]) };
-const quiet = { onChange: () => {} };
+/** No log output, and no real read-timeout timer left running after a test. */
+const quiet = { onChange: () => {}, wait: () => new Promise<void>(() => {}) };
 
 describe("createDaemonSchemaMonitor", () => {
   const read = async (monitor: ReturnType<typeof createDaemonSchemaMonitor>) => {

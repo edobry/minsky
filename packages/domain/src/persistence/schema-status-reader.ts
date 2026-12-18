@@ -61,18 +61,55 @@ export function loadMigrationManifest(deps: LoadManifestDeps = {}): MigrationMan
   });
 }
 
+/** Thrown when the database has no migration ledger table at all. */
+export class MigrationLedgerMissingError extends Error {
+  constructor() {
+    super(
+      "the database has no migration ledger (drizzle.__drizzle_migrations), so which migrations " +
+        "are applied cannot be determined. On a new, empty database the apply command creates " +
+        "it; on a database that already has tables the ledger was lost, and applying would be " +
+        "refused or would re-run DDL, so restore the ledger first"
+    );
+    this.name = "MigrationLedgerMissingError";
+  }
+}
+
+/** Awaits a query, cancelling it (postgres.js `.cancel()`) if the signal aborts first. */
+async function cancellable<T>(query: Promise<unknown>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return (await query) as T;
+  const cancel = (): void => {
+    (query as { cancel?: () => unknown }).cancel?.();
+  };
+  if (signal.aborted) cancel();
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return (await query) as T;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 /**
- * The hashes recorded in the database's migration ledger. Empty when the
- * ledger table does not exist, which means nothing was ever applied.
+ * The hashes recorded in the database's migration ledger.
+ *
+ * Throws `MigrationLedgerMissingError` when the ledger table does not exist.
+ * A missing ledger is NOT read as "nothing applied": that is true of a new
+ * database and false of one that lost its ledger, and this read cannot tell
+ * them apart, so it does not report every migration as pending on it.
  */
-export async function readAppliedMigrationHashes(sql: SqlTag): Promise<ReadonlySet<string>> {
-  const ledger = (await sql`
-    SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS exists
-  `) as { exists: boolean }[];
-  if (!ledger[0]?.exists) return new Set();
-  const rows = (await sql`
-    SELECT hash FROM "drizzle"."__drizzle_migrations"
-  `) as { hash: string | null }[];
+export async function readAppliedMigrationHashes(
+  sql: SqlTag,
+  signal?: AbortSignal
+): Promise<ReadonlySet<string>> {
+  const ledger = await cancellable<{ exists: boolean }[]>(
+    sql`SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS exists`,
+    signal
+  );
+  if (!ledger[0]?.exists) throw new MigrationLedgerMissingError();
+  const rows = await cancellable<{ hash: string | null }[]>(
+    sql`SELECT hash FROM "drizzle"."__drizzle_migrations"`,
+    signal
+  );
   return new Set(rows.map((r) => r.hash).filter((h): h is string => Boolean(h)));
 }
 

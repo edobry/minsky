@@ -54,16 +54,25 @@ export const SCHEMA_CURRENT_FRESH_MS = 5 * 60_000;
 export const SCHEMA_NOT_CURRENT_FRESH_MS = 30_000;
 
 /**
- * How long a ledger read may be outstanding before a process with no earlier
- * answer says so. postgres.js queues without limit on a busy pool, so a read
- * can wait indefinitely; the snapshot never waits with it.
+ * Bound on one ledger read. postgres.js queues without limit on a busy pool,
+ * so without a bound a single read could stay outstanding forever, and since
+ * only one read runs at a time, no later one would ever start. At the bound
+ * the read is aborted and counted as a failed attempt, so the next window
+ * tries again.
  */
-export const SCHEMA_READ_OVERDUE_MS = 5_000;
+export const SCHEMA_READ_TIMEOUT_MS = 5_000;
 
 export interface SchemaStatusMonitorDeps {
-  /** Reads the pending tags. Rejects when the comparison cannot be made. */
-  readPendingTags: () => Promise<string[]>;
+  /**
+   * Reads the pending tags. Rejects when the comparison cannot be made. The
+   * signal aborts when the read exceeds `SCHEMA_READ_TIMEOUT_MS`; a reader
+   * should cancel its query on it so an abandoned read does not keep a
+   * connection request queued.
+   */
+  readPendingTags: (signal: AbortSignal) => Promise<string[]>;
   nowMs?: () => number;
+  /** Resolves after `ms`. Injected so tests do not wait on a real timer. */
+  wait?: (ms: number) => Promise<void>;
   /** Called when the reported state changes (and on the first reading). */
   onChange?: (status: SchemaStatus, previous: SchemaStatus | undefined) => void;
 }
@@ -84,6 +93,8 @@ export interface SchemaStatusMonitor {
 
 export function createSchemaStatusMonitor(deps: SchemaStatusMonitorDeps): SchemaStatusMonitor {
   const nowMs = deps.nowMs ?? (() => Date.now());
+  const wait =
+    deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const stamp = (): string => new Date(nowMs()).toISOString();
 
   /** The last reading that established `current` or `behind`. */
@@ -107,44 +118,59 @@ export function createSchemaStatusMonitor(deps: SchemaStatusMonitorDeps): Schema
 
   const startRead = (): void => {
     readStartedMs = nowMs();
+    const abort = new AbortController();
+    let settled = false;
+    const finish = (apply: () => void): void => {
+      // First of {result, failure, timeout} wins; a result that lands after
+      // the timeout already counted the attempt as failed is dropped.
+      if (settled) return;
+      settled = true;
+      apply();
+      lastAttemptMs = nowMs();
+      readStartedMs = undefined;
+    };
+    const failed = (reason: string): void =>
+      finish(() => {
+        // A failed refresh does not erase what an earlier reading established:
+        // a known `behind` must not turn into `unknown` because the database
+        // stopped answering.
+        if (known) return;
+        failure = { state: "unknown", reason, checkedAt: stamp() };
+        report(failure);
+      });
+
+    void wait(SCHEMA_READ_TIMEOUT_MS).then(() => {
+      if (settled) return;
+      abort.abort();
+      failed(`the migration ledger read did not finish within ${SCHEMA_READ_TIMEOUT_MS}ms`);
+    });
     // `Promise.resolve().then` so a reader that throws synchronously is a
     // failed reading like any other.
     void Promise.resolve()
-      .then(() => deps.readPendingTags())
+      .then(() => deps.readPendingTags(abort.signal))
       .then(
-        (tags) => {
-          known =
-            tags.length === 0
-              ? { state: "current", checkedAt: stamp() }
-              : {
-                  state: "behind",
-                  pending: tags.length,
-                  pendingTags: tags,
-                  apply: APPLY_MIGRATIONS_COMMAND,
-                  checkedAt: stamp(),
-                };
-          failure = undefined;
-          report(known);
-        },
-        (err: unknown) => {
-          // A failed refresh does not erase what an earlier reading
-          // established: a known `behind` must not turn into `unknown`
-          // because the database stopped answering.
-          if (known) return;
-          failure = {
-            state: "unknown",
-            reason: `could not compare migrations to the database: ${
+        (tags) =>
+          finish(() => {
+            known =
+              tags.length === 0
+                ? { state: "current", checkedAt: stamp() }
+                : {
+                    state: "behind",
+                    pending: tags.length,
+                    pendingTags: tags,
+                    apply: APPLY_MIGRATIONS_COMMAND,
+                    checkedAt: stamp(),
+                  };
+            failure = undefined;
+            report(known);
+          }),
+        (err: unknown) =>
+          failed(
+            `could not compare migrations to the database: ${
               err instanceof Error ? err.message : String(err)
-            }`,
-            checkedAt: stamp(),
-          };
-          report(failure);
-        }
-      )
-      .finally(() => {
-        lastAttemptMs = nowMs();
-        readStartedMs = undefined;
-      });
+            }`
+          )
+      );
   };
 
   return {
@@ -156,18 +182,14 @@ export function createSchemaStatusMonitor(deps: SchemaStatusMonitorDeps): Schema
         if (lastAttemptMs === undefined || now - lastAttemptMs >= window) startRead();
       }
       if (known) return known;
+      if (failure) return failure;
       if (readStartedMs !== undefined) {
-        const waitedMs = now - readStartedMs;
         return {
           state: "unknown",
-          reason:
-            waitedMs >= SCHEMA_READ_OVERDUE_MS
-              ? `the migration ledger read has been outstanding for ${Math.round(waitedMs / 1000)}s`
-              : "the first migration ledger read has not finished yet",
+          reason: "the first migration ledger read has not finished yet",
           checkedAt: stamp(),
         };
       }
-      if (failure) return failure;
       return {
         state: "unknown",
         reason: mayRead
