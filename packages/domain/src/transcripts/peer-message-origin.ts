@@ -45,6 +45,8 @@
  *   is what makes a `peer` line findable at all (mt#4875)
  */
 
+import { readField } from "./transcript-line-fields";
+
 /**
  * Where a peer message came from.
  *
@@ -83,12 +85,6 @@ export interface PeerMessageOrigin {
 
 /** The `uds:` prefix that marks a socket transport, i.e. a genuine cross-SESSION message. */
 const SOCKET_PREFIX = "uds:";
-
-/** Read a field off an arbitrary object without assuming its shape. */
-function readField(source: unknown, key: string): unknown {
-  if (!source || typeof source !== "object") return undefined;
-  return (source as Record<string, unknown>)[key];
-}
 
 /** A trimmed non-empty string, or null. Everything else — numbers, objects, "" — is null. */
 function readString(source: unknown, key: string): string | null {

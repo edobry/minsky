@@ -36,6 +36,7 @@ import type {
   TranscriptSource,
 } from "./transcript-source";
 import { safeReadFile } from "./safe-read-file";
+import { parseJsonlLine } from "./transcript-line-fields";
 
 /**
  * JSONL line types preserved from Claude Code transcripts.
@@ -214,7 +215,7 @@ export class ClaudeCodeTranscriptSource implements TranscriptSource {
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed);
+      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
       if (!parsed) continue;
       yield parsed as RawTurnLine;
     }
@@ -438,7 +439,7 @@ function findCwdInLines(text: string): string | undefined {
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    const parsed = parseJsonlLine(trimmed);
+    const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
     if (!parsed) continue;
     const cwd = parsed.cwd;
     if (typeof cwd === "string" && cwd.length > 0) return cwd;
@@ -490,16 +491,6 @@ function findProjectDirName(parentDir: string): string | undefined {
     current = next;
   }
   return undefined;
-}
-
-function parseJsonlLine(line: string): JsonlLine | null {
-  try {
-    const parsed: unknown = JSON.parse(line);
-    if (typeof parsed !== "object" || parsed === null) return null;
-    return parsed as JsonlLine;
-  } catch {
-    return null;
-  }
 }
 
 async function safeReaddir(dir: string): Promise<Dirent[]> {
