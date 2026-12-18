@@ -30,6 +30,7 @@ import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { EntityRef } from "../components/EntityRef";
 import { useProject } from "../lib/project-context";
 import { formatDeadlineRemaining, formatRelative } from "../lib/format";
+import { kindStyle } from "./AskDetail";
 
 // ---------------------------------------------------------------------------
 // Types — inline mirrors of server AttentionPayload / AttentionAsk.
@@ -114,68 +115,6 @@ function isAttentionPayload(payload: unknown): payload is AttentionPayload {
     Array.isArray((payload as { cohort?: unknown }).cohort) &&
     typeof (payload as { totalPending?: unknown }).totalPending === "number"
   );
-}
-
-// ---------------------------------------------------------------------------
-// Kind color helpers — semantic tokens preferred; raw hex only where the
-// semantic palette lacks a suitable token (status-specific colors pending
-// palette extension per cockpit-design skill).
-// ---------------------------------------------------------------------------
-
-interface KindStyle {
-  /** Tailwind classes for the kind badge */
-  badge: string;
-  /** Short human-readable label */
-  label: string;
-  /** Priority band label */
-  priority: string;
-}
-
-function kindStyle(kind: AskKind): KindStyle {
-  switch (kind) {
-    case "stuck.unblock":
-      return {
-        badge: "bg-destructive text-destructive-foreground",
-        label: "stuck.unblock",
-        priority: "P1",
-      };
-    case "authorization.approve":
-      return {
-        badge: "bg-destructive/60 text-foreground",
-        label: "authorization.approve",
-        priority: "P2",
-      };
-    case "direction.decide":
-      return {
-        badge: "bg-accent text-accent-foreground",
-        label: "direction.decide",
-        priority: "P3",
-      };
-    case "quality.review":
-      return {
-        badge: "bg-secondary text-secondary-foreground",
-        label: "quality.review",
-        priority: "P4",
-      };
-    case "coordination.notify":
-      return {
-        badge: "bg-muted text-muted-foreground",
-        label: "coordination.notify",
-        priority: "P5",
-      };
-    case "capability.escalate":
-      return {
-        badge: "bg-muted text-muted-foreground",
-        label: "capability.escalate",
-        priority: "P6",
-      };
-    case "information.retrieve":
-      return {
-        badge: "bg-muted text-muted-foreground",
-        label: "information.retrieve",
-        priority: "P7",
-      };
-  }
 }
 
 // ---------------------------------------------------------------------------
