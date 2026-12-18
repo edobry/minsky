@@ -654,6 +654,10 @@ export function createTasksDispatchCommand(
         scopeNotes: p.scopeNotes,
         intent: p.intent,
         model: p.model,
+        // mt#5413: the caller-resolved harness, not the daemon's environment —
+        // without it the generator re-detects from `process.env`, reads
+        // `standalone`, and embeds every skill body inline (~150 KB).
+        harness,
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE returning the

@@ -18,7 +18,7 @@
  * calls. No real subagents are dispatched — the command never dispatches
  * anything; it only returns a prompt for the CALLER to redispatch.
  */
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import {
   createTasksDispatchRecoverCommand,
   promptTypeForRecovery,
@@ -46,6 +46,8 @@ import type { AnnotatedPresenceClaim } from "@minsky/domain/presence/types";
 import {
   PROMPT_TYPE_TO_AGENT_TYPE,
   PROMPT_WATERMARK,
+  EMBEDDED_SKILLS_HEADER,
+  RECOMMENDED_SKILLS_HEADER,
   type PromptType,
 } from "@minsky/domain/session/prompt-generation";
 
@@ -1622,5 +1624,64 @@ describe("isLivePrState", () => {
 
   test("undefined -> not live", () => {
     expect(isLivePrState(undefined)).toBe(false);
+  });
+});
+
+/**
+ * mt#5413: the continuation prompt's shape follows the recovering CALLER's
+ * harness, not the daemon's environment. With the environment cleared, only
+ * the injected caller id can say Claude Code; without the fix the generator
+ * answered `standalone` and added a skills section (here `## Recommended
+ * Skills`, since the fixture session dir holds no agent definition to embed).
+ */
+describe("tasks.dispatch-recover prompt shape follows the MCP caller (mt#5413)", () => {
+  const HARNESS_VARS = [
+    "CLAUDECODE",
+    "CLAUDE_CODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_PROJECT_DIR",
+    "VSCODE_PID",
+    "CURSOR_SESSION_ID",
+    "CURSOR_TRACE_ID",
+  ];
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = {};
+    for (const v of HARNESS_VARS) {
+      saved[v] = process.env[v];
+      delete process.env[v];
+    }
+  });
+
+  afterEach(() => {
+    for (const v of HARNESS_VARS) {
+      if (saved[v] === undefined) delete process.env[v];
+      else process.env[v] = saved[v];
+    }
+  });
+
+  test("a Claude Code caller under a bare environment gets no skills section", async () => {
+    const tracker = new FakeTracker();
+    tracker.seed({
+      taskId: "mt#2831",
+      subagentSessionId: "sess-1",
+      startedAt: new Date(NOW.getTime() - DISPATCH_RECOVERY_STALE_MS - 1000),
+    });
+    const sessionProvider = new FakeSessionProvider({ initialSessions: [makeSessionRecord()] });
+    const cmd = makeCommand({ tracker, sessionProvider });
+
+    const result = (await cmd.execute({
+      taskId: "mt#2831",
+      callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+    } as never)) as Record<string, unknown>;
+
+    expect(result.status).toBe("recover");
+    const prompt = result.continuationPrompt as string;
+    expect(prompt).not.toContain(EMBEDDED_SKILLS_HEADER);
+    expect(prompt).not.toContain(RECOMMENDED_SKILLS_HEADER);
   });
 });

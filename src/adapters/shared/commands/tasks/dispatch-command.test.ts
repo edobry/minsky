@@ -22,6 +22,10 @@ import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persist
 import { SessionStatus } from "@minsky/domain/session/types";
 import type { SessionRecord } from "@minsky/domain/session/types";
 import { TASK_STATUS } from "@minsky/domain/tasks/taskConstants";
+import {
+  EMBEDDED_SKILLS_HEADER,
+  RECOMMENDED_SKILLS_HEADER,
+} from "@minsky/domain/session/prompt-generation";
 
 const throwingDep = () => {
   throw new Error("dispatch dependency should not be reached in this test");
@@ -585,5 +589,88 @@ describe("tasks_dispatch harness check reads the MCP caller, not the daemon env 
     } as never)) as { success: boolean; harness?: string };
     expect(result.success).toBe(false);
     expect(result.harness).toBe("cursor");
+  });
+});
+
+/**
+ * mt#5413: the harness this command resolves from the caller must also decide
+ * the prompt's shape. Before the fix the generator re-detected from the
+ * daemon's `process.env`; with that environment bare it answered `standalone`
+ * and embedded skill bodies inline (~150 KB), while the response still
+ * reported `harness: "claude-code"`.
+ *
+ * The environment is cleared here so the caller id is the ONLY Claude Code
+ * witness: a lean prompt can come from nowhere else. Reaches generation via the
+ * stranded-session resume path, as the mt#2695 suite does.
+ */
+describe("tasks_dispatch prompt shape follows the MCP caller (mt#5413)", () => {
+  const HARNESS_VARS = [
+    "CLAUDECODE",
+    "CLAUDE_CODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_PROJECT_DIR",
+    "VSCODE_PID",
+    "CURSOR_SESSION_ID",
+    "CURSOR_TRACE_ID",
+  ];
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = {};
+    for (const v of HARNESS_VARS) {
+      saved[v] = process.env[v];
+      delete process.env[v];
+    }
+  });
+
+  afterEach(() => {
+    for (const v of HARNESS_VARS) {
+      if (saved[v] === undefined) delete process.env[v];
+      else process.env[v] = saved[v];
+    }
+  });
+
+  test("a Claude Code caller under a bare environment gets no embedded skills", async () => {
+    const taskId = "mt#9413";
+    const taskService = new FakeTaskService({
+      initialTasks: [
+        { id: taskId, title: "mt#5413 fixture task", status: TASK_STATUS.IN_PROGRESS },
+      ],
+    });
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [
+        {
+          sessionId: `task-${taskId}`,
+          repoName: "minsky",
+          repoUrl: "https://github.com/edobry/minsky.git",
+          createdAt: new Date().toISOString(),
+          taskId,
+          status: SessionStatus.CREATED,
+        },
+      ],
+    });
+    const cmd = createTasksDispatchCommand(
+      () => new FakePersistenceProvider(),
+      async () => sessionProvider,
+      throwingDep as never,
+      () => taskService
+    );
+
+    const result = (await cmd.execute({
+      taskId,
+      instructions: "do the thing",
+      type: "implementation",
+      callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+      ...validPremise,
+    } as never)) as Record<string, unknown>;
+
+    expect(result.success).toBe(true);
+    expect(result.harness).toBe("claude-code");
+    expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt as string).not.toContain(EMBEDDED_SKILLS_HEADER);
+    expect(result.prompt as string).not.toContain(RECOMMENDED_SKILLS_HEADER);
   });
 });
