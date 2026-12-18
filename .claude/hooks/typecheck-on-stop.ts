@@ -164,7 +164,7 @@ export function renderPreview(failures: RootFailure[]): string {
     .join("\n");
 }
 
-/** Stdout payload for a check that should block the stop. */
+/** Stdout payload for a check that should block the stop; its `reason` is also written to stderr. */
 export function renderBlock(
   failures: RootFailure[],
   decision: StopDecision,

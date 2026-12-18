@@ -173,7 +173,7 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 - **Input (stdin JSON)**: `session_id`, `agent_id`, `hook_event_name`, `cwd`, `stop_hook_active`
 - **Output (stdout JSON)**: a block (`decision: "block"` + `reason`) or, at the repeat bound, an unresolved end (`continue: false` + `stopReason` + `systemMessage`)
 - **Output (stderr, block only)**: the same `reason` text. On exit 2 the harness reads stderr, not stdout: Claude Code feeds it to the model, and Codex records exit 2 with empty stderr as a **failed** hook and ends the turn without blocking (mt#5431, observed live on Codex 0.177.4)
-- **Exit code**: 0 (pass, or unresolved end) or 2 (block — forces Claude to continue)
+- **Exit code**: 0 (pass, or unresolved end) or 2 (block — forces the agent to continue; requires the stderr reason above)
 - **Timeout**: 60s
 
 ### Behavior
@@ -185,17 +185,19 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
    - `<stateFile>.fallback` is rewritten each Stop with the fallback-origin roots that still fail plus every root (any origin) whose check timed out — unverified is not clean. Roots now clean, or no longer checkable, are dropped. This file, never the edit-tracked roots file, carries them, because a non-empty edit-tracked file would suppress a later Stop's own `cwd` fallback
 5. If any root failed, computes a signature (sha256 over the sorted roots and their normalized diagnostics) and reads `<stateFile>.repeat.json` (`{signature, count}`):
    - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
-   - `count < REPEAT_BOUND` (3): writes the repeat file, emits a block, fire-logs `deny`, exits 2. From the second check on, the reason says "Unchanged error set — check k of 3"
+   - `count < REPEAT_BOUND` (3): writes the repeat file, emits a block (the JSON on stdout and the same `reason` text on stderr), fire-logs `deny`, exits 2. From the second check on, the reason says "Unchanged error set — check k of 3"
    - `count >= REPEAT_BOUND`: deletes the repeat file (keeps the roots file), emits the unresolved end, fire-logs `warn`, exits 0
 6. If no root failed: deletes the roots file and the repeat file (timed-out roots were already carried into `<stateFile>.fallback`), fire-logs `allow`, exits 0
 
 ### Output format
 
-Block:
+Block — stdout:
 
 ```json
 { "decision": "block", "reason": "TypeScript errors must be fixed before completing: ..." }
 ```
+
+Block — stderr: the `reason` string above, verbatim and unwrapped. This is the channel that actually blocks: on exit 2 both Claude Code and Codex read stderr, and Codex ignores stdout entirely (mt#5431).
 
 Unresolved end (mt#5424):
 
@@ -383,7 +385,7 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 ## Behavioral Contract
 
 1. **Exit codes**: edit hook always 0; stop hooks 0 or 2; review hook always 0; merge hook always 0
-2. **JSON output schema**: each hook must emit exactly the schema its event uses — Claude Code parses it. Hooks emitting `hookSpecificOutput` must match that structure exactly; `typecheck-on-stop` uses the Stop schema instead (top-level `decision`/`reason` to block, `continue`/`stopReason`/`systemMessage` for the unresolved end)
+2. **JSON output schema**: each hook must emit exactly the schema its event uses — Claude Code parses it. Hooks emitting `hookSpecificOutput` must match that structure exactly; `typecheck-on-stop` uses the Stop schema instead (top-level `decision`/`reason` to block, `continue`/`stopReason`/`systemMessage` for the unresolved end). A Stop hook that blocks with exit 2 MUST also write its reason to stderr — on exit 2 the harness reads stderr, and Codex treats an empty stderr as a failed hook that does not block (mt#5431)
 3. **State file paths**: `/tmp/claude-typecheck-roots-${session_id}-${agent_id|main}.txt` — edit writes; stop reads it, deletes it on a clean check, and keeps it on a block or an unresolved end. Failing `cwd`-fallback roots and timed-out roots are retained separately in `<roots-file>.fallback` and re-checked alongside the current fallback. Repeat state lives beside it in `<roots-file>.repeat.json`: written on a block, cleared on a clean check and on an unresolved end
 4. **Session root detection**: `$HOME/.local/state/minsky/sessions/<uuid>/` prefix check
 5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
