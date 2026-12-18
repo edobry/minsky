@@ -7,12 +7,21 @@
 # 2.1.138 does NOT hold its jsonl open between writes, so `lsof -c claude |
 # grep jsonl$` is empty most of the time. Instead we enumerate claude CLI
 # processes by checking the `txt` (executable) FD against the versioned
-# binary path, then parse `--resume <UUID>` from argv to recover the session
-# id. Sessions without `--resume` in argv fall back to the most-recent jsonl
-# in the flattened project dir (heuristic, equivalent to the previous tooling).
+# binary path.
+#
+# Session id (mt#3748): asked of Claude Code itself, once per cycle, via
+# `claude agents --json` — the vendor's documented way to read session state
+# from outside (code.claude.com/docs/en/agent-view). It maps pid -> the session
+# that process holds NOW, so it follows a `/clear`. `--resume <UUID>` in argv is
+# only a fallback (it records what the tab was LAUNCHED with), and when neither
+# answers the id is left EMPTY. The old last resort — the newest jsonl in the
+# project dir — gave every un-resumed tab in a project the same id (65 of 72
+# rows in one real snapshot), which is worse than no id: the consumer resumes it.
 set -euo pipefail
 
 STATE_DIR="${TAB_WATCHER_STATE_DIR:-$HOME/.claude/tab-state}"
+# Where transcripts live, following Claude Code's own CLAUDE_CONFIG_DIR override.
+PROJECTS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 SNAPSHOT="$STATE_DIR/snapshot.json"
 # At the 30s cadence this is ~1h of rolling history (~35KB/file). The old
 # default of 10 was five minutes, which could not survive a reboot.
@@ -110,9 +119,10 @@ build_snapshot() {
 
   TS="$timestamp" ITERM="$iterm_dump" LSOF="$lsof_out" PS="$ps_out" \
   PIDS_LIST="$pids_list" CLAUDE_BIN_PATTERN="$CLAUDE_BIN_PATTERN" HOME_DIR="$HOME" \
-  SNAP_STATE_DIR="$STATE_DIR" \
+  SNAP_STATE_DIR="$STATE_DIR" SNAP_PROJECTS_DIR="$PROJECTS_DIR" \
+  SNAP_CLAUDE_BIN="${TAB_WATCHER_CLAUDE_BIN:-}" \
   /usr/bin/python3 <<'PY'
-import json, os, re, time
+import collections, glob, json, os, re, subprocess, time
 from datetime import datetime
 from pathlib import Path
 
@@ -205,7 +215,7 @@ for line in os.environ["LSOF"].splitlines():
     if tag == "p":
         cur_pid = int(val)
         cur_fd = None
-        lsof_info.setdefault(cur_pid, {"cwd": "", "is_cli": False})
+        lsof_info.setdefault(cur_pid, {"cwd": "", "is_cli": False, "bin": ""})
     elif tag == "f":
         cur_fd = val
     elif tag == "n" and cur_pid is not None:
@@ -217,6 +227,7 @@ for line in os.environ["LSOF"].splitlines():
         # versions that emit numeric FDs instead of the literal "txt" string.
         if not lsof_info[cur_pid]["is_cli"] and claude_bin_pat.search(val):
             lsof_info[cur_pid]["is_cli"] = True
+            lsof_info[cur_pid]["bin"] = val
 
 # Parse ps output. Format: "pid tty lstart command...". lstart is 5
 # whitespace-separated tokens ("Sun May 10 19:30:00 2026"); everything
@@ -230,54 +241,160 @@ for line in os.environ["PS"].splitlines():
     ps_info[int(pid_s)] = (tty.strip(), lstart.strip(), argv.strip())
 
 resume_re = re.compile(r"--resume[ =]+([0-9a-f-]{36})")
+uuid_re = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+projects_dir = os.environ["SNAP_PROJECTS_DIR"]
 now_epoch = int(time.time())
-sessions = []
-pids = [int(p) for p in os.environ["PIDS_LIST"].split() if p]
-for pid in pids:
+
+# How far a listing row's `startedAt` may sit from the start time `ps` reports for the same pid
+# and still be the same process. Same value as PROC_START_TOLERANCE_MS in
+# packages/domain/src/conversation-run-state/claude-code-session-roster.ts, for the same job.
+START_TOLERANCE_SEC = 5
+# The listing answers in ~0.05s on a healthy machine. This daemon also runs on a machine that
+# is close to hanging, which is when its snapshot matters most, so the bound is generous —
+# and a miss costs only this cycle's ids, never the snapshot.
+LISTING_TIMEOUT_SEC = 10
+
+
+def _start_epoch(lstart):
+    """`ps -o lstart=` (local time) as an epoch, or None when it will not parse."""
+    try:
+        return int(datetime.strptime(lstart, "%a %b %d %H:%M:%S %Y").timestamp())
+    except ValueError:
+        return None
+
+
+def _session_listing(binary):
+    """pid -> (sessionId, startedAt ms) from `claude agents --json`; None when unavailable.
+
+    None and {} are different answers. {} is Claude Code saying no listed process holds a
+    session; None is this watcher failing to ask, and is recorded as such in the snapshot.
+    """
+    if not binary:
+        return None
+    # Bytes, not text: with text=True the decode of stdout AND stderr happens inside run(), and
+    # one non-UTF-8 byte on either raises past this function and ends the whole cycle with no
+    # snapshot written. stderr is never read, so it is discarded instead of captured.
+    try:
+        done = subprocess.run([binary, "agents", "--json"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=LISTING_TIMEOUT_SEC)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    # ValueError covers a bad decode and bad JSON; RecursionError is what the parser raises on
+    # input nested past its depth limit, and is not a ValueError.
+    try:
+        entries = json.loads(done.stdout.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(entries, list):
+        return None
+    by_pid = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        pid, sid, started_ms = entry.get("pid"), entry.get("sessionId"), entry.get("startedAt")
+        # The id ends up inside a shell command the consumer types into a terminal, so only a
+        # well-formed uuid is accepted from a source this script does not control.
+        # bool is an int subclass in Python, so `true` would otherwise pass as pid 1 or 1 ms.
+        if (isinstance(pid, int) and not isinstance(pid, bool)
+                and isinstance(sid, str) and uuid_re.fullmatch(sid)
+                and isinstance(started_ms, (int, float)) and not isinstance(started_ms, bool)):
+            by_pid[pid] = (sid, started_ms)
+    return by_pid
+
+
+def _transcript(cwd, sid):
+    """The transcript for a session id, or "" — never the nearest one that happens to exist."""
+    if not sid:
+        return ""
+    if cwd:
+        # Claude Code names the project dir by replacing every non-alphanumeric character of
+        # the cwd with "-" (code.claude.com/docs/en/sessions). Replacing only "/" missed every
+        # cwd containing a dot, an underscore or a space.
+        direct = os.path.join(projects_dir, re.sub(r"[^A-Za-z0-9]", "-", cwd), sid + ".jsonl")
+        if os.path.isfile(direct):
+            return direct
+    # A name over 200 characters is truncated and hashed, and the hash is undocumented. The id
+    # is unique, so one hit anywhere under the projects dir is that session's transcript.
+    hits = glob.glob(os.path.join(glob.escape(projects_dir), "*", sid + ".jsonl"))
+    return hits[0] if len(hits) == 1 else ""
+
+
+# First pass: the CLI processes, with the facts ps and lsof give us about each.
+cli = []
+for pid in [int(p) for p in os.environ["PIDS_LIST"].split() if p]:
     li = lsof_info.get(pid)
     pi = ps_info.get(pid)
     if not pi or not li or not li["is_cli"]:
         continue
     tty, started, argv = pi
-    cwd = li["cwd"]
-    m = resume_re.search(argv)
-    session_id = m.group(1) if m else ""
-    jsonl = ""
-    if cwd:
-        flat = cwd.replace("/", "-")
-        proj_dir = os.path.join(home, ".claude", "projects", flat)
-        if session_id:
-            candidate = os.path.join(proj_dir, session_id + ".jsonl")
-            if os.path.isfile(candidate):
-                jsonl = candidate
-        if not jsonl and os.path.isdir(proj_dir):
-            try:
-                files = sorted(Path(proj_dir).glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-                if files:
-                    jsonl = str(files[0])
-                    if not session_id:
-                        session_id = files[0].stem
-            except OSError:
-                pass
+    cli.append({"pid": pid, "tty": tty, "argv": argv, "cwd": li["cwd"], "bin": li["bin"],
+                "start_epoch": _start_epoch(started) if started else None})
 
-    win_id, tab_title = iterm_by_tty.get(tty, ("", ""))
+# Ask Claude Code which session each process holds. The binary is one we already know is a
+# claude CLI — the newest running one, since its listing format is the most current — unless
+# TAB_WATCHER_CLAUDE_BIN names another. launchd's PATH has no `claude` on it, so a bare name
+# would not resolve here.
+listing = None
+listing_status = "skipped"  # no CLI process, so nothing to ask about
+if cli:
+    newest = max(cli, key=lambda c: c["start_epoch"] or 0)
+    listing = _session_listing(os.environ.get("SNAP_CLAUDE_BIN") or newest["bin"])
+    listing_status = "ok" if listing is not None else "unavailable"
+
+sessions = []
+for proc in cli:
+    session_id, source = "", ""
+    listed = (listing or {}).get(proc["pid"])
+    # The start-time match is the pid-reuse guard: a listing row for this pid number that was
+    # started at another moment describes a different process.
+    if (listed and proc["start_epoch"] is not None
+            and abs(listed[1] / 1000.0 - proc["start_epoch"]) <= START_TOLERANCE_SEC):
+        session_id, source = listed[0], "claude-agents"
+    else:
+        # What the tab was LAUNCHED with. Correct until the first /clear, then stale — which
+        # is why it is the fallback, and why its source is recorded.
+        m = resume_re.search(proc["argv"])
+        if m:
+            session_id, source = m.group(1), "argv"
+
+    win_id, tab_title = iterm_by_tty.get(proc["tty"], ("", ""))
     uptime_sec = 0
-    if started:
-        try:
-            t = datetime.strptime(started, "%a %b %d %H:%M:%S %Y")
-            uptime_sec = max(0, now_epoch - int(t.timestamp()))
-        except Exception:
-            uptime_sec = 0
+    if proc["start_epoch"] is not None:
+        uptime_sec = max(0, now_epoch - proc["start_epoch"])
     sessions.append({
-        "pid": pid,
+        "pid": proc["pid"],
         "session_id": session_id,
-        "cwd": cwd,
-        "jsonl": jsonl,
-        "tty": tty,
+        "session_id_source": source,
+        "cwd": proc["cwd"],
+        "jsonl": "",
+        "tty": proc["tty"],
         "iterm_window_id": win_id,
         "iterm_tab_title": tab_title,
         "uptime_sec": uptime_sec,
     })
+
+# One id, one process — enforced here, because the consumer turns every row into a
+# `claude --resume`, and two of those on one id are two writers on one transcript. When exactly
+# one claimant got the id from the listing it is the holder and keeps it; every other
+# combination is a contradiction this script cannot settle, so nobody keeps it.
+claims = collections.defaultdict(list)
+for sess in sessions:
+    if sess["session_id"]:
+        claims[sess["session_id"]].append(sess)
+for claimants in claims.values():
+    if len(claimants) < 2:
+        continue
+    holders = [s for s in claimants if s["session_id_source"] == "claude-agents"]
+    for sess in claimants:
+        if len(holders) == 1 and sess is holders[0]:
+            continue
+        sess["session_id"], sess["session_id_source"] = "", ""
+
+for sess in sessions:
+    sess["jsonl"] = _transcript(sess["cwd"], sess["session_id"])
 
 # `iterm_dump` and `iterm_grouping_source` are always emitted so a consumer can
 # branch on them without guessing; `iterm_grouping_from` only when it means
@@ -287,6 +404,11 @@ snapshot = {"timestamp": timestamp, "iterm_dump": iterm_dump_status,
             "iterm_grouping_source": grouping_source}
 if grouping_from:
     snapshot["iterm_grouping_from"] = grouping_from
+# mt#3748. Whether Claude Code's own listing answered this cycle: "ok", "unavailable" (asked
+# and got nothing usable — every id below is then argv-derived or empty), or "skipped" (no
+# CLI process to ask about). Additive, like the iterm_* markers above: a snapshot without it
+# predates the listing, and its session ids came from the old newest-transcript guess.
+snapshot["session_listing"] = listing_status
 snapshot["sessions"] = sessions
 print(json.dumps(snapshot, indent=2))
 PY
