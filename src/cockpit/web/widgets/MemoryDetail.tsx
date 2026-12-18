@@ -43,7 +43,8 @@ import {
   useDeleteMemory,
   type MemorySupersedeInput,
 } from "../lib/memory-mutations";
-import { relativeTime } from "../lib/format";
+import { relativeTime, shortenId } from "../lib/format";
+import type { MemorySearchResult } from "./MemorySearch";
 
 /**
  * ADR-012's association vocabulary, declared LOCALLY rather than imported
@@ -119,11 +120,6 @@ function entityReferenceTag(tag: string): { type: RoutableEntityType; id: string
   return null;
 }
 
-interface MemorySearchResult {
-  record: MemoryRecord;
-  score: number;
-}
-
 export interface MemoriesDetailPayload {
   record: MemoryRecord;
   lineage: MemoryRecord[];
@@ -193,7 +189,7 @@ export function MemoryDetailContent({
               label="Source session"
               value={
                 <EntityRef type="session" id={record.sourceSessionId} className="text-[10px]">
-                  {record.sourceSessionId.slice(0, 8)}…
+                  {shortenId(record.sourceSessionId)}
                 </EntityRef>
               }
             />
@@ -207,10 +203,10 @@ export function MemoryDetailContent({
                     onClick={() => onNavigate(record.supersededBy!)}
                     className="font-mono text-[10px] text-primary hover:underline"
                   >
-                    {record.supersededBy.slice(0, 8)}…
+                    {shortenId(record.supersededBy)}
                   </button>
                 ) : (
-                  <span className="font-mono text-[10px]">{record.supersededBy.slice(0, 8)}…</span>
+                  <span className="font-mono text-[10px]">{shortenId(record.supersededBy)}</span>
                 )
               }
             />

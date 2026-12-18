@@ -45,6 +45,7 @@ import type {
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
+import type { MemoriesSearchPayload } from "./MemorySearch";
 import { useProject } from "../lib/project-context";
 import { useListControls, readListControlsState, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
@@ -88,18 +89,6 @@ type MemoriesListRow = MemorySummaryRecord & { shortId?: string };
 interface MemoriesListPayload {
   records: MemoriesListRow[];
   total: number;
-}
-
-interface MemorySearchResult {
-  record: MemoryRecord;
-  score: number;
-}
-
-interface MemoriesSearchPayload {
-  results: MemorySearchResult[];
-  backend: "embeddings" | "lexical" | "none";
-  degraded: boolean;
-  query: string;
 }
 
 /** The union `memories-list` accepts for `sort` (mt#4761) — re-exported under
