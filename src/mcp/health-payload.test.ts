@@ -11,6 +11,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import type { SchemaStatus } from "@minsky/domain/persistence/schema-status";
 import type { PersistenceHealthStatus } from "@minsky/domain/persistence/health";
 import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe";
 // Static JSON import (resolveJsonModule) — the checked-in golden fixture IS the
@@ -29,6 +30,8 @@ const IDENTITY: McpRuntimeIdentity = {
   commit: "30a23ef217b986466c942a11543817d3be2e4f56",
   startedAt: "2026-08-22T00:50:00.000Z",
 };
+
+const SCHEMA_CURRENT: SchemaStatus = { state: "current", checkedAt: "2026-08-22T00:59:00.000Z" };
 
 interface HealthContract {
   fields: Record<string, string>;
@@ -290,9 +293,15 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
     // counters supplied. The contract's key set describes what a deployed
     // daemon emits, so a fixture that omits an argument production always
     // passes would be asserting a body no one ever receives.
-    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS, IDENTITY, [
-      { site: "knowledge-scheduler", state: "failed", reason: "x" },
-    ]).body as unknown as Record<string, unknown>;
+    const body = buildMcpHealthResponse(
+      CONNECTED,
+      NOW,
+      PROBE_OK,
+      RETRY_COUNTERS,
+      IDENTITY,
+      [{ site: "knowledge-scheduler", state: "failed", reason: "x" }],
+      SCHEMA_CURRENT
+    ).body as unknown as Record<string, unknown>;
 
     for (const [field, declaredType] of Object.entries(contract.conditionalFields)) {
       expect(body).toHaveProperty(field);
@@ -305,9 +314,15 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
 
   test("the emitted key set is base + conditional, in both directions", () => {
     const contract = loadContract();
-    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS, IDENTITY, [
-      { site: "knowledge-scheduler", state: "failed", reason: "x" },
-    ]).body as unknown as Record<string, unknown>;
+    const body = buildMcpHealthResponse(
+      CONNECTED,
+      NOW,
+      PROBE_OK,
+      RETRY_COUNTERS,
+      IDENTITY,
+      [{ site: "knowledge-scheduler", state: "failed", reason: "x" }],
+      SCHEMA_CURRENT
+    ).body as unknown as Record<string, unknown>;
     const expected = [
       ...Object.keys(contract.fields),
       ...Object.keys(contract.conditionalFields),
@@ -387,5 +402,33 @@ describe("MCP /health runtime identity (mt#5336)", () => {
     >;
     expect("commit" in body).toBe(false);
     expect("startedAt" in body).toBe(false);
+  });
+});
+
+describe("MCP /health schema status (mt#5388)", () => {
+  const BEHIND: SchemaStatus = {
+    state: "behind",
+    pending: 1,
+    pendingTags: ["0122_new_table"],
+    checkedAt: "2026-08-22T00:59:00.000Z",
+  };
+  const PROBE_OK: ReadinessResult = { ok: true, checkedAt: NOW, durationMs: 3 };
+  const withSchema = (schema?: SchemaStatus) =>
+    buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, undefined, undefined, undefined, schema);
+
+  test("renders the status it was given, unchanged", () => {
+    expect(withSchema(BEHIND).body.schema).toEqual(BEHIND);
+  });
+
+  test("a schema that is behind changes neither the status code nor `ready`", () => {
+    const without = withSchema();
+    const behind = withSchema(BEHIND);
+    expect(behind.statusCode).toBe(without.statusCode);
+    expect(behind.body.status).toBe(without.body.status);
+    expect(behind.body.ready).toBe(true);
+  });
+
+  test("a caller that supplies no status gets no field", () => {
+    expect("schema" in (withSchema().body as unknown as Record<string, unknown>)).toBe(false);
   });
 });

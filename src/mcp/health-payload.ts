@@ -26,6 +26,7 @@
 import type { PgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import type { PersistenceHealthStatus } from "@minsky/domain/persistence/health";
 import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe";
+import type { SchemaStatus } from "@minsky/domain/persistence/schema-status";
 import type { BootWiringIssue } from "./boot-persistence-wiring";
 
 /** The `service` identity every Minsky service emits (mt#3148). */
@@ -153,6 +154,20 @@ export interface McpHealthPayload {
    * were: this field does not change either.
    */
   bootWiring?: BootWiringIssue[];
+  /**
+   * Whether the migrations shipped with the loaded build are applied to the
+   * database (mt#5388): `current`, `behind` (with the pending tags), or
+   * `unknown` (the comparison could not be made, with a `reason`). Present
+   * whenever the route made or attempted the comparison, which it does only
+   * for a `connected` provider whose readiness probe passed.
+   *
+   * It reports, and changes neither `status` nor `ready`: nothing applies
+   * migrations to this database automatically, so a daemon can run code that
+   * expects a newer schema while every existing query still works. The reader
+   * that acts on it is the `local` deploy adapter, which refuses to call a
+   * merge live while this says `behind` or `unknown`.
+   */
+  schema?: SchemaStatus;
 }
 
 /** What the running process started from, captured once at boot (mt#5336). */
@@ -193,7 +208,9 @@ export function buildMcpHealthResponse(
   // mt#5336: injected for the same reason — the route captures it at boot.
   identity?: McpRuntimeIdentity,
   // mt#5355: injected for the same reason; the route reads the module-level state.
-  bootWiring?: readonly BootWiringIssue[]
+  bootWiring?: readonly BootWiringIssue[],
+  // mt#5388: injected for the same reason; the route owns the monitor.
+  schema?: SchemaStatus
 ): McpHealthResponse {
   // mt#4471: `ready` needs an OBSERVATION, not a type declaration. `health.mode`
   // is derived from `provider.getCapabilities().sql` — true for any SQL-capable
@@ -271,6 +288,7 @@ export function buildMcpHealthResponse(
       ...(identity ? { startedAt: identity.startedAt } : {}),
       ...(identity?.commit ? { commit: identity.commit } : {}),
       ...(bootWiring && bootWiring.length > 0 ? { bootWiring: [...bootWiring] } : {}),
+      ...(schema ? { schema } : {}),
     },
   };
 }

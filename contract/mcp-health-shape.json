@@ -11,7 +11,7 @@
     "cockpit-tray/src-tauri/src/supervisor/daemon_core.rs (probe_health / parse_health_body — reads `service` for identity and keeps the whole body for policy-specific fields; its `is_ours` deliberately does NOT key on the status code)",
     "cockpit-tray/src-tauri/src/supervisor.rs (the DB-degraded policy and its DB_DEGRADED_POLL_THRESHOLD — cockpit-only until mt#4479 gave the MCP daemon a `db` field of the same shape; mt#4472 owns generalizing it)",
     "src/mcp/daemon/control.ts (mt#4466's `minsky mcp status` — reads `db`/`dbCheck` when present and falls back to `ready` + `persistence.reason` when they are not)",
-    "packages/domain/src/deployment/local/adapter.ts (mt#5336 — reads `startedAt` and `commit` to decide whether a merge is live on the local daemon)"
+    "packages/domain/src/deployment/local/adapter.ts (mt#5336 — reads `startedAt` and `commit` to decide whether a merge is live on the local daemon; mt#5388 — reads `schema` and refuses to call a merge live while migrations are pending)"
   ],
   "fields": {
     "status": "string",
@@ -37,8 +37,10 @@
     "dbRetry": "object",
     "startedAt": "string",
     "commit": "string",
-    "bootWiring": "array"
+    "bootWiring": "array",
+    "schema": "object"
   },
+  "$schemaNote": "mt#5388 added `schema` — whether the migrations shipped with the loaded build are applied to the database: `{ state: \"current\" | \"behind\" | \"unknown\", checkedAt, pending?, pendingTags?, reason? }`, with `pending` and `pendingTags` on `behind` and `reason` on `unknown`. Emitted only for a `connected` provider whose readiness probe passed, so the `unconfigured` and `unavailable` bodies are unchanged. It reports, and changes neither `status` nor `ready`. `unknown` means the comparison could not be made and is NOT evidence the schema is current; the local deploy adapter treats it like `behind`.",
   "$bootWiringNote": "mt#5355 added `bootWiring` — the boot-time wiring sites that are NOT live: `[{ site, state: \"pending\" | \"failed\", reason? }]`, with `reason` on `failed` only. Omitted entirely when every site is wired, so a healthy daemon's body is unchanged. It reports, and changes neither `status` nor `ready`: a `failed` knowledge scheduler leaves the daemon serving 200 with `ready: true`, which is exactly why it needed a field of its own.",
   "$dbRetryNote": "mt#4562 added `dbRetry` — connection-retry outcome counters (saturationRetries / staleConnectionRetries / retriesExhausted / lastRetryAt). It is listed as CONDITIONAL for a different reason than `db`/`dbCheck`: those are conditional on `persistence.mode === \"connected\"`, whereas this one is conditional only on the CALLER supplying the counters. The production route (src/commands/mcp/start-command.ts) always does, so in a deployed daemon the field is always present — including on `unconfigured` and `unavailable` bodies, deliberately, because monotonic counters describe events that already happened and suppressing them would hide exactly the history an operator diagnosing those states wants. The parameter is optional so that existing callers of buildMcpHealthResponse (its own tests) keep compiling; tightening it to required would break them, which is mt#3969's lesson. Named to sit beside the cockpit's `dbRecycle`: both are the outcome counters of a DB recovery mechanism whose failure mode is silence. TRAP: `saturationRetries: 0` is the EXPECTED steady state, not a health claim — mt#3497 established that pool exhaustion needs more concurrent clients than the transaction pooler production runs on will ever see, so a zero there is structural. `retriesExhausted` is the field that is a fault in either class.",
   "dbCheckFields": {
