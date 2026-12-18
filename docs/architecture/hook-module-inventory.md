@@ -350,7 +350,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `types.ts`                                | library             | product-baseline closure — SPEC.md's observability-baseline rule: transitive imports must stay node-stdlib + same-directory, because the baseline runs from an arbitrary install path.                                                                                                             | side-effecting (derived: writes fs / spawns)  | product |
 | `unrendered-result-fields.ts`             | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 
-## Divergence: matched by the pinned grep, no import (36)
+## Divergence: matched by the pinned grep, no import (37)
 
 Every module below is inside the pinned `60` and reaches no domain code. Listed because the grep
 figure is carried as a cross-check with its divergences named.
@@ -395,6 +395,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `record-conversation-run-state.ts`             | immovable |
 | `registry-prompt-scan-guards.ts`               | immovable |
 | `registry-task-create-guards.ts`               | immovable |
+| `registry.ts`                                  | immovable |
 | `require-execution-evidence-before-merge.ts`   | movable   |
 | `require-growth-justification-before-merge.ts` | movable   |
 | `require-review-before-merge.ts`               | movable   |

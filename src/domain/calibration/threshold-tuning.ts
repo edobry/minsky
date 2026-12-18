@@ -9,19 +9,11 @@
  * has no actuator and writes nothing.
  *
  * The ownership classes it enforces are defined in `.minsky/hooks/registry.ts`
- * (`GuardRegistration.tuningOwnership`, mt#3518, mem#802). `.minsky/hooks/` is
- * dependency-free by `SPEC.md` invariant and `src/` does not cross-import it in
- * either direction, so {@link TuningOwnership} and
- * {@link PREFERENCE_OVERRIDE_MAX_MULTIPLE} below are structural duplicates of
- * the registry/`types.ts` originals — the same duplication-over-cross-import
- * precedent `rationalization-review.ts`'s `RawFireRecord` follows.
- *
- * Nothing currently DETECTS divergence between a duplicate and its original,
- * here or in any of the three older instances (PR #2554 R1). That gap is
- * general rather than specific to this module, so it is tracked repo-wide at
- * **mt#3586** rather than patched locally: the obvious local fix — a test
- * reading the hooks source as text — violates `custom/no-real-fs-in-tests` and
- * would still leave every future duplicate uncovered.
+ * (`GuardRegistration.tuningOwnership`, mt#3518, mem#802); {@link TuningOwnership}
+ * and {@link PREFERENCE_OVERRIDE_MAX_MULTIPLE} are imported from the shared
+ * `fire-log-vocabulary` module (mt#3586). The one remaining copy of the
+ * multiple, in `.minsky/hooks/types.ts` (which must stay node-stdlib-only), is
+ * held equal by `.minsky/hooks/preference-override-multiple-agreement.test.ts`.
  *
  * @see docs/architecture/adr-032-guard-threshold-tuning-loop.md — the decision this implements
  * @see .minsky/hooks/registry.ts — `tuningOwnership`, the class definitions
@@ -29,14 +21,18 @@
  * @see src/domain/calibration/rationalization-review.ts — sibling pure module; `OVERRIDE_RATE_BUDGET`
  */
 
+import {
+  PREFERENCE_OVERRIDE_MAX_MULTIPLE,
+  type TuningOwnership,
+} from "@minsky/domain/guard-events/fire-log-vocabulary";
 import { OVERRIDE_RATE_BUDGET, percentile } from "./rationalization-review";
+
+export { PREFERENCE_OVERRIDE_MAX_MULTIPLE };
+export type { TuningOwnership };
 
 // ---------------------------------------------------------------------------
 // Input shapes
 // ---------------------------------------------------------------------------
-
-/** Structural duplicate of `GuardRegistration.tuningOwnership` (see module doc). */
-export type TuningOwnership = "invariant" | "preference" | "advisory";
 
 /**
  * What the operator did after a guard fired.
@@ -93,19 +89,6 @@ export interface ThresholdTuningInput {
 // ---------------------------------------------------------------------------
 // Bounds and floors (grounded, not round numbers — CLAUDE.md §Thresholds)
 // ---------------------------------------------------------------------------
-
-/**
- * Structural duplicate of `PREFERENCE_OVERRIDE_MAX_MULTIPLE` in
- * `.minsky/hooks/types.ts` (mt#3518, PR #2526 R1). A local override is a TUNE,
- * not an off switch; 10x the SHIPPED default is the ceiling already enforced on
- * the human-set env var, and an auto-proposal must not be able to reach past
- * what a human is allowed to type.
- *
- * Deliberately the same number rather than a stricter one: two different
- * ceilings on the same value would make "why did it stop there" depend on
- * which path set it.
- */
-export const PREFERENCE_OVERRIDE_MAX_MULTIPLE = 10;
 
 /**
  * Records written before this instant carry unreliable turn attribution and are

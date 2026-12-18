@@ -27,6 +27,7 @@
 // pure computation, not I/O, so it does not break the module's testability
 // contract above.
 import { createHash } from "node:crypto";
+import type { FireDecision } from "@minsky/domain/guard-events/fire-log-vocabulary";
 
 // ---------------------------------------------------------------------------
 // Registry
@@ -4235,8 +4236,8 @@ export function selectAckablePaths(
 // @see .minsky/hooks/fire-log.ts — the canonical FireLogEntry schema this mirrors
 // @see docs/architecture/evaluation-loop-fire-log.md — Known gaps section (this adapter's owner note)
 
-/** The fire-log schema's tri-state decision axis (mirrors `FireLogDecision` in `.minsky/hooks/fire-log.ts`). */
-export type FireLogDecision = "allow" | "warn" | "deny";
+/** The fire-log schema's tri-state decision axis (alias of the shared {@link FireDecision}). */
+export type FireLogDecision = FireDecision;
 
 /**
  * Fire-log-schema-shaped view of ONE legacy calibration record. Structurally

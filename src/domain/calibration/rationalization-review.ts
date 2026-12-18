@@ -16,7 +16,9 @@
  * cross-import in EITHER direction beyond structurally duplicating the
  * shape — `.minsky/hooks/` stays dependency-free (SPEC.md invariant) and
  * `src/` stays free of a coupling to a tree that intentionally skips the
- * root tsconfig. `RawFireRecord` below is that structural duplicate.
+ * root tsconfig. `RawFireRecord` below is that structural duplicate; its
+ * `FireDecision` / `OverrideClassification` vocabulary is the one exception,
+ * shared from `packages/domain/src/guard-events/fire-log-vocabulary.ts` (mt#3586).
  *
  * @see mt#2901 — this task
  * @see mt#2597 / mt#2889 — Phase 1 (fire-log instrumentation, canaries, calibration adapter)
@@ -26,12 +28,16 @@
  * @see decision-defaults.mdc §Thresholds — "ground in observed cadence, not round numbers"
  */
 
+import type {
+  FireDecision,
+  OverrideClassification,
+} from "@minsky/domain/guard-events/fire-log-vocabulary";
+
 // ---------------------------------------------------------------------------
 // Input shapes (structural duplicates of the fire-log / canary / registry shapes)
 // ---------------------------------------------------------------------------
 
-export type FireDecision = "allow" | "warn" | "deny";
-export type OverrideClassification = "authorized_exception" | "unclassified" | "contested";
+export type { FireDecision, OverrideClassification };
 
 /** One fire record, from EITHER the real fire-log or the mt#2889 legacy-calibration adapter. */
 export interface RawFireRecord {
