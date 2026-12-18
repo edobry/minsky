@@ -19,12 +19,10 @@
  * @see mt#1342 — the task that introduced this primitive.
  */
 
-import { resolveSessionRecord } from "./resolve-session-record";
+import { resolveGithubSessionBackend } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
-import { MinskyError, ResourceNotFoundError, ValidationError } from "../../errors/index";
+import { MinskyError, ValidationError } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
-import { createRepositoryBackend, RepositoryBackendType } from "../../repository/index";
-import type { RepositoryBackendConfig } from "../../repository/index";
 
 export interface SessionPrReviewThreadResolveDependencies {
   sessionDB: SessionProviderInterface;
@@ -91,32 +89,13 @@ export async function sessionPrReviewThreadResolve(
     );
   }
 
-  // Resolve session
-  const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
-
-  // Only GitHub-backed sessions are supported — thread resolution is GraphQL-only
-  if (sessionRecord.backendType !== "github") {
-    throw new ValidationError(
-      `session.pr.review.thread.resolve only supports GitHub-backed sessions. ` +
-        `This session uses backend: ${sessionRecord.backendType ?? "unknown"}`
-    );
-  }
-
-  // Require an existing PR so callers know the context is correct
-  const prNumber = sessionRecord.pullRequest?.number;
-  if (!prNumber) {
-    throw new ResourceNotFoundError(
-      `No pull request found for session '${resolvedContext.sessionId}'. ` +
-        `Use 'minsky session pr create' to create a PR first.`
-    );
-  }
-
-  // Build repository backend (picks up TokenProvider with bot token when configured)
-  const config: RepositoryBackendConfig = {
-    type: RepositoryBackendType.GITHUB,
-    repoUrl: sessionRecord.repoUrl,
-  };
-  const backend = await createRepositoryBackend(config, sessionDB);
+  // Resolve session; only GitHub-backed sessions are supported (thread
+  // resolution is GraphQL-only) and an existing PR is required.
+  const { resolvedContext, backend, prNumber } = await resolveGithubSessionBackend(
+    params,
+    sessionDB,
+    "session.pr.review.thread.resolve"
+  );
 
   if (params.action === "resolve") {
     if (!backend.review.resolveReviewThread) {
