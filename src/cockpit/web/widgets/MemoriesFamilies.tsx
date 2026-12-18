@@ -19,6 +19,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { EntityRef } from "../components/EntityRef";
 import { SortIndicator } from "../components/SortIndicator";
+import type { SortDir } from "../lib/useListControls";
 import { useProject } from "../lib/project-context";
 import { cn } from "../lib/utils";
 import type { FamilyRow } from "../../widgets/memories-families";
@@ -33,7 +34,6 @@ interface MemoriesFamiliesPayload {
 }
 
 type SortKey = "memberCount" | "recency";
-type SortDir = "asc" | "desc";
 
 function relativeTime(iso: string): string {
   const d = new Date(iso);

@@ -9,12 +9,12 @@ import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
 import { useProject } from "../lib/project-context";
 
-interface MemorySearchResult {
+export interface MemorySearchResult {
   record: MemoryRecord;
   score: number;
 }
 
-interface MemoriesSearchPayload {
+export interface MemoriesSearchPayload {
   results: MemorySearchResult[];
   backend: "embeddings" | "lexical" | "none";
   degraded: boolean;
