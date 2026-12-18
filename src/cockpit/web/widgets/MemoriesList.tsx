@@ -34,6 +34,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
+import { TypeBadge } from "../components/MemoryTypeBadge";
 import type {
   MemoryRecord,
   MemoryType,
@@ -238,24 +239,8 @@ function absoluteIso(date: Date | string): string {
 // Type badge
 // ---------------------------------------------------------------------------
 
-const TYPE_BADGE: Record<MemoryType, string> = {
-  user: "bg-primary/20 text-primary",
-  feedback: "bg-amber-500/20 text-amber-500",
-  project: "bg-emerald-500/20 text-emerald-500",
-  reference: "bg-muted text-muted-foreground",
-};
-
-function TypeBadge({ type }: { type: MemoryType }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center px-1.5 py-0.5 rounded text-xs capitalize flex-shrink-0",
-        TYPE_BADGE[type]
-      )}
-    >
-      {type}
-    </span>
-  );
+function RowTypeBadge({ type }: { type: MemoryType }) {
+  return <TypeBadge type={type} className="inline-flex items-center flex-shrink-0" />;
 }
 
 // ---------------------------------------------------------------------------
@@ -970,7 +955,7 @@ function MemoriesRowItem({
         {row.shortId ?? "—"}
       </span>
       <div className="flex-1 min-w-0 flex items-center gap-2">
-        <TypeBadge type={row.type} />
+        <RowTypeBadge type={row.type} />
         <div className="min-w-0 flex-1">
           <div className="text-body truncate" title={row.name}>
             {displayName}
