@@ -49,7 +49,7 @@ describe("resolveGithubSessionBackend", () => {
     makeSessionDB(() => Promise.resolve({ sessionId: "s1", ...record } as SessionRecord));
 
   test("rejects a non-GitHub session with the command label in the message", async () => {
-    const sessionDB = sessionDBFor({ backendType: "local" } as Partial<SessionRecord>);
+    const sessionDB = sessionDBFor({ backendType: "gitlab" } as Partial<SessionRecord>);
 
     const failure = await resolveGithubSessionBackend(
       { sessionId: "s1" },
@@ -59,7 +59,7 @@ describe("resolveGithubSessionBackend", () => {
 
     expect(failure).toBeInstanceOf(ValidationError);
     expect((failure as Error).message).toBe(
-      "session.pr.example only supports GitHub-backed sessions. This session uses backend: local"
+      "session.pr.example only supports GitHub-backed sessions. This session uses backend: gitlab"
     );
   });
 
@@ -98,7 +98,7 @@ describe("resolveGithubSessionBackend", () => {
   });
 
   test("does not run beforeBackend when a session check fails first", async () => {
-    const sessionDB = sessionDBFor({ backendType: "local" } as Partial<SessionRecord>);
+    const sessionDB = sessionDBFor({ backendType: "gitlab" } as Partial<SessionRecord>);
     let ran = false;
 
     await resolveGithubSessionBackend({ sessionId: "s1" }, sessionDB, "session.pr.example", () => {
