@@ -372,6 +372,16 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
   is `confirmed`. One that does not contain it means the checkout was not
   updated or the process was not restarted; one git cannot judge (an unfetched
   commit) also fails rather than passing.
+- A service that reports `schema` on its health endpoint (the MCP daemon does)
+  must report `current`. Nothing applies migrations for a local service and a
+  restart will not help, so the call fails on anything else. On `behind` the
+  error names the pending migrations and the command that applies them. On
+  `unknown` (the service has not made the comparison) it gives the reason and
+  says to retry or diagnose, and does not suggest applying anything.
+  This is checked after the start-time and commit checks, so a stale instance
+  is told to restart first. A service that does not report `schema` passes as
+  before. See
+  [Migrations are not applied automatically](local-mcp-daemon.md#migrations-are-not-applied-automatically).
 - The health URL is declared per platform in the service's config, so moving
   between `local` and `railway` switches the probed URL with the platform.
 - `deployment_logs` is not supported; the output goes wherever the process
