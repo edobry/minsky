@@ -66,7 +66,8 @@ export function getBootWiringIssues(): BootWiringIssue[] {
   for (const [site, state] of states) {
     if (state === "wired") continue;
     const reason = failureReasons.get(site);
-    issues.push({ site, state, ...(state === "failed" && reason ? { reason } : {}) });
+    // `!== undefined`, not truthiness: a recorded empty reason is still a reason.
+    issues.push({ site, state, ...(state === "failed" && reason !== undefined ? { reason } : {}) });
   }
   return issues;
 }

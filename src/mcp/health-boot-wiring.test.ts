@@ -9,6 +9,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { PersistenceHealthStatus } from "@minsky/domain/persistence/health";
 import { TsyringeContainer } from "@minsky/domain/composition/container";
 import {
+  KnowledgeSyncScheduler,
+  type SchedulerSource,
+} from "@minsky/domain/knowledge/ingestion/scheduler";
+import type { SyncRunnerDeps } from "@minsky/domain/knowledge/ingestion/sync-runner";
+import { startScheduler } from "../commands/mcp/scheduler-wiring";
+import { wireKnowledgeScheduler } from "./boot-persistence-consumers";
+import {
   getBootWiringIssues,
   resetBootWiringStatesForTests,
   wireOnPersistence,
@@ -39,10 +46,18 @@ describe("MCP /health boot wiring (mt#5355)", () => {
     c.register("persistence" as never, () => HEALTHY as never);
     await c.initialize();
 
-    await wireOnPersistence(c, SCHEDULER, async () => ({
-      failed: "knowledge sync scheduler start() threw; see the [scheduler] warning",
-    }));
+    // The real scheduler site: it builds the scheduler, calls `start`, and
+    // derives the failure outcome itself when `start` reports failure.
+    const holder = { current: null as { stop(): Promise<void> } | null, closed: false };
+    const state = await wireKnowledgeScheduler(
+      c,
+      holder,
+      async () => ({ stop: async () => {} }),
+      () => false
+    );
 
+    expect(state).toBe("failed");
+    expect(holder.current).toBeNull();
     expect(healthBody().bootWiring).toEqual([
       {
         site: SCHEDULER,
@@ -50,6 +65,50 @@ describe("MCP /health boot wiring (mt#5355)", () => {
         reason: "knowledge sync scheduler start() threw; see the [scheduler] warning",
       },
     ]);
+  });
+
+  test("the real scheduler, given a schedule that never fires, is reported as failed", async () => {
+    const c = new TsyringeContainer();
+    c.register("persistence" as never, () => HEALTHY as never);
+    await c.initialize();
+
+    // Feb 30 is a valid cron expression with no fire time inside the lookahead,
+    // so the real `start()` throws; `startScheduler` is the production start step.
+    const holder = { current: null as KnowledgeSyncScheduler | null, closed: false };
+    await wireKnowledgeScheduler(
+      c,
+      holder,
+      async () =>
+        new KnowledgeSyncScheduler({
+          sources: [
+            {
+              name: "never-fires",
+              provider: {} as SchedulerSource["provider"],
+              schedule: "0 0 30 2 *",
+            },
+          ],
+          deps: {} as SyncRunnerDeps,
+        }),
+      startScheduler
+    );
+
+    expect(holder.current).toBeNull();
+    expect(healthBody().bootWiring).toEqual([
+      {
+        site: SCHEDULER,
+        state: "failed",
+        reason: "knowledge sync scheduler start() threw; see the [scheduler] warning",
+      },
+    ]);
+  });
+
+  test("a recorded empty failure reason is still reported", async () => {
+    const c = new TsyringeContainer();
+    c.register("persistence" as never, () => HEALTHY as never);
+    await c.initialize();
+    await wireOnPersistence(c, SCHEDULER, async () => ({ failed: "" }));
+
+    expect(healthBody().bootWiring).toEqual([{ site: SCHEDULER, state: "failed", reason: "" }]);
   });
 
   test("a site still waiting for persistence is reported as pending, without a reason", async () => {
@@ -64,7 +123,7 @@ describe("MCP /health boot wiring (mt#5355)", () => {
     await wireOnPersistence(c, SCHEDULER, async () => ({ failed: "bad cron" }));
     await wireOnPersistence(c, "wake-bridge", async () => false);
 
-    expect(getBootWiringIssues()).toEqual([
+    expect(healthBody().bootWiring).toEqual([
       { site: SCHEDULER, state: "failed", reason: "bad cron" },
       { site: "wake-bridge", state: "pending" },
     ]);
