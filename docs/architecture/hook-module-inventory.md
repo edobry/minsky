@@ -16,7 +16,7 @@ find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts' | wc -l         
 
 # the pinned second figure — a TEXT grep, see the correction below
 grep -lE 'packages/domain|@minsky/domain' \
-  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l             # 64
+  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l             # 64 at census
 
 # modules that reach persistence, and so land in ADR-026 tier 1
 grep -l ensureHookDomainBootstrap \
@@ -32,7 +32,8 @@ hook, and ADR-028's own amendment says to re-measure the persistence figure rath
 The parent task reads its pinned `60` as _already-domain_ and the `107` remainder as _movable_. Both are
 artifacts of how the figure is produced, and the real picture is different in both directions.
 
-**`grep` matches prose, not imports.** Of the 64 modules the pinned command returns, **29 contain no
+**`grep` matches prose, not imports.** When this census was taken, the pinned command returned 64
+modules, and **29 of them contained no
 `packages/domain` import at all** — the match is a comment, an `@see` pointer, or fixture data.
 Several of them say the _opposite_ of what the count records:
 
