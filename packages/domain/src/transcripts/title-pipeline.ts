@@ -8,6 +8,14 @@
  * {@link TITLE_REFRESH_GROWTH_FACTOR} and {@link titleCandidateConditions}'s
  * second branch for the threshold and why it terminates.
  *
+ * **Two surfaces, one column here (mt#5415).** This writes Minsky's
+ * `agent_transcripts.title`, which the cockpit renders. The title Claude Code
+ * and the Claude desktop app show in their sidebar is a different record, a
+ * `custom-title` line in the conversation's JSONL. This module does not write
+ * it. The cockpit sweeper passes {@link TitlePipelineOptions.onTitled}, which
+ * drops a label file that `.minsky/hooks/auto-session-title.ts` applies on the
+ * conversation's next prompt.
+ *
  * **The work set is "untitled AND not already asked" (mt#4179).** It used to be
  * `WHERE title IS NULL` alone, which reads as idempotent-by-construction and is
  * — but only for rows that CAN succeed. A row the model declines to title
@@ -161,11 +169,29 @@ export interface TitlePipelineRunResult {
   errored: number;
 }
 
+/** What {@link TitlePipelineOptions.onTitled} receives for one written title. */
+export interface TitledConversation {
+  agentSessionId: string;
+  title: string;
+  /** Source harness of the row (`claude_code`, `cursor`, ...). */
+  harness: string;
+  /** Latest JSONL entry seen at ingest, else `ended_at`, else `started_at`; null when none is set. */
+  lastActivityAt: Date | null;
+}
+
 export interface TitlePipelineOptions {
   /** Re-title rows that already have a title, and re-ask rows already attempted. Default: false. */
   force?: boolean;
   /** Rows per run. Default: {@link DEFAULT_TITLE_BATCH_SIZE}. */
   batchSize?: number;
+  /**
+   * Called after each title is WRITTEN (a first titling or a refresh), never on
+   * a skip or an error (mt#5415). The cockpit uses it to relay the title to the
+   * Claude Code sidebar, which this module cannot reach without a filesystem
+   * dependency. A throw here is logged and does not fail the row: the title is
+   * already persisted.
+   */
+  onTitled?: (conversation: TitledConversation) => void;
 }
 
 /**
@@ -372,12 +398,19 @@ export class TitlePipeline {
     // already had a title going in exactly when this run is refreshing it,
     // since the candidate query's OR only admits an untitled row or a
     // titled-and-grown-enough one.
-    let rows: Array<{ agentSessionId: string; title: string | null }>;
+    let rows: Array<{
+      agentSessionId: string;
+      title: string | null;
+      harness: string;
+      lastActivityAt: Date | null;
+    }>;
     try {
       const base = this.db
         .select({
           agentSessionId: agentTranscriptsTable.agentSessionId,
           title: agentTranscriptsTable.title,
+          harness: agentTranscriptsTable.harness,
+          lastActivityAt: sql<Date | null>`COALESCE(${agentTranscriptsTable.lastIngestedJsonlTimestamp}, ${agentTranscriptsTable.endedAt}, ${agentTranscriptsTable.startedAt})`,
         })
         .from(agentTranscriptsTable);
       rows = await (conditions.length > 0 ? base.where(and(...conditions)) : base)
@@ -398,9 +431,15 @@ export class TitlePipeline {
       const isRefresh = row.title !== null;
       try {
         const outcome = await this.titleRow(row.agentSessionId, isRefresh);
-        if (outcome === null) {
+        if (typeof outcome === "object") {
           if (isRefresh) result.refreshed++;
           else result.titled++;
+          this.notifyTitled({
+            agentSessionId: row.agentSessionId,
+            title: outcome.title,
+            harness: row.harness,
+            lastActivityAt: toDateOrNull(row.lastActivityAt),
+          });
         } else {
           result.skipped++;
           if (outcome === "no-turns") result.skippedNoTurns++;
@@ -425,7 +464,7 @@ export class TitlePipeline {
    * Generate and persist a title for one transcript — a first titling when
    * `isRefresh` is false, a growth-crossing REFRESH when true (mt#4961).
    *
-   * Returns `null` when a title was written, or the {@link TitleSkipReason}
+   * Returns `{ title }` when a title was written, or the {@link TitleSkipReason}
    * recorded when none could be. Both outcomes stamp `title_attempted_at`, so
    * the row leaves the candidate set either way (and, for a refresh, RE-BASES
    * the growth comparison — see {@link TITLE_REFRESH_GROWTH_FACTOR}); a THROW
@@ -439,10 +478,21 @@ export class TitlePipeline {
    * ordinary path — it does NOT clear `title`, so the existing title survives
    * a refresh the model declines to name a new subject for.
    */
+  private notifyTitled(conversation: TitledConversation): void {
+    if (!this.options.onTitled) return;
+    try {
+      this.options.onTitled(conversation);
+    } catch (err) {
+      log.warn(`TitlePipeline: onTitled failed for ${conversation.agentSessionId}`, {
+        error: getLoggableErrorSummary(err),
+      });
+    }
+  }
+
   private async titleRow(
     agentSessionId: string,
     isRefresh: boolean
-  ): Promise<TitleSkipReason | null> {
+  ): Promise<TitleSkipReason | { title: string }> {
     const headTurns = await this.loadTurns(agentSessionId);
     if (headTurns.length === 0) return this.recordSkip(agentSessionId, "no-turns");
 
@@ -470,7 +520,7 @@ export class TitlePipeline {
       // does not satisfy `eq`'s type; the sql template binds it as a parameter.
       .where(sql`${agentTranscriptsTable.agentSessionId} = ${agentSessionId}`);
 
-    return null;
+    return { title };
   }
 
   /**
@@ -546,4 +596,11 @@ export class TitlePipeline {
       .where(sql`${agentTranscriptsTable.agentSessionId} = ${agentSessionId}`);
     return reason;
   }
+}
+
+/** A raw `sql` select can return a timestamp as a string; normalize to a Date. */
+function toDateOrNull(value: Date | string | null | undefined): Date | null {
+  if (value === null || value === undefined) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
