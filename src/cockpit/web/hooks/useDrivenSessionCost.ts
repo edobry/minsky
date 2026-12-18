@@ -12,7 +12,7 @@
  * cadence — a shorter frontend interval would just re-fetch identical data).
  */
 import { useQuery } from "@tanstack/react-query";
-import { fetchWidgetData } from "../lib/widget-client";
+import { fetchWidgetPayload } from "../lib/widget-client";
 import type { DrivenSessionCostPayload } from "../../widgets/driven-session-cost";
 
 export type {
@@ -21,11 +21,7 @@ export type {
 } from "../../widgets/driven-session-cost";
 
 async function fetchDrivenSessionCost(): Promise<DrivenSessionCostPayload> {
-  const data = await fetchWidgetData("driven-session-cost");
-  if (data.state !== "ok") {
-    throw new Error(`driven-session-cost widget: ${data.reason}`);
-  }
-  return data.payload as DrivenSessionCostPayload;
+  return fetchWidgetPayload<DrivenSessionCostPayload>("driven-session-cost");
 }
 
 export function useDrivenSessionCost() {
