@@ -18,6 +18,7 @@ import { conversationRunStateTable } from "../storage/schemas/conversation-run-s
 import { GUARD_EVENT_STREAM_SOURCES, type GuardEventStreamSource } from "./stream-sources";
 import { HWM_STATE_FILENAME, readHwmState, writeHwmState } from "./hwm-store";
 import { foldFireLogRowsIntoRollup } from "./fire-log-rollup";
+import { chunk } from "../utils/chunk";
 import type { GuardEventsIngestDeps, GuardEventInsertRow } from "./ingest-service";
 
 /** Batched inserts are chunked so one sweep tick never issues a single
@@ -102,12 +103,6 @@ function realReadTail(path: string, fromByte: number): { size: number; content: 
 function realReadWhole(path: string): string | null {
   if (!existsSync(path)) return null;
   return readFileSync(path, "utf-8").toString();
-}
-
-function chunk<T>(items: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
 }
 
 /**
