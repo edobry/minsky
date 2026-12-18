@@ -2570,7 +2570,14 @@ async function buildRealTitleSweepDeps(): Promise<ConversationTitleSweepDeps | n
         new DefaultAICompletionService(configService)
       );
 
-      return new TitlePipeline(db, cognitionProvider).run();
+      const { relayConversationTitle } = await import("./harness-session-label");
+
+      // mt#5415: also relay each written title to the Claude Code sidebar.
+      return new TitlePipeline(db, cognitionProvider, {
+        onTitled: (conversation) => {
+          relayConversationTitle(conversation);
+        },
+      }).run();
     },
   };
 }
