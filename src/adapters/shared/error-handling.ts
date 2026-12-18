@@ -179,6 +179,28 @@ export class SharedErrorHandler {
 }
 
 /**
+ * Print the stack and cause chain of an error to the CLI error channel.
+ * Callers gate this on debug mode.
+ */
+export function logCliDebugInformation(normalizedError: Error): void {
+  log.cliError("\nDebug information:");
+  if (normalizedError.stack) {
+    log.cliError(normalizedError.stack);
+  }
+
+  // Log cause chain if available
+  if (normalizedError instanceof MinskyError && normalizedError.cause) {
+    log.cliError("\nCaused by:");
+    const cause = normalizedError.cause;
+    if (cause instanceof Error) {
+      log.cliError(cause.stack || cause.message);
+    } else {
+      log.cliError(String(cause));
+    }
+  }
+}
+
+/**
  * CLI-specific error handler implementation
  */
 export class CliErrorHandler implements ErrorHandler {
@@ -231,21 +253,7 @@ export class CliErrorHandler implements ErrorHandler {
 
     // Add debug information if in debug mode
     if (debug) {
-      log.cliError("\nDebug information:");
-      if (normalizedError.stack) {
-        log.cliError(normalizedError.stack);
-      }
-
-      // Log cause chain if available
-      if (normalizedError instanceof MinskyError && normalizedError.cause) {
-        log.cliError("\nCaused by:");
-        const cause = normalizedError.cause;
-        if (cause instanceof Error) {
-          log.cliError(cause.stack || cause.message);
-        } else {
-          log.cliError(String(cause));
-        }
-      }
+      logCliDebugInformation(normalizedError);
     }
 
     // Use structured logging in structured mode

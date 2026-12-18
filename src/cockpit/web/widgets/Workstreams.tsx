@@ -19,6 +19,7 @@ import { useState, useCallback, useMemo, useId } from "react";
 import { Link } from "react-router-dom";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
+import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
@@ -314,58 +315,6 @@ function WorkstreamsControlBar({
         >
           Clear filters
         </Button>
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Pagination bar
-// ---------------------------------------------------------------------------
-
-interface PaginationBarProps {
-  page: number;
-  pageCount: number;
-  filteredCount: number;
-  totalCount: number;
-  onPage: (p: number) => void;
-}
-
-function PaginationBar({ page, pageCount, filteredCount, totalCount, onPage }: PaginationBarProps) {
-  if (pageCount <= 1 && filteredCount === totalCount) return null;
-  return (
-    <div className="flex items-center justify-between pt-3 mt-2 border-t border-border">
-      <span className="text-xs text-muted-foreground">
-        {filteredCount === totalCount
-          ? `${totalCount} workstream${totalCount === 1 ? "" : "s"}`
-          : `${filteredCount} of ${totalCount} shown`}
-      </span>
-      {pageCount > 1 && (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1}
-            className="h-6 px-2 text-xs"
-            aria-label="Previous page"
-          >
-            ←
-          </Button>
-          <span className="text-xs text-muted-foreground px-1 tabular-nums">
-            {page} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount}
-            className="h-6 px-2 text-xs"
-            aria-label="Next page"
-          >
-            →
-          </Button>
-        </div>
       )}
     </div>
   );
@@ -722,9 +671,11 @@ function WorkstreamsInner({ workstreams }: { workstreams: WorkstreamCard[] }) {
           <PaginationBar
             page={page}
             pageCount={pageCount}
-            filteredCount={filteredCount}
-            totalCount={totalCount}
             onPage={setPage}
+            label={formatCountLabel("workstream", filteredCount, totalCount)}
+            spacingClassName="pt-3 mt-2"
+            textClassName="text-xs"
+            hidden={pageCount <= 1 && filteredCount === totalCount}
           />
         </div>
       )}

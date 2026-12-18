@@ -2,7 +2,8 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
-import type { MemoryRecord, MemoryType } from "@minsky/domain/memory/types";
+import { TypeBadge } from "../components/MemoryTypeBadge";
+import type { MemoryRecord } from "@minsky/domain/memory/types";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
@@ -27,13 +28,6 @@ interface MemorySearchProps {
   /** Title from the registry; defaults to the widget's canonical title for back-compat. */
   title?: string;
 }
-
-const TYPE_BADGE: Record<MemoryType, string> = {
-  user: "bg-primary/20 text-primary",
-  feedback: "bg-amber-500/20 text-amber-500",
-  project: "bg-emerald-500/20 text-emerald-500",
-  reference: "bg-muted text-muted-foreground",
-};
 
 // ---------------------------------------------------------------------------
 // Chrome-agnostic body — no Card/CardHeader/CardTitle in any branch
@@ -147,14 +141,10 @@ function MemorySearchBody({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={cn(
-                          "inline-flex items-center px-1 py-0.5 rounded text-[10px] capitalize flex-shrink-0",
-                          TYPE_BADGE[record.type]
-                        )}
-                      >
-                        {record.type}
-                      </span>
+                      <TypeBadge
+                        type={record.type}
+                        className="inline-flex items-center px-1 text-[10px] flex-shrink-0"
+                      />
                       <span className="text-xs font-medium truncate" title={record.name}>
                         {record.name}
                       </span>

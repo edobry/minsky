@@ -1,6 +1,6 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
-import { cn } from "../lib/utils";
+import { TypeBadge } from "../components/MemoryTypeBadge";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useProject } from "../lib/project-context";
 
@@ -12,13 +12,6 @@ interface MemoryStatsProps {
   /** Title from the registry; defaults to the widget's canonical title for back-compat. */
   title?: string;
 }
-
-const TYPE_COLORS: Record<string, string> = {
-  user: "bg-primary/20 text-primary",
-  feedback: "bg-amber-500/20 text-amber-500",
-  project: "bg-emerald-500/20 text-emerald-500",
-  reference: "bg-muted text-muted-foreground",
-};
 
 // ---------------------------------------------------------------------------
 // Chrome-agnostic body — no Card/CardHeader/CardTitle in any branch
@@ -46,16 +39,10 @@ function MemoryStatsBody({ query }: { query: UseQueryResult<WidgetData, Error> }
       {/* Type breakdown */}
       <div className="flex flex-wrap gap-1.5">
         {(["user", "feedback", "project", "reference"] as const).map((t) => (
-          <span
-            key={t}
-            className={cn(
-              "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs",
-              TYPE_COLORS[t]
-            )}
-          >
+          <TypeBadge key={t} type={t} className="inline-flex items-center gap-1 normal-case">
             <span className="capitalize">{t}</span>
             <span className="tabular-nums font-mono">{payload.byType[t]}</span>
-          </span>
+          </TypeBadge>
         ))}
       </div>
 

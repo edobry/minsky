@@ -57,10 +57,9 @@ const COCKPIT_STATUS_FILES = [
   "src/cockpit/web/pages/EmbeddingsPage.tsx",
   "src/cockpit/web/widgets/McpServerStatus.tsx",
   "src/cockpit/web/widgets/MemoriesHealth.tsx",
+  "src/cockpit/web/components/MemoryTypeBadge.tsx",
   "src/cockpit/web/widgets/MemoriesList.tsx",
-  "src/cockpit/web/widgets/MemoryDetail.tsx",
   "src/cockpit/web/widgets/MemorySearch.tsx",
-  "src/cockpit/web/widgets/MemoryStats.tsx",
   "src/cockpit/web/widgets/ReviewerBotStatus.tsx",
   "src/cockpit/web/widgets/RunDetail.tsx",
 ];
