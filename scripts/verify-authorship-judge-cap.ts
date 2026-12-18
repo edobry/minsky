@@ -38,6 +38,7 @@ import { AgentTranscriptService } from "../packages/domain/src/provenance/transc
 import type { TranscriptMessage } from "../packages/domain/src/provenance/transcript-service";
 import { AuthorshipJudge } from "../packages/domain/src/provenance/authorship-judge";
 import type { ConversationId } from "../packages/domain/src/ids";
+import { parseIntArg } from "./lib/long-flag-args";
 
 interface JudgeRow {
   conversationId: string;
@@ -54,14 +55,6 @@ interface JudgeRow {
   answerChars: number | null;
   trajectoryChanges: number | null;
   error: string | null;
-}
-
-function parseIntArg(flag: string, fallback: number): number {
-  const idx = process.argv.indexOf(flag);
-  if (idx === -1) return fallback;
-  const raw = process.argv[idx + 1];
-  const parsed = raw === undefined ? Number.NaN : Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function skip(reason: string): never {

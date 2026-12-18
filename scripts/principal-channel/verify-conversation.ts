@@ -21,6 +21,7 @@
 
 import { createDrivenSessionDriver } from "../../src/cockpit/principal-channel-driver";
 import { DrivenSessionRegistry } from "../../src/cockpit/driven-session-host";
+import { argValue } from "../lib/long-flag-args";
 
 const PROMPT = "Reply with exactly the word PONG and nothing else. Do not use any tools.";
 
@@ -35,11 +36,6 @@ const PROMPT = "Reply with exactly the word PONG and nothing else. Do not use an
 const STREAM_PROMPT =
   "Count slowly from 1 to 40, writing each number as an English word on its own line. " +
   "Do not use any tools.";
-
-function argValue(flag: string): string | undefined {
-  const index = process.argv.indexOf(flag);
-  return index === -1 ? undefined : process.argv[index + 1];
-}
 
 async function main(): Promise<void> {
   const cwd = argValue("--cwd") ?? process.cwd();
