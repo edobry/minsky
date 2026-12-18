@@ -59,6 +59,7 @@ import {
 import type { AskGrant } from "../.minsky/hooks/ask-grant-store";
 import { verifyApprovedAsk } from "../.minsky/hooks/ask-verification";
 import { parseArgs } from "./lib/long-flag-args";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 const DEFAULT_TTL_MINUTES = 15;
 const DEFAULT_TOOL = "Bash";
@@ -73,7 +74,7 @@ function printUsage(): void {
 
 /** Regex-escape + anchor an exact command string. Exported for testing. */
 export function exactCommandPattern(command: string): string {
-  return `^${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+  return `^${escapeRegExp(command)}$`;
 }
 
 /**

@@ -49,6 +49,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { BYTES_PER_MB } from "@minsky/shared/constants";
 import { CANARY_MODE_ENV, readInput, writeOutput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -72,8 +73,6 @@ export const MAX_DESCRIBED_CAPTURES = 1;
 
 /** Most in-flight tool calls to name per capture. They are sorted longest-first. */
 export const MAX_DESCRIBED_TOOL_CALLS = 2;
-
-const BYTES_PER_MB = 1024 * 1024;
 
 /**
  * What counts as a capture artifact.

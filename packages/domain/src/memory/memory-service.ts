@@ -224,6 +224,7 @@ function resolveListOrderBy(
 }
 import { sanitizeForPostgresDeep } from "../storage/postgres-text-safety";
 import { log } from "@minsky/shared/logger";
+import { UUID_RE } from "@minsky/shared/constants";
 import { isAllProjects } from "../project/scope";
 import { MEMORY_SCOPES, DEFAULT_COLD_DAYS } from "./types";
 import { l2DistanceToSimilarity, similarityToL2Distance } from "./similarity-score";
@@ -394,13 +395,6 @@ export interface MemoryServiceDeps {
 // ---------------------------------------------------------------------------
 // Id-shape resolution (mt#3259)
 // ---------------------------------------------------------------------------
-
-/**
- * Canonical UUID shape. `memories.id` is a Postgres `uuid` column, so a
- * comparison against a non-uuid string is a CAST ERROR, not an empty result —
- * this guard is what turns a malformed id into a clean miss.
- */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Build the WHERE clause selecting a single memory by its id, accepting

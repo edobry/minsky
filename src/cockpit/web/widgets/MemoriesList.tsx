@@ -73,6 +73,7 @@ import {
   type BulkDeletePreview,
 } from "../lib/memory-mutations";
 import { relativeTime } from "../lib/format";
+import { PROVENANCE_TAG_NAMESPACES } from "@minsky/shared/memory-tag-namespaces";
 
 // ---------------------------------------------------------------------------
 // Payload shapes (mirror the `memories-list` / `memories-search` widgets —
@@ -164,7 +165,7 @@ function toDisplayRowFromRecord(r: MemoryRecord): DisplayRow {
 // not show). Provenance tags always count toward the "+N" overflow.
 // ---------------------------------------------------------------------------
 
-const PROVENANCE_TAG_NAMESPACES = new Set(["imported-from", "content-hash"]);
+const PROVENANCE_TAG_NAMESPACE_SET = new Set<string>(PROVENANCE_TAG_NAMESPACES);
 const VISIBLE_TAG_SLOTS = 3;
 /**
  * Reserved width for the tags column — shared by the header spacer and each
@@ -184,7 +185,7 @@ function tagNamespace(tag: string): string | null {
 
 function isProvenanceTag(tag: string): boolean {
   const ns = tagNamespace(tag);
-  return ns !== null && PROVENANCE_TAG_NAMESPACES.has(ns);
+  return ns !== null && PROVENANCE_TAG_NAMESPACE_SET.has(ns);
 }
 
 // ---------------------------------------------------------------------------
