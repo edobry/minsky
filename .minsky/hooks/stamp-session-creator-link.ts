@@ -168,15 +168,23 @@ export function raceDeadline<T>(work: Promise<T>, remainingMs: number): Promise<
 }
 
 /**
- * Pull the minted Minsky workspace session id out of the `session_start`
- * payload, when the payload happens to carry it.
+ * Pull the Minsky workspace session id out of a `session_start` or
+ * `session_pr_create` payload, when the payload happens to carry it. Shared with
+ * `stamp-pr-author-link.ts`, which reads the same payload family.
  *
- * Returns null far more often than it looks like it should — in production it
- * returns null on essentially every real invocation, because the harness does
- * not supply `tool_result` in the shape the last two branches read (mt#3182).
- * That is expected, not exceptional: the caller falls back to
- * `lookupWorkspaceSessionIdByTask`. Kept as a fast path for the case where a
- * caller DID pass an explicit id, which needs no IO to honor.
+ * For `session_start` this returns null far more often than it looks like it
+ * should — in production it returns null on essentially every real invocation,
+ * because the harness does not supply `tool_result` in the shape the last two
+ * branches read (mt#3182). That is expected, not exceptional: the caller falls
+ * back to `lookupWorkspaceSessionIdByTask`. Kept as a fast path for the case
+ * where a caller DID pass an explicit id, which needs no IO to honor.
+ *
+ * For `session_pr_create`, a `task` value is a task id, not a workspace id;
+ * mapping one to the other needs a database lookup the hook would have to
+ * perform before it can do anything useful (PR #2232 R1). It does not need to:
+ * on success the call returns the session record, so the
+ * `tool_result.session.sessionId` branch below already covers the task-only
+ * input shape. A task-only call that FAILS has no PR to attribute anyway.
  *
  * Exported for tests.
  */

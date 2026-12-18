@@ -34,7 +34,7 @@ import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import * as fs from "fs";
 import * as path from "path";
-import { readInput, writeOutput } from "./types";
+import { readInput, writeOutput, formatAge } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -114,16 +114,6 @@ export function parseProdStateCache(raw: string): ProdStateCacheRecord | null {
     latestAppliedAtMs: latest === null ? null : (latest as number),
     checkedAt: rec.checkedAt,
   };
-}
-
-/** Humanize a duration in ms to a compact "Nm" / "Nh" / "Nd" string (floored, min "0m"). */
-export function formatAge(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "unknown";
-  const mins = Math.floor(ms / 60000);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }
 
 /**

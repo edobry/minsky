@@ -11,7 +11,8 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { resolveConversationId, resolveWorkspaceSessionId } from "./stamp-pr-author-link";
+import { resolveConversationId } from "./stamp-pr-author-link";
+import { resolveWorkspaceSessionId } from "./stamp-session-creator-link";
 import type { ToolHookInput } from "./types";
 
 const CONVERSATION_ID = "f00dfb7d-17e6-42ce-b0d9-00716e2fa10b";
@@ -53,47 +54,6 @@ describe("resolveConversationId", () => {
 });
 
 describe("resolveWorkspaceSessionId", () => {
-  it("reads tool_input.sessionId", () => {
-    expect(resolveWorkspaceSessionId(makeInput({ tool_input: { sessionId: WORKSPACE_ID } }))).toBe(
-      WORKSPACE_ID
-    );
-  });
-
-  it("falls back to tool_input.session", () => {
-    expect(resolveWorkspaceSessionId(makeInput({ tool_input: { session: WORKSPACE_ID } }))).toBe(
-      WORKSPACE_ID
-    );
-  });
-
-  it("falls back to tool_result.session.sessionId", () => {
-    const r = resolveWorkspaceSessionId(
-      makeInput({ tool_result: { session: { sessionId: WORKSPACE_ID } } })
-    );
-    expect(r).toBe(WORKSPACE_ID);
-  });
-
-  it("falls back to a top-level tool_result.sessionId", () => {
-    expect(resolveWorkspaceSessionId(makeInput({ tool_result: { sessionId: WORKSPACE_ID } }))).toBe(
-      WORKSPACE_ID
-    );
-  });
-
-  it("never returns the conversation id", () => {
-    // The mirror of the check above: the harness id must not leak into the
-    // workspace slot either, or the link would point a workspace at itself.
-    const r = resolveWorkspaceSessionId(makeInput({ tool_input: {} }));
-    expect(r).not.toBe(CONVERSATION_ID);
-    expect(r).toBeNull();
-  });
-
-  it("ignores non-string and empty payload values", () => {
-    expect(resolveWorkspaceSessionId(makeInput({ tool_input: { sessionId: 42 } }))).toBeNull();
-    expect(resolveWorkspaceSessionId(makeInput({ tool_input: { sessionId: "" } }))).toBeNull();
-    expect(
-      resolveWorkspaceSessionId(makeInput({ tool_result: { session: "not-an-object" } }))
-    ).toBeNull();
-  });
-
   it("resolves a task-only call via the tool result (PR #2232 R1)", () => {
     // `session_pr_create` accepts `task` INSTEAD of `sessionId`, and a task id
     // is not a workspace id — it cannot be mapped without a DB lookup. It does

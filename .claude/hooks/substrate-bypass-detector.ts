@@ -48,6 +48,7 @@ import {
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
 import { logCalibrationRecord } from "./dispatcher";
+import { elideMarkdownContexts } from "./elision";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
@@ -589,32 +590,6 @@ export function detectOperatorInstructionAfterMerge(turnLines: TranscriptLine[])
   }
 
   return { matched: false };
-}
-
-/**
- * Elide markdown contexts that carry textual references rather than coordination
- * instructions (inline code spans, fenced code blocks, blockquotes).
- *
- * The elision replaces matched content with same-length whitespace to preserve
- * character positions for accurate snippet extraction.
- *
- * Reusable by multiple detectors that need markdown-aware filtering.
- */
-export function elideMarkdownContexts(text: string): string {
-  let result = text;
-
-  // Elide fenced code blocks (``` or ~~~ fences, 3+ markers)
-  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
-    " ".repeat(m.length)
-  );
-
-  // Elide inline code spans (variable backtick run length)
-  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
-
-  // Elide blockquote lines (up to 3 leading spaces + one or more > markers)
-  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
-
-  return result;
 }
 
 /** True when the operator-instruction calibration surface is skipped via env (mt#2303). */
