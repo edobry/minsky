@@ -58,6 +58,7 @@
  */
 
 import { PROMPT_WATERMARK } from "../session/prompt-generation";
+import { readField } from "./transcript-line-fields";
 
 /**
  * Who authored a turn's `user_text`, as stored in
@@ -238,12 +239,6 @@ function normalizeKind(kind: string): UserTextOrigin {
  */
 function isHumanKind(kind: UserTextOrigin): boolean {
   return kind.toLowerCase() === OPERATOR_ORIGIN;
-}
-
-/** Read a top-level field off an arbitrary harness line, without assuming its shape. */
-function readField(line: unknown, key: string): unknown {
-  if (!line || typeof line !== "object") return undefined;
-  return (line as Record<string, unknown>)[key];
 }
 
 /** Read a nested `origin.kind` string, if the line carries one. */

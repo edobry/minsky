@@ -32,6 +32,7 @@ import type {
   TranscriptSource,
 } from "./transcript-source";
 import { safeReadFile } from "./safe-read-file";
+import { parseJsonlLine } from "./transcript-line-fields";
 
 const HARNESS = "claude_code";
 const JSONL_EXT = ".jsonl";
@@ -108,7 +109,7 @@ export class SingleFileTranscriptSource implements TranscriptSource {
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed);
+      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
       if (!parsed) continue;
       yield parsed as RawTurnLine;
     }
@@ -148,7 +149,7 @@ export class SingleFileTranscriptSource implements TranscriptSource {
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed);
+      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
       if (!parsed) continue;
       const cwd = parsed.cwd;
       if (typeof cwd === "string" && cwd.length > 0) return cwd;
@@ -162,14 +163,4 @@ interface JsonlLine {
   timestamp?: unknown;
   cwd?: unknown;
   [key: string]: unknown;
-}
-
-function parseJsonlLine(line: string): JsonlLine | null {
-  try {
-    const parsed: unknown = JSON.parse(line);
-    if (typeof parsed !== "object" || parsed === null) return null;
-    return parsed as JsonlLine;
-  } catch {
-    return null;
-  }
 }
