@@ -29,6 +29,7 @@ import { ProjectConfigReader } from "@minsky/domain/project/config-reader";
 // so this adds nothing to the hook's runtime import graph.
 import type { MonolithicOwnership } from "@minsky/domain/compile/monolithic-ownership";
 import { log } from "@minsky/shared/logger";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import {
   detectNulByteViolations,
   isPathAllowlisted,
@@ -2917,7 +2918,7 @@ export function classifyCompileCheckError(
   // per-target line-anchored regex so near-misses (a STALE marker for a
   // different target, or incidental prose) do not count.
   const cmd = "compile";
-  const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedTarget = escapeRegExp(target);
   const staleLineRe = new RegExp(`\\[${cmd} --check\\] Target "${escapedTarget}" is STALE`, "m");
   const isGenuinelyStale = staleLineRe.test(stdout);
 
