@@ -167,7 +167,7 @@ export function launchInspector(options: InspectorOptions): InspectorLaunchResul
     // Handle process events
     inspectorProcess.on("error", (error) => {
       log.error("MCP Inspector process error", {
-        error: error.message,
+        error: getLoggableErrorSummary(error),
         stack: error.stack,
       });
     });

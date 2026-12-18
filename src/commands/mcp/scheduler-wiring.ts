@@ -10,7 +10,7 @@
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { KnowledgeSyncScheduler } from "@minsky/domain/knowledge/ingestion/scheduler";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Build and start a `KnowledgeSyncScheduler` from configured knowledge sources.
@@ -147,7 +147,7 @@ export async function buildScheduler(
       deps,
       onError: (sourceName, error) => {
         log.error(`[scheduler] Sync error for source "${sourceName}"`, {
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
       },
     });

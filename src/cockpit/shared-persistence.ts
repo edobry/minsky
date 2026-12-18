@@ -996,7 +996,7 @@ function closeAbandonedService(svc: PersistenceService): void {
     })
     .catch((err: unknown) => {
       const elapsedMs = Date.now() - startedAt;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = getLoggableErrorSummary(err);
       // Two very different events reach here (PR #3319 R1), and only the first is
       // the alarm. Discriminated on the deadline's own marker rather than on its
       // message, which is prose a later edit would silently break.
@@ -1182,7 +1182,7 @@ export function startDbRetryBackoff(
       stopped = true;
     } catch (err) {
       // Still down — schedule next attempt.
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = getLoggableErrorSummary(err);
       log.warn(`[shared-persistence] DB retry failed (${msg}); next attempt in ${intervalMs}ms`);
       if (!stopped) {
         retryHandle = setTimeout(() => void attempt(), intervalMs);

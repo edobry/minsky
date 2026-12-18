@@ -831,13 +831,13 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
                 await service.addDependency(result.id, dep);
                 depsAdded.push(dep);
               } catch (depErr) {
-                const msg = getErrorMessage(depErr);
+                const msg = getLoggableErrorSummary(depErr);
                 depsWarnings.push(`Failed to add dependency ${dep}: ${msg}`);
                 log.warn(`[tasks.create] Failed to add dependency ${dep}: ${msg}`);
               }
             }
           } catch (providerErr) {
-            const msg = getErrorMessage(providerErr);
+            const msg = getLoggableErrorSummary(providerErr);
             depsWarnings.push(`Could not add dependencies: ${msg}`);
             log.warn(`[tasks.create] Could not add dependencies: ${msg}`);
           }
@@ -857,7 +857,7 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
             await service.addParent(result.id, params.parent);
             parentSet = true;
           } catch (parentErr) {
-            const msg = getErrorMessage(parentErr);
+            const msg = getLoggableErrorSummary(parentErr);
             parentWarnings.push(`Failed to set parent ${params.parent}: ${msg}`);
             log.warn(`[tasks.create] Failed to set parent ${params.parent}: ${msg}`);
           }
@@ -916,7 +916,7 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
         params.json
       );
     } catch (error) {
-      this.debug(`Task creation failed: ${getErrorMessage(error)}`);
+      this.debug(`Task creation failed: ${getLoggableErrorSummary(error)}`);
 
       // Ensure non-zero exit code
       process.exitCode = 1;

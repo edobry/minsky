@@ -225,19 +225,39 @@ function addToExistingImport(source: string, wanted: string): string | null {
 }
 
 /** Insert a fresh import line after the last existing import statement. */
-function insertNewImport(source: string, wanted: string): string {
+export function insertNewImport(source: string, wanted: string): string {
   const imports = findImportStatements(source);
   const line = `import { ${HELPER} } from "${wanted}";`;
   if (imports.length === 0) {
     // No imports at all — put it after any leading shebang/comment block, i.e.
-    // at the first blank line, falling back to the very top.
+    // at the first blank line. A shebang must stay on line 1, so with no blank
+    // line the fallback is directly after it, never above it.
     const firstBlank = source.indexOf("\n\n");
-    if (firstBlank < 0) return `${line}\n${source}`;
-    return `${source.slice(0, firstBlank + 1)}\n${line}${source.slice(firstBlank + 1)}`;
+    if (firstBlank >= 0) {
+      return `${source.slice(0, firstBlank + 1)}\n${line}${source.slice(firstBlank + 1)}`;
+    }
+    if (source.startsWith("#!")) {
+      const eol = source.indexOf("\n");
+      if (eol < 0) return `${source}\n${line}\n`;
+      return `${source.slice(0, eol + 1)}${line}\n${source.slice(eol + 1)}`;
+    }
+    return `${line}\n${source}`;
   }
   const last = imports[imports.length - 1];
   if (last === undefined) return `${line}\n${source}`;
   return `${source.slice(0, last.end)}\n${line}${source.slice(last.end)}`;
+}
+
+/**
+ * Is the helper already bound by a value import? Checked on the import
+ * statements, not the whole file: a comment or string that merely mentions the
+ * name must not suppress adding the import.
+ */
+export function hasHelperImport(source: string): boolean {
+  const named = new RegExp(`\\b${HELPER}\\b`);
+  return findImportStatements(source).some(
+    (imp) => !imp.text.startsWith("import type") && named.test(imp.text)
+  );
 }
 
 /** Does the file still USE `getErrorMessage` anywhere outside its import statements? */
@@ -329,7 +349,7 @@ function processFile(repoRoot: string, relPath: string, sites: Site[]): FileOutc
   let updated = lines.join("\n");
 
   const wanted = helperSpecifierFor(relPath);
-  if (!new RegExp(`\\b${HELPER}\\b`).test(original)) {
+  if (!hasHelperImport(original)) {
     const merged = addToExistingImport(updated, wanted);
     updated = merged ?? insertNewImport(updated, wanted);
     outcome.importAdded = true;
@@ -396,4 +416,5 @@ function main(): void {
   process.exit(skipped.length > 0 ? 1 : 0);
 }
 
-main();
+// Run only when invoked as a script, so the pure helpers above can be imported by tests.
+if (import.meta.main) main();

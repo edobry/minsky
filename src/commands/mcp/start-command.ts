@@ -361,7 +361,7 @@ function resolveProjectContext(
   } catch (error) {
     log.cliError(`Invalid repository path: ${repositoryPath}`);
     if (SharedErrorHandler.isDebugMode() && error instanceof Error) {
-      log.cliError(getErrorMessage(error));
+      log.cliError(getLoggableErrorSummary(error));
     }
     exit(1);
   }
@@ -873,7 +873,7 @@ async function startHttpServer(
       res.status(201).json(result);
     } catch (err) {
       const message = getErrorMessage(err);
-      log.error("DCR /register error", { error: message });
+      log.error("DCR /register error", { error: getLoggableErrorSummary(err) });
       // RFC 7591 §3.2.2: registration errors use error + error_description
       res.status(400).json({
         error: "invalid_client_metadata",
@@ -1056,7 +1056,7 @@ async function startHttpServer(
   // to discriminate.
   httpServer.on("error", (error: NodeJS.ErrnoException) => {
     if (error.code !== "EADDRINUSE") {
-      log.cliError(`HTTP server error: ${getErrorMessage(error)}`);
+      log.cliError(`HTTP server error: ${getLoggableErrorSummary(error)}`);
       exit(1);
       return;
     }
@@ -1797,7 +1797,7 @@ export function createStartCommand(
               log.error("[mt#1962] container.initialize() failed", {
                 attempt: result.attempt,
                 consecutiveFailures: result.consecutiveFailures,
-                error: getErrorMessage(result.error),
+                error: getLoggableErrorSummary(result.error),
               });
             },
           });
@@ -2501,7 +2501,7 @@ export function createStartCommand(
           stack: error instanceof Error ? error.stack : undefined,
         });
 
-        log.cliError(`Failed to start MCP server: ${getErrorMessage(error)}`);
+        log.cliError(`Failed to start MCP server: ${getLoggableErrorSummary(error)}`);
         exit(1);
       }
     });
