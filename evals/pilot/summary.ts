@@ -125,11 +125,10 @@ async function tableTrials(path: string): Promise<string[] | null> {
 const replacements: [string, unknown[]][] = [
   ["excluded.tsv", excluded.map(line => line.split("\t")[0])],
   ["accounting.csv", accounting.map(r => r.trial)],
-  // Written only when something scored; otherwise the archived copies are left as they are.
-  ...(results.length ? [
-    ["all-attempts.csv", results.map(r => r.trial)],
-    ["summary.csv", results.filter(r => r.phase !== "setup").map(r => r.trial)],
-  ] as [string, unknown[]][] : []),
+  // Checked even when nothing scored: an archive of scored trials that jobs/ no longer
+  // holds means jobs/ is partial, so every report goes to local/ rather than beside it.
+  ["all-attempts.csv", results.map(r => r.trial)],
+  ["summary.csv", results.filter(r => r.phase !== "setup").map(r => r.trial)],
 ];
 const dropped: string[] = [];
 const unreadable: string[] = [];

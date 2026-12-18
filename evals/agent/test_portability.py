@@ -1,6 +1,6 @@
 """mt#5432: the harness runs from any checkout, and a run on a fresh checkout cannot
 overwrite the archived pilot tables."""
-import hashlib, json, shutil, subprocess, tempfile, unittest
+import hashlib, json, os, shutil, subprocess, tempfile, unittest
 from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
@@ -37,12 +37,15 @@ def summarize(work):
 class PreflightEnvironmentTests(unittest.TestCase):
     def test_preflight_controls_pass_the_evals_root_to_harbor(self):
         from agent import task_preflight as tp
+        seen = []
+        def run(argv, **kw):
+            seen.append(kw['env'])
+            return SimpleNamespace(stdout=b'', returncode=1)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict('os.environ', {}, clear=True), \
-             mock.patch.object(tp, 'ROOT', Path(tmp)), mock.patch.object(tp, 'controls_config', lambda p, path: path), \
-             mock.patch.object(tp.sp, 'run', return_value=SimpleNamespace(stdout=b'', returncode=1)) as run:
+             mock.patch.object(tp, 'ROOT', Path(tmp)), mock.patch.object(tp, 'controls_config', lambda p, path: path):
             with self.assertRaises(tp.Failed):
-                tp.run_controls(SimpleNamespace(repository='NodeBB', task='t'))
-            self.assertEqual(run.call_args.kwargs['env']['MINSKY_EVALS_ROOT'], tmp)
+                tp.run_controls(SimpleNamespace(repository='NodeBB', task='t'), run=run)
+        self.assertEqual(seen[0]['MINSKY_EVALS_ROOT'], tmp)
 
 class MachinePathTests(unittest.TestCase):
     def test_configs_and_launchers_name_no_machine_path(self):
@@ -134,6 +137,22 @@ class SummaryArchiveTests(unittest.TestCase):
             self.assertIn('leaving the archive unchanged', r.stderr)
             for n in TABLES: self.assertEqual((work/'pilot'/n).read_bytes(), archive[n], n)
             self.assertNotIn(b'jobs/a/one', (work/'pilot/local/summary.csv').read_bytes())
+
+    def test_empty_dev_checkout_leaves_dev_archive_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work/'pilot/dev').mkdir(parents=True)
+            (work/'jobs').mkdir()
+            shutil.copy(ROOT/'pilot/summary.ts', work/'pilot/summary.ts')
+            archived = [n for n in TABLES if (ROOT/'pilot/dev'/n).exists()]
+            self.assertIn('summary.csv', archived)
+            for n in archived: shutil.copy(ROOT/'pilot/dev'/n, work/'pilot/dev'/n)
+            r = subprocess.run(['bun', 'pilot/summary.ts'], cwd=work, capture_output=True, text=True, env={**os.environ, 'HARBOR_DEV': '1'})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('leaving the archive unchanged', r.stderr)
+            for n in archived: self.assertEqual((work/'pilot/dev'/n).read_bytes(), (ROOT/'pilot/dev'/n).read_bytes(), n)
+            self.assertFalse((work/'pilot/dev/accounting.csv').exists())
+            self.assertTrue((work/'pilot/dev/local/accounting.csv').exists())
 
 if __name__ == '__main__':
     unittest.main()

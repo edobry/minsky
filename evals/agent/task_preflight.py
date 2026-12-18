@@ -175,12 +175,13 @@ def harbor_env():
     env.update(DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(ROOT))
     return env
 
-def run_controls(profile:Profile):
+def run_controls(profile:Profile, run=sp.run):
+    """`run` launches Harbor; tests pass a recorder to observe the environment it gets."""
     stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
     job = f'preflight-{profile.repository}-{hashlib.sha256(profile.task.encode()).hexdigest()[:8]}-{stamp}'
     (ROOT/'jobs').mkdir(exist_ok=True)
     cfg = controls_config(profile, ROOT/'jobs'/f'{job}.yaml')   # holds machine paths; jobs/ is not committed
-    p = sp.run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
+    p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
     (ROOT/'jobs'/f'{job}.log').write_bytes(p.stdout)
     jobdir = ROOT/'jobs'/job
     if not (jobdir/'result.json').is_file(): raise Failed(f'Harbor produced no result (exit {p.returncode})')

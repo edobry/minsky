@@ -9,7 +9,11 @@ def lines(p): return [json.loads(l) for l in p.read_text().splitlines()] if p.ex
 def ts(t): return datetime.fromisoformat(t).timestamp()
 run=load(job/'result.json')
 assert run['finished_at'] and run['stats']['n_completed_trials']==4 and not run['stats']['n_errored_trials']
-rows=[r for r in csv.DictReader((D/'summary.csv').open()) if Path(r['trial']).parent==job]
+# summary.ts writes to pilot/dev/local/ when jobs/ lacks archived trials; read whichever report holds this run.
+reports=[p for p in (D/'local'/'summary.csv', D/'summary.csv') if p.exists()]
+found=[(p,[r for r in csv.DictReader(p.open()) if Path(r['trial']).parent==job]) for p in reports]
+report,rows=next(((p,r) for p,r in found if r),(reports[0] if reports else D/'summary.csv',[]))
+print(f'report: {report}')
 assert len(rows)==4 and len({(r['model'],r['arm']) for r in rows})==4
 assert len(set(r['base'] for r in rows))==1
 assert len(set(r['session'] for r in rows))==4
