@@ -38,19 +38,7 @@ import type { AlertSink } from "./alert-sink";
 import { GITHUB_APP_SETTINGS_URL, type AskEmitter } from "./ask-emitter";
 import { log } from "./logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
-
-/**
- * Extract a numeric HTTP status from an Octokit RequestError-shaped value.
- * Mirrors `getErrorStatus` in github-client.ts; kept local so this module has
- * no dependency on the GitHub client.
- */
-function getStatus(err: unknown): number | undefined {
-  if (err instanceof Error && "status" in err) {
-    const status = (err as { status?: unknown }).status;
-    return typeof status === "number" ? status : undefined;
-  }
-  return undefined;
-}
+import { getErrorStatus } from "@minsky/shared/error-status";
 
 /**
  * Classify an error as a GitHub credential (token mint/refresh) failure.
@@ -71,7 +59,7 @@ export function isAuthError(err: unknown): boolean {
   if (/rate limit|abuse detection|secondary rate/.test(message)) return false;
   // 401 is the definitive expired/invalid installation-token signal — GitHub
   // returns 401 "Bad credentials" for an aged-out token (the mt#2717 signature).
-  if (getStatus(err) === 401) return true;
+  if (getErrorStatus(err) === 401) return true;
   // Message-only classification for wrapped errors without a numeric status.
   // Intentionally excludes bare 403 (permission denial / rate limit) — only a
   // token mint/refresh failure should page the global auth-health alert.
