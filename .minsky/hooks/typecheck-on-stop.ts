@@ -216,6 +216,39 @@ export function repeatStateFile(stateFile: string): string {
   return `${stateFile}.repeat.json`;
 }
 
+/**
+ * Path of the retained-fallback file: roots reached through the cwd fallback that were still
+ * failing at the last Stop. Kept apart from the edit-tracked roots file on purpose — a root
+ * written there would suppress the current Stop's own cwd fallback.
+ */
+export function retainedRootsFile(stateFile: string): string {
+  return `${stateFile}.fallback`;
+}
+
+/**
+ * Roots to check this Stop: edit-tracked roots, plus retained failing fallback roots, plus —
+ * only when nothing was edit-tracked — the current fallback. Deduplicated, order kept.
+ */
+export function selectRoots(params: {
+  tracked: string[];
+  retained: string[];
+  fallback: string | undefined;
+}): { roots: string[]; fallbackOrigin: Set<string> } {
+  const fallbackOrigin = new Set(params.retained);
+  if (params.tracked.length === 0 && params.fallback) fallbackOrigin.add(params.fallback);
+  for (const root of params.tracked) fallbackOrigin.delete(root);
+  return { roots: [...new Set([...params.tracked, ...fallbackOrigin])], fallbackOrigin };
+}
+
+function readLines(path: string): string[] {
+  try {
+    return existsSync(path) ? readFileSync(path, "utf-8").split("\n").filter(Boolean) : [];
+  } catch {
+    // intentional-swallow: unreadable state degrades to the fallback, never to a skipped stop
+    return [];
+  }
+}
+
 function removeIfPresent(path: string): void {
   try {
     if (existsSync(path)) unlinkSync(path);
@@ -236,22 +269,14 @@ async function main(): Promise<void> {
   const stateFile = typecheckRootsStateFile(sessionId, agentId);
   const repeatFile = repeatStateFile(stateFile);
 
-  // Collect unique project roots from state file
-  let roots: string[] = [];
-  if (existsSync(stateFile)) {
-    const content = readFileSync(stateFile, "utf-8");
-    roots = [...new Set(content.split("\n").filter(Boolean))];
-  }
-
-  // Fallback: if no tracked roots, use cwd or CLAUDE_PROJECT_DIR
-  let usedFallback = false;
-  if (roots.length === 0) {
-    const fallback = input.cwd || process.env.CLAUDE_PROJECT_DIR;
-    if (fallback) {
-      roots = [fallback];
-      usedFallback = true;
-    }
-  }
+  const retainedFile = retainedRootsFile(stateFile);
+  // Edit-tracked roots, retained failing fallback roots, and — if nothing was edit-tracked —
+  // the current cwd / CLAUDE_PROJECT_DIR fallback.
+  const { roots, fallbackOrigin } = selectRoots({
+    tracked: [...new Set(readLines(stateFile))],
+    retained: readLines(retainedFile),
+    fallback: input.cwd || process.env.CLAUDE_PROJECT_DIR,
+  });
 
   // Per-root timeout: 15s each — prevents one hung check from consuming the entire hook budget
   const PER_ROOT_TIMEOUT_MS = 15_000;
@@ -280,16 +305,20 @@ async function main(): Promise<void> {
     }
   }
 
-  if (failures.length > 0) {
-    // A failing fallback root becomes a tracked root, so a later Stop from a different cwd
-    // still re-checks it rather than allowing on a clean unrelated directory.
-    if (usedFallback) {
-      try {
-        writeFileSync(stateFile, `${failures.map((f) => f.root).join("\n")}\n`);
-      } catch {
-        // intentional-swallow: losing it only narrows the next check; this one still reports
-      }
+  // Fallback-origin roots still failing are retained, so a later Stop from a different cwd
+  // re-checks them alongside its own fallback; ones now clean are dropped.
+  const stillFailing = failures.map((f) => f.root).filter((r) => fallbackOrigin.has(r));
+  if (stillFailing.length > 0) {
+    try {
+      writeFileSync(retainedFile, `${stillFailing.join("\n")}\n`);
+    } catch {
+      // intentional-swallow: losing it only narrows the next check; this one still reports
     }
+  } else {
+    removeIfPresent(retainedFile);
+  }
+
+  if (failures.length > 0) {
     let priorRaw: string | undefined;
     try {
       priorRaw = existsSync(repeatFile) ? readFileSync(repeatFile, "utf-8") : undefined;

@@ -29,6 +29,8 @@ import {
   renderBlock,
   renderUnresolved,
   repeatStateFile,
+  retainedRootsFile,
+  selectRoots,
   type RootFailure,
 } from "./typecheck-on-stop";
 import { typecheckRootsStateFile } from "./types";
@@ -43,6 +45,25 @@ const TS2345 = `${ROOT}/src/b.ts(3,9): error TS2345: Argument of type 'string' i
 function failure(...lines: string[]): RootFailure {
   return { root: ROOT, output: `${lines.join("\n")}\n\nFound ${lines.length} errors.` };
 }
+
+describe("selectRoots", () => {
+  test("edit-tracked roots suppress the current fallback but not retained fallback roots", () => {
+    const { roots, fallbackOrigin } = selectRoots({
+      tracked: ["/t"],
+      retained: ["/r"],
+      fallback: "/cwd",
+    });
+    expect(roots).toEqual(["/t", "/r"]);
+    expect([...fallbackOrigin]).toEqual(["/r"]);
+  });
+
+  test("with nothing edit-tracked, both the retained and the current fallback are checked", () => {
+    expect(selectRoots({ tracked: [], retained: ["/a"], fallback: "/b" }).roots).toEqual([
+      "/a",
+      "/b",
+    ]);
+  });
+});
 
 describe("extractDiagnostics / computeSignature", () => {
   test("locationless compiler diagnostics count, and two different ones do not share a signature", () => {
@@ -191,6 +212,7 @@ afterAll(() => {
   for (const f of createdStateFiles) {
     rmSync(f, { force: true });
     rmSync(repeatStateFile(f), { force: true });
+    rmSync(retainedRootsFile(f), { force: true });
   }
   rmSync(scratch, { recursive: true, force: true });
 });
@@ -329,7 +351,9 @@ describe("E2E: real compiler, repeated unchanged TS2322 (mt#5424 acceptance test
     for (let i = 0; i < REPEAT_BOUND; i++) {
       await runHook(sessionId, broken, i > 0, { seed: false });
     }
-    expect(readFileSync(stateFile, "utf-8")).toContain(broken);
+    expect(readFileSync(retainedRootsFile(stateFile), "utf-8")).toContain(broken);
+    // The edit-tracked roots file is NOT used for it: that would suppress a later cwd fallback.
+    expect(existsSync(stateFile)).toBe(false);
 
     // A later stop from an unrelated clean cwd re-checks the tracked root, it does not allow.
     const later = await runHook(sessionId, clean, false, { seed: false });
@@ -350,5 +374,28 @@ describe("E2E: real compiler, repeated unchanged TS2322 (mt#5424 acceptance test
       exits.push((await runHook(sessionId, root, exits.length > 0)).exitCode);
     }
     expect(exits).toEqual([2, 2, 2, 2]);
+  }, 60_000);
+
+  test("a retained fallback root, once fixed, does not stop the current cwd from being checked", async () => {
+    const sessionId = `mt5424-${randomUUID()}`;
+    const first = makeProject("fallback-first", BROKEN);
+    const second = makeProject("fallback-second", OTHER_ERROR);
+
+    for (let i = 0; i < REPEAT_BOUND; i++) {
+      await runHook(sessionId, first, i > 0, { seed: false });
+    }
+    // The first project is fixed outside the agent; the next Stop arrives from a broken one.
+    writeFileSync(join(first, "a.ts"), FIXED);
+    const next = await runHook(sessionId, second, false, { seed: false });
+    expect(next.exitCode).toBe(2);
+    expect(String(next.stdout.reason)).toContain("error TS2322");
+    expect(String(next.stdout.reason)).toContain(second);
+    // The fixed first root is dropped from retention; the broken current one is retained.
+    const retained = readFileSync(
+      retainedRootsFile(typecheckRootsStateFile(sessionId, undefined)),
+      "utf-8"
+    );
+    expect(retained).toContain(second);
+    expect(retained).not.toContain(first);
   }, 60_000);
 });
