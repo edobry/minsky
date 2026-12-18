@@ -20,26 +20,8 @@ import { isSqlCapable } from "@minsky/domain/persistence/types";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
 import { log } from "@minsky/shared/logger";
+import { parsePositiveIntEnv } from "./env";
 import { createTaskSimilarityService } from "../../adapters/shared/commands/tasks/similarity-commands";
-
-/**
- * Parse a strictly-positive integer from an env var. Mirrors
- * `parsePositiveIntEnv` in `start-command.ts` — duplicated (rather than
- * imported) to avoid a circular import between this file and
- * `start-command.ts` (which imports `toilMinerOpsTick` from here).
- */
-function envInt(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw === "") return fallback;
-  if (!/^\+?\d+$/.test(raw)) {
-    throw new Error(`minsky-ops: ${name} must be a positive integer (got "${raw}")`);
-  }
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`minsky-ops: ${name} must be a positive integer (got "${raw}")`);
-  }
-  return value;
-}
 
 /** Parse a positive float (0 < value) from an env var, or return the fallback. */
 function envFloat(name: string, fallback: number): number {
@@ -112,13 +94,13 @@ export async function toilMinerOpsTick(container: AppContainerInterface): Promis
   await toilMinerTick(
     { db, taskService, cognitionProvider, taskSimilarityService },
     {
-      windowDays: envInt("TOIL_MINER_WINDOW_DAYS", 14),
-      minFrequency: envInt("TOIL_MINER_MIN_FREQUENCY", 3),
-      minSessions: envInt("TOIL_MINER_MIN_SESSIONS", 2),
-      minChainLength: envInt("TOIL_MINER_MIN_CHAIN_LENGTH", 2),
-      maxChainLength: envInt("TOIL_MINER_MAX_CHAIN_LENGTH", 6),
-      llmCap: envInt("TOIL_MINER_LLM_CAP", 10),
-      budgetCap: envInt("TOIL_MINER_BUDGET_CAP", 5),
+      windowDays: parsePositiveIntEnv("TOIL_MINER_WINDOW_DAYS", 14),
+      minFrequency: parsePositiveIntEnv("TOIL_MINER_MIN_FREQUENCY", 3),
+      minSessions: parsePositiveIntEnv("TOIL_MINER_MIN_SESSIONS", 2),
+      minChainLength: parsePositiveIntEnv("TOIL_MINER_MIN_CHAIN_LENGTH", 2),
+      maxChainLength: parsePositiveIntEnv("TOIL_MINER_MAX_CHAIN_LENGTH", 6),
+      llmCap: parsePositiveIntEnv("TOIL_MINER_LLM_CAP", 10),
+      budgetCap: parsePositiveIntEnv("TOIL_MINER_BUDGET_CAP", 5),
       similarityThreshold: envFloat("TOIL_MINER_SIMILARITY_THRESHOLD", 0.2),
       // mt#3429 SC2: fraction of a name-cluster's occurrences a single
       // arg_fingerprint sequence must cover to be proposed as a refined

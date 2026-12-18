@@ -29,14 +29,14 @@ import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/t
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
 import { ALL_PROJECTS } from "@minsky/domain/project/scope";
 import { log } from "@minsky/shared/logger";
+import { envFlag } from "./env";
 
 /** Default parks per tick; see the module comment for the grounding. */
 export const REMAINDER_EXPIRY_DEFAULT_TICK_CAP = 50;
 
 /**
- * Parse a non-negative integer from an env var. Mirrors `parsePositiveIntEnv`
- * in `start-command.ts` — duplicated to avoid a circular import (that file
- * imports this tick), and accepting 0 because a zero cap is a legal "shadow
+ * Parse a non-negative integer from an env var. Sibling of `parsePositiveIntEnv`
+ * in `env.ts`, accepting 0 because a zero cap is a legal "shadow
  * parks, still resurrect" setting.
  */
 function envNonNegativeInt(name: string, fallback: number): number {
@@ -46,11 +46,6 @@ function envNonNegativeInt(name: string, fallback: number): number {
     throw new Error(`minsky-ops: ${name} must be a non-negative integer (got "${raw}")`);
   }
   return Number.parseInt(raw, 10);
-}
-
-function envFlag(name: string): boolean {
-  const raw = process.env[name];
-  return raw === "true" || raw === "1";
 }
 
 /** The tick's shape is injectable so the test can run it without a container. */
