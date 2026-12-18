@@ -23,16 +23,10 @@ import type { PrWatch, PrWatchEvent } from "@minsky/domain/pr-watch/types";
 import { runWatcher, type WatcherResult } from "@minsky/domain/pr-watch/watcher";
 import { makeProductionGithubPrClient } from "@minsky/domain/pr-watch/github-client";
 import { SystemOperatorNotify } from "@minsky/domain/notify/operator-notify";
-import {
-  CompositeWakeSignalSink,
-  LoggingWakeSignalSink,
-  PersistentWakeSignalSink,
-  type WakeSignalSink,
-} from "@minsky/domain/ask/wake-on-respond";
-import { DrizzleWakePendingRepository } from "@minsky/domain/ask/wake-pending-repository";
+import {} from "@minsky/domain/ask/wake-on-respond";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { trySqlDatabase } from "./resolve-sql-database";
+import { buildCompositeWakeSink, buildTokenProviderFromConfig } from "./watch-wiring";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -55,37 +49,6 @@ async function buildPrWatchRepository(
 ): Promise<PrWatchRepository | null> {
   const db = await trySqlDatabase(container, "pr-watch: could not initialize PrWatchRepository");
   return db ? new DrizzlePrWatchRepository(db) : null;
-}
-
-// ---------------------------------------------------------------------------
-// TokenProvider factory
-// ---------------------------------------------------------------------------
-
-/**
- * Build a TokenProvider from the project's standard configuration.
- *
- * Mirrors the pattern used in reviewer-watch.ts — lazy dynamic import so
- * this module remains importable without a live config (e.g. in tests).
- */
-async function buildTokenProviderFromConfig(): Promise<{
-  tokenProvider: import("@minsky/domain/auth").TokenProvider;
-}> {
-  try {
-    const { getConfiguration } = await import("@minsky/domain/configuration/index");
-    const { createTokenProvider } = await import("@minsky/domain/auth");
-    const cfg = getConfiguration();
-    const userToken = cfg.github?.token ?? "";
-    const tokenProvider = createTokenProvider(cfg.github ?? {}, userToken);
-    return { tokenProvider };
-  } catch (err: unknown) {
-    const cause = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      "pr.watch.run requires Minsky configuration to be initialized. " +
-        "Run `minsky setup` (or the appropriate init step) before calling pr.watch.run. " +
-        `Cause: ${cause}`,
-      { cause: err instanceof Error ? err : new Error(String(err)) }
-    );
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -112,42 +75,6 @@ function extractSessionId(params: Record<string, unknown>): string | undefined {
     }
   }
   return undefined;
-}
-
-// ---------------------------------------------------------------------------
-// Composite WakeSignalSink factory
-// ---------------------------------------------------------------------------
-
-/**
- * Build a `CompositeWakeSignalSink` for `pr_watch_run` that fans out wake
- * events to the logging sink + the persistent sink (when persistence is
- * available). Mirrors the pattern from `asks.ts:buildCompositeWakeSink`.
- *
- * When the persistence provider is unavailable, falls back to logging-only
- * so the watcher keeps working.
- */
-async function buildCompositeWakeSink(
-  container: AppContainerInterface | undefined
-): Promise<WakeSignalSink> {
-  const sinks: WakeSignalSink[] = [new LoggingWakeSignalSink()];
-
-  if (container?.has("persistence")) {
-    try {
-      const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-      if (persistenceProvider.getDatabaseConnection) {
-        const db = await persistenceProvider.getDatabaseConnection();
-        if (db) {
-          sinks.push(new PersistentWakeSignalSink(new DrizzleWakePendingRepository(db)));
-        }
-      }
-    } catch (err: unknown) {
-      log.warn("pr.watch.run: could not initialize PersistentWakeSignalSink", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  return new CompositeWakeSignalSink(sinks);
 }
 
 // ---------------------------------------------------------------------------
@@ -386,14 +313,17 @@ export function registerPrWatchCommands(container?: AppContainerInterface): void
           );
         }
 
-        const { tokenProvider } = await buildTokenProviderFromConfig();
+        const { tokenProvider } = await buildTokenProviderFromConfig(
+          "pr.watch.run",
+          "pr.watch.run"
+        );
         const githubClient = makeProductionGithubPrClient(tokenProvider);
         const operatorNotify = new SystemOperatorNotify();
         // mt#1725: compose LoggingWakeSignalSink + PersistentWakeSignalSink so
         // fired watches route wake signals to the registering agent's session.
         // The persistent sink writes to wake_pending; enrichWakeResponse drains
         // it on the agent's next allowlisted tool call (pull-on-tool-call delivery).
-        const wakeSink = await buildCompositeWakeSink(container);
+        const wakeSink = await buildCompositeWakeSink(container, "pr.watch.run");
 
         // Resolve EventEmitter for system event emission (mt#2134).
         let eventEmitter: import("@minsky/domain/events/emitter").EventEmitter | undefined;

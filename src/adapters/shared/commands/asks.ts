@@ -59,13 +59,7 @@ import {
 import type { Ask, AskKind, AskState, AskOption, ContextRef } from "@minsky/domain/ask/types";
 import { reconcile, type ReconcileResult } from "@minsky/domain/ask/reconciler";
 import { getOpenIncidentAsks } from "@minsky/domain/ask/queries";
-import {
-  CompositeWakeSignalSink,
-  LoggingWakeSignalSink,
-  PersistentWakeSignalSink,
-  type WakeSignalSink,
-} from "@minsky/domain/ask/wake-on-respond";
-import { DrizzleWakePendingRepository } from "@minsky/domain/ask/wake-pending-repository";
+import {} from "@minsky/domain/ask/wake-on-respond";
 import {
   policyFirstRoute,
   buildPolicyClosedEvent,
@@ -93,6 +87,7 @@ import { dispatchPrincipalPage } from "@minsky/domain/ask/principal-page-dispatc
 import type { PrincipalPageDeps } from "@minsky/domain/ask/principal-page";
 import type { AskSeverity } from "@minsky/domain/ask/types";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { buildCompositeWakeSink } from "./watch-wiring";
 import { describeContainerPersistenceUnavailability } from "./persistence-unavailability";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 // ADR-021 project resolution for Asks — extracted by mt#4772 (see that module's
@@ -125,39 +120,6 @@ import { trySqlDatabase } from "./resolve-sql-database";
 // ---------------------------------------------------------------------------
 // Repository factory
 // ---------------------------------------------------------------------------
-
-/**
- * Build a `CompositeWakeSignalSink` for `reconcile()` that fans out wake events
- * to both the logging sink (operator stdout — mt#1481) and the persistent sink
- * (wake_pending table — mt#1661 v0). When the persistence provider is
- * unavailable, falls back to logging-only so reconcile keeps working.
- *
- * mt#1519 §5 / mt#1661 v0 — pull-on-tool-call delivery via wake-enrichment
- * middleware drains the persistent sink at subsequent MCP tool calls.
- */
-async function buildCompositeWakeSink(
-  container: AppContainerInterface | undefined
-): Promise<WakeSignalSink> {
-  const sinks: WakeSignalSink[] = [new LoggingWakeSignalSink()];
-
-  if (container?.has("persistence")) {
-    try {
-      const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-      if (persistenceProvider.getDatabaseConnection) {
-        const db = await persistenceProvider.getDatabaseConnection();
-        if (db) {
-          sinks.push(new PersistentWakeSignalSink(new DrizzleWakePendingRepository(db)));
-        }
-      }
-    } catch (err: unknown) {
-      log.warn("asks.reconcile: could not initialize PersistentWakeSignalSink", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  return new CompositeWakeSignalSink(sinks);
-}
 
 /**
  * Resolve the raw Postgres connection from the DI container's persistence
@@ -2209,7 +2171,7 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         // writes to the wake_pending table; the MCP wake-enrichment middleware
         // drains it on subsequent allowlisted tool calls (pull-on-tool-call
         // delivery — Class B in mt#1519's catalog).
-        const wakeSink = await buildCompositeWakeSink(container);
+        const wakeSink = await buildCompositeWakeSink(container, "asks.reconcile");
         return reconcile(repo, githubClient, operatorNotify, wakeSink);
       },
     })
@@ -2276,7 +2238,10 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
           // rather than to the activity stream. Until this existed, `asks.respond`
           // emitted the line above and nothing else — an agent mid-turn learned of its
           // own answer only when its turn ended and a new prompt fired mt#3564's hook.
-          await emitAnsweredAskWakeBestEffort(() => buildCompositeWakeSink(container), result.ask);
+          await emitAnsweredAskWakeBestEffort(
+            () => buildCompositeWakeSink(container, "asks.reconcile"),
+            result.ask
+          );
           return result;
         });
       },
