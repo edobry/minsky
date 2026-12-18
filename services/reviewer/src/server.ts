@@ -276,9 +276,10 @@ export function createApp(
   /**
    * Set true once gracefulShutdown has been invoked (mt#2799 Layer 1 drain
    * gate). Gates the /webhook route: new work is rejected with 503 while
-   * draining, so GitHub's automatic redelivery (or Railway's overlap
-   * routing to the newly-active deployment) picks it up instead of racing
-   * a process that is about to exit. In-flight reviews already tracked in
+   * draining rather than racing a process that is about to exit. GitHub does
+   * NOT redeliver a failed delivery on its own, so a rejected PR event is
+   * recovered by the open-PR sweeper (or Railway's overlap routing, when
+   * hosted there). In-flight reviews already tracked in
    * `inflight` are unaffected — they continue to completion (bounded by the
    * drain window in gracefulShutdown below).
    */
@@ -1253,10 +1254,12 @@ export function createApp(
       }
 
       if (request.method === "POST" && url.pathname === "/webhook") {
-        // mt#2799 Layer 1: reject new work once draining has started. Return
-        // 503 (not a hard connection close) so GitHub's delivery-retry logic
-        // treats this as a transient failure and redelivers — the newly
-        // active deployment (up during Railway's overlap window) picks it up.
+        // mt#2799 Layer 1: reject new work once draining has started. GitHub
+        // does not retry a failed delivery automatically; the 503 marks the
+        // delivery failed in the App's delivery log (where it can be
+        // redelivered by hand), and the open-PR sweeper re-reviews a PR whose
+        // HEAD has no review. Comment commands (/review, /resolve) rejected
+        // here are not recovered.
         if (draining) {
           log.info("webhook_rejected_draining", { event: "webhook_rejected_draining" });
           return new Response("service draining", { status: 503 });

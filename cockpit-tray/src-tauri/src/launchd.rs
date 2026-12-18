@@ -133,6 +133,32 @@ pub(crate) fn try_evict_legacy_launchd(port_holder: Option<u32>) -> bool {
     true
 }
 
+/// Remove a launchd job by label, if one is loaded (mt#5352).
+///
+/// Used for the reviewer's one-time cutover from its `launchctl submit` job to
+/// tray supervision. Unlike [`try_evict_legacy_launchd`] this needs no
+/// port-holder check: the label is the reviewer's own and nothing else uses it,
+/// so a loaded job by that name is always the competing supervisor.
+///
+/// `launchctl remove` returns before the job has stopped (`man launchctl`), so
+/// a `true` return means the removal was requested, not that the port is free.
+/// No `disable` follows: a `submit` job has no plist on disk, so nothing reloads
+/// it once removed.
+pub(crate) fn remove_launchd_job(label: &str) -> bool {
+    let loaded = Command::new("launchctl").args(["list", label]).output();
+    if !matches!(loaded, Ok(ref out) if out.status.success()) {
+        return false;
+    }
+    let removed = Command::new("launchctl").args(["remove", label]).status();
+    let ok = matches!(removed, Ok(s) if s.success());
+    if ok {
+        eprintln!("[tray] removed launchd job {label}: the tray supervises it now (mt#5352)");
+    } else {
+        eprintln!("[tray] launchctl remove {label} failed");
+    }
+    ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

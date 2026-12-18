@@ -51,6 +51,7 @@ fn display_name_for(id: DaemonId) -> &'static str {
     match id {
         DaemonId::Cockpit => crate::supervisor::COCKPIT_LABELS.display_name,
         DaemonId::Mcp => registry::MCP_LABELS.display_name,
+        DaemonId::Reviewer => registry::REVIEWER_LABELS.display_name,
     }
 }
 
@@ -780,6 +781,7 @@ mod tests {
     fn the_lifecycle_entry_names_are_pinned() {
         assert_eq!(display_name_for(DaemonId::Cockpit), "Cockpit daemon");
         assert_eq!(display_name_for(DaemonId::Mcp), "MCP daemon");
+        assert_eq!(display_name_for(DaemonId::Reviewer), "Reviewer daemon");
     }
 
     fn url(s: &str) -> tauri::Url {

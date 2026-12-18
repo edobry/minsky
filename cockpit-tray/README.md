@@ -234,6 +234,25 @@ keeps the daemon current:
   Only the menu click notifies: a source-change auto-restart would toast on every
   save, and the not-ready watchdog already raises its own alert.
 
+### The reviewer entry
+
+The **Reviewer daemon** entry runs the PR reviewer (`minsky-reviewer[bot]`) on
+port 3000: `bun scripts/local-start.ts` from `services/reviewer`, so the
+service's `.env.local` loads. It differs from the other two entries in three
+ways:
+
+- **Stop and Restart wait for in-flight reviews.** A review takes minutes and
+  runs a `claude` child in the reviewer's process group, which the generic stop
+  path would kill. So the tray first polls the reviewer's `/health` until
+  `inflightCount` is 0 (at most 290s, then it stops anyway), and only then runs
+  the normal stop. The wait runs off the supervisor loop, so the other daemons
+  stay supervised meanwhile. Quitting the tray does not wait.
+- **Nothing restarts it on a source change.** Only the menu, or a crash respawn,
+  restarts it; a restart is a deliberate act because it can interrupt a review.
+- **It replaces a launchd job.** Bringing the entry up removes the old
+  `local.minsky.reviewer` launchd job if it is loaded, so the two supervisors
+  never contend for the port.
+
 Operators running through the tray never need to manually `kill <pid>` or know that
 backend changes require a process restart — with one caveat: restart/stop of an
 **adopted** daemon (one the tray didn't spawn) infers the holder via `lsof`/`ps` and
@@ -244,9 +263,10 @@ killing a foreign listener, and manual intervention may be needed in that edge c
 ### Status-line labels
 
 There is one status line **per supervised daemon**, each prefixed with
-that daemon's own name — `Cockpit daemon: …` and `MCP daemon: …`. Both names
-carry the class word "daemon" so that an instruction like "the daemon entry →
-Restart" cannot send an operator to the wrong process.
+that daemon's own name — `Cockpit daemon: …`, `MCP daemon: …` and
+`Reviewer daemon: …`. Every name carries the class word "daemon" so that an
+instruction like "the daemon entry → Restart" cannot send an operator to the
+wrong process.
 
 The cockpit daemon's line shows one of:
 
