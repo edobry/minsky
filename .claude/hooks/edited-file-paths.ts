@@ -27,6 +27,7 @@
 // Pure: no fs, no spawn. The patch text is data — it is scanned line by line and never
 // evaluated.
 
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 export const BEGIN_PATCH_MARKER = "*** Begin Patch";
@@ -97,9 +98,11 @@ export interface EditPayload {
  *
  * Tolerates any shape: a missing or non-object `tool_input` yields `[]`, never a throw.
  */
-export function extractEditedFilePaths(payload: EditPayload): string[] {
-  const toolInput = asRecord(payload.tool_input) ?? {};
-  const toolResult = asRecord(payload.tool_result) ?? {};
+export function extractEditedFilePaths(payload: EditPayload | null | undefined): string[] {
+  const record = asRecord(payload);
+  if (!record) return [];
+  const toolInput = asRecord(record["tool_input"]) ?? {};
+  const toolResult = asRecord(record["tool_result"]) ?? {};
 
   const raw: string[] = [];
   const direct =
@@ -109,7 +112,7 @@ export function extractEditedFilePaths(payload: EditPayload): string[] {
   if (direct) raw.push(direct);
   for (const text of patchTextCandidates(toolInput)) raw.push(...extractPatchFilePaths(text));
 
-  const cwd = nonEmptyString(payload.cwd);
+  const cwd = nonEmptyString(record["cwd"]);
   const resolved: string[] = [];
   for (const filePath of raw) {
     const absolute = cwd && !path.isAbsolute(filePath) ? path.resolve(cwd, filePath) : filePath;
@@ -123,20 +126,47 @@ export function isTypeScriptPath(filePath: string): boolean {
   return /\.tsx?$/.test(filePath);
 }
 
+/** Default probe for {@link projectRootFor}: does `dir` hold a `tsconfig.json`? */
+export function hasTsconfig(dir: string): boolean {
+  return existsSync(path.join(dir, "tsconfig.json"));
+}
+
 /**
- * The project root to type-check for an edited file: the enclosing Minsky session workspace
- * (`<sessionsDir><uuid>`) when the file is in one, else `fallbackRoot`.
+ * The project root to type-check for an edited file:
+ *
+ *   1. the enclosing Minsky session workspace (`<sessionsDir><uuid>`) when the file is in one;
+ *   2. `fallbackRoot` (the harness project dir) when the file is inside it — nested tsconfigs
+ *      under it (e.g. `src/cockpit/web`) are deliberately NOT split out, because they carry no
+ *      `node_modules/.bin/tsgo` of their own and the edit check has always run from the top;
+ *   3. otherwise the nearest ancestor directory holding a `tsconfig.json` — a Codex patch can
+ *      touch files in a second, independently configured project, and that project needs its
+ *      own compiler run and its own Stop-hook tracking (PR #3978 R1);
+ *   4. `fallbackRoot` when no ancestor has a tsconfig.
+ *
+ * `hasConfig` is injectable so the walk is testable without a real filesystem.
  */
 export function projectRootFor(
   filePath: string,
   sessionsDir: string,
-  fallbackRoot: string
+  fallbackRoot: string,
+  hasConfig: (dir: string) => boolean = hasTsconfig
 ): string {
   if (filePath.startsWith(sessionsDir)) {
     const uuid = filePath.slice(sessionsDir.length).split("/")[0];
     return `${sessionsDir}${uuid}`;
   }
-  return fallbackRoot;
+  const fallback = path.resolve(fallbackRoot);
+  const absolute = path.resolve(fallback, filePath);
+  if (absolute === fallback || absolute.startsWith(`${fallback}${path.sep}`)) {
+    return fallbackRoot;
+  }
+  let dir = path.dirname(absolute);
+  while (true) {
+    if (hasConfig(dir)) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return fallbackRoot;
+    dir = parent;
+  }
 }
 
 /** Group edited files by project root, preserving first-seen order — one compiler run per root. */
@@ -154,6 +184,11 @@ export function groupByProjectRoot(
   return groups;
 }
 
+/** Total diagnostic lines shown for the edited files, split across the files that have errors. */
+const PREVIEW_LINE_BUDGET = 10;
+/** Floor on each affected file's share, so a many-file patch still shows every file's first errors. */
+const MIN_PREVIEW_LINES_PER_FILE = 2;
+
 /**
  * Turn one root's failing `tsgo --noEmit` output into the context line shown to the agent:
  * diagnostics in the edited files first, cascade errors elsewhere summarized as a count.
@@ -167,18 +202,34 @@ export function summarizeTypecheckOutput(
     filePath.startsWith(`${projectRoot}/`) ? filePath.slice(projectRoot.length + 1) : filePath
   );
   const allLines = output.split("\n");
-  const fileErrors = allLines.filter((line) => relPaths.some((rel) => line.startsWith(`${rel}(`)));
   const totalErrorCount = allLines.filter((line) => line.includes("): error TS")).length;
 
-  if (fileErrors.length === 0) {
+  // Bucket diagnostics per edited file so one noisy file cannot crowd another out of the
+  // preview (PR #3978 R1): each affected file gets its own share of the line budget, and any
+  // lines past that share are counted against the file by name.
+  const perFile = relPaths
+    .map((rel) => ({ rel, lines: allLines.filter((line) => line.startsWith(`${rel}(`)) }))
+    .filter((bucket) => bucket.lines.length > 0);
+  const fileErrorCount = perFile.reduce((sum, bucket) => sum + bucket.lines.length, 0);
+
+  if (perFile.length === 0) {
     return `TypeScript: ${totalErrorCount} error(s) in other files (cascade from ongoing edits, checked at turn end)`;
   }
   const heading =
     editedFiles.length > 1
       ? "TypeScript errors in edited files:"
       : "TypeScript errors in edited file:";
-  const preview = fileErrors.slice(0, 10).join("\n");
-  const cascadeCount = totalErrorCount - fileErrors.length;
+  const share = Math.max(
+    MIN_PREVIEW_LINES_PER_FILE,
+    Math.floor(PREVIEW_LINE_BUDGET / perFile.length)
+  );
+  const previewLines: string[] = [];
+  for (const { rel, lines } of perFile) {
+    previewLines.push(...lines.slice(0, share));
+    if (lines.length > share) previewLines.push(`(+ ${lines.length - share} more in ${rel})`);
+  }
+  const preview = previewLines.join("\n");
+  const cascadeCount = totalErrorCount - fileErrorCount;
   return cascadeCount > 0
     ? `${heading}\n${preview}\n(+ ${cascadeCount} cascade error(s) in other files)`
     : `${heading}\n${preview}`;

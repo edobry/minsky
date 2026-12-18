@@ -41,6 +41,11 @@ try {
   // informational only — failing loudly here would surface as a hook error on every edit.
   process.exit(0);
 }
+// Valid JSON that is not an object (`null`, a number, an array) is just as malformed: it
+// parses, so the catch above never sees it, and reading a field off it would throw (R1).
+if (input === null || typeof input !== "object" || Array.isArray(input)) {
+  process.exit(0);
+}
 
 // Only run for TypeScript files. A documentation-only edit stops here, before any spawn.
 const tsFiles = extractEditedFilePaths(input).filter(isTypeScriptPath);
@@ -51,10 +56,10 @@ if (tsFiles.length === 0) {
 const sessionId = input.session_id ?? "default";
 const agentId = input.agent_id;
 
-// Determine the right project root to run tsgo from.
-// If the file is in a Minsky session dir, use that session's root.
-// Otherwise, use the main project dir — CLAUDE_PROJECT_DIR under Claude Code, the payload's
-// cwd under a harness that does not set it (Codex).
+// Determine the right project root to run tsgo from, per file (see `projectRootFor`):
+// a Minsky session dir → that session's root; inside the main project dir → that dir
+// (CLAUDE_PROJECT_DIR under Claude Code, the payload's cwd under Codex, which does not set
+// it); anywhere else → the nearest ancestor with a tsconfig.json.
 const sessionsDir = `${os.homedir()}/.local/state/minsky/sessions/`;
 const fallbackRoot =
   process.env.CLAUDE_PROJECT_DIR ??

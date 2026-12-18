@@ -83,18 +83,23 @@ function trackedRoots(): string[] {
   return readFileSync(stateFile, "utf-8").split("\n").filter(Boolean);
 }
 
-beforeEach(() => {
-  projectDir = mkdtempSync(join(tmpdir(), "minsky-mt5423-"));
-  sessionId = `mt5423-${projectDir.split("-").pop()}`;
-  stateFile = typecheckRootsStateFile(sessionId, undefined);
+/** A minimal strict TypeScript project whose tsgo resolves through the repo's node_modules. */
+function scaffoldProject(dir: string): void {
   writeFileSync(
-    join(projectDir, "tsconfig.json"),
+    join(dir, "tsconfig.json"),
     JSON.stringify({
       compilerOptions: { strict: true, noEmit: true, types: [], jsx: "preserve" },
       include: ["*.ts", "*.tsx"],
     })
   );
-  symlinkSync(REPO_NODE_MODULES, join(projectDir, "node_modules"));
+  symlinkSync(REPO_NODE_MODULES, join(dir, "node_modules"));
+}
+
+beforeEach(() => {
+  projectDir = mkdtempSync(join(tmpdir(), "minsky-mt5423-"));
+  sessionId = `mt5423-${projectDir.split("-").pop()}`;
+  stateFile = typecheckRootsStateFile(sessionId, undefined);
+  scaffoldProject(projectDir);
 });
 
 afterEach(() => {
@@ -185,9 +190,50 @@ describe("typecheck-on-edit — Codex apply_patch (mt#5423)", () => {
   });
 });
 
+describe("typecheck-on-edit — a patch across two independent projects (PR #3978 R1)", () => {
+  let otherDir: string;
+  beforeEach(() => {
+    otherDir = mkdtempSync(join(tmpdir(), "minsky-mt5423-other-"));
+    scaffoldProject(otherDir);
+  });
+  afterEach(() => {
+    rmSync(otherDir, { recursive: true, force: true });
+  });
+
+  test("each project is tracked and checked, and each file's error is reported", async () => {
+    writeFileSync(join(projectDir, "example.ts"), BAD);
+    writeFileSync(join(otherDir, "other.ts"), 'export const n: number = "x";\n');
+    const patch = [
+      "*** Begin Patch",
+      "*** Update File: example.ts",
+      "@@",
+      "-export const count: number = 0;",
+      `+${BAD.trim()}`,
+      `*** Update File: ${join(otherDir, "other.ts")}`,
+      "@@",
+      "-export const n: number = 0;",
+      '+export const n: number = "x";',
+      "*** End Patch",
+    ].join("\n");
+    const result = await runHook(JSON.stringify(codexPayload(patch)));
+
+    expect(result.exitCode).toBe(0);
+    expect(trackedRoots()).toEqual([projectDir, otherDir]);
+    expect(result.context).toContain("example.ts(");
+    expect(result.context).toContain("other.ts(");
+  });
+});
+
 describe("typecheck-on-edit — malformed input (mt#5423)", () => {
   test("non-JSON stdin exits 0 without output or tracking", async () => {
     const result = await runHook("not json {");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("");
+    expect(existsSync(stateFile)).toBe(false);
+  });
+
+  test("valid JSON null exits 0 without output or tracking", async () => {
+    const result = await runHook("null");
     expect(result.exitCode).toBe(0);
     expect(result.stdout.trim()).toBe("");
     expect(existsSync(stateFile)).toBe(false);

@@ -96,6 +96,7 @@ describe("extractEditedFilePaths", () => {
   test("malformed payloads yield [] instead of throwing", () => {
     expect(extractEditedFilePaths({})).toEqual([]);
     expect(extractEditedFilePaths({ tool_input: null })).toEqual([]);
+    expect(extractEditedFilePaths(null)).toEqual([]);
     expect(extractEditedFilePaths({ tool_input: "string" })).toEqual([]);
     expect(extractEditedFilePaths({ tool_input: { command: 42 } })).toEqual([]);
   });
@@ -118,14 +119,43 @@ describe("isTypeScriptPath", () => {
 describe("projectRootFor / groupByProjectRoot", () => {
   const sessions = "/home/u/.local/state/minsky/sessions/";
 
-  test("a session file roots at its session workspace; others at the fallback", () => {
-    expect(projectRootFor(`${sessions}abc/src/a.ts`, sessions, CWD)).toBe(`${sessions}abc`);
-    expect(projectRootFor("/elsewhere/a.ts", sessions, CWD)).toBe(CWD);
+  const noConfig = () => false;
+  const configAt =
+    (...dirs: string[]) =>
+    (dir: string) =>
+      dirs.includes(dir);
+
+  test("a session file roots at its session workspace", () => {
+    expect(projectRootFor(`${sessions}abc/src/a.ts`, sessions, CWD, noConfig)).toBe(
+      `${sessions}abc`
+    );
+  });
+
+  test("a file inside the fallback root stays there, even under a nested tsconfig", () => {
+    const nested = configAt(`${CWD}/src/web`);
+    expect(projectRootFor(`${CWD}/src/web/a.tsx`, sessions, CWD, nested)).toBe(CWD);
+  });
+
+  test("a file outside the fallback roots at its nearest tsconfig ancestor", () => {
+    const probe = configAt("/work/other", "/work");
+    expect(projectRootFor("/work/other/src/b.ts", sessions, CWD, probe)).toBe("/work/other");
+  });
+
+  test("a file outside the fallback with no tsconfig ancestor falls back", () => {
+    expect(projectRootFor("/elsewhere/a.ts", sessions, CWD, noConfig)).toBe(CWD);
+  });
+
+  test("two independently configured projects become two groups — two compiler runs", () => {
+    const probe = configAt("/work/other");
+    const files = [`${CWD}/a.ts`, "/work/other/b.ts", "/work/other/c.ts"];
+    const groups = groupByProjectRoot(files, (f) => projectRootFor(f, sessions, CWD, probe));
+    expect([...groups.keys()]).toEqual([CWD, "/work/other"]);
+    expect(groups.get("/work/other")).toEqual(["/work/other/b.ts", "/work/other/c.ts"]);
   });
 
   test("files sharing a root collapse to one group — one compiler run", () => {
     const files = [`${CWD}/a.ts`, `${CWD}/b.tsx`, `${sessions}s1/c.ts`];
-    const groups = groupByProjectRoot(files, (f) => projectRootFor(f, sessions, CWD));
+    const groups = groupByProjectRoot(files, (f) => projectRootFor(f, sessions, CWD, noConfig));
     expect([...groups.keys()]).toEqual([CWD, `${sessions}s1`]);
     expect(groups.get(CWD)).toEqual([`${CWD}/a.ts`, `${CWD}/b.tsx`]);
   });
@@ -152,6 +182,22 @@ describe("summarizeTypecheckOutput", () => {
     expect(summary).toContain("a.ts(1,14)");
     expect(summary).toContain("b.tsx(2,1)");
     expect(summary).toContain("(+ 1 cascade error(s) in other files)");
+  });
+
+  test("a noisy file cannot crowd another edited file out of the preview", () => {
+    const noisy = Array.from(
+      { length: 15 },
+      (_, i) => `a.ts(${i + 1},1): error TS2322: Type 'string' is not assignable to type 'number'.`
+    );
+    const quiet = "b.tsx(9,1): error TS2304: Cannot find name 'y'.";
+    const summary = summarizeTypecheckOutput([...noisy, quiet].join("\n"), CWD, [
+      `${CWD}/a.ts`,
+      `${CWD}/b.tsx`,
+    ]);
+    expect(summary).toContain(quiet);
+    expect(summary).toContain("a.ts(5,1)");
+    expect(summary).not.toContain("a.ts(6,1)");
+    expect(summary).toContain("(+ 10 more in a.ts)");
   });
 
   test("no diagnostics in edited files: cascade-only summary", () => {
