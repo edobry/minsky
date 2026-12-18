@@ -374,7 +374,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
 
 test("loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)", async () => {
   const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
-  expect(hints["reviewer"]).toContain("launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer");
+  expect(hints["reviewer"]).toContain("Reviewer daemon → Restart");
   // minsky-mcp is the local daemon too (mt#5336), restarted with its own command.
   expect(hints["minsky-mcp"]).toContain("minsky mcp restart --execute");
 });

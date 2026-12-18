@@ -41,6 +41,10 @@ pub(crate) mod daemon_core;
 /// per-daemon policy, and `registry` is the data both are driven by.
 pub(crate) mod registry;
 
+/// The reviewer's stop gate (mt#5352): a reviewer stop waits for its in-flight
+/// reviews before the generic stop path runs.
+pub(crate) mod reviewer_gate;
+
 pub(crate) use registry::DaemonId;
 
 // Only what the cockpit policy layer actually calls. `should_takeover_adopted`,
@@ -55,6 +59,7 @@ pub(crate) use registry::DaemonId;
 // `resolve_program`, `open_log`, `teardown` and `SpawnedPgid` all keep working
 // at their old paths.
 use daemon_core::daemon_labels;
+use reviewer_gate::{wait_for_reviewer_idle, GateOutcome, GatedOp, IdleGate};
 
 pub(crate) use daemon_core::{
     breaches_ceiling, classify_exit, daemon_memory_bytes, daemon_start_time, decide_action,
@@ -251,6 +256,11 @@ pub(crate) enum SupervisorCmd {
     /// source watcher — but carries the id like its siblings so the turn-active
     /// gate stays one mechanism if a future entry ever needs it.
     AutoRestart(DaemonId),
+    /// The reviewer's idle gate (mt#5352) has let a deferred stop or restart
+    /// through. Sent by the gate's background task with the generation it was
+    /// started for; the operation is read from the entry's `idle_gate`, so the
+    /// latest request wins and a waiter orphaned by a Start releases nothing.
+    IdleGateCleared(DaemonId, u64),
     Shutdown,
     /// A cockpit-web source file changed at runtime — rebuild the bundle
     /// without disturbing the running daemon (mt#2297).
@@ -389,6 +399,28 @@ pub(crate) struct Sup {
     /// it is a tray-UI concern: the daemon-agnostic core has no notion of an
     /// operator, and mt#3990's split is what keeps it from acquiring one.
     pub(crate) pending_operator_restart: Option<u32>,
+    /// A stop or restart waiting on the reviewer's idle gate (mt#5352). Only
+    /// the reviewer entry ever requests one.
+    pub(crate) idle_gate: IdleGate,
+    /// The operator stopped this daemon and has not started it since. While
+    /// set, the no-child poll arm leaves the port alone instead of taking it
+    /// over: a Stop that the watchdog undoes five seconds later is not a Stop.
+    pub(crate) held_stopped: bool,
+    /// The reviewer's launchd job could not be confirmed gone at bring-up
+    /// (mt#5352), so launchd may still own the process on this port. Every
+    /// lifecycle path leaves the entry alone while set; only Start, or the
+    /// menu's Restart, retries the cutover.
+    pub(crate) cutover_blocked: bool,
+    /// The reviewer's launchd job has been confirmed absent once (mt#5352).
+    /// The cutover is one-time: a later Start of an entry the tray already
+    /// owns does not re-run it, so a transient `launchctl` failure then cannot
+    /// strip supervision from a reviewer the tray is running.
+    pub(crate) cutover_done: bool,
+    /// The operator's last Stop could not free the port, even after SIGKILL
+    /// escalation. Kept until the port frees or the operator starts or
+    /// restarts the daemon, so the next poll reports the failed Stop instead
+    /// of relabelling a survivor "running".
+    pub(crate) stop_failed: bool,
 }
 
 /// The per-daemon policy layer (mt#3815).
@@ -404,6 +436,10 @@ pub(crate) enum DaemonPolicy {
     /// the generic core and nothing else — which is the property mt#3990's
     /// extraction claimed and this variant demonstrates.
     Mcp,
+    /// The reviewer (mt#5352) carries no policy STATE either. What sets it apart
+    /// is behavior: a stop or restart waits for its in-flight reviews first
+    /// (`reviewer_gate`), and nothing restarts it on a source change.
+    Reviewer,
 }
 
 /// The four fields that mean nothing for any daemon but the cockpit. They were
@@ -429,6 +465,11 @@ impl Sup {
             daemon,
             policy,
             pending_operator_restart: None,
+            idle_gate: IdleGate::default(),
+            held_stopped: false,
+            cutover_blocked: false,
+            cutover_done: false,
+            stop_failed: false,
         }
     }
 
@@ -440,7 +481,7 @@ impl Sup {
     pub(crate) fn cockpit_mut(&mut self) -> Option<&mut CockpitPolicy> {
         match &mut self.policy {
             DaemonPolicy::Cockpit(p) => Some(p),
-            DaemonPolicy::Mcp => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer => None,
         }
     }
 
@@ -449,7 +490,7 @@ impl Sup {
     fn source_mtime(&self) -> Option<SystemTime> {
         match &self.policy {
             DaemonPolicy::Cockpit(p) => p.daemon_source_mtime,
-            DaemonPolicy::Mcp => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer => None,
         }
     }
 
@@ -550,6 +591,25 @@ fn spawn_plan(
             registry::MCP_STDERR_LOG,
             &registry::MCP_SPAWN_ENV,
         ),
+        DaemonId::Reviewer => (
+            registry::reviewer_spawn_args(),
+            registry::REVIEWER_STDOUT_LOG,
+            registry::REVIEWER_STDERR_LOG,
+            // local-start.ts resolves its own credentials and `.env.local`
+            // loads from the working directory (see `spawn_cwd`); only the port
+            // is pinned, so the child serves the port this entry probes.
+            &registry::REVIEWER_SPAWN_ENV,
+        ),
+    }
+}
+
+/// Where this entry's daemon runs. The repo root for the cockpit and the MCP
+/// daemon; the reviewer's package directory for the reviewer, because Bun loads
+/// `.env.local` from the working directory and the reviewer's lives there.
+fn spawn_cwd(id: DaemonId, repo_root: &Path) -> PathBuf {
+    match id {
+        DaemonId::Reviewer => repo_root.join(registry::REVIEWER_SUBDIR),
+        DaemonId::Cockpit | DaemonId::Mcp => repo_root.to_path_buf(),
     }
 }
 
@@ -606,10 +666,11 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
         }
     }
     let (args, stdout_log, stderr_log, extra_env) = spawn_plan(sup);
+    let cwd = spawn_cwd(sup.id, &repo_root);
     match spawn_daemon(&DaemonSpawnSpec {
         program: &bun,
         args: &args,
-        cwd: &repo_root,
+        cwd: &cwd,
         path_env: path,
         stdout_log,
         stderr_log,
@@ -810,6 +871,16 @@ fn build_registry() -> Vec<Sup> {
                 ),
                 DaemonPolicy::Mcp,
             ),
+            DaemonId::Reviewer => Sup::new(
+                id,
+                SupervisedDaemon::new(
+                    registry::REVIEWER_LABELS,
+                    registry::REVIEWER_PORT,
+                    registry::REVIEWER_HEALTH_PATH,
+                    registry::REVIEWER_SERVICE,
+                ),
+                DaemonPolicy::Reviewer,
+            ),
         })
         .collect()
 }
@@ -871,6 +942,35 @@ async fn bring_up(
     path: &str,
     client: &reqwest::Client,
 ) {
+    // mt#5352 cutover: the reviewer ran as the launchd job
+    // `local.minsky.reviewer` before this entry existed. Two supervisors on
+    // one port would each restart what the other stops, so the job is removed,
+    // and its absence confirmed, before the first adopt-or-spawn decision. If
+    // launchd may still own the reviewer the tray takes NO ownership: adopting
+    // it would leave a tray Restart racing launchd's keep-alive.
+    //
+    // Once the job is gone, a server it started may still be draining (launchd
+    // kills its wrapper after the job's exit timeout, not the server). Adopting
+    // that server below is safe, since nothing else supervises it any more, and
+    // the poll loop respawns it once it exits.
+    if sup.id == DaemonId::Reviewer && !sup.cutover_done {
+        match crate::launchd::remove_launchd_job(registry::REVIEWER_LAUNCHD_LABEL) {
+            crate::launchd::LaunchdRemoval::Absent => {
+                sup.cutover_blocked = false;
+                sup.cutover_done = true;
+            }
+            crate::launchd::LaunchdRemoval::Removed => {
+                sup.cutover_blocked = false;
+                sup.cutover_done = true;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            crate::launchd::LaunchdRemoval::Failed => {
+                sup.cutover_blocked = true;
+                report_cutover_blocked(app, sup);
+                return;
+            }
+        }
+    }
     let port = sup.daemon.port;
     match decide_action(entry_is_ours(client, sup).await, port_in_use(port)) {
         DaemonAction::Adopt => adopt_running(app, sup, spawned, path).await,
@@ -918,7 +1018,28 @@ async fn stop_entry(
     let port = sup.daemon.port;
     let had_child = sup.daemon.child.is_some();
     let h = entry_is_ours(client, sup).await;
-    do_stop(sup, spawned, path, h);
+    if had_child || h {
+        // Ours: stop it and confirm the port actually freed, escalating to
+        // SIGKILL if the polite stop did not take (mt#4800). Without the
+        // confirmation a reviewer server still draining after its wrapper was
+        // killed would keep answering /health, and the next poll would report
+        // it running again (mt#5352, PR #3971 R3).
+        if !stop_and_release_port(sup, spawned, path, h).await {
+            eprintln!(
+                "[cockpit-tray] {} stop: port {port} still held after escalation",
+                sup.daemon.labels.display_name
+            );
+            // Not stopped, whatever was signalled: say so rather than report
+            // a Stop that did not happen.
+            sup.stop_failed = true;
+            let label = failure_label(sup, &format!("stop failed: port {port} still held"));
+            set_status(app, sup, &label);
+            clear_uptime(app, sup);
+            return;
+        }
+    } else {
+        do_stop(sup, spawned, path, h);
+    }
     if !had_child && !h && port_in_use(port) {
         // A foreign process owns the port — we didn't (and won't) kill it.
         report_conflict(app, sup, path);
@@ -955,6 +1076,148 @@ async fn restart_entry(
         report_conflict(app, sup, path);
         clear_uptime(app, sup);
     }
+}
+
+/// A lifecycle action, as far as the operator-intent and cutover holds care.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifecycle {
+    /// The menu's Stop.
+    Stop,
+    /// A restart with no operator behind it: a source-change auto-restart, a
+    /// port-conflict retry.
+    Restart,
+    /// The menu's Restart.
+    OperatorRestart,
+    /// Quitting the tray.
+    Shutdown,
+    /// A poll tick.
+    Poll,
+    /// Our child exited and the supervisor would decide whether to respawn.
+    ChildExit,
+    /// No child of ours and the supervisor would take the port over.
+    NoChildTakeover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Proceed,
+    Ignore,
+    /// Bring the entry up again, which retries the launchd cutover.
+    RetryCutover,
+}
+
+/// Whether a lifecycle action may run, given the two holds on an entry. Pure,
+/// so every transition is testable without a tray.
+///
+/// - A blocked cutover (mt#5352) means launchd may still own the process, so
+///   nothing acts on it: not a Stop, not a restart, not a quit, not a poll.
+///   The menu's Restart retries the cutover instead (as Start does).
+/// - An operator Stop holds until the operator starts or restarts the daemon:
+///   automatic restarts, child exits and the no-child takeover all leave it
+///   down.
+fn lifecycle_verdict(action: Lifecycle, sup: &Sup) -> Verdict {
+    verdict_for(action, sup.held_stopped, sup.cutover_blocked)
+}
+
+fn verdict_for(action: Lifecycle, held_stopped: bool, cutover_blocked: bool) -> Verdict {
+    if cutover_blocked {
+        return match action {
+            Lifecycle::OperatorRestart => Verdict::RetryCutover,
+            _ => Verdict::Ignore,
+        };
+    }
+    if held_stopped {
+        return match action {
+            Lifecycle::Restart | Lifecycle::ChildExit | Lifecycle::NoChildTakeover => {
+                Verdict::Ignore
+            }
+            Lifecycle::Stop
+            | Lifecycle::OperatorRestart
+            | Lifecycle::Shutdown
+            | Lifecycle::Poll => Verdict::Proceed,
+        };
+    }
+    Verdict::Proceed
+}
+
+/// Whether a Stop that could not free its port is still the state to report:
+/// only while the operator's Stop holds and something still holds the port.
+/// Pure, so the transition is testable without a tray.
+fn failed_stop_still_holds(held_stopped: bool, port_held: bool) -> bool {
+    held_stopped && port_held
+}
+
+fn report_cutover_blocked(app: &AppHandle, sup: &mut Sup) {
+    let label = failure_label(sup, "launchd job still loaded (see logs)");
+    set_status(app, sup, &label);
+    clear_uptime(app, sup);
+}
+
+/// The tray menu's Restart: [`restart_entry`] plus the outcome notification
+/// (mt#4233).
+async fn operator_restart_entry(
+    app: &AppHandle,
+    sup: &mut Sup,
+    spawned: &SpawnedPgids,
+    path: &str,
+    client: &reqwest::Client,
+) {
+    restart_entry(app, sup, spawned, path, client).await;
+    if sup.daemon.child.is_some() {
+        // Spawned — which is NOT the same as serving (PR #3398 R1). Hand the
+        // verdict to the poll loop, which already asks the only question that
+        // settles it.
+        sup.pending_operator_restart = Some(OPERATOR_RESTART_CONFIRM_POLLS);
+    } else {
+        // Refused over a foreign listener, or the spawn never started. Already
+        // settled — do not make the operator wait out the confirm window for an
+        // answer we have.
+        notify_operator_restart(app, sup, false);
+    }
+}
+
+/// Defer a reviewer stop or restart until its in-flight reviews finish
+/// (mt#5352). Returns `true` when the operation was deferred, in which case the
+/// caller does nothing now and `IdleGateCleared` performs it later.
+///
+/// Every other entry returns `false` immediately and stops as before.
+///
+/// A second request while a wait is running replaces the pending operation
+/// rather than starting a second wait, so the operator's latest click is the
+/// one that runs.
+fn defer_behind_idle_gate(
+    app: &AppHandle,
+    sup: &mut Sup,
+    op: GatedOp,
+    client: &reqwest::Client,
+) -> bool {
+    if !matches!(sup.policy, DaemonPolicy::Reviewer) {
+        return false;
+    }
+    let Some(generation) = sup.idle_gate.request(op) else {
+        // A waiter is already running; it will release `op`.
+        return true;
+    };
+    let Some(handle) = app.try_state::<SupervisorHandle>() else {
+        // No channel to report back on: stop now rather than never.
+        sup.idle_gate.abandon();
+        return false;
+    };
+    let tx = handle.0.clone();
+    let client = client.clone();
+    let id = sup.id;
+    let port = sup.daemon.port;
+    let name = sup.daemon.labels.display_name;
+    tokio::spawn(async move {
+        let outcome = wait_for_reviewer_idle(&client, port).await;
+        if outcome == GateOutcome::CeilingReached {
+            eprintln!(
+                "[cockpit-tray] {name}: reviews still in flight after the idle ceiling — stopping anyway"
+            );
+        }
+        let _ = tx.send(SupervisorCmd::IdleGateCleared(id, generation));
+    });
+    true
 }
 
 /// What the supervisor does after one of its own children exits, per
@@ -1229,6 +1492,10 @@ fn readiness_from_body(policy: &DaemonPolicy, body: Option<&serde_json::Value>) 
                 None => Readiness::Abstain,
             }
         }
+        // The reviewer's health body carries no readiness field: a reviewer
+        // that cannot reach its database fails its reviews loudly rather than
+        // reporting not-ready, so there is nothing here to count.
+        DaemonPolicy::Reviewer => Readiness::Abstain,
     }
 }
 
@@ -1271,7 +1538,19 @@ async fn poll_entry(
     path: &str,
     client: &reqwest::Client,
 ) {
+    if lifecycle_verdict(Lifecycle::Poll, sup) == Verdict::Ignore {
+        report_cutover_blocked(app, sup);
+        return;
+    }
     let port = sup.daemon.port;
+    if sup.stop_failed {
+        if failed_stop_still_holds(sup.held_stopped, port_in_use(port)) {
+            let label = failure_label(sup, &format!("stop failed: port {port} still held"));
+            set_status(app, sup, &label);
+            return;
+        }
+        sup.stop_failed = false;
+    }
     let probe = probe_health(client, port, sup.daemon.health_path).await;
     let ours = probe.is_ours(sup.daemon.expected_service);
     let poll_now = Instant::now();
@@ -1468,6 +1747,13 @@ async fn poll_entry(
             // deciding what its exit MEANT.
             sup.daemon.child = None;
             let _ = take_spawned(spawned, sup.id.slug());
+            if lifecycle_verdict(Lifecycle::ChildExit, sup) == Verdict::Ignore {
+                // Stopped on purpose while the child was still winding down.
+                let stopped = sup.daemon.labels.stopped;
+                set_status(app, sup, stopped);
+                clear_uptime(app, sup);
+                return;
+            }
             // The discriminator (mt#3814): re-probe rather than match a log
             // line. An exit-0 that lost a benign bind race leaves an incumbent
             // of ours serving; an exit-0 self-termination leaves nothing.
@@ -1515,6 +1801,12 @@ async fn poll_entry(
             // The counters and the labels both come off the core's record
             // (mt#3990). `labels` is copied out first because the effect
             // closure below needs its own `&mut sup` borrow.
+            if lifecycle_verdict(Lifecycle::NoChildTakeover, sup) == Verdict::Ignore {
+                // Stopped on purpose: nothing to take over or respawn.
+                let stopped = sup.daemon.labels.stopped;
+                set_status(app, sup, stopped);
+                return;
+            }
             let labels = sup.daemon.labels;
             let mut counters = NoChildCounters::take_from(&mut sup.daemon);
             handle_health_down_no_child(
@@ -1593,6 +1885,11 @@ fn run_supervisor(
                 cmd = rx.recv() => match cmd {
                     Some(SupervisorCmd::Start(id)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
+                            // A Start after a gated Stop answers it: the gate's
+                            // eventual clear then finds nothing to do.
+                            sup.idle_gate.cancel();
+                            sup.held_stopped = false;
+                            sup.stop_failed = false;
                             bring_up(&app, sup, &spawned, &path, &client).await;
                         }
                     }
@@ -1603,12 +1900,21 @@ fn run_supervisor(
                             // without this they would get "Could not restart"
                             // for a daemon they deliberately stopped.
                             sup.pending_operator_restart = None;
-                            stop_entry(&app, sup, &spawned, &path, &client).await;
+                            if lifecycle_verdict(Lifecycle::Stop, sup) == Verdict::Proceed {
+                                sup.held_stopped = true;
+                                if !defer_behind_idle_gate(&app, sup, GatedOp::Stop, &client) {
+                                    stop_entry(&app, sup, &spawned, &path, &client).await;
+                                }
+                            }
                         }
                     }
                     Some(SupervisorCmd::Restart(id)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
-                            restart_entry(&app, sup, &spawned, &path, &client).await;
+                            if lifecycle_verdict(Lifecycle::Restart, sup) == Verdict::Proceed
+                                && !defer_behind_idle_gate(&app, sup, GatedOp::Restart, &client)
+                            {
+                                restart_entry(&app, sup, &spawned, &path, &client).await;
+                            }
                         }
                     }
                     // The operator clicked Restart on this daemon's submenu.
@@ -1619,20 +1925,50 @@ fn run_supervisor(
                     // (mt#4233).
                     Some(SupervisorCmd::OperatorRestart(id)) => {
                         if let Some(sup) = entry_mut(&mut entries, id) {
-                            restart_entry(&app, sup, &spawned, &path, &client).await;
-                            if sup.daemon.child.is_some() {
-                                // Spawned — which is NOT the same as serving
-                                // (PR #3398 R1). Hand the verdict to the poll
-                                // loop, which already asks the only question
-                                // that settles it.
-                                sup.pending_operator_restart =
-                                    Some(OPERATOR_RESTART_CONFIRM_POLLS);
-                            } else {
-                                // Refused over a foreign listener, or the spawn
-                                // never started. Already settled — do not make
-                                // the operator wait out the confirm window for
-                                // an answer we have.
-                                notify_operator_restart(&app, sup, false);
+                            match lifecycle_verdict(Lifecycle::OperatorRestart, sup) {
+                                Verdict::RetryCutover => {
+                                    sup.held_stopped = false;
+                                    sup.stop_failed = false;
+                                    bring_up(&app, sup, &spawned, &path, &client).await;
+                                }
+                                Verdict::Ignore => {}
+                                Verdict::Proceed => {
+                                    sup.held_stopped = false;
+                                    sup.stop_failed = false;
+                                    if !defer_behind_idle_gate(
+                                        &app,
+                                        sup,
+                                        GatedOp::OperatorRestart,
+                                        &client,
+                                    ) {
+                                        operator_restart_entry(
+                                            &app, sup, &spawned, &path, &client,
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(SupervisorCmd::IdleGateCleared(id, generation)) => {
+                        if let Some(sup) = entry_mut(&mut entries, id) {
+                            let released = sup.idle_gate.release(generation);
+                            if sup.cutover_blocked {
+                                continue;
+                            }
+                            match released {
+                                Some(GatedOp::Stop) => {
+                                    stop_entry(&app, sup, &spawned, &path, &client).await;
+                                }
+                                Some(GatedOp::Restart) => {
+                                    restart_entry(&app, sup, &spawned, &path, &client).await;
+                                }
+                                Some(GatedOp::OperatorRestart) => {
+                                    operator_restart_entry(&app, sup, &spawned, &path, &client)
+                                        .await;
+                                }
+                                // Orphaned by a Start in the meantime.
+                                None => {}
                             }
                         }
                     }
@@ -1723,6 +2059,9 @@ fn run_supervisor(
                         // process group inside do_stop) or our health-confirmed
                         // adopted daemon. (mt#2305; PR #1558 reviewer R3.)
                         for sup in entries.iter_mut() {
+                            if lifecycle_verdict(Lifecycle::Shutdown, sup) != Verdict::Proceed {
+                                continue;
+                            }
                             let h = entry_is_ours(&client, sup).await;
                             do_stop(sup, &spawned, &path, h);
                         }
@@ -2622,6 +2961,85 @@ mod tests {
     /// The policy split is the load-bearing half of mt#3990's extraction: the
     /// cockpit carries build/source/db state and the MCP entry carries none.
     #[test]
+    fn an_operator_stop_survives_every_automatic_path() {
+        for action in [
+            Lifecycle::Restart,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            assert_eq!(
+                verdict_for(action, true, false),
+                Verdict::Ignore,
+                "{action:?}"
+            );
+        }
+        assert_eq!(
+            verdict_for(Lifecycle::OperatorRestart, true, false),
+            Verdict::Proceed
+        );
+        assert_eq!(
+            verdict_for(Lifecycle::Shutdown, true, false),
+            Verdict::Proceed
+        );
+    }
+
+    #[test]
+    fn a_blocked_cutover_stops_every_action_but_a_retry() {
+        for action in [
+            Lifecycle::Stop,
+            Lifecycle::Restart,
+            Lifecycle::Shutdown,
+            Lifecycle::Poll,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            for held in [false, true] {
+                assert_eq!(
+                    verdict_for(action, held, true),
+                    Verdict::Ignore,
+                    "{action:?}"
+                );
+            }
+        }
+        assert_eq!(
+            verdict_for(Lifecycle::OperatorRestart, false, true),
+            Verdict::RetryCutover
+        );
+    }
+
+    #[test]
+    fn a_failed_stop_is_reported_until_the_port_frees_or_the_operator_acts() {
+        assert!(failed_stop_still_holds(true, true));
+        assert!(
+            !failed_stop_still_holds(true, false),
+            "the port freed later"
+        );
+        assert!(
+            !failed_stop_still_holds(false, true),
+            "Start or Restart cleared the hold"
+        );
+    }
+
+    #[test]
+    fn with_no_hold_every_action_proceeds() {
+        for action in [
+            Lifecycle::Stop,
+            Lifecycle::Restart,
+            Lifecycle::OperatorRestart,
+            Lifecycle::Shutdown,
+            Lifecycle::Poll,
+            Lifecycle::ChildExit,
+            Lifecycle::NoChildTakeover,
+        ] {
+            assert_eq!(
+                verdict_for(action, false, false),
+                Verdict::Proceed,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_the_cockpit_entry_carries_cockpit_policy() {
         let mut entries = build_registry();
         for entry in entries.iter_mut() {
@@ -2630,7 +3048,7 @@ mod tests {
                     entry.cockpit_mut().is_some(),
                     "the cockpit entry owns the bundle/source/db state"
                 ),
-                DaemonId::Mcp => assert!(
+                DaemonId::Mcp | DaemonId::Reviewer => assert!(
                     entry.cockpit_mut().is_none(),
                     "a second daemon must not inherit a build label or a db counter"
                 ),

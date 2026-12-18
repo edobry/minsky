@@ -43,6 +43,7 @@ import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-tran
 import { agentTranscriptAttachmentsTable } from "@minsky/domain/storage/schemas/agent-transcript-attachments-schema";
 import { log } from "../src/utils/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors";
+import { bootstrapDb } from "./lib/backfill-common";
 
 async function backfillSession(
   db: import("drizzle-orm/postgres-js").PostgresJsDatabase,
@@ -102,43 +103,8 @@ async function main() {
   // time when the Postgres config isn't available locally.
   let db: import("drizzle-orm/postgres-js").PostgresJsDatabase;
   try {
-    // Reuse the project's canonical DB-init path (mirrors the sibling
-    // backfill-*-short-ids.ts scripts' bootstrapDb() convention) rather than
-    // a bare dynamic import, so top-level imports don't fail in dry-run /
-    // env-missing scenarios.
-    const { initializeConfiguration, CustomConfigFactory } = await import(
-      "@minsky/domain/configuration"
-    );
-    const { createCliContainer } = await import("../src/composition/cli");
-
-    await initializeConfiguration(new CustomConfigFactory(), {
-      workingDirectory: process.cwd(),
-    });
-
-    const container = await createCliContainer();
-    await container.initialize();
-
-    const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-
-    interface SqlCapablePersistence {
-      getDatabaseConnection: () => Promise<
-        import("drizzle-orm/postgres-js").PostgresJsDatabase | null
-      >;
-    }
-    const isSqlCapablePersistence = (p: unknown): p is SqlCapablePersistence =>
-      !!p &&
-      !!(p as { capabilities?: { sql?: boolean } }).capabilities?.sql &&
-      typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
-
-    if (!isSqlCapablePersistence(persistence)) {
-      throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-    }
-
-    const connection = await persistence.getDatabaseConnection();
-    if (!connection) {
-      throw new Error("Backfill requires an initialized Postgres database connection.");
-    }
-    db = connection;
+    // Reuse the shared DB bootstrap (scripts/lib/backfill-common.ts).
+    db = await bootstrapDb("Backfill");
   } catch (err) {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."
