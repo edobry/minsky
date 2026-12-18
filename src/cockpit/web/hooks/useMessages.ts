@@ -23,17 +23,13 @@
  * cadence — a shorter frontend interval would just re-fetch identical data).
  */
 import { useQuery } from "@tanstack/react-query";
-import { fetchWidgetData } from "../lib/widget-client";
+import { fetchWidgetPayload } from "../lib/widget-client";
 import type { MessagesPayload } from "../../widgets/messages";
 
 export type { MessagesPayload, MessagesCoverage } from "../../widgets/messages";
 
 async function fetchMessages(): Promise<MessagesPayload> {
-  const data = await fetchWidgetData("messages");
-  if (data.state !== "ok") {
-    throw new Error(`messages widget: ${data.reason}`);
-  }
-  return data.payload as MessagesPayload;
+  return fetchWidgetPayload<MessagesPayload>("messages");
 }
 
 export function useMessages() {

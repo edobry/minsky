@@ -18,7 +18,7 @@
  * "pending" for the full hour after a cockpit restart).
  */
 import { useQuery } from "@tanstack/react-query";
-import { fetchWidgetData } from "../lib/widget-client";
+import { fetchWidgetPayload } from "../lib/widget-client";
 
 import type { RetrospectiveLink as RetrospectiveLinkPayload } from "../../topology-derivation";
 
@@ -39,11 +39,7 @@ export interface SlowTopologyPayload {
 }
 
 async function fetchSlowTopology(): Promise<SlowTopologyPayload> {
-  const data = await fetchWidgetData("slow-topology");
-  if (data.state !== "ok") {
-    throw new Error(`slow-topology widget: ${data.reason}`);
-  }
-  return data.payload as SlowTopologyPayload;
+  return fetchWidgetPayload<SlowTopologyPayload>("slow-topology");
 }
 
 export function useSlowTopology() {

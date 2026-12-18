@@ -44,3 +44,20 @@ export async function fetchWidgetData(
   const res = await apiFetch(`/api/widget/${id}/data`, params, options);
   return res.json() as Promise<WidgetData>;
 }
+
+/**
+ * Fetch a widget and return its payload typed as `T`, throwing
+ * `<id> widget: <reason>` when the widget is degraded. `T` is a caller-asserted
+ * cast, exactly as the per-hook `data.payload as T` it replaces.
+ */
+export async function fetchWidgetPayload<T>(
+  id: string,
+  params?: ApiFetchParams,
+  options?: ApiFetchOptions
+): Promise<T> {
+  const data = await fetchWidgetData(id, params, options);
+  if (data.state !== "ok") {
+    throw new Error(`${id} widget: ${data.reason}`);
+  }
+  return data.payload as T;
+}

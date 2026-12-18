@@ -17,7 +17,7 @@
  * Query keys: ["interceptors", "aggregates"] / ["interceptors", "detail", name]
  */
 import { useQuery } from "@tanstack/react-query";
-import { fetchWidgetData } from "../lib/widget-client";
+import { fetchWidgetPayload } from "../lib/widget-client";
 import type {
   InterceptorAggregateRow,
   InterceptorAggregatesSnapshot,
@@ -35,19 +35,13 @@ export interface InterceptorAggregatesCatalogPayload {
 export type { InterceptorDetailPayload };
 
 async function fetchAggregates(): Promise<InterceptorAggregatesCatalogPayload> {
-  const data = await fetchWidgetData("interceptor-aggregates");
-  if (data.state !== "ok") {
-    throw new Error(`interceptor-aggregates widget: ${data.reason}`);
-  }
-  return data.payload as InterceptorAggregatesCatalogPayload;
+  return fetchWidgetPayload<InterceptorAggregatesCatalogPayload>("interceptor-aggregates");
 }
 
 async function fetchDetail(guardName: string): Promise<InterceptorDetailPayload> {
-  const data = await fetchWidgetData("interceptor-aggregates", { guard: guardName });
-  if (data.state !== "ok") {
-    throw new Error(`interceptor-aggregates widget: ${data.reason}`);
-  }
-  return data.payload as InterceptorDetailPayload;
+  return fetchWidgetPayload<InterceptorDetailPayload>("interceptor-aggregates", {
+    guard: guardName,
+  });
 }
 
 /**

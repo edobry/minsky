@@ -12,16 +12,12 @@
  * polling interval).
  */
 import { useQuery } from "@tanstack/react-query";
-import { fetchWidgetData } from "../lib/widget-client";
+import { fetchWidgetPayload } from "../lib/widget-client";
 
 import type { S3GaugesPayload } from "../../widgets/s3-gauges";
 
 async function fetchS3Gauges(): Promise<S3GaugesPayload> {
-  const data = await fetchWidgetData("s3-gauges");
-  if (data.state !== "ok") {
-    throw new Error(`s3-gauges widget: ${data.reason}`);
-  }
-  return data.payload as S3GaugesPayload;
+  return fetchWidgetPayload<S3GaugesPayload>("s3-gauges");
 }
 
 export function useS3Gauges() {
