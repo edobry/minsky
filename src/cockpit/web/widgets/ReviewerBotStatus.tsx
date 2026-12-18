@@ -3,6 +3,8 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { formatRelative } from "../lib/format";
+import { Row } from "../components/WidgetRow";
+import { AnomalyBanner } from "../components/AnomalyBanner";
 
 // Mirrors ReviewerBotStatusPayload in src/cockpit/widgets/reviewer-bot-status.ts.
 // No server imports on the frontend (cockpit web is a separate module graph).
@@ -106,36 +108,6 @@ function verdictTotal(counts: VerdictCounts): number {
 function verdictRatio(counts: VerdictCounts, key: keyof VerdictCounts): number | null {
   const total = verdictTotal(counts);
   return total > 0 ? counts[key] / total : null;
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center justify-between py-1.5 border-b border-border last:border-0 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums text-right max-w-[60%]">{children}</dd>
-    </div>
-  );
-}
-
-function AnomalyBanner({
-  message,
-  variant = "error",
-}: {
-  message: string;
-  variant?: "error" | "warning";
-}) {
-  return (
-    <div
-      className={cn(
-        "mb-2 rounded px-2 py-1 text-xs",
-        variant === "error"
-          ? "bg-destructive/10 text-destructive"
-          : "bg-amber-500/10 text-amber-500"
-      )}
-    >
-      {message}
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------------------

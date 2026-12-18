@@ -5,6 +5,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { formatRelative } from "../lib/format";
+import { statusDotClass } from "../lib/status-dot";
 
 const EMBEDDINGS_LINK_LABEL = "View embedding infrastructure details";
 
@@ -20,17 +21,6 @@ interface EmbeddingsHealthPayload {
   errorCountLastHour: number;
   degradedReason: string | null;
   coverage: CoverageStats | null;
-}
-
-function statusColor(status: EmbeddingsHealthPayload["status"]): string {
-  switch (status) {
-    case "healthy":
-      return "bg-emerald-500";
-    case "degraded":
-      return "bg-amber-500";
-    case "exhausted":
-      return "bg-destructive";
-  }
 }
 
 function statusLabel(status: EmbeddingsHealthPayload["status"]): string {
@@ -91,7 +81,7 @@ function EmbeddingsHealthBody({ query }: EmbeddingsHealthBodyProps) {
       {/* Status badge row — mirrors the original CardHeader status area */}
       <div className="flex items-center gap-1.5 mb-2">
         <span
-          className={cn("inline-block h-2 w-2 rounded-full", statusColor(payload.status))}
+          className={cn("inline-block h-2 w-2 rounded-full", statusDotClass(payload.status))}
           aria-label={`Status: ${statusLabel(payload.status)}`}
         />
         <span

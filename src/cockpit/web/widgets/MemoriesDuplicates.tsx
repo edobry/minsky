@@ -21,6 +21,7 @@ import { Link } from "react-router-dom";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useProject } from "../lib/project-context";
 import { relativeTime } from "../lib/format";
+import { DegradedBanner } from "../components/DegradedBanner";
 
 import type { DuplicateMember } from "../../widgets/memories-duplicates";
 
@@ -100,14 +101,7 @@ export function MemoriesDuplicates() {
   if (query.isError || query.data.state === "degraded") {
     const reason = query.isError ? query.error.message : (query.data as { reason: string }).reason;
     return (
-      <div
-        role="alert"
-        data-testid="duplicates-error"
-        className="rounded-md border border-warn-red/40 bg-warn-red/10 px-2.5 py-2 text-xs"
-      >
-        <span className="font-medium text-warn-red">Duplicates unavailable</span>
-        <span className="text-muted-foreground"> — {reason}</span>
-      </div>
+      <DegradedBanner testId="duplicates-error" title="Duplicates unavailable" reason={reason} />
     );
   }
 
