@@ -289,6 +289,12 @@ const TASKS_DISPATCH_TOOL_NAME = "tasks.dispatch";
  * and `setup` use to write it, for the same reason.
  */
 const CONFIG_DOCTOR_TOOL_NAME = "config.doctor";
+/**
+ * `session.generate_prompt` picks the prompt's SHAPE from the harness (mt#5413):
+ * a Claude Code caller gets the lean prompt, anything else gets skill bodies
+ * embedded inline. Read from the caller's identity, for the reason above.
+ */
+const SESSION_GENERATE_PROMPT_TOOL_NAME = "session.generate_prompt";
 
 /**
  * Tools the server injects the resolved caller `agentId` into as
@@ -340,6 +346,7 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   SETUP_TOOL_NAME,
   TASKS_DISPATCH_TOOL_NAME,
   CONFIG_DOCTOR_TOOL_NAME,
+  SESSION_GENERATE_PROMPT_TOOL_NAME,
 ]);
 
 const DI_FREE_TOOL_NAMES: ReadonlySet<string> = new Set([

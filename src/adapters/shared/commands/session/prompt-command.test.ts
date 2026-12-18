@@ -212,3 +212,42 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
     expect(result.success).toBe(true);
   });
 });
+
+/**
+ * mt#5413: the prompt's shape follows the CALLER's harness. Before this, the
+ * generator re-read the shared daemon's `process.env`, so a Claude Code caller
+ * served by a daemon spawned without Claude Code's env got `standalone` and a
+ * ~150 KB skills-embedded prompt. The cursor case is the discriminating one:
+ * no test environment sets Cursor's env, so a `cursor` answer can only come
+ * from the injected caller id.
+ */
+describe("session.generate_prompt reads the harness from the MCP caller (mt#5413)", () => {
+  beforeEach(() => {
+    SubagentDispatchTracker.resetForTest(makeMinimalFakeDb(() => undefined));
+  });
+
+  async function generateAs(callerActorId: string) {
+    const sessionDB = new FakeSessionProvider({ initialSessions: [buildSessionRecord()] });
+    const command = createSessionGeneratePromptCommand(buildGetDeps(sessionDB));
+    return (await command.execute(
+      { task: TASK_ID, type: "implementation", instructions: "do the thing", callerActorId },
+      {}
+    )) as { success: boolean; harness?: string; skillsEmbedded?: string[]; prompt?: string };
+  }
+
+  test("a Claude Code caller gets the lean prompt with no embedded skills", async () => {
+    const result = await generateAs(
+      "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61"
+    );
+    expect(result.success).toBe(true);
+    expect(result.harness).toBe("claude-code");
+    expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt ?? "").not.toContain("## Embedded Skills");
+  });
+
+  test("a Cursor caller resolves to cursor, which only the caller id can supply", async () => {
+    const result = await generateAs("com.cursor.cursor:proc:0123456789abcdef");
+    expect(result.success).toBe(true);
+    expect(result.harness).toBe("cursor");
+  });
+});

@@ -8,6 +8,8 @@ import { type LazySessionDeps, withErrorLogging } from "./types";
 import { z } from "zod";
 import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
 import { log } from "@minsky/shared/logger";
+import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
+import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
 
 const promptCommandParams = {
   task: { schema: z.string(), description: "Task ID (required)", required: true },
@@ -68,6 +70,9 @@ const promptCommandParams = {
       "subagent-routing.mdc.",
     required: false,
   },
+  // mt#5413: the prompt's shape (lean vs skills-embedded) follows the CALLER's
+  // harness, not the shared daemon's environment. Server-injected for this tool.
+  callerActorId: CALLER_ACTOR_ID_PARAM,
 };
 
 export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): CommandDefinition {
@@ -122,6 +127,9 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
         scopeNotes,
         omitOperatingEnvelope,
         intent,
+        harness: resolveAgentHarness({
+          callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
+        }),
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE the caller

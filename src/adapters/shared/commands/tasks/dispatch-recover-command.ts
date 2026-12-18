@@ -168,6 +168,7 @@ import {
   type TaskClaimLivenessResult,
 } from "@minsky/domain/session/task-claim-liveness";
 import type { PromptType } from "@minsky/domain/session/prompt-generation";
+import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
@@ -1123,6 +1124,9 @@ export function createTasksDispatchRecoverCommand(
         type: promptTypeForRecovery(latest.agentType, agentTypeToPromptType),
         instructions: recoveryInstructions,
         workspacePath: sessionDir,
+        // mt#5413: the recovering caller's harness decides the prompt shape,
+        // not the daemon's environment.
+        harness: resolveAgentHarness({ callerAgentId: params.callerActorId ?? null }),
       }).prompt;
 
       // Close out the ORIGINAL row: it has now been classified as died/stalled. The
