@@ -1,0 +1,181 @@
+// Library: which files did an edit tool touch? (mt#5423)
+//
+// PostToolUse payloads name the edited file in different places depending on the harness:
+//
+//   - Claude Code Edit/Write: `tool_input.file_path`.
+//   - Minsky session file tools: `tool_input.path`, or `tool_result.filePath` once
+//     `readInput` has normalized `tool_response`.
+//   - Codex `apply_patch`: NONE of those. The only input key is `tool_input.command`,
+//     whose text is a patch in Codex's own grammar, and the file paths are inside it.
+//
+// Before mt#5423, `typecheck-on-edit` read only the first three, so every Codex edit
+// resolved to "" and exited 0 before tracking a root or running the compiler: a silent
+// skip that read as "no type errors".
+//
+// The Codex grammar is taken from its parser, not inferred
+// (openai/codex `codex-rs/apply-patch/src/parser.rs`): a patch opens with `*** Begin Patch`,
+// and each hunk opens with a column-0 header line — `*** Add File: `, `*** Delete File: `,
+// `*** Update File: `, or (inside an update) `*** Move to: `. Every body line of a hunk
+// carries a ` `, `-` or `+` prefix, so a header-shaped line inside the edited CONTENT never
+// starts at column 0 and cannot be mistaken for a header. Matching column-0 headers only is
+// what makes this safe to run on arbitrary patch text.
+//
+// Pure: no fs, no spawn. The patch text is data — it is scanned line by line and never
+// evaluated.
+
+import path from "node:path";
+
+export const BEGIN_PATCH_MARKER = "*** Begin Patch";
+
+/** Column-0 hunk headers that name a file, per the Codex apply_patch grammar. */
+export const PATCH_FILE_HEADERS = [
+  "*** Add File: ",
+  "*** Delete File: ",
+  "*** Update File: ",
+  "*** Move to: ",
+] as const;
+
+/**
+ * Extract every file path named by a Codex apply_patch text, in order of appearance,
+ * de-duplicated. Returns `[]` for text that is not a patch (no `*** Begin Patch` line).
+ */
+export function extractPatchFilePaths(patchText: string): string[] {
+  const lines = patchText.split("\n").map((line) => line.replace(/\r$/, ""));
+  if (!lines.some((line) => line.trim() === BEGIN_PATCH_MARKER)) return [];
+
+  const found: string[] = [];
+  for (const line of lines) {
+    for (const header of PATCH_FILE_HEADERS) {
+      if (!line.startsWith(header)) continue;
+      const filePath = line.slice(header.length).trim();
+      if (filePath && !found.includes(filePath)) found.push(filePath);
+    }
+  }
+  return found;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * The patch-carrying text of a tool input. Codex sends `command` as a string; an argv form
+ * (`["apply_patch", "<patch>"]`) is accepted too, since the grammar is the same either way.
+ */
+function patchTextCandidates(toolInput: Record<string, unknown>): string[] {
+  const texts: string[] = [];
+  for (const key of ["command", "input", "patch"]) {
+    const value = toolInput[key];
+    if (typeof value === "string") texts.push(value);
+    else if (Array.isArray(value)) {
+      texts.push(value.filter((part): part is string => typeof part === "string").join("\n"));
+    }
+  }
+  return texts;
+}
+
+export interface EditPayload {
+  tool_input?: unknown;
+  tool_result?: unknown;
+  cwd?: unknown;
+}
+
+/**
+ * Every file an edit tool call touched, de-duplicated. Relative paths are resolved against
+ * the payload's `cwd` when it has one (Codex patches use paths relative to the working
+ * directory); with no `cwd` a relative path is returned unchanged.
+ *
+ * Tolerates any shape: a missing or non-object `tool_input` yields `[]`, never a throw.
+ */
+export function extractEditedFilePaths(payload: EditPayload): string[] {
+  const toolInput = asRecord(payload.tool_input) ?? {};
+  const toolResult = asRecord(payload.tool_result) ?? {};
+
+  const raw: string[] = [];
+  const direct =
+    nonEmptyString(toolInput["file_path"]) ??
+    nonEmptyString(toolInput["path"]) ??
+    nonEmptyString(toolResult["filePath"]);
+  if (direct) raw.push(direct);
+  for (const text of patchTextCandidates(toolInput)) raw.push(...extractPatchFilePaths(text));
+
+  const cwd = nonEmptyString(payload.cwd);
+  const resolved: string[] = [];
+  for (const filePath of raw) {
+    const absolute = cwd && !path.isAbsolute(filePath) ? path.resolve(cwd, filePath) : filePath;
+    if (!resolved.includes(absolute)) resolved.push(absolute);
+  }
+  return resolved;
+}
+
+/** True for a path the TypeScript edit check should look at. */
+export function isTypeScriptPath(filePath: string): boolean {
+  return /\.tsx?$/.test(filePath);
+}
+
+/**
+ * The project root to type-check for an edited file: the enclosing Minsky session workspace
+ * (`<sessionsDir><uuid>`) when the file is in one, else `fallbackRoot`.
+ */
+export function projectRootFor(
+  filePath: string,
+  sessionsDir: string,
+  fallbackRoot: string
+): string {
+  if (filePath.startsWith(sessionsDir)) {
+    const uuid = filePath.slice(sessionsDir.length).split("/")[0];
+    return `${sessionsDir}${uuid}`;
+  }
+  return fallbackRoot;
+}
+
+/** Group edited files by project root, preserving first-seen order — one compiler run per root. */
+export function groupByProjectRoot(
+  filePaths: string[],
+  rootOf: (filePath: string) => string
+): Map<string, string[]> {
+  const groups = new Map<string, string[]>();
+  for (const filePath of filePaths) {
+    const root = rootOf(filePath);
+    const members = groups.get(root) ?? [];
+    if (!members.includes(filePath)) members.push(filePath);
+    groups.set(root, members);
+  }
+  return groups;
+}
+
+/**
+ * Turn one root's failing `tsgo --noEmit` output into the context line shown to the agent:
+ * diagnostics in the edited files first, cascade errors elsewhere summarized as a count.
+ */
+export function summarizeTypecheckOutput(
+  output: string,
+  projectRoot: string,
+  editedFiles: string[]
+): string {
+  const relPaths = editedFiles.map((filePath) =>
+    filePath.startsWith(`${projectRoot}/`) ? filePath.slice(projectRoot.length + 1) : filePath
+  );
+  const allLines = output.split("\n");
+  const fileErrors = allLines.filter((line) => relPaths.some((rel) => line.startsWith(`${rel}(`)));
+  const totalErrorCount = allLines.filter((line) => line.includes("): error TS")).length;
+
+  if (fileErrors.length === 0) {
+    return `TypeScript: ${totalErrorCount} error(s) in other files (cascade from ongoing edits, checked at turn end)`;
+  }
+  const heading =
+    editedFiles.length > 1
+      ? "TypeScript errors in edited files:"
+      : "TypeScript errors in edited file:";
+  const preview = fileErrors.slice(0, 10).join("\n");
+  const cascadeCount = totalErrorCount - fileErrors.length;
+  return cascadeCount > 0
+    ? `${heading}\n${preview}\n(+ ${cascadeCount} cascade error(s) in other files)`
+    : `${heading}\n${preview}`;
+}
