@@ -101,8 +101,11 @@ interface HealthBody {
 export interface LocalAdapterHost {
   /** This process's id, compared with the `pid` an instance reports. */
   pid: number;
-  /** HEAD of the checkout this process runs in, or null when git cannot say. */
-  checkoutHead(): Promise<string | null>;
+  /**
+   * HEAD of the checkout this process runs in, or null when git cannot say,
+   * including within `timeoutMs` when the caller has only that long.
+   */
+  checkoutHead(timeoutMs?: number): Promise<string | null>;
   sleep(ms: number): Promise<void>;
   /** A monotonic clock in milliseconds, for measuring how long a wait has run. */
   nowMs(): number;
@@ -110,14 +113,16 @@ export interface LocalAdapterHost {
 
 const defaultHost: LocalAdapterHost = {
   pid: process.pid,
-  checkoutHead: async () => {
-    const proc = Bun.spawnSync(["git", "rev-parse", "HEAD"], {
+  checkoutHead: async (timeoutMs) => {
+    if (timeoutMs !== undefined && !(timeoutMs > 0)) return null;
+    const proc = Bun.spawn(["git", "rev-parse", "HEAD"], {
       stdout: "pipe",
       stderr: "ignore",
-      timeout: GIT_HEAD_TIMEOUT_MS,
+      timeout: Math.min(GIT_HEAD_TIMEOUT_MS, timeoutMs ?? GIT_HEAD_TIMEOUT_MS),
     });
-    if (proc.exitCode !== 0) return null;
-    const head = proc.stdout.toString().trim();
+    const [exitCode, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    if (exitCode !== 0 || proc.signalCode !== null) return null;
+    const head = stdout.trim();
     return FULL_SHA_PATTERN.test(head) ? head : null;
   },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -344,7 +349,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     let observation = await this.observe(
       budget === null ? HEALTH_TIMEOUT_MS : Math.min(HEALTH_TIMEOUT_MS, budget.allowedMs)
     );
-    await this.notifyObserved(options, observation.record);
+    await this.notifyObserved(options, observation.record, budget);
 
     if (observation.record.status !== "SUCCESS") {
       // An unreachable or failing instance is its own answer, with one
@@ -358,7 +363,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       observation = await this.pollForRestart(observation, null, selfRestart, options, budget);
       if (observation.record.status !== "SUCCESS") return observation.record;
     } else {
-      let notRunning = await this.whyNotRunningChange(observation, options);
+      let notRunning = await this.whyNotRunningChange(observation, options, budget);
       if (notRunning === null && budget !== null && this.host.nowMs() > budget.deadlineMs) {
         // Judged to run the change, but only after the time allowed.
         notRunning = LATE_QUALIFICATION;
@@ -371,7 +376,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         if (observation.pid !== null && observation.pid === this.host.pid) {
           // The instance that answered is this process. It cannot wait for its
           // own restart, so say which step is missing instead.
-          await this.failSelfCheck(notRunning, observation.record, options.expectCommitSha);
+          await this.failSelfCheck(notRunning, observation.record, options.expectCommitSha, budget);
         }
         if (budget === null) {
           // A long-lived server hosts this call and may itself restart for the
@@ -419,7 +424,8 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
    */
   private async whyNotRunningChange(
     { record, startTimeKnown }: Observation,
-    options: WaitForLatestOptions
+    options: WaitForLatestOptions,
+    budget: WaitBudget | null
   ): Promise<string | null> {
     if (options.notBefore !== undefined) {
       if (!startTimeKnown) {
@@ -444,7 +450,10 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         return `The local instance does not report its commit, so it cannot be shown to run ${expected}.`;
       }
       if (!sameCommit(running, expected)) {
-        const contained = await this.contains(expected, running);
+        // A waiting caller's containment check gets only the time that caller
+        // has left; out of time, it answers "cannot tell" like any other
+        // question git could not settle.
+        const contained = await this.contains(expected, running, this.timeLeft(budget));
         if (contained === false) {
           return `The local instance runs ${running}, which does not contain ${expected}.`;
         }
@@ -467,13 +476,16 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
   private async failSelfCheck(
     reason: string,
     record: DeploymentRecord,
-    expected: string | undefined
+    expected: string | undefined,
+    budget: WaitBudget | null
   ): Promise<never> {
     let checkoutHoldsChange = false;
     if (expected !== undefined) {
-      const head = await this.host.checkoutHead();
+      const head = await this.host.checkoutHead(this.timeLeft(budget)?.timeoutMs);
       if (head !== null) {
-        const contained = sameCommit(head, expected) ? true : await this.contains(expected, head);
+        const contained = sameCommit(head, expected)
+          ? true
+          : await this.contains(expected, head, this.timeLeft(budget));
         if (contained === false) {
           throw new LocalCheckoutBehindError(reason, record, head, expected);
         }
@@ -590,15 +602,16 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       if (cutShortByBound) continue;
 
       last = observed;
-      await this.notifyObserved(options, last.record);
+      await this.notifyObserved(options, last.record, budget);
       if (last.record.status !== "SUCCESS") {
         lastReason = null;
         continue;
       }
-      const reason = await this.whyNotRunningChange(last, options);
+      const reason = await this.whyNotRunningChange(last, options, budget);
       if (reason === null) {
-        // Judging the answer (the observer, the containment check) takes time
-        // too. Success is accepted only if it was established inside the bound.
+        // The containment check is given only the time left, so this cannot
+        // normally be late. Checked all the same: success is accepted only if
+        // it was established inside the bound.
         if (this.host.nowMs() <= deadlineMs) return last;
         lastReason = LATE_QUALIFICATION;
         break;
@@ -616,15 +629,40 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     );
   }
 
+  /**
+   * Tell the caller's observer about a record. Best-effort by contract.
+   *
+   * With no wait budget the observer is awaited, as it always was. With one it
+   * is started and NOT awaited: nothing bounds how long a caller's observer
+   * takes, and a bounded wait cannot hand its remaining time to it.
+   */
   private async notifyObserved(
     options: WaitForLatestOptions,
-    record: DeploymentRecord
+    record: DeploymentRecord,
+    budget: WaitBudget | null
   ): Promise<void> {
+    const observer = options.onStatusObserved;
+    if (observer === undefined) return;
     try {
-      await options.onStatusObserved?.(record);
+      const pending = Promise.resolve(observer(record));
+      if (budget !== null) {
+        // intentional-swallow: a late failure of a best-effort observer is not the wait's.
+        void pending.catch(() => {});
+        return;
+      }
+      await pending;
     } catch {
       // intentional-swallow: the observer is best-effort by contract (WaitForLatestOptions).
     }
+  }
+
+  /**
+   * What a time-limited read may use: nothing extra for a caller with no wait
+   * budget, and for one with a budget, the time left on it (zero once spent).
+   */
+  private timeLeft(budget: WaitBudget | null): { timeoutMs: number } | undefined {
+    if (budget === null) return undefined;
+    return { timeoutMs: Math.max(0, budget.deadlineMs - this.host.nowMs()) };
   }
 
   async getDeploymentLogs(

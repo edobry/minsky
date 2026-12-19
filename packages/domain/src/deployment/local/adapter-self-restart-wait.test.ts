@@ -75,7 +75,12 @@ function world(
 ): {
   fetch: HealthFetcher;
   host: LocalAdapterHost;
-  contains: typeof contains;
+  contains: (
+    ancestor: string,
+    descendant: string,
+    options?: { timeoutMs?: number }
+  ) => Promise<boolean | null>;
+  containsLimits: (number | undefined)[];
   reads: () => number;
   budgets: number[];
   slept: number[];
@@ -85,13 +90,24 @@ function world(
   let reads = 0;
   const budgets: number[] = [];
   const slept: number[] = [];
+  const containsLimits: (number | undefined)[] = [];
   return {
     budgets,
     slept,
+    containsLimits,
     reads: () => reads,
     elapsedMs: () => clock,
-    contains: async (ancestor, descendant) => {
-      clock += opts.containsTakesMs ?? 0;
+    // Honours the time it is given, like the real check: asked to answer
+    // sooner than it can, it uses exactly that time and cannot tell.
+    contains: async (ancestor, descendant, options) => {
+      const takesMs = opts.containsTakesMs ?? 0;
+      const limitMs = options?.timeoutMs;
+      containsLimits.push(limitMs);
+      if (limitMs !== undefined && takesMs > limitMs) {
+        clock += Math.max(0, limitMs);
+        return null;
+      }
+      clock += takesMs;
       return contains(ancestor, descendant);
     },
     fetch: async (_url, timeoutMs) => {
@@ -239,35 +255,82 @@ describe("a caller that outlives the restart (the CLI)", () => {
     expect(w.budgets).toEqual([10_000]);
   });
 
-  test("an answer judged current only after the bound is not accepted", async () => {
+  test("judging the FIRST answer is bounded too: a slow containment check is cut at the bound", async () => {
     // The new instance answers at once, on a later commit, so containment has
-    // to be checked, and that check outlasts the time allowed.
+    // to be checked, and the check would take 30s with 20s allowed.
     const w = world([newInstance(LATER_SHA)], {}, { containsTakesMs: 30_000 });
     const err = await rejection(
       adapterIn(w).waitForLatestDeployment({ ...CLI, pollIntervalSeconds: 5, timeoutSeconds: 20 })
     );
 
+    expect(w.elapsedMs()).toBeLessThanOrEqual(20_000);
+    expect(w.containsLimits).toEqual([20_000]);
     expect(err).toBeInstanceOf(LocalRestartRequiredError);
-    expect(err.message).toContain("could not be established within the time allowed");
+    expect(err.message).toContain("Could not tell whether the local instance's commit");
     expect(w.slept).toEqual([]);
   });
 
-  test("a slow containment check during the poll cannot carry success past the bound", async () => {
-    // Stale on the first read (same commit as before, so no containment
-    // check), then a new instance on a later commit whose check takes 30s.
+  test("judging an answer during the poll is bounded too", async () => {
+    // Stale on the first read (it predates notBefore, so no containment
+    // check), then a new instance on a later commit whose check would take 30s.
     const w = world([oldInstance(), newInstance(LATER_SHA)], {}, { containsTakesMs: 30_000 });
     const err = await rejection(
-      adapterIn(w).waitForLatestDeployment({
-        notBefore: MERGED_AT,
-        expectCommitSha: MERGE_SHA,
-        callerOutlivesRestart: true,
-        pollIntervalSeconds: 5,
-        timeoutSeconds: 20,
-      })
+      adapterIn(w).waitForLatestDeployment({ ...CLI, pollIntervalSeconds: 5, timeoutSeconds: 20 })
+    );
+
+    expect(w.elapsedMs()).toBeLessThanOrEqual(20_000);
+    // Read at 5s; the check gets the 15s that are left and uses them all.
+    expect(w.containsLimits).toEqual([15_000]);
+    expect(err).toBeInstanceOf(LocalRestartRequiredError);
+    expect(err.message).toContain("Could not tell whether the local instance's commit");
+  });
+
+  test("a containment check that ignores its limit still cannot carry success past the bound", async () => {
+    // Defence in depth: an injected check that takes 30s whatever it is told.
+    const w = world([newInstance(LATER_SHA)]);
+    let clockBump = 0;
+    const adapter = new LocalDeploymentAdapter(
+      SELF_RESTARTING,
+      w.fetch,
+      NOW,
+      async (ancestor, descendant) => {
+        clockBump += 30_000;
+        return contains(ancestor, descendant);
+      },
+      { ...w.host, nowMs: () => w.elapsedMs() + clockBump }
+    );
+    const err = await rejection(
+      adapter.waitForLatestDeployment({ ...CLI, pollIntervalSeconds: 5, timeoutSeconds: 20 })
     );
 
     expect(err).toBeInstanceOf(LocalRestartRequiredError);
     expect(err.message).toContain("could not be established within the time allowed");
+  });
+
+  test("a caller that may not wait puts no time limit on the containment check", async () => {
+    const w = world([newInstance(LATER_SHA)]);
+    await adapterIn(w).waitForLatestDeployment(VERIFY);
+    expect(w.containsLimits).toEqual([undefined]);
+  });
+
+  test("a status observer that never finishes does not hold a bounded wait", async () => {
+    const w = world([oldInstance(), newInstance()]);
+    const record = await adapterIn(w).waitForLatestDeployment({
+      ...CLI,
+      onStatusObserved: () => new Promise<void>(() => {}),
+    });
+    expect(record.status).toBe("SUCCESS");
+  });
+
+  test("a status observer that rejects late does not fail a bounded wait", async () => {
+    const w = world([oldInstance(), newInstance()]);
+    const record = await adapterIn(w).waitForLatestDeployment({
+      ...CLI,
+      onStatusObserved: async () => {
+        throw new Error("observer failed");
+      },
+    });
+    expect(record.status).toBe("SUCCESS");
   });
 
   test("slow health reads count against the bound: elapsed time, not sleeps", async () => {
