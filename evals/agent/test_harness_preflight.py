@@ -298,8 +298,55 @@ TASK = next((p.stem for p in sorted((hp.EVALS/'pilot/preflight').glob('*.json'))
              if json.loads(p.read_text()).get('hook_typecheck')), None)
 
 
+class HookPin(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.root)
+        for i, rel in enumerate(hp.PINNED_HOOKS):
+            (self.root/rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root/rel).write_text(f'// hook {i}\n')
+        self.pin = self.root/'hook-sha256'
+        self.pin.write_text(hp.hook_pin(self.root))
+
+    def test_pin_of_installed_hooks_passes(self):
+        self.assertEqual(hp.pin_mismatches(self.pin, self.root), [])
+        self.assertEqual(len(self.pin.read_text().splitlines()), 4)
+
+    def test_hook_changed_after_pinning_blocks(self):
+        # The controls ran against the old bytes; they say nothing about the new ones.
+        rel = '.codex/hooks/typecheck-on-edit.ts'
+        (self.root/rel).write_text((self.root/rel).read_text() + ' ')
+        reasons = hp.pin_mismatches(self.pin, self.root)
+        self.assertEqual(len(reasons), 1, reasons)
+        self.assertIn(rel, reasons[0])
+
+    def test_pin_edited_by_one_byte_blocks(self):
+        text = self.pin.read_text()
+        self.pin.write_text(('1' if text[0] != '1' else '2') + text[1:])
+        self.assertEqual(len(hp.pin_mismatches(self.pin, self.root)), 1)
+
+    def test_missing_pin_or_unpinned_hook_blocks(self):
+        self.assertTrue(hp.pin_mismatches(self.root/'absent', self.root))
+        self.pin.write_text(''.join(self.pin.read_text().splitlines(True)[:-1]))
+        self.assertIn('unpinned', hp.pin_mismatches(self.pin, self.root)[0])
+
+
 @unittest.skipUnless(TASK, 'needs a hook_typecheck preflight record')
 class DevGate(unittest.TestCase):
+    def setUp(self):
+        # Pin the hooks as installed, so these cases test the report alone.
+        tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
+        self.pin = tmp/'hook-sha256'
+        self.pin.write_text(hp.hook_pin())
+
+    def gate(self, path):
+        return hp.dev_gate(TASK, path, pin=self.pin)
+
+    def test_stale_hook_pin_blocks_an_otherwise_passing_report(self):
+        self.pin.write_text(self.pin.read_text().replace(hp.hook_pin().split()[0], '0' * 64, 1))
+        reasons = self.gate(self.report())
+        self.assertEqual(len(reasons), 1, reasons)
+        self.assertIn(hp.PINNED_HOOKS[0], reasons[0])
+
     def report(self, checks=None, task=TASK, revision=None, age_h=0, profile=None):
         tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
         when = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=age_h)
@@ -312,34 +359,34 @@ class DevGate(unittest.TestCase):
         return f
 
     def test_all_dev_checks_verified_passes(self):
-        self.assertEqual(hp.dev_gate(TASK, self.report()), [])
+        self.assertEqual(self.gate(self.report()), [])
 
     def test_report_without_dev_checks_blocks(self):
         # A normal-mode report proves nothing about the container path.
         normal = {p: {c: hp.result('verified', 'x') for c in hp.OFFLINE + hp.LIVE} for p in hp.PROVIDERS}
-        reasons = hp.dev_gate(TASK, self.report(checks=normal))
+        reasons = self.gate(self.report(checks=normal))
         self.assertEqual(len(reasons), len(hp.DEV) * len(hp.PROVIDERS), reasons)
 
     def test_unsupported_codex_registration_blocks(self):
         checks = {p: {c: hp.result('verified', 'x') for c in hp.DEV} for p in hp.PROVIDERS}
         checks['codex']['dev_edit_feedback'] = hp.result('unsupported', 'matcher')
-        self.assertEqual(hp.dev_gate(TASK, self.report(checks=checks)), ['codex.dev_edit_feedback: unsupported'])
+        self.assertEqual(self.gate(self.report(checks=checks)), ['codex.dev_edit_feedback: unsupported'])
 
     def test_other_task_revision_or_old_report_blocks(self):
-        self.assertTrue(any('not' in r for r in hp.dev_gate(TASK, self.report(task='other'))))
-        self.assertTrue(any('revision' in r for r in hp.dev_gate(TASK, self.report(revision='0'*40))))
-        self.assertTrue(any('old' in r for r in hp.dev_gate(TASK, self.report(age_h=30))))
+        self.assertTrue(any('not' in r for r in self.gate(self.report(task='other'))))
+        self.assertTrue(any('revision' in r for r in self.gate(self.report(revision='0'*40))))
+        self.assertTrue(any('old' in r for r in self.gate(self.report(age_h=30))))
 
     def test_profile_changed_at_same_revision_blocks(self):
         # Same revision, different container settings: the probe never exercised the new profile.
         changed = dict(hp.record_for(TASK), image='some/other-image:latest')
-        reasons = hp.dev_gate(TASK, self.report(profile=hp.profile_digest(changed)))
+        reasons = self.gate(self.report(profile=hp.profile_digest(changed)))
         self.assertEqual(len(reasons), 1, reasons)
         self.assertIn('preflight record', reasons[0])
         self.assertNotEqual(hp.profile_digest(changed), hp.profile_digest(hp.record_for(TASK)))
 
     def test_missing_report_blocks(self):
-        self.assertTrue(hp.dev_gate(TASK, Path('/nonexistent/dev.json')))
+        self.assertTrue(self.gate(Path('/nonexistent/dev.json')))
 
 
 if __name__ == '__main__':

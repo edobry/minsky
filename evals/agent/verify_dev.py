@@ -44,3 +44,7 @@ with tempfile.TemporaryDirectory() as tm, instance(profile) as cid:
         invoke('check')
         assert not sp.check_output(['git','status','--porcelain'],cwd=d)
         print('All controls passed',flush=True)
+# The pin names the hook files these controls just passed against; dev_gate refuses once they change.
+from agent import harness_preflight as hp
+hp.HOOK_PIN.write_text(hp.hook_pin())
+print(f'Pinned {hp.HOOK_PIN.name}:\n{hp.HOOK_PIN.read_text()}',end='',flush=True)

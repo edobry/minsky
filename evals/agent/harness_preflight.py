@@ -756,7 +756,32 @@ def dev_path(task: str):
     return OUT/f'dev-{Path(task).name}.json'
 
 
-def dev_gate(task: str, path: Path | None = None, now=None):
+HOOK_PIN = EVALS/'pilot/dev/hook-sha256'
+PINNED_HOOKS = [f'.{p}/hooks/typecheck-on-{k}.ts' for p in PROVIDERS for k in ('edit', 'stop')]
+
+
+def hook_pin(root: Path = ROOT):
+    """The installed hook files agent.verify_dev's controls ran against, in `shasum -a 256` format."""
+    return ''.join(f'{hashlib.sha256((root/rel).read_bytes()).hexdigest()}  {rel}\n' for rel in PINNED_HOOKS)
+
+
+def pin_mismatches(pin: Path = HOOK_PIN, root: Path = ROOT):
+    """Reasons the pin no longer names the installed hooks: they changed after the controls last passed,
+    so the controls say nothing about the hooks a run would use. Re-run agent.verify_dev to re-pin."""
+    if not pin.exists():
+        return [f'no hook pin at {pin}; run agent.verify_dev']
+    pinned = dict(reversed(line.split(None, 1)) for line in pin.read_text().splitlines() if line.strip())
+    reasons = []
+    for rel in PINNED_HOOKS:
+        f = root/rel
+        now = hashlib.sha256(f.read_bytes()).hexdigest() if f.exists() else '<missing>'
+        if pinned.get(rel) != now:
+            reasons.append(f'{rel} differs from its pin ({pinned.get(rel, "unpinned")[:12]} pinned, {now[:12]} installed);'
+                           ' re-run agent.verify_dev')
+    return reasons
+
+
+def dev_gate(task: str, path: Path | None = None, now=None, pin: Path = HOOK_PIN):
     """Reasons ./dev-pilot must not run TASK; empty means it may."""
     task = Path(task).name
     path = path or dev_path(task)
@@ -778,6 +803,7 @@ def dev_gate(task: str, path: Path | None = None, now=None):
         for check in DEV:
             st = rep.get('checks', {}).get(provider, {}).get(check, {}).get('status', 'missing')
             if st != 'verified': reasons.append(f'{provider}.{check}: {st}')
+    reasons += pin_mismatches(pin)
     return reasons
 
 

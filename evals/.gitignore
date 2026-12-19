@@ -4,6 +4,8 @@ __pycache__/
 jobs/
 suite/
 *.log
+# The control probe's record, linked from pilot/dev/methods.md and findings.md.
+!pilot/dev/verified.log
 *.so
 *.so.*
 pilot/images/
