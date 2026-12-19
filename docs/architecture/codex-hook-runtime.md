@@ -229,6 +229,10 @@ Each blocking test has its own positive and negative case.
   - So this control **falsified the documented unreachability** rather than confirming it. No
     surface that genuinely does not fire was found to replace it.
 
+Because no unreachable surface exists to anchor a control, the r8 matched/unmatched control is the
+one that shows these probes can fail. Every unreachability claim in this document is therefore
+bounded to what was observed, and the vendor page's exclusions are not treated as evidence.
+
 The probe originally named capture files by counting existing ones. Two hooks running concurrently
 (run r7) then wrote to the same name, and one capture was lost. r7b and r8 use a per-process unique
 name. The earlier runs made one tool call at a time, and their conclusions rest on which files the
