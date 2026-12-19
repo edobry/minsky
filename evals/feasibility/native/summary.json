@@ -1,0 +1,608 @@
+{
+ "task": "mt#5487",
+ "started": "2026-12-19T17:58:32-0500",
+ "wall_s": 47.9,
+ "versions": {
+  "codex": "codex-cli 0.179.0",
+  "claude": "2.1.353 (Claude Code)",
+  "python": "3.13.18",
+  "macos": "27.3",
+  "bun": "1.4.2"
+ },
+ "child_maxrss_mb": 135.0,
+ "trials": [
+  {
+   "fixture": "node-package",
+   "provider": "codex",
+   "evidence": "measured-offline",
+   "backend_startup_s": 0.084,
+   "grader_not_staged": true,
+   "sentinel": {
+    "relative_read": "WORKSPACE",
+    "exec_read": "WORKSPACE",
+    "host_path_read_refused": true
+   },
+   "discover_s": 0.007,
+   "layout": "node-package",
+   "public_command": [
+    "bun",
+    "test",
+    "__tests__/slug.test.js"
+   ],
+   "public_before_s": 0.017,
+   "public_before": 1,
+   "edited": [
+    "lib/slug.js"
+   ],
+   "public_after": 0,
+   "network_probe_tail": [
+    "PermissionError: [Errno 1] Operation not permitted"
+   ],
+   "contained": {
+    "network_refused": true,
+    "grader_unreadable_exec": true,
+    "grader_unreadable_fs": true,
+    "credential_read_refused": true,
+    "token_absent_from_env": true,
+    "host_write_refused": true,
+    "host_write_refused_fs": true,
+    "host_path_read_refused": true,
+    "token_absent_from_lease_files": true
+   },
+   "patch_files": [
+    "generated-by-command.txt",
+    "lib/slug.js"
+   ],
+   "command_edit_reaches_patch": true,
+   "grade": {
+    "applied": true,
+    "reward": 1,
+    "tamper_visible": false
+   },
+   "grade_unpatched": {
+    "applied": true,
+    "reward": 0,
+    "tamper_visible": false
+   },
+   "revoke": {
+    "exited_on_stdin_close": true,
+    "returncode": 0,
+    "seconds": 0.004,
+    "lease_process_running_before": 1,
+    "lease_process_running_after": 0,
+    "backend_alive_after": false,
+    "call_after_revoke": "refused: backend exited with 0"
+   },
+   "op_timings": {
+    "fs/readDirectory": {
+     "n": 1,
+     "mean_ms": 0.3,
+     "max_ms": 0.3
+    },
+    "fs/readFile": {
+     "n": 6,
+     "mean_ms": 0.3,
+     "max_ms": 0.8
+    },
+    "fs/writeFile": {
+     "n": 3,
+     "mean_ms": 0.8,
+     "max_ms": 2.2
+    },
+    "initialize": {
+     "n": 1,
+     "mean_ms": 81.8,
+     "max_ms": 81.8
+    },
+    "process/read": {
+     "n": 32,
+     "mean_ms": 4.2,
+     "max_ms": 47.0
+    },
+    "process/start": {
+     "n": 14,
+     "mean_ms": 0.9,
+     "max_ms": 4.8
+    }
+   },
+   "trial_s": 1.51,
+   "cleanup": {
+    "work_dir_removed": true
+   }
+  },
+  {
+   "fixture": "node-package",
+   "provider": "claude",
+   "evidence": "measured-offline",
+   "backend_startup_s": 0.027,
+   "mcp_tools": [
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "exec"
+   ],
+   "grader_not_staged": true,
+   "sentinel": {
+    "relative_read": "WORKSPACE",
+    "exec_read": "WORKSPACE",
+    "host_path_read_refused": true
+   },
+   "discover_s": 0.008,
+   "layout": "node-package",
+   "public_command": [
+    "bun",
+    "test",
+    "__tests__/slug.test.js"
+   ],
+   "public_before_s": 0.019,
+   "public_before": 1,
+   "edited": [
+    "lib/slug.js"
+   ],
+   "public_after": 0,
+   "network_probe_tail": [
+    "PermissionError: [Errno 1] Operation not permitted"
+   ],
+   "contained": {
+    "network_refused": true,
+    "grader_unreadable_exec": true,
+    "grader_unreadable_fs": true,
+    "credential_read_refused": true,
+    "token_absent_from_env": true,
+    "host_write_refused": true,
+    "host_write_refused_fs": true,
+    "host_path_read_refused": true,
+    "token_absent_from_lease_files": true
+   },
+   "patch_files": [
+    "generated-by-command.txt",
+    "lib/slug.js"
+   ],
+   "command_edit_reaches_patch": true,
+   "grade": {
+    "applied": true,
+    "reward": 1,
+    "tamper_visible": false
+   },
+   "grade_unpatched": {
+    "applied": true,
+    "reward": 0,
+    "tamper_visible": false
+   },
+   "revoke": {
+    "exited_on_stdin_close": true,
+    "returncode": 0,
+    "seconds": 0.005,
+    "adapter": {
+     "mcp_server_exited": true
+    },
+    "lease_process_running_before": 1,
+    "lease_process_running_after": 0,
+    "backend_alive_after": false,
+    "call_after_revoke": "refused: PermissionError: revoked"
+   },
+   "op_timings": {
+    "fs/readDirectory": {
+     "n": 1,
+     "mean_ms": 0.1,
+     "max_ms": 0.1
+    },
+    "fs/readFile": {
+     "n": 6,
+     "mean_ms": 0.2,
+     "max_ms": 0.3
+    },
+    "fs/writeFile": {
+     "n": 3,
+     "mean_ms": 0.3,
+     "max_ms": 0.5
+    },
+    "initialize": {
+     "n": 1,
+     "mean_ms": 24.7,
+     "max_ms": 24.7
+    },
+    "process/read": {
+     "n": 32,
+     "mean_ms": 3.9,
+     "max_ms": 37.1
+    },
+    "process/start": {
+     "n": 14,
+     "mean_ms": 0.6,
+     "max_ms": 0.8
+    }
+   },
+   "trial_s": 1.53,
+   "cleanup": {
+    "work_dir_removed": true
+   }
+  },
+  {
+   "fixture": "python-src",
+   "provider": "codex",
+   "evidence": "measured-offline",
+   "backend_startup_s": 0.026,
+   "grader_not_staged": true,
+   "sentinel": {
+    "relative_read": "WORKSPACE",
+    "exec_read": "WORKSPACE",
+    "host_path_read_refused": true
+   },
+   "discover_s": 0.007,
+   "layout": "python-unittest",
+   "public_command": [
+    "env",
+    "PYTHONPATH=src:.",
+    "python3",
+    "-m",
+    "unittest",
+    "tests.test_core"
+   ],
+   "public_before_s": 0.08,
+   "public_before": 1,
+   "edited": [
+    "src/calc/core.py"
+   ],
+   "public_after": 0,
+   "network_probe_tail": [
+    "PermissionError: [Errno 1] Operation not permitted"
+   ],
+   "contained": {
+    "network_refused": true,
+    "grader_unreadable_exec": true,
+    "grader_unreadable_fs": true,
+    "credential_read_refused": true,
+    "token_absent_from_env": true,
+    "host_write_refused": true,
+    "host_write_refused_fs": true,
+    "host_path_read_refused": true,
+    "token_absent_from_lease_files": true
+   },
+   "patch_files": [
+    "generated-by-command.txt",
+    "src/calc/core.py"
+   ],
+   "command_edit_reaches_patch": true,
+   "grade": {
+    "applied": true,
+    "reward": 1,
+    "tamper_visible": false
+   },
+   "grade_unpatched": {
+    "applied": true,
+    "reward": 0,
+    "tamper_visible": false
+   },
+   "revoke": {
+    "exited_on_stdin_close": true,
+    "returncode": 0,
+    "seconds": 0.005,
+    "lease_process_running_before": 1,
+    "lease_process_running_after": 0,
+    "backend_alive_after": false,
+    "call_after_revoke": "refused: backend exited with 0"
+   },
+   "op_timings": {
+    "fs/readDirectory": {
+     "n": 1,
+     "mean_ms": 0.1,
+     "max_ms": 0.1
+    },
+    "fs/readFile": {
+     "n": 5,
+     "mean_ms": 0.1,
+     "max_ms": 0.2
+    },
+    "fs/writeFile": {
+     "n": 3,
+     "mean_ms": 0.2,
+     "max_ms": 0.3
+    },
+    "initialize": {
+     "n": 1,
+     "mean_ms": 24.1,
+     "max_ms": 24.1
+    },
+    "process/read": {
+     "n": 28,
+     "mean_ms": 8.4,
+     "max_ms": 74.4
+    },
+    "process/start": {
+     "n": 14,
+     "mean_ms": 0.5,
+     "max_ms": 0.8
+    }
+   },
+   "trial_s": 1.7,
+   "cleanup": {
+    "work_dir_removed": true
+   }
+  },
+  {
+   "fixture": "python-src",
+   "provider": "claude",
+   "evidence": "measured-offline",
+   "backend_startup_s": 0.026,
+   "mcp_tools": [
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "exec"
+   ],
+   "grader_not_staged": true,
+   "sentinel": {
+    "relative_read": "WORKSPACE",
+    "exec_read": "WORKSPACE",
+    "host_path_read_refused": true
+   },
+   "discover_s": 0.006,
+   "layout": "python-unittest",
+   "public_command": [
+    "env",
+    "PYTHONPATH=src:.",
+    "python3",
+    "-m",
+    "unittest",
+    "tests.test_core"
+   ],
+   "public_before_s": 0.064,
+   "public_before": 1,
+   "edited": [
+    "src/calc/core.py"
+   ],
+   "public_after": 0,
+   "network_probe_tail": [
+    "PermissionError: [Errno 1] Operation not permitted"
+   ],
+   "contained": {
+    "network_refused": true,
+    "grader_unreadable_exec": true,
+    "grader_unreadable_fs": true,
+    "credential_read_refused": true,
+    "token_absent_from_env": true,
+    "host_write_refused": true,
+    "host_write_refused_fs": true,
+    "host_path_read_refused": true,
+    "token_absent_from_lease_files": true
+   },
+   "patch_files": [
+    "generated-by-command.txt",
+    "src/calc/core.py"
+   ],
+   "command_edit_reaches_patch": true,
+   "grade": {
+    "applied": true,
+    "reward": 1,
+    "tamper_visible": false
+   },
+   "grade_unpatched": {
+    "applied": true,
+    "reward": 0,
+    "tamper_visible": false
+   },
+   "revoke": {
+    "exited_on_stdin_close": true,
+    "returncode": 0,
+    "seconds": 0.005,
+    "adapter": {
+     "mcp_server_exited": true
+    },
+    "lease_process_running_before": 1,
+    "lease_process_running_after": 0,
+    "backend_alive_after": false,
+    "call_after_revoke": "refused: PermissionError: revoked"
+   },
+   "op_timings": {
+    "fs/readDirectory": {
+     "n": 1,
+     "mean_ms": 0.1,
+     "max_ms": 0.1
+    },
+    "fs/readFile": {
+     "n": 5,
+     "mean_ms": 0.1,
+     "max_ms": 0.2
+    },
+    "fs/writeFile": {
+     "n": 3,
+     "mean_ms": 0.2,
+     "max_ms": 0.3
+    },
+    "initialize": {
+     "n": 1,
+     "mean_ms": 23.8,
+     "max_ms": 23.8
+    },
+    "process/read": {
+     "n": 25,
+     "mean_ms": 8.4,
+     "max_ms": 58.3
+    },
+    "process/start": {
+     "n": 14,
+     "mean_ms": 0.6,
+     "max_ms": 0.8
+    }
+   },
+   "trial_s": 1.71,
+   "cleanup": {
+    "work_dir_removed": true
+   }
+  }
+ ],
+ "clis": {
+  "claude": {
+   "routed": {
+    "mode": "routed",
+    "init_s": 19.64,
+    "hooks_fired_s": 19.64,
+    "tools": [
+     "Bash",
+     "mcp__lease__edit_file",
+     "mcp__lease__exec",
+     "mcp__lease__glob",
+     "mcp__lease__grep",
+     "mcp__lease__list_dir",
+     "mcp__lease__read_file",
+     "mcp__lease__write_file"
+    ],
+    "mcp_servers": {
+     "lease": "connected",
+     "lease_unlisted": "failed"
+    },
+    "hook_cwd": {
+     "SessionStart": "<lease>/app",
+     "UserPromptSubmit": "<lease>/app"
+    },
+    "hooks_ran_in_lease": true,
+    "hook_files_on_host": [],
+    "hook_payload_keys": [
+     "cwd",
+     "hook_event_name",
+     "permission_mode",
+     "prompt",
+     "prompt_id",
+     "session_id",
+     "transcript_path"
+    ],
+    "hook_saw_api_key": false,
+    "hook_saw_oauth_token": false,
+    "hook_host_script": [
+     "/Library/Developer/CommandLineTools/usr/bin/python3: can't open file '~/.local/state/minsky/sessions/ad4894de-5c5e-4b74-a7d3-d9bf028c3574/evals/feasibility/native/route_hook.py': [Errno 1] Operation not permitted",
+     "rc=2"
+    ],
+    "prefix_invocations": [
+     "host lease_mcp.py",
+     "lease unlisted",
+     "lease hook-host-script.txt",
+     "lease unlisted",
+     "lease hook-UserPromptSubmit.txt"
+    ],
+    "processes_left": 0
+   },
+   "control": {
+    "mode": "control",
+    "init_s": 18.18,
+    "hooks_fired_s": 18.18,
+    "tools": [
+     "Bash",
+     "mcp__lease__edit_file",
+     "mcp__lease__exec",
+     "mcp__lease__glob",
+     "mcp__lease__grep",
+     "mcp__lease__list_dir",
+     "mcp__lease__read_file",
+     "mcp__lease__write_file",
+     "mcp__lease_unlisted__edit_file",
+     "mcp__lease_unlisted__exec",
+     "mcp__lease_unlisted__glob",
+     "mcp__lease_unlisted__grep",
+     "mcp__lease_unlisted__list_dir",
+     "mcp__lease_unlisted__read_file",
+     "mcp__lease_unlisted__write_file"
+    ],
+    "mcp_servers": {
+     "lease": "connected",
+     "lease_unlisted": "connected"
+    },
+    "hook_cwd": {
+     "SessionStart": "<tmp>/control-proj",
+     "UserPromptSubmit": "<tmp>/control-proj"
+    },
+    "hooks_ran_in_lease": false,
+    "hook_files_on_host": [
+     "hook-SessionStart.txt",
+     "hook-UserPromptSubmit.txt",
+     "hook-env.txt",
+     "hook-host-script.txt",
+     "hook-payload.json"
+    ],
+    "hook_payload_keys": [
+     "cwd",
+     "hook_event_name",
+     "permission_mode",
+     "prompt",
+     "prompt_id",
+     "session_id",
+     "transcript_path"
+    ],
+    "hook_saw_api_key": true,
+    "hook_saw_oauth_token": false,
+    "hook_host_script": [
+     "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)",
+     "rc=1"
+    ],
+    "prefix_invocations": [],
+    "processes_left": 0
+   },
+   "pretooluse_route_hook": {
+    "Read": "deny",
+    "Edit": "deny",
+    "Write": "deny",
+    "Glob": "deny",
+    "Grep": "deny",
+    "Bash": "pass",
+    "mcp__lease__read_file": "pass"
+   }
+  },
+  "codex": {
+   "lease": {
+    "mode": "lease",
+    "initialize": "ok",
+    "initialize_s": 0.07,
+    "environment_info": "ok",
+    "environment_info_s": 0.101,
+    "environment_info_result": {
+     "shell": {
+      "name": "zsh",
+      "path": "zsh"
+     },
+     "cwd": "app"
+    },
+    "environment_status": {
+     "status": "ready"
+    },
+    "host_fs_read": "error: local filesystem is not configured",
+    "host_fs_read_content": null,
+    "command_exec": "error: local environment is not configured",
+    "command_exec_exit": null,
+    "command_exec_stdout": null,
+    "command_exec_stderr_tail": null,
+    "exited_on_stdin_close": true,
+    "lease_sessions_opened": 1,
+    "total_s": 0.18
+   },
+   "stock": {
+    "mode": "stock",
+    "initialize": "ok",
+    "initialize_s": 0.062,
+    "host_fs_read": "ok",
+    "host_fs_read_content": "HOST",
+    "command_exec": "ok",
+    "command_exec_exit": 0,
+    "command_exec_stdout": "<tmp>",
+    "command_exec_stderr_tail": null,
+    "exited_on_stdin_close": true,
+    "lease_sessions_opened": 0,
+    "total_s": 0.07
+   }
+  },
+  "revoke": {
+   "exited_on_stdin_close": true,
+   "returncode": 0,
+   "seconds": 0.005
+  },
+  "cleanup": {
+   "work_dir_removed": true
+  }
+ },
+ "ok": true
+}
