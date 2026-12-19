@@ -8,7 +8,7 @@
  * disagree with the file it describes. `apksigner verify` must pass first.
  *
  * Usage:
- *   bun cockpit-android/scripts/make-update-manifest.ts --apk <signed.apk> \
+ *   bun scripts/android/make-update-manifest.ts --apk <signed.apk> \
  *     [--apk-url <name or same-origin https URL>] [--out <update.json>]
  *
  * `--apk-url` defaults to the APK's file name, resolved by the app against the

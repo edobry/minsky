@@ -225,7 +225,7 @@ None of them is a prompt except notifications.
 2. Generate the manifest from the signed APK, which reads every field from the file:
 
    ```sh
-   bun cockpit-android/scripts/make-update-manifest.ts \
+   bun scripts/android/make-update-manifest.ts \
      --apk minsky-cockpit-<x.y.z>.apk --out update.json
    ```
 
