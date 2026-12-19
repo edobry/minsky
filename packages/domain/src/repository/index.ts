@@ -453,6 +453,28 @@ export interface ReviewOperations {
   getPullRequestHeadSha?(prIdentifier: string | number): Promise<string>;
 
   /**
+   * Return when `headSha` most recently became the PR's head (see
+   * {@link PullRequestHeadSince}).
+   *
+   * `session_pr_wait_for_review` uses this beside `getPullRequestHeadSha`:
+   * GitHub moves a review's `commit_id` to a new head whose diff is unchanged
+   * (a merge of the base branch, an empty commit), so a `commit_id` equal to
+   * the head does not prove the review was written against it. A review
+   * submitted before the head existed as the head cannot be a review of it.
+   *
+   * The answer for one sha can change while a wait runs (the ref can leave a
+   * commit and be reset to it), so callers ask again on every read instead of
+   * caching by sha.
+   *
+   * Non-GitHub backends may not implement this; callers treat `undefined` as
+   * "not supported" and keep the `commit_id` comparison alone.
+   */
+  getPullRequestHeadSince?(
+    prIdentifier: string | number,
+    headSha: string
+  ): Promise<PullRequestHeadSince>;
+
+  /**
    * Mark a GitHub PR review thread as resolved.
    *
    * Requires a GraphQL `resolveReviewThread` mutation — no REST equivalent.
@@ -594,12 +616,34 @@ export interface ReviewListEntry {
   /** Web URL of the review, if the forge exposes one. */
   htmlUrl?: string;
   /**
-   * The commit SHA the review was submitted against (GitHub's `commit_id`).
+   * The commit SHA the forge reports for the review (GitHub's `commit_id`).
    * Undefined when the forge does not expose it. Used by
    * `session_pr_wait_for_review` to distinguish a review of the current HEAD
    * from a stale review of a superseded commit (mt#2586).
+   *
+   * NOT necessarily the commit the review was written against: GitHub moves
+   * this value to a new head whose diff is unchanged. Pair it with
+   * `ReviewOperations.getPullRequestHeadSince` before reading it as "this
+   * review is of that commit".
    */
   commitId?: string;
+}
+
+/**
+ * When a commit most recently became a pull request's head.
+ *
+ * `source` says how exact `at` is:
+ *   - `"push"` — the time of the latest push that set the PR's head ref to the
+ *     commit, on the forge's own clock. Exact.
+ *   - `"commit-date"` — the commit's committer date, used when the push
+ *     record cannot be read. A lower bound only: the commit was created then,
+ *     and pushed at or after that time, so a review submitted between the two
+ *     is not told apart from a review of the head.
+ */
+export interface PullRequestHeadSince {
+  /** ISO-8601 timestamp. */
+  at: string;
+  source: "push" | "commit-date";
 }
 
 // Completely rewritten repository backend interface with flexible types
