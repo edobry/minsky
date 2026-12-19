@@ -260,6 +260,28 @@ class ReportGate(unittest.TestCase):
         self.assertIn('KeyError', w['aborted'])
         self.assertIn('skipped', w['matrix'])
 
+    def test_main_version_probe_exception_is_withheld(self):
+        tripwire = dict(side_effect=AssertionError('evidence collected after a failed version probe'))
+        with tempfile.TemporaryDirectory() as td:
+            w = self._main_with(td, **{
+                'feasibility.opensandbox.providers.versions': dict(side_effect=subprocess.TimeoutExpired('codex', 30)),
+                'feasibility.opensandbox.wire.capabilities': tripwire})
+        self.assertIn('version collection failed: TimeoutExpired', w['aborted'])
+
+    def test_empty_wire_capture_withholds(self):
+        good = {n: dict(version=f'{v} (x)') for n, v in common.PROVIDER_PINS.items()}
+        empty_wire = dict(create_attempts=0, timeout_s=None, provider_key_in_env_plaintext=False,
+                          credential_proxy=False, secure_access=False)
+        with tempfile.TemporaryDirectory() as td:
+            w = self._main_with(td, **{
+                'feasibility.opensandbox.providers.versions': dict(return_value=good),
+                'feasibility.opensandbox.wire.capabilities': dict(return_value={}),
+                'feasibility.opensandbox.wire.capture': dict(return_value=empty_wire),
+                'feasibility.opensandbox.harbor_agents.run': dict(return_value={}),
+                'feasibility.opensandbox.probe.run_trials': dict(return_value=[])})
+        self.assertIsNone(w['aborted'])
+        self.assertTrue(any(f.startswith('wire: no create request') for f in w['validation']['failures']))
+
     def test_provider_version_mismatch_withholds(self):
         v = dict(pinned_match={k: True for k in common.PINNED}, packages=dict(common.PINNED),
                  **{'claude-code': dict(version='2.1.353 (Claude Code)'), 'codex': dict(version='codex-cli 0.152.1')})

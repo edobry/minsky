@@ -177,10 +177,50 @@ def validate_versions(v: dict) -> list[str]:
     return bad
 
 
+SERVER_REFUSALS = {'unauthenticated_list', 'harbor_default_timeout', 'secure_access_on_docker', 'pool_ref_on_docker',
+                   'credential_proxy_without_dns_nft', 'timeout_over_server_max'}
+
+
+def validate_evidence(rep: dict) -> list[str]:
+    """Every non-trial claim the matrix and recommendation cite must have been observed in this run."""
+    bad = []
+
+    def need(cond, msg):
+        if not cond:
+            bad.append(msg)
+
+    w = rep.get('wire') or {}
+    need((w.get('create_attempts') or 0) >= 1, f"wire: no create request captured ({w.get('create_attempts')})")
+    need(w.get('timeout_s') == 86400, f"wire: timeout_s {w.get('timeout_s')!r}, the 24h-TTL claim needs 86400")
+    need(w.get('provider_key_in_env_plaintext') is True, 'wire: plaintext provider key not observed')
+    need(w.get('credential_proxy') is False and w.get('secure_access') is False,
+         'wire: credentialProxy/secureAccess not observed off')
+    h = rep.get('harbor') or {}
+    need((h.get('prebuilt_image') or {}).get('accepted') is True, 'harbor: prebuilt image not accepted')
+    for k in ('dockerfile_only', 'compose', 'model_only_allowlist'):
+        need((h.get(k) or {}).get('accepted') is False, f'harbor: {k} refusal not observed')
+    need((h.get('dynamic_network_policy') or {}).get('value') is False, 'harbor: dynamic policy capability not read')
+    need((h.get('credential_proxy') or {}).get('evidence') == UNSUPPORTED, 'harbor: credential_proxy not checked')
+    ag = rep.get('agents') or {}
+    for name in PROVIDER_PINS:
+        a = ag.get(name) or {}
+        need(bool(a.get('credential_env_vars')) and not a.get('errors'),
+             f'agents: {name} recording incomplete ({a.get("errors")})')
+    srv = rep.get('server') or {}
+    if 'skipped' in srv:
+        bad.append('server: skipped, so the Docker-runtime refusals behind the no-go are unmeasured in this run')
+    else:
+        need(SERVER_REFUSALS <= set(srv.get('refusals') or {}), 'server: refusal set incomplete')
+        need(srv.get('no_containers_created') is True and srv.get('server_reaped') is True,
+             'server: postflight not clean')
+    return bad
+
+
 def finalize(rep: dict) -> dict:
     """Validate first; only a fully valid run gets an evidence matrix and a recommendation."""
     rep['validation'] = dict(failures=([f"aborted: {rep['aborted']}"] if rep.get('aborted') else []) +
-                             validate_versions(rep.get('versions', {})) + validate_trials(rep.get('trials', [])))
+                             validate_versions(rep.get('versions') or {}) + validate_evidence(rep) +
+                             validate_trials(rep.get('trials', [])))
     if rep['validation']['failures']:
         rep['matrix'] = dict(skipped='validation failed; see validation.failures')
     else:
@@ -235,12 +275,16 @@ def main(argv=None) -> dict:
                      command='uv run --locked --project feasibility/opensandbox python -m feasibility.opensandbox.probe',
                      disk_free_gib=round(free_gib(), 1))
     timings = {}
-    rep['versions'], timings['versions'] = _timed(versions)
     rep['aborted'] = None
+    try:
+        rep['versions'], timings['versions'] = _timed(versions)
+    except Exception as e:  # noqa: BLE001 - a failed version probe is a withheld report, not a traceback
+        rep['versions'] = {}
+        rep['aborted'] = f'version collection failed: {type(e).__name__}: {str(e)[:300]}'
     # Versions are checked before anything uses the CLIs or packages: a mismatch collects no further evidence.
-    early = validate_versions(rep['versions'])
+    early = rep['aborted'] or validate_versions(rep['versions'])
     if early:
-        rep['aborted'] = 'version check failed before any evidence was collected'
+        rep['aborted'] = rep['aborted'] or 'version check failed before any evidence was collected'
     else:
         try:
             rep['harbor'], timings['harbor'] = _timed(wire.capabilities)

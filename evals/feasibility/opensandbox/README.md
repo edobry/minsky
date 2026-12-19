@@ -236,9 +236,12 @@ things:
   count before and after goes through the same proxy, so both checks see the daemon the server sees.
 - The Docker daemon version is read inside this step, through the proxy; with `--skip-server` Docker is not
   contacted at all.
-- The probe validates its own trial results (coverage of both providers and both layouts, fail-then-pass,
-  fresh-copy rewards, tamper and canary controls, cleanup, and the Codex feature reading) before writing a
-  recommendation. On any failure the verdict is `withheld` and the command exits 1.
+- The probe validates every claim its recommendation cites before writing one: versions, the captured Harbor
+  create request, Harbor's capability refusals, the stock-agent recordings, the server refusals and postflight
+  (so `--skip-server` always yields a withheld report), and the trial results (coverage of both providers and
+  both layouts, fail-then-pass, fresh-copy rewards, tamper and canary controls, cleanup, and the Codex feature
+  reading). On any failure, or if any step raises, the verdict is `withheld`, a report is still written, and
+  the command exits 1.
 - It refuses to start if any container already carries `opensandbox.io/id`, because the server's startup
   routine would adopt and expire such containers. It fails the run if the proxy refused any mutation, if the
   count changed, or if the server was not reaped.
