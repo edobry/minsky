@@ -502,7 +502,10 @@ export default defineDeployment({
 
 `deployment_status`, `deployment_wait-for-latest` and `deployment_logs` answer
 "This service is not deployed: <reason>" instead of probing a host, and the
-post-deploy health monitor skips the service. A service with this platform
+post-deploy health monitor skips the service. Automatic post-merge deploy
+watches (`session pr drive --postMerge`, the after-merge reminder hook) select
+from `listDeployableServices`, which leaves it out, so a change to its config or
+to a broad-impact path never waits on a deployment that cannot exist. A service with this platform
 declares no `healthUrl`. Moving it back is a change of `platform` (and its
 `healthUrl`) alone. `services/site` and `services/minsky-ops` are declared this
 way.
@@ -552,9 +555,11 @@ Two consequences of the surface worth knowing without opening the code:
   `Deploy verification:` commitment in its body (the same requirement
   `packages/domain/src/` PRs carry) and gets post-merge deploy verification.
 - `src/cockpit/` counts as minsky-mcp surface, not cockpit. Cockpit web
-  source is a bundled input of the minsky-mcp image; the cockpit SERVICE
-  still deploys only via `cockpit-preview.yml` (PR previews + close-restores)
-  and is deliberately not a merge-deploy target.
+  source is a bundled input of the minsky-mcp image. The cockpit SERVICE is
+  the local daemon on `127.0.0.1:3737`: nothing deploys it on merge, and it
+  runs a change once the daemon restarts from a checkout that holds it.
+  (The Railway `cockpit-preview` service was deployed only by
+  `cockpit-preview.yml`, which is disabled; its config is kept dormant.)
 
 ## Cross-references
 
