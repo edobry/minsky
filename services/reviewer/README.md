@@ -6,9 +6,10 @@ Standalone webhook service that posts adversarial PR reviews as a separate GitHu
 > the cockpit tray app as its **Reviewer daemon** entry. The tray runs `scripts/local-start.ts`, and GitHub reaches it through a
 > Tailscale Funnel URL; see [Local development](#local-development). `deploy.config.ts` declares this
 > as a `local` target, so `deployment_wait-for-latest` reports whether the running process includes a
-> given commit. A merged change is live only after that process restarts from an updated checkout,
-> and nothing restarts it on merge. Restart it from the tray menu (**Reviewer daemon → Restart**), and
-> do not start a second copy by hand; see [Running it under the tray app](#running-it-under-the-tray-app).
+> given commit. A merged change is live only after that process restarts from an updated checkout.
+> It does that by itself once the checkout holds the change and no review is in flight; the tray menu
+> (**Reviewer daemon → Restart**) forces it. Do not start a second copy by hand; see
+> [Running it under the tray app](#running-it-under-the-tray-app).
 > The Railway deployment described below is
 > paused, and its configuration is kept for a return to it.
 
@@ -250,7 +251,18 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 `bun scripts/local-start.ts` from this directory and respawns it whenever it exits. Its output goes to
 `~/.local/state/minsky/logs/reviewer-stdout.log` and `reviewer-stderr.log`.
 
-- **Restart**, for example to pick up a merged change after updating the checkout: tray menu →
+- **New code is picked up without a restart by hand.** Once a minute the reviewer compares the
+  checkout's HEAD with the commit it started on (`src/staleness-exit.ts`). When HEAD has moved and
+  the move changed a file the process loaded (this package's `src/`, the `local-start` launcher, or
+  any `packages/*/src/`; test files and fixtures do not count), it waits until no review is in
+  flight, shuts down gracefully and exits 0. The tray respawns a clean exit at once and does not
+  count it as a crash, and the new process runs the updated checkout. Webhooks are still served
+  while it waits; if it is never idle for 30 minutes it goes through the usual drain instead. The
+  log lines are `staleness_exit.pending` and `staleness_exit.exiting`. So after a merge the only
+  step is updating the checkout. A merge that changes dependencies still needs `bun install` there.
+  Set `REVIEWER_DISABLE_STALENESS_EXIT=1` to turn this off, for example for a hand-run instance
+  that nothing would respawn. An instance that did not start from a git checkout never does it.
+- **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
   on `/health` reads 0), for at most 290 seconds, before stopping the process, so a click does not
   kill a review halfway through. The menu status stays "running" during that wait.

@@ -12,5 +12,6 @@ export {
   LocalRestartRequiredError,
   LocalSchemaNotCurrentError,
   localAdapterFactory,
+  localRestartRemedy,
 } from "./adapter";
 export type { HealthFetcher } from "./adapter";

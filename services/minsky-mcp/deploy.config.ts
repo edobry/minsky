@@ -12,8 +12,8 @@
  *
  * The daemon restarts itself when the checkout's HEAD moves AND a server
  * source root changed (`src/mcp/staleness-detector.ts`). So after a merge the
- * usual step is to update the local checkout; `minsky mcp restart --execute`
- * forces it.
+ * usual step is to update the local checkout, which `selfRestart` below
+ * declares; `minsky mcp restart --execute` forces it.
  *
  * The Railway block below is kept, unread, and the health URL is chosen by
  * platform, so moving back is a change of `PLATFORM` alone.
@@ -51,6 +51,13 @@ export default defineDeployment({
     workingDirectory: ".",
     port: LOCAL_DAEMON_PORT,
     publicUrl: LOCAL_ORIGIN,
+    selfRestart: {
+      how:
+        "on a tool call after the checkout's HEAD has moved and a server source file changed " +
+        "(checked at most once a minute), it finishes the calls in flight and exits; the tray " +
+        "respawns it",
+      expectWithinSeconds: 120,
+    },
   },
   railway: {
     projectId: "0e054318-7e19-4489-8e1e-de787965161d",

@@ -7,6 +7,7 @@ import {
   extractMergedPrRef,
   buildDeployVerificationReminder,
   loadLocalRestartHints,
+  type LocalTargetHint,
   buildTrayReinstallReminder,
   decideDeployReminder,
   renderAffectedServicesLine,
@@ -338,8 +339,19 @@ describe("decideDeployReminder (mt#2353)", () => {
 
 describe("platform-aware reminder (mt#5327 review)", () => {
   const REVIEWER_SRC = "services/reviewer/src/server.ts";
-  const HINT =
+  const RESTART =
     "update the checkout that holds `services/reviewer`, then restart with `bun scripts/local-start.ts`";
+  const HINT: LocalTargetHint = { restart: RESTART };
+  const ASK_FIRST = "ask before restarting it:";
+  const SELF_RESTARTING: LocalTargetHint = {
+    restart: RESTART,
+    selfRestart: {
+      how: "it checks the checkout once a minute and exits when idle; the tray respawns it",
+      expectWithinSeconds: 120,
+      overdueMinutes: 10,
+      forceCommand: "the tray menu's Reviewer daemon → Restart",
+    },
+  };
 
   test("the primary instruction requires the merge bound and the merge commit", () => {
     const r = buildDeployVerificationReminder([INFRA_INDEX], ["minsky-mcp"]);
@@ -352,7 +364,40 @@ describe("platform-aware reminder (mt#5327 review)", () => {
     const r = buildDeployVerificationReminder([REVIEWER_SRC], ["reviewer"], { reviewer: HINT });
     expect(r).toContain("Local target(s): `reviewer`");
     expect(r).toContain("NOTHING deploys them on");
-    expect(r).toContain(HINT);
+    expect(r).toContain(RESTART);
+    expect(r).toContain(ASK_FIRST);
+    expect(r).not.toContain("restart themselves");
+  });
+
+  test("a self-restarting local service is told to update the checkout and re-check, not to ask", () => {
+    const r = buildDeployVerificationReminder([REVIEWER_SRC], ["reviewer"], {
+      reviewer: SELF_RESTARTING,
+    });
+    expect(r).toContain("Local target(s) that restart themselves: `reviewer`.");
+    expect(r).toContain("Do NOT ask the operator to restart");
+    expect(r).toContain("run the wait again");
+    expect(r).toContain(
+      "`reviewer`: it checks the checkout once a minute and exits when idle; the tray respawns it; " +
+        "expect it within about 120 seconds of the checkout update"
+    );
+    expect(r).toContain(
+      "`reviewer`: after 10 minutes; `the tray menu's Reviewer daemon → Restart` forces a restart"
+    );
+    // The wording this replaces must be gone for such a service: it is what
+    // sessions passed on to the operator as a question.
+    expect(r).not.toContain(ASK_FIRST);
+    expect(r).not.toContain(RESTART);
+  });
+
+  test("a merge touching both kinds of local service words each its own way", () => {
+    const r = buildDeployVerificationReminder([REVIEWER_SRC], ["minsky-mcp", "reviewer"], {
+      "minsky-mcp": SELF_RESTARTING,
+      reviewer: HINT,
+    });
+    expect(r).toContain("Local target(s) that restart themselves: `minsky-mcp`.");
+    expect(r).toContain("**Local target(s): `reviewer`.**");
+    expect(r).toContain(`  - \`reviewer\`: ${RESTART}`);
+    expect(r.indexOf("restart themselves")).toBeLessThan(r.indexOf(ASK_FIRST));
   });
 
   test("a Railway service gets no local wording", () => {
@@ -368,13 +413,36 @@ describe("platform-aware reminder (mt#5327 review)", () => {
       localRestartHint: (svc) => (svc === "reviewer" ? HINT : undefined),
     });
     expect(reminder).toContain("Local target(s): `reviewer`");
-    expect(reminder).toContain(HINT);
+    expect(reminder).toContain(RESTART);
+  });
+
+  test("decideDeployReminder threads a self-restart declaration through", () => {
+    const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+      deriveRepo: () => REPO,
+      fetchPrFiles: () => ({ files: [f(REVIEWER_SRC)] }),
+      listAvailableServices: () => ["minsky-mcp", "reviewer"],
+      localRestartHint: (svc) => (svc === "reviewer" ? SELF_RESTARTING : undefined),
+    });
+    expect(reminder).toContain("Local target(s) that restart themselves: `reviewer`.");
+    expect(reminder).not.toContain(ASK_FIRST);
   });
 });
 
 test("loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)", async () => {
   const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
-  expect(hints["reviewer"]).toContain("Reviewer daemon → Restart");
+  expect(hints["reviewer"]?.restart).toContain("Reviewer daemon → Restart");
   // minsky-mcp is the local daemon too (mt#5336), restarted with its own command.
-  expect(hints["minsky-mcp"]).toContain("minsky mcp restart --execute");
+  expect(hints["minsky-mcp"]?.restart).toContain("minsky mcp restart --execute");
+});
+
+test("both of this repository's local services declare that they restart themselves", async () => {
+  const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
+  for (const service of ["reviewer", "minsky-mcp"]) {
+    const self = hints[service]?.selfRestart;
+    expect(self?.how.length).toBeGreaterThan(0);
+    expect(self?.expectWithinSeconds).toBe(120);
+    expect(self?.overdueMinutes).toBe(10);
+  }
+  expect(hints["reviewer"]?.selfRestart?.forceCommand).toContain("Reviewer daemon → Restart");
+  expect(hints["minsky-mcp"]?.selfRestart?.forceCommand).toBe("minsky mcp restart --execute");
 });

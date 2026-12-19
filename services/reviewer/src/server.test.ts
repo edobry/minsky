@@ -1078,3 +1078,42 @@ describe("/alert-test (mt#2451)", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// inflightCount: the idle signal the staleness exit waits on. It must be the
+// same number /health reports, because the tray's restart gate reads that one
+// and the two must agree on what "idle" means.
+// ---------------------------------------------------------------------------
+
+describe("createApp inflightCount", () => {
+  test("is 0 at rest, counts a review in flight like /health does, and returns to 0", async () => {
+    let releaseReviews: () => void = () => {};
+    const reviewsBlocked = new Promise<void>((res) => {
+      releaseReviews = res;
+    });
+    const blockingRunReview: RunReviewFn = async () => {
+      await reviewsBlocked;
+      return STUB_REVIEW_RESULT;
+    };
+
+    const { server, gracefulShutdown, inflightCount } = createApp(BASE_CONFIG, blockingRunReview);
+    const baseUrl = `http://localhost:${server.port}`;
+
+    try {
+      expect(inflightCount()).toBe(0);
+
+      await sendWebhook(baseUrl, buildPRPayload({ prNumber: 1 }));
+      await new Promise<void>((r) => setTimeout(r, 20));
+      expect(inflightCount() >= 1).toBe(true);
+
+      const health = (await (await fetch(`${baseUrl}/health`)).json()) as Record<string, unknown>;
+      expect(health["inflightCount"]).toBe(inflightCount());
+
+      releaseReviews();
+      await gracefulShutdown();
+      expect(inflightCount()).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  });
+});

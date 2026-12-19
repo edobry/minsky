@@ -12,10 +12,15 @@
  * from a checkout containing it; `deployment_wait-for-latest` reports exactly that
  * for a `local` target.
  *
- * `startCommand` is therefore the tray's Restart, not `local-start.ts`: that
- * restart waits for in-flight reviews before stopping the process. Starting a
- * second copy by hand while the tray supervises it collides on port 3000. See the
- * README's "Running it under the tray app" section.
+ * The reviewer restarts itself (`src/staleness-exit.ts`): once the checkout's
+ * HEAD has moved and a file it loaded changed, it waits until no review is in
+ * flight and exits, and the tray respawns it. So after a merge the usual step is
+ * to update the local checkout, which `selfRestart` below declares.
+ *
+ * `startCommand` is the manual fallback, and it is the tray's Restart, not
+ * `local-start.ts`: that restart waits for in-flight reviews before stopping the
+ * process. Starting a second copy by hand while the tray supervises it collides
+ * on port 3000. See the README's "Running it under the tray app" section.
  *
  * The Railway block below is kept, unread, and the health URL is chosen by
  * platform, so moving back is a change of `PLATFORM` alone (plus re-enabling
@@ -62,6 +67,12 @@ export default defineDeployment({
     workingDirectory: "services/reviewer",
     port: 3000,
     publicUrl: LOCAL_PUBLIC_URL,
+    selfRestart: {
+      how:
+        "it checks the checkout once a minute and, when a file it loaded has changed, exits " +
+        "as soon as no review is in flight; the tray respawns it",
+      expectWithinSeconds: 120,
+    },
   },
   railway: {
     projectId: "41e5ee9c-49e6-44ff-9bfe-7f03d0e94d4b",

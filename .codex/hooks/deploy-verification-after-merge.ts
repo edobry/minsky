@@ -51,6 +51,7 @@ import {
 } from "./deploy-surface-detector";
 import { isOverrideSet, OVERRIDE_ENV_VAR } from "./require-deploy-verification-before-merge";
 import { resolveDeploymentConfig } from "../../packages/domain/src/deployment/service-resolver";
+import { selfRestartOverdueMinutes } from "../../packages/shared/src/deployment/config";
 
 /** The MCP tool this hook reacts to. */
 const TARGET_TOOL_NAME = "mcp__minsky__session_pr_merge";
@@ -149,27 +150,88 @@ export function renderAffectedServicesLine(affectedServices: readonly string[]):
 }
 
 /**
+ * What the reminder needs to know about a service whose `deploy.config.ts`
+ * declares a local target (mt#5327).
+ */
+export interface LocalTargetHint {
+  /** How a person restarts it: the full instruction, checkout update included. */
+  restart: string;
+  /** Present when the service restarts itself (`local.selfRestart` in its config). */
+  selfRestart?: {
+    /** What triggers the restart, as a clause. */
+    how: string;
+    /** Seconds after the checkout update within which an idle service has normally restarted. */
+    expectWithinSeconds: number;
+    /** Minutes after the checkout update past which a missing restart is a defect to report. */
+    overdueMinutes: number;
+    /** The command that forces a restart, for that overdue case only. */
+    forceCommand: string;
+  };
+}
+
+/**
  * Lines for affected services whose `deploy.config.ts` declares a local target
  * (mt#5327). Nothing deploys those on merge, so "wait for the deploy" would
- * only ever observe the process that was already running; the reminder says
- * that the wait answers at once and that a restart is the deploy.
+ * only ever observe the process that was already running.
+ *
+ * Two kinds, worded apart, because the right next move differs:
+ *
+ * - A service that restarts itself once the checkout holds the merge. The
+ *   reader updates the checkout and checks again. The earlier wording told the
+ *   reader to "ask before restarting" every local process, and sessions did:
+ *   the operator was asked to restart daemons that were about to restart
+ *   themselves. So this branch says, in as many words, not to ask.
+ * - A service only a person restarts. That process is the operator's, and the
+ *   reader asks first.
  */
 function renderLocalTargetLines(
   affectedServices: readonly string[],
-  localRestartHints: Readonly<Record<string, string>>
+  localHints: Readonly<Record<string, LocalTargetHint>>
 ): string[] {
-  const local = affectedServices.filter((s) => localRestartHints[s] !== undefined);
+  const local = affectedServices.filter((s) => localHints[s] !== undefined);
   if (local.length === 0) return [];
-  return [
-    "",
-    `**Local target(s): ${local.map((s) => `\`${s}\``).join(", ")}.** These run as a process on the`,
-    "operator's machine (`platform: local` in `deploy.config.ts`); NOTHING deploys them on",
-    "merge. The wait above answers at once: SUCCESS only if the running process started",
-    "after the merge and its commit contains the merge commit, otherwise a restart-required",
-    "error. Until then the change is merged, not live. The process is the operator's —",
-    "ask before restarting it:",
-    ...local.map((s) => `  - \`${s}\`: ${localRestartHints[s]}`),
-  ];
+  const names = (services: readonly string[]) => services.map((s) => `\`${s}\``).join(", ");
+  const selfRestarting = local.filter((s) => localHints[s]?.selfRestart !== undefined);
+  const manual = local.filter((s) => localHints[s]?.selfRestart === undefined);
+
+  const lines: string[] = [];
+  if (selfRestarting.length > 0) {
+    lines.push(
+      "",
+      `**Local target(s) that restart themselves: ${names(selfRestarting)}.** These run as a`,
+      "process on the operator's machine (`platform: local` in `deploy.config.ts`). NOTHING",
+      "deploys them on merge, but each restarts itself once the main checkout holds the merge.",
+      "The wait above answers at once: SUCCESS only if the running process started after the",
+      "merge and its commit contains the merge commit, otherwise an error saying it has not",
+      "restarted yet. Right after a merge that error is the expected answer, not a failure.",
+      "Make sure the main checkout holds the merge commit (the post-merge pull does this; pull",
+      "it if it is behind), wait, and run the wait again. Do NOT ask the operator to restart",
+      "these, and do not restart them yourself:",
+      ...selfRestarting.map((s) => {
+        const self = localHints[s]?.selfRestart;
+        return `  - \`${s}\`: ${self?.how}; expect it within about ${self?.expectWithinSeconds} seconds of the checkout update`;
+      }),
+      "Only a service that has still not restarted long after its checkout was updated is worth",
+      "the operator's attention, and then as a defect to report with its `/health` output:",
+      ...selfRestarting.map((s) => {
+        const self = localHints[s]?.selfRestart;
+        return `  - \`${s}\`: after ${self?.overdueMinutes} minutes; \`${self?.forceCommand}\` forces a restart`;
+      })
+    );
+  }
+  if (manual.length > 0) {
+    lines.push(
+      "",
+      `**Local target(s): ${names(manual)}.** These run as a process on the`,
+      "operator's machine (`platform: local` in `deploy.config.ts`); NOTHING deploys them on",
+      "merge. The wait above answers at once: SUCCESS only if the running process started",
+      "after the merge and its commit contains the merge commit, otherwise a restart-required",
+      "error. Until then the change is merged, not live. The process is the operator's —",
+      "ask before restarting it:",
+      ...manual.map((s) => `  - \`${s}\`: ${localHints[s]?.restart}`)
+    );
+  }
+  return lines;
 }
 
 /**
@@ -182,7 +244,7 @@ function renderLocalTargetLines(
 export function buildDeployVerificationReminder(
   deploySurfaceFiles: string[],
   affectedServices: readonly string[],
-  localRestartHints: Readonly<Record<string, string>> = {}
+  localRestartHints: Readonly<Record<string, LocalTargetHint>> = {}
 ): string {
   const fileList = deploySurfaceFiles.map((f) => `  - ${f}`).join("\n");
 
@@ -310,11 +372,11 @@ export interface PostMergeDeps {
    */
   listAvailableServices: (cwd: string) => readonly string[];
   /**
-   * For a service whose `deploy.config.ts` declares `platform: "local"`, how to
-   * restart it; undefined otherwise (mt#5327). Pre-resolved by `main()` so the
-   * decision stays synchronous and testable.
+   * For a service whose `deploy.config.ts` declares `platform: "local"`, how it
+   * is restarted and whether it restarts itself; undefined otherwise (mt#5327).
+   * Pre-resolved by `main()` so the decision stays synchronous and testable.
    */
-  localRestartHint?: (service: string) => string | undefined;
+  localRestartHint?: (service: string) => LocalTargetHint | undefined;
 }
 
 /**
@@ -352,7 +414,7 @@ export function decideDeployReminder(
     // is caught by `main()`'s outer try and goes silent, matching every other
     // failure mode of this informational hook.
     const { services } = findAffectedServices(railwayFiles, deps.listAvailableServices(input.cwd));
-    const hints: Record<string, string> = {};
+    const hints: Record<string, LocalTargetHint> = {};
     for (const svc of services) {
       const hint = deps.localRestartHint?.(svc);
       if (hint !== undefined) hints[svc] = hint;
@@ -364,19 +426,33 @@ export function decideDeployReminder(
 }
 
 /**
- * Restart instructions for every service declaring a local target (mt#5327).
+ * Restart facts for every service declaring a local target (mt#5327): the
+ * manual instruction, and the self-restart declaration when the config has one.
  * A config that fails to load is skipped: the reminder then falls back to the
  * generic wording, which still requires the merge bound and commit.
  */
-export async function loadLocalRestartHints(cwd: string): Promise<Record<string, string>> {
-  const hints: Record<string, string> = {};
+export async function loadLocalRestartHints(cwd: string): Promise<Record<string, LocalTargetHint>> {
+  const hints: Record<string, LocalTargetHint> = {};
   for (const service of listServicesWithDeployConfig(cwd)) {
     try {
       const { config } = await resolveDeploymentConfig(service, cwd);
       if (config.platform === "local") {
-        hints[service] =
-          `update the checkout that holds \`${config.local.workingDirectory}\`, then restart with ` +
-          `\`${config.local.startCommand}\``;
+        const { startCommand, workingDirectory, selfRestart } = config.local;
+        hints[service] = {
+          restart:
+            `update the checkout that holds \`${workingDirectory}\`, then restart with ` +
+            `\`${startCommand}\``,
+          ...(selfRestart
+            ? {
+                selfRestart: {
+                  how: selfRestart.how,
+                  expectWithinSeconds: selfRestart.expectWithinSeconds,
+                  overdueMinutes: selfRestartOverdueMinutes(selfRestart),
+                  forceCommand: startCommand,
+                },
+              }
+            : {}),
+        };
       }
     } catch {
       // intentional-swallow: an unloadable config only loses the local wording; see above.

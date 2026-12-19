@@ -3,7 +3,8 @@
  *
  * A hosting platform records which build it deployed. A reviewer run on an
  * operator's machine has no such record: it serves whatever code was on disk
- * when the process started, and nothing restarts it on merge. These fields are
+ * when the process started, until it restarts itself onto newer code
+ * (`staleness-exit.ts`). These fields are
  * what lets `deployment_wait-for-latest` answer "is my merged change live?" for
  * a `local` deploy target.
  */

@@ -366,6 +366,9 @@ export default defineDeployment({
     workingDirectory: "services/reviewer",
     port: 3000,
     publicUrl: "https://<node>.ts.net",
+    // The reviewer restarts itself once the checkout holds new code, so
+    // tools say "update the checkout and check again", not "restart it".
+    selfRestart: { how: "...", expectWithinSeconds: 120 },
   },
   // Optional and unread while platform is "local": kept so moving back to
   // Railway is a change of `platform` alone.
@@ -388,13 +391,21 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
 
 - `deployment_status` reads the health endpoint. An unreachable or non-200
   instance is `CRASHED`.
-- `deployment_wait-for-latest` does not poll. A merge does not reach a local
-  process until its checkout is updated, so waiting cannot change the answer.
-  (The MCP daemon restarts itself once its checkout moves and a server source
-  file changed; the reviewer must be restarted by hand.) The call fails at once, naming
-  the restart command and directory, when the instance started before
-  `notBefore`, does not report its start time, or cannot be shown to contain
-  `expectCommitSha`.
+- `deployment_wait-for-latest` does not poll. The call fails at once when the
+  instance started before `notBefore`, does not report its start time, or
+  cannot be shown to contain `expectCommitSha`. What the error asks for depends
+  on whether the service declares `local.selfRestart`:
+  - Both current local services declare it, because each restarts itself once
+    its checkout holds new code. The MCP daemon exits on a tool call after its
+    checkout's HEAD moved and a server source file changed. The reviewer checks
+    its checkout once a minute and, when a file it loaded changed, exits as
+    soon as no review is in flight. The tray app respawns either one. For these
+    the error says to update the checkout if it is behind and to run the check
+    again after the declared delay, and says not to ask the operator for a
+    restart. The restart command is named only as the fallback for a service
+    that has still not restarted long after its checkout was updated.
+  - A local service that does not declare it is replaced only when someone
+    restarts it, so the error names the restart command and directory.
 - `expectCommitSha` is judged by containment: a process started after later
   merges still runs the expected commit, so a running commit that contains it
   is `confirmed`. One that does not contain it means the checkout was not
