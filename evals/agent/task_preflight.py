@@ -219,10 +219,10 @@ def graded_tests(task_dir:Path):
 def verify_controls(job:Path, graded=None):
     """Independent-verifier controls: nop scores 0, oracle 1, both with real test runs.
 
-    Without GRADED every test the oracle's verifier ran must pass. With GRADED (the task's own graded set)
-    the oracle must fail none and pass every graded test; a test skipped in the source and outside the
-    graded set and skipped on the unchanged checkout too (mt#5461: element-web 772df302 has one) is allowed and
-    counted. Both trials must always execute the same test set."""
+    Both trials must execute the same test set, and every test the oracle's verifier ran must pass; a skip is
+    not a pass. With GRADED (the task's own graded set) every graded test must also be among those passes.
+    skip_diagnosis() only explains a rejection caused by ungraded tests skipped on both trials (mt#5461:
+    element-web 772df302 has one); it never accepts the task."""
     res = json.loads((job/'result.json').read_text())
     if res.get('finished_at') is None: raise Failed('Harbor controls did not finish')
     stats = res.get('stats', {})
