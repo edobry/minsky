@@ -9,10 +9,10 @@ import type { DeploymentConfig, NotDeployedTargetConfig } from "../config";
 import type { DeploymentPlatformAdapter, DeploymentRecord, LogLine } from "../types";
 
 /** Thrown by every read of a service declared `not-deployed`. */
-export class ServiceNotDeployedError extends Error {
+export class NotDeployedError extends Error {
   constructor(public readonly reason: string) {
     super(`This service is not deployed: ${reason}`);
-    this.name = "ServiceNotDeployedError";
+    this.name = "NotDeployedError";
   }
 }
 
@@ -21,15 +21,15 @@ export class NotDeployedAdapter implements DeploymentPlatformAdapter {
   constructor(private readonly config: NotDeployedTargetConfig) {}
 
   waitForLatestDeployment(): Promise<DeploymentRecord> {
-    return Promise.reject(new ServiceNotDeployedError(this.config.reason));
+    return Promise.reject(new NotDeployedError(this.config.reason));
   }
 
   getLatestDeploymentStatus(): Promise<DeploymentRecord> {
-    return Promise.reject(new ServiceNotDeployedError(this.config.reason));
+    return Promise.reject(new NotDeployedError(this.config.reason));
   }
 
   getDeploymentLogs(): Promise<LogLine[]> {
-    return Promise.reject(new ServiceNotDeployedError(this.config.reason));
+    return Promise.reject(new NotDeployedError(this.config.reason));
   }
 }
 

@@ -7,4 +7,4 @@ import { notDeployedAdapterFactory } from "./adapter";
 
 registerAdapter("not-deployed", notDeployedAdapterFactory);
 
-export { NotDeployedAdapter, ServiceNotDeployedError, notDeployedAdapterFactory } from "./adapter";
+export { NotDeployedAdapter, NotDeployedError, notDeployedAdapterFactory } from "./adapter";

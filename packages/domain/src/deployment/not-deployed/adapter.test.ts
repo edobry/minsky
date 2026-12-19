@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { defineDeployment } from "@minsky/shared/deployment-config";
-import { notDeployedAdapterFactory, ServiceNotDeployedError } from "./adapter";
+import { notDeployedAdapterFactory, NotDeployedError } from "./adapter";
 
 const config = defineDeployment({ platform: "not-deployed", reason: "offline on purpose" });
 
@@ -16,7 +16,7 @@ describe("not-deployed adapter", () => {
         () => null,
         (e: unknown) => e
       );
-      expect(error).toBeInstanceOf(ServiceNotDeployedError);
+      expect(error).toBeInstanceOf(NotDeployedError);
       expect((error as Error).message).toContain("not deployed: offline on purpose");
     }
   });
