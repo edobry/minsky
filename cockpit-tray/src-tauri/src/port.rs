@@ -85,7 +85,7 @@ pub(crate) fn init(path: &str) -> u16 {
     // way, and `cockpit_port()` below reports whichever that was.
     let _ = RESOLVED_PORT.set(resolved);
     let port = cockpit_port();
-    eprintln!("[cockpit-tray] supervising cockpit on port {port}");
+    tray_info!("supervising cockpit on port {port}");
     port
 }
 
@@ -115,8 +115,8 @@ fn resolve_from_config(path: &str) -> Option<u16> {
             // Worth seeing: it is the difference between "you configured 4317
             // and the tray is on 4317" and "you configured 4317 and the tray
             // quietly stayed on 3737".
-            eprintln!(
-                "[cockpit-tray] could not read cockpit.port from configuration \
+            tray_warn!(
+                "could not read cockpit.port from configuration \
                  (output: {:?}) — falling back to {DEFAULT_COCKPIT_PORT}",
                 out.trim()
             );
@@ -146,12 +146,12 @@ fn run_with_timeout(bun: PathBuf, repo_root: PathBuf, path: String) -> Option<St
     match rx.recv_timeout(RESOLVE_TIMEOUT) {
         Ok(Ok(out)) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
         Ok(Err(e)) => {
-            eprintln!("[cockpit-tray] could not run the cockpit.port config lookup: {e}");
+            tray_warn!("could not run the cockpit.port config lookup: {e}");
             None
         }
         Err(_) => {
-            eprintln!(
-                "[cockpit-tray] cockpit.port config lookup did not answer within {}s — \
+            tray_warn!(
+                "cockpit.port config lookup did not answer within {}s — \
                  falling back to {DEFAULT_COCKPIT_PORT}",
                 RESOLVE_TIMEOUT.as_secs()
             );

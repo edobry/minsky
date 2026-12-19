@@ -133,8 +133,17 @@
 import { defineDeployment } from "@minsky/shared/deployment-config";
 
 export default defineDeployment({
-  platform: "railway",
-  healthUrl: "https://minsky-ops-production.up.railway.app/health",
+  // Not deployed (mt#5485): the Railway app answers 404 and it runs nowhere
+  // else, so its background loops (adoption sweeper, package lifecycle,
+  // remainder expiry) are stopped. mt#5490 runs it locally and flips this to
+  // `platform: "local"`. To go back to Railway, set `platform: "railway"`, drop
+  // `reason`, and restore
+  // `healthUrl: "https://minsky-ops-production.up.railway.app/health"`; the
+  // Railway block below is kept, unread, for that.
+  platform: "not-deployed",
+  reason:
+    "minsky-ops is offline, so its background loops are not running; its Railway app " +
+    "(minsky-ops-production) answers 404. Running it locally is tracked by mt#5490",
   railway: {
     projectId: "0e054318-7e19-4489-8e1e-de787965161d", // same project as minsky-mcp
     environmentId: "0289b171-1514-4540-ac93-19b30da3e2c0", // same environment (production)

@@ -4,9 +4,9 @@
  *
  *   - The header banner ("system nominal" / degraded / unknown).
  *   - The Infra Supply node's per-service dots (mcp server / postgres /
- *     credentials / embeddings). `reviewerBot` stays "unknown" — no HTTP
- *     surface exists today for minsky-reviewer[bot] health from the cockpit
- *     server (honest gap; see PR body).
+ *     credentials / embeddings / reviewer bot). `reviewerBot` is derived from
+ *     the `reviewer-bot-status` widget's health probe (mt#5481); it stays
+ *     "unknown" only when that widget cannot be read.
  *   - The S4 deploy chip ("build -> smoke -> live"), reusing the
  *     `mcp-server-status` widget's already-computed `deploy.status` field
  *     (no new endpoint needed — mt#2590 constraint 2).
@@ -19,6 +19,7 @@
  *   - GET /api/widget/basic-health/data — reachability probe only.
  *   - GET /api/widget/mcp-server-status/data — health.ok + deploy.status.
  *   - GET /api/widget/embeddings-health/data — status field.
+ *   - GET /api/widget/reviewer-bot-status/data — health.ok.
  *   - GET /api/health — `db` field (Postgres connectivity, from the
  *     cockpit's own perspective).
  *   - GET /api/credentials — `configured` field per provider.
@@ -40,7 +41,7 @@ export interface SystemHealthSnapshot {
     postgres: ServiceHealth;
     credentials: ServiceHealth;
     embeddings: ServiceHealth;
-    /** No HTTP surface exists today for reviewer-bot health (honest gap). */
+    /** From the reviewer-bot-status widget's health probe; unknown if unreadable. */
     reviewerBot: ServiceHealth;
   };
   /** DeploymentStatus enum value (e.g. "SUCCESS", "FAILED"), or null if unreachable. */
@@ -55,6 +56,10 @@ export interface SystemHealthSnapshot {
 interface McpServerStatusPayload {
   health: { ok: boolean };
   deploy: { status: string } | null;
+}
+
+interface ReviewerBotStatusPayload {
+  health: { ok: boolean };
 }
 
 interface EmbeddingsHealthPayload {
@@ -74,21 +79,28 @@ interface CredentialsResponse {
   credentials: CredentialListing[];
 }
 
-async function fetchSystemHealth(): Promise<SystemHealthSnapshot> {
-  const [basicHealthResult, mcpResult, embeddingsResult, apiHealthResult, credentialsResult] =
-    await Promise.allSettled([
-      fetchWidgetData("basic-health"),
-      fetchWidgetData("mcp-server-status"),
-      fetchWidgetData("embeddings-health"),
-      fetch("/api/health").then((r) => {
-        if (!r.ok) throw new Error(`api/health: ${r.status}`);
-        return r.json() as Promise<ApiHealthResponse>;
-      }),
-      fetch("/api/credentials").then((r) => {
-        if (!r.ok) throw new Error(`api/credentials: ${r.status}`);
-        return r.json() as Promise<CredentialsResponse>;
-      }),
-    ]);
+export async function fetchSystemHealth(): Promise<SystemHealthSnapshot> {
+  const [
+    basicHealthResult,
+    mcpResult,
+    embeddingsResult,
+    reviewerResult,
+    apiHealthResult,
+    credentialsResult,
+  ] = await Promise.allSettled([
+    fetchWidgetData("basic-health"),
+    fetchWidgetData("mcp-server-status"),
+    fetchWidgetData("embeddings-health"),
+    fetchWidgetData("reviewer-bot-status"),
+    fetch("/api/health").then((r) => {
+      if (!r.ok) throw new Error(`api/health: ${r.status}`);
+      return r.json() as Promise<ApiHealthResponse>;
+    }),
+    fetch("/api/credentials").then((r) => {
+      if (!r.ok) throw new Error(`api/credentials: ${r.status}`);
+      return r.json() as Promise<CredentialsResponse>;
+    }),
+  ]);
 
   const basicHealthReachable =
     basicHealthResult.status === "fulfilled" && basicHealthResult.value.state === "ok";
@@ -107,6 +119,14 @@ async function fetchSystemHealth(): Promise<SystemHealthSnapshot> {
     embeddingsHealthy = payload.status === "healthy" ? "healthy" : "unhealthy";
   }
 
+  let reviewerHealthy: ServiceHealth = "unknown";
+  if (reviewerResult.status === "fulfilled" && reviewerResult.value?.state === "ok") {
+    const payload = reviewerResult.value.payload as ReviewerBotStatusPayload | undefined;
+    if (typeof payload?.health?.ok === "boolean") {
+      reviewerHealthy = payload.health.ok ? "healthy" : "unhealthy";
+    }
+  }
+
   let postgresHealthy: ServiceHealth = "unknown";
   if (apiHealthResult.status === "fulfilled") {
     postgresHealthy = apiHealthResult.value.db === "ok" ? "healthy" : "unhealthy";
@@ -123,7 +143,9 @@ async function fetchSystemHealth(): Promise<SystemHealthSnapshot> {
   // reachable; degraded if any known source reports unhealthy; else nominal.
   let header: HeaderHealth = "unknown";
   if (basicHealthReachable) {
-    const anyUnhealthy = [mcpHealthy, embeddingsHealthy, postgresHealthy].includes("unhealthy");
+    const anyUnhealthy = [mcpHealthy, embeddingsHealthy, postgresHealthy, reviewerHealthy].includes(
+      "unhealthy"
+    );
     header = anyUnhealthy ? "degraded" : "nominal";
   }
 
@@ -134,7 +156,7 @@ async function fetchSystemHealth(): Promise<SystemHealthSnapshot> {
       postgres: postgresHealthy,
       credentials: credentialsHealthy,
       embeddings: embeddingsHealthy,
-      reviewerBot: "unknown",
+      reviewerBot: reviewerHealthy,
     },
     deployStatus,
   };

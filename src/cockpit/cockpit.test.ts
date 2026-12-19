@@ -205,6 +205,7 @@ describe("Cockpit server", () => {
     // above stays live for them.
     const overrideRegistry = {
       "mcp-server-status": createMcpServerStatusWidget({
+        resolveTarget: async () => ({ platform: null, healthUrl: null, remedy: "-" }),
         probeHealth: async () => ({ ok: true, statusCode: 200 }),
         getDeploymentData: async () => null,
         getMetricsData: async () => null,
