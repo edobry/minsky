@@ -39,8 +39,6 @@ def minsky_revision():
   return dict(head=head or acct.UNAVAILABLE,dirty=bool(dirty.strip()),dirty_sha256=acct.digest(dirty) if dirty.strip() else None)
  except (OSError,sp.SubprocessError):return dict(head=acct.UNAVAILABLE,dirty=None,dirty_sha256=None)
 TRIAL_EVENTS='<trial-events>'
-# Needs no shell quoting, so a word re-quoted by portable() reads the same as a path left to freeze()'s
-# plain replacement: a trial root with a space splits a plain path argument into words containing neither.
 TRIAL_ROOT='@TRIAL@'
 def shell_words(s):
  """(start, end, value) for each POSIX shell word of S: the span as written and the word it denotes.
@@ -69,33 +67,38 @@ def shell_words(s):
    else:val.append(c);i+=1
   out.append((start,i,''.join(val)))
  return out
-def portable(x,events,trial=None):
+def sq(p):
+ """P in single quotes whatever its characters, so the rendering of a path depends only on its text."""
+ return "'"+str(p).replace("'","'\"'\"'")+"'"
+def portable(x,events,trial=None,shell=False):
  """GENERATED as the fingerprint sees it (mt#5457). Two paths differ between trials of one harness: the
- trial root, and the event log Harbor puts under its job directory, outside that root. Hook and MCP
- commands embed both, shell-quoted only when a path needs it. In each shell word that DENOTES one of
- them, that word alone is rewritten to a single canonical form, whatever its quoting: the log becomes a
- placeholder, and a word containing the root is re-quoted with the root replaced. Every other byte of the
- command is kept as written, so quoting elsewhere still counts, and a destination that merely shares
- the log's prefix is a different word. Nested JSON documents are decoded first, so escaping hides nothing."""
- if isinstance(x,dict):return {k:portable(v,events,trial) for k,v in x.items()}
+ trial root, and the event log Harbor puts under its job directory, outside that root. Each is replaced
+ only where, and in the form, the generator writes it, so any other edit still changes the hash.
+ A literal value (an argv element, an environment or file path) is compared literally: one equal to the
+ log becomes a placeholder, and the root is replaced wherever it occurs. A nested JSON document is
+ decoded first, so escaping hides nothing. A hook command (the COMMAND of a {"type": "command"} entry)
+ is shell text, and two renderings are replaced there: a whole word written exactly as
+ shlex.quote(log), and the root's text inside an sq()-quoted operand. Every other byte of the command,
+ the rest of that operand included, is kept as written."""
+ if isinstance(x,dict):return {k:portable(v,events,trial,k=='command' and x.get('type')=='command') for k,v in x.items()}
  if isinstance(x,list):return [portable(v,events,trial) for v in x]
  if not isinstance(x,str):return x
  e=str(events) if events is not None else None
- if x==e:return TRIAL_EVENTS
- if x[:1] in '{[':
-  try:return portable(json.loads(x),events,trial)
-  except ValueError:pass
- # No substring pre-check: quoting can split a path in the raw text (d'"'"'ir), so only the words can tell.
- if e is None and not trial:return x
- try:spans=shell_words(x)
- except ValueError:return x
- out,last=[],0
- for a,b,v in spans:
-  if v==e:rep=TRIAL_EVENTS
-  elif trial and trial in v:rep=shlex.quote(v.replace(trial,TRIAL_ROOT))
-  else:continue
-  out.append(x[last:a]+rep);last=b
- return ''.join(out)+x[last:]
+ if not shell:
+  if x==e:return TRIAL_EVENTS
+  if x[:1] in '{[':
+   try:return portable(json.loads(x),events,trial)
+   except ValueError:pass
+  return x.replace(trial,TRIAL_ROOT) if trial else x
+ if e:
+  # An unparseable command keeps its log, so the trials differ and a frozen run refuses: fail closed.
+  try:spans=shell_words(x)
+  except ValueError:spans=[]
+  q,out,last=shlex.quote(e),[],0
+  for a,b,_ in spans:
+   if x[a:b]==q:out.append(x[last:a]+TRIAL_EVENTS);last=b
+  x=''.join(out)+x[last:]
+ return x.replace(sq(trial)[1:-1],TRIAL_ROOT) if trial else x
 def freeze(d,generated,client_version,limits,events=None):
  """Fingerprint the harness just before the model starts; refuse a changed one in a frozen run.
  GENERATED is the parsed configuration the client wrote (a string only in older tests); EVENTS is this
@@ -286,9 +289,9 @@ def claude_options(d,full,base):
       hook=h['command'].replace('$CLAUDE_PROJECT_DIR',str(ROOT))
       h['command']=shlex.join([sys.executable,str(F/'instrument.py'),'hook',str(base.with_suffix('.events')),event,hook])
       continue
-     # Quoted: the checkout and trial paths are wherever they were created, spaces included (mt#5457).
-     q=lambda p:shlex.quote(str(p))
-     h['command']='/usr/bin/env HOME='+q(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+q(F/'local.sb')+' '+h['command'].replace('$CLAUDE_PROJECT_DIR',q(ROOT))
+     # Always quoted (mt#5457): these paths are wherever they were created, spaces included, and an
+     # sq() rendering depends only on the path, which is what lets freeze() replace the trial root in it.
+     h['command']='/usr/bin/env HOME='+sq(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+sq(F/'local.sb')+' '+h['command'].replace('$CLAUDE_PROJECT_DIR',sq(ROOT))
      if event=='SessionStart' and h['command'].endswith('/session-start.ts'):h['command']+=' && touch "$CLAUDE_PROJECT_DIR/.pilot-started"'
   cfg.write_text(json.dumps(obj))
 

@@ -123,6 +123,33 @@ def rewrite(generated, old, new, count=1):
     return out
 
 
+def rewrite_literal(generated, old, new):
+    """Replace the first list element equal to OLD with NEW, inside nested JSON strings too (Claude's
+    --mcp-config argument is one). Literal argv: no shell meaning, so its characters are its value."""
+    done = []
+    def walk(x):
+        if isinstance(x, dict):
+            return {k: walk(v) for k, v in x.items()}
+        if isinstance(x, list):
+            out = []
+            for v in x:
+                if v == old and not done:
+                    done.append(1)
+                    out.append(new)
+                else:
+                    out.append(walk(v))
+            return out
+        if isinstance(x, str) and x[:1] in '{[':
+            try:
+                return json.dumps(walk(json.loads(x)))
+            except ValueError:
+                return x
+        return x
+    out = walk(generated)
+    assert done, f'{old} not found'
+    return out
+
+
 class Fingerprints(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -219,7 +246,33 @@ class Fingerprints(unittest.TestCase):
                 seen, _ = run_trial(provider, plain)
                 fingerprint(provider, spaced)  # raises HarnessInvalid if the quoted root changed the hash
                 if provider == 'claude':
-                    self.assertTrue(any(f'HOME={plain.tmp}/src/minsky-home' in c for c in commands(seen['generated'])))
+                    home = client.sq(plain.tmp/'src'/'minsky-home')
+                    self.assertTrue(any(f'HOME={home} ' in c for c in commands(seen['generated'])))
+
+    def test_frozen_run_rejects_a_quoting_change_inside_the_trial_home_operand(self):
+        """Quoted, $USER is literal text; unquoted, the shell expands it. Only the root inside the operand
+        is normalised, so the two HOME values are different harnesses."""
+        os.environ['HARBOR_FROZEN_DIR'] = self.stack.enter_context(tempfile.TemporaryDirectory())
+        a, b, c = (Trial(self.stack, 'job-a', f'trial-{n}') for n in (1, 2, 3))
+        home = lambda t: t.d.parent.parent/'minsky-home'
+        quoted = lambda t: lambda g: rewrite(g, f'HOME={client.sq(home(t))}', f"HOME={client.sq(str(home(t))+'-$USER')}")
+        fingerprint('claude', a, quoted(a))      # pins
+        fingerprint('claude', b, quoted(b))      # the same edit behind another root is the same harness
+        with self.assertRaises(client.HarnessInvalid):
+            fingerprint('claude', c, lambda g: rewrite(g, f'HOME={client.sq(home(c))}', f'HOME={home(c)}-$USER'))
+
+    def test_frozen_run_rejects_quote_characters_in_a_literal_argument(self):
+        """An argv element is passed as written, so quote characters around a path are part of its value:
+        the event log for Codex's MCP server, the trial HOME for Claude's."""
+        os.environ['HARBOR_FROZEN_DIR'] = self.stack.enter_context(tempfile.TemporaryDirectory())
+        target = {'codex': lambda t: str(t.events), 'claude': lambda t: f"HOME={t.d.parent.parent/'minsky-home'}"}
+        wrap = {'codex': lambda v: f"'{v}'", 'claude': lambda v: v.replace('HOME=', "HOME='", 1)+"'"}
+        for provider in LEVELS:
+            with self.subTest(provider=provider):
+                a, b = self.trials()
+                fingerprint(provider, a)                  # pins
+                with self.assertRaises(client.HarnessInvalid):
+                    fingerprint(provider, b, lambda g: rewrite_literal(g, target[provider](b), wrap[provider](target[provider](b))))
 
     def test_source_changes_still_change_the_fingerprint(self):
         """The staged Minsky files are part of the fingerprint; editing one must not be masked."""
