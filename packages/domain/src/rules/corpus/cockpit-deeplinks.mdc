@@ -97,6 +97,14 @@ and id encoding are identical to the scheme form. `minsky://` stays canonical ev
 path shape is host-stable: if a brand domain ever replaces the Railway host, relinking is a host
 swap only. Cockpit prose does not yet recognize the bridge form as an entity ref (mt#4607).
 
+**Prefer the tool's `link` when a result carries one (mt#5462).** The tools that name an entity
+(`refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list`, the changeset reads) return a
+ready `link` per row when `mcp.entityLinks` is configured: an http(s) URL built from configuration —
+the cockpit page itself when a cockpit origin is set, the bridge form otherwise. On a surface that
+accepts only http(s) targets, use that value as the target under the same clean label rather than
+composing a host by hand; the Railway host above is one deployment, not a constant. A row with no
+`link` means no origin is configured: leave the ref bare.
+
 ## Terminal caveats
 
 tmux needs `set -g allow-passthrough on` for OSC-8. Non-OSC-8 terminals (older emulators, pipes,

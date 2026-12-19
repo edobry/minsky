@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
+  attachRefLinks,
   classifyRef,
   resolveRefs,
   renderOutcomeLabel,
@@ -375,6 +376,102 @@ describe("outcome discriminates the three non-found cases", () => {
     });
     expect(label).not.toMatch(/undefined/);
     expect(label).toBe("FOUND  A task");
+  });
+});
+
+// mt#5462: found rows carry a web link when a base is configured.
+describe("attachRefLinks", () => {
+  const COCKPIT = "http://my-node.tail1234.ts.net:3737";
+  const bases = { cockpitUrl: COCKPIT };
+
+  const found = (
+    row: Pick<RefStatusResult, "ref" | "kind" | "id"> & { uuid?: string }
+  ): RefStatusResult => ({ ...row, found: true, outcome: "found", status: "S", title: "T" });
+
+  test("task and changeset rows link by id", () => {
+    const [task, changeset] = attachRefLinks(
+      [
+        found({ ref: "mt#123", kind: "task", id: "mt#123" }),
+        found({ ref: "PR #456", kind: "changeset", id: "456" }),
+      ],
+      bases
+    );
+    expect(task?.link).toBe(`${COCKPIT}/tasks/mt%23123`);
+    expect(changeset?.link).toBe(`${COCKPIT}/changeset/456`);
+  });
+
+  // ADR-029: the uuid is the sole link target; the short id in `id` is a label.
+  test("ask, memory and workspace rows link by uuid, never by the short id", () => {
+    const [ask, memory, workspace] = attachRefLinks(
+      [
+        found({ ref: "ask#6448", kind: "ask", id: "ask#6448", uuid: ASK_UUID }),
+        found({ ref: "mem#775", kind: "memory", id: "mem#775", uuid: MEMORY_UUID }),
+        found({ ref: "ws#1", kind: "workspace", id: "ws#1", uuid: WORKSPACE_UUID }),
+      ],
+      bases
+    );
+    expect(ask?.link).toBe(`${COCKPIT}/ask/${ASK_UUID}`);
+    expect(memory?.link).toBe(`${COCKPIT}/memory/${MEMORY_UUID}`);
+    // A workspace is the `session` link type, whose cockpit page is /agents/<id>.
+    expect(workspace?.link).toBe(`${COCKPIT}/agents/${WORKSPACE_UUID}`);
+    for (const row of [ask, memory, workspace]) {
+      expect(row?.link).not.toContain("%23");
+    }
+  });
+
+  // A PR number is unique only per repository; a bare number in a link means the
+  // default project's PR. With a `repo` param the link must name the repository.
+  test("with an explicit repo a changeset row links by the qualified id; other kinds are unaffected", () => {
+    const [changeset, task] = attachRefLinks(
+      [
+        found({ ref: "PR #456", kind: "changeset", id: "456" }),
+        found({ ref: "mt#123", kind: "task", id: "mt#123" }),
+      ],
+      bases,
+      { kind: "explicit", repoUrl: "https://github.com/other-org/other-repo.git" }
+    );
+    expect(changeset?.link).toBe(`${COCKPIT}/changeset/other-org%2Fother-repo%23456`);
+    expect(task?.link).toBe(`${COCKPIT}/tasks/mt%23123`);
+  });
+
+  test("with an explicit repo that did not resolve, a changeset row gets no link", () => {
+    const [changeset] = attachRefLinks(
+      [found({ ref: "PR #456", kind: "changeset", id: "456" })],
+      bases,
+      { kind: "explicit", repoUrl: null }
+    );
+    expect(changeset && "link" in changeset).toBe(false);
+  });
+
+  test("a uuid-keyed row with no uuid gets no link instead of a short-id one", () => {
+    const [ask] = attachRefLinks([found({ ref: "ask#6448", kind: "ask", id: "ask#6448" })], bases);
+    expect(ask && "link" in ask).toBe(false);
+  });
+
+  test("rows that did not resolve carry no link", () => {
+    const rows: RefStatusResult[] = [
+      { ref: "mt#999", kind: "task", id: "mt#999", found: false, outcome: "absent" },
+      { ref: "mt#998", kind: "task", id: "mt#998", found: false, outcome: "unavailable" },
+      { ref: "nope", kind: "unknown", id: "nope", found: false, outcome: "unparseable" },
+      { ref: ASK_UUID, kind: "uuid", id: ASK_UUID, found: false, outcome: "absent" },
+    ];
+    expect(attachRefLinks(rows, bases)).toEqual(rows);
+  });
+
+  test("with no base configured the rows are returned unchanged", () => {
+    const rows = [
+      found({ ref: "mt#123", kind: "task", id: "mt#123" }),
+      found({ ref: "ask#6448", kind: "ask", id: "ask#6448", uuid: ASK_UUID }),
+    ];
+    const result = attachRefLinks(rows, {});
+    expect(result).toEqual(rows);
+    expect(result[0] === rows[0]).toBe(true);
+  });
+
+  test("end to end with resolveRefs: an ask ref resolves, then links by its uuid", async () => {
+    const [ask] = attachRefLinks(await resolveRefs(["ask#6448"], resolvers), bases);
+    expect(ask?.outcome).toBe("found");
+    expect(ask?.link).toBe(`${COCKPIT}/ask/${ask?.uuid}`);
   });
 });
 
