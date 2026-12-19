@@ -10,9 +10,12 @@ from pathlib import Path
 UNVERIFIED = 'unverified'
 UNAVAILABLE = 'unavailable'
 # Client-side outcomes. The verifier later splits `completed`, `turn_cap` and
-# `timeout` into solved/unsolved; `harness_invalid` and `infra_error` are never
-# scored but their usage is still kept.
-OUTCOMES = ('completed', 'turn_cap', 'timeout', 'harness_invalid', 'infra_error')
+# `timeout` into solved/unsolved; `harness_invalid`, `infra_error` and
+# `cancelled` are never scored but their usage is still kept. `cancelled` means
+# the trial was stopped from outside (Harbor's deadline) before the client
+# finished, so no patch was submitted: a grade of the untouched checkout
+# describes delivery, not the model's patch (mt#5458).
+OUTCOMES = ('completed', 'turn_cap', 'timeout', 'harness_invalid', 'infra_error', 'cancelled')
 SCORED_OUTCOMES = ('completed', 'turn_cap', 'timeout')
 
 USAGE_KEYS = ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens',
@@ -82,30 +85,84 @@ def codex_paid_credits(meters):
 def claude_usage(events):
     """Usage for a Claude stream-json trace.
 
-    The `result` event's usage is authoritative when present. Without it (a
-    timeout kills the process before `result`), sum per-message usage,
-    counting each assistant message id once: the stream repeats a message's
-    usage on every content block.
+    One `claude -p` process can emit several `result` events: a background task
+    that finishes after a result re-wakes the session, which then starts a new
+    turn and ends it with another result (mt#5458). Their fields differ:
+
+    - `usage` and `num_turns` cover only the segment since the previous result;
+    - `modelUsage` and `total_cost_usd` are cumulative for the whole process.
+
+    So the LAST result's `modelUsage` is the total, and summing it across
+    results would double-count. When `modelUsage` carries no token counts, the
+    per-segment `usage` of every result is summed instead. Assistant messages
+    after the last result (a process killed mid-turn) are added on top, each
+    message id counted once; `usd` then covers only up to that last result.
+    Without any result, per-message usage is the only record.
     """
-    result = next((e for e in events if e.get('type') == 'result'), None)
-    if result and result.get('usage'):
-        u = result['usage']
-        return dict(usage=_claude_norm(u), source='result',
-                    usd=result.get('total_cost_usd'), model_usage=sorted((result.get('modelUsage') or {}).keys()))
+    results = [e for e in events if e.get('type') == 'result']
+    models = sorted({m for r in results for m in (r.get('modelUsage') or {})})
+    if results:
+        last = results[-1]
+        total = _model_usage_total(last.get('modelUsage'))
+        source = 'result.modelUsage'
+        if total is None and any(r.get('usage') for r in results):
+            total = _sum(_claude_norm(r['usage']) for r in results if r.get('usage'))
+            source = 'result'
+        if total is not None:
+            last_at = max(i for i, e in enumerate(events) if e.get('type') == 'result')
+            before = _message_ids(events[:last_at])
+            tail, n = _messages_usage(events[last_at + 1:], exclude=before)
+            if n:
+                total = _sum([total, tail])
+                source += '+assistant.tail'
+            return dict(usage=total, source=source, usd=last.get('total_cost_usd'), model_usage=models,
+                        results=len(results), tail_messages=n)
+    total, n = _messages_usage(events)
+    if not n:
+        return dict(usage=None, source=UNAVAILABLE, usd=None, model_usage=models, results=len(results))
+    return dict(usage=total, source='assistant.messages', usd=None, model_usage=models, results=len(results))
+
+
+def _sum(parts):
+    out = {k: 0 for k in USAGE_KEYS}
+    for p in parts:
+        for k in USAGE_KEYS:
+            out[k] += p.get(k, 0) or 0
+    return out
+
+
+def _message_ids(events):
+    return {(e.get('message') or {}).get('id') for e in events if e.get('type') == 'assistant'} - {None}
+
+
+def _messages_usage(events, exclude=()):
+    """Per-message usage, each assistant message id counted once (the stream repeats it per block)."""
     seen, total = set(), {k: 0 for k in USAGE_KEYS}
     for e in events:
         m = e.get('message') or {}
         if e.get('type') != 'assistant' or not m.get('usage'):
             continue
         mid = m.get('id') or id(m)
-        if mid in seen:
+        if mid in seen or mid in exclude:
             continue
         seen.add(mid)
         for k, v in _claude_norm(m['usage']).items():
             total[k] += v
-    if not seen:
-        return dict(usage=None, source=UNAVAILABLE, usd=None, model_usage=[])
-    return dict(usage=total, source='assistant.messages', usd=None, model_usage=[])
+    return total, len(seen)
+
+
+_MODEL_USAGE_KEYS = ('inputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'outputTokens')
+
+
+def _model_usage_total(model_usage):
+    """Sum a result's cumulative `modelUsage` over models, or None when it carries no token counts."""
+    entries = [u for u in (model_usage or {}).values() if isinstance(u, dict) and any(k in u for k in _MODEL_USAGE_KEYS)]
+    if not entries:
+        return None
+    return _sum(_claude_norm(dict(input_tokens=u.get('inputTokens', 0), output_tokens=u.get('outputTokens', 0),
+                                  cache_read_input_tokens=u.get('cacheReadInputTokens', 0),
+                                  cache_creation_input_tokens=u.get('cacheCreationInputTokens', 0)))
+                for u in entries)
 
 
 def _claude_norm(u):
@@ -157,10 +214,13 @@ def claude_overage_ok(rate_events):
         for x in rate_events)
 
 
-def classify_claude(events, timed_out):
+def classify_claude(events, timed_out, cancelled=False):
+    """Outcome from the LAST result: earlier ones end segments the session later resumed."""
+    if cancelled:
+        return 'cancelled'
     if timed_out:
         return 'timeout'
-    r = next((e for e in events if e.get('type') == 'result'), None)
+    r = next((e for e in reversed(events) if e.get('type') == 'result'), None)
     if r is None:
         return 'infra_error'
     if r.get('subtype') == 'error_max_turns':
