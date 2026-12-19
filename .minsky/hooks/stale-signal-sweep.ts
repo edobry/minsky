@@ -48,7 +48,7 @@ import {
   escapeLike,
 } from "./domain-bootstrap";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
-import { CANARY_MODE_ENV, findRepoRoot, DEFAULT_FS, readBranchDiff } from "./types";
+import { CANARY_MODE_ENV, findRepoRoot, DEFAULT_FS, excerptAround, readBranchDiff } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { extractChangedOutputLabels, MAX_LABELS } from "./output-label-tokens";
@@ -100,18 +100,8 @@ export interface SweepResult {
   readonly failed?: string;
 }
 
-/** The line containing the label — the evidence a reader needs to judge it. */
-export function excerptAround(content: string, token: string): string {
-  const idx = content.toLowerCase().indexOf(token.toLowerCase());
-  if (idx === -1) return "";
-  const lineStart = content.lastIndexOf("\n", idx) + 1;
-  const lineEndRaw = content.indexOf("\n", idx);
-  const lineEnd = lineEndRaw === -1 ? content.length : lineEndRaw;
-  const line = content.slice(lineStart, lineEnd).trim();
-  // The excerpt is advisory context read by an agent, never re-parsed; a split
-  // surrogate at the 197-char bound would at worst render one replacement char.
-  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
-}
+// `excerptAround` lives in `types.ts`; re-exported because the test imports it from here.
+export { excerptAround };
 
 /**
  * The filesystem surface {@link sweepAdrDocs} needs, injected so the sweep is

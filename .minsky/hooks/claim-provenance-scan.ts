@@ -68,7 +68,7 @@ import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { findToolCallsWithResults, extractToolUseNames } from "./transcript";
-import { readAuthoredSpecText } from "./authored-spec-text";
+import { readAuthoredSpecText, targetTaskId } from "./authored-spec-text";
 import type { SpecTextRead } from "./authored-spec-text";
 // Spec prose is not known-ASCII — em dashes and backticked identifiers are
 // routine — so the calibration excerpt cannot use a bare `.slice`, which may
@@ -83,6 +83,9 @@ import {
   taskIdsWithSpecRead,
   taskIdsWithStatusRead,
 } from "./evidence-provenance-table";
+
+// `targetTaskId` lives in `authored-spec-text.ts`; `scripts/replay-claim-provenance.ts` imports it from here.
+export { targetTaskId };
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -615,17 +618,6 @@ export function claimsRemainingWork(specText: string, ownTaskId: string | null):
   return remainingWorkParagraphs(specText).some(
     (p) => remainingWorkSubjects(p, ownTaskId).length > 0
   );
-}
-
-/**
- * The task id this write is targeting, which is the referent of "this task".
- *
- * `tasks_create` carries none, and that is correct rather than a gap — see
- * {@link remainingWorkSubjects}.
- */
-export function targetTaskId(toolInput: Record<string, unknown> | undefined): string | null {
-  const raw = toolInput?.["taskId"];
-  return typeof raw === "string" && raw.trim() !== "" ? raw : null;
 }
 
 // ---------------------------------------------------------------------------

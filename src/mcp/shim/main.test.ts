@@ -19,7 +19,12 @@
 
 import { describe, test, expect } from "bun:test";
 import { handleLine, runShim } from "./main";
-import { AGENT_ID_META_KEY } from "./identity";
+import {
+  AGENT_ID_META_KEY,
+  BAGGAGE_META_KEY,
+  PROCESS_AGENT_ID_META_KEY,
+  ShimProcessIdentity,
+} from "./identity";
 import { MAX_STDOUT_FRAME_BYTES, type ResponseBoundDeps } from "./response-bound";
 import type { DaemonClient } from "./client";
 import type { JsonRpcMessage } from "./protocol";
@@ -477,5 +482,128 @@ describe("handleLine — oversized-response transport cap (mt#4749 AT2)", () => 
       id: 9,
       result: { ok: true },
     });
+  });
+});
+
+describe("handleLine — process identity when no conversation resolves (mt#5446)", () => {
+  const SIGNALS_A = { hostname: "h", username: "u", pid: 101, startTimeMs: 1700000000000 };
+  const SIGNALS_B = { hostname: "h", username: "u", pid: 202, startTimeMs: 1700000000000 };
+
+  function initializeAs(name: string): string {
+    return JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name } },
+    });
+  }
+
+  function toolCall(meta?: Record<string, unknown>): string {
+    return JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "tasks_get", arguments: {}, ...(meta ? { _meta: meta } : {}) },
+    });
+  }
+
+  function recordingClient(): { client: DaemonClient; sent: JsonRpcMessage[] } {
+    const sent: JsonRpcMessage[] = [];
+    return {
+      sent,
+      client: {
+        observeInbound: () => {},
+        send: async (msg: JsonRpcMessage) => {
+          sent.push(msg);
+          return [{ jsonrpc: "2.0", id: 0, result: {} }];
+        },
+      } as unknown as DaemonClient,
+    };
+  }
+
+  function metaOf(msg: JsonRpcMessage | undefined): Record<string, unknown> {
+    return ((msg?.params as Record<string, unknown>)["_meta"] ?? {}) as Record<string, unknown>;
+  }
+
+  async function run(
+    lines: string[],
+    opts: { conversationAgentId: string | null; processIdentity: ShimProcessIdentity }
+  ): Promise<JsonRpcMessage[]> {
+    const { client, sent } = recordingClient();
+    for (const line of lines) {
+      await handleLine(line, {
+        client,
+        conversationAgentId: opts.conversationAgentId,
+        processIdentity: opts.processIdentity,
+        stdout: makeSink(),
+        stderr: makeSink(),
+      });
+    }
+    return sent;
+  }
+
+  test("sends a process-scoped id whose kind follows the client's initialize", async () => {
+    const sent = await run([initializeAs("local-agent-mode-minsky"), toolCall()], {
+      conversationAgentId: null,
+      processIdentity: new ShimProcessIdentity(SIGNALS_A),
+    });
+    const sentId = metaOf(sent[1])[PROCESS_AGENT_ID_META_KEY];
+    expect(sentId).toMatch(/^com\.anthropic\.claude-desktop:proc:[0-9a-f]{16}$/);
+    // Under its own key, never as a declaration, and with no conversation baggage.
+    expect(metaOf(sent[1])[AGENT_ID_META_KEY]).toBeUndefined();
+    expect(metaOf(sent[1])[BAGGAGE_META_KEY]).toBeUndefined();
+  });
+
+  test("a conversation id the client sent only as baggage is left to win", async () => {
+    const baggage = "gen_ai.conversation.id=1b2c3d4e-0000-4000-8000-00000000abcd";
+    const sent = await run(
+      [initializeAs("claude-code"), toolCall({ [BAGGAGE_META_KEY]: baggage })],
+      { conversationAgentId: null, processIdentity: new ShimProcessIdentity(SIGNALS_A) }
+    );
+    const meta = metaOf(sent[1]);
+    // The declaration key stays empty, so the daemon's Layer 2 reader reaches the
+    // baggage; the process id rides along only as the lower-priority fallback.
+    expect(meta[AGENT_ID_META_KEY]).toBeUndefined();
+    expect(meta[BAGGAGE_META_KEY]).toBe(baggage);
+    expect(meta[PROCESS_AGENT_ID_META_KEY]).toMatch(/:proc:[0-9a-f]{16}$/);
+  });
+
+  test("a resolvable conversation id is stamped instead, as before", async () => {
+    const conv = "com.anthropic.claude-code:conv:d58a68d3-ca0e-4516-81b7-709c35a3f677";
+    const sent = await run([initializeAs("claude-code"), toolCall()], {
+      conversationAgentId: conv,
+      processIdentity: new ShimProcessIdentity(SIGNALS_A),
+    });
+    expect(metaOf(sent[1])[AGENT_ID_META_KEY]).toBe(conv);
+    expect(metaOf(sent[1])[PROCESS_AGENT_ID_META_KEY]).toBeUndefined();
+  });
+
+  test("an id the caller declared itself is preserved", async () => {
+    const own = "minsky.native-subagent:run:task-mt1@com.anthropic.claude-code:proc:a1b2c3d4";
+    const sent = await run([initializeAs("claude-code"), toolCall({ [AGENT_ID_META_KEY]: own })], {
+      conversationAgentId: null,
+      processIdentity: new ShimProcessIdentity(SIGNALS_A),
+    });
+    expect(metaOf(sent[1])[AGENT_ID_META_KEY]).toBe(own);
+  });
+
+  test("is stable within one shim process and differs between two", async () => {
+    const identityA = new ShimProcessIdentity(SIGNALS_A);
+    const sentA = await run([initializeAs("claude-code"), toolCall(), toolCall()], {
+      conversationAgentId: null,
+      processIdentity: identityA,
+    });
+    const sentB = await run([initializeAs("claude-code"), toolCall()], {
+      conversationAgentId: null,
+      processIdentity: new ShimProcessIdentity(SIGNALS_B),
+    });
+    const first = metaOf(sentA[1])[PROCESS_AGENT_ID_META_KEY];
+    expect(first).toBeDefined();
+    expect(metaOf(sentA[2])[PROCESS_AGENT_ID_META_KEY]).toBe(first);
+    expect(metaOf(sentB[1])[PROCESS_AGENT_ID_META_KEY]).not.toBe(first);
+  });
+
+  test("before any initialize, the id is the unknown-kind hash form", () => {
+    expect(new ShimProcessIdentity(SIGNALS_A).agentId()).toMatch(/^unknown:hash:[0-9a-f]{16}$/);
   });
 });

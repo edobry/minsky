@@ -742,7 +742,9 @@ id — the inverse of OTel's usage, where `gen_ai.conversation.id` names the con
 conversation). Anyone integrating Minsky's identity scheme with OTel-instrumented tooling should
 expect this inversion rather than assume the key names line up with what they hold. This is an
 observation for future integration work, not a rename — `agent_id` is ADR-006's own established
-key and changing it is out of scope here.
+key and changing it is out of scope here. When the shim has no conversation id, it sends a process-grain id
+instead, under a separate key (`_meta["io.minsky/process_agent_id"]`, ADR-006 §Layer 1), so
+`io.minsky/agent_id` still never carries a process id from the shim.
 
 ## Amendment (2026-08-22) — the shim is one-directional, and that is now explicit
 

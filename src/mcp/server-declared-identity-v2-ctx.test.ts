@@ -34,6 +34,9 @@ import { describe, expect, test } from "bun:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import { BAGGAGE_META_KEY } from "@minsky/domain/agent-identity/baggage";
+import { PROCESS_AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer1";
+import { STDIO_SESSION_KEY } from "./disconnect-tracker";
+import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /** One of `CALLER_ACTOR_ID_TOOL_NAMES` — the server injects the resolved id here. */
 const RECORDING_TOOL = "tasks.dispatch-recover";
@@ -43,6 +46,7 @@ const DECLARED_AGENT_ID = `com.anthropic.claude-code:conv:${DECLARED_CONVERSATIO
 
 async function connectedServer(): Promise<{
   client: Client;
+  connectAnother: () => Promise<Client>;
   seenActorIds: unknown[];
   fallbackEvents: Array<{ metaKeys: readonly string[]; clientName?: string }>;
   close: () => Promise<void>;
@@ -78,11 +82,26 @@ async function connectedServer(): Promise<{
   const client = new Client({ name: "test-client", version: "1.0.0" });
   await client.connect(clientTransport);
 
+  // A second connection to the SAME server, as a second shim would make to the
+  // daemon. `connectTransport` gives each connection its own session key, the
+  // same as the HTTP path does.
+  const extraClients: Client[] = [];
+  const connectAnother = async (): Promise<Client> => {
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connectTransport(st);
+    const c = new Client({ name: "test-client", version: "1.0.0" });
+    await c.connect(ct);
+    extraClients.push(c);
+    return c;
+  };
+
   return {
     client,
+    connectAnother,
     seenActorIds,
     fallbackEvents,
     close: async () => {
+      for (const c of extraClients) await c.close();
       await client.close();
       await server.close();
     },
@@ -153,5 +172,71 @@ describe("declared identity is read from the SDK v2 handler context (mt#5160)", 
     expect(JSON.stringify(detail)).not.toContain("value-that-must-not-leak");
 
     await close();
+  });
+});
+
+describe("the Layer 1 fallback names the connection, not the server process (mt#5446)", () => {
+  const SHIM_PROC = "com.anthropic.claude-desktop:proc:0123456789abcdef";
+
+  test("two connections that declare nothing resolve to different ids", async () => {
+    const { client, connectAnother, seenActorIds, close } = await connectedServer();
+    const second = await connectAnother();
+
+    await client.callTool({ name: RECORDING_TOOL, arguments: { task: "mt#1" } });
+    await second.callTool({ name: RECORDING_TOOL, arguments: { task: "mt#1" } });
+
+    // Pre-fix both recorded the same id: a hash of this one server process.
+    expect(seenActorIds).toHaveLength(2);
+    expect(seenActorIds[0]).not.toBe(seenActorIds[1]);
+
+    await close();
+  });
+
+  test("one connection keeps one id across calls", async () => {
+    const { client, seenActorIds, close } = await connectedServer();
+
+    await client.callTool({ name: RECORDING_TOOL, arguments: { task: "mt#1" } });
+    await client.callTool({ name: RECORDING_TOOL, arguments: { task: "mt#2" } });
+
+    expect(seenActorIds[0]).toBe(seenActorIds[1]);
+
+    await close();
+  });
+
+  test("a process id sent by the shim is used in place of the server's hash", async () => {
+    const { client, seenActorIds, close } = await connectedServer();
+
+    await client.callTool({
+      name: RECORDING_TOOL,
+      arguments: { task: "mt#1" },
+      _meta: { [PROCESS_AGENT_ID_META_KEY]: SHIM_PROC },
+    });
+
+    expect(seenActorIds).toEqual([SHIM_PROC]);
+
+    await close();
+  });
+
+  test("a baggage conversation id still wins over the shim's process id", async () => {
+    const { client, seenActorIds, close } = await connectedServer();
+
+    await client.callTool({
+      name: RECORDING_TOOL,
+      arguments: { task: "mt#1" },
+      _meta: {
+        [PROCESS_AGENT_ID_META_KEY]: SHIM_PROC,
+        [BAGGAGE_META_KEY]: `gen_ai.conversation.id=${DECLARED_CONVERSATION}`,
+      },
+    });
+
+    expect(seenActorIds).toEqual([`unknown:conv:${DECLARED_CONVERSATION}`]);
+
+    await close();
+  });
+
+  test("stdio gets no connection key, so its fallback stays the process-signal hash", () => {
+    expect(layer1ConnectionKeyFor(STDIO_SESSION_KEY)).toBeUndefined();
+    expect(layer1ConnectionKeyFor(undefined)).toBeUndefined();
+    expect(layer1ConnectionKeyFor("a-per-connection-uuid")).toBe("a-per-connection-uuid");
   });
 });

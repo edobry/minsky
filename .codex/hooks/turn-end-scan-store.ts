@@ -93,6 +93,20 @@ export function sha1Short(input: string): string {
   return createHash("sha1").update(input).digest("hex").slice(0, 16);
 }
 
+/**
+ * Build a collision-resistant per-session store filename. A naive char-replace sanitization
+ * can map two distinct session ids onto one string (`"sess/1"` and `"sess_1"` both become
+ * `"sess_1"`), silently sharing one session's state with an unrelated one; appending a short
+ * hash of the FULL, un-sanitized id keeps the filename unique whatever the readable prefix
+ * collapsed to.
+ */
+export function storeFileName(sessionId: string): string {
+  const raw = sessionId || "unknown-session";
+  const safe = raw.replace(/[^A-Za-z0-9_-]/g, "_");
+  const hash = createHash("sha256").update(raw).digest("hex").slice(0, 8);
+  return `${safe}-${hash}`;
+}
+
 export function storePath(sessionId: string, dir: string): string {
   // session_id is a UUID in practice; sanitize defensively for path safety.
   const safe = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
