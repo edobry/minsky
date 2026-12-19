@@ -312,9 +312,29 @@ class CrashEvidenceTests(unittest.TestCase):
         rc, out = b.invoke(['check'], 'shell')
         self.assertEqual(rc, 137)
         self.assertIn('out-of-memory killer (exit 137, oom_kill 1, container exited with 137, OOMKilled True)', out)
-        rc, out = b.invoke(['check'], 'shell')  # the same death is not counted twice
-        self.assertIn('terminated by signal', out)
+        rc, out = b.invoke(['check'], 'shell')  # the same death is not counted as a second OOM kill
+        self.assertIn('Development container is not running (exit 137', out)
+        self.assertNotIn('oom_kill', out)
         self.assertEqual(len(b.infra), 2)
+
+    def test_a_stopped_container_fails_even_when_docker_exec_returns_1(self):
+        """Review finding: exec reports Docker's generic 1 for a stopped, non-OOM container; that is still no diagnostic."""
+        import types
+        def run(args, **kw):
+            if args[1] == 'inspect':
+                return types.SimpleNamespace(returncode=0, stdout='false false 143\n', stderr='')
+            if args[-1].startswith('cat /sys/fs/cgroup'):
+                return types.SimpleNamespace(returncode=1, stdout='', stderr='container is not running')
+            return types.SimpleNamespace(returncode=1, stdout='Error response from daemon: container is not running\n', stderr='')
+        b = self.bridge(run)
+        rc, out = b.invoke(['check'], 'shell')
+        self.assertEqual(rc, 1)
+        self.assertIn('Development container is not running (exit 1, container exited with 143, OOMKilled False)', out)
+        self.assertEqual(len(b.infra), 1)
+        row = json.loads(b.log.read_text().splitlines()[-1])
+        self.assertEqual(row['memory']['container_exit'], 143)
+        with self.assertRaisesRegex(RuntimeError, '^Development container is not running'):
+            b.invoke(['check'], 'baseline')
 
     def test_a_kill_under_a_passing_test_command_is_still_a_failure(self):
         run, _ = self.container(0, 'Tests: 2 passed, 2 total\n', kills=1)
@@ -336,3 +356,49 @@ class MemoryProfileTests(unittest.TestCase):
         # The limit is a toolchain fact, not a record field, so existing records and dev reports stay valid.
         from agent.profile import Profile
         self.assertNotIn('memory', ' '.join(Profile.__dataclass_fields__))
+
+
+class ClientTrialSetup(unittest.TestCase):
+    """mt#5445 review: failures while starting the development container are trial records, not crashes."""
+    def run_trial(self, develop):
+        from agent import client
+        d = Path(tempfile.mkdtemp())
+        base = d/'log'/'session'
+        base.parent.mkdir()
+        sessions = []
+        with self.assertRaises(Exception) as e:
+            client.run_trial(d, base, 'prompt', {}, False, dev_task=ELEMENT, trial='trial-a', develop=develop,
+                             session=lambda *a: sessions.append(a) or {})
+        return e.exception, json.loads(base.with_suffix('.metrics').read_text()), sessions
+
+    def test_refused_admission_writes_an_infra_error_without_starting_the_model(self):
+        from agent.capacity import CapacityError
+        seen = []
+        def refuse(stack, d, base, task, trial):
+            seen.append((task, trial))
+            raise CapacityError('Insufficient Docker memory for a 5120 MiB development container after 900s: {}')
+        err, row, sessions = self.run_trial(refuse)
+        self.assertIsInstance(err, CapacityError)
+        self.assertEqual(seen, [(ELEMENT, 'trial-a')])
+        self.assertEqual((row['outcome'], sessions), ('infra_error', []))
+        self.assertIn('Insufficient Docker memory', row['error'])
+
+    def test_killed_baseline_writes_an_infra_error_without_starting_the_model(self):
+        def killed(stack, d, base, task, trial):
+            raise RuntimeError('Checker killed by the out-of-memory killer (exit 137, oom_kill 1, peak 3072 MiB of a 3072 MiB limit). '
+                               'Infrastructure failure, not a diagnostic. (no output)')
+        err, row, sessions = self.run_trial(killed)
+        self.assertEqual((row['outcome'], sessions), ('infra_error', []))
+        self.assertIn('out-of-memory killer', row['error'])
+
+    def test_trial_label_reaches_the_client(self):
+        import types
+        from agent import adapter
+        env = adapter.child_environment(ELEMENT, base=dict(HARBOR_DEV='1'), trial='trial-a')
+        self.assertEqual(env['HARBOR_DEV_TRIAL'], 'trial-a')
+        self.assertNotIn('HARBOR_DEV_TRIAL', adapter.child_environment(ELEMENT, base=dict(HARBOR_DEV='1')))
+        # Harbor names the compose project after the sanitized session id; the label must match it exactly.
+        from harbor.environments.docker.docker import _sanitize_docker_compose_project_name as harbor_name
+        sid = 'Instance_Element__1077729a.T1'
+        self.assertEqual(adapter.trial_name(types.SimpleNamespace(session_id=sid)), harbor_name(sid))
+        self.assertIsNone(adapter.trial_name(types.SimpleNamespace()))

@@ -31,6 +31,8 @@ def crashed(rc, kills, memory):
         where=f"container exited with {memory['container_exit']}, OOMKilled {bool(memory['container_oom_killed'])}"
     if kills>0:
         return f'Checker killed by the out-of-memory killer (exit {rc}, oom_kill {kills}, {where}). Infrastructure failure, not a diagnostic.'
+    if memory.get('container_running')==0:  # stopped or removed under the checker, whatever docker exec returned
+        return f'Development container is not running (exit {rc}, {where}). Infrastructure failure, not a diagnostic.'
     if rc<0 or rc>=128:
         return f'Checker terminated by signal (exit {rc}, {where}). Infrastructure failure, not a diagnostic.'
     return None
@@ -60,8 +62,11 @@ def executed_tests(profile:Profile, out):
     raise ValueError(profile.runner)
 
 @contextlib.contextmanager
-def instance(profile:Profile, revision=None, memory=None):
-    """The task's development container. MEMORY (MiB) overrides the profile's limit for diagnostics only."""
+def instance(profile:Profile, revision=None, memory=None, trial=None):
+    """The task's development container. MEMORY (MiB) overrides the profile's limit for diagnostics only.
+
+    TRIAL is the Harbor compose project of the trial it serves; the label pairs it with that trial's task
+    container so Docker memory is charged once per trial (agent/capacity.py)."""
     mounts=[]
     for rel,target in profile.mounts:
         src=host(rel)
@@ -71,9 +76,10 @@ def instance(profile:Profile, revision=None, memory=None):
     memory=memory or dev_memory_mb(profile)
     # mt#5445: admit the container only if its limit fits beside what Docker already holds, so parallel
     # trials (and any other process starting development containers) cannot overcommit the VM.
-    with capacity.admitted(memory,LOCK):
+    labels=['--label',capacity.LABEL]+(['--label',f'{capacity.TRIAL_LABEL}={trial}'] if trial else [])
+    with capacity.admitted(memory,LOCK,trial=trial):
         # No --rm: if the OOM killer takes the whole container, its exit state must survive for Bridge.cgroup to read.
-        cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m','--cpus','2','--label',capacity.LABEL,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True).strip()
+        cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True,timeout=120).strip()
     try:
         head=sp.check_output(['docker','exec',cid,'git','rev-parse','HEAD'],text=True).strip()
         expected=revision or profile.revision
@@ -136,7 +142,15 @@ class Bridge:
     def invoke(self,args,via):
         start=time.monotonic()
         cmd=command(self.profile,args)
-        files=self.sync()
+        try:
+            files=self.sync()
+        except Exception:
+            memory=self.cgroup()
+            if memory.get('container_running')==0:  # the container died between commands
+                crash=crashed(1,0,memory)
+                self.infra.append(crash)
+                raise RuntimeError(crash)
+            raise
         p=self.run(['docker','exec',self.cid,*cmd],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',timeout=300)
         rc,out=p.returncode,p.stdout
         # mt#5445: read the exit status and the cgroup's OOM counters while the container still exists,

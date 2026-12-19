@@ -63,8 +63,8 @@ def ok(_provider):
 
 
 # Docker memory for the tests: ROOMY fits every trial at the cap; MAC is the 16 GiB Mac of the mt#5445 OOM.
-ROOMY = Snapshot(total=64000, others=0, development=0, containers=0)
-MAC = Snapshot(total=16009, others=700, development=0, containers=5)
+ROOMY = Snapshot(total=64000, others=0, reserved=0, containers=0)
+MAC = Snapshot(total=16009, others=700, reserved=0, containers=5)
 
 
 def memory_of(*snaps):
@@ -256,16 +256,24 @@ class Matrix(unittest.TestCase):
         self.assertEqual(launch.calls, [])
 
     def test_insufficient_or_unknown_docker_memory_refuses_before_any_session(self):
-        small = Snapshot(total=5000, others=700, development=0, containers=1)
-        busy = Snapshot(total=16009, others=700, development=3 * 5120, containers=8)
+        small = Snapshot(total=5000, others=700, reserved=0, containers=1)
+        busy = Snapshot(total=16009, others=700, reserved=3 * 5120, containers=8)
         def down():
             raise CapacityError('docker info failed: Cannot connect to the Docker daemon')
         for memory, expect in ((memory_of(small), 'one trial needs 5120 MiB but only 3276 MiB is free'),
-                               (memory_of(busy), '15360 held by running development containers'),
+                               (memory_of(busy), '15360 reserved by running memory-limited containers'),
                                (down, 'Docker memory could not be assessed: docker info failed')):
+            for f in (self.fx.tmp/'matrix').glob('*.yaml'):
+                f.unlink()
             rc, out, launch = self.main('codex', '--execute', memory=memory, launch=self.finish(Launches(), 24))
             self.assertEqual(rc, 1)
             self.assertTrue(any(expect in r for r in out['preflight_blockers']['global']), out['preflight_blockers'])
+            # Review finding: a refused job reports its real 0 and leaves no launchable config behind.
+            self.assertEqual(set(out['concurrency']['effective'].values()), {0})
+            self.assertEqual(out['concurrency']['combined'], 0)
+            self.assertTrue(all(j['config'] is None and j['n_concurrent_trials'] == 0 for j in out['jobs']), out['jobs'])
+            self.assertTrue(all(j['memory']['effective'] == 0 for j in out['jobs']), out['jobs'])
+            self.assertEqual(sorted((self.fx.tmp/'matrix').glob('*.yaml')), [])
         # A refused run never reaches Harbor, so no client and no subscription session starts.
         launch = Launches()
         self.main('codex', '--execute', memory=memory_of(small), launch=launch)
@@ -273,7 +281,7 @@ class Matrix(unittest.TestCase):
 
     def test_docker_memory_is_rechecked_before_each_later_job(self):
         # Reads: plan Element, plan NodeBB, then before launching each job.
-        tight = Snapshot(total=16009, others=700, development=2 * 4096, containers=7)  # one 4 GiB trial fits
+        tight = Snapshot(total=16009, others=700, reserved=2 * 4096, containers=7)  # one 4 GiB trial fits
         launch = Launches()
         rc, out, _ = self.main('claude', '--execute', memory=memory_of(ROOMY, ROOMY, ROOMY, tight),
                                launch=self.finish(launch, 24))
@@ -281,7 +289,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual([c['config']['n_concurrent_trials'] for c in launch.calls], [4, 1])
         self.assertEqual({a['n_concurrent'] for a in launch.calls[1]['config']['agents']}, {1})
         launch = Launches()
-        full = Snapshot(total=16009, others=700, development=3 * 5120, containers=8)
+        full = Snapshot(total=16009, others=700, reserved=3 * 5120, containers=8)
         rc, _, _ = self.main('claude', '--execute', memory=memory_of(ROOMY, ROOMY, ROOMY, full),
                              launch=self.finish(launch, 24))
         self.assertEqual(rc, 1)
@@ -328,7 +336,7 @@ class OfflineVerification(unittest.TestCase):
             dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]))))
         (d/'verifier/output.json').write_text(json.dumps(dict(tests=[{}]*tests)))
         if docker:
-            mem = dict(oom_kill=oom_kill, peak_bytes=3 << 30, limit_bytes=5 << 30)
+            mem = {} if oom_kill is None else dict(oom_kill=oom_kill, peak_bytes=3 << 30, limit_bytes=5 << 30)
             (d/'agent/session.docker').write_text(json.dumps(dict(via='baseline', rc=0, memory=mem)) + '\n' +
                                                   json.dumps(dict(via='cli', rc=0, memory=mem)) + '\n')
         (d/'verifier/test-stdout.txt').write_text(log if log is not None else 'Required tests: 9\nRequired tests that passed: 2\nRESULT: FAILED\n')
@@ -341,7 +349,7 @@ class OfflineVerification(unittest.TestCase):
 
     def test_failed_check_wrong_settings_or_bogus_grading_fail(self):
         cases = (dict(dev_rc=1), dict(bridge_rc=2), dict(model='haiku'), dict(reward=1.0), dict(tests=0),
-                 dict(oom_kill=1), dict(docker=False),
+                 dict(oom_kill=1), dict(docker=False), dict(oom_kill=None),  # unreadable counters are not zero kills
                  dict(log='Required tests: 9\nRequired tests that passed: 9\nRESULT: PASSED\n'), dict(log=''))
         for case in cases:
             root = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, root)

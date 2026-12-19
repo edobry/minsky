@@ -106,7 +106,7 @@ def memory_plan(name, tasks, dev, requested, memory):
         demand = trial_memory(tasks, dev)
         effective, report = capacity.plan(requested, CAP, demand, memory())
     except Exception as e:  # Docker down, unreadable task.toml, unknown repository: refuse, never guess
-        return requested, {'error': str(e)[:300]}, f'{name}: Docker memory could not be assessed: {str(e)[:300]}'
+        return 0, {'effective': 0, 'error': str(e)[:300]}, f'{name}: Docker memory could not be assessed: {str(e)[:300]}'
     why = capacity.refusal(report)
     return effective, report, (f'{name}: {why}' if why else None)
 
@@ -318,20 +318,23 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
         effective, mem, refused = memory_plan(name, group, dev, a.concurrency, memory)
         if refused:
             blockers['global'].append(refused)
+        # A refused job still has its trial plan checked, at a placeholder concurrency of 1 that Harbor's schema
+        # requires, but it reports its real 0 and writes no launchable config (mt#5445).
         cfg = job_config(a.provider, a.models, a.efforts, a.repeats, group, max(1, effective), overlays, a.offline_client)
         expected = len(group) * len(a.models) * len(a.efforts) * len(ARMS) * a.repeats
         _, trials = expand(cfg)
         problems += [f'{name}: {p}' for p in check_plan(cfg, trials, expected)]
-        path = out / f'{name}.yaml'  # holds machine paths; pilot/matrix/ is not committed
-        path.write_text(json.dumps(cfg, indent=2))  # JSON is valid YAML
+        path = None if refused else out / f'{name}.yaml'  # holds machine paths; pilot/matrix/ is not committed
+        if path:
+            path.write_text(json.dumps(cfg, indent=2))  # JSON is valid YAML
         cells = {}
         for t in trials:
             k = (t.agent.import_path.split(':')[1], t.agent.kwargs.get('pilot_model'), t.agent.kwargs.get('pilot_effort'))
             cells[k] = cells.get(k, 0) + 1
-        config = path.relative_to(REPO) if path.is_relative_to(REPO) else path
-        jobs.append(dict(job=name, config=str(config), tasks=[task_name(t) for t in group],
+        config = None if path is None else path.relative_to(REPO) if path.is_relative_to(REPO) else path
+        jobs.append(dict(job=name, config=config and str(config), tasks=[task_name(t) for t in group],
                          compose=list(overlays), planned_trials=expected, harbor_trials=len(trials),
-                         n_concurrent_trials=cfg['n_concurrent_trials'], memory=mem,
+                         n_concurrent_trials=0 if refused else cfg['n_concurrent_trials'], memory=mem,
                          per_cell={f'{c}/{m}/{e}': n for (c, m, e), n in sorted(cells.items())}, path=path))
     planned = sum(j['planned_trials'] for j in jobs)
     print(json.dumps(dict(

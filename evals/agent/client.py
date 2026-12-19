@@ -300,27 +300,27 @@ def stage(d,level):
   if (ROOT/key).is_dir():shutil.copytree(ROOT/key,target)
   else:shutil.copyfile(ROOT/key,target)
 
-if __name__=='__main__':
- d=Path.cwd()
- base=Path(logpath)
- env=environment(d.parent.parent)
- full=arm=='minsky'
- if full:stage(d,LEVEL)
- prompt=sys.stdin.read()
+def development_bridge(stack,d,base,task,trial=None):
+ """Start TASK's development container and bridge for this checkout; both close with STACK."""
+ from agent.development import instance,Bridge
+ from agent.profile import load
+ dev_profile=load(task)
+ cid=stack.enter_context(instance(dev_profile,trial=trial))
+ bridge=Bridge(cid,d,base.with_suffix('.docker'),dev_profile)
+ stack.enter_context(bridge.active())  # runs the baseline check
+ return bridge
+def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=development_bridge,session=None):
+ """One trial. Every failure, including a refused container admission or a killed baseline before the
+ model starts (mt#5445), is caught here so the metrics record is written on every exit path."""
  from contextlib import ExitStack
+ session=session or (claude if LEVEL=='haiku' else codex)
  with ExitStack() as stack:
-  if DEV:
-   from agent.development import instance,Bridge
-   from agent.profile import load
-   dev_profile=load(os.environ['HARBOR_DEV_TASK'])
-   cid=stack.enter_context(instance(dev_profile))
-   bridge=Bridge(cid,d,base.with_suffix('.docker'),dev_profile)
-   stack.enter_context(bridge.active())
-  row,error={},None
+  row,error,bridge={},None,None
   try:
+   if dev_task:bridge=develop(stack,d,base,dev_task,trial)
    if full:stack.enter_context(project(d,LEVEL,env))
-   row=(claude if LEVEL=='haiku' else codex)(d,full,env,base,prompt)
-   if DEV:
+   row=session(d,full,env,base,prompt)
+   if bridge is not None:
     final_rc,_=bridge.invoke(['typecheck'],'postflight')
     row['docker_typecheck_exit']=final_rc
     # mt#5445: a killed checker is an infrastructure failure, so the trial cannot be scored as if it had reported.
@@ -334,3 +334,12 @@ if __name__=='__main__':
     except Exception as u:RECORD['usage_error']=f'{type(u).__name__}: {u}'[:200]
   base.with_suffix('.metrics').write_text(json.dumps(metrics(row,error),default=str))
   if error is not None:raise error
+
+if __name__=='__main__':
+ d=Path.cwd()
+ base=Path(logpath)
+ env=environment(d.parent.parent)
+ full=arm=='minsky'
+ if full:stage(d,LEVEL)
+ prompt=sys.stdin.read()
+ run_trial(d,base,prompt,env,full,os.environ.get('HARBOR_DEV_TASK') if DEV else None,os.environ.get('HARBOR_DEV_TRIAL'))

@@ -30,13 +30,23 @@ def record_usage(context,row):
     context.n_output_tokens=row.get('output')
     context.cost_usd=row.get('usd')
 
-def child_environment(task=None,model=None,effort=None,base=None):
-    """The client's environment. HARBOR_DEV_TASK names the task whose development container it gets."""
+def child_environment(task=None,model=None,effort=None,base=None,trial=None):
+    """The client's environment. HARBOR_DEV_TASK names the task whose development container it gets;
+    HARBOR_DEV_TRIAL names the trial's compose project, so that container is charged with its grader (mt#5445)."""
     env=dict(os.environ if base is None else base)
-    if env.get('HARBOR_DEV')=='1':env['HARBOR_DEV_TASK']=task
+    if env.get('HARBOR_DEV')=='1':
+        env['HARBOR_DEV_TASK']=task
+        if trial:env['HARBOR_DEV_TRIAL']=trial
     if model:env['HARBOR_MODEL']=model
     if effort:env['HARBOR_EFFORT']=effort
     return env
+
+def trial_name(environment):
+    """The compose project Harbor runs this trial's task container under, or None outside Docker."""
+    sid=getattr(environment,'session_id',None)
+    if not sid:return None
+    from agent.capacity import trial_name as name
+    return name(sid)
 
 class MacAgent(BaseAgent):
     # The process that drives the session, and the check its record must pass before the patch is graded.
@@ -73,7 +83,7 @@ Use only the current disposable source checkout. Work independently and edit pro
                 prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
             base=log/'session' 
             with (log/'local.log').open('w') as diag:
-                child_env=child_environment(task,self.pilot_model,self.pilot_effort)
+                child_env=child_environment(task,self.pilot_model,self.pilot_effort,trial=trial_name(environment))
                 p=await asyncio.create_subprocess_exec(sys.executable,str(self.client),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
                 await p.communicate(prompt.encode())
             metrics=log/'session.metrics'

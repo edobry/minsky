@@ -48,7 +48,7 @@ def main(level, arm, logpath):
             from agent.profile import load
             profile = load(os.environ['HARBOR_DEV_TASK'])
             with ExitStack() as stack:
-                cid = stack.enter_context(instance(profile))
+                cid = stack.enter_context(instance(profile, trial=os.environ.get('HARBOR_DEV_TRIAL')))
                 bridge = Bridge(cid, d, base.with_suffix('.docker'), profile)
                 stack.enter_context(bridge.active())
                 p = sp.run(DEV_COMMAND, cwd=d, capture_output=True, text=True, timeout=400)
