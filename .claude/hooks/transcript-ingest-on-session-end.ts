@@ -14,7 +14,8 @@
 // DB and was only locatable by grepping the raw JSONL on disk.
 //
 // This hook fires on SessionEnd and runs `minsky transcripts ingest
-// --session=<id> --ended` synchronously. Ingest is HWM-gated and incremental, so
+// --session=<id> --ended` in a detached worker it launches and does not wait for
+// (mt#5442), so the hook itself returns at once. Ingest is HWM-gated and incremental, so
 // it is a cheap no-op for an already-ingested session and an incremental top-up
 // otherwise. `--ended` (mt#3131, D2) is the ONE call site with genuine positive
 // evidence the conversation has terminated — the harness's own SessionEnd
@@ -41,9 +42,11 @@
 //              340 deliveries measured in conversation_run_state 2026-07-29 →
 //              2026-09-13), `logout`, `prompt_input_exit`, and `other`. The
 //              hooks reference lists `clear` and `resume` as reason values.
-//   Does NOT — a crash / SIGKILL (the event never fires); a SIGHUP on tab close
-//              that kills this hook mid-ingest (the ingest can run up to 45s);
-//              `/exit`, which is UNMEASURED (no reason value distinguishes it —
+//   Does NOT — a crash / SIGKILL (the event never fires); a machine shutdown
+//              that kills the detached worker mid-ingest (a tab-close SIGHUP or
+//              a harness timeout no longer reaches it — mt#5442); a Codex
+//              conversation, whose transcript format `transcripts ingest` does
+//              not read (the worker runs and ingests nothing); `/exit`, which is UNMEASURED (no reason value distinguishes it —
 //              `other` may include it; Claude Code issues #17885/#6428 say it
 //              does not fire); and embedding backfill when the opt-in embed
 //              step is off or times out. All of these are backstopped by the
@@ -63,7 +66,7 @@
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
-import { readInput } from "./types";
+import { runSessionEndHook } from "./types";
 import type { ClaudeHookInput } from "./types";
 
 /** Skip the whole hook. Registered in HOOK_ONLY_ENV_VARS (mt#1788 rule). */
@@ -73,8 +76,8 @@ export const TRANSCRIPT_INGEST_EMBED_ENV = "MINSKY_TRANSCRIPT_INGEST_HOOK_EMBED"
 /** Observable JSONL log filename under the minsky state dir. */
 export const HOOK_LOG_FILENAME = "transcript-ingest-hook-log.jsonl";
 
-// Internal per-step budgets. The settings.json host timeout (45s) bounds the
-// whole hook; these keep ingest + optional embed under that cap.
+// Internal per-step budgets. These bound the detached worker; the settings.json
+// host timeout now bounds only the hand-off, which returns at once (mt#5442).
 export const INGEST_TIMEOUT_MS = 20_000;
 export const EMBED_TIMEOUT_MS = 20_000;
 
@@ -162,7 +165,7 @@ export function runTranscriptIngestOnSessionEnd(
     return { skipped: true, reason: NO_SESSION_ID_REASON };
   }
 
-  // ── Ingest (synchronous, fast, no external API needed). ──
+  // ── Ingest (fast, no external API needed). ──
   let ingest: CommandResult;
   try {
     ingest = deps.runCommand(
@@ -287,23 +290,21 @@ async function main(): Promise<void> {
     return;
   }
 
-  let input: SessionEndHookInput;
-  try {
-    input = await readInput<SessionEndHookInput>();
-  } catch {
-    return; // garbage-in → no-op
-  }
-
-  runTranscriptIngestOnSessionEnd(input, {
-    runCommand: realRunCommand,
-    appendLog: (logPath, line) => {
-      mkdirSync(dirname(logPath), { recursive: true });
-      appendFileSync(logPath, line);
-    },
-    resolveLogPath: () => join(resolveStateDir(env), HOOK_LOG_FILENAME),
-    now: () => new Date(),
-    minskyBin: "minsky",
-    embeddingsEnabled: isTruthy(env[TRANSCRIPT_INGEST_EMBED_ENV]),
+  // The ingest runs in a detached worker so this process returns in well under Codex's 3s
+  // SessionEnd clamp, and a tab-close SIGHUP no longer cuts it short (mt#5442). The worker
+  // writes the log line.
+  await runSessionEndHook<SessionEndHookInput>(import.meta.path, (input) => {
+    runTranscriptIngestOnSessionEnd(input, {
+      runCommand: realRunCommand,
+      appendLog: (logPath, line) => {
+        mkdirSync(dirname(logPath), { recursive: true });
+        appendFileSync(logPath, line);
+      },
+      resolveLogPath: () => join(resolveStateDir(env), HOOK_LOG_FILENAME),
+      now: () => new Date(),
+      minskyBin: "minsky",
+      embeddingsEnabled: isTruthy(env[TRANSCRIPT_INGEST_EMBED_ENV]),
+    });
   });
 }
 

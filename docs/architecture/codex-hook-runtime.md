@@ -14,7 +14,8 @@ Minsky's hook contract mostly holds under Codex:
 - Denial works by exit 2, a deny JSON, or the legacy `decision: "block"`.
 - `additionalContext` reaches the model on every event tested.
 
-Four differences break Minsky hooks that _fire_ correctly:
+Three differences break Minsky hooks that _fire_ correctly. A fourth, item 3, was recorded here
+and turned out to be wrong; it stays in the list with its correction:
 
 1. **A Stop block is silently ignored when the reason is only on stdout.** Exit 2 with
    `{"decision":"block",...}` on stdout and nothing on stderr ends the turn, and Codex reports
@@ -23,19 +24,26 @@ Four differences break Minsky hooks that _fire_ correctly:
 2. **SessionEnd hooks are capped at 3 seconds and killed after that.** Codex logs
    `clamping SessionEnd hook timeout to 3s` and terminates the process. Minsky registers four
    SessionEnd hooks with longer budgets; under Codex each gets 3s:
+
    - transcript ingest: 45s
    - guard-event ingest: 25s
    - work-package claim release: 25s
    - run-state recording: 5s
-3. **No `agent_id` on tool events.** Codex reports subagent tool calls under the parent's
-   `session_id`. `agent_id` exists only on `SubagentStart`/`SubagentStop`. About 20 Minsky hooks
-   branch on `agent_id` to tell a subagent from the main agent. Examples:
 
-   - the subagent merge blocks
-   - the dispatch-intent write gate
-   - several detectors
+   **Adapted.** The first three now hand their work to a detached worker and return in
+   about 35 ms. The worker is in its own process group, so neither the clamp nor a tab-close
+   SIGHUP reaches it. Run-state recording is a single POST with a 500 ms timeout and already fits.
+   Run r10c shows each hook exiting 0 in 31–32 ms with the clamp notice logged and nothing
+   killed. See [Run r10](#run-r10-sessionend-hand-off-under-the-clamp).
 
-   Under Codex these hooks treat every call as the main agent's.
+3. **~~No `agent_id` on tool events.~~ Wrong: a subagent's tool events carry `agent_id`.** This
+   was inferred from main-thread captures, which lack `agent_id` under Claude Code too, and from
+   the vendor page's field table. Run r9 captured a subagent's own `Bash` PreToolUse, which
+   carries `agent_id` and `agent_type`. So the hooks that test for a subagent this way
+   (`isSubagentContext` in the subagent merge blocks and the dispatch-intent write gate) classify
+   Codex subagent calls correctly; `codex-hook-payloads.test.ts` pins that against the r9
+   capture. What r9 found instead is in [Known limitations](#known-limitations): the spawn call
+   itself is invisible to `Agent`-matched hooks.
 
 4. **`apply_patch` carries no path field.** File edits arrive as `tool_name: "apply_patch"` with
    only `tool_input.command` (the patch text). Any hook reading `tool_input.file_path` sees
@@ -93,13 +101,13 @@ Evidence key:
 | `PostToolUse` `Bash`                                                           | yes (live)                                                                                                                                                                                                                           | doc: `decision:"block"` replaces the tool result; cannot undo                                                                                        | yes (live)                        | **partial**: `tool_response` is the raw output string (see field diff)                                                                                                                                                                                                                                                                                             |
 | `PostToolUse` `Write\|Edit\|…` combinations                                    | yes for `Edit\|Write` (live), as `apply_patch`                                                                                                                                                                                       | doc, as above                                                                                                                                        | doc                               | **partial**: no path field; `tool_response` is a formatted string (`Exit code: 0 … A a.txt`)                                                                                                                                                                                                                                                                       |
 | `PostToolUse` `Bash\|Edit\|Write\|Read\|Grep\|Glob\|mcp__.*`                   | `Bash` and `Edit\|Write` branches yes (live); `mcp__.*` doc; `Read`, `Grep`, `Glob` untested (no such call attempted)                                                                                                                | as the rows above                                                                                                                                    | as the rows above                 | as the rows above                                                                                                                                                                                                                                                                                                                                                  |
-| `PostToolUse` `Agent\|Task`                                                    | doc for `Agent` (`spawn_agent`); `Task` untested                                                                                                                                                                                     | doc                                                                                                                                                  | doc                               | untested. `verify-subagent-model.ts` needs `tool_input.model` and `tool_response.resolvedModel`, and also reads `tool_response.status`, `agentId` and `isAsync`; all are Claude `Agent`-tool fields, and none was observed on a Codex payload. Given that Bash and `apply_patch` send `tool_response` as a string, an object with these keys should not be assumed |
+| `PostToolUse` `Agent\|Task`                                                    | **no for a Codex spawn** (r9): the spawn is `tool_name: "collaborationspawn_agent"`, which neither name matches; `Task` untested                                                                                                     | doc                                                                                                                                                  | doc                               | untested. `verify-subagent-model.ts` needs `tool_input.model` and `tool_response.resolvedModel`, and also reads `tool_response.status`, `agentId` and `isAsync`; all are Claude `Agent`-tool fields, and none was observed on a Codex payload. Given that Bash and `apply_patch` send `tool_response` as a string, an object with these keys should not be assumed |
 | `PreToolUse` / `PostToolUse` web search (any catch-all matcher)                | **yes (live)**, as `tool_name: "webrun"`, contrary to the vendor page                                                                                                                                                                | not tested                                                                                                                                           | not tested                        | `tool_input.search_query` (array of `{q}`), `response_length`; `tool_response` is a JSON-encoded array of `input_text` blocks                                                                                                                                                                                                                                      |
 | `PostToolUse` `mcp__*` (all MCP-only matchers)                                 | doc                                                                                                                                                                                                                                  | doc                                                                                                                                                  | doc                               | doc: "MCP tools send the MCP call result"                                                                                                                                                                                                                                                                                                                          |
 | `PostToolUse` `*`                                                              | doc                                                                                                                                                                                                                                  | doc                                                                                                                                                  | doc                               | per tool, as above                                                                                                                                                                                                                                                                                                                                                 |
 | `PermissionRequest` `*`                                                        | doc                                                                                                                                                                                                                                  | doc                                                                                                                                                  | doc                               | doc                                                                                                                                                                                                                                                                                                                                                                |
 | `Stop`                                                                         | yes (live)                                                                                                                                                                                                                           | **shape-dependent** (live): JSON with exit 0 → continues; exit 2 + stderr → continues; JSON on stdout + exit 2 + empty stderr → **silently ignored** | —                                 | yes: `stop_hook_active`, `last_assistant_message`                                                                                                                                                                                                                                                                                                                  |
-| `SubagentStop`                                                                 | doc                                                                                                                                                                                                                                  | doc (same shapes as Stop)                                                                                                                            | —                                 | doc: carries `agent_id`, `agent_type`, `agent_transcript_path`                                                                                                                                                                                                                                                                                                     |
+| `SubagentStop`                                                                 | yes (live, r9)                                                                                                                                                                                                                       | doc (same shapes as Stop)                                                                                                                            | —                                 | yes (r9): `agent_id`, `agent_type`, `agent_transcript_path` (`null` under `--ephemeral`), `last_assistant_message`                                                                                                                                                                                                                                                 |
 | `PreCompact` / `PostCompact`                                                   | doc                                                                                                                                                                                                                                  | —                                                                                                                                                    | doc                               | doc                                                                                                                                                                                                                                                                                                                                                                |
 | `SessionEnd`                                                                   | yes (live)                                                                                                                                                                                                                           | —                                                                                                                                                    | —                                 | yes: `reason` (always `other`). **Timeout clamped to 3s** (live)                                                                                                                                                                                                                                                                                                   |
 | `StopFailure`, `Notification`, `MessageDisplay`                                | **no Codex event**; each rejected as config (live)                                                                                                                                                                                   | —                                                                                                                                                    | —                                 | —                                                                                                                                                                                                                                                                                                                                                                  |
@@ -131,33 +139,40 @@ Measured on PreToolUse (Bash and `apply_patch`) and Stop:
 
 Fields Minsky hooks read, against what the captured Codex payloads carry:
 
-| Field                                                                                | Minsky readers                                                                                                  | Codex                                                                                                                                               |
-| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session_id`, `cwd`, `hook_event_name`, `tool_name`, `tool_use_id`                   | most hooks                                                                                                      | present (live)                                                                                                                                      |
-| `transcript_path`                                                                    | transcript ingest, several detectors                                                                            | key present (live), but **`null` in every capture**. The runs used `--ephemeral`, which writes no transcript. A non-ephemeral run was not captured. |
-| `tool_input.command`                                                                 | Bash guards                                                                                                     | present (live) for Bash and `apply_patch`                                                                                                           |
-| `tool_input.file_path` / `path`                                                      | edit guards, typecheck                                                                                          | **absent** for `apply_patch` (live)                                                                                                                 |
-| `tool_result` (normalized from `tool_response`)                                      | ~11 PostToolUse hooks                                                                                           | see below                                                                                                                                           |
-| `agent_id`                                                                           | ~20 hooks                                                                                                       | **absent** on tool events (live, main-thread captures); doc: present only on `SubagentStart`/`SubagentStop`                                         |
-| `agent_type`                                                                         | subagent recorders                                                                                              | doc: `SubagentStart`/`SubagentStop` only                                                                                                            |
-| `tool_input.subagent_type`, `tool_input.prompt`                                      | `Agent` PreToolUse guards (see table)                                                                           | untested: no `spawn_agent` call was made                                                                                                            |
-| `tool_input.model`; `tool_response.resolvedModel`, `.status`, `.agentId`, `.isAsync` | `verify-subagent-model.ts` (PostToolUse `Agent\|Task`)                                                          | untested: no `spawn_agent` call was made                                                                                                            |
-| `agent_transcript_path`                                                              | `record-subagent-invocation.ts`, `record-agent-dispatch.ts`, `agent-dispatch-stamp.ts` (dispatch-to-close join) | doc: on `SubagentStop`, typed `string \| null`. Not observed live.                                                                                  |
-| `stop_hook_active`, `last_assistant_message`                                         | Stop hooks                                                                                                      | present (live)                                                                                                                                      |
-| `reason`                                                                             | SessionEnd hooks                                                                                                | present (live), value `other`                                                                                                                       |
-| `permission_mode`, `model`, `turn_id`, `tool_target_is_remote`                       | none                                                                                                            | Codex extensions                                                                                                                                    |
+| Field                                                                                | Minsky readers                                                                                                  | Codex                                                                                                                                                   |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session_id`, `cwd`, `hook_event_name`, `tool_name`, `tool_use_id`                   | most hooks                                                                                                      | present (live)                                                                                                                                          |
+| `transcript_path`                                                                    | transcript ingest, several detectors                                                                            | key present (live), but **`null` in every capture**. The runs used `--ephemeral`, which writes no transcript. A non-ephemeral run was not captured.     |
+| `tool_input.command`                                                                 | Bash guards                                                                                                     | present (live) for Bash and `apply_patch`                                                                                                               |
+| `tool_input.file_path` / `path`                                                      | edit guards, typecheck                                                                                          | **absent** for `apply_patch` (live)                                                                                                                     |
+| `tool_result` (normalized from `tool_response`)                                      | PostToolUse hooks; under Codex only `two-strikes-record.ts` fires on a live-measured tool (see below)           | see below                                                                                                                                               |
+| `agent_id`                                                                           | ~20 hooks                                                                                                       | absent on main-thread tool events, as under Claude Code (r1); **present on a subagent's tool events** (r9), and on `SubagentStart`/`SubagentStop`       |
+| `agent_type`                                                                         | subagent recorders                                                                                              | present on a subagent's tool events (r9, value `default`) and on `SubagentStart`/`SubagentStop`                                                         |
+| `tool_input.subagent_type`, `tool_input.prompt`                                      | `Agent` PreToolUse guards (see table)                                                                           | **never seen by them**: the spawn arrives as `collaborationspawn_agent` with `tool_input` `{task_name, message, fork_turns?}`, `message` encrypted (r9) |
+| `tool_input.model`; `tool_response.resolvedModel`, `.status`, `.agentId`, `.isAsync` | `verify-subagent-model.ts` (PostToolUse `Agent\|Task`)                                                          | never seen: the spawn is not named `Agent` or `Task` (r9); its PostToolUse was not captured                                                             |
+| `agent_transcript_path`                                                              | `record-subagent-invocation.ts`, `record-agent-dispatch.ts`, `agent-dispatch-stamp.ts` (dispatch-to-close join) | present on `SubagentStop` (r9), `null` there because the run was `--ephemeral`; a non-null value was not observed                                       |
+| `stop_hook_active`, `last_assistant_message`                                         | Stop hooks                                                                                                      | present (live)                                                                                                                                          |
+| `reason`                                                                             | SessionEnd hooks                                                                                                | present (live), value `other`                                                                                                                           |
+| `permission_mode`, `model`, `turn_id`, `tool_target_is_remote`                       | none                                                                                                            | Codex extensions                                                                                                                                        |
 
-**`tool_response` → `tool_result`.** `normalizeToolResult()` in `.minsky/hooks/types.ts` handles a
-string by JSON-parsing it, and populates `tool_result` only if the string decodes to an object.
-Codex's strings are:
+**`tool_response` → `tool_result`.** Codex sends a string for its native tools:
 
-- **Bash**: the command's raw output (`"hello\n"` in the capture).
+- **Bash**: the command's raw output (`"hello\n"` in the capture). **No exit status at all.**
 - **`apply_patch`**: a formatted text block (`"Exit code: 0\nWall time: 0 seconds\nOutput:\n…"`).
 
-So the result depends on what the command printed:
+Previously `normalizeToolResult()` in `.minsky/hooks/types.ts` JSON-parsed ANY string, so a
+Bash command whose output was a JSON object became `tool_result` with the command's own keys: a
+wrong-shape read, not an empty one. It now interprets a string by tool:
 
-- **Non-JSON output** (the common case): `tool_result` stays unset, and readers of fields like `exitCode` or `filePath` get nothing.
-- **Output that is itself a JSON object**: that object becomes `tool_result`, with the command's own keys rather than Claude's tool-result shape. This is a wrong-shape read, not an empty one. It is inferred from the normalizer's code; no such command was run.
+- `mcp__*`: JSON-parsed, as before.
+- `apply_patch`: the leading `Exit code: N` line becomes `{is_error, exit_code, content}`.
+  `two-strikes-record.ts` classifies that as success or error. Its `Bash|Edit|Write|…` matcher does
+  fire on `apply_patch` (r1).
+- Anything else, Codex Bash included: `tool_result` stays unset.
+
+Which hooks this reaches was computed from `.claude/settings.json`'s PostToolUse matchers against
+the tools measured live. `two-strikes-record.ts` is the only `tool_result` reader that fires on
+one. Every other reader is matched on `mcp__*` tools, which no run exercised.
 
 ### Captured payloads
 
@@ -178,6 +193,66 @@ Session and turn ids are random per run.
 {"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","turn_id":"01a28b9c-18e3-7111-a206-ea10c6137d03","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"Stop","model":"gpt-6.2-sol","permission_mode":"default","stop_hook_active":false,"last_assistant_message":"DONE ZEPHYR-PostToolUse-Bash"}
 {"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"SessionEnd","reason":"other"}
 ```
+
+The r9 captures (one subagent spawned to run `echo from-subagent`; `*` matchers on `PreToolUse`,
+`SubagentStart` and `SubagentStop`). The encrypted spawn `message` is elided; nothing else is
+changed beyond `cwd`:
+
+```json
+{"session_id":"01a28bb8-0d26-76b2-a037-2e807b7f6ffd","turn_id":"01a28bb8-0efe-7a62-affe-6fd98938dcf7","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"PreToolUse","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"collaborationspawn_agent","tool_input":{"task_name":"echo","message":"gAAAA…(elided)"},"tool_use_id":"call_8c3f921d81724041abc49aba618a9146"}
+{"session_id":"01a28bb8-0d26-76b2-a037-2e807b7f6ffd","turn_id":"01a28bb8-0efe-7a62-affe-6fd98938dcf7","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"PreToolUse","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"collaborationspawn_agent","tool_input":{"task_name":"echo","fork_turns":"none","message":"gAAAA…(elided)"},"tool_use_id":"call_cbbeddad46ce4cf3ab4b220a13b98967"}
+{"session_id":"01a28bb8-0d26-76b2-a037-2e807b7f6ffd","turn_id":"01a28bb8-0efe-7a62-affe-6fd98938dcf7","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"PreToolUse","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"collaborationwait_agent","tool_input":{"timeout_ms":10000},"tool_use_id":"call_b3c4321df8bd4ee7a38b1302bc8eff21"}
+{"session_id":"01a28bb8-0d26-76b2-a037-2e807b7f6ffd","turn_id":"01a28bb8-285d-77a1-a15b-27c3d755a49a","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"SubagentStart","model":"gpt-6.2-sol","permission_mode":"default","agent_id":"01a28bb8-2851-7363-be83-1fd340d8b8a4","agent_type":"default"}
+{"session_id":"01a28bb8-0d26-76b2-a037-2e807b7f6ffd","turn_id":"01a28bb8-285d-77a1-a15b-27c3d755a49a","agent_id":"01a28bb8-2851-7363-be83-1fd340d8b8a4","agent_type":"default","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"PreToolUse","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"echo from-subagent"},"tool_use_id":"exec-1cf1bd78-653c-4a9a-af79-2879dc67b804"}
+{"session_id":"01a28bb8-0d26-76b2-a037-2e807b7f6ffd","turn_id":"01a28bb8-285d-77a1-a15b-27c3d755a49a","transcript_path":null,"agent_transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"SubagentStop","model":"gpt-6.2-sol","permission_mode":"default","stop_hook_active":false,"agent_id":"01a28bb8-2851-7363-be83-1fd340d8b8a4","agent_type":"default","last_assistant_message":"from-subagent"}
+```
+
+## Known limitations
+
+These are recorded, not fixed. Any decision about what a Codex hooks manifest emits has to account
+for them:
+
+- **The subagent spawn is invisible to `Agent`-matched hooks.** It reaches hooks as
+  `tool_name: "collaborationspawn_agent"` (plus `collaborationwait_agent` while the parent waits),
+  never `Agent` or `Task`. Its `tool_input.message`, the dispatch prompt, is an opaque encrypted
+  token. Every hook `.claude/settings.json` registers on `Agent` or `Agent|Task` therefore never
+  sees a Codex spawn: `block-nested-fork-dispatch`, `check-prompt-watermark`,
+  `warn-bare-prohibition-dispatch`, the dispatcher's `record-agent-dispatch` (which stamps a
+  correlation key into the prompt), and `verify-subagent-model`. Widening their matchers would
+  not be enough for the four that read or rewrite the prompt, because the prompt is encrypted. The
+  subagent's own tool calls are unaffected; they carry `agent_id` (r9).
+- **Codex Bash carries no exit status.** `tool_response` is the raw output, so
+  `two-strikes-record.ts` reads every Codex Bash call as `unknown` and never counts a strike for
+  one. `apply_patch` failures are counted.
+- **Codex transcripts are not ingested.** `transcripts ingest` reads only the `claude_code` source;
+  nothing under `packages/domain/src/transcripts` handles a Codex session. Under Codex the
+  SessionEnd transcript worker runs and ingests nothing. r10b logged
+  `Session '<codex id>' not found in source 'claude_code'`.
+
+## Run r10: SessionEnd hand-off under the clamp
+
+Measured 2026-12-19. Same method as below, with the three SessionEnd hooks
+(`transcript-ingest-on-session-end.ts`, `guard-events-ingest-on-session-end.ts`,
+`release-work-package-claims-on-session-end.ts`) registered under `hooks.SessionEnd` with
+`timeout=45`. Each hook ran through a wrapper that recorded the hook process's own start and exit
+time, with `MINSKY_STATE_DIR` pointed at scratch. r10 ran in a scratch project; r10b and r10c ran
+with the session workspace (an initialized Minsky project) as `cwd`, prompt "Reply with the word
+OK." r10 and r10b spawned the worker with `node:child_process`; r10c is the shipped code, which
+spawns it with `Bun.spawn` (`detached: true`). The results did not differ.
+
+- Codex logged `clamping SessionEnd hook timeout to 3s` once per hook (3 items in `--json`), and
+  nothing was killed.
+- Each hook process exited 0 in 31–35 ms (r10c: 0.031 s, 0.032 s, 0.032 s).
+- Each detached worker wrote its log line after its hook had exited: in r10c the three log files'
+  mtimes are 0.41 s, 0.49 s and 1.20 s after the last hook exit. (The `timestamp` inside each
+  record is when the worker started, so it cannot show this.) In r10b and r10c the work-package
+  release worker exited 0 (`No IN-PROGRESS work package is claimed by conversation …`). The
+  transcript worker exited 1 for the reason in Known limitations. The guard-events worker exited 1
+  with `unknown command 'guard-events'`, which every production run of that hook has done since it
+  shipped. That is a CLI defect independent of Codex and of the hand-off.
+- In r10, whose scratch `cwd` is not a Minsky project, the release and transcript workers exited 1
+  with `This project hasn't been initialized`. The worker inherits the harness's `cwd` exactly as
+  the inline version did.
 
 ## How Codex loads hooks, which matters for any test
 
@@ -254,10 +329,13 @@ beside a `SessionStart` capture hook, with the prompt "Reply with the word OK."
 - All runs were `--ephemeral`, so `transcript_path` was always `null`; a persisted session was not
   captured.
 - No MCP server was configured, so every `mcp__*` row is documentation only.
-- Subagent events, `agent_id`, `agent_type` and `agent_transcript_path` were not exercised live.
-  The absence of `agent_id` on tool events comes from two sources: the captured main-thread
-  payloads, and the vendor page ("Subagent hooks use the parent session id").
-- `PermissionRequest`, `PreCompact`, `PostCompact`, `SubagentStop`, and PostToolUse blocking were
-  not run.
+- Subagents were exercised in one run (r9): one subagent, spawned once, running one Bash command.
+  Only `PreToolUse`, `SubagentStart` and `SubagentStop` were captured; the spawn's PostToolUse and
+  a subagent's `apply_patch` or PostToolUse payloads were not. Until r9 this document said
+  `agent_id` was absent on tool events. That came from main-thread captures and the vendor page's
+  field table, and r9 falsified it. The page's "Subagent hooks use the parent session id" is about
+  `session_id`, which r9 confirms.
+- `PermissionRequest`, `PreCompact`, `PostCompact`, SubagentStop blocking, and PostToolUse blocking
+  were not run.
 - Whether a project `hooks.json` naming an unknown event fails or is ignored was not measured,
   because project-layer hooks needed persisted trust.
