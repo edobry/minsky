@@ -75,6 +75,12 @@ export const COVERAGE_ALLOWLIST: readonly AllowlistEntry[] = [
       "Rule-test fixtures. The `invalid.ts` files are invalid BY DESIGN — they exist so the " +
       "custom ESLint rules have something to flag — so they must not be typechecked.",
   },
+  {
+    prefix: "evals/",
+    reason:
+      "Excluded by design: the Harbor benchmark harness is a Python project run through uv, " +
+      "with one loosely typed Bun report script (pilot/summary.ts) outside Minsky's TS build.",
+  },
 ];
 
 // ── Functional core (pure — unit-tested without spawning a compiler) ──────────

@@ -5,6 +5,7 @@
  */
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
+import { sessionStartCallerDir } from "./session-start-caller-dir";
 import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
@@ -273,7 +274,7 @@ export function createSessionStartCommand(
     name: "start",
     description: "Start a new session",
     parameters: sessionStartCommandParams,
-    execute: withErrorLogging("session.start", async (params: Record<string, unknown>) => {
+    execute: withErrorLogging("session.start", async (params: Record<string, unknown>, context) => {
       if (!params.task && !params.description) {
         throw new Error(
           'Task association is required for proper tracking.\nPlease provide one of:\n  --task <id>           Associate with existing task\n  --description <text>  Create new task automatically\n\nExamples:\n  minsky session start --task 123\n  minsky session start --description "Fix login issue" my-session'
@@ -321,6 +322,9 @@ export function createSessionStartCommand(
         // honors it (delete a stale/orphaned session and start fresh). It was dropped here, so
         // `--recover` / recover:true never fired.
         recover: (params.recover as boolean | undefined) ?? false,
+        // mt#5417: only the CLI supplies a caller location; over MCP the daemon's own
+        // PWD/cwd describe the daemon, so the inside-a-session refusal is skipped.
+        callerDir: sessionStartCallerDir(context),
       });
 
       // Best-effort informational event (mt#2487). Never blocks session start.

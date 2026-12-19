@@ -234,6 +234,37 @@ keeps the daemon current:
   Only the menu click notifies: a source-change auto-restart would toast on every
   save, and the not-ready watchdog already raises its own alert.
 
+### The reviewer entry
+
+The **Reviewer daemon** entry runs the PR reviewer (`minsky-reviewer[bot]`) on
+port 3000: `bun scripts/local-start.ts` from `services/reviewer`, so the
+service's `.env.local` loads. It differs from the other two entries in three
+ways:
+
+- **Stop and Restart wait for in-flight reviews.** A review takes minutes and
+  runs a `claude` child in the reviewer's process group, which the generic stop
+  path would kill. So the tray first polls the reviewer's `/health` until
+  `inflightCount` is 0 (at most 290s, then it stops anyway), and only then runs
+  the normal stop. The wait runs off the supervisor loop, so the other daemons
+  stay supervised meanwhile. Quitting the tray does not wait.
+- **Nothing restarts it on a source change.** Only the menu, or a crash respawn,
+  restarts it; a restart is a deliberate act because it can interrupt a review.
+- **It replaces a launchd job.** Bringing the entry up removes the old
+  `local.minsky.reviewer` launchd job if it is loaded and waits for launchd to
+  confirm it gone, so the two supervisors never contend for the port. If the
+  job will not go, the status line reads `Reviewer daemon: launchd job still
+loaded (see logs)`. The tray then does nothing to the reviewer — no stop,
+  restart, poll or quit — until **Start** or **Restart**, which retry the
+  removal. A failed `launchctl` lookup counts as "may still be loaded".
+- **Its port is pinned.** The tray sets `PORT=3000` in the reviewer's
+  environment, so an inherited or `.env.local` value cannot move the reviewer
+  off the port the tray probes and Funnel forwards to.
+
+**Stop means stopped, for every entry.** After **Stop**, nothing automatic
+brings that daemon back — not a source-change restart, not a child exit, not
+the takeover of a free port — until the operator clicks **Start** or
+**Restart**.
+
 Operators running through the tray never need to manually `kill <pid>` or know that
 backend changes require a process restart — with one caveat: restart/stop of an
 **adopted** daemon (one the tray didn't spawn) infers the holder via `lsof`/`ps` and
@@ -244,9 +275,15 @@ killing a foreign listener, and manual intervention may be needed in that edge c
 ### Status-line labels
 
 There is one status line **per supervised daemon**, each prefixed with
-that daemon's own name — `Cockpit daemon: …` and `MCP daemon: …`. Both names
-carry the class word "daemon" so that an instruction like "the daemon entry →
-Restart" cannot send an operator to the wrong process.
+that daemon's own name — `Cockpit daemon: …`, `MCP daemon: …` and
+`Reviewer daemon: …`. Every name carries the class word "daemon" so that an
+instruction like "the daemon entry → Restart" cannot send an operator to the
+wrong process.
+
+The dropdown groups each daemon's lines with its controls. Open Cockpit and
+Open in Browser come first. Then each daemon gets a block of its own, set off by
+separators: its status line, its uptime line (plus **Last build** for the
+cockpit), and its Start / Stop / Restart submenu. Quit comes last.
 
 The cockpit daemon's line shows one of:
 

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+while read -r task; do
+ image=$(awk -F'"' '/^docker_image/{print $2}' "$task/task.toml")
+ docker pull --platform linux/amd64 "$image" > "pilot/images/$(basename "$task").pull" 2>&1
+ echo "$task ready"
+done <pilot/screen.paths

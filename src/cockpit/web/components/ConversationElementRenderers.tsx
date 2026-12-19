@@ -78,6 +78,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import { cn } from "../lib/utils";
+import { shortenId } from "../lib/format";
 import type {
   ConversationElement,
   ConversationRole,
@@ -765,7 +766,7 @@ export function DispatchBriefBlock({
                   HOVER carries only the long form of something already visible,
                   which is the permitted use (`cockpit-design` anti-pattern 5
                   bans hover-ONLY critical state, not hover detail). */}
-              {facts.sessionId.slice(0, 8)}…
+              {shortenId(facts.sessionId)}
             </span>
           </>
         ) : null}

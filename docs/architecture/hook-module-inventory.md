@@ -62,8 +62,8 @@ larger than a subtraction from 60 suggests.
 | -------------- | ------- |
 | already-domain | 13      |
 | movable        | 90      |
-| immovable      | 85      |
-| **total**      | **188** |
+| immovable      | 86      |
+| **total**      | **189** |
 
 Of the 90 movable, **18** land in ADR-026 tier 1 (they reach persistence, so the
 `ensureHookDomainBootstrap` requirement attaches); the other 72 are tier 2 —
@@ -74,7 +74,7 @@ Immovable splits by reason class:
 
 | Reason class                    | Count |
 | ------------------------------- | ----- |
-| no-decision: library            | 44    |
+| no-decision: library            | 45    |
 | no-decision: store              | 11    |
 | host-lifecycle                  | 10    |
 | no-decision: registry           | 10    |
@@ -214,7 +214,7 @@ bootstrap requirement.
 | `require-execution-evidence-before-merge.ts`    | standalone-hook  | findNewTestFiles, findNewOperationalScripts                                                     | side-effecting (derived: writes fs / spawns)                  | plant | —          |
 | `require-growth-justification-before-merge.ts`  | standalone-hook  | findTouchedCeilingBreaches, findRulesDirFiles                                                   | side-effecting (derived: writes fs / spawns)                  | plant | —          |
 | `require-review-before-merge.ts`                | standalone-hook  | classifyZeroCheckRuns, evaluateCheckRunsPresence                                                | decides-only (derived: no fs write, no spawn)                 | plant | —          |
-| `require-session-for-main-workspace-edits.ts`   | standalone-hook  | checkFilePathDenial                                                                             | decides-only (derived: no fs write, no spawn)                 | plant | —          |
+| `require-session-for-main-workspace-edits.ts`   | standalone-hook  | checkEditDenial                                                                                 | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `retrospective-completeness-detector.ts`        | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (recorder)                                     | plant | preference |
 | `retrospective-discharge.ts`                    | library          | analyzeDischarge, hasDurableArtifact, hasDeclineMarker                                          | decides-only (derived: no fs write, no spawn)                 | plant | preference |
 | `silent-stretch-detector.ts`                    | dispatcher-guard | measureSilentStretch, findTurnBoundaryTimestamps                                                | side-effecting (injector+recorder)                            | plant | preference |
@@ -261,7 +261,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `warn-stale-forward-reference.ts`          | standalone-hook  | findForwardReferences, decideStaleForwardReference                | side-effecting (injector+recorder)            | plant | advisory   |
 | `warn-unwired-task-relationship.ts`        | dispatcher-guard | findRelationshipAssertions, isDischarged                          | side-effecting (recorder)                     | plant | advisory   |
 
-## immovable (85)
+## immovable (86)
 
 | Module                                    | Role                | Reason                                                                                                                                                                                                                                                                                             | Effects                                       | Plane   |
 | ----------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ------- |
@@ -292,6 +292,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `dispatcher.ts`                           | dispatcher          | host-lifecycle entity — RFC §What never migrates: these keep the relay forever. It IS the harness binding, so there is no decision to relocate.                                                                                                                                                    | side-effecting (derived: writes fs / spawns)  | plant   |
 | `domain-bootstrap.ts`                     | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `duplicate-signature-tokens.ts`           | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
+| `edited-file-paths.ts`                    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `elision.ts`                              | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `entity-linkify.ts`                       | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `evidence-provenance-table.ts`            | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |

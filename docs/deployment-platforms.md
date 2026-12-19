@@ -110,7 +110,9 @@ MCP tools accept an optional `service` argument. Resolution:
      `railway.serviceId`. This is a platform ground-truth signal (not a
      guess) and naturally no-ops outside a Railway container.
    - If neither resolves, return a typed error (`AmbiguousDeploymentServiceError`)
-     listing every available service name.
+     listing every available service name. `deployment_status` is the one
+     exception: it answers with every declared service instead (see
+     [`deployment_status`](#deployment_status)).
 
 ## Platform adapter interface
 
@@ -267,10 +269,37 @@ unregistered.
 ### `deployment_status`
 
 ```
-deployment_status(service?: string) -> DeploymentRecord
+deployment_status(service?: string, all?: boolean)
+  -> DeploymentRecord
+   | { services: Array<{ service: string; record: DeploymentRecord } | { service: string; error: string }> }
 ```
 
 Read-only snapshot of the latest deployment. Does not block.
+
+The result has two shapes, chosen by the arguments:
+
+- **One record** when `service` is passed, or when it is omitted and
+  [service resolution](#service-resolution) picks exactly one service (the only
+  declared service, the configured default, or a `RAILWAY_SERVICE_ID` match).
+  This is the original behavior and is unchanged.
+- **Every declared service** as `{ services: [...] }` when `all: true` is
+  passed, or when `service` is omitted, several services are declared, and
+  resolution cannot pick one (the case that is `AmbiguousDeploymentServiceError`
+  for the other tools). Each entry names its service and carries either that
+  service's `record` or an `error` string. One service failing to report
+  (missing credentials, a platform error, a broken config) does not fail the
+  call.
+
+Ambiguity is the only resolution failure that becomes a list. Any other one is
+still an error. In particular, in a project that declares no service at all, a
+call with no arguments fails with `NoDeploymentServicesError`, while
+`all: true` returns `{ services: [] }`.
+
+`service` and `all: true` together are rejected.
+
+Only this tool falls back to the list. `deployment_wait-for-latest` and
+`deployment_logs` act on one deployment, so for them an ambiguous target is
+still `AmbiguousDeploymentServiceError`.
 
 ### `deployment_logs`
 
@@ -331,9 +360,9 @@ export default defineDeployment({
   platform: "local",
   healthUrl: "https://<node>.ts.net/health",
   local: {
-    // The reviewer runs as a keep-alive launchd job, so its restart command
-    // is the launchd restart rather than the script the job runs.
-    startCommand: "launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer",
+    // The tray app supervises the reviewer, so its restart is the tray's
+    // menu action rather than the script the tray runs.
+    startCommand: "the tray menu's Reviewer daemon → Restart",
     workingDirectory: "services/reviewer",
     port: 3000,
     publicUrl: "https://<node>.ts.net",
@@ -344,13 +373,12 @@ export default defineDeployment({
 });
 ```
 
-The reviewer runs as a keep-alive launchd job (`local.minsky.reviewer`), so its
-`startCommand` restarts that job rather than starting a second process. A
-second, hand-started copy would collide with launchd's own restart on the
-port. The job is created with `launchctl submit`, which does not survive a
-reboot or logout. How to check for it, recreate it when it is missing, and
-stop it is in the reviewer README's
-[Running it under launchd](../services/reviewer/README.md#running-it-under-launchd).
+The cockpit tray app supervises the reviewer as its Reviewer daemon entry, so
+its `startCommand` names the tray's Restart rather than starting a second
+process, which would collide with the tray's respawn on the port. The tray's
+restart waits for in-flight reviews before stopping the process. Details are in
+the reviewer README's
+[Running it under the tray app](../services/reviewer/README.md#running-it-under-the-tray-app).
 
 There is no platform to ask what was deployed, so the service reports it on its
 health endpoint: `commit` (the commit the running code was built from) and
@@ -385,8 +413,8 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
 - The health URL is declared per platform in the service's config, so moving
   between `local` and `railway` switches the probed URL with the platform.
 - `deployment_logs` is not supported; the output goes wherever the process
-  writes it (for the reviewer's launchd job, the log path that
-  `launchctl print` reports).
+  writes it (for the reviewer under the tray app,
+  `~/.local/state/minsky/logs/reviewer-stderr.log`).
 
 The scheduled post-deploy health monitor keeps probing a local service's
 health URL when that URL is reachable from elsewhere (the reviewer's tunnel

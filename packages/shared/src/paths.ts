@@ -3,7 +3,7 @@
  * All path resolution should go through these functions to ensure consistency
  */
 
-import { join, resolve } from "path";
+import { join } from "path";
 import { homedir } from "os";
 
 /**
@@ -133,13 +133,4 @@ export function expandTilde(filePath: string): string {
     return join(process.env.HOME || homedir(), filePath.slice(2));
   }
   return filePath;
-}
-
-/**
- * Resolve a working directory path, defaulting to current working directory
- * @param workingDir Optional working directory
- * @returns Resolved working directory path
- */
-export function resolveWorkingDir(workingDir?: string): string {
-  return workingDir ? resolve(workingDir) : process.env.PWD || process.cwd();
 }

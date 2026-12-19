@@ -1,6 +1,5 @@
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
-
-type WidgetData = { state: "ok"; payload: unknown } | { state: "degraded"; reason: string };
+import type { WidgetData } from "../lib/widget-client";
 
 interface HealthPayload {
   uptimeSec: number;

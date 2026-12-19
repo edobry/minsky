@@ -1,0 +1,4 @@
+(version 1)
+(allow default)
+(deny network-outbound (remote tcp "*:*") (remote udp "*:*"))
+(allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))

@@ -1,0 +1,20 @@
+#!/usr/bin/env bun
+const args = Bun.argv.slice(2);
+const hook = Bun.argv[1].endsWith("/bunx") || Bun.argv[1].endsWith("/tsgo");
+if (hook && JSON.stringify(args)!==JSON.stringify(["--noEmit"]) && JSON.stringify(args) !== JSON.stringify(["@typescript/native-preview","--noEmit"])) {
+  console.error("Unsupported offline hook command");
+  process.exit(1);
+}
+const key = ".bench/" + crypto.randomUUID();
+const fs = await import("fs");
+fs.writeFileSync(key+".pending",JSON.stringify([hook ? ["typecheck"] : args, hook ? (process.env.BENCH_HOOK ?? "hook") : "cli"]));
+fs.renameSync(key+".pending", key+".req");
+const reply = key+".reply";
+for (let n=0; !fs.existsSync(reply); n++) {
+  if(n>6500) throw new Error("Development container timed out");
+  await Bun.sleep(50);
+}
+const [code,out] = JSON.parse(fs.readFileSync(reply,"utf8"));
+fs.unlinkSync(reply);
+process.stdout.write(out);
+process.exit(code);

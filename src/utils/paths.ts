@@ -12,5 +12,4 @@ export {
   getGlobalUserConfigPath,
   getRepositoryConfigPath,
   expandTilde,
-  resolveWorkingDir,
 } from "@minsky/shared/paths";

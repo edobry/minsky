@@ -1300,7 +1300,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "claude-hooks-compile-regen",
     {
       description:
-        "Recompiles `.claude/hooks/*` from their `.minsky/hooks/*` sources and re-stages them, so the hooks that actually run are never older than the sources under review.",
+        "Recompiles `.claude/hooks/*` (and `.codex/hooks/*`, when the repo has a `.codex/` directory) from their `.minsky/hooks/*` sources and re-stages only the files the compile wrote, so the hooks that actually run are never older than the sources under review. The Codex copy is scripts only: nothing registers it with Codex yet.",
       failureClasses: ["broken-main", "blind-enforcement"],
       provenance: [PRECOMMIT, "src/hooks/claude-hooks-compile-regen.ts"],
       stratum: "precommit",

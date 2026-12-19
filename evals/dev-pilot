@@ -1,0 +1,32 @@
+#!/bin/sh
+# Live Docker development run for one task. Uses subscription quota.
+# Usage: ./dev-pilot [TASK]   (TASK defaults to the directory named in task.path)
+set -eu
+umask 077
+cd "$(dirname "$0")"
+test "$(git -C suite rev-parse HEAD)" = 66f92766bba642462d4bbe5479e83f91f9211862
+task=$(basename "${1:-$(cat task.path)}")
+(cd suite/v2 && grep -F "tasks/$task/" SHA256SUMS | shasum -a 256 -c - >/dev/null)
+record="pilot/preflight/$task.json"
+jq -e '.status == "supported"' "$record" >/dev/null || { echo "Run: uv run --locked python -m agent.task_preflight $task" >&2; exit 1; }
+if jq -e '.hook_typecheck' "$record" >/dev/null; then
+  # mt#5435: the Minsky arms' typecheck hooks, as configured, must work through this task's container and bridge.
+  uv run --locked python -m agent.harness_preflight dev-gate "$task" || { echo "Run: uv run --locked python -m agent.harness_preflight dev $task" >&2; exit 1; }
+  grep -qx 'All controls passed' pilot/dev/verified.log
+fi
+job="dev-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+test "$(jq -r '.oauthAccount.hasExtraUsageEnabled' "$HOME/.claude.json")" = false
+test "$(jq -r .auth_mode "$HOME/.codex/auth.json")" = chatgpt
+mkdir -p jobs
+config="jobs/$job.yaml"   # holds machine paths; jobs/ is not committed
+jq -n --arg task "suite/v2/tasks/$task" --arg root "$PWD" --slurpfile r "$record" \
+  '{schema_version: 2, n_samples: 1, n_concurrent_trials: 4,
+    agents: [{import_path: "agent.adapter:HaikuStock", n_concurrent: 4, concurrency_group: "claude"},
+             {import_path: "agent.adapter:LunaMinsky", n_concurrent: 4, concurrency_group: "codex"},
+             {import_path: "agent.adapter:LunaStock", n_concurrent: 4, concurrency_group: "codex"},
+             {import_path: "agent.adapter:HaikuMinsky", n_concurrent: 4, concurrency_group: "claude"}],
+    environment: ({type: "docker"} + (if ($r[0].compose | length) > 0 then {extra_docker_compose: ($r[0].compose | map($root + "/" + .))} else {} end)),
+    tasks: [{path: $task}]}' > "$config"
+echo "$job" > pilot/dev/latest.job
+env -i MINSKY_EVALS_ROOT="$PWD" HARBOR_DEV=1 USER="$USER" LOGNAME="$LOGNAME" TMPDIR="$TMPDIR" HOME="$HOME" PATH="$PATH" PYTHONPATH="$PWD" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c "$config" --job-name "$job"
+jq -e '.finished_at != null and .n_total_trials == 4 and .stats.n_completed_trials == 4 and .stats.n_errored_trials == 0' "jobs/$job/result.json"

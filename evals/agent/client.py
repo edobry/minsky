@@ -1,0 +1,333 @@
+"""Use the signed-in clients locally. The Docker verifier never receives a credential."""
+from pathlib import Path
+try:from project import project
+except ImportError:from agent.project import project  # imported as a package by tests
+from contextlib import nullcontext
+import json, subprocess as sp, os,sys,time,shutil,signal,shlex,collections
+F=Path(__file__).resolve().parent
+ROOT=Path.home()/'Projects/minsky'
+MODELS={'luna':'gpt-6-luna','haiku':'haiku'}
+# agent/preflight.py imports this module and sets LEVEL/MODEL itself, so argv is read only when run.
+LEVEL,arm,logpath=sys.argv[1:] if __name__=='__main__' else ('luna',None,None)
+DEV=os.getenv("HARBOR_DEV")=="1"
+try:import accounting as acct
+except ImportError:from agent import accounting as acct
+# mt#5428: the matrix planner selects model and effort per agent; the defaults reproduce the pilot.
+MODEL=os.getenv('HARBOR_MODEL') or MODELS[LEVEL]
+EFFORT=os.getenv('HARBOR_EFFORT') or 'high'
+MAX_TURNS={'haiku':50,'luna':None}  # codex exec exposes no turn cap
+TIMEOUT=int(os.getenv('HARBOR_CLIENT_TIMEOUT') or 1100)
+# mt#5426: Codex's default 32 KiB cut AGENTS.md (178,517 bytes) to its first ~18%. This loads all of it;
+# setup() refuses a file that would still be cut rather than truncating silently.
+CODEX_DOC_MAX_BYTES=262144
+# Filled progressively so a failed or invalid trial still leaves its usage and evidence behind.
+RECORD={}
+class HarnessInvalid(RuntimeError):
+ """The run cannot be compared: auth, overage, fingerprint or activation failed."""
+def check(ok,why):
+ if not ok:raise RuntimeError(why)
+def invalid(ok,why):
+ if not ok:raise HarnessInvalid(why)
+def version(args):
+ try:return sp.run(args,capture_output=True,text=True,timeout=30).stdout.strip() or acct.UNAVAILABLE
+ except (OSError,sp.SubprocessError):return acct.UNAVAILABLE
+def minsky_revision():
+ try:
+  head=sp.run(['git','rev-parse','HEAD'],cwd=ROOT,capture_output=True,text=True,timeout=30).stdout.strip()
+  dirty=sp.run(['git','status','--porcelain','--untracked-files=no'],cwd=ROOT,capture_output=True,text=True,timeout=60).stdout
+  return dict(head=head or acct.UNAVAILABLE,dirty=bool(dirty.strip()),dirty_sha256=acct.digest(dirty) if dirty.strip() else None)
+ except (OSError,sp.SubprocessError):return dict(head=acct.UNAVAILABLE,dirty=None,dirty_sha256=None)
+def freeze(d,generated,client_version,limits):
+ """Fingerprint the harness just before the model starts; refuse a changed one in a frozen run."""
+ trial=str(d.parent.parent)
+ parts=dict(provider=LEVEL,arm=arm,model=MODEL,effort=EFFORT,client_version=client_version,limits=limits,
+            minsky=minsky_revision(),
+            minsky_files=acct.tree_digest(ROOT,MINSKY_FILES[LEVEL]) if arm=='minsky' else None,
+            runner=acct.tree_digest(F,[p.name for p in F.glob('*.py')]+['local.sb']),
+            generated=acct.digest(generated.replace(trial,'<trial>')))
+ fp=acct.harness_fingerprint(parts)
+ RECORD['harness_fingerprint']=fp
+ frozen=os.getenv('HARBOR_FROZEN_DIR')
+ if frozen:
+  # The first trial of each configuration pins its fingerprint; every later one must match.
+  pin=Path(frozen)/f'{LEVEL}-{arm}-{MODEL}-{EFFORT}.sha256'
+  try:
+   with pin.open('x') as f:f.write(fp['sha256'])
+  except FileExistsError:
+   want=pin.read_text().strip()
+   invalid(want==fp['sha256'],f'Harness fingerprint changed during frozen run: pinned {want[:12]}, now {fp["sha256"][:12]}')
+ return fp
+# Files read from the Minsky checkout by each provider's Minsky arm, copied or executed in place.
+MINSKY_FILES={'haiku':['.minsky/rules','.minsky/skills','.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','.claude/hooks','CLAUDE.md'],
+              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','.codex/hooks.json','.codex/hooks','.agents/skills']}
+def cmd(args,cwd,env=None):
+ return sp.run(args,cwd=cwd,env=env,capture_output=True,check=True,text=True,timeout=30).stdout.strip()
+def environment(state):
+ return dict(USER=Path.home().name,LOGNAME=Path.home().name,HOME=str(Path.home()),PATH=os.environ['PATH'],LANG='en_US.UTF-8',
+             MINSKY_STATE_DIR=str(state),CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+             TMPDIR=os.environ.get('TMPDIR','/tmp'),GIT_TERMINAL_PROMPT='0')
+def setup(d,full,env,log):
+ home=d.parent.parent/'codex-home'
+ home.mkdir(mode=0o700)
+ real=Path.home()/'.codex'
+ assert json.loads((real/'auth.json').read_text()).get('auth_mode')=='chatgpt'
+ (home/'auth.json').symlink_to(real/'auth.json')
+ if full:
+  size=(d/'AGENTS.md').stat().st_size
+  invalid(size<=CODEX_DOC_MAX_BYTES,f'AGENTS.md is {size} bytes; Codex would load only the first {CODEX_DOC_MAX_BYTES}')
+ shutil.copyfile(real/'hooks.json',home/'hooks.json')
+ env['CODEX_HOME']=str(home)
+ config=f'''model = "{MODEL}"
+model_reasoning_effort = "{EFFORT}"
+forced_login_method = "chatgpt"
+web_search = "disabled"
+approval_policy = "never"
+project_doc_max_bytes = {CODEX_DOC_MAX_BYTES if full else 0}
+[projects."{d}"]
+trust_level = "trusted"
+[features]
+apps = false
+plugins = false
+mcp_lazy_stdio_startup = false
+'''
+ if full:
+  cod=d/'.codex'
+  cod.mkdir(exist_ok=True)
+  shutil.copytree(ROOT/'.codex/agents',cod/'agents')
+  shutil.copytree(ROOT/'.agents/skills',d/'.agents/skills')
+  cfg=json.loads((ROOT/'.codex/hooks.json').read_text())
+  inst=[sys.executable,str(F/'instrument.py')]
+  for event,groups in cfg['hooks'].items():
+   for g in groups:
+    for h in g['hooks']:
+     path,=shlex.split(h['command'])
+     assert Path(path).parent==ROOT/'.codex/hooks'
+     h['command']=shlex.join(inst+['hook',str(log),event,path])
+  (cod/'hooks.json').write_text(json.dumps(cfg))
+  mcp=inst[1:]+['mcp',str(log),shutil.which('minsky'),'mcp','start']
+  config+=f'''[mcp_servers.minsky]
+command = "{sys.executable}"
+args = {json.dumps(mcp)}
+required = true
+startup_timeout_sec = 45
+env_vars = ["MINSKY_STATE_DIR", "PATH", "HOME"]
+[mcp_servers.minsky.tools.git_diff]
+approval_mode = "approve"
+'''
+ (home/'config.toml').write_text(config)
+ p=sp.run(['codex','login','status'],cwd=d,env=env,capture_output=True,text=True)
+ assert p.returncode==0 and 'Logged in using ChatGPT' in p.stderr+p.stdout
+def runproc(opts,d,env,base,timeout=1100):
+ base.with_suffix('.t0').write_text(str(time.time()))
+ start=time.monotonic()
+ with base.with_suffix('.jsonl').open('x') as out,base.with_suffix('.stderr').open('x') as err:
+  p=sp.Popen(opts,cwd=d,env=env,stdin=sp.DEVNULL,stdout=out,stderr=err,start_new_session=True)
+  timed_out=False
+  try:p.wait(timeout=timeout)
+  except BaseException as e:
+   try:os.killpg(p.pid,signal.SIGKILL)
+   except ProcessLookupError:pass
+   p.wait()
+   # A timeout is a scored outcome, not a lost trial: keep the partial trace and its usage.
+   if not isinstance(e,sp.TimeoutExpired):raise
+   timed_out=True
+ RECORD['timed_out']=timed_out
+ seconds=round(time.monotonic()-start,2)
+ base.with_suffix('.t1').write_text(str(time.time()))
+ ev=[]
+ for line in base.with_suffix('.jsonl').read_text().splitlines():
+  try:ev.append(json.loads(line))
+  except ValueError:pass
+ base.with_suffix('.elapsed').write_text(str(seconds))
+ RECORD['seconds']=seconds
+ if p.returncode and not timed_out and not any(e.get('subtype')=='error_max_turns' for e in ev):
+  raise RuntimeError('Process failed '+str(base))
+ return seconds,ev
+def codex(d,full,env,base,prompt):
+ log=base.with_suffix('.events')
+ setup(d,full,env,log)
+ opts=['codex','exec','--json','--color','never','-s','workspace-write','--dangerously-bypass-hook-trust','-m',MODEL,'--',prompt]
+ client_version=version(['codex','--version'])
+ limits=codex_limits(full)
+ RECORD.update(client_version=client_version,limits=limits)
+ freeze(d,(Path(env['CODEX_HOME'])/'config.toml').read_text()+((d/'.codex/hooks.json').read_text() if full else ''),client_version,limits)
+ elapsed,ev=runproc(opts,d,env,base,TIMEOUT)
+ records=codex_records(env)
+ obs=acct.codex_observed(records)
+ base.with_suffix('.models').write_text(json.dumps(dict(models=obs['models'],effort=obs['effort'])))
+ base.with_suffix('.limits').write_text(json.dumps(obs['meters']))
+ sid=next((e['thread_id'] for e in ev if e.get('type')=='thread.started'),None)
+ RECORD.update(session=sid,models_observed=obs['models'],effort_observed=obs['effort'],
+               model_fallback=acct.model_fallback(MODEL,obs['models']),
+               **usage_fields(acct.codex_usage(ev,records),obs['models'][0] if len(obs['models'])==1 else MODEL))
+ invalid(acct.codex_paid_credits(obs['meters']) is False,'Cannot confirm subscription-only usage: paid credits available or no rate-limit meter')
+ RECORD['subscription_only']=True
+ events=[json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+ hooks=[e for e in events if 'event' in e and e['exit']==0]
+ tools=max([e.get('tools',0) for e in events]+[0])
+ RECORD.update(hooks=len(hooks),mcp_tools=tools)
+ invalid((any(e['event']=='SessionStart' for e in hooks) and tools>0) if full else not events,'Harness verification failed '+str(events)[:400])
+ RECORD['outcome']=acct.classify_codex(ev,RECORD['timed_out'])
+ check(RECORD['outcome']!='infra_error','Codex ended without a completed turn')
+ # Kept for pilot/summary.ts compatibility: `model` and `confirmed_models` predate mt#5428.
+ return dict(model=MODEL,confirmed_models=[[m,obs['effort']] for m in obs['models']],seconds=elapsed)
+def codex_records(env):
+ records=[]
+ for f in sorted(Path(env['CODEX_HOME']).glob('sessions/**/*.jsonl')):
+  records+=acct._parse_lines(f.read_text().splitlines())
+ return records
+def codex_limits(full):
+ return dict(max_turns=MAX_TURNS[LEVEL],client_timeout_s=TIMEOUT,sandbox='workspace-write',approval_policy='never',
+             web_search=False,instructions_max_bytes=CODEX_DOC_MAX_BYTES if full else 0,tools=['shell','apply_patch']+(['mcp:minsky:*'] if full else []),
+             delegation='available, prohibited by prompt' if full else 'unavailable')
+def usage_fields(u,model=None):
+ """Flatten a usage record into the metrics columns, with cost and provenance."""
+ usage=u['usage']
+ out=dict(usage=usage,usage_source=u['source'],turns=u.get('turns'))
+ if usage is None:
+  return dict(out,input=None,cache_read=None,output=None,tokens=None,usd=None,usd_source=acct.UNAVAILABLE)
+ out.update(input=usage['input_tokens'],cache_read=usage['cached_input_tokens'],output=usage['output_tokens'],
+            tokens=usage['input_tokens']+usage['output_tokens'])
+ if 'usd' in u:
+  out.update(usd=u['usd'],usd_source='client-reported' if u['usd'] is not None else acct.UNAVAILABLE)
+ else:
+  usd,prov=acct.codex_api_equivalent(model or MODEL,usage)
+  out.update(usd=usd,usd_source=prov)
+ return out
+
+def claude(d,full,env,base,prompt):
+ auth=json.loads(cmd(['claude','auth','status'],d,env))
+ assert auth['authMethod']=='claude.ai' and auth['subscriptionType']=='max' and auth['apiProvider']=='firstParty'
+ assert json.loads((Path.home()/'.claude.json').read_text())['oauthAccount']['hasExtraUsageEnabled'] is False
+ opts=claude_options(d,full,base)
+ client_version=version(['claude','--version'])
+ limits=claude_limits(opts)
+ RECORD.update(client_version=client_version,limits=limits)
+ freeze(d,json.dumps(opts)+((d/'.claude/settings.json').read_text() if full else ''),client_version,limits)
+ seconds,ev=runproc(opts+['--',prompt],d,env,base,TIMEOUT)
+ base.with_suffix('.limits').write_text(json.dumps([e['rate_limit_info'] for e in ev if e.get('type')=='rate_limit_event']))
+ base.with_suffix('.start').write_text(str((d/'.pilot-started').exists()))
+ return parse_claude(seconds,ev,full,(d/'.pilot-started').exists())
+def claude_options(d,full,base):
+ """Rewrite the copied project settings and return the CLI arguments. Shared with agent/preflight.py."""
+ servers={}
+ if full:
+  cfg=d/'.claude/settings.json'
+  obj=json.loads(cfg.read_text())
+  for event,groups in obj['hooks'].items():
+   for group in groups:
+    for h in group['hooks']:
+     assert h['command'].startswith('$CLAUDE_PROJECT_DIR/.claude/hooks/')
+     if DEV and h['command'].endswith(('/typecheck-on-edit.ts','/typecheck-on-stop.ts')):
+      hook=h['command'].replace('$CLAUDE_PROJECT_DIR',str(ROOT))
+      h['command']=shlex.join([sys.executable,str(F/'instrument.py'),'hook',str(base.with_suffix('.events')),event,hook])
+      continue
+     h['command']='/usr/bin/env HOME='+str(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+str(F/'local.sb')+' '+h['command'].replace('$CLAUDE_PROJECT_DIR',str(ROOT))
+     if event=='SessionStart' and h['command'].endswith('/session-start.ts'):h['command']+=' && touch "$CLAUDE_PROJECT_DIR/.pilot-started"'
+  cfg.write_text(json.dumps(obj))
+
+  servers={'minsky':{'command':'/usr/bin/env','args':['HOME='+str(d.parent.parent/'minsky-home'),'/usr/bin/sandbox-exec','-f',str(F/'local.sb'),shutil.which('minsky'),'mcp','start']}}
+ opts=['claude','-p','--model',MODEL,'--effort',EFFORT,'--setting-sources','project','--verbose','--include-hook-events','--output-format','stream-json','--no-session-persistence','--max-turns','50','--permission-mode','dontAsk','--strict-mcp-config','--mcp-config',json.dumps({'mcpServers':servers}),'--allowedTools','Read','Glob','Grep','Edit','Write']
+ if DEV:opts+=['Bash(./dev:*)']
+ opts+=['mcp__minsky__rules_list','mcp__minsky__rules_get'] if full else ['--safe-mode']
+ return opts
+def claude_limits(opts):
+ i=opts.index('--allowedTools')
+ tools=[o for o in opts[i+1:] if not o.startswith('--')]
+ return dict(max_turns=int(opts[opts.index('--max-turns')+1]),client_timeout_s=TIMEOUT,permission_mode=opts[opts.index('--permission-mode')+1],
+             web_search=False,tools=tools,delegation='available' if {'Task','Agent'}&set(tools) else 'unavailable')
+def parse_claude(seconds,ev,full,started):
+ """Record usage first, so it survives every check below; then validate the harness."""
+ obs=acct.claude_observed(ev)
+ use=acct.claude_usage(ev)
+ models=sorted(set(obs['message_models'])|set(use['model_usage']))
+ r=next((e for e in ev if e.get('type')=='result'),None)
+ # usage_fields() carries its own turn count; the result event's num_turns is the authoritative one when
+ # present. Passing both as keywords raised TypeError on every Claude trial (found by mt#5426's live smoke).
+ fields=usage_fields(use)
+ if r:fields['turns']=r.get('num_turns')
+ RECORD.update(session=next((e.get('session_id') for e in ev if e.get('subtype')=='init'),None),
+               models_observed=models,init_model=obs['init_model'],effort_observed=obs['effort'],
+               model_fallback=acct.model_fallback(MODEL,models),**fields,
+               denials=len(r.get('permission_denials',[])) if r else None)
+ if obs['client_version']:RECORD['client_version_init']=obs['client_version']
+ init=next((e for e in ev if e.get('subtype')=='init'),None)
+ check(init is not None,'Claude emitted no init event')
+ invalid(init['apiKeySource']=='none','Claude used an API key: '+str(init['apiKeySource']))
+ rate=[e['rate_limit_info'] for e in ev if e.get('type')=='rate_limit_event']
+ invalid(acct.claude_overage_ok(rate),'Cannot confirm subscription-only usage: overage available, used, or unreported')
+ RECORD['subscription_only']=True
+ hooks=collections.Counter(e['hook_event'] for e in ev if e.get('subtype')=='hook_response' and e['outcome']=='success' and e['exit_code']==0)
+ n=sum(t.startswith('mcp__minsky__') for t in init['tools'])
+ RECORD.update(hooks=sum(hooks.values()),events=hooks,mcp_tools=n)
+ if full:
+  invalid(started and n>0 and hooks['SessionStart'],'Minsky arm inactive')
+  invalid(any(m['name']=='minsky' and m['status']=='connected' for m in init['mcp_servers']),'Minsky MCP not connected')
+ else:invalid(not hooks and not n and not init['mcp_servers'],'Contaminated stock arm')
+ RECORD['outcome']=acct.classify_claude(ev,RECORD.get('timed_out'))
+ check(RECORD['outcome']!='infra_error',str((r or {}).get('result','Claude ended without a result'))[:170])
+ return dict(model=init['model'],seconds=seconds,status=r['subtype'] if r else 'timeout')
+
+def metrics(row,error=None):
+ """The trial record. Written on every exit path, including invalid and failed trials."""
+ out={**RECORD,**row}
+ out.pop('timed_out',None)
+ if error is not None:
+  out['outcome']='harness_invalid' if isinstance(error,(HarnessInvalid,AssertionError)) else 'infra_error'
+  out['error']=f'{type(error).__name__}: {error}'[:400]
+ out.update(arm=arm,provider='claude' if LEVEL=='haiku' else 'codex',model_requested=MODEL,effort_requested=EFFORT,
+            auth='claude.ai' if LEVEL=='haiku' else 'chatgpt',
+            # Zero actual spend is claimed only when this trial's own meters confirmed subscription-only use.
+            actual_spend_usd=0 if out.get('subscription_only') else None)
+ out.setdefault('effort_observed',acct.UNVERIFIED)
+ return out
+def usage_from_trace(base):
+ """Best-effort usage for a trial that failed before its parser ran."""
+ path=base.with_suffix('.jsonl')
+ if not path.exists():return {}
+ ev=acct._parse_lines(path.read_text().splitlines())
+ if LEVEL=='haiku':return usage_fields(acct.claude_usage(ev))
+ return usage_fields(acct.codex_usage(ev,codex_records(dict(CODEX_HOME=str(Path.cwd().parent.parent/'codex-home')))))
+
+def stage(d,level):
+ """Copy the Minsky arm's project files into the task checkout. Shared with agent/harness_preflight.py."""
+ files=['.minsky/rules','.minsky/skills']
+ if level=='haiku':files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
+ else:files+=['AGENTS.md']
+ for key in files:
+  target=d/key
+  target.parent.mkdir(parents=True,exist_ok=True)
+  if (ROOT/key).is_dir():shutil.copytree(ROOT/key,target)
+  else:shutil.copyfile(ROOT/key,target)
+
+if __name__=='__main__':
+ d=Path.cwd()
+ base=Path(logpath)
+ env=environment(d.parent.parent)
+ full=arm=='minsky'
+ if full:stage(d,LEVEL)
+ prompt=sys.stdin.read()
+ from contextlib import ExitStack
+ with ExitStack() as stack:
+  if DEV:
+   from agent.development import instance,Bridge
+   from agent.profile import load
+   dev_profile=load(os.environ['HARBOR_DEV_TASK'])
+   cid=stack.enter_context(instance(dev_profile))
+   bridge=Bridge(cid,d,base.with_suffix('.docker'),dev_profile)
+   stack.enter_context(bridge.active())
+  row,error={},None
+  try:
+   if full:stack.enter_context(project(d,LEVEL,env))
+   row=(claude if LEVEL=='haiku' else codex)(d,full,env,base,prompt)
+   if DEV:
+    final_rc,_=bridge.invoke(['typecheck'],'postflight')
+    row['docker_typecheck_exit']=final_rc
+  except BaseException as e:
+   error=e
+   # A trial that failed before its parser ran still spent tokens; recover them from the trace.
+   if 'usage_source' not in RECORD:
+    try:RECORD.update(usage_from_trace(base))
+    except Exception as u:RECORD['usage_error']=f'{type(u).__name__}: {u}'[:200]
+  base.with_suffix('.metrics').write_text(json.dumps(metrics(row,error),default=str))
+  if error is not None:raise error

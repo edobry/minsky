@@ -1,0 +1,9 @@
+# Harbor passes --project-directory <task environment dir>, and Compose resolves a
+# relative bind source against that directory, not this file's. So the source is
+# anchored on MINSKY_EVALS_ROOT, which every launcher sets to the evals/ directory.
+services:
+  main:
+    volumes:
+      - "${MINSKY_EVALS_ROOT:?MINSKY_EVALS_ROOT must be set to the evals directory; run Harbor through a launcher}/pilot/allocator/libjemalloc.so.2:/opt/minsky-compat/libjemalloc.so.2:ro"
+    environment:
+      LD_LIBRARY_PATH: /opt/minsky-compat

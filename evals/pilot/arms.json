@@ -1,0 +1,38 @@
+{
+  "_doc": "Intended per-arm limits (mt#5428). agent/test_accounting.py checks the clients' recorded limits against this table, so a change to either side fails until both agree. Stock and Minsky arms of one provider must share every key under `shared`; their only intended differences are listed under `differences`.",
+  "claude": {
+    "client": "Claude Code (claude -p), signed in with claude.ai Max; API keys and extra usage refused",
+    "shared": {
+      "max_turns": 50,
+      "client_timeout_s": 1100,
+      "permission_mode": "dontAsk",
+      "web_search": false,
+      "delegation": "unavailable",
+      "base_tools": ["Read", "Glob", "Grep", "Edit", "Write"]
+    },
+    "differences": {
+      "stock": {"extra_tools": [], "flags": ["--safe-mode"]},
+      "minsky": {"extra_tools": ["mcp__minsky__rules_list", "mcp__minsky__rules_get"], "flags": []}
+    }
+  },
+  "codex": {
+    "client": "Codex CLI (codex exec), signed in with ChatGPT; API keys and paid credits refused",
+    "shared": {
+      "max_turns": null,
+      "client_timeout_s": 1100,
+      "sandbox": "workspace-write",
+      "approval_policy": "never",
+      "web_search": false,
+      "base_tools": ["shell", "apply_patch"]
+    },
+    "differences": {
+      "stock": {"extra_tools": [], "delegation": "unavailable"},
+      "minsky": {"extra_tools": ["mcp:minsky:*"], "delegation": "available, prohibited by prompt"}
+    },
+    "known_gaps": [
+      "codex exec exposes no turn cap, so only the wall-clock timeout bounds a Codex trial",
+      "the Minsky arm ships .codex/agents, so delegation is possible and only the base prompt forbids it"
+    ]
+  },
+  "prompt": "Both arms receive the same task text plus one fixed sentence forbidding network, outside files, git history, commits, installations, delegation and external state changes (agent/adapter.py)."
+}

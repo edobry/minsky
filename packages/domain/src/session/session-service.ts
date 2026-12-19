@@ -139,7 +139,7 @@ export interface ApproveResult {
  * cast below is the part worth being uncomfortable about — not the spread.
  */
 export function buildSessionStartParams(
-  params: SessionStartParams & { launchIntent?: SessionLaunchIntent }
+  params: SessionStartParams & { launchIntent?: SessionLaunchIntent; callerDir?: string }
 ): SessionStartParametersWithIntent {
   // `satisfies`, not `as` (mt#3212). PR #2823 R1 asked for this and it did not
   // compile at the time, because `SessionStartParametersSchema` marked
@@ -198,6 +198,8 @@ export class SessionService {
     params: SessionStartParams & {
       /** mt#2986: domain-only launch intent — not part of the MCP-facing schema. */
       launchIntent?: SessionLaunchIntent;
+      /** mt#5417: the caller's directory, supplied by the CLI adapter only. */
+      callerDir?: string;
     }
   ): Promise<SessionStartResult> {
     const sessionStartParams = buildSessionStartParams(params);

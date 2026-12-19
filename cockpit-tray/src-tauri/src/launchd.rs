@@ -133,9 +133,99 @@ pub(crate) fn try_evict_legacy_launchd(port_holder: Option<u32>) -> bool {
     true
 }
 
+/// Remove a launchd job by label, if one is loaded (mt#5352).
+///
+/// Used for the reviewer's one-time cutover from its `launchctl submit` job to
+/// tray supervision. Unlike [`try_evict_legacy_launchd`] this needs no
+/// port-holder check: the label is the reviewer's own and nothing else uses it,
+/// so a loaded job by that name is always the competing supervisor.
+///
+/// `launchctl remove` returns before the job has stopped (`man launchctl`), so
+/// after requesting it this polls `launchctl list` until the label is gone,
+/// for up to [`LAUNCHD_REMOVE_CONFIRM`]. Only a confirmed absence is
+/// [`LaunchdRemoval::Removed`]; anything else is [`LaunchdRemoval::Failed`], and
+/// the caller must not take the daemon over while launchd still owns it.
+/// No `disable` follows: a `submit` job has no plist on disk, so nothing reloads
+/// it once removed.
+pub(crate) fn remove_launchd_job(label: &str) -> LaunchdRemoval {
+    match launchd_job_loaded(label) {
+        Some(false) => return LaunchdRemoval::Absent,
+        Some(true) => {}
+        None => {
+            eprintln!("[tray] could not list launchd jobs; not taking over {label}");
+            return LaunchdRemoval::Failed;
+        }
+    }
+    let requested = Command::new("launchctl").args(["remove", label]).status();
+    if !matches!(requested, Ok(s) if s.success()) {
+        eprintln!("[tray] launchctl remove {label} failed");
+        return LaunchdRemoval::Failed;
+    }
+    let deadline = std::time::Instant::now() + LAUNCHD_REMOVE_CONFIRM;
+    while std::time::Instant::now() < deadline {
+        if launchd_job_loaded(label) == Some(false) {
+            eprintln!("[tray] removed launchd job {label}: the tray supervises it now (mt#5352)");
+            return LaunchdRemoval::Removed;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    eprintln!("[tray] launchd job {label} still loaded after remove");
+    LaunchdRemoval::Failed
+}
+
+/// How long [`remove_launchd_job`] waits for launchd to drop the label.
+const LAUNCHD_REMOVE_CONFIRM: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The outcome of [`remove_launchd_job`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchdRemoval {
+    /// No job by that label was loaded.
+    Absent,
+    /// The job was loaded and launchd has confirmed it gone.
+    Removed,
+    /// The job is, or may still be, loaded.
+    Failed,
+}
+
+/// Whether a job with exactly this label is loaded: `Some(true)` or
+/// `Some(false)` from a successful `launchctl list`, `None` when the listing
+/// itself failed. A failed lookup is not evidence of absence, so callers must
+/// not read `None` as "gone".
+fn launchd_job_loaded(label: &str) -> Option<bool> {
+    let out = Command::new("launchctl").arg("list").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(listing_has_label(
+        &String::from_utf8_lossy(&out.stdout),
+        label,
+    ))
+}
+
+/// Whether `launchctl list` output (`PID  Status  Label` rows) has a row whose
+/// label is exactly `label`. Pure, for testing.
+pub(crate) fn listing_has_label(listing: &str, label: &str) -> bool {
+    listing
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(2))
+        .any(|l| l == label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listing_names_a_job_only_by_its_exact_label() {
+        let listing =
+            "PID\tStatus\tLabel\n4242\t0\tlocal.minsky.reviewer\n-\t0\tlocal.minsky.reviewer.old\n";
+        assert!(listing_has_label(listing, "local.minsky.reviewer"));
+        assert!(!listing_has_label(listing, "local.minsky"));
+        assert!(!listing_has_label(
+            "PID\tStatus\tLabel\n",
+            "local.minsky.reviewer"
+        ));
+    }
 
     /// parse_launchctl_pid: running agent output contains PID line.
     #[test]

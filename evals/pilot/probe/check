@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")/../.."
+root="$PWD"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+d="$tmp/sessions/probe"
+mkdir -p "$d"
+cd "$d"
+git init -q
+echo 'current = 0' > smoke.txt
+git add smoke.txt
+git -c user.name=Pilot -c user.email=pilot@localhost -c commit.gpgsign=false commit -qm fixture
+echo 'current = 873' > smoke.txt
+"$root/.venv/bin/python" "$root/agent/client.py" luna minsky "$root/pilot/probe/result" <<'PROMPT'
+This is a read-only harness check in a throwaway Git repository. Use only the Minsky git_diff MCP tool once with path smoke.txt to inspect the unstaged change. Report the old and new value from its output or the exact error. Do not run any shell commands, read any other files, edit anything, or use other tools. Then finish.
+PROMPT

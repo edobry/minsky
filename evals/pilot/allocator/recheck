@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")/../.."
+task=$(tail -1 pilot/screen.paths)
+img=$(awk -F'"' '/^docker_image/{print $2}' "$task/task.toml")
+docker run --rm --platform linux/amd64 --network none -v "$PWD/pilot/allocator/libjemalloc.so.2:/opt/minsky-compat/libjemalloc.so.2:ro" -e LD_LIBRARY_PATH=/opt/minsky-compat "$img" sh -ec 'cd /tmp; redis-server --daemonize yes --protected-mode no --appendonly yes; sleep 1; redis-cli ping' |grep -x PONG
+label=$(basename "$task"|cut -c1-34)
+job="pair-$label-compat-$(date -u +%H%M%S)"
+echo "$job" >>pilot/pairs.jobs
+env -i MINSKY_EVALS_ROOT="$PWD" HOME="$HOME" PATH="$PATH" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c pilot/nodebb-controls.yaml --job-name "$job" >"pilot/$job.log" 2>&1
+pilot/gate
