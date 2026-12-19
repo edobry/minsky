@@ -2,7 +2,7 @@
 """Plan a reproducible benchmark matrix (mt#5428, mt#5443). Dry run by default.
 
     uv run --locked python pilot/matrix.py --provider claude --models haiku sonnet \\
-        --efforts medium high --repeats 3 [--task suite/v2/tasks/<id>]... [--execute]
+        --efforts medium high --repeats 3 [--task suite/v2/tasks/<id>]... [--arms stock] [--split discovery] [--execute]
 
 Every trial runs in Docker development mode, as ./dev-pilot does: each client gets
 the task's network-disabled development container and grading stays independent.
@@ -56,11 +56,11 @@ def agent_import(provider, arm, offline=False):
     return f'{OFFLINE}{cls}' if offline else f'agent.adapter:{cls}'
 
 
-def job_config(provider, models, efforts, repeats, tasks, concurrency, compose=(), offline=False):
+def job_config(provider, models, efforts, repeats, tasks, concurrency, compose=(), offline=False, arms=ARMS):
     agents = [dict(import_path=agent_import(provider, arm, offline),
                    n_concurrent=concurrency, concurrency_group=provider,
                    kwargs=dict(pilot_model=m, pilot_effort=e))
-              for m in models for e in efforts for arm in ARMS]
+              for m in models for e in efforts for arm in arms]
     environment = dict(type='docker')
     if compose:
         # Harbor applies compose overlays per job, so a job only ever holds tasks that share them.
@@ -290,6 +290,27 @@ def finished(job, expected, jobs_dir=None):
     return None
 
 
+def split_reasons(tasks, split, split_file):
+    """Reasons TASKS may not run as part of SPLIT in SPLIT_FILE (pilot/screen_split.py's frozen manifest).
+
+    A screen names the split it spends quota on, so a held-out task cannot be run as discovery, or the
+    reverse, by passing the wrong --task (mt#5456)."""
+    try:
+        manifest = json.loads(Path(split_file).read_text())
+        members = {t['task'] for t in manifest['splits'][split]}
+        others = {t['task'] for name, rows in manifest['splits'].items() if name != split for t in rows}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return [f'split manifest {split_file} has no readable split {split!r}: {str(e)[:200]}']
+    reasons = []
+    for t in tasks:
+        name = task_name(t)
+        if name in others:
+            reasons.append(f'{name} belongs to another split than {split}')
+        elif name not in members:
+            reasons.append(f'{name} is not in split {split}')
+    return reasons
+
+
 def docker_memory():
     from agent import capacity
     return capacity.snapshot()
@@ -302,6 +323,10 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     ap.add_argument('--models', nargs='+', required=True)
     ap.add_argument('--efforts', nargs='+', required=True)
     ap.add_argument('--repeats', type=int, default=3)
+    ap.add_argument('--arms', nargs='+', choices=ARMS, default=list(ARMS),
+                    help='arms to run (default: both, paired); a stock-only screen passes --arms stock')
+    ap.add_argument('--split', help='refuse any --task outside this split of --split-file (mt#5456)')
+    ap.add_argument('--split-file', default=str(HERE/'screen/split.json'))
     ap.add_argument('--task', action='append', help='task directory; repeatable; default: task.path')
     ap.add_argument('--concurrency', type=int, default=CAP)
     ap.add_argument('--job-name')
@@ -316,6 +341,7 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     bad = [e for e in a.efforts if e not in EFFORTS[a.provider]]
     if bad:
         ap.error(f'{a.provider} efforts are {EFFORTS[a.provider]}; got {bad}')
+    arms = tuple(arm for arm in ARMS if arm in a.arms)  # canonical order; duplicates collapse
     dev = not a.source_only
     tasks = a.task or [(REPO / 'task.path').read_text().strip()]
     stamp = f"{datetime.datetime.now(datetime.UTC):%Y%m%dT%H%M%SZ}"
@@ -330,6 +356,8 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     evidence = evidence or Evidence()
     blockers, compose = assess(tasks, a.provider, evidence, dev)
     blockers['global'] += subscription(a.provider)
+    if a.split:
+        blockers['global'] += split_reasons(tasks, a.split, a.split_file)
     out = out or HERE / 'matrix'
     out.mkdir(parents=True, exist_ok=True)
     jobs, problems = [], []
@@ -354,8 +382,9 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
             blockers['global'].append(refused)
         # A refused job still has its trial plan checked, at a placeholder concurrency of 1 that Harbor's schema
         # requires, but it reports its real 0 and writes no launchable config (mt#5445).
-        cfg = job_config(a.provider, a.models, a.efforts, a.repeats, group, max(1, effective), overlays, a.offline_client)
-        expected = len(group) * len(a.models) * len(a.efforts) * len(ARMS) * a.repeats
+        cfg = job_config(a.provider, a.models, a.efforts, a.repeats, group, max(1, effective), overlays, a.offline_client,
+                         arms)
+        expected = len(group) * len(a.models) * len(a.efforts) * len(arms) * a.repeats
         _, trials = expand(cfg)
         problems += [f'{name}: {p}' for p in check_plan(cfg, trials, expected)]
         path = None if refused else out / f'{name}.yaml'  # holds machine paths; pilot/matrix/ is not committed
@@ -374,7 +403,8 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     print(json.dumps(dict(
         mode='execute' if a.execute else 'dry-run', environment='source-only' if a.source_only else 'development',
         client='offline' if a.offline_client else 'model', job=job,
-        dimensions=dict(tasks=len(tasks), models=a.models, efforts=a.efforts, arms=list(ARMS), repeats=a.repeats),
+        dimensions=dict(tasks=len(tasks), models=a.models, efforts=a.efforts, arms=list(arms), repeats=a.repeats,
+                        split=a.split),
         planned_trials=planned, harbor_trials=sum(j['harbor_trials'] for j in jobs),
         jobs=[{k: v for k, v in j.items() if k != 'path'} for j in jobs],
         # This matrix's jobs run one after another, so its combined concurrency is the largest single job's; other
