@@ -19,14 +19,21 @@
  * that could distinguish an enforced identity from a declared one.
  */
 
-import { serializeAgentId, type ParsedAgentId } from "./format";
+import { parseAgentId, serializeAgentId, type ParsedAgentId } from "./format";
 import { requestMetaOf, type RequestExtras } from "./layer2";
 import {
   readDeclaredIdentity,
   DEFAULT_DECLARED_IDENTITY_KEYS,
   type DeclaredIdentityKey,
 } from "./declared";
-import { resolveLayer1, type ClientInfo, type ProcessSignals, type Layer1Config } from "./layer1";
+import {
+  PROCESS_AGENT_ID_META_KEY,
+  getDefaultProcessSignals,
+  resolveLayer1,
+  type ClientInfo,
+  type ProcessSignals,
+  type Layer1Config,
+} from "./layer1";
 
 /** Which ADR-006 layer answered. */
 export type IdentityLayer = 1 | 2 | 3;
@@ -67,6 +74,12 @@ export interface ResolveAgentIdInputs {
   clientInfo?: ClientInfo;
   /** Process signals for Layer 1 hash (defaults to current process) */
   signals?: ProcessSignals;
+  /**
+   * The serving connection's key, when the server multiplexes many clients
+   * (mt#5446). Folded into the Layer 1 signals so the fallback id names the
+   * connection rather than the server process; see `ProcessSignals.connectionKey`.
+   */
+  connectionKey?: string;
   /** Layer 1 hostname-hashing config */
   layer1Config?: Layer1Config;
   /**
@@ -142,7 +155,18 @@ export function resolveAgentIdWithLayer(inputs: ResolveAgentIdInputs): AgentIdRe
   // `layer: 2` — a resolution whose three fields disagree is exactly the
   // silent-misattribution shape this task exists to eliminate, and it would
   // also skip the fallback notification (PR #2877 R1).
-  const parsed = resolveLayer1(inputs.clientInfo, inputs.signals, inputs.layer1Config);
+  //
+  // Two sources, in order (mt#5446): the id a client-side process computed over
+  // itself and sent under PROCESS_AGENT_ID_META_KEY, else a hash computed here —
+  // over the connection when the caller supplied a key, over this process
+  // otherwise.
+  const clientProcess = readClientProcessIdentity(inputs.extras);
+  const layer1Signals =
+    inputs.connectionKey !== undefined
+      ? { ...(inputs.signals ?? getDefaultProcessSignals()), connectionKey: inputs.connectionKey }
+      : inputs.signals;
+  const parsed =
+    clientProcess ?? resolveLayer1(inputs.clientInfo, layer1Signals, inputs.layer1Config);
   const agentId = serializeAgentId(parsed) ?? `${parsed.kind}:${parsed.scope}:${parsed.id}`;
 
   inputs.onFallback?.({
@@ -153,7 +177,48 @@ export function resolveAgentIdWithLayer(inputs: ResolveAgentIdInputs): AgentIdRe
     clientName: inputs.clientInfo?.name,
   });
 
-  return { agentId, parsed, layer: 1, keyThatAnswered: null, keysTried };
+  return {
+    agentId,
+    parsed,
+    layer: 1,
+    keyThatAnswered: clientProcess ? PROCESS_AGENT_ID_META_KEY : null,
+    keysTried,
+  };
+}
+
+/**
+ * The process-scoped id a client-side process sent about itself, or null.
+ *
+ * Only the `proc` and `hash` scopes are accepted: anything finer-grained is a
+ * declaration and belongs under `io.minsky/agent_id`, where it is read at
+ * Layer 2. Accepting a `conv` id here would let a value bypass that ordering.
+ */
+function readClientProcessIdentity(extras: RequestExtras | undefined): ParsedAgentId | null {
+  const raw = requestMetaOf(extras)?.[PROCESS_AGENT_ID_META_KEY];
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  const parsed = parseAgentId(raw);
+  if (!parsed || parsed.parent !== undefined) return null;
+  return parsed.scope === "proc" || parsed.scope === "hash" ? parsed : null;
+}
+
+/**
+ * Whether a resolution names a CONVERSATION-grain caller, i.e. one that may be
+ * used as an address for work routed back to "the conversation that did this"
+ * (an answered ask's wake, mt#4476).
+ *
+ * The layer alone stopped answering this in mt#5446. Layer 1 is a process or
+ * connection hash and was always excluded; but the shim now DECLARES a
+ * process-scoped id at Layer 2 when it has no conversation to stamp, and the
+ * desktop app routes every Code-tab conversation through one such shim. Keyed
+ * on layer only, those conversations would share one address and drain each
+ * other's wakes. So both the `proc` and `hash` scopes are excluded at any layer.
+ */
+export function isConversationGrain(resolution: {
+  readonly layer: IdentityLayer;
+  readonly parsed: ParsedAgentId;
+}): boolean {
+  if (resolution.layer === 1) return false;
+  return resolution.parsed.scope !== "proc" && resolution.parsed.scope !== "hash";
 }
 
 /**

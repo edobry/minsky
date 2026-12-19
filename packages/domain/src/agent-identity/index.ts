@@ -46,7 +46,12 @@ export {
 } from "./baggage";
 
 // Priority resolver
-export { resolveAgentId, resolveAgentIdParsed, resolveAgentIdWithLayer } from "./resolve";
+export {
+  isConversationGrain,
+  resolveAgentId,
+  resolveAgentIdParsed,
+  resolveAgentIdWithLayer,
+} from "./resolve";
 export type {
   ResolveAgentIdInputs,
   AgentIdResolution,

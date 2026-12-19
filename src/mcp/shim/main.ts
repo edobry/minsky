@@ -18,7 +18,9 @@
  */
 
 import {
+  ShimProcessIdentity,
   injectAgentIdMeta,
+  injectProcessAgentIdMeta,
   resolveConversationAgentId,
   resolveHarnessPid,
   resolveLiveConversationAgentId,
@@ -96,6 +98,11 @@ export interface ShimDeps {
    * over {@link ShimDeps.harnessPid} and the spawn-time env fallback.
    */
   resolveAgentId?: () => string | null;
+  /**
+   * Injected for tests — the process id sent when no conversation id resolves
+   * (mt#5446). Defaults to one computed over this process's own signals.
+   */
+  processIdentity?: ShimProcessIdentity;
   stdin?: NodeJS.ReadStream;
   stdout?: NodeJS.WriteStream;
   stderr?: NodeJS.WriteStream;
@@ -154,6 +161,7 @@ export function runShim(options: ShimOptions, deps: ShimDeps = {}): DaemonClient
   const currentConversationAgentId =
     deps.resolveAgentId ??
     ((): string | null => resolveLiveConversationAgentId(harnessPid, conversationAgentId));
+  const processIdentity = deps.processIdentity ?? new ShimProcessIdentity();
   const authToken = readAuthToken(options.tokenPath);
   const client =
     deps.client ??
@@ -183,6 +191,7 @@ export function runShim(options: ShimOptions, deps: ShimDeps = {}): DaemonClient
       void handleLine(line, {
         client,
         conversationAgentId: currentConversationAgentId(),
+        processIdentity,
         stdout,
         stderr,
         responseBoundDeps: deps.responseBoundDeps,
@@ -205,6 +214,13 @@ export async function handleLine(
   ctx: {
     client: DaemonClient;
     conversationAgentId: string | null;
+    /**
+     * The process id sent when `conversationAgentId` is null (mt#5446). Also
+     * fed every inbound message, so it learns the client's name from
+     * `initialize`. Optional so a caller can exercise conversation stamping
+     * alone; `runShim` always supplies it.
+     */
+    processIdentity?: ShimProcessIdentity;
     stdout: Pick<NodeJS.WriteStream, "write">;
     stderr: Pick<NodeJS.WriteStream, "write">;
     /**
@@ -228,9 +244,16 @@ export async function handleLine(
     return;
   }
 
+  ctx.processIdentity?.observe(msg);
+
   let outgoing = msg;
   if (ctx.conversationAgentId) {
     const injected = injectAgentIdMeta(msg, ctx.conversationAgentId);
+    if (injected) outgoing = injected;
+  } else if (ctx.processIdentity) {
+    // mt#5446: a separate, lower-priority key, so a conversation id the client
+    // itself sent (in any declared form) still wins at the daemon.
+    const injected = injectProcessAgentIdMeta(msg, ctx.processIdentity.agentId());
     if (injected) outgoing = injected;
   }
 
