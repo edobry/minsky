@@ -3,7 +3,8 @@
 Isolation for every run (measured by the probe, not assumed):
 * `env -i` style environment: only PATH, TERM, an isolated HOME / CLAUDE_CONFIG_DIR / CODEX_HOME under the run
   directory, a synthetic provider key, and the adapter variables. No CLAUDE_* or other host variables leak in.
-* `sandbox-exec` profile: all network denied except the scripted model port and the ASP endpoint port on loopback;
+* `sandbox-exec` profile: all network denied except OUTBOUND connections to the scripted model port and the ASP
+  endpoint port on loopback (probe.py's `sandbox_network` connects to an unrelated loopback port as the control);
   reads of the real ~/.claude, ~/.claude.json, ~/.codex and ~/Library/Keychains denied, plus the run's synthetic
   host secret; securityd lookups denied; writes confined to the run directory, /dev and the temp roots.
 """
@@ -25,8 +26,7 @@ def sandbox_profile(run_dir: Path, ports: list[int], deny_read: list[Path]) -> s
     q = lambda p: json.dumps(str(p))
     real = [HOME/'.claude', HOME/'.codex', HOME/'Library/Keychains']
     rules = ['(version 1)', '(allow default)', '(deny network*)',
-             *[f'(allow network* (remote ip "localhost:{p}"))' for p in ports],
-             '(allow network* (local ip "localhost:*"))',
+             *[f'(allow network-outbound (remote ip "localhost:{p}"))' for p in ports],
              '(deny file-read* ' + ' '.join([*(f'(subpath {q(p)})' for p in real), f'(literal {q(HOME/".claude.json")})',
                                             *(f'(literal {q(p)})' for p in deny_read)]) + ')',
              '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))',

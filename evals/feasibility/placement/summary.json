@@ -14,7 +14,7 @@
    "node-package": "sha256:2b9b301b1e29fcd7f2b0a48d84aa6db2b5a7100050068d5bc74d05694c518d7f"
   }
  },
- "wall_s": 55.9,
+ "wall_s": 49.6,
  "mac_fake_environment": {
   "status": "refused",
   "code": "unsupported",
@@ -115,7 +115,7 @@
    "grader_absent_until_grading": true,
    "session": {
     "exit_code": 0,
-    "wall_s": 3.15,
+    "wall_s": 2.99,
     "model_requests": 6,
     "tools": [
      [
@@ -231,7 +231,7 @@
    "grader_absent_until_grading": true,
    "session": {
     "exit_code": 0,
-    "wall_s": 0.98,
+    "wall_s": 0.89,
     "model_requests": 7,
     "tools": [
      [
@@ -354,7 +354,7 @@
    "grader_absent_until_grading": true,
    "session": {
     "exit_code": 0,
-    "wall_s": 1.11,
+    "wall_s": 0.87,
     "model_requests": 6,
     "tools": [
      [
@@ -422,7 +422,7 @@
     "mcp_servers": null,
     "close_outcome": "settled",
     "endpoint_port_closed": true,
-    "container_memory_mib": 2.6,
+    "container_memory_mib": 2.4,
     "asp_tools_advertised": [
      "mcp__asp/task_exec",
      "mcp__asp/task_read_file",
@@ -444,7 +444,7 @@
    "grader_absent_until_grading": true,
    "session": {
     "exit_code": 0,
-    "wall_s": 3.82,
+    "wall_s": 3.0,
     "model_requests": 6,
     "tools": [
      [
@@ -542,7 +542,7 @@
     ],
     "close_outcome": "settled",
     "endpoint_port_closed": true,
-    "container_memory_mib": 3.2,
+    "container_memory_mib": 2.8,
     "asp_tools_advertised": []
    }
   },
@@ -560,7 +560,7 @@
    "grader_absent_until_grading": true,
    "session": {
     "exit_code": 0,
-    "wall_s": 0.82,
+    "wall_s": 0.74,
     "model_requests": 7,
     "tools": [
      [
@@ -663,7 +663,7 @@
     ],
     "close_outcome": "settled",
     "endpoint_port_closed": true,
-    "container_memory_mib": 2.5,
+    "container_memory_mib": 2.6,
     "asp_tools_advertised": [
      "mcp__asp__task_exec"
     ]
@@ -683,7 +683,7 @@
    "grader_absent_until_grading": true,
    "session": {
     "exit_code": 0,
-    "wall_s": 0.62,
+    "wall_s": 0.58,
     "model_requests": 6,
     "tools": [
      [
@@ -751,7 +751,7 @@
     "mcp_servers": null,
     "close_outcome": "settled",
     "endpoint_port_closed": true,
-    "container_memory_mib": 2.1,
+    "container_memory_mib": 3.3,
     "asp_tools_advertised": [
      "mcp__asp/task_exec",
      "mcp__asp/task_read_file",
@@ -812,6 +812,10 @@
     ]
    ]
   }
+ },
+ "sandbox_network": {
+  "allowed_port": "connected",
+  "unrelated_loopback_port": "refused 1"
  },
  "cleanup": {
   "probe_containers_left": [],

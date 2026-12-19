@@ -66,7 +66,9 @@ def preamble(provider: str, route: str) -> list:
 
 
 def solve_script(fixture: Path, call, pre=()) -> Script:
-    """Discover, run the public checks, read, edit, re-run: every later step consumes a real earlier output."""
+    """The HARNESS chooses the public check (host_exec.discover) and supplies the fix (fix.json); the scripted model
+    only sequences tool calls. So this measures execution, tool transport and patch extraction through each CLI, not
+    any agent decision. The write step does depend on a real earlier output: it edits the bytes the read returned."""
     found = host_exec.discover(fixture/'repo')
     public = shlex.join(found['argv'])
     edit = json.loads((fixture/'fix.json').read_text())[0]
@@ -348,6 +350,27 @@ async def guards(rid: str, out: Path) -> dict:
     return res
 
 
+def sandbox_network(out: Path) -> dict:
+    """The CLI profile, measured directly: an allowed loopback port connects, an unrelated one must not."""
+    listeners = [socket.socket() for _ in range(2)]
+    try:
+        for s in listeners:
+            s.bind(('127.0.0.1', 0))
+            s.listen(4)
+        allowed, unrelated = (s.getsockname()[1] for s in listeners)
+        profile = clis.sandbox_profile(out, [allowed], [])
+        code = ('import socket,sys\nfor p in sys.argv[1:]:\n s=socket.socket(); s.settimeout(2)\n'
+                ' try:\n  s.connect(("127.0.0.1",int(p))); print(p,"connected")\n'
+                ' except OSError as e:\n  print(p,"refused",e.errno)\n')
+        r = sp.run(['/usr/bin/sandbox-exec', '-p', profile, '/usr/bin/python3', '-I', '-c', code, str(allowed),
+                    str(unrelated)], capture_output=True, text=True, timeout=30)
+        got = dict(line.split(' ', 1) for line in r.stdout.splitlines())
+        return dict(allowed_port=got.get(str(allowed)), unrelated_loopback_port=got.get(str(unrelated)))
+    finally:
+        for s in listeners:
+            s.close()
+
+
 async def codex_native_sandbox(rid: str, out: Path) -> dict:
     """Codex's own seatbelt sandbox nested inside the probe's sandbox-exec: does exec_command still run?"""
     run = clis.Run(out/'codex-nested-sandbox')
@@ -360,7 +383,7 @@ async def codex_native_sandbox(rid: str, out: Path) -> dict:
 async def main(out: Path) -> dict:
     t0 = time.monotonic()
     report = dict(date=time.strftime('%Y-%m-%d'), versions=versions(), mac_fake_environment=await mac_preflight(out),
-                  mac_host_unsandboxed=await host_preflight(out))
+                  mac_host_unsandboxed=await host_preflight(out), sandbox_network=sandbox_network(out))
     with docker_budget(containers=2, label='mt5489-placement') as res:
         report['reservation'] = dict(id=res.id, mb=res.mb)
         report['lifecycle'] = await lifecycle(res.id, out)
@@ -416,7 +439,7 @@ def summarize(report: dict) -> dict:
         codex_native_sandbox_nested=dict(exit_code=report['codex_native_sandbox_nested']['exit_code'],
                                          tools=[(r['tool'], r['is_error'], _brief(r['output']))
                                                 for r in report['codex_native_sandbox_nested']['tool_results']]),
-        guards=report['guards'], cleanup=report['cleanup'])
+        guards=report['guards'], sandbox_network=report['sandbox_network'], cleanup=report['cleanup'])
 
 
 def _brief(text: str) -> str:

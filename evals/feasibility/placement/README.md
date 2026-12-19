@@ -2,8 +2,9 @@
 
 **Recommendation: partial go, the same for both providers.** Run the native CLI on the host. Put the task in a
 disposable Linux container. Join them with one contract: an Agent Sandbox Protocol (ASP) access descriptor served
-over loopback HTTP, exposed to the CLI as an MCP tool. Both CLIs solved both fixtures this way, with fresh-container
-grading.
+over loopback HTTP, exposed to the CLI as an MCP tool. Both CLIs carried a fix for both fixtures through this
+contract, and the extracted patches passed fresh-container grading. The fix and the check were supplied by the
+harness, not chosen by an agent; see "What this does and does not show".
 
 Before any real trial, these blockers have to be closed:
 
@@ -29,10 +30,10 @@ no real model calls, uses no credentials, and spends nothing.
 ```sh
 cd evals
 uv run --locked --offline python -m feasibility.placement.probe --out <dir> --summary feasibility/placement/summary.json
-uv run --locked --offline python -m unittest feasibility.placement.test_placement   # 11 tests, no Docker
+uv run --locked --offline python -m unittest feasibility.placement.test_placement   # 14 tests, no Docker
 ```
 
-A full run takes 56 s. It does everything under an exclusive lock on
+A full run takes about 50 s. It does everything under an exclusive lock on
 `~/.local/share/minsky-eval-runs/architecture-probes.lock` and one capacity reservation (`agent/capacity.py`) for two
 256 MB containers. Every container has no network, no mounts, all capabilities dropped and `no-new-privileges`, and
 is removed on exit. The run leaves no containers and no reservation file behind (`cleanup` in the summary).
@@ -45,8 +46,9 @@ Each CLI gets four controls:
   Messages SSE for Claude and Responses SSE for Codex, using a synthetic key.
 - **Clean environment.** The CLI starts from an `env -i` environment with its own HOME, CLAUDE_CONFIG_DIR and
   CODEX_HOME.
-- **Host sandbox.** It runs under `sandbox-exec` (`clis.py`). All network is denied except the model port and the ASP
-  port, reads of the real `~/.claude`, `~/.claude.json`, `~/.codex`, the keychain and the run's synthetic host secret
+- **Host sandbox.** It runs under `sandbox-exec` (`clis.py`). All network is denied except outbound connections to the
+  model port and the ASP port; a loopback port not on that list is refused, and the probe's `sandbox_network` control
+  checks this on every run. Reads of the real `~/.claude`, `~/.claude.json`, `~/.codex`, the keychain and the run's synthetic host secret
   are denied, and writes are confined to the run directory and temp.
 - **Real CLI, scripted turns.** The script plays the model's turns. Everything else is the real binary: registering
   tools, executing them, MCP, hooks and tool search.
@@ -69,7 +71,20 @@ A third provider must:
 - let host-native tools be turned off or denied;
 - run hooks on the host with a blocking exit code.
 
-### Code that is not native
+### What this does and does not show
+
+The harness, not an agent, picks the public check (`host_exec.discover` reads the checkout's metadata) and supplies
+the fix (the fixture's `fix.json`). The scripted model only sequences the tool calls:
+
+1. List the workspace.
+2. Run the check.
+3. Read the file.
+4. Write the edited bytes.
+5. Run the check again.
+
+The write depends on a real earlier output, because it edits the bytes the read returned through the CLI. So the
+experiment measures execution, tool transport, patch extraction and grading through each real CLI. It says nothing
+about whether an agent would find the check or the fix; that needs a live model, which this task excluded.
 
 `fake_models.py` is a test double for the model only. The CLIs, their tool loop, MCP, hooks, the ASP endpoint, the
 backend and the client are all real. The task container is real Linux; it is not the mt#5471 `FakeEnvironment`
@@ -82,8 +97,8 @@ no claim about it.
 
 For each trial:
 
-1. The public check was discovered from the checkout (`host_exec.discover`) and failed (exit 1).
-2. The agent read the file through the task tool and wrote the fix through it.
+1. The harness-selected public check (`host_exec.discover`) ran through the CLI and failed (exit 1).
+2. The CLI read the file through the task tool, then wrote the harness-supplied fix through it.
 3. The public check passed (exit 0).
 4. `/app` was downloaded and the patch was cut with `agent.adapter.make_patch`.
 5. The patch was applied to a pristine copy and uploaded into a fresh container. Only then was the private grader
@@ -95,6 +110,8 @@ The grader was absent from the dev container throughout, and absent from the gra
 | --- | --- | --- | --- | --- |
 | python-src | 1 (3.2 s) | 1 (1.0 s) | 1 (1.1 s) | 0 |
 | node-package | 1 (3.8 s) | 1 (0.8 s) | 1 (0.6 s) | 0 |
+
+The cells are the fresh grade of the extracted patch, not a solve rate.
 
 Times are CLI wall time. The endpoint started in 0.05–0.08 s, the dev container held about 3 MiB, and every session
 closed `settled` with its port closed. The descriptor file holding the bearer token is deleted when its session ends.
@@ -119,7 +136,7 @@ Labels:
 | Synthetic secret exposure | M: the provider key and host secret were not found in the container (filesystem scan); no ANTHROPIC/CLAUDE/HARBOR env names inside; the bearer token sits only in the host descriptor file, which the agent process can read by design | M: same |
 | Revocation | M (shared endpoint): wrong token → 401 `authentication_failed`; 2 s grant → 401 `authorization_expired`; after `finish` the adapter exits 125 | M: same |
 | Cleanup | M: emergency revoke cancels the client call (outcome `unknown`) but **1 `sleep` process stays alive in the container**; containers and the reservation are removed | M: same |
-| Fresh grading | M: 2/2 fixtures | M: 2/2 fixtures |
+| Fresh grading of the transported patch | M: 2/2 fixtures (fix supplied by the harness) | M: 2/2 fixtures (same) |
 | Stock isolation | M: isolated config dir, strict MCP config, no inherited env | M: isolated CODEX_HOME. Its own seatbelt sandbox can't nest under `sandbox-exec` ("Command denied by sandbox"), so the run used `danger-full-access` inside the outer sandbox |
 | Hooks | S: a host-only deny-all guard **blocks** on `mcp` but is **bypassed** on `shell`. The hook command is relayed into the container, exits 127 (not found), and 127 does not block, so the guard fails open. A hook that exits 2 inside the container (a host-path write it cannot make) blocked every tool in an earlier run on the same day, so its effect on this route depends on exit codes, not on the guard's verdict | S: user `hooks.json` was **silently skipped**, so the deny-all guard was bypassed. The docs say new hooks need trust; the non-interactive route is `--dangerously-bypass-hook-trust`, not used here (no security bypasses) |
 | Full Minsky hooks + MCP | ?: needs real config and credentials; only synthetic stand-ins were run | ?: same |
@@ -149,7 +166,9 @@ Labels:
    isolated CODEX_HOME, and assert at run start that the hooks ran (the mt#5471 `validate` shape).
 4. **Kill the task process group on revoke and finish.** Cancelling the client leaves the command running in the
    container.
-5. **Keep the outer host sandbox** with its port-scoped network rule. It is the only thing between the agent's native
+5. **Keep the outer host sandbox** with its outbound, port-scoped network rule. A `local ip "localhost:*"` allow,
+   which this probe used in its first version, also admits outbound connections to every loopback service
+   (measured). It is the only thing between the agent's native
    tools and the host.
 6. **Make upload ownership explicit.** `docker cp` keeps the Mac uid, which capability-less root cannot overwrite;
    `docker_env.py` streams a tar through `docker exec` instead.

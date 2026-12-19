@@ -69,7 +69,13 @@ class TaskContainer:
                 '--pids-limit', '256', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
                 '--label', PROBE_LABEL, '--label', f'{capacity.RESERVATION_LABEL}={self.reservation_id}',
                 '--workdir', '/', '--entrypoint', 'sleep', self.image, 'infinity')
-        _docker('exec', self.name, 'mkdir', '-p', self.task_env_config.workdir)
+        try:
+            _docker('exec', self.name, 'mkdir', '-p', self.task_env_config.workdir)
+        except BaseException:
+            # __exit__ never runs when __enter__ raises: remove the started container here, or it outlives the
+            # capacity reservation that admitted it.
+            _docker('rm', '-f', self.name, check=False)
+            raise
         return self
 
     def __exit__(self, *exc):

@@ -40,9 +40,10 @@ class Sandbox(unittest.TestCase):
     def test_profile_denies_network_except_named_loopback_ports_and_real_credential_stores(self):
         p = clis.sandbox_profile(Path('/tmp/run'), [1234, 5678], [Path('/tmp/run/secret')])
         self.assertIn('(deny network*)', p)
-        self.assertIn('(allow network* (remote ip "localhost:1234"))', p)
-        self.assertIn('(allow network* (remote ip "localhost:5678"))', p)
+        self.assertIn('(allow network-outbound (remote ip "localhost:1234"))', p)
+        self.assertIn('(allow network-outbound (remote ip "localhost:5678"))', p)
         self.assertNotIn('remote ip "*', p)
+        self.assertNotIn('local ip', p)  # a local-address allow also admits outbound to ANY loopback port
         for real in ('.claude', '.codex', 'Library/Keychains', '.claude.json', '/tmp/run/secret'):
             self.assertIn(real, p)
 
@@ -70,6 +71,34 @@ class FakeModel(unittest.TestCase):
         self.assertEqual(_output_text('plain'), 'plain')
 
 
+class ContainerInit(unittest.TestCase):
+    def test_a_container_whose_setup_fails_is_removed_before_the_error_propagates(self):
+        from unittest import mock
+        from feasibility.placement import docker_env
+        calls = []
+
+        def fake(*args, **kw):
+            calls.append(args[0])
+            if args[0] == 'exec':
+                raise RuntimeError('docker exec failed: simulated')
+            return mock.Mock(returncode=0, stdout=b'', stderr=b'')
+        with mock.patch.object(docker_env, '_docker', fake):
+            with self.assertRaises(RuntimeError):
+                with docker_env.TaskContainer('img', 'rid'):
+                    self.fail('body must not run')
+        self.assertEqual(calls, ['run', 'exec', 'rm'])
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'sandbox-exec is macOS')
+class SandboxNetwork(unittest.TestCase):
+    def test_only_the_named_loopback_port_is_reachable(self):
+        from feasibility.placement.probe import sandbox_network
+        with tempfile.TemporaryDirectory() as d:
+            r = sandbox_network(Path(d))
+        self.assertEqual(r['allowed_port'], 'connected')
+        self.assertTrue(r['unrelated_loopback_port'].startswith('refused'), r)
+
+
 @unittest.skipUnless(sys.platform == 'darwin', 'the refusal being pinned is macOS userland')
 class MacRefusal(unittest.TestCase):
     def test_asp_preflight_refuses_the_mac_host(self):
@@ -90,6 +119,10 @@ class CommittedSummary(unittest.TestCase):
         for t in self.s['trials']:
             self.assertEqual((t['public_before'], t['public_after'], t['grade'], t['grade_unpatched']), (1, 0, 1, 0), t)
             self.assertTrue(t['grader_absent_until_grading'])
+
+    def test_sandbox_network_control_was_measured(self):
+        self.assertEqual(self.s['sandbox_network']['allowed_port'], 'connected')
+        self.assertTrue(self.s['sandbox_network']['unrelated_loopback_port'].startswith('refused'))
 
     def test_cleanup_and_no_secret_or_host_path_in_the_summary(self):
         self.assertEqual(self.s['cleanup'], {'probe_containers_left': [], 'reservation_file_left': False})
