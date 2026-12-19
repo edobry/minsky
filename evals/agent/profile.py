@@ -7,10 +7,12 @@ in pilot/preflight/<task>.json. Nothing here names a specific task.
 """
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-import json, re, tomllib
+import json, os, re, tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITE = ROOT/'suite/v2/tasks'
+# MINSKY_EVALS_SUITE names another checkout of the pinned suite (its root, holding v2/), such as the isolated
+# sparse checkout `agent.hard51 checkout` makes (mt#5461). Hashing, profiles, Docker checks and Harbor all use it.
+SUITE = Path(os.environ['MINSKY_EVALS_SUITE']).expanduser().resolve()/'v2/tasks' if os.environ.get('MINSKY_EVALS_SUITE') else ROOT/'suite/v2/tasks'
 RECORDS = ROOT/'pilot/preflight'
 DEV = ROOT/'pilot/dev'
 
@@ -205,10 +207,17 @@ def load(task):
     data=json.loads(p.read_text())
     if data.get('status')!='supported': raise Unsupported(f'Preflight did not approve {data.get("task")}: '+'; '.join(data.get('reasons') or ['no reason recorded']))
     profile=Profile(**{k:v for k,v in data.items() if k in Profile.__dataclass_fields__})
-    fresh=resolve(task)
+    stale=stale_field(data,resolve(task))
+    if stale=='revision': raise Unsupported('Preflight record lacks a source revision')
+    if stale: raise Unsupported(f'Preflight record is stale for {stale}; rerun ./preflight')
+    return profile
+
+def stale_field(data, fresh):
+    """The first field where record DATA disagrees with the freshly resolved profile FRESH, 'revision' if the
+    record has no source revision, else None. Shared by load() and the HARD-51 inventory (mt#5461)."""
     keys=['image','public_tests','hidden_tests','check','lint','test','roots','editable','mounts','compose','env']
     if 'assets' in data: keys.append('assets')   # older records predate assets and keep none
     for k in keys:
-        if json.loads(json.dumps(getattr(fresh,k)))!=getattr(profile,k): raise Unsupported(f'Preflight record is stale for {k}; rerun ./preflight')
-    if not re.fullmatch(r'[0-9a-f]{40}',profile.revision): raise Unsupported('Preflight record lacks a source revision')
-    return profile
+        if json.loads(json.dumps(getattr(fresh,k)))!=data.get(k): return k
+    if not re.fullmatch(r'[0-9a-f]{40}',str(data.get('revision') or '')): return 'revision'
+    return None

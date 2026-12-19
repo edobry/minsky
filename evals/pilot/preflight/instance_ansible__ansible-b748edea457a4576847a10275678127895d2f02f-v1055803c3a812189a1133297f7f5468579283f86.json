@@ -1,8 +1,10 @@
 {
   "task": "instance_ansible__ansible-b748edea457a4576847a10275678127895d2f02f-v1055803c3a812189a1133297f7f5468579283f86",
-  "status": "supported",
-  "reasons": [],
-  "checked_at": "2026-12-19T18:43:36+00:00",
+  "status": "rejected",
+  "reasons": [
+    "nop and oracle executed different test sets"
+  ],
+  "checked_at": "2026-12-19T18:56:30+00:00",
   "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
   "hashed_files": 10,
   "checks": {
@@ -32,24 +34,6 @@
       "test/units/galaxy/test_api.py"
     ]
   },
-  "controls": {
-    "job": "jobs/preflight-ansible-b47f67c8-20261219T184428Z",
-    "nop": {
-      "reward": "0",
-      "executed": 41,
-      "passed": 41,
-      "uncollected_graded": 5
-    },
-    "oracle": {
-      "reward": "1",
-      "executed": 46,
-      "passed": 46,
-      "skipped_ungraded": 0
-    }
-  },
-  "flags": [
-    "obsolete-test"
-  ],
   "repository": "ansible",
   "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_ansible__ansible-b748edea457a4576847a10275678127895d2f02f-v1055803c3a812189a1133297f7f5468579283f86",
   "language": "python",

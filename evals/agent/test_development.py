@@ -171,17 +171,17 @@ class ControlTests(unittest.TestCase):
         with self.assertRaisesRegex(tp.Failed, 'failed verifier tests'): tp.verify_controls(job(failed), frozenset({'a'}))
         with self.assertRaisesRegex(tp.Failed, 'every graded'): tp.verify_controls(job(oracle), frozenset({'a','missing'}))
 
-    def test_nop_may_miss_only_graded_tests_the_oracle_ran(self):
-        oracle = [dict(name=n, status='PASSED') for n in ('a', 'b', 'new1', 'new2')]
+    def test_a_strict_subset_under_nop_is_still_a_different_test_set(self):
+        oracle = [dict(name=n, status='PASSED') for n in ('a', 'b', 'new1')]
         nop = [dict(name='a', status='PASSED'), dict(name='b', status='FAILED')]
-        job = lambda n: self.job([('nop','0',n,None),('oracle','1',oracle,None)])
-        graded = frozenset({'a', 'b', 'new1', 'new2'})
-        self.assertEqual(tp.verify_controls(job(nop), graded)['nop']['uncollected_graded'], 2)
-        cases = {'no graded set': (nop, None),
-                 'extra not graded': (nop, frozenset({'a', 'b', 'new1'})),
-                 'nop-only test': (nop + [dict(name='z', status='FAILED')], graded)}
-        for name, (n, g) in cases.items():
-            with self.subTest(name), self.assertRaisesRegex(tp.Failed, 'different test sets'): tp.verify_controls(job(n), g)
+        job = self.job([('nop','0',nop,None),('oracle','1',oracle,None)])
+        with self.assertRaisesRegex(tp.Failed, 'different test sets'): tp.verify_controls(job, frozenset({'a','b','new1'}))
+
+    def test_an_ungraded_skip_must_be_skipped_on_the_unchanged_checkout_too(self):
+        oracle = [dict(name='a', status='PASSED'), dict(name='s', status='SKIPPED')]
+        nop = [dict(name='a', status='FAILED'), dict(name='s', status='PASSED')]
+        job = self.job([('nop','0',nop,None),('oracle','1',oracle,None)])
+        with self.assertRaisesRegex(tp.Failed, 'ran on the unchanged checkout'): tp.verify_controls(job, frozenset({'a'}))
 
     def test_graded_tests_reads_both_lists_in_either_encoding(self):
         with tempfile.TemporaryDirectory() as d:
@@ -230,6 +230,7 @@ class PreflightRecordTests(unittest.TestCase):
              mock.patch.object(tp, 'RECORDS', Path(d)), \
              mock.patch('agent.profile.RECORDS', Path(d)), \
              mock.patch.object(tp.sp, 'run', return_value=types.SimpleNamespace(returncode=0)), \
+             mock.patch.object(tp, 'verify_hashes', return_value=4), \
              mock.patch.object(tp, 'container_checks', side_effect=failure):
             rec = tp.preflight(NODEBB, skip_controls=True)
             saved = json.loads((Path(d)/(NODEBB+'.json')).read_text())

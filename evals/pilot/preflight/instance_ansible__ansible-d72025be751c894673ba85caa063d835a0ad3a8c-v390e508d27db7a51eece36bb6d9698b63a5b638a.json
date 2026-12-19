@@ -1,0 +1,10 @@
+{
+  "task": "instance_ansible__ansible-d72025be751c894673ba85caa063d835a0ad3a8c-v390e508d27db7a51eece36bb6d9698b63a5b638a",
+  "status": "rejected",
+  "reasons": [
+    "No public test file: the grading patch modifies no existing runnable test"
+  ],
+  "checked_at": "2026-12-19T18:01:15+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10
+}

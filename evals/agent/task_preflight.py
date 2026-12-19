@@ -22,10 +22,21 @@ SUITE_COMMIT = '66f92766bba642462d4bbe5479e83f91f9211862'
 class Failed(Exception):
     """A preflight check failed. The message is the reason."""
 
+def pinned(*args):
+    """git output from the suite checkout, which must be a clone at SUITE_COMMIT."""
+    p = sp.run(['git','-c','core.hooksPath=/dev/null',*args], cwd=SUITE.parent.parent, stdout=sp.PIPE, stderr=sp.PIPE, timeout=120)
+    if p.returncode: raise Failed(f'Cannot read the pinned suite ({args[0]}): {p.stderr.decode(errors="replace")[-200:]}')
+    return p.stdout.decode()
+
 def verify_hashes(task):
-    sums = (SUITE.parent/'SHA256SUMS').read_text().splitlines()
+    """Hash every task file against SHA256SUMS as committed at SUITE_COMMIT (mt#5461: not the working-tree copy,
+    which could be edited together with a file), and require the manifest to cover every file the commit holds."""
+    sums = pinned('show', f'{SUITE_COMMIT}:v2/SHA256SUMS').splitlines()
     rows = [l for l in sums if f'tasks/{task}/' in l]
     if not rows: raise Failed('Task files are not listed in SHA256SUMS')
+    listed = {row.split(maxsplit=1)[1].lstrip('*') for row in rows}
+    tree = {l[len('v2/'):] for l in pinned('ls-tree','-r','--name-only',SUITE_COMMIT,'--',f'v2/tasks/{task}/').splitlines() if l.strip()}
+    if tree - listed: raise Failed(f'{len(tree - listed)} task file(s) are not covered by SHA256SUMS')
     for row in rows:
         digest, name = row.split(maxsplit=1)
         path = SUITE.parent/name.lstrip('*')
@@ -162,7 +173,7 @@ def controls_config(profile:Profile, path:Path):
     env = {'type':'docker'}
     if profile.compose: env['extra_docker_compose'] = [host(c) for c in profile.compose]
     cfg = dict(schema_version=2, n_samples=1, n_concurrent_trials=2, agents=[{'name':'nop'},{'name':'oracle'}],
-               environment=env, tasks=[{'path':str(profile.path.relative_to(ROOT))}])
+               environment=env, tasks=[{'path':str(profile.path.relative_to(ROOT)) if profile.path.is_relative_to(ROOT) else str(profile.path)}])
     path.write_text(json.dumps(cfg, indent=2)+'\n')   # JSON is valid YAML
     return path
 
@@ -188,12 +199,13 @@ def verify_controls(job:Path, graded=None):
 
     Without GRADED every test the oracle's verifier ran must pass. With GRADED (the task's own graded set)
     the oracle must fail none and pass every graded test; a test skipped in the source and outside the
-    graded set (mt#5461: element-web 772df302 has one, skipped under nop too) is allowed and counted."""
+    graded set and skipped on the unchanged checkout too (mt#5461: element-web 772df302 has one) is allowed and
+    counted. Both trials must always execute the same test set."""
     res = json.loads((job/'result.json').read_text())
     if res.get('finished_at') is None: raise Failed('Harbor controls did not finish')
     stats = res.get('stats', {})
     if stats.get('n_errored_trials') != 0 or stats.get('n_completed_trials') != 2: raise Failed(f'Harbor controls errored: {stats.get("n_errored_trials")} errored, {stats.get("n_completed_trials")} completed')
-    seen, names = {}, {}
+    seen, names, statuses = {}, {}, {}
     for trial in sorted(job.glob('*/config.json')):
         d = trial.parent
         agent = json.loads(trial.read_text())['agent']['name']
@@ -206,25 +218,20 @@ def verify_controls(job:Path, graded=None):
         reward = (d/'verifier/reward.txt').read_text().strip()
         names[agent] = sorted(t['name'] for t in verdict)
         seen[agent] = dict(reward=reward, executed=len(verdict), passed=sum(t['status']=='PASSED' for t in verdict))
-        if agent == 'oracle': oracle = {t['name']: t['status'] for t in verdict}
+        statuses[agent] = {t['name']: t['status'] for t in verdict}
     if sorted(seen) != ['nop','oracle']: raise Failed(f'Expected nop and oracle trials, found {sorted(seen)}')
     if seen['nop']['reward'] != '0': raise Failed('Unchanged checkout scored '+seen['nop']['reward'])
     if seen['oracle']['reward'] != '1': raise Failed('Reference solution scored '+seen['oracle']['reward'])
-    if names['nop'] != names['oracle']:
-        # A hidden test module that imports what only the fix adds fails to collect under nop, so nop runs a
-        # strict subset. Accept exactly that: nothing nop-only, and every oracle-only test graded (and, below,
-        # passed). Anything else, or no graded set to check against, is a different test set.
-        only_oracle = set(names['oracle']) - set(names['nop'])
-        if graded is None or set(names['nop']) - set(names['oracle']) or not only_oracle <= graded:
-            raise Failed('nop and oracle executed different test sets')
-        seen['nop']['uncollected_graded'] = len(only_oracle)
+    if names['nop'] != names['oracle']: raise Failed('nop and oracle executed different test sets')
     if graded is None:
         if seen['oracle']['passed'] != seen['oracle']['executed']: raise Failed('Reference solution failed verifier tests')
         return seen
+    oracle = statuses['oracle']
     if any(s not in ('PASSED', 'SKIPPED') for s in oracle.values()): raise Failed('Reference solution failed verifier tests')
     if any(oracle.get(n) != 'PASSED' for n in graded): raise Failed('Reference solution did not pass every graded test')
     skipped = sorted(n for n, s in oracle.items() if s == 'SKIPPED')
     if any(n in graded for n in skipped): raise Failed('Reference solution skipped a graded test')
+    if any(statuses['nop'].get(n) != 'SKIPPED' for n in skipped): raise Failed('A test skipped under the reference ran on the unchanged checkout')
     seen['oracle']['skipped_ungraded'] = len(skipped)
     return seen
 

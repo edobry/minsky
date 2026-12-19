@@ -41,9 +41,9 @@ CONTROLS = {
 }
 
 # Category precedence: the first that applies is the row's category.
-ORDER = ['missing', 'hash-mismatch', 'control', 'prior-exposure', 'screen-split', 'no-toolchain',
-         'test-outside-roots', 'edit-restriction', 'no-public-test', 'single-file',
-         'preflight-rejected', 'preflight-unverified', 'needs-preflight', 'supported']
+ORDER = ['missing', 'hash-mismatch', 'unreadable', 'control', 'prior-exposure', 'screen-split', 'no-toolchain',
+         'test-outside-roots', 'edit-restriction', 'no-public-test', 'image-mismatch', 'profile-other', 'single-file',
+         'preflight-rejected', 'preflight-unverified', 'preflight-stale', 'needs-preflight', 'supported']
 
 
 def git(repo, *args, check=True):
@@ -83,14 +83,21 @@ def tree_tasks(repo, commit=SUITE_COMMIT):
     return set(filter(None, git(repo, 'ls-tree', '--name-only', f'{commit}:v2/tasks').splitlines()))
 
 
-def sums(suite):
+def sums(suite, commit=SUITE_COMMIT):
+    """SHA256SUMS rows grouped by task, read from COMMIT's tree: the working-tree copy could be edited with the files."""
     rows = collections.defaultdict(list)
-    for line in (suite/'v2/SHA256SUMS').read_text().splitlines():
+    for line in git(suite, 'show', f'{commit}:v2/SHA256SUMS').splitlines():
         digest, name = line.split(maxsplit=1)
         name = name.lstrip('*')
         m = re.match(r'tasks/([^/]+)/', name)
         rows[m.group(1) if m else None].append((digest, name))
     return rows
+
+
+def task_files(suite, task, commit=SUITE_COMMIT):
+    """Paths (relative to v2/) of every file the commit's tree holds for TASK."""
+    out = git(suite, 'ls-tree', '-r', '--name-only', commit, '--', f'v2/tasks/{task}/')
+    return {l[len('v2/'):] for l in out.splitlines() if l.strip()}
 
 
 def verify(suite, rows):
@@ -152,6 +159,18 @@ def exposure(task, screen=frozenset()):
     return None, None
 
 
+def integrity_ok(h):
+    """Every file the pinned tree holds for the task is listed in the pinned SHA256SUMS, present and matching."""
+    return h['files'] > 0 and not (h['missing'] or h['mismatched'] or h['uncovered'])
+
+
+def record_staleness(path, suite_tasks, task, commit):
+    """None when a supported record still matches this suite commit and the current profile, else why not."""
+    data = json.loads(path.read_text())
+    if data.get('suite_commit') != commit: return 'suite_commit'
+    return profiles.stale_field(data, profiles.resolve(task, suite=suite_tasks))
+
+
 def preflight_state(task, records=profiles.RECORDS):
     p = records/(task+'.json')
     if not p.is_file(): return None, [], None
@@ -188,13 +207,16 @@ def screen_tasks(path):
 
 def classify(row):
     if not row['present']: return 'missing'
-    if row['hash']['missing'] or row['hash']['mismatched']: return 'hash-mismatch'
+    if not integrity_ok(row['hash']): return 'hash-mismatch'
+    if row.get('unreadable'): return 'unreadable'
     if row.get('exposure'): return row['exposure']
-    for code in ('no-toolchain', 'test-outside-roots', 'edit-restriction', 'no-public-test'):
+    for code in ('no-toolchain', 'test-outside-roots', 'edit-restriction', 'no-public-test', 'image-mismatch', 'profile-other'):
         if code in row['codes']: return code
     if row['production_files'] < 2: return 'single-file'
     status = row.get('preflight')
-    if status == 'supported': return 'supported'
+    if status == 'supported':
+        if row.get('profile') != 'resolves': return 'profile-other'
+        return 'preflight-stale' if row.get('preflight_stale') else 'supported'
     if status == 'rejected': return 'preflight-rejected'
     if status == 'unverified': return 'preflight-unverified'
     return 'needs-preflight'
@@ -209,23 +231,29 @@ def inventory(suite, commit=SUITE_COMMIT, screen=frozenset(), records=profiles.R
     if dupes or len(ids) != EXPECTED:
         raise RuntimeError(f'HARD-51 list has {len(ids)} entries and duplicates {dupes}; expected {EXPECTED} unique')
     tree = tree_tasks(suite, commit)
-    allsums = sums(suite)
+    allsums = sums(suite, commit)
     meta = verify(suite, [r for r in allsums[None] if r[1] in ('README.md', 'hard51_ids.txt')])
     rows = []
     for task in ids:
         d = suite/'v2/tasks'/task
-        checked, missing, bad = verify(suite, allsums.get(task, []))
+        listed = allsums.get(task, [])
+        checked, missing, bad = verify(suite, listed)
+        expected = task_files(suite, task, commit) if task in tree else set()
+        uncovered = len(expected - {name for _, name in listed})
         row = dict(task=task, short=short(task), in_tree=task in tree,
                    present=d.is_dir() and (d/'task.toml').is_file(),
-                   hash=dict(files=checked, missing=missing, mismatched=bad), codes=[])
+                   hash=dict(files=checked, missing=missing, mismatched=bad, uncovered=uncovered), codes=[])
         if not row['in_tree']: row['codes'].append('not-in-tree')
-        if row['present'] and not missing:
-            row.update(static(d, task))
-        else:
-            row['repository'] = profiles.repository(task)
-            row['production_files'] = None
+        row['repository'] = profiles.repository(task)
+        row['production_files'] = None
+        if row['present'] and integrity_ok(row['hash']):
+            # Only verified files are parsed; a parse failure is a row, never an aborted inventory.
+            try: row.update(static(d, task))
+            except Exception as e: row['unreadable'] = type(e).__name__
         row['exposure'], row['exposure_reason'] = exposure(task, screen)
         row['preflight'], row['preflight_reasons'], row['receipt'] = preflight_state(task, records)
+        if row['preflight'] == 'supported' and row.get('profile') == 'resolves':
+            row['preflight_stale'] = record_staleness(records/(task+'.json'), d.parent, task, commit)
         row['category'] = classify(row)
         rows.append(row)
     by = collections.Counter(r['category'] for r in rows)

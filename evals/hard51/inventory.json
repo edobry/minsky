@@ -13,7 +13,8 @@
     "prior-exposure": 3,
     "no-toolchain": 38,
     "no-public-test": 3,
-    "supported": 6
+    "preflight-rejected": 1,
+    "supported": 5
   },
   "repositories": {
     "NodeBB": {
@@ -21,7 +22,8 @@
     },
     "ansible": {
       "no-public-test": 3,
-      "supported": 5
+      "preflight-rejected": 1,
+      "supported": 4
     },
     "element-web": {
       "prior-exposure": 3,
@@ -62,12 +64,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "NodeBB",
-      "toolchain": true,
       "production_files": 5,
+      "toolchain": true,
       "production_roots": {
         "src/groups": 1,
         "src/socket.io": 2,
@@ -111,6 +114,7 @@
           "passed": 311
         }
       },
+      "preflight_stale": null,
       "category": "control"
     },
     {
@@ -121,14 +125,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-public-test"
       ],
       "repository": "ansible",
-      "toolchain": true,
       "production_files": 2,
+      "toolchain": true,
       "production_roots": {
         "changelogs/fragments": 1,
         "lib/ansible": 1
@@ -152,12 +157,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "ansible",
-      "toolchain": true,
       "production_files": 5,
+      "toolchain": true,
       "production_roots": {
         "changelogs/fragments": 1,
         "lib/ansible": 4
@@ -168,13 +174,13 @@
       "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": "supported",
-      "preflight_reasons": [],
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "nop and oracle executed different test sets"
+      ],
       "receipt": {
         "revision": "08da8f49b83adec1427abb350d734e6c0569410e",
-        "flags": [
-          "obsolete-test"
-        ],
+        "flags": [],
         "negative_control": true,
         "public_unchanged": {
           "exit": 0,
@@ -191,20 +197,10 @@
           "executed": 41,
           "failing_files": 0
         },
-        "nop": {
-          "reward": "0",
-          "executed": 41,
-          "passed": 41,
-          "uncollected_graded": 5
-        },
-        "oracle": {
-          "reward": "1",
-          "executed": 46,
-          "passed": 46,
-          "skipped_ungraded": 0
-        }
+        "nop": null,
+        "oracle": null
       },
-      "category": "supported"
+      "category": "preflight-rejected"
     },
     {
       "task": "instance_ansible__ansible-c1f2df47538b884a43320f53e787197793b105e8-v906c969b551b346ef54a2c0b41e04f632b7b73c2",
@@ -214,14 +210,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-public-test"
       ],
       "repository": "ansible",
-      "toolchain": true,
       "production_files": 1,
+      "toolchain": true,
       "production_roots": {
         "lib/ansible": 1
       },
@@ -244,12 +241,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "ansible",
-      "toolchain": true,
       "production_files": 7,
+      "toolchain": true,
       "production_roots": {
         "changelogs/fragments": 1,
         "lib/ansible": 6
@@ -292,6 +290,7 @@
           "passed": 109
         }
       },
+      "preflight_stale": null,
       "category": "supported"
     },
     {
@@ -302,12 +301,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "ansible",
-      "toolchain": true,
       "production_files": 3,
+      "toolchain": true,
       "production_roots": {
         "changelogs/fragments": 1,
         "lib/ansible": 2
@@ -350,6 +350,7 @@
           "passed": 129
         }
       },
+      "preflight_stale": null,
       "category": "supported"
     },
     {
@@ -360,14 +361,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-public-test"
       ],
       "repository": "ansible",
-      "toolchain": true,
       "production_files": 5,
+      "toolchain": true,
       "production_roots": {
         "lib/ansible": 5
       },
@@ -401,12 +403,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "ansible",
-      "toolchain": true,
       "production_files": 4,
+      "toolchain": true,
       "production_roots": {
         "changelogs/fragments": 1,
         "lib/ansible": 3
@@ -449,6 +452,7 @@
           "passed": 58
         }
       },
+      "preflight_stale": null,
       "category": "supported"
     },
     {
@@ -459,12 +463,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "ansible",
-      "toolchain": true,
       "production_files": 2,
+      "toolchain": true,
       "production_roots": {
         "changelogs/fragments": 1,
         "lib/ansible": 1
@@ -509,6 +514,7 @@
           "passed": 28
         }
       },
+      "preflight_stale": null,
       "category": "supported"
     },
     {
@@ -519,14 +525,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "edit-restriction"
       ],
       "repository": "element-web",
-      "toolchain": true,
       "production_files": 6,
+      "toolchain": true,
       "production_roots": {
         "docs": 1,
         "src/components": 1,
@@ -556,12 +563,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "element-web",
-      "toolchain": true,
       "production_files": 6,
+      "toolchain": true,
       "production_roots": {
         "res/css": 1,
         "src/audio": 1,
@@ -586,12 +594,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "element-web",
-      "toolchain": true,
       "production_files": 9,
+      "toolchain": true,
       "production_roots": {
         "res/css": 3,
         "src/components": 5,
@@ -613,9 +622,9 @@
         ],
         "negative_control": true,
         "public_unchanged": {
-          "exit": 1,
+          "exit": 0,
           "executed": 53,
-          "failing_files": 1
+          "failing_files": 0
         },
         "reference_original": {
           "exit": 1,
@@ -639,6 +648,7 @@
           "skipped_ungraded": 1
         }
       },
+      "preflight_stale": null,
       "category": "supported"
     },
     {
@@ -649,12 +659,13 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [],
       "repository": "element-web",
-      "toolchain": true,
       "production_files": 2,
+      "toolchain": true,
       "production_roots": {
         "src/components": 2
       },
@@ -698,6 +709,7 @@
           "passed": 26
         }
       },
+      "preflight_stale": null,
       "category": "prior-exposure"
     },
     {
@@ -708,14 +720,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "flipt",
-      "toolchain": false,
       "production_files": 9,
+      "toolchain": false,
       "production_roots": {
         ".": 3,
         "config": 2,
@@ -741,14 +754,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "flipt",
-      "toolchain": false,
       "production_files": 16,
+      "toolchain": false,
       "production_roots": {
         ".": 2,
         "config": 2,
@@ -777,14 +791,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "flipt",
-      "toolchain": false,
       "production_files": 7,
+      "toolchain": false,
       "production_roots": {
         "build/internal": 1,
         "internal/ext": 3,
@@ -808,14 +823,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "flipt",
-      "toolchain": false,
       "production_files": 8,
+      "toolchain": false,
       "production_roots": {
         ".": 2,
         "cmd/flipt": 2,
@@ -839,14 +855,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "flipt",
-      "toolchain": false,
       "production_files": 15,
+      "toolchain": false,
       "production_roots": {
         ".": 3,
         "cmd/flipt": 1,
@@ -873,14 +890,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "flipt",
-      "toolchain": false,
       "production_files": 6,
+      "toolchain": false,
       "production_roots": {
         "config": 1,
         "internal/config": 5
@@ -903,14 +921,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "flipt",
-      "toolchain": false,
       "production_files": 7,
+      "toolchain": false,
       "production_roots": {
         "build/hack": 1,
         "internal/cache": 1,
@@ -936,14 +955,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "vuls",
-      "toolchain": false,
       "production_files": 4,
+      "toolchain": false,
       "production_roots": {
         "oval": 2,
         "scanner": 2
@@ -966,14 +986,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "vuls",
-      "toolchain": false,
       "production_files": 5,
+      "toolchain": false,
       "production_roots": {
         ".": 2,
         "config": 1,
@@ -998,14 +1019,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "vuls",
-      "toolchain": false,
       "production_files": 5,
+      "toolchain": false,
       "production_roots": {
         "gost": 3,
         "models": 1,
@@ -1029,14 +1051,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "vuls",
-      "toolchain": false,
       "production_files": 6,
+      "toolchain": false,
       "production_roots": {
         ".": 2,
         "gost": 2,
@@ -1060,14 +1083,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "teleport",
-      "toolchain": false,
       "production_files": 3,
+      "toolchain": false,
       "production_roots": {
         ".": 1,
         "lib/events": 1,
@@ -1091,14 +1115,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "teleport",
-      "toolchain": false,
       "production_files": 7,
+      "toolchain": false,
       "production_roots": {
         "lib/ai": 5,
         "lib/assist": 1,
@@ -1122,14 +1147,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "teleport",
-      "toolchain": false,
       "production_files": 8,
+      "toolchain": false,
       "production_roots": {
         "lib/auth": 6,
         "tool/tsh": 2
@@ -1152,14 +1178,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "teleport",
-      "toolchain": false,
       "production_files": 11,
+      "toolchain": false,
       "production_roots": {
         ".": 2,
         "lib/auditd": 3,
@@ -1185,14 +1212,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "teleport",
-      "toolchain": false,
       "production_files": 1,
+      "toolchain": false,
       "production_roots": {
         "lib/kube": 1
       },
@@ -1214,14 +1242,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "teleport",
-      "toolchain": false,
       "production_files": 2,
+      "toolchain": false,
       "production_roots": {
         "lib/auth": 2
       },
@@ -1243,14 +1272,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "openlibrary",
-      "toolchain": false,
       "production_files": 1,
+      "toolchain": false,
       "production_roots": {
         "openlibrary/catalog": 1
       },
@@ -1272,14 +1302,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "openlibrary",
-      "toolchain": false,
       "production_files": 2,
+      "toolchain": false,
       "production_roots": {
         "openlibrary/solr": 1,
         "scripts": 1
@@ -1302,14 +1333,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "openlibrary",
-      "toolchain": false,
       "production_files": 4,
+      "toolchain": false,
       "production_roots": {
         "openlibrary/catalog": 3,
         "openlibrary/mocks": 1
@@ -1332,14 +1364,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "openlibrary",
-      "toolchain": false,
       "production_files": 6,
+      "toolchain": false,
       "production_roots": {
         "openlibrary/accounts": 1,
         "openlibrary/core": 4,
@@ -1363,14 +1396,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "openlibrary",
-      "toolchain": false,
       "production_files": 2,
+      "toolchain": false,
       "production_roots": {
         "openlibrary/plugins": 2
       },
@@ -1392,14 +1426,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "openlibrary",
-      "toolchain": false,
       "production_files": 5,
+      "toolchain": false,
       "production_roots": {
         "conf": 1,
         "openlibrary/core": 2,
@@ -1423,14 +1458,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "openlibrary",
-      "toolchain": false,
       "production_files": 1,
+      "toolchain": false,
       "production_roots": {
         "openlibrary/plugins": 1
       },
@@ -1452,14 +1488,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "openlibrary",
-      "toolchain": false,
       "production_files": 6,
+      "toolchain": false,
       "production_roots": {
         "openlibrary/catalog": 6
       },
@@ -1481,14 +1518,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "navidrome",
-      "toolchain": false,
       "production_files": 7,
+      "toolchain": false,
       "production_roots": {
         "core/artwork": 2,
         "server": 1,
@@ -1513,14 +1551,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "navidrome",
-      "toolchain": false,
       "production_files": 8,
+      "toolchain": false,
       "production_roots": {
         ".": 2,
         "model": 1,
@@ -1546,14 +1585,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "navidrome",
-      "toolchain": false,
       "production_files": 10,
+      "toolchain": false,
       "production_roots": {
         "core": 2,
         "db/migration": 1,
@@ -1581,14 +1621,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "webclients",
-      "toolchain": false,
       "production_files": 4,
+      "toolchain": false,
       "production_roots": {
         "applications/storybook": 2,
         "packages/components": 2
@@ -1611,14 +1652,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "webclients",
-      "toolchain": false,
       "production_files": 13,
+      "toolchain": false,
       "production_roots": {
         "packages/components": 10,
         "packages/shared": 1,
@@ -1642,14 +1684,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "webclients",
-      "toolchain": false,
       "production_files": 9,
+      "toolchain": false,
       "production_roots": {
         "packages/components": 2,
         "packages/shared": 7
@@ -1672,14 +1715,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "webclients",
-      "toolchain": false,
       "production_files": 1,
+      "toolchain": false,
       "production_roots": {
         "applications/drive": 1
       },
@@ -1701,14 +1745,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "webclients",
-      "toolchain": false,
       "production_files": 11,
+      "toolchain": false,
       "production_roots": {
         "applications/mail": 11
       },
@@ -1730,14 +1775,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "qutebrowser",
-      "toolchain": false,
       "production_files": 1,
+      "toolchain": false,
       "production_roots": {
         "qutebrowser/keyinput": 1
       },
@@ -1759,14 +1805,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "qutebrowser",
-      "toolchain": false,
       "production_files": 4,
+      "toolchain": false,
       "production_roots": {
         "doc/help": 1,
         "qutebrowser/browser": 1,
@@ -1791,14 +1838,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "qutebrowser",
-      "toolchain": false,
       "production_files": 1,
+      "toolchain": false,
       "production_roots": {
         "qutebrowser/utils": 1
       },
@@ -1820,14 +1868,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "qutebrowser",
-      "toolchain": false,
       "production_files": 2,
+      "toolchain": false,
       "production_roots": {
         "doc": 1,
         "qutebrowser/misc": 1
@@ -1850,14 +1899,15 @@
       "hash": {
         "files": 10,
         "missing": 0,
-        "mismatched": 0
+        "mismatched": 0,
+        "uncovered": 0
       },
       "codes": [
         "no-toolchain"
       ],
       "repository": "tutanota",
-      "toolchain": false,
       "production_files": 9,
+      "toolchain": false,
       "production_roots": {
         "doc": 1,
         "src/api": 6,

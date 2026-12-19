@@ -2,7 +2,7 @@
 
 Every fixture here is synthetic: no Docker, no network, no model, and no shared suite checkout.
 """
-import contextlib, hashlib, io, json, os, subprocess as sp, tarfile, tempfile, unittest
+import contextlib, dataclasses, hashlib, io, json, os, subprocess as sp, sys, tarfile, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -241,8 +241,10 @@ class SyncTests(unittest.TestCase):
 
 
 class ReplayTests(unittest.TestCase):
-    """adapter.make_patch decides what reaches the grader. Exercised unchanged (mt#5461 does not edit it)."""
-    def patch_paths(self, edits, links=()):
+    """adapter.make_patch decides what reaches the grader; in development mode it is held to the profile's roots."""
+    ELEMENT = ['src', 'res/css']   # element-web editable + assets
+
+    def patch_paths(self, edits, links=(), allowed=ELEMENT):
         from agent import adapter
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp).resolve()
@@ -254,7 +256,7 @@ class ReplayTests(unittest.TestCase):
             for p, target in links:
                 (d/p).parent.mkdir(parents=True, exist_ok=True); (d/p).symlink_to(target)
             with mock.patch.dict(os.environ, {'HARBOR_DEV': '1'}):
-                patch = adapter.make_patch(d).decode()
+                patch = adapter.make_patch(d, allowed).decode()
             return sorted(set(profiles.patch_files(patch)[0] + profiles.patch_files(patch)[1]))
 
     def test_stylesheet_and_source_edits_survive_replay(self):
@@ -265,6 +267,20 @@ class ReplayTests(unittest.TestCase):
         dropped = ['test/a-test.ts', 'src/__snapshots__/a.snap', 'src/a.test.ts', 'res/css/__tests__/x.pcss',
                    '.claude/settings.json', 'CLAUDE.md', 'node_modules/x/index.js', 'dev', '.bench/x.req']
         self.assertEqual(self.patch_paths(['src/a.ts', *dropped]), ['src/a.ts'])
+
+    def test_paths_outside_the_profile_roots_do_not_survive(self):
+        outside = ['res/img/x.png', 'res/themes/dark/x.pcss', 'resx/css/x.pcss', 'res/cssx/a.pcss', 'package.json',
+                   'scripts/x.js', 'docs/x.md']
+        self.assertEqual(self.patch_paths(['src/a.ts', 'res/css/_A.pcss', *outside]), ['res/css/_A.pcss', 'src/a.ts'])
+
+    def test_ansible_roots_hold_at_replay(self):
+        edits = ['lib/ansible/a.py', 'changelogs/fragments/x.yml', 'changelogs/changelog.yaml', 'bin/ansible', 'hacking/x.py']
+        self.assertEqual(self.patch_paths(edits, allowed=['lib', 'changelogs/fragments']),
+                         ['changelogs/fragments/x.yml', 'lib/ansible/a.py'])
+
+    def test_without_a_profile_the_source_only_filter_is_unchanged(self):
+        self.assertEqual(self.patch_paths(['src/a.ts', 'res/img/x.png', 'package.json'], allowed=None),
+                         ['package.json', 'res/img/x.png', 'src/a.ts'])
 
     def test_a_symlink_is_refused(self):
         from agent import adapter
@@ -308,7 +324,7 @@ class PreflightHostTests(unittest.TestCase):
 
 class InventoryTests(unittest.TestCase):
     """A sparse start in an isolated directory, against a synthetic upstream repository."""
-    def upstream(self, tmp, ids, tasks, extra_tree=()):
+    def upstream(self, tmp, ids, tasks, extra_tree=(), before_commit=None):
         up = Path(tmp)/'upstream'
         v2 = up/'v2'; (v2/'tasks').mkdir(parents=True)
         (v2/'README.md').write_text('readme\n')
@@ -320,6 +336,7 @@ class InventoryTests(unittest.TestCase):
             if f.is_file() and f.name != 'SHA256SUMS':
                 rows.append(f'{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(v2)}')
         (v2/'SHA256SUMS').write_text('\n'.join(rows)+'\n')
+        if before_commit: before_commit(v2)
         git(up, 'init', '-q'); git(up, 'add', '-A'); git(up, 'commit', '-qm', 'suite')
         return up, git(up, 'rev-parse', 'HEAD').strip()
 
@@ -330,7 +347,7 @@ class InventoryTests(unittest.TestCase):
             missing=e('44444444'), tutanota=f'instance_tutao__tutanota-55555555{"0"*32}-vbc4f',
         )
 
-    def run_inventory(self, tamper=None, screen=frozenset()):
+    def run_inventory(self, tamper=None, screen=frozenset(), before_commit=None, record_edit=None):
         i = self.ids()
         tasks = {
             i['fresh']: (diff('src/a.ts', 'src/b.ts'), diff('test/a-test.tsx', new=['test/hidden-test.tsx'])),
@@ -340,21 +357,26 @@ class InventoryTests(unittest.TestCase):
             i['tutanota']: (diff('src/a.ts', 'src/b.ts'), diff('test/a.ts')),
         }
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(hard51, 'EXPECTED', 6):
-            up, commit = self.upstream(tmp, list(i.values()), tasks, extra_tree=['instance_NodeBB__NodeBB-66666666'+'0'*32+'-vnan'])
+            up, commit = self.upstream(tmp, list(i.values()), tasks, extra_tree=['instance_NodeBB__NodeBB-66666666'+'0'*32+'-vnan'],
+                                       before_commit=before_commit and (lambda v2: before_commit(v2, i)))
             dest = Path(tmp)/'isolated/suite'
             hard51.checkout(dest, url=str(up), commit=commit)
             self.assertFalse((dest/'v2/tasks'/('instance_NodeBB__NodeBB-66666666'+'0'*32+'-vnan')).exists(), 'non-HARD-51 task checked out')
             self.assertTrue((dest/'v2/tasks'/i['fresh']/'task.toml').is_file())
             if tamper: tamper(dest, i)
             records = Path(tmp)/'records'; records.mkdir()
-            (records/(i['fresh']+'.json')).write_text(json.dumps({
-                'status': 'supported', 'revision': 'abc', 'flags': [],
+            try: fresh = dataclasses.asdict(profiles.resolve(i['fresh'], suite=dest/'v2/tasks'))
+            except (profiles.Unsupported, OSError): fresh = {}   # an old 'supported' record for a task that no longer resolves
+            record = {**fresh, 'task': i['fresh'], 'suite_commit': commit,
+                'status': 'supported', 'revision': 'a'*40, 'flags': [],
                 'checks': {'negative_control': 'src/x.ts(1,1): error TS2322',
                            'public_unchanged': {'exit': 0, 'executed': 5, 'failing_files': []},
                            'public_reference_original': {'exit': 1, 'executed': 5, 'failing_files': ['test/secret-name-test.tsx']},
                            'public_reference_updated': {'exit': 0, 'executed': 7, 'failing_files': []}},
                 'controls': {'job': 'jobs/x', 'nop': {'reward': '0', 'executed': 7, 'passed': 3},
-                             'oracle': {'reward': '1', 'executed': 7, 'passed': 7}}}))
+                             'oracle': {'reward': '1', 'executed': 7, 'passed': 7}}}
+            if record_edit: record_edit(record, commit)
+            (records/(i['fresh']+'.json')).write_text(json.dumps(record))
             return i, hard51.inventory(dest, commit=commit, screen=screen, records=records)
 
     def by(self, inv):
@@ -395,6 +417,67 @@ class InventoryTests(unittest.TestCase):
             (d/'v2/tasks'/i['css']/'solution/gold_patch.diff').write_text(diff('src/a.ts'))
         i, inv = self.run_inventory(tamper=tamper)
         self.assertEqual(self.by(inv)[i['css']]['category'], 'hash-mismatch')
+
+    def test_file_and_working_tree_digest_edited_together_still_fail(self):
+        def tamper(d, i):
+            f = d/'v2/tasks'/i['css']/'solution/gold_patch.diff'
+            old = hashlib.sha256(f.read_bytes()).hexdigest()
+            f.write_text(diff('src/a.ts', 'src/b.ts', 'src/c.ts'))
+            sums = d/'v2/SHA256SUMS'
+            sums.write_text(sums.read_text().replace(old, hashlib.sha256(f.read_bytes()).hexdigest()))
+        i, inv = self.run_inventory(tamper=tamper)
+        self.assertEqual(self.by(inv)[i['css']]['category'], 'hash-mismatch')
+
+    def test_a_task_without_checksum_rows_is_not_clean(self):
+        def drop(v2, i):
+            sums = v2/'SHA256SUMS'
+            sums.write_text(''.join(l+'\n' for l in sums.read_text().splitlines() if i['css'] not in l))
+        i, inv = self.run_inventory(before_commit=drop)
+        row = self.by(inv)[i['css']]
+        self.assertEqual((row['category'], row['hash']['files']), ('hash-mismatch', 0))
+        self.assertGreater(row['hash']['uncovered'], 0)
+
+    def test_a_partly_listed_task_is_not_clean(self):
+        def drop(v2, i):
+            sums = v2/'SHA256SUMS'
+            sums.write_text(''.join(l+'\n' for l in sums.read_text().splitlines() if not (i['css'] in l and 'instruction.md' in l)))
+        i, inv = self.run_inventory(before_commit=drop)
+        row = self.by(inv)[i['css']]
+        self.assertEqual((row['category'], row['hash']['uncovered']), ('hash-mismatch', 1))
+
+    def test_a_verified_but_unparseable_task_is_a_row_not_an_abort(self):
+        def garble(v2, i):
+            (v2/'tasks'/i['css']/'task.toml').write_text('[environment\nbroken')
+            rows = []
+            for f in sorted(v2.rglob('*')):
+                if f.is_file() and f.name != 'SHA256SUMS':
+                    rows.append(f'{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(v2)}')
+            (v2/'SHA256SUMS').write_text('\n'.join(rows)+'\n')
+        i, inv = self.run_inventory(before_commit=garble)
+        self.assertEqual(self.by(inv)[i['css']]['category'], 'unreadable')
+        self.assertEqual(inv['total'], 6)
+
+    def test_a_stale_or_foreign_supported_record_is_not_supported(self):
+        for name, edit in {'image': lambda r, c: r.update(image='ghcr.io/x/y:other'),
+                           'public tests': lambda r, c: r.update(public_tests=['test/other-test.tsx']),
+                           'suite commit': lambda r, c: r.update(suite_commit='0'*40),
+                           'revision': lambda r, c: r.update(revision='abc')}.items():
+            with self.subTest(name):
+                i, inv = self.run_inventory(record_edit=edit)
+                self.assertEqual(self.by(inv)[i['fresh']]['category'], 'preflight-stale')
+
+    def test_an_image_mismatch_is_never_supported_even_with_a_record(self):
+        def retag(v2, i):
+            (v2/'tasks'/i['fresh']/'task.toml').write_text('[environment]\ndocker_image = "ghcr.io/x/y:wrong"\nmemory_mb = 4096\n')
+            rows = []
+            for f in sorted(v2.rglob('*')):
+                if f.is_file() and f.name != 'SHA256SUMS':
+                    rows.append(f'{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(v2)}')
+            (v2/'SHA256SUMS').write_text('\n'.join(rows)+'\n')
+        i, inv = self.run_inventory(before_commit=retag)
+        row = self.by(inv)[i['fresh']]
+        self.assertEqual(row['preflight'], 'supported')
+        self.assertEqual(row['category'], 'image-mismatch')
 
     def test_screen_split_membership_excludes_a_task(self):
         i = self.ids()
@@ -458,3 +541,57 @@ class ObsoleteSnapshotTests(unittest.TestCase):
         with mock.patch.object(tp, 'run', return_value=(1, self.ok)):
             r = tp.run_tests('cid', prof, ['test/a-test.tsx'], 'label')
         self.assertEqual(r, {'exit': 1, 'executed': 57, 'failing_files': [], 'obsolete_snapshots': 3})
+
+
+class PinnedHashTests(unittest.TestCase):
+    """task_preflight.verify_hashes reads SHA256SUMS from the pinned commit and requires full coverage."""
+    def suite(self, tmp, extra=None):
+        root = Path(tmp)/'suite'; v2 = root/'v2'; (v2/'tasks').mkdir(parents=True)
+        task_dir(v2/'tasks', ELEMENT, diff('src/a.ts'), diff('test/a-test.tsx'))
+        files = [f for f in sorted(v2.rglob('*')) if f.is_file()]
+        if extra: files = [f for f in files if not extra(f)]
+        (v2/'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(v2)}\n' for f in files))
+        git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 's')
+        return v2, git(root, 'rev-parse', 'HEAD').strip()
+
+    def check(self, v2, commit):
+        with mock.patch.object(tp, 'SUITE', v2/'tasks'), mock.patch.object(tp, 'SUITE_COMMIT', commit):
+            return tp.verify_hashes(ELEMENT)
+
+    def test_clean_task_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.check(*self.suite(tmp)), 4)
+
+    def test_a_file_and_its_working_tree_digest_edited_together_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            v2, commit = self.suite(tmp)
+            f = v2/'tasks'/ELEMENT/'solution/gold_patch.diff'
+            old = hashlib.sha256(f.read_bytes()).hexdigest()
+            f.write_text(diff('src/b.ts'))
+            (v2/'SHA256SUMS').write_text((v2/'SHA256SUMS').read_text().replace(old, hashlib.sha256(f.read_bytes()).hexdigest()))
+            with self.assertRaisesRegex(tp.Failed, 'Hash mismatch'): self.check(v2, commit)
+
+    def test_an_unlisted_task_file_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            v2, commit = self.suite(tmp, extra=lambda f: f.name == 'instruction.md')
+            with self.assertRaisesRegex(tp.Failed, 'not covered'): self.check(v2, commit)
+
+    def test_a_suite_that_is_not_a_checkout_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            v2 = Path(tmp)/'v2'; (v2/'tasks').mkdir(parents=True)
+            with self.assertRaisesRegex(tp.Failed, 'Cannot read the pinned suite'): self.check(v2, 'a'*40)
+
+
+class SuiteOverrideTests(unittest.TestCase):
+    def test_minsky_evals_suite_moves_every_task_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = 'from agent import profile as p, task_preflight as t; print(p.SUITE); print(t.SUITE)'
+            out = sp.run([sys.executable, '-c', code], cwd=profiles.ROOT, capture_output=True, text=True, check=True,
+                         env={**os.environ, 'MINSKY_EVALS_SUITE': tmp}).stdout.split()
+            self.assertEqual(out, [str(Path(tmp).resolve()/'v2/tasks')]*2)
+
+    def test_harbor_config_takes_an_absolute_path_outside_the_evals_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = SimpleNamespace(compose=[], path=Path(tmp).resolve()/'v2/tasks'/ELEMENT)
+            cfg = json.loads(tp.controls_config(prof, Path(tmp)/'c.yaml').read_text())
+            self.assertEqual(cfg['tasks'], [{'path': str(prof.path)}])

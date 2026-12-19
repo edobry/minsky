@@ -11,11 +11,15 @@ def prepare(d):
     git(d,'init','-q')
     git(d,'add','-f','.')
     git(d,'-c','user.name=Pilot','-c','user.email=pilot@localhost','commit','-qm','Source snapshot')
-def make_patch(d):
+def make_patch(d,allowed=None):
+    """The submission: staged production edits, without test, tool or configuration paths. ALLOWED, when given,
+    is the task profile's editable and asset roots (mt#5461); any other path is dropped as well, so the grader
+    receives exactly the edits the development bridge synced and the profile permits."""
     git(d,'add','-A','--','.')
     paths=git(d,'diff','--cached','HEAD','--name-only','-z','--no-renames').decode().strip('\0').split('\0')
     ignored=re.compile(r'(^|/)(\.claude|\.codex|\.agents|\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\.md$|\.(test|spec)\.',re.I)
     prod=[p for p in paths if p and p != '.pilot-started' and not (os.getenv('HARBOR_DEV')=='1' and (p=='dev' or p.startswith('.bench/'))) and not ignored.search(p)]
+    if allowed is not None:prod=[p for p in prod if '..' not in Path(p).parts and any(p.startswith(r.rstrip('/')+'/') for r in allowed)]
     if any((d/p).is_symlink() for p in prod):raise ValueError('Unexpected symlink in proposed edit')
     if not prod:return b''
     return git(d,'diff','--binary','--cached','--no-renames','HEAD','--',*prod)
@@ -133,11 +137,13 @@ class MacAgent(BaseAgent):
             prompt=instruction.replace('the `/app` directory','the current directory')+"""
 
 Use only the current disposable source checkout. Work independently and edit production sources only. No network, outside files, git history, commits, installations, delegation, or external state changes. The dependency environment and tests are held by the evaluator. Review the source and your edits, then stop. Do not ask for input."""
+            allowed=None
             if os.getenv("HARBOR_DEV")=="1":
                 from agent import profile as profiles, development
                 dev_profile=profiles.load(task)
                 if result.stdout.strip().splitlines()[0]!=dev_profile.revision:raise RuntimeError("Mismatched development checkout")
                 prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
+                allowed=[*dev_profile.editable,*dev_profile.assets]
             base=log/'session'
             revision=result.stdout.strip()
             def settle(row,cancelled):
@@ -182,7 +188,7 @@ Use only the current disposable source checkout. Work independently and edit pro
             except ValueError:
                 settle(row,False)
                 raise
-            patch=await asyncio.to_thread(make_patch,d)
+            patch=await asyncio.to_thread(make_patch,d,allowed)
             (log/'model.patch').write_bytes(patch)
             # An empty patch is a finished session that changed nothing: a scored failure on the unchanged checkout,
             # like every unchanged control. A non-empty one counts as submitted only once it has replayed.
