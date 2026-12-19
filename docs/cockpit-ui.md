@@ -195,6 +195,14 @@ Its purpose is comprehension and observability-in-the-felt-sense: see the system
 structure, watch it breathe, and build an intuitive model of its rhythms over time
 (the design rationale covers the living plant, four timescales and the honest-motion law).
 
+### Reviewer bot status dot
+
+The reviewer bot's dot comes from the reviewer widget's health probe, polled every 15 s by the
+board. **Healthy** and **unhealthy** reflect `health.ok`; an unhealthy reviewer turns the board
+header to degraded, like the MCP server, embeddings and Postgres. **Unknown** means the widget
+could not be read (request failure, degraded widget, malformed response), which is different from
+the reviewer being unreachable.
+
 ### The organs
 
 - **S1 · Operations** — the process line: TASKS → READY → SESSIONS → AGENTS → PR →

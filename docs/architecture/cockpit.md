@@ -333,7 +333,9 @@ Widget ID: `reviewer-bot-status`. Backend: `src/cockpit/widgets/reviewer-bot-sta
 
 **A1 recovery text** follows the endpoint that was actually probed. With the declared endpoint it names the declared platform's remedy (local target: the config's `local.startCommand`; Railway target: "Check Railway logs."). With an `MINSKY_REVIEWER_HEALTH_URL` override, or when the config cannot be read, it is the generic "Check the service's logs.", since the declared platform is not necessarily the one being probed. The remedy is carried in the payload as `remedy` (null while healthy).
 
-**Polling interval:** 30 s (backend) / 30 s (frontend TanStack Query `refetchInterval`).
+**Polling interval:** 30 s (backend) / 30 s (frontend TanStack Query `refetchInterval`) for the card and the home page's substrate band. The Plant Board reads the same endpoint through its own independent 15 s query (`useSystemHealth`, key `["plant-board","system-health"]`), which does not share the card's TanStack cache; only `health.ok` is used there.
+
+**Where the status surfaces:** the home page's substrate band expands the reviewer card when the health probe fails, any anomaly flag is set (including the trend flags), or `db.queryFailureCount > 0`. The Plant Board's reviewer dot shows healthy/unhealthy from `health.ok`, and an unhealthy reviewer turns the header degraded. The dot stays unknown only when the widget response cannot be read (request failed, degraded widget state, or a malformed body); that is distinct from an unreachable reviewer, which is unhealthy.
 
 ## Ask advancement sweep
 
