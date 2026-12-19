@@ -751,14 +751,21 @@ fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) 
             kill_group(pgid);
         }
         let _ = child.kill();
-        let exit_code = child.wait().ok().and_then(|status| status.code());
-        tray_log::event(tray_log::daemon_exit(
-            sup.id.slug(),
-            tray_log::EXIT_CLASS_STOPPED,
-            exit_code,
-            sup.cause,
-            sup.replacing_stale,
-        ));
+        // Record the exit only if the reap confirms it: a failed `wait` has
+        // observed nothing.
+        match child.wait() {
+            Ok(status) => tray_log::event(tray_log::daemon_exit(
+                sup.id.slug(),
+                tray_log::EXIT_CLASS_STOPPED,
+                status.code(),
+                sup.cause,
+                sup.replacing_stale,
+            )),
+            Err(e) => tray_warn!(
+                "{} was killed but its exit could not be observed ({e}); no exit recorded",
+                sup.daemon.labels.display_name
+            ),
+        }
         return match pgid {
             Some(pgid) => StopTarget::SpawnedGroup { pgid },
             None => StopTarget::SpawnedChildOnly {

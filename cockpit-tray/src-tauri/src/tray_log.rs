@@ -199,8 +199,8 @@ pub(crate) fn rfc3339_utc(ts_ms: u64) -> String {
 /// writes its `tray.start` line before the single-instance guard turns it away.
 /// So nothing about the file is cached between writes. Each write checks that
 /// its handle is still the file at `path` (reopening if another process rotated
-/// it away) and reads the size from disk, and rotation happens under an
-/// advisory lock so two processes cannot both rotate.
+/// it away) and reads the size from disk, and the check, any rotation and the
+/// append all happen under one advisory lock shared by every writer.
 pub(crate) struct Sink {
     /// `None` writes nowhere (the unit-test default, so tests never touch the
     /// operator's real log).
@@ -237,9 +237,6 @@ impl Sink {
     }
 
     fn open(&mut self, path: &Path) -> Option<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).ok()?;
-        }
         self.file = Some(
             OpenOptions::new()
                 .create(true)
@@ -261,38 +258,35 @@ impl Sink {
         }
     }
 
-    /// Move the full log aside and start a new one, unless another process got
-    /// there first. Skipped (the line is still written) if the lock cannot be
-    /// taken.
-    fn rotate_if_still_full(&mut self, path: &Path, incoming: u64) {
-        let Ok(lock) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(with_suffix(path, ".lock"))
-        else {
-            return;
-        };
-        if lock.lock().is_err() {
-            return;
-        }
-        // Re-read under the lock: the size that sent us here may describe a
-        // file another process has already rotated away.
-        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        if size > 0 && size + incoming > self.max_bytes {
-            let _ = std::fs::rename(path, with_suffix(path, ".1"));
-        }
-        self.file = None;
-        let _ = self.open(path);
-        // `lock` drops here, releasing it.
-    }
-
     /// Append one line. A failure is dropped: the log must never take the
     /// supervisor down, and the stderr mirror has already been written.
+    ///
+    /// The whole write runs under an advisory lock on `<name>.lock`: checking
+    /// that the handle is current, rotating, and appending. Without that, a
+    /// writer could check its handle, lose the CPU while another process
+    /// rotated, and append to the rotated file. If the lock cannot be taken the
+    /// line is still appended, but the file is never rotated unlocked.
     pub(crate) fn write_line(&mut self, line: &str) {
         let Some(path) = self.path.clone() else {
             return;
         };
-        if !self.handle_is_current(&path) && self.open(&path).is_none() {
+        if let Some(dir) = path.parent() {
+            if std::fs::create_dir_all(dir).is_err() {
+                return;
+            }
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(with_suffix(&path, ".lock"))
+            .ok()
+            .filter(|lock| lock.lock().is_ok());
+        self.write_line_locked(&path, line, lock.is_some());
+        // `lock` drops here, releasing it.
+    }
+
+    fn write_line_locked(&mut self, path: &Path, line: &str, may_rotate: bool) {
+        if !self.handle_is_current(path) && self.open(path).is_none() {
             return;
         }
         let incoming = line.len() as u64 + 1;
@@ -301,8 +295,12 @@ impl Sink {
             .as_ref()
             .and_then(|f| f.metadata().ok())
             .map_or(0, |m| m.len());
-        if size > 0 && size + incoming > self.max_bytes {
-            self.rotate_if_still_full(&path, incoming);
+        if may_rotate && size > 0 && size + incoming > self.max_bytes {
+            let _ = std::fs::rename(path, with_suffix(path, ".1"));
+            self.file = None;
+            if self.open(path).is_none() {
+                return;
+            }
         }
         let Some(file) = self.file.as_mut() else {
             return;
@@ -806,6 +804,49 @@ mod tests {
             std::fs::read_to_string(&rotated).unwrap(),
             "line-0001\nline-0002\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_writers_lose_no_line_and_never_write_to_the_rotated_file() {
+        let dir = scratch_dir("concurrent");
+        let path = dir.join(TRAY_LOG);
+        let rotated = dir.join("tray.log.1");
+        // 4 writers x 50 lines x 10 bytes = 2000 bytes against a 1500-byte
+        // limit: exactly one rotation, so both files together must hold every
+        // line. A writer that appended to the rotated file after the rename
+        // would push it past the limit it was rotated at.
+        const WRITERS: usize = 4;
+        const LINES: usize = 50;
+        const LIMIT: u64 = 1500;
+        let handles: Vec<_> = (0..WRITERS)
+            .map(|w| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut sink = Sink::at(Some(path), LIMIT);
+                    for n in 0..LINES {
+                        sink.write_line(&format!("w{w}-n{n:05}"));
+                        std::thread::yield_now();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let old = std::fs::read_to_string(&rotated).unwrap();
+        let live = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            old.len() as u64,
+            LIMIT,
+            "nothing was appended after rotation"
+        );
+        let mut lines: Vec<&str> = old.lines().chain(live.lines()).collect();
+        assert_eq!(lines.len(), WRITERS * LINES);
+        assert!(lines.iter().all(|l| l.len() == 9), "no torn lines");
+        lines.sort_unstable();
+        lines.dedup();
+        assert_eq!(lines.len(), WRITERS * LINES, "every line exactly once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -446,8 +446,8 @@ Limits of the record:
 At 5 MiB the file is renamed to `tray.log.1`, replacing the previous one, and a new `tray.log` is
 started. To read a full time window, read `tray.log.1` and then `tray.log`. A second tray process
 (a relaunch the single-instance guard turns away still writes its `tray.start` line) shares the
-file safely: rotation is serialized through `tray.log.lock`, and each writer reopens the file if
-another one rotated it.
+file safely: every write (the check, any rotation and the append) runs under an advisory lock on
+`tray.log.lock`, and each writer reopens the file if another one rotated it.
 
 ## Testing
 
