@@ -2,11 +2,75 @@
  * Session PR List Subcommand
  */
 
-import { MinskyError, getErrorMessage } from "../../errors/index";
+import { MinskyError, getErrorMessage, getLoggableErrorSummary } from "../../errors/index";
+import { log } from "@minsky/shared/logger";
 import type { SessionProviderInterface } from "../types";
+import {
+  lookUpTaskPullRequestWithoutSession,
+  type SessionFreePrLookupDeps,
+} from "./task-pull-request-lookup";
 
-export interface SessionPrListDependencies {
+export interface SessionPrListDependencies extends SessionFreePrLookupDeps {
   sessionDB: SessionProviderInterface;
+}
+
+/** One row of the `session pr list` result. */
+export interface SessionPrListEntry {
+  /**
+   * Absent when no session record backs this row (mt#5438): a `task` filter
+   * matched no session, and the PR was found through the event record or its
+   * head branch. Never invented.
+   */
+  sessionId?: string;
+  taskId?: string;
+  prNumber?: number | string;
+  status: string;
+  title: string;
+  url?: string;
+  updatedAt?: string;
+  branch?: string;
+  backendType?: string;
+}
+
+/**
+ * The row for a task that has a PR but no session record (mt#5438).
+ *
+ * Without this a `task` filter on a merged task returned an empty list, and an
+ * empty success reads as "this task has no pull request". Returns `null` when
+ * no PR was found, and also when the lookup itself fails: a list never throws
+ * because one row could not be established, it only omits it.
+ */
+async function findSessionFreeEntry(
+  params: { task: string; repo?: string },
+  deps: SessionFreePrLookupDeps
+): Promise<SessionPrListEntry | null> {
+  try {
+    const { taskId, result } = await lookUpTaskPullRequestWithoutSession(params, deps);
+    if (!result.found) {
+      log.debug("session pr list: no session and no pull request found for task", {
+        taskId,
+        checked: result.checked,
+      });
+      return null;
+    }
+    const found = result.pullRequest;
+    return {
+      taskId,
+      prNumber: found.number,
+      status: found.status,
+      title: found.title,
+      url: found.url,
+      updatedAt: found.updatedAt,
+      branch: found.branch,
+      backendType: "github",
+    };
+  } catch (error) {
+    log.debug("session pr list: session-free lookup failed", {
+      task: params.task,
+      error: getLoggableErrorSummary(error),
+    });
+    return null;
+  }
 }
 
 /**
@@ -27,17 +91,7 @@ export async function sessionPrList(
   },
   deps: SessionPrListDependencies
 ): Promise<{
-  pullRequests: Array<{
-    sessionId: string;
-    taskId?: string;
-    prNumber?: number | string;
-    status: string;
-    title: string;
-    url?: string;
-    updatedAt?: string;
-    branch?: string;
-    backendType?: string;
-  }>;
+  pullRequests: SessionPrListEntry[];
 }> {
   const { sessionDB } = deps;
 
@@ -96,17 +150,19 @@ export async function sessionPrList(
     );
 
     // Filter out sessions without PRs
-    const pullRequests = pullRequestResults.filter((pr) => pr !== null) as Array<{
-      sessionId: string;
-      taskId?: string;
-      prNumber?: number | string;
-      status: string;
-      title: string;
-      url?: string;
-      updatedAt?: string;
-      branch?: string;
-      backendType?: string;
-    }>;
+    const pullRequests = pullRequestResults.filter((pr) => pr !== null) as SessionPrListEntry[];
+
+    // mt#5438: a task filter that matched NO session is the post-merge case —
+    // the session record is gone but the PR is not. Only then, and only when
+    // the caller did not also pin a session, look the PR up without one. A
+    // task that still has a session keeps exactly the behavior above.
+    if (params.task && !params.session && candidateSessions.length === 0) {
+      const sessionFree = await findSessionFreeEntry(
+        { task: params.task, repo: params.repo },
+        deps
+      );
+      if (sessionFree) pullRequests.push(sessionFree);
+    }
 
     // Use shared utilities for filters
     const {

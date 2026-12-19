@@ -5,6 +5,42 @@
 
 import type { CommandExecutionContext } from "../../command-registry";
 import type { SessionCommandDependencies } from "./types";
+import { trySqlDatabase } from "../resolve-sql-database";
+import type { RecordedTaskPullRequest } from "@minsky/domain/session/commands/task-pull-request-lookup";
+
+/** What a PR read prints for the session of a pull request that has none. */
+export const NO_SESSION_LABEL = "none (no session record; cleaned up after merge)";
+
+/**
+ * Build the event-record reader the session-free PR lookup takes.
+ *
+ * `session pr get` and `session pr list` fall back to the event record when a
+ * task has no session. The domain code takes that read as a function, because
+ * only the adapter can reach the database: it lives in the execution context's
+ * DI container.
+ *
+ * The returned function THROWS when no SQL connection is available instead of
+ * returning `undefined`. `undefined` means "the event record was read and holds
+ * no pull request for this task"; no connection means the record was never
+ * read, and the lookup reports those two differently.
+ */
+export function createRecordedPrReader(
+  context: Pick<CommandExecutionContext, "container">
+): (taskId: string) => Promise<RecordedTaskPullRequest | undefined> {
+  return async (taskId) => {
+    const db = await trySqlDatabase(
+      context.container,
+      "session pr: could not resolve the database for the event record"
+    );
+    if (!db) {
+      throw new Error("no SQL database connection");
+    }
+    const { findRecordedPrForTask } = await import(
+      "@minsky/domain/session/commands/task-pull-request-lookup"
+    );
+    return findRecordedPrForTask(db, taskId);
+  };
+}
 
 /**
  * Resolves the directory a PR subcommand should run git operations in.
