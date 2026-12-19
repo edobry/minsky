@@ -397,6 +397,8 @@ deployment:
   `RAILWAY_SERVICE_ID` variable is matched against each candidate's declared `railway.serviceId`.
 - If neither resolves, the error lists every candidate service name — see
   [Deployment Platforms](./deployment-platforms.md#service-resolution).
+  `deployment_status` does not error in that case: it returns every declared service's
+  status, which is also what `all: true` asks for.
 
 ## Observability (Braintrust)
 

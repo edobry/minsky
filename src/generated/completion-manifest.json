@@ -7632,12 +7632,16 @@
         },
         {
           "name": "status",
-          "description": "Read-only snapshot of the latest deployment for the configured service. Does not block. Platform-neutral.",
+          "description": "Read-only snapshot of the latest deployment for the configured service. Does not block. Platform-neutral. With `all: true`, or with no `service` when several are declared and none is the default, returns every service as { services: [...] } instead of one record.",
           "options": [
             {
               "flags": ["--service"],
-              "description": "Service name (matches services/<name>/deploy.config.ts). Optional when the project has exactly one declared service, a 'deployment.defaultService' config key is set, or the tool is running inside the target Railway service (RAILWAY_SERVICE_ID match). Otherwise required — the resulting error lists every candidate.",
+              "description": "Service name (matches services/<name>/deploy.config.ts). When omitted, the usual resolution applies: the only declared service, the 'deployment.defaultService' config key, or a RAILWAY_SERVICE_ID match. If none of those picks one service, this command returns every declared service's status instead of failing (the same shape as `all`).",
               "takesValue": true
+            },
+            {
+              "flags": ["--all"],
+              "description": "Return the latest deployment of EVERY declared service as { services: [{ service, record } | { service, error }] }. A service that fails to report does not fail the call: its entry carries `error` and the others are still returned. Cannot be combined with `service`."
             }
           ],
           "commandId": "deployment.status"

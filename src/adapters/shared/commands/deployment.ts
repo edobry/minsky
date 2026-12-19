@@ -12,14 +12,22 @@
  * unambiguous-inference step (RAILWAY_SERVICE_ID match) and, finally, an
  * error that lists every candidate service name.
  *
+ * mt#5439: `deployment_status` alone does not end in that error. When nothing
+ * picks one service it reports every declared service, and `all: true` asks
+ * for that outright. The two commands that act on ONE deployment keep the
+ * error. See `readDeploymentStatus`.
+ *
  * Tracking task: mt#1730.
  */
 
 import { z } from "zod";
 
 import {
+  AmbiguousDeploymentServiceError,
+  listServicesWithDeployConfig,
   resolveAdapter,
   resolveDeploymentConfig,
+  type DeploymentConfig,
   type DeploymentRecord,
   type DeploymentWaitResult,
   assessBuildIdentityForPlatform,
@@ -36,7 +44,7 @@ import {
 } from "../command-registry";
 import { log } from "@minsky/shared/logger";
 import { emitSystemEventBestEffort } from "./system-event-emit";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Configured default service (mt#2821)
@@ -166,8 +174,127 @@ const deploymentWaitParams = {
 };
 
 const deploymentStatusParams = {
-  service: serviceParam,
+  service: {
+    ...serviceParam,
+    description:
+      "Service name (matches services/<name>/deploy.config.ts). When omitted, the usual " +
+      "resolution applies: the only declared service, the 'deployment.defaultService' config " +
+      "key, or a RAILWAY_SERVICE_ID match. If none of those picks one service, this command " +
+      "returns every declared service's status instead of failing (the same shape as `all`).",
+  },
+  all: {
+    schema: z.boolean().optional(),
+    description:
+      "Return the latest deployment of EVERY declared service as " +
+      "{ services: [{ service, record } | { service, error }] }. A service that fails to " +
+      "report does not fail the call: its entry carries `error` and the others are still " +
+      "returned. Cannot be combined with `service`.",
+    required: false,
+    defaultValue: false,
+  },
 };
+
+// ---------------------------------------------------------------------------
+// deployment.status across services (mt#5439)
+// ---------------------------------------------------------------------------
+
+/** One service's line in a multi-service status read: a record, or why there is none. */
+export type DeploymentStatusEntry =
+  | { service: string; record: DeploymentRecord }
+  | { service: string; error: string };
+
+/** The result of `deployment.status` when it reports every declared service. */
+export interface DeploymentStatusAllResult {
+  services: DeploymentStatusEntry[];
+}
+
+/**
+ * IO seams for {@link readDeploymentStatus}. The DECISION — one record, every
+ * service, or a per-service error — is what the unit tests exercise, so the
+ * filesystem scan, the config load and the platform call are handed in rather
+ * than reached for (ADR-036).
+ */
+export interface DeploymentStatusDeps {
+  /** Every service that declares a `deploy.config.ts`. */
+  listServices: () => string[];
+  /** `resolveDeploymentConfig`, already bound to its options. */
+  resolveConfig: (
+    service: string | undefined
+  ) => Promise<{ service: string; config: DeploymentConfig }>;
+  /** The platform adapter's latest-deployment read for one resolved config. */
+  getStatus: (config: DeploymentConfig) => Promise<DeploymentRecord>;
+}
+
+/**
+ * Reject `service` together with `all` (mt#5439). ADR-004 `validate()` phase:
+ * the two ask for different result shapes, so the combination has no answer.
+ *
+ * @throws {ValidationError} when both are supplied
+ */
+export function assertDeploymentStatusParams(params: { service?: string; all?: boolean }): void {
+  if (params.all && params.service) {
+    throw new ValidationError(
+      "deployment.status: pass either `service` (one record) or `all: true` (every service), " +
+        "not both."
+    );
+  }
+}
+
+async function readEveryDeploymentStatus(
+  services: string[],
+  deps: DeploymentStatusDeps
+): Promise<DeploymentStatusAllResult> {
+  const entries = await Promise.all(
+    services.map(async (service): Promise<DeploymentStatusEntry> => {
+      try {
+        const { config } = await deps.resolveConfig(service);
+        return { service, record: await deps.getStatus(config) };
+      } catch (error) {
+        // One service that cannot report (missing credentials, a platform
+        // error, a broken config) must not hide the others — that is the whole
+        // point of asking for all of them. The reason travels with the entry.
+        return { service, error: error instanceof Error ? error.message : String(error) };
+      }
+    })
+  );
+  return { services: entries };
+}
+
+/**
+ * The `deployment.status` decision (mt#5439).
+ *
+ * - `all: true` → every declared service, one entry each.
+ * - otherwise → the single record for the explicit or resolved service, exactly
+ *   as before.
+ * - EXCEPT when no service was named and resolution is ambiguous. That used to
+ *   throw `AmbiguousDeploymentServiceError`. For a read-only snapshot the
+ *   refusal was the wrong default: the caller is asking what is deployed where,
+ *   and had to fail once to learn the service names, then call once per
+ *   service. It now answers with every service.
+ *
+ * Only this command behaves that way. `deployment.wait-for-latest` and
+ * `deployment.logs` act on ONE deployment, so for them an ambiguous target
+ * stays an error.
+ */
+export async function readDeploymentStatus(
+  params: { service?: string; all?: boolean },
+  deps: DeploymentStatusDeps
+): Promise<DeploymentRecord | DeploymentStatusAllResult> {
+  if (params.all) {
+    return readEveryDeploymentStatus(deps.listServices(), deps);
+  }
+
+  let resolved: { service: string; config: DeploymentConfig };
+  try {
+    resolved = await deps.resolveConfig(params.service);
+  } catch (error) {
+    if (!params.service && error instanceof AmbiguousDeploymentServiceError) {
+      return readEveryDeploymentStatus(error.availableServices, deps);
+    }
+    throw error;
+  }
+  return deps.getStatus(resolved.config);
+}
 
 const deploymentLogsParams = {
   deploymentId: {
@@ -341,17 +468,31 @@ export function registerDeploymentCommands(): void {
       name: "status",
       description:
         "Read-only snapshot of the latest deployment for the configured service. " +
-        "Does not block. Platform-neutral.",
+        "Does not block. Platform-neutral. With `all: true`, or with no `service` when " +
+        "several are declared and none is the default, returns every service as " +
+        "{ services: [...] } instead of one record.",
       requiresSetup: false,
       parameters: deploymentStatusParams,
-      execute: async (params): Promise<DeploymentRecord> => {
-        const { config } = await resolveDeploymentConfig(
-          params.service as string | undefined,
-          undefined,
-          { configuredDefaultService: await readConfiguredDefaultDeploymentService() }
+      validate: async (params) => {
+        assertDeploymentStatusParams({
+          service: params.service as string | undefined,
+          all: params.all as boolean | undefined,
+        });
+      },
+      execute: async (params): Promise<DeploymentRecord | DeploymentStatusAllResult> => {
+        const configuredDefaultService = await readConfiguredDefaultDeploymentService();
+        return readDeploymentStatus(
+          {
+            service: params.service as string | undefined,
+            all: params.all as boolean | undefined,
+          },
+          {
+            listServices: () => listServicesWithDeployConfig(),
+            resolveConfig: (service) =>
+              resolveDeploymentConfig(service, undefined, { configuredDefaultService }),
+            getStatus: (config) => resolveAdapter(config).getLatestDeploymentStatus(),
+          }
         );
-        const adapter = resolveAdapter(config);
-        return adapter.getLatestDeploymentStatus();
       },
     })
   );
