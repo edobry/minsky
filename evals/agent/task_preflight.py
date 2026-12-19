@@ -268,19 +268,32 @@ def harbor_env():
     env.update(DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(ROOT))
     return env
 
-def run_controls(profile:Profile, run=sp.run, lock=None):
-    """`run` launches Harbor; tests pass a recorder to observe the environment it gets.
+CONTROL_TRIALS = 2   # nop and oracle, run at once: controls_config's n_concurrent_trials
 
-    The Harbor job holds this Docker daemon's launch lock (mt#5461), the same lock pilot/matrix.py and
-    ./dev-pilot take, so a preflight's nop and oracle containers never share the host with a running
-    screen or matrix job. If another job holds it, this raises capacity.CapacityError at once instead of
-    waiting: preflight records the task as deferred and the caller retries once the host is free."""
+def controls_reservation(profile:Profile, job:str, **reserve):
+    """Docker memory for the controls job (mt#5469): its two trials' task containers at Harbor's limit.
+
+    Harbor creates those containers outside the admission lock, so the job reserves them first, beside
+    whatever else this Docker daemon runs; they use no provider session. A reservation that does not fit
+    raises capacity.CapacityError at once: preflight records the task as deferred and the caller retries."""
+    from agent.profile import task_memory_mb
+    mb = CONTROL_TRIALS * capacity.trial_demand(0, task_memory_mb(profile.task))
+    return capacity.reserve(capacity.fixed(mb), 'preflight', job, job_dir=ROOT/'jobs'/job, **reserve)
+
+def run_controls(profile:Profile, run=sp.run, lock=None):
+    """`run` launches Harbor; tests pass a recorder to observe the environment it gets, and `lock` a
+    stand-in for the reservation (controls_reservation) the Harbor job runs under."""
     stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
     job = f'preflight-{profile.repository}-{hashlib.sha256(profile.task.encode()).hexdigest()[:8]}-{stamp}'
     (ROOT/'jobs').mkdir(exist_ok=True)
     cfg = controls_config(profile, ROOT/'jobs'/f'{job}.yaml')   # holds machine paths; jobs/ is not committed
-    with (lock or capacity.launch_lock)():
-        p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
+    with (lock or (lambda: controls_reservation(profile, job)))() as reservation:
+        # Harbor inherits the reservation's locks, so an orphaned controls job keeps its memory reserved.
+        fds = capacity.inherited_fds(reservation) if isinstance(reservation, capacity.Reservation) else ()
+        p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200,
+                **({'pass_fds': fds} if fds else {}))
+    if isinstance(reservation, capacity.Reservation):   # beside the job, in uncommitted jobs/, never in the record
+        capacity.write_record(ROOT/'jobs'/f'{job}.capacity.json', reservation, harbor_exit=p.returncode)
     (ROOT/'jobs'/f'{job}.log').write_bytes(p.stdout)
     jobdir = ROOT/'jobs'/job
     if not (jobdir/'result.json').is_file(): raise Failed(f'Harbor produced no result (exit {p.returncode})')
@@ -313,7 +326,8 @@ def preflight(task, skip_controls=False):
         record['status'] = 'supported' if not skip_controls else 'unverified'
         if skip_controls: record['reasons'] = ['Harbor controls skipped']
     except capacity.CapacityError as exc:
-        # The host was busy (another Harbor job, or no memory for the development container). That says
+        # The host was busy (a launcher from before mt#5469 holding it, or no memory for the development
+        # container or the controls beside what other launchers reserved). That says
         # nothing about the task, so an existing record is left as it was and a new one says deferred.
         record['status'] = 'deferred'
         record['reasons'] = [f'Docker host busy, retry later: {exc}'[:500]]

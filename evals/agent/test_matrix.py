@@ -59,8 +59,8 @@ class Launches:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, path, job, env):
-        self.calls.append(dict(config=json.loads(Path(path).read_text()), job=job, env=env))
+    def __call__(self, path, job, env, **kw):
+        self.calls.append(dict(config=json.loads(Path(path).read_text()), job=job, env=env, pass_fds=kw.get('pass_fds')))
         return 0
 
 
@@ -86,8 +86,9 @@ class Matrix(unittest.TestCase):
     def setUp(self):
         self.fx = Fixtures(self)
         self.jobs = self.fx.tmp/'jobs'
+        self.ledger = _capacity.Ledger(self.fx.tmp/'ledger')  # never this machine's lock directory
 
-    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None, memory=None, host_lock=None):
+    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None, memory=None, sleep=None):
         out = io.StringIO()
         launch = launch or Launches()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -95,13 +96,13 @@ class Matrix(unittest.TestCase):
             rc = matrix.main(['--provider', provider, *PLAN, '--job-name', name, *extra],
                              evidence=evidence or self.fx.evidence(), launch=launch, subscription=subscription,
                              jobs_dir=self.jobs, out=self.fx.tmp/'matrix', memory=memory or memory_of(ROOMY),
-                             host_lock=host_lock or functools.partial(_capacity.launch_lock, self.fx.tmp/'launch.lock', self.fx.tmp/'capacity.lock'))
+                             ledger=self.ledger, sleep=sleep or (lambda s: self.fail('waited without --wait-s')))
         return rc, json.loads(out.getvalue()), launch
 
     def finish(self, launch, planned):
         """Harbor's record of a finished job, as matrix.finished reads it."""
-        def run(path, job, env):
-            launch(path, job, env)
+        def run(path, job, env, **kw):
+            launch(path, job, env, **kw)
             (self.jobs/job).mkdir(parents=True)
             (self.jobs/job/'result.json').write_text(json.dumps(dict(finished_at=stamp(), n_total_trials=planned)))
             return 0
@@ -172,7 +173,8 @@ class Matrix(unittest.TestCase):
             (home/'.claude.json').write_text(json.dumps(dict(oauthAccount=dict(hasExtraUsageEnabled=extra))))
             with mock.patch.object(matrix, 'run', side_effect=lambda args, **kw: max_plan if args[0] == 'claude' else idle):
                 rc, out, launch = self.main(provider, '--execute',
-                                            subscription=lambda p: matrix.preflight(p, env=env, home=home))
+                                            subscription=lambda p: matrix.preflight(p, env=env, home=home,
+                                                                                    unmanaged=lambda: []))
             self.assertEqual(rc, 1)
             self.assertTrue(any(expect in r for r in out['preflight_blockers']['global']), out['preflight_blockers'])
             self.assertEqual(launch.calls, [])
@@ -200,7 +202,7 @@ class Matrix(unittest.TestCase):
         def harness():
             return ['report is 25h old'] if state['expired'] else []
         fresh.harness = harness
-        def first(path, job, env):
+        def first(path, job, env, **kw):
             self.finish(launch, 24)(path, job, env)
             state['expired'] = True  # the evidence ages out while the first job runs
             return 0
@@ -302,19 +304,90 @@ class Matrix(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(len(launch.calls), 1)  # the second job is refused, not overcommitted
 
-    def test_a_second_launcher_on_the_same_host_launches_nothing(self):
-        """Review finding (R2): two matrices seeing the same empty VM cannot both spend it."""
-        from agent import capacity
-        lock = self.fx.tmp/'launch.lock'
-        held = functools.partial(capacity.launch_lock, lock, self.fx.tmp/'capacity.lock')
+    def test_a_launcher_from_before_mt5469_holding_the_host_launches_nothing(self):
+        """Review finding (R2), kept for the live exclusive screen: a new matrix never joins an old exclusive job."""
+        held = functools.partial(_capacity.launch_lock, self.ledger.launch, self.ledger.admission)
         launch = Launches()
         with held():
-            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24), host_lock=held)
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
         self.assertEqual(rc, 1)
         self.assertEqual(launch.calls, [])
-        rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24), host_lock=held)
+        rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
         self.assertEqual(rc, 0, out['preflight_blockers'])
         self.assertEqual(len(launch.calls), 2)
+
+    def test_a_job_runs_beside_another_reservation_that_leaves_room_and_records_it(self):
+        """mt#5469 AT: two launchers overlap when the budget holds both; each job's record names the other."""
+        launch = Launches()
+        with _capacity.reserve(_capacity.fixed(20000), 'preflight', 'pf-x', ledger=self.ledger,
+                               observe=lambda **k: ROOMY):
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(len(launch.calls), 2)
+        for j in out['jobs']:
+            record = json.loads((self.fx.tmp/'matrix'/f"{j['job']}.capacity.json").read_text())
+            self.assertEqual([r['label'] for r in record['concurrent']], ['pf-x'])
+            self.assertEqual(record['harbor_exit'], 0)
+        self.assertEqual(list(self.ledger.reservations.glob('*.json')), [])
+
+    def test_a_reservation_that_fills_the_host_lowers_or_refuses_later_jobs(self):
+        """mt#5469 AT: an oversized or racing launch is sized under the lock and never overcommits."""
+        launch = Launches()
+        # 64000 - 1024 - 52000 leaves 10976 MiB: one Element trial (6144) or two NodeBB trials (4096).
+        with _capacity.reserve(_capacity.fixed(52000), 'matrix', 'other', ledger=self.ledger,
+                               observe=lambda **k: ROOMY):
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(sorted(c['config']['n_concurrent_trials'] for c in launch.calls), [1, 2])
+        launch = Launches()
+        with _capacity.reserve(_capacity.fixed(60000), 'matrix', 'other', ledger=self.ledger,
+                               observe=lambda **k: ROOMY):
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+        self.assertEqual(rc, 1)
+        self.assertEqual(launch.calls, [])
+
+    def test_wait_s_lets_a_job_start_when_the_host_is_full_at_planning(self):
+        """R1: --execute --wait-s waits for another reservation to release instead of refusing at planning."""
+        launch = Launches()
+        blocker = contextlib.ExitStack()
+        blocker.enter_context(_capacity.reserve(_capacity.fixed(60000), 'matrix', 'other', ledger=self.ledger,
+                                                observe=lambda **k: ROOMY))
+        waited = []
+        def sleep(s):
+            waited.append(s)
+            blocker.close()  # the other job finishes while this one waits
+        rc, out, _ = self.main('claude', '--execute', '--wait-s', '60', launch=self.finish(launch, 24), sleep=sleep)
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(len(waited), 1)
+        self.assertTrue(all('waits_for_capacity' in j['memory'] for j in out['jobs']))
+        self.assertEqual([c['config']['n_concurrent_trials'] for c in launch.calls], [4, 4])
+        self.assertTrue(all(len(c['pass_fds']) == 2 for c in launch.calls))  # Harbor holds the reservation
+        # Without --wait-s, a full host still refuses before any session.
+        blocker = contextlib.ExitStack()
+        blocker.enter_context(_capacity.reserve(_capacity.fixed(60000), 'matrix', 'other', ledger=self.ledger,
+                                                observe=lambda **k: ROOMY))
+        with blocker:
+            launch = Launches()
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+            self.assertEqual(rc, 1)
+            self.assertEqual(launch.calls, [])
+
+    def test_provider_sessions_reserved_elsewhere_lower_this_job(self):
+        launch = Launches()
+        with _capacity.reserve(_capacity.fixed(1000, {'claude': 3}), 'dev-pilot', 'dp', ledger=self.ledger,
+                               observe=lambda **k: ROOMY):
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+            self.assertEqual(rc, 0, out['preflight_blockers'])
+            self.assertEqual({c['config']['n_concurrent_trials'] for c in launch.calls}, {1})
+            launch = Launches()
+            rc, out, _ = self.main('codex', '--execute', launch=self.finish(launch, 24))  # codex is not held
+            self.assertEqual({c['config']['n_concurrent_trials'] for c in launch.calls}, {4})
+
+    def test_harbor_outside_any_reservation_refuses(self):
+        problems = matrix.preflight('codex', env={}, home=self.fx.tmp, unmanaged=lambda: [4242])
+        self.assertTrue(any('1 Harbor process(es) run outside any capacity reservation' in p for p in problems))
+        problems = matrix.preflight('codex', env={}, home=self.fx.tmp, unmanaged=lambda: [])
+        self.assertFalse(any('Harbor process' in p for p in problems))
 
     def test_job_name_must_carry_the_execution_mode(self):
         for extra in (['--job-name', 'matrix-x'], ['--source-only', '--job-name', 'dev-x']):
@@ -330,6 +403,37 @@ class ClientEnvironment(unittest.TestCase):
 
     def test_source_only_client_gets_no_development_task(self):
         self.assertNotIn('HARBOR_DEV_TASK', adapter.child_environment(ELEMENT, base=dict(PATH='/bin')))
+
+    def test_development_protocol_comes_from_this_checkout_only(self):
+        from agent.development import PROTOCOL
+        env = adapter.child_environment(ELEMENT, base=dict(HARBOR_DEV='1', HARBOR_DEV_PROTOCOL='stale', PATH='/bin'))
+        self.assertEqual(env['HARBOR_DEV_PROTOCOL'], PROTOCOL)
+        self.assertNotIn('HARBOR_DEV_PROTOCOL', adapter.child_environment(ELEMENT, base=dict(HARBOR_DEV_PROTOCOL='x', PATH='/bin')))
+
+    def test_every_approved_task_prompt_hides_its_grading_tests(self):
+        # The adapter's own composition over every supported preflight record: the arms and providers share
+        # task_prompt(), so one prompt per task is what each of them receives.
+        from agent import offline, profile as profiles
+        issue = 'Fix the reported bug in the current checkout.'
+        records = [r for r in profiles.RECORDS.glob('*.json') if json.loads(r.read_text()).get('status') == 'supported']
+        self.assertTrue(records)
+        for r in records:
+            p = profiles.Profile(**{k: v for k, v in json.loads(r.read_text()).items() if k in profiles.Profile.__dataclass_fields__})
+            with self.subTest(p.task):
+                text = adapter.task_prompt(issue, p)
+                self.assertIn('./dev check', text)
+                self.assertEqual(offline.grading_tests_in_prompt(p, text), [])
+                self.assertNotIn('held by the evaluator', text)
+        self.assertIn('held by the evaluator', adapter.task_prompt(issue))
+
+    def test_offline_client_reports_grading_tests_in_the_harness_instructions(self):
+        from types import SimpleNamespace
+        from agent import offline
+        p = SimpleNamespace(public_tests=['test/a-test.js'], hidden_tests=['test/b-test.js'])
+        issue = 'Fix the bug test/a-test.js exposes.\n\n'
+        self.assertEqual(offline.grading_tests_in_prompt(p, issue + offline.HARNESS_INSTRUCTIONS + ' Run ./dev check.'), [])
+        self.assertEqual(offline.grading_tests_in_prompt(p, issue + offline.HARNESS_INSTRUCTIONS + ' Run ./dev test test/b-test.js.'),
+                         ['test/b-test.js'])
 
     def test_offline_agent_names_its_provider_and_checks_its_own_outcome(self):
         from agent import offline
@@ -347,14 +451,17 @@ if __name__ == '__main__':
 
 class OfflineVerification(unittest.TestCase):
     """agent/verify_matrix_launch.inspect over trial records shaped like Harbor's."""
-    def trial(self, root, name='t1', dev_rc=0, bridge_rc=0, reward=0.0, model='offline', log=None, tests=3, oom_kill=0, docker=True):
+    def trial(self, root, name='t1', dev_rc=0, bridge_rc=0, reward=0.0, model='offline', log=None, tests=3, oom_kill=0, docker=True,
+              protocol=None, leaked=None):
         from agent import verify_matrix_launch as v
         d = root/name
         (d/'agent').mkdir(parents=True); (d/'verifier').mkdir()
         (d/'result.json').write_text(json.dumps(dict(task_name=f'swebench-pro/{NODEBB}', verifier_result=dict(rewards=dict(reward=reward)))))
         (d/'agent/session.metrics').write_text(json.dumps(dict(arm='stock', environment=dict(
-            harbor_dev='1', task=NODEBB, model=model, effort=v.EFFORT, frozen_dir=True, development_prompt=True),
-            dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]))))
+            harbor_dev='1', task=NODEBB, model=model, effort=v.EFFORT, frozen_dir=True, development_prompt=True,
+            dev_protocol=protocol if protocol is not None else v.PROTOCOL),
+            dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]),
+            **({} if leaked == 'absent' else dict(grading_tests_in_prompt=leaked or [])))))
         (d/'verifier/output.json').write_text(json.dumps(dict(tests=[{}]*tests)))
         if docker:
             mem = {} if oom_kill is None else dict(oom_kill=oom_kill, peak_bytes=3 << 30, limit_bytes=5 << 30)
@@ -370,6 +477,7 @@ class OfflineVerification(unittest.TestCase):
 
     def test_failed_check_wrong_settings_or_bogus_grading_fail(self):
         cases = (dict(dev_rc=1), dict(bridge_rc=2), dict(model='haiku'), dict(reward=1.0), dict(tests=0),
+                 dict(protocol=''), dict(protocol='guided'), dict(leaked=['test/groups.js']), dict(leaked='absent'),  # mt#5470
                  dict(oom_kill=1), dict(docker=False), dict(oom_kill=None),  # unreadable counters are not zero kills
                  dict(log='Required tests: 9\nRequired tests that passed: 9\nRESULT: PASSED\n'), dict(log=''))
         for case in cases:

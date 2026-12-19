@@ -96,6 +96,8 @@ def instance(profile:Profile, revision=None, memory=None, trial=None):
     # mt#5445: admit the container only if its limit fits beside what Docker already holds, so parallel
     # trials (and any other process starting development containers) cannot overcommit the VM.
     labels=['--label',capacity.LABEL]+(['--label',f'{capacity.TRIAL_LABEL}={trial}'] if trial else [])
+    if capacity.current_reservation():   # mt#5469: started under a reservation, so charged to it, not beside it
+        labels+=['--label',f'{capacity.RESERVATION_LABEL}={capacity.current_reservation()}']
     with capacity.admitted(memory,capacity.admission_lock_path(),trial=trial):
         # No --rm: if the OOM killer takes the whole container, its exit state must survive for Bridge.cgroup to read.
         cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True,timeout=120).strip()
@@ -234,9 +236,15 @@ class Bridge:
             self.end.set()
             runner.join(310)
 
+# The development prompt's protocol (mt#5470), recorded on every development trial and in its harness
+# fingerprint. 'unguided-1' names no test file: the agent chooses which tests to run from the public
+# checkout and the issue. Development trials recorded without a protocol ran the earlier guided prompt,
+# which told the agent to run the existing test files the private grading patch modifies.
+PROTOCOL='unguided-1'
+
 def prompt(profile:Profile):
-    """Development instructions given to every arm for this task."""
-    tests=' and '.join('./dev test '+t for t in profile.public_tests)
+    """Development instructions given to every arm for this task. Nothing in them derives from the grading
+    patch: profile.public_tests stays a private preflight control and is never shown to the agent."""
     check={'typescript':'project TypeScript','javascript':'ESLint over the editable sources',
            'python':'a Python syntax check over the editable sources'}[profile.language]
     dep=', ./dev dep node_modules/pkg/package.json' if profile.language in ('typescript','javascript') else ''
@@ -245,5 +253,5 @@ def prompt(profile:Profile):
             f"From the checkout root use ./dev check ({check}; reports diagnostics beyond {n} recorded baseline line(s)), "
             f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>. "
             f"Your {', '.join(synced(profile))} edits sync automatically. Use these commands one at a time, directly, without wrappers or redirects. "
-            f"After editing, run ./dev check and {tests} and review the results before finishing. "
+            "After editing, run ./dev check and the tests you judge relevant, and review the results before finishing. "
             "Allow up to 300 seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")

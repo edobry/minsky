@@ -160,6 +160,18 @@ class Fingerprints(unittest.TestCase):
         # command quotes them and how JSON escapes them.
         return Trial(self.stack, 'job-a', 'trial-1'), Trial(self.stack, 'jöb b', 'trial 7', 'src dïr')
 
+    def test_development_protocol_is_recorded_and_fingerprinted(self):
+        # mt#5470: a frozen run pins one fingerprint, so a trial under another prompt protocol refuses to pool.
+        t = Trial(self.stack, 'job-a', 'trial-1')
+        os.environ['HARBOR_DEV_PROTOCOL'] = 'unguided-1'
+        first = fingerprint('claude', t)
+        self.assertEqual(client.RECORD['harness_fingerprint']['parts']['dev_protocol'], 'unguided-1')
+        self.assertEqual(client.metrics({})['dev_protocol'], 'unguided-1')
+        os.environ['HARBOR_DEV_PROTOCOL'] = 'other'
+        self.assertNotEqual(fingerprint('claude', Trial(self.stack, 'job-a', 'trial-1')), first)
+        client.DEV = False
+        self.assertIsNone(client.dev_protocol())
+
     def test_generated_configs_embed_the_trial_event_log(self):
         # The precondition this task exists for: without it, the rest proves nothing.
         for provider in LEVELS:

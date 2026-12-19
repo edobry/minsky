@@ -126,7 +126,8 @@ class AnsibleProfileTests(unittest.TestCase):
         text = development.prompt(p)
         self.assertNotIn('node_modules', text)
         self.assertIn('Python syntax check', text)
-        self.assertIn('./dev test test/units/test_a.py', text)
+        self.assertNotIn('test/units/test_a.py', text)  # mt#5470: grading-derived, never shown
+        self.assertIn('./dev test <test file>', text)
 
     def test_compile_check_reports_syntax_errors_with_location(self):
         p = self.resolve(diff('lib/ansible/a.py'), diff('test/units/test_a.py'))
@@ -338,7 +339,7 @@ class ReplayTests(unittest.TestCase):
 
 class PreflightHostTests(unittest.TestCase):
     """A busy Docker host defers a preflight; it never rejects the task or overwrites its record."""
-    def test_controls_take_the_launch_lock(self):
+    def test_controls_run_under_their_reservation(self):
         held = []
         @contextlib.contextmanager
         def lock(): held.append('in'); yield; held.append('out')
@@ -348,6 +349,20 @@ class PreflightHostTests(unittest.TestCase):
              mock.patch.object(tp, 'controls_config', lambda p, path: path):
             with self.assertRaises(tp.Failed): tp.run_controls(SimpleNamespace(repository='r', task='t'), run=run, lock=lock)
         self.assertEqual(held, ['in', 'harbor', 'out'])
+
+    def test_controls_reserve_both_trials_beside_other_launchers_or_refuse(self):
+        """mt#5469: the controls job reserves its two task containers; it runs beside a matrix job that leaves room."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch('agent.profile.task_memory_mb', return_value=4096):
+            ledger = capacity.Ledger(Path(tmp))
+            roomy = lambda **k: capacity.Snapshot(total=16009, others=0, reserved=0, containers=0)
+            profile = SimpleNamespace(repository='r', task='t')
+            with capacity.reserve(capacity.fixed(6144, {'claude': 1}), 'matrix', 'm', ledger=ledger, observe=roomy):
+                with tp.controls_reservation(profile, 'pf', ledger=ledger, observe=roomy) as res:
+                    self.assertEqual((res.mb, res.slots, [r['label'] for r in res.concurrent]), (8192, {}, ['m']))
+                with capacity.reserve(capacity.fixed(1000), 'matrix', 'n', ledger=ledger, observe=roomy):
+                    with self.assertRaisesRegex(capacity.CapacityError, 'No Docker capacity for preflight pf2'):
+                        with tp.controls_reservation(profile, 'pf2', ledger=ledger, observe=roomy):
+                            self.fail('14985 - 6144 - 1000 MiB free cannot hold 8192')
 
     def test_held_host_defers_without_touching_an_existing_record(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -57,14 +57,35 @@ class ProfileTests(unittest.TestCase):
         for marker in ('RoomSearchView','f34c1609','IMAGE','KNOWN','REVISION'):
             self.assertNotIn(marker, src)
 
-    def test_prompt_names_this_tasks_tests_only(self):
+    def test_prompt_names_no_grading_test(self):
+        # mt#5470: the grading patch chooses public_tests, so naming them would hint at the private grade.
+        for profile in (self.element, self.nodebb):
+            p = prompt(replace(profile, baseline=''))
+            for t in (*profile.public_tests, *profile.hidden_tests):
+                self.assertNotIn(t, p)
+            self.assertIn('./dev test <test file>', p)
+            self.assertIn('run ./dev check and the tests you judge relevant', p)
         p = prompt(replace(self.nodebb, baseline=''))
-        self.assertIn('./dev test test/groups.js', p)
         self.assertNotIn('RoomSearchView', p)
         self.assertNotIn('TypeScript', p)
         p = prompt(replace(self.element, baseline='a\nb\n'))
         self.assertIn('2 recorded baseline line(s)', p)
-        self.assertIn('./dev test test/components/views/rooms/SearchResultTile-test.tsx', p)
+
+    def test_prompt_does_not_depend_on_grading_test_selection(self):
+        # Only the grader's test selection changes between these; the agent-facing text may not.
+        for profile in (self.element, self.nodebb):
+            base = replace(profile, baseline='')
+            other = replace(base, public_tests=['test/other-test.js'], hidden_tests=['test/new-test.js'])
+            self.assertEqual(prompt(base), prompt(other))
+
+    def test_agent_selected_public_tests_still_run(self):
+        # Any existing test file under the test roots is a valid target, not only the grading-modified ones.
+        self.assertEqual(command(self.nodebb, ['test', 'test/user.js'])[-1], 'test/user.js')
+        self.assertEqual(command(self.element, ['test', 'test/components/views/rooms/RoomList-test.tsx'])[-1],
+                         'test/components/views/rooms/RoomList-test.tsx')
+        for bad in (['test', 'src/user.js'], ['test', '../tests/test_patch.patch'], ['test', '/tests/x.js']):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                command(self.nodebb, bad)
 
     def test_command_interface_is_per_profile(self):
         for profile in (self.element, self.nodebb):
