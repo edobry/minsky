@@ -39,6 +39,7 @@ import {
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
 import { captureRuntimeIdentity } from "./runtime-identity";
+import { StalenessExit, exitForRestart } from "./staleness-exit";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
 import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
 import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
@@ -267,6 +268,8 @@ export function createApp(
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
+  /** Reviews and at-merge syncs in flight right now; the number `/health` reports. */
+  inflightCount: () => number;
 } {
   const webhooks = new Webhooks({ secret: cfg.webhookSecret });
 
@@ -1490,7 +1493,7 @@ export function createApp(
     process.exitCode = 0;
   }
 
-  return { server, gracefulShutdown };
+  return { server, gracefulShutdown, inflightCount: () => inflight.size };
 }
 
 // ---------------------------------------------------------------------------
@@ -1579,7 +1582,13 @@ if (import.meta.main) {
       : null
   );
 
-  const { server, gracefulShutdown } = createApp(config, runReview, db, domainServices, alertSink);
+  const { server, gracefulShutdown, inflightCount } = createApp(
+    config,
+    runReview,
+    db,
+    domainServices,
+    alertSink
+  );
 
   log.info("server_started", {
     event: "server_started",
@@ -1662,6 +1671,25 @@ if (import.meta.main) {
   process.on("SIGTERM", () => handleShutdownSignal("SIGTERM"));
   process.on("SIGINT", () => handleShutdownSignal("SIGINT"));
   process.on("SIGHUP", () => handleShutdownSignal("SIGHUP"));
+
+  // Restart onto new code. Under the tray app nothing redeploys the reviewer on
+  // merge; it restarts itself instead: once the checkout's HEAD has moved and a
+  // file this process loaded changed, it waits until no review is in flight and
+  // exits 0, and the tray respawns it from the updated checkout. Off when the
+  // process did not start from a git checkout (a container image). See
+  // staleness-exit.ts.
+  new StalenessExit({
+    startCommit: RUNTIME_IDENTITY.commit,
+    inflightCount,
+    log,
+    requestExit: (request) => {
+      void exitForRestart(request, {
+        gracefulShutdown,
+        exit: (code) => process.exit(code),
+        log,
+      });
+    },
+  }).start();
 
   // Uncaught-exception and unhandled-rejection handlers (mt#1966 SC#3).
   // These fire on bugs the normal try/catch chain doesn't reach. Without

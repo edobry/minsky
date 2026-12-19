@@ -10,11 +10,14 @@
  *
  * A merge does not reach the process by itself: the checkout must be updated,
  * and a process that restarts itself does so only on that update (the MCP
- * daemon's staleness detector). So `waitForLatestDeployment` does not
- * poll: an instance that predates `notBefore`, does not report when it
- * started, or cannot be shown to contain `expectCommitSha` will not be replaced
- * by waiting, and the wait reports the restart command at once instead of
- * burning its timeout.
+ * daemon's staleness detector, the reviewer's staleness exit). So
+ * `waitForLatestDeployment` does not poll: an instance that predates
+ * `notBefore`, does not report when it started, or cannot be shown to contain
+ * `expectCommitSha` is reported at once instead of burning the timeout. What
+ * the report asks for depends on the target. A service that declares
+ * `local.selfRestart` is expected to restart by itself, so the caller is told
+ * to update the checkout and check again, and not to ask the operator. Any
+ * other is told the restart command.
  */
 
 import { injectable } from "tsyringe";
@@ -24,7 +27,12 @@ import {
 } from "../../persistence/schema-status";
 import type { CommitContainmentCheck } from "../build-identity";
 import { gitCommitContains } from "../commit-containment";
-import type { DeploymentConfig, LocalTargetConfig } from "../config";
+import {
+  selfRestartOverdueMinutes,
+  type DeploymentConfig,
+  type LocalSelfRestart,
+  type LocalTargetConfig,
+} from "../config";
 import type {
   DeploymentPlatformAdapter,
   DeploymentRecord,
@@ -87,21 +95,54 @@ const defaultFetchHealth: HealthFetcher = async (url, timeoutMs) => {
 };
 
 /**
- * The running instance cannot be shown to run the change being verified.
- * Waiting will not help: a local instance is replaced only when someone
- * restarts it from an updated checkout.
+ * What to do about a local instance that is not running the change, as one
+ * line (the CLI prints only the first line of an error).
+ *
+ * A service that declares `selfRestart` restarts once its checkout holds the
+ * change, so the remedy is the checkout and a second look, and asking the
+ * operator for a restart is named as the wrong move: that request is what this
+ * wording exists to stop. A service's own trigger can be narrower than the
+ * files a merge is verified against (the MCP daemon restarts on source, not on
+ * a manifest-only change), so the message also says what a restart that never
+ * comes means and names the command that forces one. Any other service is
+ * replaced only when someone restarts it.
+ */
+export function localRestartRemedy(
+  startCommand: string,
+  workingDirectory: string,
+  selfRestart?: LocalSelfRestart
+): string {
+  if (selfRestart === undefined) {
+    return (
+      "A merge does not reach a local deployment by itself, so waiting will not help: " +
+      `update the checkout that holds \`${workingDirectory}\`, then restart it with \`${startCommand}\`.`
+    );
+  }
+  return (
+    `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
+    `the change: ${selfRestart.how}. If that checkout is behind, update it; then run this check ` +
+    `again in about ${selfRestart.expectWithinSeconds} seconds. Do not ask the operator to ` +
+    `restart it. If it has still not restarted ${selfRestartOverdueMinutes(selfRestart)} minutes ` +
+    "after its checkout was updated, the change did not touch what triggers its restart or the " +
+    `restart failed; \`${startCommand}\` forces one.`
+  );
+}
+
+/**
+ * The running instance cannot be shown to run the change being verified. The
+ * check does not wait: for a service that restarts itself the caller is told
+ * to update the checkout and check again, and for any other, to restart it.
  */
 export class LocalRestartRequiredError extends Error {
   constructor(
     public readonly reason: string,
     public readonly running: DeploymentRecord,
     public readonly startCommand: string,
-    public readonly workingDirectory: string
+    public readonly workingDirectory: string,
+    /** Present when the service restarts itself; see {@link localRestartRemedy}. */
+    public readonly selfRestart?: LocalSelfRestart
   ) {
-    super(
-      `${reason} A merge does not reach a local deployment by itself, so waiting will not help: ` +
-        `update the checkout that holds \`${workingDirectory}\`, then restart it with \`${startCommand}\`.`
-    );
+    super(`${reason} ${localRestartRemedy(startCommand, workingDirectory, selfRestart)}`);
     this.name = "LocalRestartRequiredError";
   }
 }
@@ -248,7 +289,8 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       reason,
       record,
       this.config.local.startCommand,
-      this.config.local.workingDirectory
+      this.config.local.workingDirectory,
+      this.config.local.selfRestart
     );
   }
 

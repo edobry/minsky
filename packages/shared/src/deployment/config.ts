@@ -94,11 +94,16 @@ export interface RailwayDeploymentConfig {
  *
  * There is no build or release step to observe: "deployed" means the running
  * process was started from a checkout that contains the change. Nothing
- * restarts it on merge, so a merged change is live only after an operator
+ * deploys it on merge. A service that declares `selfRestart` restarts itself
+ * once its checkout holds the change; any other is live only after an operator
  * reruns `startCommand`.
  */
 export interface LocalDeploymentConfig {
-  /** Command that starts the service, run from `workingDirectory`. */
+  /**
+   * Command that starts the service, run from `workingDirectory`. For a
+   * service that declares `selfRestart` this is the manual fallback, not the
+   * routine way a change goes live.
+   */
   startCommand: string;
   /** Repo-relative directory the command runs from. */
   workingDirectory: string;
@@ -106,6 +111,43 @@ export interface LocalDeploymentConfig {
   port: number;
   /** Public origin the tunnel exposes (e.g. a Tailscale Funnel host). */
   publicUrl: string;
+  /**
+   * Declared when the service restarts itself once the checkout it runs from
+   * holds new code. Tools that report "the running instance predates this
+   * change" read it to say "update the checkout and check again" instead of
+   * "have the operator restart it". Leave it out for a service that only a
+   * person restarts.
+   */
+  selfRestart?: LocalSelfRestart;
+}
+
+/** How a local service picks up new code without a person restarting it. */
+export interface LocalSelfRestart {
+  /**
+   * What triggers the restart, as a clause that reads after "it restarts
+   * itself:" (lower-case start, no closing full stop). Say which changes
+   * trigger it: a change outside that set leaves the service running, and the
+   * reader is then pointed at `startCommand`.
+   */
+  how: string;
+  /**
+   * Seconds after its checkout is updated within which an idle service has
+   * normally restarted. Reported to the reader as how long to wait before
+   * checking again; a small multiple of it is when a missing restart stops
+   * being routine.
+   */
+  expectWithinSeconds: number;
+}
+
+/**
+ * Minutes after a checkout update past which a self-restarting service that
+ * has still not restarted will not restart by waiting longer: either the
+ * change did not touch what triggers its restart, or the restart failed. Five
+ * times its expected delay, rounded up. One definition, so the tools that
+ * quote it cannot disagree.
+ */
+export function selfRestartOverdueMinutes(selfRestart: LocalSelfRestart): number {
+  return Math.max(1, Math.ceil((selfRestart.expectWithinSeconds * 5) / 60));
 }
 
 /**
