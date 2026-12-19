@@ -190,23 +190,22 @@ when the app is built.
   current copy itself, so the first update after installing from the browser still asks you to
   confirm; later ones do not.
 
-### Google Play Protect still asks on every update
+### Google Play Protect warnings
 
-On a phone with Google Play services, Play Protect shows **App scan recommended** for each new
-version, because it has never seen a privately built APK. That includes updates the app installs
-in the background: the install waits until you answer, and the dialog is on screen the next time
-you unlock. Choose **Scan app** to send the APK to Google for a scan, or **More details → Install
-without scanning**. The app does not try to suppress or get around this prompt or Android's own
-install confirmation. On the Android 14 test emulator it appeared for every version, and turning
-off Play Protect's APK upload did not stop it, so expect one tap per update even with automatic
-installs on.
+Google Play Protect judges privately built APKs on its own, and what it shows has varied:
 
-On a physical phone the first install of 0.2.0 drew a stronger warning, which flagged the app as
-harmful and blocked it until the user chose to install anyway. Play Protect does not say why. The
-likely cause is that this version is the first that can download and install APKs
-(`REQUEST_INSTALL_PACKAGES`), a capability Play Protect treats as risky in an app it has never
-seen. To ask Google to review the classification, its Play Protect appeal asks for the package
-name (`dev.minsky.cockpit`) and the APK's SHA-256, which the install page lists.
+- **On the Android 14 test emulator** it showed **App scan recommended** for every new version,
+  including updates the app installs in the background: the install waits until someone answers,
+  and the dialog is on screen at the next unlock. The choices are **Scan app**, which sends the APK
+  to Google, and **More details → Install without scanning**. Turning off Play Protect's APK
+  upload did not stop the prompt, so expect one tap per update even with automatic installs on.
+- **On a physical phone** the first install of 0.2.0 drew a stronger warning that flagged the app
+  as harmful and blocked it until the user chose to install anyway. Play Protect gave no reason,
+  and what triggered it has not been established.
+
+The app does not suppress or get around either warning, or Android's own install confirmation.
+To ask Google to review a classification, its Play Protect appeal asks for the package name
+(`dev.minsky.cockpit`) and the APK's SHA-256, which the install page lists.
 
 ### Permissions
 
