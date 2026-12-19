@@ -34,11 +34,12 @@
  * routing with no database and no forge.
  */
 
+import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage, getLoggableErrorSummary } from "../../errors/index";
-import { listEvents } from "../../events/query";
 import { taskIdSchema } from "../../schemas/common";
+import { systemEventsTable } from "../../storage/schemas/system-events-schema";
 import { taskIdToBranchName } from "../../tasks/task-id";
 import { createTimeoutFetch } from "../../github/octokit-timeout";
 import { displayTaskId, toSingleLine } from "../session-context-resolver";
@@ -63,14 +64,20 @@ export interface RecordedTaskPullRequest {
   prNumber: number;
   /**
    * The PR's URL, when the event carried one (`pr.merged` does,
-   * `changeset.created` does not). It is read ONLY for the repository it names,
-   * never followed and never returned to the caller.
+   * `changeset.created` does not). It is read ONLY for the forge host, the
+   * repository and the PR number it names, never followed and never returned
+   * to the caller.
    */
   prUrl?: string;
 }
 
 /** The two live forge reads the lookup needs. */
 export interface TaskPrForgeLookup {
+  /**
+   * The forge host these reads go to, for example `github.com`. Optional so a
+   * test double can omit it; the production client always sets it.
+   */
+  host?: string;
   /**
    * The repository these reads go to, as `owner/name`. Optional so a test
    * double can omit it; the production client always sets it.
@@ -108,36 +115,56 @@ export type TaskPullRequestLookupResult =
       checked: string[];
     };
 
+/** Everything a pull request URL names: which forge, which repository, which PR. */
+export interface PullRequestUrlIdentity {
+  /** Lower-case host, with its port when the URL gives a non-default one. */
+  host: string;
+  /** Lower-case `owner/name`. */
+  repository: string;
+  prNumber: number;
+}
+
 /**
- * The repository a pull request URL names, as lower-case `owner/name`, or
- * `undefined` when the URL is not shaped like `<host>/<owner>/<name>/pull/<n>`.
- * Pure.
+ * What a pull request URL names, or `undefined` when it is not an http(s) URL
+ * shaped like `<host>/<owner>/<name>/pull/<number>`. Pure.
+ *
+ * All three parts are returned because all three are needed before the URL can
+ * vouch for a recorded PR number: the same `owner/name` exists on more than
+ * one forge, and a URL for PR 7 says nothing about PR 9.
  */
-export function repositoryOfPullRequestUrl(prUrl: string | undefined): string | undefined {
+export function parsePullRequestUrl(prUrl: string | undefined): PullRequestUrlIdentity | undefined {
   if (!prUrl) return undefined;
-  let pathname: string;
+  let url: URL;
   try {
-    pathname = new URL(prUrl).pathname;
+    url = new URL(prUrl);
   } catch {
     return undefined;
   }
-  const [owner, name, kind] = pathname.split("/").filter((segment) => segment.length > 0);
-  if (!owner || !name || kind !== "pull") return undefined;
-  return `${owner}/${name}`.toLowerCase();
+  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+  const [owner, name, kind, number] = url.pathname
+    .split("/")
+    .filter((segment) => segment.length > 0);
+  if (!owner || !name || kind !== "pull" || !number || !/^[0-9]+$/.test(number)) return undefined;
+  const prNumber = Number(number);
+  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) return undefined;
+  return { host: url.host.toLowerCase(), repository: `${owner}/${name}`.toLowerCase(), prNumber };
 }
 
 /**
  * Decide which pull request belongs to `taskId` when no session record does.
  *
  * **Ownership of a recorded number.** A number from the event record is used
- * only when something ties it to the repository being read:
+ * only when something ties it to the repository being read. The event's PR URL
+ * counts as that tie only when it names the recorded number itself; a URL for
+ * a different PR is ignored as evidence. With a URL that does name the number:
  *
- * - the event names a repository (through its PR URL) and it is the SAME
- *   repository the forge reads go to: the number is fetched and accepted;
- * - the event names a DIFFERENT repository: the number is not fetched at all;
- * - the event names no repository, or the forge does not say which one it
- *   reads: the number is fetched, and accepted only if that PR's head branch
- *   is this task's branch.
+ * - it names the SAME forge host and the SAME repository the forge reads go
+ *   to: the number is fetched and accepted;
+ * - it names a DIFFERENT host or repository: the number is not fetched at all.
+ *
+ * In every other case (no URL, a URL for another PR number, or a forge that
+ * does not say which host and repository it reads) the number is fetched, and
+ * accepted only if that PR's head branch is this task's branch.
  *
  * In every rejected case the lookup falls through to the head-branch route,
  * which is keyed by the task itself.
@@ -168,14 +195,31 @@ export async function findTaskPullRequestWithoutSession(
   }
 
   if (recorded !== undefined) {
-    const recordedRepository = repositoryOfPullRequestUrl(recorded.prUrl);
+    const named = parsePullRequestUrl(recorded.prUrl);
+    const forgeHost = deps.host?.toLowerCase();
     const forgeRepository = deps.repository?.toLowerCase();
-    const repositoryKnown = recordedRepository !== undefined && forgeRepository !== undefined;
 
-    if (repositoryKnown && recordedRepository !== forgeRepository) {
+    // The URL vouches for the recorded number only when it names that number.
+    let vouching: PullRequestUrlIdentity | undefined;
+    if (named !== undefined && named.prNumber === recorded.prNumber) {
+      vouching = named;
+    } else if (named !== undefined) {
       checked.push(
-        `event record: pull request #${recorded.prNumber} is recorded for ${recordedRepository}, ` +
-          `not ${forgeRepository}`
+        `event record: its URL names pull request #${named.prNumber} but its number is ` +
+          `#${recorded.prNumber}, so the URL is not taken as proof of the repository`
+      );
+    }
+
+    // Known only when BOTH sides give a host and a repository.
+    const sameRepository =
+      vouching !== undefined && forgeHost !== undefined && forgeRepository !== undefined
+        ? vouching.host === forgeHost && vouching.repository === forgeRepository
+        : undefined;
+
+    if (vouching !== undefined && sameRepository === false) {
+      checked.push(
+        `event record: pull request #${recorded.prNumber} is recorded for ` +
+          `${vouching.host}/${vouching.repository}, not ${forgeHost}/${forgeRepository}`
       );
     } else {
       try {
@@ -184,12 +228,13 @@ export async function findTaskPullRequestWithoutSession(
           checked.push(
             `forge: pull request #${recorded.prNumber} from the event record does not exist`
           );
-        } else if (repositoryKnown || pullRequest.branch === branch) {
+        } else if (sameRepository === true || pullRequest.branch === branch) {
           return { found: true, pullRequest, via: "event-record" };
         } else {
           checked.push(
             `forge: pull request #${recorded.prNumber} from the event record is not on head ` +
-              `branch ${branch}, and the event names no repository, so it is not taken as this task's`
+              `branch ${branch}, and the event does not tie it to this repository, so it is ` +
+              `not taken as this task's`
           );
         }
       } catch (error) {
@@ -276,32 +321,63 @@ export function pickRecordedPr(
 
 /** Rows asked for per page of events. */
 export const RECORDED_PR_PAGE_SIZE = 50;
-/** Pages read per event type before giving up. Bounds the work, not the answer's validity. */
-export const RECORDED_PR_MAX_PAGES = 20;
+/**
+ * Pages read per event type before the walk refuses to go on. Reaching it is
+ * reported as an error, never read as "no pull request recorded".
+ */
+export const RECORDED_PR_MAX_PAGES = 200;
 
 /**
- * One page of a task's events of one type, NEWEST FIRST, holding only events
- * created at or before `until` (all of them when `until` is omitted).
+ * Where a page ended: the position of its LAST row in the walk's order, which
+ * is `(created_at, id)` descending. The next page holds only rows strictly
+ * after this position, so a run of rows sharing one timestamp is walked
+ * through row by row instead of being returned again.
+ *
+ * `createdAt` is the database's own text for the timestamp, at full precision.
+ * It is a position to hand back to the reader, not a value to parse.
+ */
+export interface PrNumberEventCursor {
+  createdAt: string;
+  id: string;
+}
+
+/** One page of events, newest first, and where it ended. */
+export interface PrNumberEventPage {
+  events: PrNumberEvent[];
+  /** Position of the last row. Absent when the page is empty. */
+  next?: PrNumberEventCursor;
+}
+
+/**
+ * One page of a task's events of one type, NEWEST FIRST, holding only rows
+ * strictly after `after` in the walk's order (from the newest row when `after`
+ * is omitted).
  */
 export type PrNumberEventPageReader = (
   eventType: PrNumberEventType,
-  until: string | undefined
-) => Promise<PrNumberEvent[]>;
+  after: PrNumberEventCursor | undefined
+) => Promise<PrNumberEventPage>;
 
 /**
  * Find the newest USABLE recorded PR, reading pages until one turns up.
  *
- * The usability test runs on every row before any row is discarded. An earlier
+ * The usability test runs on every row before any row is discarded. The first
  * version asked for the five newest rows of each type and filtered afterwards,
  * so five newer rows with an unusable payload hid a valid sixth: the limit was
  * applied before the predicate. Here a page that holds no usable row leads to
  * the next, older page.
  *
- * Paging is by timestamp, because that is the only cursor the events query
- * offers. `until` is inclusive, so the oldest row of one page comes back as the
- * first row of the next; a page that brings nothing older than the cursor ends
- * the walk for that type, which also stops a run of rows sharing one timestamp
- * from looping.
+ * The second version paged by timestamp alone, with an inclusive bound. A full
+ * page of rows sharing one timestamp then came back unchanged, and the walk
+ * stopped there without ever reaching an older valid row. The cursor is now the
+ * pair `(created_at, id)`, which is unique per row, so every page starts
+ * strictly after the last row of the one before and the walk always advances.
+ *
+ * The walk ends when a page comes back short. It has two guards that should
+ * never fire against the real query, and both THROW rather than return
+ * `undefined`, so a walk that could not finish is reported as an unreadable
+ * event record and not mistaken for "no pull request recorded": a page that
+ * ends where the previous one did, and more than `maxPages` pages.
  *
  * The page reader is injected, so this is tested without a database.
  */
@@ -315,18 +391,22 @@ export async function selectRecordedPr(
   const newestUsableOfType = async (
     eventType: PrNumberEventType
   ): Promise<DatedRecordedPr | undefined> => {
-    let until: string | undefined;
+    let after: PrNumberEventCursor | undefined;
     for (let page = 0; page < maxPages; page++) {
-      const events = await readPage(eventType, until);
+      const { events, next } = await readPage(eventType, after);
+      // Pages arrive newest first, so the first page with a usable row holds
+      // the newest usable row there is.
       const usable = newestOf(events.map(usableRecordedPr));
       if (usable) return usable;
-      if (events.length < pageSize) return undefined;
-
-      const oldest = events[events.length - 1]?.createdAt;
-      if (!oldest || oldest === until) return undefined;
-      until = oldest;
+      if (events.length < pageSize || !next) return undefined;
+      if (after && next.createdAt === after.createdAt && next.id === after.id) {
+        throw new Error(`paging through ${eventType} events made no progress`);
+      }
+      after = next;
     }
-    return undefined;
+    throw new Error(
+      `more than ${maxPages * pageSize} ${eventType} events for this task; stopped reading`
+    );
   };
 
   const best = newestOf(await Promise.all(PR_NUMBER_EVENT_TYPES.map(newestUsableOfType)));
@@ -334,24 +414,87 @@ export async function selectRecordedPr(
   return { prNumber: best.prNumber, ...(best.prUrl ? { prUrl: best.prUrl } : {}) };
 }
 
+/**
+ * The WHERE conditions for one page of a task's events of one type.
+ *
+ * The cursor condition is a row comparison on `(created_at, id)`, the same pair
+ * the page is ordered by, so "strictly after the last row" means the same thing
+ * to the filter and to the ordering. The timestamp travels as the text the
+ * database produced, cast back, because a JavaScript `Date` keeps milliseconds
+ * and the column keeps microseconds: a truncated bound would skip rows.
+ *
+ * Exported so the SQL can be checked without a database.
+ */
+export function buildPrNumberEventPageConditions(
+  taskId: string,
+  eventType: PrNumberEventType,
+  after: PrNumberEventCursor | undefined
+): SQL[] {
+  const conditions: SQL[] = [
+    eq(systemEventsTable.relatedTaskId, taskId),
+    eq(systemEventsTable.eventType, eventType),
+  ];
+  if (after) {
+    conditions.push(
+      sql`(${systemEventsTable.createdAt}, ${systemEventsTable.id}) < (${after.createdAt}::timestamptz, ${after.id}::uuid)`
+    );
+  }
+  return conditions;
+}
+
+/** Read one page of a task's events of one type, newest first. */
+export async function readPrNumberEventPage(
+  db: PostgresJsDatabase,
+  taskId: string,
+  eventType: PrNumberEventType,
+  after: PrNumberEventCursor | undefined,
+  pageSize: number = RECORDED_PR_PAGE_SIZE
+): Promise<PrNumberEventPage> {
+  const rows = await db
+    .select({
+      id: systemEventsTable.id,
+      eventType: systemEventsTable.eventType,
+      payload: systemEventsTable.payload,
+      createdAt: systemEventsTable.createdAt,
+      position: sql<string>`${systemEventsTable.createdAt}::text`,
+    })
+    .from(systemEventsTable)
+    .where(and(...buildPrNumberEventPageConditions(taskId, eventType, after)))
+    .orderBy(desc(systemEventsTable.createdAt), desc(systemEventsTable.id))
+    .limit(pageSize);
+
+  const last = rows[rows.length - 1];
+  return {
+    events: rows.map((row) => ({
+      eventType: row.eventType,
+      payload: (row.payload ?? {}) as Record<string, unknown>,
+      createdAt: row.createdAt.toISOString(),
+    })),
+    ...(last ? { next: { createdAt: last.position, id: last.id } } : {}),
+  };
+}
+
 /** Read what the event record holds for `taskId`. */
 export async function findRecordedPrForTask(
   db: PostgresJsDatabase,
   taskId: string
 ): Promise<RecordedTaskPullRequest | undefined> {
-  return selectRecordedPr((eventType, until) =>
-    listEvents(db, {
-      relatedTaskId: taskId,
-      eventType,
-      limit: RECORDED_PR_PAGE_SIZE,
-      ...(until ? { until } : {}),
-    })
+  return selectRecordedPr((eventType, after) =>
+    readPrNumberEventPage(db, taskId, eventType, after)
   );
 }
 
 // ---------------------------------------------------------------------------
 // Forge (GitHub)
 // ---------------------------------------------------------------------------
+
+/**
+ * The host the client built below reads from. It is a constant, not derived
+ * from the repository URL: the URL parser accepts only github.com remotes, and
+ * the client is created with no base URL, so its requests go to github.com
+ * whatever else is configured.
+ */
+export const GITHUB_HOST = "github.com";
 
 /** The fields of a GitHub pull request payload this module reads. */
 interface GitHubPullPayload {
@@ -415,6 +558,7 @@ export async function createGithubTaskPrForgeLookup(options: {
   const octokit = new Octokit({ auth: githubToken, request: { fetch: createTimeoutFetch() } });
 
   return {
+    host: GITHUB_HOST,
     repository: `${owner}/${repo}`,
     fetchPullRequest: async (prNumber) => {
       try {

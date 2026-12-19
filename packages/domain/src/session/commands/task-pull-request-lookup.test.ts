@@ -7,16 +7,22 @@
  * the PR body).
  */
 import { describe, expect, test } from "bun:test";
+import { and } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
+  GITHUB_HOST,
   MAX_CHECKED_LINE_LENGTH,
+  buildPrNumberEventPageConditions,
   describeSessionFreeLookupMiss,
   findTaskPullRequestWithoutSession,
   lookUpTaskPullRequestWithoutSession,
+  parsePullRequestUrl,
   pickRecordedPr,
-  repositoryOfPullRequestUrl,
   selectRecordedPr,
   toTaskPullRequestSnapshot,
   type PrNumberEvent,
+  type PrNumberEventCursor,
+  type PrNumberEventPage,
   type PrNumberEventType,
   type TaskPrForgeLookup,
   type TaskPullRequestSnapshot,
@@ -25,12 +31,19 @@ import {
 const TASK_ID = "mt#5427";
 const TASK_BRANCH = "task/mt-5427";
 const OTHER_BRANCH = "task/mt-9999";
+const ODD_BRANCH = "a-session-named-branch";
 const PR_NUMBER = 3984;
 const OTHER_PR_NUMBER = 4001;
+const HOST = "github.com";
+const OTHER_HOST = "git.example.test";
 const REPOSITORY = "example/repo";
 const OTHER_REPOSITORY = "example/other";
-const PR_URL = `https://github.com/${REPOSITORY}/pull/${PR_NUMBER}`;
-const OTHER_REPO_PR_URL = `https://github.com/${OTHER_REPOSITORY}/pull/${PR_NUMBER}`;
+const PR_URL = `https://${HOST}/${REPOSITORY}/pull/${PR_NUMBER}`;
+const OTHER_REPO_PR_URL = `https://${HOST}/${OTHER_REPOSITORY}/pull/${PR_NUMBER}`;
+/** The same owner, name and number, on a different forge. */
+const OTHER_HOST_PR_URL = `https://${OTHER_HOST}/${REPOSITORY}/pull/${PR_NUMBER}`;
+/** The right host and repository, but a different pull request. */
+const SAME_REPO_OTHER_NUMBER_URL = `https://${HOST}/${REPOSITORY}/pull/${OTHER_PR_NUMBER}`;
 const MERGED = "merged";
 const EVENT_MERGED = "pr.merged";
 const EVENT_CREATED = "changeset.created";
@@ -55,6 +68,7 @@ function mkSnapshot(overrides: Partial<TaskPullRequestSnapshot> = {}): TaskPullR
 
 /** A forge whose reads record their arguments and return what the test configured. */
 function mkForge(config: {
+  host?: string;
   repository?: string;
   byNumber?: Record<number, TaskPullRequestSnapshot | null>;
   byBranch?: Record<string, TaskPullRequestSnapshot | null>;
@@ -64,6 +78,7 @@ function mkForge(config: {
   const fetched: number[] = [];
   const branches: string[] = [];
   return {
+    ...(config.host ? { host: config.host } : {}),
     ...(config.repository ? { repository: config.repository } : {}),
     fetched,
     branches,
@@ -214,10 +229,11 @@ describe("findTaskPullRequestWithoutSession (mt#5438)", () => {
 });
 
 /**
- * Review round 1. A PR number means something only inside one repository. The
- * event record is keyed by task, and the forge reads whichever repository the
- * caller selected, so a recorded number must be tied to that repository before
- * it is believed.
+ * Review rounds 1 and 2. A PR number means something only inside one
+ * repository on one forge. The event record is keyed by task, and the forge
+ * reads whichever repository the caller selected, so a recorded number must be
+ * tied to that host and repository before it is believed. The event's URL is
+ * that tie only when it names the recorded number itself.
  */
 describe("findTaskPullRequestWithoutSession: a recorded number is not proof of ownership (mt#5438)", () => {
   /** The unrelated PR that happens to carry the recorded number in the selected repository. */
@@ -227,6 +243,7 @@ describe("findTaskPullRequestWithoutSession: a recorded number is not proof of o
 
   test("event recorded for ANOTHER repository: the number is not even fetched, and the branch PR is returned", async () => {
     const forge = mkForge({
+      host: HOST,
       repository: REPOSITORY,
       byNumber: { [PR_NUMBER]: unrelated },
       byBranch: { [TASK_BRANCH]: onTaskBranch },
@@ -241,8 +258,97 @@ describe("findTaskPullRequestWithoutSession: a recorded number is not proof of o
     expect(forge.fetched).toEqual([]);
   });
 
+  test("event recorded for the same owner and name on ANOTHER forge host: not fetched, and the branch PR is returned", async () => {
+    const forge = mkForge({
+      host: HOST,
+      repository: REPOSITORY,
+      byNumber: { [PR_NUMBER]: unrelated },
+      byBranch: { [TASK_BRANCH]: onTaskBranch },
+    });
+
+    const result = await findTaskPullRequestWithoutSession(TASK_ID, {
+      ...forge,
+      findRecordedPr: async () => ({ prNumber: PR_NUMBER, prUrl: OTHER_HOST_PR_URL }),
+    });
+
+    expect(result).toEqual({ found: true, pullRequest: onTaskBranch, via: VIA_HEAD_BRANCH });
+    expect(forge.fetched).toEqual([]);
+  });
+
+  test("the other forge host is named in `checked`", async () => {
+    const forge = mkForge({ host: HOST, repository: REPOSITORY });
+
+    const result = await findTaskPullRequestWithoutSession(TASK_ID, {
+      ...forge,
+      findRecordedPr: async () => ({ prNumber: PR_NUMBER, prUrl: OTHER_HOST_PR_URL }),
+    });
+
+    expect(result.found).toBe(false);
+    if (!result.found) {
+      expect(result.checked[0]).toBe(
+        `event record: pull request #${PR_NUMBER} is recorded for ${OTHER_HOST}/${REPOSITORY}, not ${HOST}/${REPOSITORY}`
+      );
+    }
+  });
+
+  test("the URL names a DIFFERENT pull request than the recorded number: the URL proves nothing, and the unrelated PR at that number is rejected", async () => {
+    const forge = mkForge({
+      host: HOST,
+      repository: REPOSITORY,
+      byNumber: { [PR_NUMBER]: unrelated },
+      byBranch: { [TASK_BRANCH]: onTaskBranch },
+    });
+
+    const result = await findTaskPullRequestWithoutSession(TASK_ID, {
+      ...forge,
+      // Same host, same repository, but the URL is for another PR.
+      findRecordedPr: async () => ({ prNumber: PR_NUMBER, prUrl: SAME_REPO_OTHER_NUMBER_URL }),
+    });
+
+    expect(result).toEqual({ found: true, pullRequest: onTaskBranch, via: VIA_HEAD_BRANCH });
+    expect(forge.fetched).toEqual([PR_NUMBER]);
+  });
+
+  test("a URL for a different pull request is reported in `checked`, and the unrelated PR is never returned", async () => {
+    const forge = mkForge({
+      host: HOST,
+      repository: REPOSITORY,
+      byNumber: { [PR_NUMBER]: unrelated },
+    });
+
+    const result = await findTaskPullRequestWithoutSession(TASK_ID, {
+      ...forge,
+      findRecordedPr: async () => ({ prNumber: PR_NUMBER, prUrl: SAME_REPO_OTHER_NUMBER_URL }),
+    });
+
+    expect(result.found).toBe(false);
+    if (!result.found) {
+      expect(result.checked[0]).toBe(
+        `event record: its URL names pull request #${OTHER_PR_NUMBER} but its number is ` +
+          `#${PR_NUMBER}, so the URL is not taken as proof of the repository`
+      );
+      expect(result.checked[1]).toContain(`is not on head branch ${TASK_BRANCH}`);
+    }
+  });
+
+  test("a URL for a different pull request does not block a PR that IS on the task branch", async () => {
+    const forge = mkForge({
+      host: HOST,
+      repository: REPOSITORY,
+      byNumber: { [PR_NUMBER]: mkSnapshot() },
+    });
+
+    const result = await findTaskPullRequestWithoutSession(TASK_ID, {
+      ...forge,
+      findRecordedPr: async () => ({ prNumber: PR_NUMBER, prUrl: SAME_REPO_OTHER_NUMBER_URL }),
+    });
+
+    expect(result).toEqual({ found: true, pullRequest: mkSnapshot(), via: VIA_EVENT_RECORD });
+  });
+
   test("event names no repository and the PR at that number is on another branch: rejected, and the branch PR is returned", async () => {
     const forge = mkForge({
+      host: HOST,
       repository: REPOSITORY,
       byNumber: { [PR_NUMBER]: unrelated },
       byBranch: { [TASK_BRANCH]: onTaskBranch },
@@ -258,7 +364,11 @@ describe("findTaskPullRequestWithoutSession: a recorded number is not proof of o
   });
 
   test("the unrelated PR is never returned, even when the branch route finds nothing", async () => {
-    const forge = mkForge({ repository: REPOSITORY, byNumber: { [PR_NUMBER]: unrelated } });
+    const forge = mkForge({
+      host: HOST,
+      repository: REPOSITORY,
+      byNumber: { [PR_NUMBER]: unrelated },
+    });
 
     const result = await findTaskPullRequestWithoutSession(TASK_ID, {
       ...forge,
@@ -273,8 +383,8 @@ describe("findTaskPullRequestWithoutSession: a recorded number is not proof of o
     }
   });
 
-  test("the mismatch is named in `checked`, with both repositories", async () => {
-    const forge = mkForge({ repository: REPOSITORY });
+  test("the repository mismatch is named in `checked`, with host and repository on both sides", async () => {
+    const forge = mkForge({ host: HOST, repository: REPOSITORY });
 
     const result = await findTaskPullRequestWithoutSession(TASK_ID, {
       ...forge,
@@ -284,14 +394,18 @@ describe("findTaskPullRequestWithoutSession: a recorded number is not proof of o
     expect(result.found).toBe(false);
     if (!result.found) {
       expect(result.checked[0]).toBe(
-        `event record: pull request #${PR_NUMBER} is recorded for ${OTHER_REPOSITORY}, not ${REPOSITORY}`
+        `event record: pull request #${PR_NUMBER} is recorded for ${HOST}/${OTHER_REPOSITORY}, not ${HOST}/${REPOSITORY}`
       );
     }
   });
 
-  test("event recorded for the SAME repository: accepted, whatever the head branch is called", async () => {
-    const oddBranch = mkSnapshot({ branch: "a-session-named-branch" });
-    const forge = mkForge({ repository: REPOSITORY, byNumber: { [PR_NUMBER]: oddBranch } });
+  test("event recorded for the SAME host, repository and number: accepted, whatever the head branch is called", async () => {
+    const oddBranch = mkSnapshot({ branch: ODD_BRANCH });
+    const forge = mkForge({
+      host: HOST,
+      repository: REPOSITORY,
+      byNumber: { [PR_NUMBER]: oddBranch },
+    });
 
     const result = await findTaskPullRequestWithoutSession(TASK_ID, {
       ...forge,
@@ -301,19 +415,24 @@ describe("findTaskPullRequestWithoutSession: a recorded number is not proof of o
     expect(result).toEqual({ found: true, pullRequest: oddBranch, via: VIA_EVENT_RECORD });
   });
 
-  test("the repository comparison ignores letter case", async () => {
-    const forge = mkForge({ repository: "Example/Repo", byNumber: { [PR_NUMBER]: mkSnapshot() } });
+  test("the host and repository comparison ignores letter case", async () => {
+    const oddBranch = mkSnapshot({ branch: ODD_BRANCH });
+    const forge = mkForge({
+      host: "GitHub.com",
+      repository: "Example/Repo",
+      byNumber: { [PR_NUMBER]: oddBranch },
+    });
 
     const result = await findTaskPullRequestWithoutSession(TASK_ID, {
       ...forge,
       findRecordedPr: async () => ({ prNumber: PR_NUMBER, prUrl: PR_URL }),
     });
 
-    expect(result.found).toBe(true);
+    expect(result).toEqual({ found: true, pullRequest: oddBranch, via: VIA_EVENT_RECORD });
   });
 
   test("the forge does not say which repository it reads: falls back to the branch check", async () => {
-    const forge = mkForge({ byNumber: { [PR_NUMBER]: unrelated } });
+    const forge = mkForge({ host: HOST, byNumber: { [PR_NUMBER]: unrelated } });
 
     const result = await findTaskPullRequestWithoutSession(TASK_ID, {
       ...forge,
@@ -322,23 +441,60 @@ describe("findTaskPullRequestWithoutSession: a recorded number is not proof of o
 
     expect(result.found).toBe(false);
   });
+
+  test("the forge does not say which host it reads: a matching owner and name is not enough, so the branch check decides", async () => {
+    const forge = mkForge({ repository: REPOSITORY, byNumber: { [PR_NUMBER]: unrelated } });
+
+    const result = await findTaskPullRequestWithoutSession(TASK_ID, {
+      ...forge,
+      findRecordedPr: async () => ({ prNumber: PR_NUMBER, prUrl: PR_URL }),
+    });
+
+    expect(result.found).toBe(false);
+    expect(forge.fetched).toEqual([PR_NUMBER]);
+  });
 });
 
-describe("repositoryOfPullRequestUrl (mt#5438)", () => {
-  test("reads owner and name from a pull request URL, lower-cased", () => {
-    expect(repositoryOfPullRequestUrl(PR_URL)).toBe(REPOSITORY);
-    expect(repositoryOfPullRequestUrl("https://github.com/Example/Repo/pull/7")).toBe(REPOSITORY);
-    expect(repositoryOfPullRequestUrl("https://git.example.test/team/app/pull/12/files")).toBe(
-      "team/app"
+describe("parsePullRequestUrl (mt#5438)", () => {
+  test("reads host, repository and number from a pull request URL, lower-cased", () => {
+    expect(parsePullRequestUrl(PR_URL)).toEqual({
+      host: HOST,
+      repository: REPOSITORY,
+      prNumber: PR_NUMBER,
+    });
+    expect(parsePullRequestUrl("https://GitHub.com/Example/Repo/pull/7")).toEqual({
+      host: HOST,
+      repository: REPOSITORY,
+      prNumber: 7,
+    });
+    expect(parsePullRequestUrl("https://git.example.test/team/app/pull/12/files")).toEqual({
+      host: OTHER_HOST,
+      repository: "team/app",
+      prNumber: 12,
+    });
+  });
+
+  test("a non-default port is part of the host", () => {
+    expect(parsePullRequestUrl("https://git.example.test:8443/team/app/pull/12")?.host).toBe(
+      "git.example.test:8443"
     );
   });
 
+  test("the production client's host is the one GitHub's own PR URLs carry", () => {
+    expect(parsePullRequestUrl(PR_URL)?.host).toBe(GITHUB_HOST);
+  });
+
   test("anything that is not a pull request URL gives undefined", () => {
-    expect(repositoryOfPullRequestUrl(undefined)).toBeUndefined();
-    expect(repositoryOfPullRequestUrl("")).toBeUndefined();
-    expect(repositoryOfPullRequestUrl("not a url")).toBeUndefined();
-    expect(repositoryOfPullRequestUrl("https://github.com/example/repo")).toBeUndefined();
-    expect(repositoryOfPullRequestUrl("https://github.com/example/repo/issues/3")).toBeUndefined();
+    expect(parsePullRequestUrl(undefined)).toBeUndefined();
+    expect(parsePullRequestUrl("")).toBeUndefined();
+    expect(parsePullRequestUrl("not a url")).toBeUndefined();
+    expect(parsePullRequestUrl("https://github.com/example/repo")).toBeUndefined();
+    expect(parsePullRequestUrl("https://github.com/example/repo/issues/3")).toBeUndefined();
+    expect(parsePullRequestUrl("https://github.com/example/repo/pull")).toBeUndefined();
+    expect(parsePullRequestUrl("https://github.com/example/repo/pull/new")).toBeUndefined();
+    expect(parsePullRequestUrl("https://github.com/example/repo/pull/0")).toBeUndefined();
+    expect(parsePullRequestUrl("https://github.com/example/repo/pull/12abc")).toBeUndefined();
+    expect(parsePullRequestUrl("ftp://github.com/example/repo/pull/12")).toBeUndefined();
   });
 });
 
@@ -405,88 +561,214 @@ describe("pickRecordedPr (mt#5438)", () => {
  * Review round 1. The first version asked for the five newest rows of each type
  * and filtered afterwards, so five newer unusable rows hid a valid sixth: the
  * limit ran before the predicate.
+ *
+ * Review round 2. The second version paged by timestamp with an inclusive
+ * bound, so a full page of rows sharing one timestamp came back unchanged and
+ * the walk stopped in front of an older valid row.
  */
 describe("selectRecordedPr: the usability test runs before any row is dropped (mt#5438)", () => {
   /** A minute-resolution timestamp, `minutesAgo` before a fixed instant. */
   const stamp = (minutesAgo: number) =>
     new Date(Date.UTC(2026, 11, 17, 12, 0, 0) - minutesAgo * 60_000).toISOString();
 
+  type StoredEvent = PrNumberEvent & { id: string };
+  let nextId = 0;
+  /** A stored row. Ids are handed out in creation order and compare as text. */
+  const row = (iso: string, eventType: string, payload: Record<string, unknown>): StoredEvent => ({
+    ...at(iso, eventType, payload),
+    id: `id-${String(nextId++).padStart(6, "0")}`,
+  });
+
+  /** True when `a` sorts strictly after `b` in `(createdAt, id)` DESCENDING order. */
+  const isAfter = (a: PrNumberEventCursor, b: PrNumberEventCursor) =>
+    a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
+
   /**
    * An in-memory events table read the way the real query reads it: one type,
-   * newest first, at or before `until`, at most `pageSize` rows.
+   * ordered by `(createdAt, id)` descending, only rows strictly after the
+   * cursor, at most `pageSize` rows.
    */
-  function mkReader(rows: PrNumberEvent[], pageSize: number) {
-    const calls: Array<{ eventType: PrNumberEventType; until: string | undefined }> = [];
-    const readPage = async (eventType: PrNumberEventType, until: string | undefined) => {
-      calls.push({ eventType, until });
-      return rows
-        .filter((row) => row.eventType === eventType)
-        .filter((row) => until === undefined || row.createdAt <= until)
-        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+  function mkReader(rows: StoredEvent[], pageSize: number) {
+    const calls: Array<{ eventType: PrNumberEventType; after: PrNumberEventCursor | undefined }> =
+      [];
+    const readPage = async (
+      eventType: PrNumberEventType,
+      after: PrNumberEventCursor | undefined
+    ): Promise<PrNumberEventPage> => {
+      calls.push({ eventType, after });
+      const page = rows
+        .filter((candidate) => candidate.eventType === eventType)
+        .filter((candidate) => after === undefined || isAfter(candidate, after))
+        .sort((a, b) => (isAfter(a, b) ? 1 : -1))
         .slice(0, pageSize);
+      const last = page[page.length - 1];
+      return {
+        events: page,
+        ...(last ? { next: { createdAt: last.createdAt, id: last.id } } : {}),
+      };
     };
     return { readPage, calls };
   }
 
+  const mergedCalls = (calls: Array<{ eventType: PrNumberEventType }>) =>
+    calls.filter((call) => call.eventType === EVENT_MERGED);
+
   test("a usable event behind a full page of unusable newer ones is still found", async () => {
     const PAGE = 5;
-    const unusable = Array.from({ length: PAGE }, (_, i) => at(stamp(i), EVENT_MERGED, {}));
-    const usable = at(stamp(60), EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL });
+    const unusable = Array.from({ length: PAGE }, (_, i) => row(stamp(i), EVENT_MERGED, {}));
+    const usable = row(stamp(60), EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL });
     const { readPage, calls } = mkReader([...unusable, usable], PAGE);
 
     const result = await selectRecordedPr(readPage, { pageSize: PAGE });
 
     expect(result).toEqual({ prNumber: PR_NUMBER, prUrl: PR_URL });
-    expect(calls.filter((call) => call.eventType === EVENT_MERGED).length).toBeGreaterThan(1);
+    expect(mergedCalls(calls).length).toBeGreaterThan(1);
+  });
+
+  // Review round 2: the regression. With a timestamp-only cursor this returned undefined.
+  test("a usable OLDER event behind more than a page of unusable rows sharing one timestamp is still found", async () => {
+    const PAGE = 3;
+    const tied = Array.from({ length: 2 * PAGE + 1 }, () => row(stamp(0), EVENT_MERGED, {}));
+    const usable = row(stamp(60), EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL });
+    const { readPage, calls } = mkReader([...tied, usable], PAGE);
+
+    const result = await selectRecordedPr(readPage, { pageSize: PAGE });
+
+    expect(result).toEqual({ prNumber: PR_NUMBER, prUrl: PR_URL });
+    // Three pages of tied rows are walked through (3 + 3 + 1 and the usable row).
+    expect(mergedCalls(calls)).toHaveLength(3);
+  });
+
+  test("a usable event that SHARES the timestamp of a full page of unusable rows is still found", async () => {
+    const PAGE = 3;
+    // Created first, so it has the smallest id and sorts last among the tied rows.
+    const usable = row(stamp(0), EVENT_MERGED, { prNumber: PR_NUMBER });
+    const tied = Array.from({ length: 2 * PAGE }, () => row(stamp(0), EVENT_MERGED, {}));
+    const { readPage } = mkReader([usable, ...tied], PAGE);
+
+    expect(await selectRecordedPr(readPage, { pageSize: PAGE })).toEqual({ prNumber: PR_NUMBER });
+  });
+
+  test("every row of a tied run is read exactly once", async () => {
+    const PAGE = 3;
+    const tied = Array.from({ length: 2 * PAGE + 2 }, () => row(stamp(0), EVENT_MERGED, {}));
+    const seen: string[] = [];
+    const { readPage } = mkReader(tied, PAGE);
+
+    const result = await selectRecordedPr(
+      async (eventType, after) => {
+        const page = await readPage(eventType, after);
+        seen.push(...(page.events as StoredEvent[]).map((event) => event.id));
+        return page;
+      },
+      { pageSize: PAGE }
+    );
+
+    expect(result).toBeUndefined();
+    expect([...seen].sort()).toEqual(tied.map((event) => event.id).sort());
   });
 
   test("it does not settle for an older event of the OTHER type while a newer usable one is paged in", async () => {
     const PAGE = 5;
-    const unusableMerged = Array.from({ length: PAGE }, (_, i) => at(stamp(i), EVENT_MERGED, {}));
-    const usableMerged = at(stamp(30), EVENT_MERGED, { prNumber: PR_NUMBER });
-    const olderCreated = at(stamp(90), EVENT_CREATED, { prNumber: OTHER_PR_NUMBER });
+    const unusableMerged = Array.from({ length: PAGE }, (_, i) => row(stamp(i), EVENT_MERGED, {}));
+    const usableMerged = row(stamp(30), EVENT_MERGED, { prNumber: PR_NUMBER });
+    const olderCreated = row(stamp(90), EVENT_CREATED, { prNumber: OTHER_PR_NUMBER });
     const { readPage } = mkReader([...unusableMerged, usableMerged, olderCreated], PAGE);
 
     expect(await selectRecordedPr(readPage, { pageSize: PAGE })).toEqual({ prNumber: PR_NUMBER });
   });
 
   test("a short page ends the walk: no usable event anywhere gives undefined", async () => {
-    const { readPage, calls } = mkReader([at(stamp(1), EVENT_MERGED, {})], 5);
+    const { readPage, calls } = mkReader([row(stamp(1), EVENT_MERGED, {})], 5);
 
     expect(await selectRecordedPr(readPage, { pageSize: 5 })).toBeUndefined();
     expect(calls).toHaveLength(2);
   });
 
-  test("a page that brings nothing older than the cursor ends the walk instead of looping", async () => {
-    const PAGE = 3;
-    const sameInstant = Array.from({ length: PAGE + 2 }, () => at(stamp(0), EVENT_MERGED, {}));
-    const { readPage, calls } = mkReader(sameInstant, PAGE);
+  test("a reader that keeps returning the same full page is an error, not 'nothing recorded'", async () => {
+    const PAGE = 2;
+    const stuck: PrNumberEventPage = {
+      events: [at(stamp(0), EVENT_MERGED, {}), at(stamp(0), EVENT_MERGED, {})],
+      next: { createdAt: stamp(0), id: "same" },
+    };
 
-    expect(await selectRecordedPr(readPage, { pageSize: PAGE })).toBeUndefined();
-    expect(calls.filter((call) => call.eventType === EVENT_MERGED)).toHaveLength(2);
+    await expect(selectRecordedPr(async () => stuck, { pageSize: PAGE })).rejects.toThrow(
+      "made no progress"
+    );
   });
 
-  test("the walk is bounded by maxPages", async () => {
+  test("running past maxPages is an error, not 'nothing recorded'", async () => {
     const PAGE = 2;
-    const unusable = Array.from({ length: 40 }, (_, i) => at(stamp(i), EVENT_MERGED, {}));
+    const unusable = Array.from({ length: 40 }, (_, i) => row(stamp(i), EVENT_MERGED, {}));
     const { readPage, calls } = mkReader(unusable, PAGE);
 
-    expect(await selectRecordedPr(readPage, { pageSize: PAGE, maxPages: 3 })).toBeUndefined();
-    expect(calls.filter((call) => call.eventType === EVENT_MERGED)).toHaveLength(3);
+    await expect(selectRecordedPr(readPage, { pageSize: PAGE, maxPages: 3 })).rejects.toThrow(
+      "stopped reading"
+    );
+    expect(mergedCalls(calls)).toHaveLength(3);
+  });
+
+  test("a walk that could not finish is reported by the lookup as an unreadable event record, and the head branch still answers", async () => {
+    const forge = mkForge({ byBranch: { [TASK_BRANCH]: mkSnapshot() } });
+    const stuck: PrNumberEventPage = {
+      events: [at(stamp(0), EVENT_MERGED, {})],
+      next: { createdAt: stamp(0), id: "same" },
+    };
+
+    const result = await findTaskPullRequestWithoutSession(TASK_ID, {
+      ...forge,
+      findRecordedPr: () => selectRecordedPr(async () => stuck, { pageSize: 1 }),
+    });
+
+    expect(result).toEqual({ found: true, pullRequest: mkSnapshot(), via: VIA_HEAD_BRANCH });
   });
 
   test("the first page is enough in the ordinary case: one read per event type", async () => {
     const { readPage, calls } = mkReader(
       [
-        at(stamp(5), EVENT_CREATED, { prNumber: PR_NUMBER }),
-        at(stamp(1), EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL }),
+        row(stamp(5), EVENT_CREATED, { prNumber: PR_NUMBER }),
+        row(stamp(1), EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL }),
       ],
       50
     );
 
     expect(await selectRecordedPr(readPage)).toEqual({ prNumber: PR_NUMBER, prUrl: PR_URL });
     expect(calls).toHaveLength(2);
-    expect(calls.every((call) => call.until === undefined)).toBe(true);
+    expect(calls.every((call) => call.after === undefined)).toBe(true);
+  });
+});
+
+describe("buildPrNumberEventPageConditions (mt#5438)", () => {
+  const pgDialect = new PgDialect();
+  const render = (conditions: ReturnType<typeof buildPrNumberEventPageConditions>) =>
+    pgDialect.sqlToQuery(and(...conditions) as never);
+
+  test("the first page filters by task and event type only", () => {
+    const conditions = buildPrNumberEventPageConditions(TASK_ID, EVENT_MERGED, undefined);
+
+    expect(conditions).toHaveLength(2);
+    const { sql: rendered, params } = render(conditions);
+    expect(rendered).toContain('"related_task_id"');
+    expect(rendered).toContain('"event_type"');
+    expect(params).toEqual([TASK_ID, EVENT_MERGED]);
+  });
+
+  test("a later page adds a strict row comparison on (created_at, id), with the cursor as bound parameters", () => {
+    const cursor = {
+      createdAt: "2026-12-17 12:00:00.123456+00",
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    };
+    const conditions = buildPrNumberEventPageConditions(TASK_ID, EVENT_MERGED, cursor);
+
+    expect(conditions).toHaveLength(3);
+    const { sql: rendered, params } = render(conditions);
+    expect(rendered).toContain(
+      '("system_events"."created_at", "system_events"."id") < ($3::timestamptz, $4::uuid)'
+    );
+    // The cursor text is never spliced into the SQL.
+    expect(rendered).not.toContain(cursor.createdAt);
+    expect(rendered).not.toContain(cursor.id);
+    expect(params).toEqual([TASK_ID, EVENT_MERGED, cursor.createdAt, cursor.id]);
   });
 });
 
