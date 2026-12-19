@@ -190,23 +190,29 @@ when the app is built.
   current copy itself, so the first update after installing from the browser still asks you to
   confirm; later ones do not.
 
-### Google Play Protect still asks on every update
+### Google Play Protect warnings
 
-On a phone with Google Play services, Play Protect shows **App scan recommended** for each new
-version, because it has never seen a privately built APK. That includes updates the app installs
-in the background: the install waits until you answer, and the dialog is on screen the next time
-you unlock. Choose **Scan app** to send the APK to Google for a scan, or **More details → Install
-without scanning**. The app does not try to suppress or get around this prompt or Android's own
-install confirmation. On the Android 14 test emulator it appeared for every version, and turning
-off Play Protect's APK upload did not stop it, so expect one tap per update even with automatic
-installs on.
+Google Play Protect judges privately built APKs on its own, and what it shows has varied:
+
+- **On the Android 14 test emulator** it showed **App scan recommended** for every new version,
+  including updates the app installs in the background: the install waits until someone answers,
+  and the dialog is on screen at the next unlock. The choices are **Scan app**, which sends the APK
+  to Google, and **More details → Install without scanning**. Turning off Play Protect's APK
+  upload did not stop the prompt, so expect one tap per update even with automatic installs on.
+- **On a physical phone** the first install of 0.2.0 drew a stronger warning that flagged the app
+  as harmful and blocked it until the user chose to install anyway. Play Protect gave no reason,
+  and what triggered it has not been established.
+
+The app does not suppress or get around either warning, or Android's own install confirmation.
+To ask Google to review a classification, its Play Protect appeal asks for the package name
+(`dev.minsky.cockpit`) and the APK's SHA-256, which the install page lists.
 
 ### Permissions
 
 The updater adds four permissions:
 
 - `REQUEST_INSTALL_PACKAGES`: lets the app ask Android to install its own update. Android also
-  requires you to turn on **Install unknown apps** for Minsky Cockpit; the prompt opens that
+  requires you to turn on **Install unknown apps** for Minsky; the prompt opens that
   setting the first time. If you would rather not, **Download from the install page instead**
   opens the page in the browser.
 - `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (Android 12+): without it, Android shows its install
@@ -237,6 +243,8 @@ only offer an APK signed with your key), and there is no way to withdraw a relea
 already installed other than publishing a higher version.
 
 ## Launcher icon
+
+The launcher label is **Minsky** (`app_name`): "Minsky Cockpit" was cut off under the icon.
 
 The icon is the Minsky mark from `assets/icon/minsky-icon.svg`, built from repository resources;
 nothing is added at build time.

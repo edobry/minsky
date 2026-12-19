@@ -462,7 +462,7 @@ pub(crate) fn eval_history_nav(app: &AppHandle, forward: bool, guard_editable: b
     };
     let script = format!("(function () {{\n  {guard}window.history.{method}();\n}})()");
     if let Err(e) = window.eval(&script) {
-        eprintln!("[cockpit-tray] failed to run history.{method}() on cockpit window: {e}");
+        tray_error!("failed to run history.{method}() on cockpit window: {e}");
     }
 }
 
@@ -488,7 +488,7 @@ pub(crate) fn eval_close_active_tab(app: &AppHandle) {
          if (typeof window.__minskyCloseActiveTab === 'function') { window.__minskyCloseActiveTab(); }\n\
          })()";
     if let Err(e) = window.eval(script) {
-        eprintln!("[cockpit-tray] failed to close the active cockpit tab: {e}");
+        tray_error!("failed to close the active cockpit tab: {e}");
     }
 }
 
@@ -498,7 +498,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         "reload" => {
             if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
                 if let Err(e) = window.eval("window.location.reload()") {
-                    eprintln!("[cockpit-tray] failed to reload cockpit window: {e}");
+                    tray_error!("failed to reload cockpit window: {e}");
                 }
             }
         }
@@ -517,7 +517,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                     // "requested" because the request is what failed: a
                     // successful close() is intercepted and becomes a hide, so
                     // this line means the window neither closed NOR hid.
-                    eprintln!("[cockpit-tray] failed to request cockpit window close (hide-on-close): {e}");
+                    tray_error!("failed to request cockpit window close (hide-on-close): {e}");
                 }
             }
         }
@@ -535,7 +535,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                     _ => (*zoom + 0.1).min(3.0), // zoom_in
                 };
                 if let Err(e) = window.set_zoom(*zoom) {
-                    eprintln!("[cockpit-tray] failed to set cockpit window zoom: {e}");
+                    tray_error!("failed to set cockpit window zoom: {e}");
                 }
             }
         }
@@ -593,7 +593,7 @@ pub(crate) fn set_dock_presence(app: &AppHandle, present: bool) {
             tauri::ActivationPolicy::Accessory
         };
         if let Err(e) = app.set_activation_policy(policy) {
-            eprintln!("[cockpit-tray] failed to set activation policy (present={present}): {e}");
+            tray_error!("failed to set activation policy (present={present}): {e}");
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -612,10 +612,10 @@ pub(crate) fn ensure_cockpit_window_visible(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
         set_dock_presence(app, true);
         if let Err(e) = window.show() {
-            eprintln!("[cockpit-tray] deep-link: failed to show cockpit window: {e}");
+            tray_error!("deep-link: failed to show cockpit window: {e}");
         }
         if let Err(e) = window.set_focus() {
-            eprintln!("[cockpit-tray] deep-link: failed to focus cockpit window: {e}");
+            tray_error!("deep-link: failed to focus cockpit window: {e}");
         }
         return;
     }
@@ -633,7 +633,7 @@ pub(crate) fn ensure_cockpit_window_visible(app: &AppHandle) {
 pub(crate) fn hide_cockpit_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
         if let Err(e) = window.hide() {
-            eprintln!("[cockpit-tray] failed to hide cockpit window: {e}");
+            tray_error!("failed to hide cockpit window: {e}");
         }
     }
     set_dock_presence(app, false);
@@ -649,10 +649,10 @@ pub(crate) fn open_cockpit_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
         set_dock_presence(app, true);
         if let Err(e) = window.show() {
-            eprintln!("[cockpit-tray] failed to show cockpit window: {e}");
+            tray_error!("failed to show cockpit window: {e}");
         }
         if let Err(e) = window.set_focus() {
-            eprintln!("[cockpit-tray] failed to focus cockpit window: {e}");
+            tray_error!("failed to focus cockpit window: {e}");
         }
         // Heal or refresh (mt#2688): a LIVE document is reloaded (the daemon
         // Start/Restart recovery this branch has always done); a dead
@@ -683,7 +683,7 @@ fn create_cockpit_window(app: &AppHandle) {
     let url: tauri::Url = match cockpit.parse() {
         Ok(url) => url,
         Err(e) => {
-            eprintln!("[cockpit-tray] invalid cockpit URL {cockpit:?}: {e}");
+            tray_error!("invalid cockpit URL {cockpit:?}: {e}");
             return;
         }
     };
@@ -723,9 +723,7 @@ fn create_cockpit_window(app: &AppHandle) {
                     // cancel -- navigating the webview to the external site
                     // would lose the cockpit, which is worse than a no-op.
                     if let Err(e) = open::that(url.as_str()) {
-                        eprintln!(
-                            "[cockpit-tray] failed to open external URL {url} in browser: {e}"
-                        );
+                        tray_error!("failed to open external URL {url} in browser: {e}");
                     }
                     false
                 }
@@ -754,7 +752,7 @@ fn create_cockpit_window(app: &AppHandle) {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     if let Err(e) = window_for_events.hide() {
-                        eprintln!("[cockpit-tray] failed to hide cockpit window on close: {e}");
+                        tray_error!("failed to hide cockpit window on close: {e}");
                     }
                     set_dock_presence(&handle, false);
                 }
@@ -771,12 +769,12 @@ fn create_cockpit_window(app: &AppHandle) {
                 let factor = *zoom_state.0.lock().unwrap();
                 if (factor - 1.0).abs() > f64::EPSILON {
                     if let Err(e) = window.set_zoom(factor) {
-                        eprintln!("[cockpit-tray] failed to apply saved cockpit zoom: {e}");
+                        tray_error!("failed to apply saved cockpit zoom: {e}");
                     }
                 }
             }
         }
-        Err(e) => eprintln!("[cockpit-tray] failed to create cockpit window: {e}"),
+        Err(e) => tray_error!("failed to create cockpit window: {e}"),
     }
 }
 
