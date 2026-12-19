@@ -506,7 +506,11 @@ class InventoryTests(unittest.TestCase):
                  'different test sets': lambda r, c: r['controls']['nop'].update(executed=5),
                  'oracle failed a test': lambda r, c: r['controls']['oracle'].update(passed=6),
                  'no negative control': lambda r, c: r['checks'].pop('negative_control'),
-                 'no public run': lambda r, c: r['checks'].pop('public_reference_updated')}
+                 'no public run': lambda r, c: r['checks'].pop('public_reference_updated'),
+                 'updated run failed, same count': lambda r, c: r['checks']['public_reference_updated'].update(exit=1, failing_files=['test/a-test.tsx']),
+                 'updated run exited 1 on obsolete snapshots': lambda r, c: r['checks']['public_reference_updated'].update(exit=1, obsolete_snapshots=3),
+                 'unchanged checkout failed': lambda r, c: r['checks']['public_unchanged'].update(exit=1),
+                 'an ungraded skip': lambda r, c: r['controls']['oracle'].update(passed=r['controls']['oracle']['executed'] - 1, skipped_ungraded=1)}
         for name, edit in edits.items():
             with self.subTest(name):
                 i, inv = self.run_inventory(record_edit=edit)
@@ -584,7 +588,14 @@ class ObsoleteSnapshotTests(unittest.TestCase):
           'Test Suites: 4 passed, 4 total\nTests:       57 passed, 57 total\n'
           'Snapshots:   3 obsolete, 13 passed, 13 total\nTime:        20 s\n')
 
-    def test_obsolete_snapshots_alone_are_a_pass(self):
+    def test_the_updated_reference_gate_still_rejects_and_only_diagnoses(self):
+        tp.require_passing_update({'exit': 0, 'failing_files': []})
+        with self.assertRaisesRegex(tp.Failed, r'grading patch: \(only cause: 3 obsolete snapshot\(s\)\)$'):
+            tp.require_passing_update({'exit': 1, 'failing_files': [], 'obsolete_snapshots': 3})
+        with self.assertRaisesRegex(tp.Failed, r'grading patch: a.ts$'):
+            tp.require_passing_update({'exit': 1, 'failing_files': ['a.ts']})
+
+    def test_obsolete_snapshots_alone_are_diagnosed(self):
         self.assertEqual(tp.obsolete_snapshots_only(self.jest, 1, self.ok), 3)
 
     def test_anything_else_keeps_the_failure(self):

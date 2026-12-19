@@ -181,9 +181,11 @@ def missing_evidence(data):
     if not checks.get('negative_control'): return 'evidence: negative control'
     for k in ('public_unchanged', 'public_reference_original', 'public_reference_updated'):
         if not (checks.get(k) or {}).get('executed'): return f'evidence: {k}'
+    for k in ('public_unchanged', 'public_reference_updated'):
+        if checks[k].get('exit') != 0 or checks[k].get('failing_files'): return f'evidence: {k} did not pass'
     if nop.get('reward') != '0' or oracle.get('reward') != '1': return 'evidence: control rewards'
     if not nop.get('executed') or nop.get('executed') != oracle.get('executed'): return 'evidence: control test sets'
-    if oracle.get('passed', -1) + oracle.get('skipped_ungraded', 0) != oracle.get('executed'): return 'evidence: oracle passes'
+    if oracle.get('passed') != oracle.get('executed'): return 'evidence: oracle passes'
     return None
 
 
@@ -204,8 +206,8 @@ def receipt(data):
             'public_unchanged': run(checks.get('public_unchanged')),
             'reference_original': run(checks.get('public_reference_original')),
             'reference_updated': run(checks.get('public_reference_updated')),
-            'nop': {k: (controls.get('nop') or {}).get(k) for k in ('reward', 'executed', 'passed', 'skipped_ungraded', 'uncollected_graded') if k in (controls.get('nop') or {}) or k in ('reward', 'executed', 'passed')} if controls.get('nop') else None,
-            'oracle': {k: (controls.get('oracle') or {}).get(k) for k in ('reward', 'executed', 'passed', 'skipped_ungraded', 'uncollected_graded') if k in (controls.get('oracle') or {}) or k in ('reward', 'executed', 'passed')} if controls.get('oracle') else None}
+            'nop': {k: controls['nop'].get(k) for k in ('reward', 'executed', 'passed')} if controls.get('nop') else None,
+            'oracle': {k: controls['oracle'].get(k) for k in ('reward', 'executed', 'passed')} if controls.get('oracle') else None}
 
 
 def screen_tasks(path):

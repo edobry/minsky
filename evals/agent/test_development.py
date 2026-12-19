@@ -160,28 +160,28 @@ class ControlTests(unittest.TestCase):
             with self.subTest(reason):
                 with self.assertRaisesRegex(tp.Failed, reason): tp.verify_controls(job)
 
-    def test_graded_set_allows_only_ungraded_skips(self):
+    def test_any_reference_skip_is_rejected_and_only_a_benign_one_is_diagnosed(self):
         oracle = [dict(name='a', status='PASSED'), dict(name='b', status='PASSED'), dict(name='s', status='SKIPPED')]
         nop = [dict(name='a', status='FAILED'), dict(name='b', status='PASSED'), dict(name='s', status='SKIPPED')]
-        job = lambda o: self.job([('nop','0',nop,None),('oracle','1',o,None)])
-        self.assertEqual(tp.verify_controls(job(oracle), frozenset({'a','b'}))['oracle']['skipped_ungraded'], 1)
-        with self.assertRaisesRegex(tp.Failed, 'failed verifier tests'): tp.verify_controls(job(oracle))   # strict without a graded set
-        with self.assertRaisesRegex(tp.Failed, 'skipped a graded test|every graded'): tp.verify_controls(job(oracle), frozenset({'a','s'}))
+        job = lambda o, n=nop: self.job([('nop','0',n,None),('oracle','1',o,None)])
+        with self.assertRaisesRegex(tp.Failed, r'failed verifier tests \(only cause: 1 test\(s\) skipped on both trials, outside the graded set\)'):
+            tp.verify_controls(job(oracle), frozenset({'a','b'}))
+        for graded, n in ((None, nop), (frozenset({'a','s'}), nop),
+                          (frozenset({'a'}), [dict(name='a', status='FAILED'), dict(name='b', status='PASSED'), dict(name='s', status='PASSED')])):
+            with self.subTest(graded=graded), self.assertRaises(tp.Failed) as e: tp.verify_controls(job(oracle, n), graded)
+            self.assertEqual(str(e.exception), 'Reference solution failed verifier tests')
         failed = [dict(oracle[0]), dict(name='b', status='FAILED'), oracle[2]]
-        with self.assertRaisesRegex(tp.Failed, 'failed verifier tests'): tp.verify_controls(job(failed), frozenset({'a'}))
-        with self.assertRaisesRegex(tp.Failed, 'every graded'): tp.verify_controls(job(oracle), frozenset({'a','missing'}))
+        with self.assertRaisesRegex(tp.Failed, r'failed verifier tests$'): tp.verify_controls(job(failed), frozenset({'a'}))
+        passing = [dict(name='a', status='PASSED'), dict(name='b', status='PASSED')]
+        nop2 = [dict(name='a', status='FAILED'), dict(name='b', status='PASSED')]
+        self.assertEqual(tp.verify_controls(job(passing, nop2), frozenset({'a','b'}))['oracle']['passed'], 2)
+        with self.assertRaisesRegex(tp.Failed, 'every graded'): tp.verify_controls(job(passing, nop2), frozenset({'a','missing'}))
 
     def test_a_strict_subset_under_nop_is_still_a_different_test_set(self):
         oracle = [dict(name=n, status='PASSED') for n in ('a', 'b', 'new1')]
         nop = [dict(name='a', status='PASSED'), dict(name='b', status='FAILED')]
         job = self.job([('nop','0',nop,None),('oracle','1',oracle,None)])
         with self.assertRaisesRegex(tp.Failed, 'different test sets'): tp.verify_controls(job, frozenset({'a','b','new1'}))
-
-    def test_an_ungraded_skip_must_be_skipped_on_the_unchanged_checkout_too(self):
-        oracle = [dict(name='a', status='PASSED'), dict(name='s', status='SKIPPED')]
-        nop = [dict(name='a', status='FAILED'), dict(name='s', status='PASSED')]
-        job = self.job([('nop','0',nop,None),('oracle','1',oracle,None)])
-        with self.assertRaisesRegex(tp.Failed, 'ran on the unchanged checkout'): tp.verify_controls(job, frozenset({'a'}))
 
     def test_graded_tests_reads_both_lists_in_either_encoding(self):
         with tempfile.TemporaryDirectory() as d:

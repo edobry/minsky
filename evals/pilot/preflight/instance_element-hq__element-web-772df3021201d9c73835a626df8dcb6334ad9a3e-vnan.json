@@ -1,8 +1,10 @@
 {
   "task": "instance_element-hq__element-web-772df3021201d9c73835a626df8dcb6334ad9a3e-vnan",
-  "status": "supported",
-  "reasons": [],
-  "checked_at": "2026-12-19T19:02:38+00:00",
+  "status": "rejected",
+  "reasons": [
+    "Reference solution fails public tests after the grading patch: (only cause: 3 obsolete snapshot(s))"
+  ],
+  "checked_at": "2026-12-19T19:20:53+00:00",
   "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
   "hashed_files": 10,
   "checks": {
@@ -39,24 +41,6 @@
       "test/components/views/settings/devices/SelectableDeviceTile-test.tsx"
     ]
   },
-  "controls": {
-    "job": "jobs/preflight-element-web-768f8160-20261219T190612Z",
-    "nop": {
-      "reward": "0",
-      "executed": 107,
-      "passed": 99
-    },
-    "oracle": {
-      "reward": "1",
-      "executed": 107,
-      "passed": 106,
-      "skipped_ungraded": 1
-    }
-  },
-  "flags": [
-    "obsolete-test",
-    "obsolete-snapshot"
-  ],
   "repository": "element-web",
   "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_element-hq__element-web-772df3021201d9c73835a626df8dcb6334ad9a3e-vnan",
   "language": "typescript",

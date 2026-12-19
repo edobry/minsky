@@ -25,15 +25,18 @@ uv run --locked python -m agent.hard51 inventory --suite "$SUITE" --before --out
 ```
 
 To exclude tasks that a screening run has already selected, add `--screen-split` with the path to that run's
-`split.json` to either inventory command. The committed files were made with mt#5456's frozen split,
-which contains no HARD-51 task, so they are the same with or without it.
+`split.json` to either inventory command. The committed files were made with the parallel screening run's frozen split,
+which contains no HARD-51 task, so they are the same with or without it. That split
+(`pilot/screen/split.json` at that run's commit fb6d935, sha256
+`e20f3dd5500ca6e73a477eddaaa49ba1851cc8a2507cc6a8b5357bb9dcbd61db`) lists 49 tasks, none of them
+among the 51 ids.
 
 The offline controls for one task run against that same checkout and need its image pulled first
 (`docker pull --platform linux/amd64 <docker_image from its task.toml>`; see `pilot/preflight.md`).
-For example, the Element Web task:
+For example, ansible d33bedc4:
 
 ```sh
-TASK=instance_element-hq__element-web-772df3021201d9c73835a626df8dcb6334ad9a3e-vnan
+TASK=instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59
 MINSKY_EVALS_SUITE="$SUITE" uv run --locked python -m agent.task_preflight "$TASK"
 ```
 
@@ -82,33 +85,42 @@ Harbor `nop` and `oracle` rewards with executed and passed counts.
 
 ## Coverage
 
-Measured on December 19, 2026 with mt#5456's frozen screen split excluded. No HARD-51 task was in that split.
+Measured on December 19, 2026 with the parallel screening run's frozen split excluded. No HARD-51 task was in that split.
 
 | | before | after |
 | --- | ---: | ---: |
-| `supported` (fresh, offline controls pass) | 0 | 5 |
-| `preflight-rejected` | 0 | 1 |
+| `supported` (fresh, offline controls pass) | 0 | 4 |
+| `preflight-rejected` | 0 | 2 |
 | `control` | 1 | 1 |
 | `prior-exposure` | 3 | 3 |
 | `edit-restriction` | 1 | 0 |
 | `no-public-test` | 0 | 3 |
 | `no-toolchain` | 46 | 38 |
 
-The five supported tasks are element-web 772df302 (now possible because `res/css` is an asset root)
-and ansible d33bedc4, d62496fe, de5858f4 and e9e60012 (the new ansible profile). In every one the
-unchanged checkout scored 0 and the reference 1 under the task's own verifier, both trials executed the
-same test set, and the deliberate syntax or type error surfaced in the development check. 772df302 was
-reproduced from the isolated checkout through `MINSKY_EVALS_SUITE`. Flags: 772df302 has `obsolete-test` and
-`obsolete-snapshot` (and one test skipped in the source on both trials, outside the graded set), and
-e9e60012 has `obsolete-test` (see `pilot/preflight.md`).
+The four supported tasks are ansible d33bedc4, d62496fe, de5858f4 and e9e60012, made possible by the
+new ansible profile. In each one, the unchanged checkout scored 0 and the reference 1 under the task's own
+verifier. Both trials executed the same tests, the reference passed every test it ran, and the
+deliberate syntax error surfaced in the development check. e9e60012 is flagged `obsolete-test`
+(see `pilot/preflight.md`).
 
 Blocked:
 
+- **element-web 772df302** (`preflight-rejected`): the `res/css` asset root removes the edit
+  restriction, and the type check and negative control pass. Two existing gates still reject it:
+  - The reference with the updated tests exits 1 under Jest CI. Every one of its 57 public tests
+    passes; the only cause is 3 obsolete snapshot entries left behind by tests the grading patch
+    removed.
+  - In an earlier run that reached Harbor, the reference passed 106 of 107 tests. The other test is skipped in the source
+    on both trials and is not one of the 82 graded tests.
+
+  Next step: either exception would change what the gates accept, which the task's spec rules out.
+  Accepting this task needs an explicit decision to amend the gates. The checks that would back such
+  an exception are already in the history of this change.
 - **ansible b748edea** (`preflight-rejected`): every development check passes, and Harbor scores nop 0
   and the reference 1, but the unchanged checkout executes 41 tests against the reference's 46. The
-  five extra tests are graded, and they come from a hidden test module that cannot be collected before
-  the fix. The same-test-set control rejects that. Next step: accepting it would need an explicit,
-  separately reviewed exception to that control, not a change made here.
+  five extra tests are graded and come from a hidden test module that cannot be collected before the
+  fix. The same-test-set control rejects that. Next step: accepting it would need an explicit,
+  separately reviewed exception to that control.
 - **ansible 40ade1f8, c1f2df47, d72025be** (`no-public-test`): every unit test their grading patch
   touches is new and therefore hidden, so the agent would have no test to run. Next step: none within
   this harness's rules. Exposing a hidden test is not an option.

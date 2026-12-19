@@ -13,8 +13,8 @@
     "prior-exposure": 3,
     "no-toolchain": 38,
     "no-public-test": 3,
-    "preflight-rejected": 1,
-    "supported": 5
+    "preflight-rejected": 2,
+    "supported": 4
   },
   "repositories": {
     "NodeBB": {
@@ -27,7 +27,7 @@
     },
     "element-web": {
       "prior-exposure": 3,
-      "supported": 1
+      "preflight-rejected": 1
     },
     "flipt": {
       "no-toolchain": 7
@@ -624,14 +624,13 @@
       "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": "supported",
-      "preflight_reasons": [],
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "Reference solution fails public tests after the grading patch"
+      ],
       "receipt": {
         "revision": "7a33818bd7ec89c21054691afcb6db2fb2631e14",
-        "flags": [
-          "obsolete-test",
-          "obsolete-snapshot"
-        ],
+        "flags": [],
         "negative_control": true,
         "public_unchanged": {
           "exit": 0,
@@ -648,20 +647,10 @@
           "executed": 57,
           "failing_files": 0
         },
-        "nop": {
-          "reward": "0",
-          "executed": 107,
-          "passed": 99
-        },
-        "oracle": {
-          "reward": "1",
-          "executed": 107,
-          "passed": 106,
-          "skipped_ungraded": 1
-        }
+        "nop": null,
+        "oracle": null
       },
-      "preflight_stale": null,
-      "category": "supported"
+      "category": "preflight-rejected"
     },
     {
       "task": "instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan",

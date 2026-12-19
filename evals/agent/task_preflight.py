@@ -177,9 +177,16 @@ def container_checks(profile:Profile, expected, result):
     result['obsolete_test_files_runtime'] = runtime_obsolete
     if other: raise Failed('Reference diagnostics outside the replaced tests changed with the test patch: '+'; '.join(other)[:500])
     if remaining: raise Failed('Reference solution fails the project check with the updated tests: '+'; '.join(remaining)[:500])
-    if result['public_reference_updated']['exit'] and not result['public_reference_updated'].get('obsolete_snapshots'):
-        raise Failed('Reference solution fails public tests after the grading patch: '+', '.join(result['public_reference_updated']['failing_files']))
+    require_passing_update(result['public_reference_updated'])
     return result
+
+def require_passing_update(updated):
+    """The reference with the updated tests must exit 0 (mt#5461: unchanged). The message only diagnoses the case
+    where obsolete snapshots were the sole cause, so the evidence for any later exception is kept."""
+    if not updated['exit']: return
+    parts = [', '.join(updated['failing_files'])] if updated['failing_files'] else []
+    if updated.get('obsolete_snapshots'): parts.append(f'(only cause: {updated["obsolete_snapshots"]} obsolete snapshot(s))')
+    raise Failed('Reference solution fails public tests after the grading patch: '+' '.join(parts))
 
 def controls_config(profile:Profile, path:Path):
     env = {'type':'docker'}
@@ -235,17 +242,19 @@ def verify_controls(job:Path, graded=None):
     if seen['nop']['reward'] != '0': raise Failed('Unchanged checkout scored '+seen['nop']['reward'])
     if seen['oracle']['reward'] != '1': raise Failed('Reference solution scored '+seen['oracle']['reward'])
     if names['nop'] != names['oracle']: raise Failed('nop and oracle executed different test sets')
-    if graded is None:
-        if seen['oracle']['passed'] != seen['oracle']['executed']: raise Failed('Reference solution failed verifier tests')
-        return seen
-    oracle = statuses['oracle']
-    if any(s not in ('PASSED', 'SKIPPED') for s in oracle.values()): raise Failed('Reference solution failed verifier tests')
-    if any(oracle.get(n) != 'PASSED' for n in graded): raise Failed('Reference solution did not pass every graded test')
-    skipped = sorted(n for n, s in oracle.items() if s == 'SKIPPED')
-    if any(n in graded for n in skipped): raise Failed('Reference solution skipped a graded test')
-    if any(statuses['nop'].get(n) != 'SKIPPED' for n in skipped): raise Failed('A test skipped under the reference ran on the unchanged checkout')
-    seen['oracle']['skipped_ungraded'] = len(skipped)
+    if seen['oracle']['passed'] != seen['oracle']['executed']:
+        raise Failed('Reference solution failed verifier tests'+skip_diagnosis(statuses, graded))
+    if graded is not None and any(statuses['oracle'].get(n) != 'PASSED' for n in graded):
+        raise Failed('Reference solution did not pass every graded test')
     return seen
+
+def skip_diagnosis(statuses, graded):
+    """' (only cause: ...)' when every test the reference did not pass was skipped on both trials and is outside
+    GRADED, else ''. Diagnosis only: the task is still rejected (mt#5461)."""
+    missed = {n: s for n, s in statuses['oracle'].items() if s != 'PASSED'}
+    if graded is None or not missed or any(s != 'SKIPPED' or n in graded or statuses['nop'].get(n) != 'SKIPPED' for n, s in missed.items()):
+        return ''
+    return f' (only cause: {len(missed)} test(s) skipped on both trials, outside the graded set)'
 
 def harbor_env():
     """A clean environment for `harbor run`. MINSKY_EVALS_ROOT is the directory the
@@ -295,7 +304,6 @@ def preflight(task, skip_controls=False):
         container_checks(profile, previous, record['checks'])
         if not skip_controls: record['controls'] = run_controls(profile)
         record['flags'] = (['obsolete-test'] if record['checks']['obsolete_test_diagnostics'] or record['checks']['obsolete_test_files_runtime'] else [])
-        if record['checks']['public_reference_updated'].get('obsolete_snapshots'): record['flags'].append('obsolete-snapshot')
         record.update(asdict(profile))
         record['status'] = 'supported' if not skip_controls else 'unverified'
         if skip_controls: record['reasons'] = ['Harbor controls skipped']
