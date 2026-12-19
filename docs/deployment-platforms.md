@@ -283,10 +283,17 @@ The result has two shapes, chosen by the arguments:
   declared service, the configured default, or a `RAILWAY_SERVICE_ID` match).
   This is the original behavior and is unchanged.
 - **Every declared service** as `{ services: [...] }` when `all: true` is
-  passed, or when `service` is omitted and resolution cannot pick one. Each
-  entry names its service and carries either that service's `record` or an
-  `error` string. One service failing to report (missing credentials, a
-  platform error, a broken config) does not fail the call.
+  passed, or when `service` is omitted, several services are declared, and
+  resolution cannot pick one (the case that is `AmbiguousDeploymentServiceError`
+  for the other tools). Each entry names its service and carries either that
+  service's `record` or an `error` string. One service failing to report
+  (missing credentials, a platform error, a broken config) does not fail the
+  call.
+
+Ambiguity is the only resolution failure that becomes a list. Any other one is
+still an error. In particular, in a project that declares no service at all, a
+call with no arguments fails with `NoDeploymentServicesError`, while
+`all: true` returns `{ services: [] }`.
 
 `service` and `all: true` together are rejected.
 

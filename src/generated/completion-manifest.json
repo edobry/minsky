@@ -7636,7 +7636,7 @@
           "options": [
             {
               "flags": ["--service"],
-              "description": "Service name (matches services/<name>/deploy.config.ts). When omitted, the usual resolution applies: the only declared service, the 'deployment.defaultService' config key, or a RAILWAY_SERVICE_ID match. If none of those picks one service, this command returns every declared service's status instead of failing (the same shape as `all`).",
+              "description": "Service name (matches services/<name>/deploy.config.ts). When omitted, the usual resolution applies: the only declared service, the 'deployment.defaultService' config key, or a RAILWAY_SERVICE_ID match. If SEVERAL services are declared and none of those picks one, this command returns every declared service's status instead of failing (the same shape as `all`). If NO service is declared at all, it still fails with the no-services error; pass `all: true` to get an empty list in that case.",
               "takesValue": true
             },
             {

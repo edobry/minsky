@@ -19,6 +19,7 @@ import {
 import {
   AmbiguousDeploymentServiceError,
   DeploymentConfigNotFoundError,
+  NoDeploymentServicesError,
   type DeploymentConfig,
   type DeploymentRecord,
 } from "@minsky/domain/deployment";
@@ -72,6 +73,11 @@ function project(options: {
           throw new DeploymentConfigNotFoundError(service, `services/${service}/deploy.config.ts`);
         }
         return { service, config: configFor(service) };
+      }
+      // Mirrors the real resolver: no declared service is its own error, and it
+      // is NOT the ambiguity error.
+      if (options.services.length === 0) {
+        throw new NoDeploymentServicesError("services");
       }
       const [only] = options.services;
       if (options.services.length === 1 && only) {
@@ -161,6 +167,16 @@ describe("readDeploymentStatus (mt#5439)", () => {
     const { deps } = project({ services: [] });
 
     expect(await readDeploymentStatus({ all: true }, deps)).toEqual({ services: [] });
+  });
+
+  // Review round 1: the docs first said a call with no service falls back to the
+  // list whenever resolution cannot pick one. Only AMBIGUITY does. A project
+  // with no service at all is a different failure and is still an error.
+  test("no arguments in a project with no declared service still fails, and reads nothing", async () => {
+    const { deps, statusCalls } = project({ services: [] });
+
+    await expect(readDeploymentStatus({}, deps)).rejects.toThrow(NoDeploymentServicesError);
+    expect(statusCalls).toEqual([]);
   });
 
   test("an explicit service returns the single record, unwrapped, and reads only that service", async () => {

@@ -179,8 +179,10 @@ const deploymentStatusParams = {
     description:
       "Service name (matches services/<name>/deploy.config.ts). When omitted, the usual " +
       "resolution applies: the only declared service, the 'deployment.defaultService' config " +
-      "key, or a RAILWAY_SERVICE_ID match. If none of those picks one service, this command " +
-      "returns every declared service's status instead of failing (the same shape as `all`).",
+      "key, or a RAILWAY_SERVICE_ID match. If SEVERAL services are declared and none of those " +
+      "picks one, this command returns every declared service's status instead of failing " +
+      "(the same shape as `all`). If NO service is declared at all, it still fails with the " +
+      "no-services error; pass `all: true` to get an empty list in that case.",
   },
   all: {
     schema: z.boolean().optional(),
@@ -275,6 +277,11 @@ async function readEveryDeploymentStatus(
  * Only this command behaves that way. `deployment.wait-for-latest` and
  * `deployment.logs` act on ONE deployment, so for them an ambiguous target
  * stays an error.
+ *
+ * Ambiguity is the ONLY resolution failure turned into a list. Every other one
+ * is rethrown unchanged, including `NoDeploymentServicesError` for a project
+ * that declares no service: a call with no arguments there still fails, while
+ * `all: true` answers `{ services: [] }` because it never resolves a service.
  */
 export async function readDeploymentStatus(
   params: { service?: string; all?: boolean },
