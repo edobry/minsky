@@ -35,7 +35,7 @@ function mkDeps(forge: TaskPrForgeLookup) {
     counter,
     deps: {
       sessionDB: new FakeSessionProvider(),
-      findRecordedPrNumber: async () => PR_NUMBER,
+      findRecordedPr: async () => ({ prNumber: PR_NUMBER }),
       createTaskPrForgeLookup: async () => {
         counter.forgeBuilds += 1;
         return forge;
@@ -97,7 +97,7 @@ describe("sessionPrList with a task filter that matches no session (mt#5438)", (
       { task: TASK_ID },
       {
         sessionDB: new FakeSessionProvider(),
-        findRecordedPrNumber: async () => {
+        findRecordedPr: async () => {
           throw new Error("events table unavailable");
         },
         createTaskPrForgeLookup: async () => {

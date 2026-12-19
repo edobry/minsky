@@ -7,7 +7,7 @@ import { MinskyError, getErrorMessage } from "@minsky/domain/errors/index";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { sessionPrListCommandParams } from "./session-parameters";
 import { sessionPrList } from "@minsky/domain/session/commands/pr-subcommands";
-import { createRecordedPrNumberReader, formatPrTitleLine } from "./pr-shared-helpers";
+import { createRecordedPrReader, formatPrTitleLine } from "./pr-shared-helpers";
 
 function formatRelativeTime(isoString: string): string {
   const date = new Date(isoString);
@@ -79,7 +79,7 @@ export function createSessionPrListCommand(
           const deps = await getDeps();
           const result = await listFn(mapSessionPrListParams(params), {
             sessionDB: deps.sessionProvider,
-            findRecordedPrNumber: createRecordedPrNumberReader(context),
+            findRecordedPr: createRecordedPrReader(context),
           });
 
           if (params.json) {

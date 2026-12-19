@@ -7,21 +7,90 @@ import { MinskyError, getErrorMessage } from "@minsky/domain/errors/index";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { sessionPrGetCommandParams } from "./session-parameters";
 import { sessionPrGet } from "@minsky/domain/session/commands/pr-subcommands";
-import {
-  NO_SESSION_LABEL,
-  createRecordedPrNumberReader,
-  formatPrTitleLine,
-} from "./pr-shared-helpers";
+import { NO_SESSION_LABEL, createRecordedPrReader, formatPrTitleLine } from "./pr-shared-helpers";
+
+/** What `sessionPrGet` resolves with. */
+type SessionPrGetResult = Awaited<ReturnType<typeof sessionPrGet>>;
 
 /**
- * @param getFn injectable domain call — defaults to the real `sessionPrGet`. Lets a
- *   test assert what the command passes down and how it renders a result that has
- *   no session, without a session database or a forge.
+ * Render a `session pr get` result as the text the CLI prints.
+ *
+ * Pure and exported so the rendering is tested on its own, including the
+ * result that has no session (mt#5438): a task whose session was cleaned up
+ * shows {@link NO_SESSION_LABEL} on the session line, never `undefined`.
  */
-export function createSessionPrGetCommand(
-  getDeps: LazySessionDeps,
-  getFn: typeof sessionPrGet = sessionPrGet
-): CommandDefinition {
+export function formatSessionPrGetText(result: SessionPrGetResult): string {
+  const { pullRequest, reviews, reviewsFetchError } = result;
+
+  const titleLine = formatPrTitleLine({
+    status: pullRequest.status,
+    rawTitle: pullRequest.title,
+    prNumber: pullRequest.number,
+    taskId: pullRequest.taskId,
+    sessionId: pullRequest.sessionId,
+  });
+
+  const output = [
+    titleLine,
+    "",
+    `Session:     ${pullRequest.sessionId ?? NO_SESSION_LABEL}`,
+    `Task:        ${pullRequest.taskId || "none"}`,
+    `Status:      ${pullRequest.status}`,
+    `Created:     ${pullRequest.createdAt || "unknown"}`,
+    `Updated:     ${pullRequest.updatedAt || "unknown"}`,
+  ];
+
+  if (pullRequest.branch && pullRequest.branch !== pullRequest.sessionId) {
+    output.splice(4, 0, `Branch:      ${pullRequest.branch}`);
+  }
+
+  if (pullRequest.url) {
+    output.push(`URL:         ${pullRequest.url}`);
+  }
+
+  if (pullRequest.description) {
+    output.push("", "Description:");
+    output.push(pullRequest.description);
+  }
+
+  if (pullRequest.filesChanged) {
+    output.push("", `Files Changed: ${pullRequest.filesChanged}`);
+  }
+
+  if (reviewsFetchError) {
+    // mt#2829 PR #1970 R1: never render this as "Reviews (0)" — that
+    // would be indistinguishable from a confirmed-zero-reviews PR.
+    output.push("", `Reviews: COULD NOT FETCH — ${reviewsFetchError}`);
+  }
+
+  if (reviews) {
+    output.push("", `Reviews (${reviews.length}):`);
+    if (reviews.length === 0) {
+      output.push("  (none posted)");
+    }
+    for (const review of reviews) {
+      output.push(
+        "",
+        `  [${review.state}] ${review.reviewerLogin ?? "(unknown)"} — ${review.submittedAt ?? "unknown time"}`
+      );
+      if (review.htmlUrl) {
+        output.push(`  ${review.htmlUrl}`);
+      }
+      if (review.body) {
+        output.push(...review.body.split("\n").map((line) => `    ${line}`));
+      }
+      for (const comment of review.comments) {
+        output.push(
+          `    - ${comment.path}:${comment.line ?? comment.originalLine ?? "?"} — ${comment.body}`
+        );
+      }
+    }
+  }
+
+  return output.join("\n");
+}
+
+export function createSessionPrGetCommand(getDeps: LazySessionDeps): CommandDefinition {
   return {
     id: "session.pr.get",
     category: CommandCategory.SESSION,
@@ -36,7 +105,7 @@ export function createSessionPrGetCommand(
       async (params: Record<string, unknown>, context) => {
         try {
           const deps = await getDeps();
-          const result = await getFn(
+          const result = await sessionPrGet(
             {
               sessionId: params.sessionId as string | undefined,
               task: params.task as string | undefined,
@@ -50,7 +119,9 @@ export function createSessionPrGetCommand(
             },
             {
               sessionDB: deps.sessionProvider,
-              findRecordedPrNumber: createRecordedPrNumberReader(context),
+              // mt#5438: lets the read fall back to the event record when the
+              // task has no session. Only the adapter can reach the database.
+              findRecordedPr: createRecordedPrReader(context),
             }
           );
 
@@ -58,74 +129,7 @@ export function createSessionPrGetCommand(
             return { success: true, ...result };
           }
 
-          const { pullRequest, reviews, reviewsFetchError } = result;
-
-          const titleLine = formatPrTitleLine({
-            status: pullRequest.status,
-            rawTitle: pullRequest.title,
-            prNumber: pullRequest.number,
-            taskId: pullRequest.taskId,
-            sessionId: pullRequest.sessionId,
-          });
-
-          const output = [
-            titleLine,
-            "",
-            `Session:     ${pullRequest.sessionId ?? NO_SESSION_LABEL}`,
-            `Task:        ${pullRequest.taskId || "none"}`,
-            `Status:      ${pullRequest.status}`,
-            `Created:     ${pullRequest.createdAt || "unknown"}`,
-            `Updated:     ${pullRequest.updatedAt || "unknown"}`,
-          ];
-
-          if (pullRequest.branch && pullRequest.branch !== pullRequest.sessionId) {
-            output.splice(4, 0, `Branch:      ${pullRequest.branch}`);
-          }
-
-          if (pullRequest.url) {
-            output.push(`URL:         ${pullRequest.url}`);
-          }
-
-          if ((pullRequest as { description?: string }).description) {
-            output.push("", "Description:");
-            output.push((pullRequest as { description?: string }).description ?? "");
-          }
-
-          if (pullRequest.filesChanged) {
-            output.push("", `Files Changed: ${pullRequest.filesChanged}`);
-          }
-
-          if (reviewsFetchError) {
-            // mt#2829 PR #1970 R1: never render this as "Reviews (0)" — that
-            // would be indistinguishable from a confirmed-zero-reviews PR.
-            output.push("", `Reviews: COULD NOT FETCH — ${reviewsFetchError}`);
-          }
-
-          if (reviews) {
-            output.push("", `Reviews (${reviews.length}):`);
-            if (reviews.length === 0) {
-              output.push("  (none posted)");
-            }
-            for (const review of reviews) {
-              output.push(
-                "",
-                `  [${review.state}] ${review.reviewerLogin ?? "(unknown)"} — ${review.submittedAt ?? "unknown time"}`
-              );
-              if (review.htmlUrl) {
-                output.push(`  ${review.htmlUrl}`);
-              }
-              if (review.body) {
-                output.push(...review.body.split("\n").map((line) => `    ${line}`));
-              }
-              for (const comment of review.comments) {
-                output.push(
-                  `    - ${comment.path}:${comment.line ?? comment.originalLine ?? "?"} — ${comment.body}`
-                );
-              }
-            }
-          }
-
-          return { success: true, message: output.join("\n") };
+          return { success: true, message: formatSessionPrGetText(result) };
         } catch (error) {
           throw new MinskyError(`Failed to get session PR: ${getErrorMessage(error)}`);
         }

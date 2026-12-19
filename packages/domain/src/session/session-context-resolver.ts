@@ -69,11 +69,41 @@ export interface ResolvedSessionContext {
  */
 export function describeMissingTaskSession(taskId: string): string {
   return (
-    `No session found for task ID "${taskId}". A session is removed once its pull request ` +
-    `merges, so a finished task has none. To read its pull request, use session_pr_get or ` +
-    `session_pr_list with the task ID: both work without a session. session_list shows the ` +
-    `sessions that exist.`
+    `No session found for task ID "${displayTaskId(taskId)}". A session is removed once its ` +
+    `pull request merges, so a finished task has none. To read its pull request, use ` +
+    `session_pr_get or session_pr_list with the task ID: both work without a session. ` +
+    `session_list shows the sessions that exist.`
   );
+}
+
+/**
+ * Flatten `text` to one line of at most `maxLength` characters, for an error
+ * message a person reads. Every run of whitespace or control characters becomes
+ * one space, and a cut is marked with a trailing `...` inside the limit.
+ *
+ * The CLI error handler prints only the first line of an error message, so a
+ * newline inside interpolated text hides everything after it. Exception text
+ * and caller input can both carry one.
+ */
+export function toSingleLine(text: string, maxLength: number): string {
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what is being removed
+  const flat = text.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
+  if (flat.length <= maxLength) return flat;
+  return `${flat.slice(0, Math.max(0, maxLength - 3))}...`;
+}
+
+/** The longest a task id is shown in an error message. Real ids are far shorter. */
+export const MAX_DISPLAYED_TASK_ID_LENGTH = 32;
+
+/**
+ * A task id as it is SHOWN in an error message: one line, bounded.
+ *
+ * The task id schema accepts any non-empty string, so a caller can pass one
+ * with a newline in it or one that is thousands of characters long. This is for
+ * display only. The lookup itself always uses the id exactly as given.
+ */
+export function displayTaskId(taskId: string): string {
+  return toSingleLine(taskId, MAX_DISPLAYED_TASK_ID_LENGTH);
 }
 
 /**

@@ -23,9 +23,15 @@
  * whenever route 1 does not produce a PR, rather than only when the event
  * record is unreadable.
  *
- * The decision is {@link findTaskPullRequestWithoutSession}. It takes its IO as
- * arguments (ADR-036), so the tests exercise the routing with no database and
- * no forge.
+ * A PR NUMBER is only meaningful inside one repository. The event record is
+ * keyed by task, not by repository, and the forge read goes to whichever
+ * repository the caller selected. So a recorded number is never accepted on
+ * its own: see {@link findTaskPullRequestWithoutSession} for the ownership
+ * check that stops repository B's unrelated PR #42 being returned for a task
+ * whose PR #42 lives in repository A.
+ *
+ * The decision takes its IO as arguments (ADR-036), so the tests exercise the
+ * routing with no database and no forge.
  */
 
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -35,6 +41,7 @@ import { listEvents } from "../../events/query";
 import { taskIdSchema } from "../../schemas/common";
 import { taskIdToBranchName } from "../../tasks/task-id";
 import { createTimeoutFetch } from "../../github/octokit-timeout";
+import { displayTaskId, toSingleLine } from "../session-context-resolver";
 
 /** A pull request as read live from the forge, reduced to what the PR reads return. */
 export interface TaskPullRequestSnapshot {
@@ -51,8 +58,24 @@ export interface TaskPullRequestSnapshot {
   author?: string;
 }
 
+/** What the event record holds about a task's pull request. */
+export interface RecordedTaskPullRequest {
+  prNumber: number;
+  /**
+   * The PR's URL, when the event carried one (`pr.merged` does,
+   * `changeset.created` does not). It is read ONLY for the repository it names,
+   * never followed and never returned to the caller.
+   */
+  prUrl?: string;
+}
+
 /** The two live forge reads the lookup needs. */
 export interface TaskPrForgeLookup {
+  /**
+   * The repository these reads go to, as `owner/name`. Optional so a test
+   * double can omit it; the production client always sets it.
+   */
+  repository?: string;
   /** Fetch one PR by number. `null` means the forge has no such PR. */
   fetchPullRequest: (prNumber: number) => Promise<TaskPullRequestSnapshot | null>;
   /** Find a PR in ANY state whose head branch is `branch`. `null` means none. */
@@ -61,11 +84,11 @@ export interface TaskPrForgeLookup {
 
 export interface TaskPullRequestLookupDeps extends TaskPrForgeLookup {
   /**
-   * The PR number the event record holds for this task, if any. Optional
-   * because reading events needs a database handle, which only some callers
-   * have; without it the lookup goes straight to the head branch and says so.
+   * What the event record holds for this task, if anything. Optional because
+   * reading events needs a database handle, which only some callers have;
+   * without it the lookup goes straight to the head branch and says so.
    */
-  findRecordedPrNumber?: (taskId: string) => Promise<number | undefined>;
+  findRecordedPr?: (taskId: string) => Promise<RecordedTaskPullRequest | undefined>;
 }
 
 export type TaskPullRequestLookupResult =
@@ -86,7 +109,38 @@ export type TaskPullRequestLookupResult =
     };
 
 /**
+ * The repository a pull request URL names, as lower-case `owner/name`, or
+ * `undefined` when the URL is not shaped like `<host>/<owner>/<name>/pull/<n>`.
+ * Pure.
+ */
+export function repositoryOfPullRequestUrl(prUrl: string | undefined): string | undefined {
+  if (!prUrl) return undefined;
+  let pathname: string;
+  try {
+    pathname = new URL(prUrl).pathname;
+  } catch {
+    return undefined;
+  }
+  const [owner, name, kind] = pathname.split("/").filter((segment) => segment.length > 0);
+  if (!owner || !name || kind !== "pull") return undefined;
+  return `${owner}/${name}`.toLowerCase();
+}
+
+/**
  * Decide which pull request belongs to `taskId` when no session record does.
+ *
+ * **Ownership of a recorded number.** A number from the event record is used
+ * only when something ties it to the repository being read:
+ *
+ * - the event names a repository (through its PR URL) and it is the SAME
+ *   repository the forge reads go to: the number is fetched and accepted;
+ * - the event names a DIFFERENT repository: the number is not fetched at all;
+ * - the event names no repository, or the forge does not say which one it
+ *   reads: the number is fetched, and accepted only if that PR's head branch
+ *   is this task's branch.
+ *
+ * In every rejected case the lookup falls through to the head-branch route,
+ * which is keyed by the task itself.
  *
  * Never throws: every failure of a route becomes a line in `checked`, because a
  * route that could not run is a different finding from a route that ran and
@@ -97,13 +151,14 @@ export async function findTaskPullRequestWithoutSession(
   deps: TaskPullRequestLookupDeps
 ): Promise<TaskPullRequestLookupResult> {
   const checked: string[] = [];
+  const branch = taskIdToBranchName(taskId);
 
-  let recorded: number | undefined;
-  if (!deps.findRecordedPrNumber) {
+  let recorded: RecordedTaskPullRequest | undefined;
+  if (!deps.findRecordedPr) {
     checked.push("event record: not readable from this caller");
   } else {
     try {
-      recorded = await deps.findRecordedPrNumber(taskId);
+      recorded = await deps.findRecordedPr(taskId);
       if (recorded === undefined) {
         checked.push("event record: no pull request recorded for this task");
       }
@@ -113,20 +168,38 @@ export async function findTaskPullRequestWithoutSession(
   }
 
   if (recorded !== undefined) {
-    try {
-      const pullRequest = await deps.fetchPullRequest(recorded);
-      if (pullRequest) {
-        return { found: true, pullRequest, via: "event-record" };
-      }
-      checked.push(`forge: pull request #${recorded} from the event record does not exist`);
-    } catch (error) {
+    const recordedRepository = repositoryOfPullRequestUrl(recorded.prUrl);
+    const forgeRepository = deps.repository?.toLowerCase();
+    const repositoryKnown = recordedRepository !== undefined && forgeRepository !== undefined;
+
+    if (repositoryKnown && recordedRepository !== forgeRepository) {
       checked.push(
-        `forge: pull request #${recorded} could not be fetched (${getErrorMessage(error)})`
+        `event record: pull request #${recorded.prNumber} is recorded for ${recordedRepository}, ` +
+          `not ${forgeRepository}`
       );
+    } else {
+      try {
+        const pullRequest = await deps.fetchPullRequest(recorded.prNumber);
+        if (!pullRequest) {
+          checked.push(
+            `forge: pull request #${recorded.prNumber} from the event record does not exist`
+          );
+        } else if (repositoryKnown || pullRequest.branch === branch) {
+          return { found: true, pullRequest, via: "event-record" };
+        } else {
+          checked.push(
+            `forge: pull request #${recorded.prNumber} from the event record is not on head ` +
+              `branch ${branch}, and the event names no repository, so it is not taken as this task's`
+          );
+        }
+      } catch (error) {
+        checked.push(
+          `forge: pull request #${recorded.prNumber} could not be fetched (${getErrorMessage(error)})`
+        );
+      }
     }
   }
 
-  const branch = taskIdToBranchName(taskId);
   try {
     const pullRequest = await deps.findPullRequestByBranch(branch);
     if (pullRequest) {
@@ -145,11 +218,47 @@ export async function findTaskPullRequestWithoutSession(
 // ---------------------------------------------------------------------------
 
 /** The two event types that carry a task's PR number. */
-const PR_NUMBER_EVENT_TYPES = ["pr.merged", "changeset.created"] as const;
+export const PR_NUMBER_EVENT_TYPES = ["pr.merged", "changeset.created"] as const;
+export type PrNumberEventType = (typeof PR_NUMBER_EVENT_TYPES)[number];
+
+/** The event fields the selection reads. */
+export interface PrNumberEvent {
+  eventType: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+/** A recorded PR together with when its event was written. */
+interface DatedRecordedPr extends RecordedTaskPullRequest {
+  at: number;
+}
+
+/** The usable PR an event names, or `undefined` when it names none. Pure. */
+function usableRecordedPr(event: PrNumberEvent): DatedRecordedPr | undefined {
+  if (!(PR_NUMBER_EVENT_TYPES as readonly string[]).includes(event.eventType)) return undefined;
+  const prNumber = event.payload["prNumber"];
+  if (typeof prNumber !== "number" || !Number.isInteger(prNumber) || prNumber <= 0) {
+    return undefined;
+  }
+  const at = Date.parse(event.createdAt);
+  if (Number.isNaN(at)) return undefined;
+  const prUrl = event.payload["prUrl"];
+  return { prNumber, at, ...(typeof prUrl === "string" && prUrl ? { prUrl } : {}) };
+}
+
+function newestOf(
+  candidates: ReadonlyArray<DatedRecordedPr | undefined>
+): DatedRecordedPr | undefined {
+  let best: DatedRecordedPr | undefined;
+  for (const candidate of candidates) {
+    if (candidate && (!best || candidate.at > best.at)) best = candidate;
+  }
+  return best;
+}
 
 /**
- * Pick the PR number from a task's events: the NEWEST `pr.merged` or
- * `changeset.created` event whose payload carries a usable `prNumber`.
+ * Pick the recorded PR from a set of a task's events: the NEWEST `pr.merged`
+ * or `changeset.created` event whose payload carries a usable `prNumber`.
  *
  * Newest wins because a task can have more than one PR over its life (one
  * closed and replaced), and the latest event names the one that matters now.
@@ -157,39 +266,87 @@ const PR_NUMBER_EVENT_TYPES = ["pr.merged", "changeset.created"] as const;
  *
  * Pure, so the selection is tested without a database.
  */
-export function pickRecordedPrNumber(
-  events: ReadonlyArray<{ eventType: string; payload: Record<string, unknown>; createdAt: string }>
-): number | undefined {
-  let best: { prNumber: number; at: number } | undefined;
-  for (const event of events) {
-    if (!(PR_NUMBER_EVENT_TYPES as readonly string[]).includes(event.eventType)) continue;
-    const prNumber = event.payload["prNumber"];
-    if (typeof prNumber !== "number" || !Number.isInteger(prNumber) || prNumber <= 0) continue;
-    const at = Date.parse(event.createdAt);
-    if (Number.isNaN(at)) continue;
-    if (!best || at > best.at) {
-      best = { prNumber, at };
-    }
-  }
-  return best?.prNumber;
+export function pickRecordedPr(
+  events: ReadonlyArray<PrNumberEvent>
+): RecordedTaskPullRequest | undefined {
+  const best = newestOf(events.map(usableRecordedPr));
+  if (!best) return undefined;
+  return { prNumber: best.prNumber, ...(best.prUrl ? { prUrl: best.prUrl } : {}) };
 }
 
+/** Rows asked for per page of events. */
+export const RECORDED_PR_PAGE_SIZE = 50;
+/** Pages read per event type before giving up. Bounds the work, not the answer's validity. */
+export const RECORDED_PR_MAX_PAGES = 20;
+
 /**
- * Read the PR number the event record holds for `taskId`.
- *
- * A few rows of each type rather than one, so a newest row with a malformed
- * payload does not hide a usable older one.
+ * One page of a task's events of one type, NEWEST FIRST, holding only events
+ * created at or before `until` (all of them when `until` is omitted).
  */
-export async function findRecordedPrNumberForTask(
+export type PrNumberEventPageReader = (
+  eventType: PrNumberEventType,
+  until: string | undefined
+) => Promise<PrNumberEvent[]>;
+
+/**
+ * Find the newest USABLE recorded PR, reading pages until one turns up.
+ *
+ * The usability test runs on every row before any row is discarded. An earlier
+ * version asked for the five newest rows of each type and filtered afterwards,
+ * so five newer rows with an unusable payload hid a valid sixth: the limit was
+ * applied before the predicate. Here a page that holds no usable row leads to
+ * the next, older page.
+ *
+ * Paging is by timestamp, because that is the only cursor the events query
+ * offers. `until` is inclusive, so the oldest row of one page comes back as the
+ * first row of the next; a page that brings nothing older than the cursor ends
+ * the walk for that type, which also stops a run of rows sharing one timestamp
+ * from looping.
+ *
+ * The page reader is injected, so this is tested without a database.
+ */
+export async function selectRecordedPr(
+  readPage: PrNumberEventPageReader,
+  options: { pageSize?: number; maxPages?: number } = {}
+): Promise<RecordedTaskPullRequest | undefined> {
+  const pageSize = options.pageSize ?? RECORDED_PR_PAGE_SIZE;
+  const maxPages = options.maxPages ?? RECORDED_PR_MAX_PAGES;
+
+  const newestUsableOfType = async (
+    eventType: PrNumberEventType
+  ): Promise<DatedRecordedPr | undefined> => {
+    let until: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const events = await readPage(eventType, until);
+      const usable = newestOf(events.map(usableRecordedPr));
+      if (usable) return usable;
+      if (events.length < pageSize) return undefined;
+
+      const oldest = events[events.length - 1]?.createdAt;
+      if (!oldest || oldest === until) return undefined;
+      until = oldest;
+    }
+    return undefined;
+  };
+
+  const best = newestOf(await Promise.all(PR_NUMBER_EVENT_TYPES.map(newestUsableOfType)));
+  if (!best) return undefined;
+  return { prNumber: best.prNumber, ...(best.prUrl ? { prUrl: best.prUrl } : {}) };
+}
+
+/** Read what the event record holds for `taskId`. */
+export async function findRecordedPrForTask(
   db: PostgresJsDatabase,
   taskId: string
-): Promise<number | undefined> {
-  const perType = await Promise.all(
-    PR_NUMBER_EVENT_TYPES.map((eventType) =>
-      listEvents(db, { relatedTaskId: taskId, eventType, limit: 5 })
-    )
+): Promise<RecordedTaskPullRequest | undefined> {
+  return selectRecordedPr((eventType, until) =>
+    listEvents(db, {
+      relatedTaskId: taskId,
+      eventType,
+      limit: RECORDED_PR_PAGE_SIZE,
+      ...(until ? { until } : {}),
+    })
   );
-  return pickRecordedPrNumber(perType.flat());
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +415,7 @@ export async function createGithubTaskPrForgeLookup(options: {
   const octokit = new Octokit({ auth: githubToken, request: { fetch: createTimeoutFetch() } });
 
   return {
+    repository: `${owner}/${repo}`,
     fetchPullRequest: async (prNumber) => {
       try {
         const { data } = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber });
@@ -291,8 +449,8 @@ export async function createGithubTaskPrForgeLookup(options: {
 
 /** Seams the PR read subcommands accept for the session-free lookup. */
 export interface SessionFreePrLookupDeps {
-  /** See {@link TaskPullRequestLookupDeps.findRecordedPrNumber}. */
-  findRecordedPrNumber?: (taskId: string) => Promise<number | undefined>;
+  /** See {@link TaskPullRequestLookupDeps.findRecordedPr}. */
+  findRecordedPr?: (taskId: string) => Promise<RecordedTaskPullRequest | undefined>;
   /** Defaults to {@link createGithubTaskPrForgeLookup}. */
   createTaskPrForgeLookup?: (options: { repo?: string }) => Promise<TaskPrForgeLookup>;
 }
@@ -328,20 +486,27 @@ export async function lookUpTaskPullRequestWithoutSession(
 
   const result = await findTaskPullRequestWithoutSession(taskId, {
     ...forge,
-    findRecordedPrNumber: deps.findRecordedPrNumber,
+    findRecordedPr: deps.findRecordedPr,
   });
   return { taskId, result };
 }
+
+/** The longest a single checked-route line is allowed to be in the error text. */
+export const MAX_CHECKED_LINE_LENGTH = 160;
 
 /**
  * The not-found message both PR reads use when no route produced a PR.
  *
  * One line on purpose: the CLI error handler prints only the first line of an
- * error message, so anything after a newline would be invisible there.
+ * error message, so anything after a newline would be invisible there. The
+ * checked lines carry raw exception text from the database and the forge, which
+ * can itself be multi-line or very long, so each one is flattened and bounded
+ * here, at the user-facing boundary. So is the task id, which is caller input.
  */
 export function describeSessionFreeLookupMiss(taskId: string, checked: string[]): string {
+  const lines = checked.map((line) => toSingleLine(line, MAX_CHECKED_LINE_LENGTH));
   return (
-    `No pull request found for task ${taskId}. It has no session record, so these were ` +
-    `checked instead: ${checked.join("; ")}`
+    `No pull request found for task ${displayTaskId(taskId)}. It has no session record, so ` +
+    `these were checked instead: ${lines.join("; ")}`
   );
 }

@@ -52,7 +52,7 @@ function mkFoundDeps(snapshot: TaskPullRequestSnapshot = mkSnapshot()) {
     forgeRequests,
     deps: {
       sessionDB: new FakeSessionProvider(),
-      findRecordedPrNumber: async () => PR_NUMBER,
+      findRecordedPr: async () => ({ prNumber: PR_NUMBER }),
       createTaskPrForgeLookup: async (options: { repo?: string }) => {
         forgeRequests.push(options.repo);
         return forge;
@@ -98,7 +98,7 @@ describe("sessionPrGet by task with no session record (mt#5438)", () => {
       { task: TASK_ID },
       {
         sessionDB: new FakeSessionProvider(),
-        findRecordedPrNumber: async () => undefined,
+        findRecordedPr: async () => undefined,
         createTaskPrForgeLookup: async () => ({
           fetchPullRequest: async () => null,
           findPullRequestByBranch: async (branch) => (branch === TASK_BRANCH ? mkSnapshot() : null),
@@ -161,7 +161,7 @@ describe("sessionPrGet by task with no session record (mt#5438)", () => {
         { task: TASK_ID },
         {
           sessionDB: new FakeSessionProvider({ initialSessions: others }),
-          findRecordedPrNumber: async () => undefined,
+          findRecordedPr: async () => undefined,
           createTaskPrForgeLookup: async () => ({
             fetchPullRequest: async () => null,
             findPullRequestByBranch: async () => null,
@@ -189,7 +189,7 @@ describe("sessionPrGet by task with no session record (mt#5438)", () => {
         { sessionId: "no-such-session", task: TASK_ID },
         {
           sessionDB: new FakeSessionProvider(),
-          findRecordedPrNumber: async () => PR_NUMBER,
+          findRecordedPr: async () => ({ prNumber: PR_NUMBER }),
           createTaskPrForgeLookup: async () => {
             forgeBuilt = true;
             return {

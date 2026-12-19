@@ -4,7 +4,10 @@
 
 import { describe, test, expect, beforeEach } from "bun:test";
 import {
+  MAX_DISPLAYED_TASK_ID_LENGTH,
   describeMissingTaskSession,
+  displayTaskId,
+  toSingleLine,
   resolveSessionContext,
   resolveSessionId,
   resolveSessionIdForCommand,
@@ -147,13 +150,18 @@ describe("resolveSessionContext", () => {
     });
 
     test("the not-found error does not list sessions, so it no longer reads them", async () => {
-      let listed = 0;
-      const provider = new FakeSessionProvider();
-      const originalList = provider.listSessions.bind(provider);
-      provider.listSessions = async (...args: Parameters<typeof originalList>) => {
-        listed += 1;
-        return originalList(...args);
-      };
+      // A provider double passed through the existing seam, not a method
+      // replaced on a constructed fake.
+      class CountingSessionProvider extends FakeSessionProvider {
+        listed = 0;
+        override async listSessions(
+          ...args: Parameters<FakeSessionProvider["listSessions"]>
+        ): ReturnType<FakeSessionProvider["listSessions"]> {
+          this.listed += 1;
+          return super.listSessions(...args);
+        }
+      }
+      const provider = new CountingSessionProvider();
 
       await expect(
         resolveSessionContext({
@@ -162,7 +170,56 @@ describe("resolveSessionContext", () => {
           allowAutoDetection: false,
         })
       ).rejects.toThrow(ResourceNotFoundError);
-      expect(listed).toBe(0);
+      expect(provider.listed).toBe(0);
+    });
+
+    // Review round 1: the task id schema accepts any non-empty string, so the
+    // one-line, bounded guarantee has to hold for hostile input too.
+    test("a task id with a line break cannot split the not-found error", async () => {
+      const message = describeMissingTaskSession("md#1\nmd#2\r\n\tmd#3");
+
+      expect(message).not.toContain("\n");
+      expect(message).not.toContain("\r");
+      expect(message).toStartWith('No session found for task ID "md#1 md#2 md#3"');
+      expect(message).toContain("session_pr_get");
+    });
+
+    test("a very long task id is cut for display, and the message stays within 300 characters", async () => {
+      const longId = `md#${"9".repeat(5000)}`;
+      const message = describeMissingTaskSession(longId);
+
+      expect(message.length).toBeLessThanOrEqual(300);
+      expect(message).toContain("...");
+      expect(message).toContain("session_list");
+      expect(displayTaskId(longId).length).toBe(MAX_DISPLAYED_TASK_ID_LENGTH);
+    });
+
+    test("an ordinary task id is shown exactly as given", async () => {
+      expect(displayTaskId("mt#5438")).toBe("mt#5438");
+      expect(toSingleLine("  a\n\nb\tc  ", 80)).toBe("a b c");
+      expect(toSingleLine("abcdefghij", 8)).toBe("abcde...");
+    });
+
+    test("the lookup still uses the id exactly as given: only the display is cut", async () => {
+      const asked: string[] = [];
+      class RecordingSessionProvider extends FakeSessionProvider {
+        override async getSessionByTaskId(
+          ...args: Parameters<FakeSessionProvider["getSessionByTaskId"]>
+        ): ReturnType<FakeSessionProvider["getSessionByTaskId"]> {
+          asked.push(args[0]);
+          return super.getSessionByTaskId(...args);
+        }
+      }
+      const longId = `md#${"7".repeat(200)}`;
+
+      await expect(
+        resolveSessionContext({
+          task: longId,
+          sessionProvider: new RecordingSessionProvider(),
+          allowAutoDetection: false,
+        })
+      ).rejects.toThrow(ResourceNotFoundError);
+      expect(asked).toEqual([longId]);
     });
   });
 

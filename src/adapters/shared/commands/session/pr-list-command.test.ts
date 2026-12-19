@@ -102,7 +102,7 @@ describe("session pr list — row with no session (mt#5438)", () => {
     await command.execute({ task: TASK_ID, json: true }, { interface: "mcp" } as any);
 
     expect(depsSeen).toHaveLength(1);
-    expect(typeof depsSeen[0]?.findRecordedPrNumber).toBe("function");
+    expect(typeof depsSeen[0]?.findRecordedPr).toBe("function");
   });
 
   it("text output renders the row without a session and without `undefined`", async () => {

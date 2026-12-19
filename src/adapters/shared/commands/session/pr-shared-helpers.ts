@@ -6,6 +6,7 @@
 import type { CommandExecutionContext } from "../../command-registry";
 import type { SessionCommandDependencies } from "./types";
 import { trySqlDatabase } from "../resolve-sql-database";
+import type { RecordedTaskPullRequest } from "@minsky/domain/session/commands/task-pull-request-lookup";
 
 /** What a PR read prints for the session of a pull request that has none. */
 export const NO_SESSION_LABEL = "none (no session record; cleaned up after merge)";
@@ -23,9 +24,9 @@ export const NO_SESSION_LABEL = "none (no session record; cleaned up after merge
  * no pull request for this task"; no connection means the record was never
  * read, and the lookup reports those two differently.
  */
-export function createRecordedPrNumberReader(
+export function createRecordedPrReader(
   context: Pick<CommandExecutionContext, "container">
-): (taskId: string) => Promise<number | undefined> {
+): (taskId: string) => Promise<RecordedTaskPullRequest | undefined> {
   return async (taskId) => {
     const db = await trySqlDatabase(
       context.container,
@@ -34,10 +35,10 @@ export function createRecordedPrNumberReader(
     if (!db) {
       throw new Error("no SQL database connection");
     }
-    const { findRecordedPrNumberForTask } = await import(
+    const { findRecordedPrForTask } = await import(
       "@minsky/domain/session/commands/task-pull-request-lookup"
     );
-    return findRecordedPrNumberForTask(db, taskId);
+    return findRecordedPrForTask(db, taskId);
   };
 }
 
