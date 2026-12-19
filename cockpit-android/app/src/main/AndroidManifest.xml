@@ -8,6 +8,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Updater (mt#5465): lets the app ask Android to install its own newer,
+         same-signer APK. Android still requires the user to turn on "Install
+         unknown apps" for this app, and to confirm unless the app installed the
+         current copy itself (Android 12+). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Required by JobScheduler for the update check's "network available"
+         constraint (mt#5465). A normal permission: no prompt. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- "Update available" notification (mt#5465). Android 13+ asks the user;
+         the update prompt requests it once, when the user defers an update. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
         <!-- Android 11+ package visibility: find a browser that can host a TWA. -->
@@ -18,7 +29,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:manageSpaceActivity="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
         android:supportsRtl="true"
@@ -98,6 +110,32 @@
                 android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL"
                 android:value="${cockpitOrigin}/" />
         </activity>
+
+        <!-- Updater (mt#5465). None of these is reachable by another app. -->
+        <activity
+            android:name=".update.UpdateActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Cockpit.Update" />
+
+        <!-- Exported only to JobScheduler: the BIND_JOB_SERVICE permission is
+             held by the system alone. -->
+        <service
+            android:name=".update.UpdateJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".update.InstallResultReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".update.PackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Shares only files/twa_splash/ (res/xml/filepaths.xml): the splash
              image android-browser-helper hands to Chrome. Not exported; Chrome
