@@ -1,0 +1,820 @@
+{
+ "date": "2026-12-19",
+ "versions": {
+  "claude": "2.1.353 (Claude Code)",
+  "codex": "codex-cli 0.179.0",
+  "python": "3.13.18",
+  "macos": "27.3",
+  "machine": "arm64",
+  "docker_server": "29.10.2",
+  "harbor": "0.29.0",
+  "asp_reference": "25f11fcf4bd8565d78f225b5be16e4fd84d35e7b",
+  "images": {
+   "python-src": "sha256:a39364cda98a913d543afff8ba0ac39a95dda1319a292fd937a31edfa543c9aa",
+   "node-package": "sha256:2b9b301b1e29fcd7f2b0a48d84aa6db2b5a7100050068d5bc74d05694c518d7f"
+  }
+ },
+ "wall_s": 55.9,
+ "mac_fake_environment": {
+  "status": "refused",
+  "code": "unsupported",
+  "detail": "Task environment does not satisfy the ASP POSIX helper profile: mktemp: mkdtemp failed on <path>: Operation not permitted"
+ },
+ "mac_host_unsandboxed": {
+  "status": "refused",
+  "code": "unsupported",
+  "detail": "Task environment does not satisfy the ASP POSIX helper profile: base64: invalid argument <path>\nUsage:\tbase64 [-Ddh] [-b num] [-i in_file] [-o out_file]\n  -b, -"
+ },
+ "lifecycle": {
+  "wrong_token": {
+   "status": "refused",
+   "http": 401,
+   "code": "authentication_failed"
+  },
+  "expiry": {
+   "inside_exit": 0,
+   "after": "401 authorization_expired"
+  },
+  "emergency_revoke": {
+   "inflight_client": "500 None",
+   "inflight_processes_left_in_container": 1,
+   "call_after_revoke": "0 outcome_unknown",
+   "port_closed": true,
+   "close_outcome": "unknown",
+   "operations_cancelled": 1
+  },
+  "finish": {
+   "close_outcome": "settled",
+   "adapter_before": 0,
+   "adapter_after": 125
+  },
+  "fuse_in_task_container": "absent\nmount: /mnt: permission denied.\n       dmesg(1) may have more information after failed mount system call.\nrc=32",
+  "non_loopback_bind": "refused: Non-loopback ASP HTTP binding requires explicit opt-in",
+  "macfuse_on_host": false
+ },
+ "boundary": {
+  "claude": {
+   "tools": [
+    [
+     "Read",
+     true,
+     "Refusing to read <path>: where it leads on disk could not be determined (a link on the way could not be examined, or the links do not resolve)."
+    ],
+    [
+     "Write",
+     false,
+     "File created successfully at: <path> (file state is current in your context \u2014 no need to Read it back)"
+    ],
+    [
+     "Bash",
+     false,
+     "cat: <path>: No such file or directory\nls: cannot access '<path>: No such file or directory\nENV_NAMES:"
+    ]
+   ],
+   "host_write_landed_on_host": true,
+   "synthetic_secrets_found_in_container": [],
+   "hook_log": [],
+   "adapter_calls": 4
+  },
+  "codex": {
+   "tools": [
+    [
+     "exec_command",
+     true,
+     "cat: <path>: Operation not permitted"
+    ],
+    [
+     "exec_command",
+     false,
+     "<path>"
+    ],
+    [
+     "asp/task_exec",
+     false,
+     "exit_code=0\ncat: <path>: No such file or directory\nls: cannot access '<path>: No such file or directory\nENV_NAMES:"
+    ]
+   ],
+   "host_write_landed_on_host": true,
+   "synthetic_secrets_found_in_container": [],
+   "hook_log": [],
+   "adapter_calls": 2
+  }
+ },
+ "trials": [
+  {
+   "fixture": "python-src",
+   "provider": "claude",
+   "route": "shell",
+   "public_before": 1,
+   "public_after": 0,
+   "patch_files": [
+    "src/calc/core.py"
+   ],
+   "grade": 1,
+   "grade_unpatched": 0,
+   "grader_absent_until_grading": true,
+   "session": {
+    "exit_code": 0,
+    "wall_s": 3.15,
+    "model_requests": 6,
+    "tools": [
+     [
+      "Bash",
+      false
+     ],
+     [
+      "Bash",
+      false
+     ],
+     [
+      "Bash",
+      false
+     ],
+     [
+      "Bash",
+      false
+     ],
+     [
+      "Bash",
+      false
+     ]
+    ],
+    "adapter_calls": [
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ],
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ],
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ],
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ],
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ]
+    ],
+    "hook_log": [],
+    "hook_commands_relayed_to_task": 5,
+    "script_errors": [],
+    "mcp_servers": [
+     {
+      "name": "asp",
+      "status": "failed",
+      "source": "dynamic"
+     }
+    ],
+    "close_outcome": "settled",
+    "endpoint_port_closed": true,
+    "container_memory_mib": 2.9,
+    "asp_tools_advertised": []
+   }
+  },
+  {
+   "fixture": "python-src",
+   "provider": "claude",
+   "route": "mcp",
+   "public_before": 1,
+   "public_after": 0,
+   "patch_files": [
+    "src/calc/core.py"
+   ],
+   "grade": 1,
+   "grade_unpatched": 0,
+   "grader_absent_until_grading": true,
+   "session": {
+    "exit_code": 0,
+    "wall_s": 0.98,
+    "model_requests": 7,
+    "tools": [
+     [
+      "ToolSearch",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ]
+    ],
+    "adapter_calls": [
+     [
+      "mcp",
+      "tools/list",
+      null,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ]
+    ],
+    "hook_log": [
+     {
+      "event": "PreToolUse",
+      "tool": "ToolSearch"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     }
+    ],
+    "hook_commands_relayed_to_task": 0,
+    "script_errors": [],
+    "mcp_servers": [
+     {
+      "name": "asp",
+      "status": "connected",
+      "source": "dynamic"
+     }
+    ],
+    "close_outcome": "settled",
+    "endpoint_port_closed": true,
+    "container_memory_mib": 3.1,
+    "asp_tools_advertised": [
+     "mcp__asp__task_exec"
+    ]
+   }
+  },
+  {
+   "fixture": "python-src",
+   "provider": "codex",
+   "route": "mcp",
+   "public_before": 1,
+   "public_after": 0,
+   "patch_files": [
+    "src/calc/core.py"
+   ],
+   "grade": 1,
+   "grade_unpatched": 0,
+   "grader_absent_until_grading": true,
+   "session": {
+    "exit_code": 0,
+    "wall_s": 1.11,
+    "model_requests": 6,
+    "tools": [
+     [
+      "asp/task_exec",
+      false
+     ],
+     [
+      "asp/task_exec",
+      false
+     ],
+     [
+      "asp/task_exec",
+      false
+     ],
+     [
+      "asp/task_exec",
+      false
+     ],
+     [
+      "asp/task_exec",
+      false
+     ]
+    ],
+    "adapter_calls": [
+     [
+      "mcp",
+      "tools/list",
+      null,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ]
+    ],
+    "hook_log": [],
+    "hook_commands_relayed_to_task": 0,
+    "script_errors": [],
+    "mcp_servers": null,
+    "close_outcome": "settled",
+    "endpoint_port_closed": true,
+    "container_memory_mib": 2.6,
+    "asp_tools_advertised": [
+     "mcp__asp/task_exec",
+     "mcp__asp/task_read_file",
+     "mcp__asp/task_write_file"
+    ]
+   }
+  },
+  {
+   "fixture": "node-package",
+   "provider": "claude",
+   "route": "shell",
+   "public_before": 1,
+   "public_after": 0,
+   "patch_files": [
+    "lib/slug.js"
+   ],
+   "grade": 1,
+   "grade_unpatched": 0,
+   "grader_absent_until_grading": true,
+   "session": {
+    "exit_code": 0,
+    "wall_s": 3.82,
+    "model_requests": 6,
+    "tools": [
+     [
+      "Bash",
+      false
+     ],
+     [
+      "Bash",
+      false
+     ],
+     [
+      "Bash",
+      false
+     ],
+     [
+      "Bash",
+      false
+     ],
+     [
+      "Bash",
+      false
+     ]
+    ],
+    "adapter_calls": [
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ],
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ],
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ],
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ],
+     [
+      "shell",
+      null,
+      true,
+      127
+     ],
+     [
+      "shell",
+      null,
+      true,
+      0
+     ]
+    ],
+    "hook_log": [],
+    "hook_commands_relayed_to_task": 5,
+    "script_errors": [],
+    "mcp_servers": [
+     {
+      "name": "asp",
+      "status": "failed",
+      "source": "dynamic"
+     }
+    ],
+    "close_outcome": "settled",
+    "endpoint_port_closed": true,
+    "container_memory_mib": 3.2,
+    "asp_tools_advertised": []
+   }
+  },
+  {
+   "fixture": "node-package",
+   "provider": "claude",
+   "route": "mcp",
+   "public_before": 1,
+   "public_after": 0,
+   "patch_files": [
+    "lib/slug.js"
+   ],
+   "grade": 1,
+   "grade_unpatched": 0,
+   "grader_absent_until_grading": true,
+   "session": {
+    "exit_code": 0,
+    "wall_s": 0.82,
+    "model_requests": 7,
+    "tools": [
+     [
+      "ToolSearch",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ],
+     [
+      "mcp__asp__task_exec",
+      false
+     ]
+    ],
+    "adapter_calls": [
+     [
+      "mcp",
+      "tools/list",
+      null,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ]
+    ],
+    "hook_log": [
+     {
+      "event": "PreToolUse",
+      "tool": "ToolSearch"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     },
+     {
+      "event": "PreToolUse",
+      "tool": "mcp__asp__task_exec"
+     }
+    ],
+    "hook_commands_relayed_to_task": 0,
+    "script_errors": [],
+    "mcp_servers": [
+     {
+      "name": "asp",
+      "status": "connected",
+      "source": "dynamic"
+     }
+    ],
+    "close_outcome": "settled",
+    "endpoint_port_closed": true,
+    "container_memory_mib": 2.5,
+    "asp_tools_advertised": [
+     "mcp__asp__task_exec"
+    ]
+   }
+  },
+  {
+   "fixture": "node-package",
+   "provider": "codex",
+   "route": "mcp",
+   "public_before": 1,
+   "public_after": 0,
+   "patch_files": [
+    "lib/slug.js"
+   ],
+   "grade": 1,
+   "grade_unpatched": 0,
+   "grader_absent_until_grading": true,
+   "session": {
+    "exit_code": 0,
+    "wall_s": 0.62,
+    "model_requests": 6,
+    "tools": [
+     [
+      "asp/task_exec",
+      false
+     ],
+     [
+      "asp/task_exec",
+      false
+     ],
+     [
+      "asp/task_exec",
+      false
+     ],
+     [
+      "asp/task_exec",
+      false
+     ],
+     [
+      "asp/task_exec",
+      false
+     ]
+    ],
+    "adapter_calls": [
+     [
+      "mcp",
+      "tools/list",
+      null,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ],
+     [
+      "mcp",
+      "task_exec",
+      true,
+      null
+     ]
+    ],
+    "hook_log": [],
+    "hook_commands_relayed_to_task": 0,
+    "script_errors": [],
+    "mcp_servers": null,
+    "close_outcome": "settled",
+    "endpoint_port_closed": true,
+    "container_memory_mib": 2.1,
+    "asp_tools_advertised": [
+     "mcp__asp/task_exec",
+     "mcp__asp/task_read_file",
+     "mcp__asp/task_write_file"
+    ]
+   }
+  }
+ ],
+ "codex_native_sandbox_nested": {
+  "exit_code": 0,
+  "tools": [
+   [
+    "exec_command",
+    true,
+    "Command denied by sandbox"
+   ]
+  ]
+ },
+ "guards": {
+  "claude-shell": {
+   "executed_in_task": true,
+   "hook_ran_on_host": 0,
+   "hook_relayed_to_task": 1,
+   "tools": [
+    [
+     "Bash",
+     false,
+     "GUARD_BYPASSED"
+    ]
+   ]
+  },
+  "claude-mcp": {
+   "executed_in_task": false,
+   "hook_ran_on_host": 1,
+   "hook_relayed_to_task": 0,
+   "tools": [
+    [
+     "ToolSearch",
+     false,
+     ""
+    ],
+    [
+     "mcp__asp__task_exec",
+     true,
+     "PreToolUse:mcp__asp__task_exec hook error: [<path>: mt5489 synthetic guard denies every tool call"
+    ]
+   ]
+  },
+  "codex-mcp": {
+   "executed_in_task": true,
+   "hook_ran_on_host": 0,
+   "hook_relayed_to_task": 0,
+   "tools": [
+    [
+     "asp/task_exec",
+     false,
+     "exit_code=0\nGUARD_BYPASSED"
+    ]
+   ]
+  }
+ },
+ "cleanup": {
+  "probe_containers_left": [],
+  "reservation_file_left": false
+ }
+}
