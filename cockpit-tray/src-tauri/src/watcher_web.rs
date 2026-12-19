@@ -318,7 +318,7 @@ fn update_build_status(app: &AppHandle, label: &str) -> tauri::Result<()> {
 /// mistake rather than a state to render, and the early return says so.
 pub(crate) fn set_build_status(app: &AppHandle, sup: &mut Sup, label: String) {
     let Some(policy) = sup.cockpit_mut() else {
-        eprintln!("[cockpit-tray] ignoring a build-status update for a non-cockpit daemon");
+        tray_warn!("ignoring a build-status update for a non-cockpit daemon");
         return;
     };
     if policy.last_build_label.as_deref() == Some(label.as_str()) {
@@ -412,10 +412,10 @@ pub(crate) fn reload_cockpit_window(app: &AppHandle) {
         // Non-fatal: the rebuilt bundle IS on disk and live for any new client,
         // so the only loss is that THIS window keeps the older UI until it is
         // reloaded by hand (Cmd+R, or the tray's View -> Reload).
-        eprintln!(
-            "[cockpit-tray] failed to reload cockpit window after rebuild: {e} \
+        tray_error!(
+            "failed to reload cockpit window after rebuild: {e} \
              — the new bundle is served but this window still shows the old one; \
-             use Cmd+R or the tray's View > Reload. Tray log: \
+             use Cmd+R or the tray's View > Reload. Daemon log: \
              ~/.local/state/minsky/logs/cockpit-stderr.log"
         );
     }

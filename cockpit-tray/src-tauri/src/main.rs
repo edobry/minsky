@@ -21,6 +21,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// First, so its macros are in scope for every module below.
+#[macro_use]
+mod tray_log;
+
 mod deeplink;
 mod hotkey;
 mod launchd;
@@ -42,6 +46,7 @@ fn main() {
     // Before anything that can observe it: the single-instance callback reads
     // this to tell the login-time launch race from a deliberate re-launch.
     single_instance::mark_started();
+    tray_log::mark_started();
 
     // One slot per daemon the tray spawns (mt#3815): a single `Option` could
     // only remember the last one, so quitting would have left the other running.
@@ -142,7 +147,7 @@ fn main() {
             {
                 use tauri_plugin_autostart::ManagerExt;
                 if let Err(e) = app.autolaunch().enable() {
-                    eprintln!("[cockpit-tray] could not register Login Item: {e}");
+                    tray_error!("could not register Login Item: {e}");
                 }
             }
 

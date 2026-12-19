@@ -377,6 +377,8 @@ async function discoverServices(repoRoot: string): Promise<ServiceDef[]> {
       });
       continue;
     }
+    // mt#5485: a service declared not-deployed has nothing to probe.
+    if (platform === "not-deployed") continue;
     if (platform !== "railway" || !("railway" in cfg)) {
       console.warn(
         `[discovery] ${name}/deploy.config.ts: platform "${String(platform)}" without a usable block — skipping`

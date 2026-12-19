@@ -18,7 +18,7 @@
 /**
  * Registered platform discriminator. Extended by new adapters as they ship.
  */
-export type PlatformName = "railway" | "local";
+export type PlatformName = "railway" | "local" | "not-deployed";
 
 /**
  * Railway build-system selector.
@@ -195,11 +195,25 @@ export type LocalTargetConfig = DeploymentConfigBase & {
 };
 
 /**
+ * A service that runs nowhere at present. Deploy tools report it as "not
+ * deployed" with `reason`, instead of probing a target that does not exist.
+ * Moving it back to a real platform is a change of `platform` alone: any
+ * `railway` or `local` block kept here is dormant, and nothing reads it.
+ */
+export type NotDeployedTargetConfig = DeploymentConfigBase & {
+  platform: "not-deployed";
+  /** Why it is not running, and what would change that. Shown to the reader of a deploy tool. */
+  reason: string;
+  railway?: RailwayDeploymentConfig;
+  local?: LocalDeploymentConfig;
+};
+
+/**
  * Discriminated union over platform-specific config blocks. Adding a new
  * platform extends this type with a new variant and a new entry in
  * `PlatformName`. Narrow on `platform` before reading a platform block.
  */
-export type DeploymentConfig = RailwayTargetConfig | LocalTargetConfig;
+export type DeploymentConfig = RailwayTargetConfig | LocalTargetConfig | NotDeployedTargetConfig;
 
 /**
  * Factory used by `services/<svc>/deploy.config.ts` files. Pure pass-through
@@ -228,5 +242,5 @@ export function defineDeployment(config: DeploymentConfig): DeploymentConfig {
 }
 
 export function isPlatformName(value: string): value is PlatformName {
-  return value === "railway" || value === "local";
+  return value === "railway" || value === "local" || value === "not-deployed";
 }
