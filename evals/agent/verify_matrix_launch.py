@@ -65,13 +65,24 @@ def inspect(job: Path):
         except (OSError, ValueError):
             executed = 0
         required, passed, outcome = required_tests(d/'verifier')
+        # mt#5445: the bridge records each command's cgroup counters; any OOM kill fails the trial.
+        bridge = [json.loads(l) for l in ((d/'agent/session.docker').read_text().splitlines()
+                                          if (d/'agent/session.docker').exists() else []) if l.strip()]
+        mem = [r.get('memory') or {} for r in bridge if 'memory' in r]
+        oom_kills = max((m.get('oom_kill', 0) for m in mem), default=None)
+        peak = max((m.get('peak_bytes', 0) for m in mem), default=0) // 1048576 or None
         row = dict(trial=d.name, task=task, arm=metrics.get('arm'), env=env, dev_rc=dev.get('rc'),
                    bridged=dev.get('bridged'), reward=(res.get('verifier_result') or {}).get('rewards'),
                    tests_executed=executed, required=required, required_passed=passed, result=outcome,
-                   exception=(res.get('exception_info') or {}).get('exception_type'))
+                   exception=(res.get('exception_info') or {}).get('exception_type'),
+                   dev_peak_mib=peak, dev_limit_mib=max((m.get('limit_bytes', 0) for m in mem), default=0) // 1048576 or None,
+                   oom_kills=oom_kills)
         rows.append(row)
         fail = lambda why: problems.append(f'{d.name}: {why}')
         if row['exception']: fail(f"exception {row['exception']}")
+        if not mem: fail('bridge log carries no cgroup memory counters')
+        if oom_kills: fail(f'development container recorded {oom_kills} OOM kill(s)')
+        if any(r.get('crash') for r in bridge): fail('a development command crashed: ' + next(r['crash'] for r in bridge if r.get('crash')))
         if env.get('harbor_dev') != '1' or env.get('task') != task: fail(f"client got task {env.get('task')!r}, dev={env.get('harbor_dev')!r}")
         if (env.get('model'), env.get('effort')) != (MODEL, EFFORT): fail(f"client got {env.get('model')}/{env.get('effort')}, not {MODEL}/{EFFORT}")
         if not env.get('frozen_dir'): fail('client ran without the frozen-harness directory')

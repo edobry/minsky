@@ -323,6 +323,9 @@ if __name__=='__main__':
    if DEV:
     final_rc,_=bridge.invoke(['typecheck'],'postflight')
     row['docker_typecheck_exit']=final_rc
+    # mt#5445: a killed checker is an infrastructure failure, so the trial cannot be scored as if it had reported.
+    row['docker_infra_failures']=len(bridge.infra)
+    if bridge.infra:raise RuntimeError('Development container failure: '+bridge.infra[0])
   except BaseException as e:
    error=e
    # A trial that failed before its parser ran still spent tokens; recover them from the trace.

@@ -219,3 +219,120 @@ class PreflightRecordTests(unittest.TestCase):
         for msg in ('Unexpected baseline diagnostics: x', 'Empty or unreadable test run (unchanged): exit 1', 'Project check crashed (baseline): exit 137'):
             with self.subTest(msg):
                 self.assertEqual(self.run_with(tp.Failed(msg))['reasons'], [msg])
+
+
+class CrashEvidenceTests(unittest.TestCase):
+    """mt#5445: a checker killed for memory is reported as an infrastructure failure, whatever it printed."""
+    EVENTS = 'low 0\nhigh 0\nmax 11878\noom 9\noom_kill {kills}\noom_group_kill 0\npeak_bytes 3221225472\nlimit_bytes 3221225472\n'
+
+    def container(self, rc, out, kills):
+        """A fake `docker exec`: the checker exits RC printing OUT; the cgroup reports KILLS OOM kills in total."""
+        import types
+        calls = []
+        def run(args, **kw):
+            calls.append(args)
+            if args[-1].startswith('cat /sys/fs/cgroup/memory.events'):
+                return types.SimpleNamespace(returncode=0, stdout=self.EVENTS.format(kills=kills), stderr='')
+            return types.SimpleNamespace(returncode=rc, stdout=out, stderr='')
+        return run, calls
+
+    def bridge(self, run, baseline='known\n'):
+        import subprocess
+        from agent.development import Bridge
+        d = Path(tempfile.mkdtemp())
+        subprocess.run(['git', 'init', '-q', str(d)], check=True)
+        subprocess.run(['git', '-C', str(d), '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false',
+                        'commit', '-q', '--allow-empty', '-m', 'empty'], check=True)
+        profile = replace(resolve(ELEMENT), baseline=baseline)
+        return Bridge('cid', d, d/'session.docker', profile, run=run)
+
+    def test_counters_and_crash_text(self):
+        from agent.development import counters, crashed
+        c = counters(self.EVENTS.format(kills=1) + 'limit_bytes max\n')
+        self.assertEqual((c['oom_kill'], c['peak_bytes'], c['max']), (1, 3221225472, 11878))
+        why = crashed(137, 1, c)
+        self.assertIn('out-of-memory killer (exit 137, oom_kill 1, peak 3072 MiB of a 3072 MiB limit)', why)
+        self.assertIn('Infrastructure failure', why)
+        self.assertIn('terminated by signal (exit 137', crashed(137, 0, {}))
+        self.assertIsNone(crashed(2, 0, c))
+        self.assertIsNone(crashed(0, 0, {}))
+
+    def test_killed_check_with_empty_output_is_reported_as_oom(self):
+        run, calls = self.container(137, '', kills=1)
+        b = self.bridge(run)
+        rc, out = b.invoke(['check'], 'shell')
+        self.assertEqual(rc, 137)
+        self.assertTrue(out.startswith('Checker killed by the out-of-memory killer (exit 137, oom_kill 1'), out)
+        self.assertNotIn('No new diagnostics', out)
+        self.assertEqual(len(b.infra), 1)
+        row = json.loads(b.log.read_text().splitlines()[-1])
+        self.assertEqual((row['raw_rc'], row['memory']['oom_kill'], row['raw']), (137, 1, ''))
+        self.assertIn('out-of-memory', row['crash'])
+        # The cgroup was read after the checker, before anything compared its output.
+        self.assertEqual(calls[-1][:4], ['docker', 'exec', 'cid', 'sh'])
+
+    def test_killed_baseline_names_the_cause_instead_of_an_empty_mismatch(self):
+        run, _ = self.container(137, '', kills=1)
+        b = self.bridge(run)
+        with self.assertRaisesRegex(RuntimeError, r'^Checker killed by the out-of-memory killer \(exit 137, oom_kill 1'):
+            b.invoke(['check'], 'baseline')
+        self.assertIn('oom_kill', b.log.read_text())
+
+    def test_matching_baseline_and_new_diagnostics_are_unchanged(self):
+        run, _ = self.container(2, 'known\n', kills=0)
+        b = self.bridge(run)
+        self.assertEqual(b.invoke(['check'], 'baseline')[0], 0)
+        self.assertEqual(b.infra, [])
+        run, _ = self.container(2, 'known\nsrc/a.ts(1,1): error TS2322: new\n', kills=0)
+        b = self.bridge(run)
+        self.assertEqual(b.invoke(['check'], 'shell'), (2, 'src/a.ts(1,1): error TS2322: new\n'))
+        run, _ = self.container(2, 'other\n', kills=0)
+        with self.assertRaisesRegex(RuntimeError, r'^Unexpected baseline \(exit 2\): other'):
+            self.bridge(run).invoke(['check'], 'baseline')
+
+    def test_only_new_oom_kills_count(self):
+        """The cgroup counter is cumulative: a kill already reported does not fail every later command."""
+        run, _ = self.container(137, '', kills=1)
+        b = self.bridge(run)
+        b.invoke(['check'], 'shell')
+        b.run, _ = self.container(2, 'known\n', kills=1)
+        self.assertEqual(b.invoke(['check'], 'shell'), (0, 'No new diagnostics. 1 recorded baseline line(s) excluded.\n'))
+        self.assertEqual(len(b.infra), 1)
+
+    def test_a_container_killed_outright_is_read_from_its_final_state(self):
+        """The OOM killer can choose the container's init process; the cgroup is then gone but the state is not."""
+        import types
+        def run(args, **kw):
+            if args[1] == 'inspect':
+                return types.SimpleNamespace(returncode=0, stdout='false true 137\n', stderr='')
+            if args[-1].startswith('cat /sys/fs/cgroup'):
+                return types.SimpleNamespace(returncode=1, stdout='', stderr='container is not running')
+            return types.SimpleNamespace(returncode=137, stdout='', stderr='')
+        b = self.bridge(run)
+        rc, out = b.invoke(['check'], 'shell')
+        self.assertEqual(rc, 137)
+        self.assertIn('out-of-memory killer (exit 137, oom_kill 1, container exited with 137, OOMKilled True)', out)
+        rc, out = b.invoke(['check'], 'shell')  # the same death is not counted twice
+        self.assertIn('terminated by signal', out)
+        self.assertEqual(len(b.infra), 2)
+
+    def test_a_kill_under_a_passing_test_command_is_still_a_failure(self):
+        run, _ = self.container(0, 'Tests: 2 passed, 2 total\n', kills=1)
+        b = self.bridge(run)
+        rc, out = b.invoke(['test', 'test/components/structures/RoomSearchView-test.tsx'], 'shell')
+        self.assertEqual(rc, 1)
+        self.assertIn('out-of-memory killer (exit 0, oom_kill 1', out)
+
+
+class MemoryProfileTests(unittest.TestCase):
+    def test_limits_are_per_repository_and_shared_by_both_arms(self):
+        from agent.profile import dev_memory_mb, task_dev_memory_mb, task_memory_mb
+        self.assertEqual(dev_memory_mb(resolve(ELEMENT)), 5120)
+        self.assertEqual(dev_memory_mb(resolve(NODEBB)), 3072)  # unchanged NodeBB behaviour
+        self.assertEqual((task_dev_memory_mb(ELEMENT), task_dev_memory_mb(NODEBB)), (5120, 3072))
+        self.assertEqual(task_memory_mb(ELEMENT), 4096)
+        with self.assertRaisesRegex(Unsupported, 'No development memory limit'):
+            task_dev_memory_mb('instance_tutao__tutanota-51818218c6ae33de00cbea3a4d30daac8c34142e-vc4e41fd0029957297843cb9dec4a25c7c756f029')
+        # The limit is a toolchain fact, not a record field, so existing records and dev reports stay valid.
+        from agent.profile import Profile
+        self.assertNotIn('memory', ' '.join(Profile.__dataclass_fields__))

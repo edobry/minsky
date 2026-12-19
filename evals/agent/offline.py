@@ -53,10 +53,13 @@ def main(level, arm, logpath):
                 stack.enter_context(bridge.active())
                 p = sp.run(DEV_COMMAND, cwd=d, capture_output=True, text=True, timeout=400)
                 served = bridged(bridge.log)
+                infra = list(bridge.infra)
             row['dev_command'] = dict(args=DEV_COMMAND, rc=p.returncode, output=(p.stdout + p.stderr)[:2000],
                                       bridged=[dict(via=r['via'], args=r['args'], rc=r['rc']) for r in served])
             if not served:
                 raise RuntimeError('./dev check never reached the development container')
+            if infra:  # mt#5445: same rule as agent/client.py
+                raise RuntimeError('Development container failure: ' + infra[0])
     except BaseException as e:  # the record is written on every exit path, like agent/client.py's
         error = e
         row.update(outcome='infra_error', error=f'{type(e).__name__}: {e}'[:400])

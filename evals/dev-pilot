@@ -14,17 +14,21 @@ if jq -e '.hook_typecheck' "$record" >/dev/null; then
   uv run --locked python -m agent.harness_preflight dev-gate "$task" || { echo "Run: uv run --locked python -m agent.harness_preflight dev $task" >&2; exit 1; }
   grep -qx 'All controls passed' pilot/dev/verified.log
 fi
+# mt#5445: run only as many trials at once as Docker memory holds (agent.capacity); refuse before any session if none fits.
+memory=$(uv run --locked python -m agent.capacity "$task" 4) || { echo "$memory" >&2; exit 1; }
+n=$(printf '%s' "$memory" | jq -e '.effective')
+echo "Docker memory plan: $memory" >&2
 job="dev-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 test "$(jq -r '.oauthAccount.hasExtraUsageEnabled' "$HOME/.claude.json")" = false
 test "$(jq -r .auth_mode "$HOME/.codex/auth.json")" = chatgpt
 mkdir -p jobs
 config="jobs/$job.yaml"   # holds machine paths; jobs/ is not committed
-jq -n --arg task "suite/v2/tasks/$task" --arg root "$PWD" --slurpfile r "$record" \
-  '{schema_version: 2, n_samples: 1, n_concurrent_trials: 4,
-    agents: [{import_path: "agent.adapter:HaikuStock", n_concurrent: 4, concurrency_group: "claude"},
-             {import_path: "agent.adapter:LunaMinsky", n_concurrent: 4, concurrency_group: "codex"},
-             {import_path: "agent.adapter:LunaStock", n_concurrent: 4, concurrency_group: "codex"},
-             {import_path: "agent.adapter:HaikuMinsky", n_concurrent: 4, concurrency_group: "claude"}],
+jq -n --arg task "suite/v2/tasks/$task" --arg root "$PWD" --slurpfile r "$record" --argjson n "$n" \
+  '{schema_version: 2, n_samples: 1, n_concurrent_trials: $n,
+    agents: [{import_path: "agent.adapter:HaikuStock", n_concurrent: $n, concurrency_group: "claude"},
+             {import_path: "agent.adapter:LunaMinsky", n_concurrent: $n, concurrency_group: "codex"},
+             {import_path: "agent.adapter:LunaStock", n_concurrent: $n, concurrency_group: "codex"},
+             {import_path: "agent.adapter:HaikuMinsky", n_concurrent: $n, concurrency_group: "claude"}],
     environment: ({type: "docker"} + (if ($r[0].compose | length) > 0 then {extra_docker_compose: ($r[0].compose | map($root + "/" + .))} else {} end)),
     tasks: [{path: $task}]}' > "$config"
 echo "$job" > pilot/dev/latest.job

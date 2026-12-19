@@ -44,6 +44,16 @@ Codex's Minsky arm loads up to 262,144 bytes of `AGENTS.md` (Codex's default is 
 
 The [matched development pilot](pilot/dev/report.md) uses the same search problem as the original source-only run. The Mac CLIs can call separate network-disabled Docker development environments, with independent grading. Read [the development setup](pilot/dev/methods.md) for prerequisites, validation and limitations. Results under `pilot/dev/` are separate from the earlier numbers.
 
+### Development container memory
+
+Each task's development container gets a fixed memory limit per repository (`DEV_MEMORY_MB` in `agent/profile.py`). Both arms of a task use the same limit. Element Web gets 5 GiB. Two simultaneous cold `tsc --noEmit` checks of task 1077729a each peaked at about 4.9 to 5.0 GiB of container memory, page cache included. At 3 GiB, parallel checks were killed by the out-of-memory killer. NodeBB's ESLint check keeps 3 GiB.
+
+A trial needs the larger of two limits: its development container, which the client stops when its session ends, and Harbor's grading container, which runs afterwards at the task's `memory_mb`. `pilot/matrix.py` and `./dev-pilot` compare that need with Docker's memory. The available memory is the Docker VM's total, less 1 GiB of headroom, less what other running containers use, less the full limit of every running development container. Each job then runs at most `min(requested, 4 per provider, trials that fit)` at once. The dry run reports this per job under `memory` and `concurrency.effective`. If not even one trial fits, both tools refuse before any session starts. The matrix re-checks memory before each job and may lower a job's concurrency, but never raises it. On a Mac with about 16 GiB for Docker, Element jobs run two trials at once and NodeBB jobs run three.
+
+`agent/development.py` also admits each development container under a host lock in `pilot/dev/local/`. The container starts only if its limit fits beside what Docker already holds. Otherwise it waits up to 15 minutes, then fails the trial as an infrastructure error. This also covers processes started outside the matrix, such as a harness preflight.
+
+The bridge reads each command's exit status and the container's cgroup memory counters (`memory.events`, `memory.peak`) before comparing output and before removing the container. If the whole container was killed, it reads the container's final `OOMKilled` state instead. A command killed by the out-of-memory killer or by a signal is reported with that cause, even if it printed nothing. A client run with such a failure ends as `infra_error` and is not scored. `agent.verify_matrix_launch` fails any trial whose bridge recorded an OOM kill.
+
 ## Original source-only trials
 
 Harbor orchestrates the Docker environments, grading and trial records. The external agent in `agent/adapter.py` exports the task's tracked source into a new temporary Git checkout for each client. The signed-in Mac CLI receives the problem and source without dependencies or hidden tests. The adapter applies only the production patch to the isolated grading container. Model credentials stay on the Mac. The CLI restrictions and temporary copies do not provide a VM boundary on the host. Use only trusted task sources.

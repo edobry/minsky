@@ -91,6 +91,26 @@ def check_plan(cfg, trials, expected):
     return problems
 
 
+def trial_memory(tasks, dev):
+    """MiB one trial of any of TASKS needs at its peak (mt#5445): its development container's limit or
+    Harbor's grading container's limit, whichever is larger, since the client stops the first before grading."""
+    from agent import capacity, profile as profiles
+    return max(capacity.trial_demand(profiles.task_dev_memory_mb(t) if dev else 0, profiles.task_memory_mb(t))
+               for t in tasks)
+
+
+def memory_plan(name, tasks, dev, requested, memory):
+    """(effective concurrency, report, blocker or None) for one job against Docker's memory as observed now."""
+    from agent import capacity
+    try:
+        demand = trial_memory(tasks, dev)
+        effective, report = capacity.plan(requested, CAP, demand, memory())
+    except Exception as e:  # Docker down, unreadable task.toml, unknown repository: refuse, never guess
+        return requested, {'error': str(e)[:300]}, f'{name}: Docker memory could not be assessed: {str(e)[:300]}'
+    why = capacity.refusal(report)
+    return effective, report, (f'{name}: {why}' if why else None)
+
+
 def run(args, **kw):
     try:
         return sp.run(args, capture_output=True, text=True, timeout=60, **kw)
@@ -252,7 +272,12 @@ def finished(job, expected, jobs_dir=None):
     return None
 
 
-def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_dir=None, out=None):
+def docker_memory():
+    from agent import capacity
+    return capacity.snapshot()
+
+
+def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_dir=None, out=None, memory=docker_memory):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--provider', choices=sorted(PROVIDERS), required=True)
     ap.add_argument('--models', nargs='+', required=True)
@@ -290,7 +315,10 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     groups = split(tasks, compose)
     for i, (overlays, group) in enumerate(groups):
         name = job if len(groups) == 1 else f'{job}-{i+1}'
-        cfg = job_config(a.provider, a.models, a.efforts, a.repeats, group, a.concurrency, overlays, a.offline_client)
+        effective, mem, refused = memory_plan(name, group, dev, a.concurrency, memory)
+        if refused:
+            blockers['global'].append(refused)
+        cfg = job_config(a.provider, a.models, a.efforts, a.repeats, group, max(1, effective), overlays, a.offline_client)
         expected = len(group) * len(a.models) * len(a.efforts) * len(ARMS) * a.repeats
         _, trials = expand(cfg)
         problems += [f'{name}: {p}' for p in check_plan(cfg, trials, expected)]
@@ -303,7 +331,7 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
         config = path.relative_to(REPO) if path.is_relative_to(REPO) else path
         jobs.append(dict(job=name, config=str(config), tasks=[task_name(t) for t in group],
                          compose=list(overlays), planned_trials=expected, harbor_trials=len(trials),
-                         n_concurrent_trials=cfg['n_concurrent_trials'],
+                         n_concurrent_trials=cfg['n_concurrent_trials'], memory=mem,
                          per_cell={f'{c}/{m}/{e}': n for (c, m, e), n in sorted(cells.items())}, path=path))
     planned = sum(j['planned_trials'] for j in jobs)
     print(json.dumps(dict(
@@ -313,7 +341,9 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
         planned_trials=planned, harbor_trials=sum(j['harbor_trials'] for j in jobs),
         jobs=[{k: v for k, v in j.items() if k != 'path'} for j in jobs],
         # The jobs run one after another, so the provider's combined concurrency is the largest single job's.
+        # per_provider is what was requested; each job's n_concurrent_trials is what Docker memory allows (mt#5445).
         concurrency=dict(per_provider=a.concurrency, cap=CAP, jobs_run='sequentially',
+                         effective={j['job']: j['n_concurrent_trials'] for j in jobs},
                          combined=max(j['n_concurrent_trials'] for j in jobs)),
         retries=0, plan_problems=problems, preflight_blockers=blockers), indent=2))
     if problems or blocked(blockers):
@@ -329,6 +359,18 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
         # Evidence can age past its 24-hour limit while an earlier job runs; check again before each one.
         again, _ = assess([t for t in tasks if task_name(t) in j['tasks']], a.provider, evidence, dev)
         again['global'] += subscription(a.provider)
+        # Docker memory can change while an earlier job runs: re-plan, and only ever lower this job's concurrency.
+        effective, mem, refused = memory_plan(j['job'], [t for t in tasks if task_name(t) in j['tasks']], dev,
+                                              j['n_concurrent_trials'], memory)
+        if refused:
+            again['global'].append(refused)
+        elif effective < j['n_concurrent_trials']:
+            cfg = json.loads(j['path'].read_text())
+            cfg['n_concurrent_trials'] = effective
+            for agent in cfg['agents']:
+                agent['n_concurrent'] = effective
+            j['path'].write_text(json.dumps(cfg, indent=2))
+            print(json.dumps(dict(job=j['job'], concurrency_lowered_to=effective, memory=mem)), file=sys.stderr)
         if blocked(again):
             print(json.dumps(dict(job=j['job'], refused=again), indent=2), file=sys.stderr)
             return 1
