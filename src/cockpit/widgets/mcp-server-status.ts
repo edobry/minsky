@@ -244,6 +244,20 @@ export function createMcpServerStatusWidget(deps: McpServerStatusDeps): WidgetMo
 // Real-wired implementations
 // ---------------------------------------------------------------------------
 
+/**
+ * Load the `minsky-mcp` deploy config from the same root the probe target was
+ * resolved from (`findServiceProjectRoot`, which searches upward from cwd and
+ * then the installation tree), so liveness, deploy state and restart counts all
+ * describe one declaration (mt#5480).
+ */
+async function loadMcpConfig() {
+  // Lazy: the cockpit should not pay the deployment-domain import cost at module load.
+  const deployment = await import("@minsky/domain/deployment");
+  const root = deployment.findServiceProjectRoot(MCP_SERVICE) ?? process.cwd();
+  const { config } = await deployment.resolveDeploymentConfig(MCP_SERVICE, root);
+  return { deployment, config };
+}
+
 /** HTTP GET to the declared /health with an abort timeout. Never rejects. */
 async function probeMcpHealth(url: string): Promise<ProbeResult> {
   try {
@@ -267,8 +281,7 @@ async function probeMcpHealth(url: string): Promise<ProbeResult> {
 async function fetchMcpDeploymentData(): Promise<DeploymentData | null> {
   // Imported lazily so the cockpit doesn't pay the deployment-domain import cost
   // unless this (default-disabled) widget is actually enabled and polling.
-  const deployment = await import("@minsky/domain/deployment");
-  const { config } = await deployment.resolveDeploymentConfig(MCP_SERVICE);
+  const { deployment, config } = await loadMcpConfig();
   const adapter = deployment.resolveAdapter(config);
 
   const record = await adapter.getLatestDeploymentStatus();
@@ -301,8 +314,7 @@ async function fetchMcpDeploymentData(): Promise<DeploymentData | null> {
  * `DeploymentPlatformAdapter` because availability is platform-dependent).
  */
 async function fetchMcpRestartData(): Promise<MetricsData | null> {
-  const deployment = await import("@minsky/domain/deployment");
-  const { config } = await deployment.resolveDeploymentConfig(MCP_SERVICE);
+  const { deployment, config } = await loadMcpConfig();
   const adapter = deployment.resolveAdapter(config);
 
   if (!adapter.getRestartCount) {

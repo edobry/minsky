@@ -283,6 +283,16 @@ and must not be hardcoded into widget vocabularies.
 | `memories-detail`                                                                             | `/memories` (modal)             | Detail view: full content, associations, metadata, superseded-by chain, similar records                                                                                                                                                                                                                                                                               |
 | `slow-topology`                                                                               | `/plant`, `/interceptors/:name` | Derived guard-hook registry + interlock history (install date, commit link, retrospective correlation); reads only the sweeper's in-process cache, never derives per-request. Its second consumer is the interceptor detail view (formerly the interlock-history page); the plant board's valve-inventory badge is unchanged                                          |
 
+### MCP Server Status widget
+
+Widget ID: `mcp-server-status`. Backend: `src/cockpit/widgets/mcp-server-status.ts`. Frontend: `src/cockpit/web/widgets/McpServerStatus.tsx`.
+
+The probe target comes from `services/minsky-mcp/deploy.config.ts` (`healthUrl`; the local daemon on `127.0.0.1:48765` since 2026-12-15), resolved through `src/cockpit/widgets/declared-target.ts`; if the config cannot be read it falls back to that loopback URL. The deploy and restart-count readers use the same config root. Switching the config's `PLATFORM` to `railway` switches the probe URL and remedy text with no cockpit code change (restart the cockpit process to pick it up).
+
+Rows: health check, uptime (24h), last downtime, version, last deploy, recent errors, and Restarts (24h). Restarts renders only when the platform's adapter reports a count; there are no CPU or memory rows and no resource-limit anomaly. Anomalies: M1 health failing >60 s, M2 latest deploy not SUCCESS, M3 more than 3 restarts in the last hour. M1's recovery text is the declared platform's remedy (local: the config's `local.startCommand`; Railway: "Check Railway logs.").
+
+**Probe history** (`mcp-probe-history.json` in the cockpit state directory) records the URL its samples came from. A different probe URL, or a file written before the URL was recorded, starts an empty history, so a previous target's failures never count against the current target's uptime.
+
 ### Reviewer Bot Status widget
 
 Widget ID: `reviewer-bot-status`. Backend: `src/cockpit/widgets/reviewer-bot-status.ts`. Frontend: `src/cockpit/web/widgets/ReviewerBotStatus.tsx`.
@@ -319,7 +329,9 @@ Widget ID: `reviewer-bot-status`. Backend: `src/cockpit/widgets/reviewer-bot-sta
 
 **Query-layer-failure signal:** `db.queryFailureCount` / `db.queryTotalCount` (15 queries per fetch cycle) distinguish "a query failed" from "a query legitimately returned zero rows" — which would otherwise render as indistinguishable zeros. The frontend renders an `AnomalyBanner` whenever `queryFailureCount > 0` (amber for partial, `destructive` for every query in the cycle failing). See "Query-layer-failure vs no-data convention" above for the general pattern this widget is the reference implementation of.
 
-**Health endpoint override:** set `MINSKY_REVIEWER_HEALTH_URL` to point at a different host. Default: `https://minsky-reviewer-webhook-production.up.railway.app/health` (the Railway public domain for the `minsky-reviewer-webhook` service).
+**Health endpoint precedence:** (1) `MINSKY_REVIEWER_HEALTH_URL` when set; (2) the `healthUrl` declared in `services/reviewer/deploy.config.ts` (the local Funnel host since 2026-12-15); (3) a built-in fallback, the former Railway domain, used only when the config cannot be read.
+
+**A1 recovery text** follows the endpoint that was actually probed. With the declared endpoint it names the declared platform's remedy (local target: the config's `local.startCommand`; Railway target: "Check Railway logs."). With an `MINSKY_REVIEWER_HEALTH_URL` override, or when the config cannot be read, it is the generic "Check the service's logs.", since the declared platform is not necessarily the one being probed. The remedy is carried in the payload as `remedy` (null while healthy).
 
 **Polling interval:** 30 s (backend) / 30 s (frontend TanStack Query `refetchInterval`).
 

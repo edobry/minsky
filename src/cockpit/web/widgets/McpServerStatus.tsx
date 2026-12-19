@@ -58,7 +58,7 @@ function overallStatus(payload: McpServerStatusPayload): OverallStatus {
 }
 
 /** Remedy sentence for an anomaly, from the declared platform; generic when the payload lacks it. */
-export function remedyText(payload: McpServerStatusPayload): string {
+function remedyText(payload: McpServerStatusPayload): string {
   return payload.target?.remedy ?? "Check the service's logs.";
 }
 

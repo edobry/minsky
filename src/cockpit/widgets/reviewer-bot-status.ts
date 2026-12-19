@@ -84,6 +84,21 @@ export async function resolveReviewerHealthUrl(
   return (await declared())?.healthUrl ?? FALLBACK_REVIEWER_HEALTH_URL;
 }
 
+/**
+ * Recovery text for the A1 banner. It describes the DECLARED platform, so it is
+ * only right when the declared endpoint is what was probed; with a
+ * MINSKY_REVIEWER_HEALTH_URL override the probe may be a different service
+ * entirely, and "restart the local daemon" would send the operator to the wrong
+ * one (mt#5480).
+ */
+export async function resolveReviewerRemedy(
+  env: NodeJS.ProcessEnv = process.env,
+  declared: () => Promise<{ remedy: string }> = () => resolveDeclaredTarget("reviewer")
+): Promise<string> {
+  if (env.MINSKY_REVIEWER_HEALTH_URL) return GENERIC_REMEDY;
+  return (await declared()).remedy;
+}
+
 /** Probe request timeout. */
 const PROBE_TIMEOUT_MS = 5_000;
 
@@ -1148,7 +1163,7 @@ const getQueryRows = createEpochKeyedCache(() => buildLiveQueryRows());
 
 export const reviewerBotStatusWidget: WidgetModule = createReviewerBotStatusWidget({
   probeHealth: probeReviewerHealth,
-  resolveRemedy: async () => (await resolveDeclaredTarget("reviewer")).remedy,
+  resolveRemedy: resolveReviewerRemedy,
   queryRows: async (sql: string, params?: unknown[], onFailure?: () => void) => {
     const queryFn = await getQueryRows();
     // No live connection this cycle: report a real failure (mt#2758) without

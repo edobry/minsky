@@ -23,6 +23,7 @@ import {
   extractTaskIdFromBranch,
   parseOwnerRepoSlug,
   resolveReviewerHealthUrl,
+  resolveReviewerRemedy,
   FALLBACK_REVIEWER_HEALTH_URL,
   type ReviewerBotStatusPayload,
   type ReviewerHealthProbeResult,
@@ -302,6 +303,14 @@ describe("createReviewerBotStatusWidget — A1 remedy follows the declared platf
       throw new Error("boom");
     });
     expect(rejected.remedy).not.toContain("Railway");
+  });
+
+  test("an endpoint override gets the generic remedy, never the declared platform's", async () => {
+    const declared = async () => ({ remedy: "Restart the local daemon: tray." });
+    expect(await resolveReviewerRemedy({}, declared)).toBe("Restart the local daemon: tray.");
+    expect(
+      await resolveReviewerRemedy({ MINSKY_REVIEWER_HEALTH_URL: "https://other/health" }, declared)
+    ).toBe("Check the service's logs.");
   });
 
   test("is null while the service is healthy", async () => {
