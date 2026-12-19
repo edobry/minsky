@@ -31,6 +31,9 @@ def pinned(*args):
 def unexpected_entries(task_dir:Path, prefix:str, tree:set):
     """Entries Harbor would read from TASK_DIR that the pinned tree does not vouch for: files it does not hold
     (PREFIX/relative-path form), and anything that is not a plain file or directory, such as a symlink."""
+    # mt#5461: the task directory and its two parents inside the checkout must be real directories, or Harbor would
+    # read a byte-identical copy outside the isolated checkout.
+    if any(p.is_symlink() for p in (task_dir, task_dir.parent, task_dir.parent.parent)): return [prefix]
     bad = []
     for path in sorted(task_dir.rglob('*')):
         rel = f'{prefix}/{path.relative_to(task_dir).as_posix()}'

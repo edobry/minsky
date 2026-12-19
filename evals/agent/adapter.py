@@ -22,7 +22,10 @@ def make_patch(d,allowed=None):
     if allowed is not None:prod=[p for p in prod if '..' not in Path(p).parts and any(p.startswith(r.rstrip('/')+'/') for r in allowed)]
     if any((d/p).is_symlink() for p in prod):raise ValueError('Unexpected symlink in proposed edit')
     if not prod:return b''
-    return git(d,'diff','--binary','--cached','--no-renames','HEAD','--',*prod)
+    # Literal pathspecs (mt#5461): a permitted name such as 'src/foo*.ts' must not match a rejected 'src/foo.test.ts'.
+    if sorted(git(d,'--literal-pathspecs','diff','--cached','HEAD','--name-only','-z','--no-renames','--',*prod).decode().strip('\0').split('\0'))!=sorted(prod):
+        raise ValueError('Proposed edit paths changed while building the patch')
+    return git(d,'--literal-pathspecs','diff','--binary','--cached','--no-renames','HEAD','--',*prod)
 def validate(arm,row):
     if arm=='minsky' and (row['hooks']<1 or row['mcp_tools']<1):raise ValueError('Minsky was inactive')
     if arm=='stock' and (row['hooks'] or row['mcp_tools']):raise ValueError('Contaminated baseline')

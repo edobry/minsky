@@ -2,7 +2,7 @@
 
 Every fixture here is synthetic: no Docker, no network, no model, and no shared suite checkout.
 """
-import contextlib, dataclasses, hashlib, io, json, os, subprocess as sp, sys, tarfile, tempfile, unittest
+import contextlib, dataclasses, hashlib, io, json, os, shutil, subprocess as sp, sys, tarfile, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -294,6 +294,24 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual((clean/'test/a-test.ts').read_text(), 'base\n')
             self.assertFalse((clean/'package.json').exists())
 
+    def test_a_wildcard_in_an_allowed_name_does_not_pull_in_an_excluded_file(self):
+        from agent import adapter
+        with tempfile.TemporaryDirectory() as tmp:
+            work, clean = Path(tmp)/'work', Path(tmp)/'clean'
+            for root in (work, clean):
+                for p in ('src/foo*.ts', 'src/foo.test.ts', 'src/[ab].ts', 'src/a.test.ts'):
+                    (root/p).parent.mkdir(parents=True, exist_ok=True); (root/p).write_text('base\n')
+                git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base')
+            for p in ('src/foo*.ts', 'src/foo.test.ts', 'src/[ab].ts', 'src/a.test.ts'): (work/p).write_text('edited\n')
+            with mock.patch.dict(os.environ, {'HARBOR_DEV': '1'}):
+                patch = adapter.make_patch(work, self.ELEMENT)
+            files = profiles.patch_files(patch.decode())
+            self.assertEqual(sorted(set(files[0] + files[1])), ['src/[ab].ts', 'src/foo*.ts'])
+            (Path(tmp)/'s.patch').write_bytes(patch)
+            git(clean, 'apply', str(Path(tmp)/'s.patch'))
+            self.assertEqual({p: (clean/p).read_text() for p in ('src/foo*.ts', 'src/foo.test.ts', 'src/[ab].ts', 'src/a.test.ts')},
+                             {'src/foo*.ts': 'edited\n', 'src/foo.test.ts': 'base\n', 'src/[ab].ts': 'edited\n', 'src/a.test.ts': 'base\n'})
+
     def test_paths_outside_the_profile_roots_do_not_survive(self):
         outside = ['res/img/x.png', 'res/themes/dark/x.pcss', 'resx/css/x.pcss', 'res/cssx/a.pcss', 'package.json',
                    'scripts/x.js', 'docs/x.md']
@@ -500,6 +518,14 @@ class InventoryTests(unittest.TestCase):
                 row = self.by(inv)[i['css']]
                 self.assertEqual((row['category'], row['hash']['unexpected']), ('hash-mismatch', 1))
 
+    def test_a_symlinked_task_directory_is_not_clean(self):
+        def relink(d, i):
+            task = d/'v2/tasks'/i['css']; outside = d.parent/'outside'/i['css']
+            shutil.copytree(task, outside); shutil.rmtree(task); task.symlink_to(outside)
+        i, inv = self.run_inventory(tamper=relink)
+        row = self.by(inv)[i['css']]
+        self.assertEqual((row['category'], row['hash']['unexpected']), ('hash-mismatch', 1))
+
     def test_a_supported_status_without_matching_evidence_is_not_supported(self):
         edits = {'no controls': lambda r, c: r.pop('controls'),
                  'oracle scored 0': lambda r, c: r['controls']['oracle'].update(reward='0'),
@@ -661,6 +687,16 @@ class PinnedHashTests(unittest.TestCase):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 v2, commit = self.suite(tmp)
                 add(v2/'tasks'/ELEMENT)
+                with self.assertRaisesRegex(tp.Failed, 'unexpected entr'): self.check(v2, commit)
+
+    def test_a_symlinked_task_directory_fails_even_with_identical_contents(self):
+        for level in ('task', 'tasks', 'v2'):
+            with self.subTest(level), tempfile.TemporaryDirectory() as tmp:
+                v2, commit = self.suite(tmp)
+                target = {'task': v2/'tasks'/ELEMENT, 'tasks': v2/'tasks', 'v2': v2}[level]
+                outside = Path(tmp)/'outside'/target.name
+                shutil.copytree(target, outside)
+                shutil.rmtree(target); target.symlink_to(outside)
                 with self.assertRaisesRegex(tp.Failed, 'unexpected entr'): self.check(v2, commit)
 
     def test_a_suite_that_is_not_a_checkout_fails_closed(self):
