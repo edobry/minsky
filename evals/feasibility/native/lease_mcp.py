@@ -10,12 +10,15 @@ Standalone (runs under the CLI's python3, any cwd). Configuration: MT5487_BROKER
 """
 import base64, json, os, socket, sys
 
+ENCODING = dict(type='string', enum=['utf-8', 'base64'], default='utf-8')
+
 TOOLS = [
-    dict(name='read_file', description='Read a file in the leased workspace',
-         inputSchema=dict(type='object', properties=dict(path=dict(type='string')), required=['path'])),
-    dict(name='write_file', description='Write a file in the leased workspace',
-         inputSchema=dict(type='object', properties=dict(path=dict(type='string'), content=dict(type='string')),
-                          required=['path', 'content'])),
+    dict(name='read_file', description='Read a file in the leased workspace (encoding: utf-8 or base64)',
+         inputSchema=dict(type='object', properties=dict(path=dict(type='string'), encoding=ENCODING),
+                          required=['path'])),
+    dict(name='write_file', description='Write a file in the leased workspace (encoding: utf-8 or base64)',
+         inputSchema=dict(type='object', properties=dict(path=dict(type='string'), content=dict(type='string'),
+                                                         encoding=ENCODING), required=['path', 'content'])),
     dict(name='edit_file', description='Replace exactly one occurrence of old with new in a workspace file',
          inputSchema=dict(type='object', properties=dict(path=dict(type='string'), old=dict(type='string'),
                                                          new=dict(type='string')), required=['path', 'old', 'new'])),
@@ -26,7 +29,9 @@ TOOLS = [
     dict(name='grep', description='Search workspace files for a regular expression',
          inputSchema=dict(type='object', properties=dict(pattern=dict(type='string')), required=['pattern'])),
     dict(name='exec', description='Run an argument vector in the leased workspace',
-         inputSchema=dict(type='object', properties=dict(argv=dict(type='array', items=dict(type='string'))),
+         inputSchema=dict(type='object', properties=dict(argv=dict(type='array', items=dict(type='string')),
+                                                         timeout=dict(type='number'),
+                                                         env=dict(type='object', additionalProperties=dict(type='string'))),
                           required=['argv'])),
 ]
 
@@ -47,16 +52,18 @@ def request(msg):
     return r
 
 
-def run(argv):
-    r = request(dict(op='exec', argv=argv))
+def run(argv, timeout=120, env=None):
+    r = request(dict(op='exec', argv=argv, timeout=timeout, env=env))
     return r['rc'], r['out']
 
 
 def call(name, a):
     if name == 'read_file':
-        return base64.b64decode(request(dict(op='read_file', path=a['path']))['data']).decode()
+        data = request(dict(op='read_file', path=a['path']))['data']
+        return data if a.get('encoding') == 'base64' else base64.b64decode(data).decode()
     if name == 'write_file':
-        request(dict(op='write_file', path=a['path'], data=base64.b64encode(a['content'].encode()).decode()))
+        raw = a['content'] if a.get('encoding') == 'base64' else base64.b64encode(a['content'].encode()).decode()
+        request(dict(op='write_file', path=a['path'], data=raw))
         return 'ok'
     if name == 'edit_file':
         text = base64.b64decode(request(dict(op='read_file', path=a['path']))['data']).decode()
@@ -73,7 +80,7 @@ def call(name, a):
         rc, out = run(['grep', '-rnE', '--exclude-dir=.git', a['pattern'], '.'])
         return out
     if name == 'exec':
-        rc, out = run(a['argv'])
+        rc, out = run(a['argv'], a.get('timeout', 120), a.get('env'))
         return json.dumps(dict(rc=rc, out=out))
     raise KeyError(name)
 

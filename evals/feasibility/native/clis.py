@@ -116,6 +116,10 @@ def claude_run(work: Path, lease, routed: bool, timeout: float = 90) -> dict:
     hook_env = read('hook-env.txt') or ''
     payload = read('hook-payload.json')
     host_script = (read('hook-host-script.txt') or '').strip().splitlines()
+    # Structured, not the raw lines: the raw error names the checkout path, which is machine-specific.
+    errors = ('Operation not permitted', 'JSONDecodeError', 'No such file')
+    host_script = [next((e for e in errors if any(e in l for l in host_script)), 'other' if host_script else None),
+                   host_script[-1] if host_script else None]
     servers = {s['name']: s['status'] for s in (init or {}).get('mcp_servers', [])}
     shell_log = [l.split('\t', 1)[0] + ' ' + Path(l.split('\t', 1)[1].split(' ')[-1]).name
                  for l in (log.read_text().splitlines() if log.exists() else [])]
@@ -123,11 +127,13 @@ def claude_run(work: Path, lease, routed: bool, timeout: float = 90) -> dict:
         mode=tag, init_s=init_s, hooks_fired_s=hooks_s,
         tools=(init or {}).get('tools'), mcp_servers=servers,
         hook_cwd={e: (read(f'hook-{e}.txt') or '').strip() for e in HOOK_EVENTS},
-        hooks_ran_in_lease=str(lease.root/'app') == (read('hook-SessionStart.txt') or '').strip(),
+        # Every hook event must be seen, in the expected place: a missing marker is a failure, not a pass.
+        hooks_ran_in_lease=all((read(f'hook-{e}.txt') or '').strip() == str(lease.root/'app') for e in HOOK_EVENTS),
+        hooks_ran_on_host=all((read(f'hook-{e}.txt') or '').strip() == str(proj) for e in HOOK_EVENTS),
         hook_files_on_host=sorted(p.name for p in proj.glob('hook-*')),
         hook_payload_keys=sorted(json.loads(payload)) if payload else None,
         hook_saw_api_key=FAKE_API_KEY in hook_env, hook_saw_oauth_token=hx.FAKE_TOKEN in hook_env,
-        hook_host_script=host_script[-2:], prefix_invocations=shell_log, processes_left=len(left))
+        hook_host_script=host_script, prefix_invocations=shell_log, processes_left=len(left))
 
 
 def route_hook_cases() -> dict:
@@ -255,19 +261,46 @@ def run_clis() -> dict:
     return out
 
 
-def clis_ok(c: dict) -> bool:
+LEASE_TOOLS = {f'mcp__lease__{t}' for t in ('read_file', 'write_file', 'edit_file', 'list_dir', 'glob', 'grep', 'exec')}
+NO_LOCAL_FS = 'error: local filesystem is not configured'
+NO_LOCAL_EXEC = 'error: local environment is not configured'
+
+
+def clis_failures(c: dict) -> list:
+    """Every expectation by name. Each one requires POSITIVE evidence: a timeout, a missing status or a missing
+    hook marker fails it, rather than being read as the refusal or routing it would otherwise stand in for."""
     r, k = c['claude']['routed'], c['claude']['control']
     x, s = c['codex']['lease'], c['codex']['stock']
-    return (r['hooks_ran_in_lease'] and not r['hook_files_on_host'] and not r['hook_saw_api_key']
-            and not r['hook_saw_oauth_token'] and r['mcp_servers'].get('lease') == 'connected'
-            and r['mcp_servers'].get('lease_unlisted') != 'connected' and r['processes_left'] == 0
-            and k['hook_files_on_host'] and not k['hooks_ran_in_lease'] and k['processes_left'] == 0
-            and c['claude']['pretooluse_route_hook']['Read'] == 'deny'
-            and c['claude']['pretooluse_route_hook']['Bash'] == 'pass'
-            and x['environment_info'] == 'ok' and x['lease_sessions_opened'] >= 1
-            and x['host_fs_read'] != 'ok' and x['command_exec'] != 'ok'
-            and s['host_fs_read'] == 'ok' and s['command_exec'] == 'ok' and s['command_exec_exit'] == 0
-            and c['cleanup']['work_dir_removed'])
+    checks = {
+        'claude.routed.init_seen': r['init_s'] is not None,
+        'claude.routed.hooks_in_lease': r['hooks_ran_in_lease'] is True,
+        'claude.routed.no_hook_files_on_host': r['hook_files_on_host'] == [],
+        'claude.routed.api_key_hidden': r['hook_saw_api_key'] is False,
+        'claude.routed.oauth_token_hidden': r['hook_saw_oauth_token'] is False,
+        'claude.routed.host_script_refused': (r['hook_host_script'] or [None])[-1] == 'rc=2',
+        'claude.routed.mcp_status': r['mcp_servers'] == {'lease': 'connected', 'lease_unlisted': 'failed'},
+        'claude.routed.tools': set(r['tools'] or []) == {'Bash'} | LEASE_TOOLS,
+        'claude.routed.no_processes_left': r['processes_left'] == 0,
+        'claude.control.init_seen': k['init_s'] is not None,
+        'claude.control.hooks_on_host': k['hooks_ran_on_host'] is True,
+        'claude.control.api_key_visible': k['hook_saw_api_key'] is True,
+        'claude.control.no_processes_left': k['processes_left'] == 0,
+        'claude.route_hook.read_denied': c['claude']['pretooluse_route_hook'].get('Read') == 'deny',
+        'claude.route_hook.bash_passes': c['claude']['pretooluse_route_hook'].get('Bash') == 'pass',
+        'codex.lease.environment_info': x['environment_info'] == 'ok',
+        'codex.lease.environment_ready': x['environment_status'] == {'status': 'ready'},
+        'codex.lease.session_opened': x['lease_sessions_opened'] >= 1,
+        'codex.lease.host_fs_refused': x['host_fs_read'] == NO_LOCAL_FS,
+        'codex.lease.host_exec_refused': x['command_exec'] == NO_LOCAL_EXEC,
+        'codex.stock.host_fs_read': (s['host_fs_read'], s['host_fs_read_content']) == ('ok', 'HOST'),
+        'codex.stock.host_exec': (s['command_exec'], s['command_exec_exit']) == ('ok', 0),
+        'cleanup': c['cleanup']['work_dir_removed'] is True,
+    }
+    return [name for name, ok in checks.items() if not ok]
+
+
+def clis_ok(c: dict) -> bool:
+    return not clis_failures(c)
 
 
 if __name__ == '__main__':

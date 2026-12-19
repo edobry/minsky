@@ -23,6 +23,11 @@ class LeaseBroker:
     def __init__(self, lease: ExecServer, socket_path: Path, launch: tuple[list[str], Path, dict]):
         self.lease, self.path, self.launch = lease, socket_path, launch
         self.revoked, self.requests, self.raw_sessions, self.abandoned = False, [], [], 0
+        # One boundary for admission, registration and the revocation cutoff: a raw session is either registered
+        # before revoke() sweeps, or refused after it. Without it, revoke() could finish between the revoked check
+        # and the registration, and a backend would outlive the lease.
+        self.lifecycle = threading.Lock()
+        self.popen = subprocess.Popen  # seam for the concurrency test
         broker = self
 
         class Handler(socketserver.StreamRequestHandler):
@@ -70,13 +75,12 @@ class LeaseBroker:
 
     def _raw(self, conn: socket.socket, rfile):
         """Proxy bytes between the connection and a new exec-server inside the lease."""
-        if self.revoked:
-            conn.sendall(b'')
-            return
         argv, cwd, env = self.launch
-        p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL)
-        self.raw_sessions.append(p)
+        with self.lifecycle:
+            if self.revoked:return  # the connection closes with no backend behind it
+            p = self.popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL)
+            self.raw_sessions.append(p)
 
         def up():
             try:
@@ -100,11 +104,14 @@ class LeaseBroker:
 
     def revoke(self) -> dict:
         """End the lease: refuse new requests, close the shared exec-server, kill raw sessions."""
-        self.revoked = True
+        with self.lifecycle:
+            self.revoked = True
+            sessions = list(self.raw_sessions)
         result = self.lease.close()
-        for p in self.raw_sessions:
+        for p in sessions:
             if p.poll() is None:p.kill()
             p.wait()
+        result['raw_sessions_killed'] = len(sessions)
         return result
 
     def close(self):

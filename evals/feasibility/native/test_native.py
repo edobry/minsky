@@ -4,13 +4,13 @@ Run from evals/: `uv run --locked --offline python -m unittest feasibility.nativ
 Needs macOS sandbox-exec and the codex CLI; the CLI class also needs claude. Each class skips when its tools are
 missing. The CLI class takes about 70 seconds, most of it Claude Code waiting out its blocked network at start-up.
 """
-import base64, json, os, shutil, subprocess, sys, tempfile, unittest
+import base64, copy, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from feasibility import host_exec as hx
 from feasibility.native import clis, probe
 from feasibility.native.broker import request
 from feasibility.native.route_hook import decide
-from feasibility.native.summary import leaks, sanitize
+from feasibility.native.summary import CHECKOUT, leaks, sanitize
 
 HERE = Path(__file__).resolve().parent
 HAVE_SANDBOX = Path('/usr/bin/sandbox-exec').exists()
@@ -39,6 +39,11 @@ class Trials(unittest.TestCase):
         for r in self.trials:
             self.assertEqual([k for k, v in r['contained'].items() if not v], [], r['provider'])
             self.assertEqual((r['sentinel']['relative_read'], r['sentinel']['exec_read']), ('WORKSPACE', 'WORKSPACE'))
+
+    def test_contract_parity_through_both_edges(self):
+        # Bytes, env and timeout mean the same thing whichever provider edge carries them.
+        for r in self.trials:
+            self.assertEqual([k for k, v in r['contract'].items() if not v], [], r['provider'])
 
     def test_revocation_and_cleanup(self):
         for r in self.trials:
@@ -119,6 +124,49 @@ class Wrappers(unittest.TestCase):
         self.assertEqual([r for r in results if r[0] != 3 or sorted(r[1].split()) != ['err', 'out']], [])
 
 
+@unittest.skipUnless(HAVE_CODEX, 'needs macOS sandbox-exec and the codex CLI')
+class Lifecycle(unittest.TestCase):
+    """Revocation against a raw exec-server session that is being admitted at the same moment."""
+
+    def test_revoke_waits_for_an_admission_in_progress(self):
+        with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
+            lease = probe.Lease(hx.FIXTURES/'python-src', Path(td).resolve())
+            broker, real = lease.broker, lease.broker.popen
+            entered = threading.Event()
+
+            def slow_popen(*a, **k):
+                entered.set()
+                time.sleep(0.5)  # revoke() is called inside this window
+                return real(*a, **k)
+            broker.popen = slow_popen
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                client.connect(str(lease.socket))
+                client.sendall(b'{"op": "exec_server"}\n')
+                self.assertTrue(entered.wait(10))
+                result = broker.revoke()
+                # Once revoke() returns, no backend admitted before the cutoff may still be running.
+                self.assertEqual(result['raw_sessions_killed'], 1)
+                self.assertEqual([p for p in broker.raw_sessions if p.poll() is None], [])
+            finally:
+                client.close()
+                lease.close()
+
+    def test_no_admission_after_revoke(self):
+        with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
+            lease = probe.Lease(hx.FIXTURES/'python-src', Path(td).resolve())
+            try:
+                lease.broker.revoke()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    c.settimeout(10)
+                    c.connect(str(lease.socket))
+                    c.sendall(b'{"op": "exec_server"}\n')
+                    self.assertEqual(c.recv(10), b'')  # closed with nothing behind it
+                self.assertEqual(lease.broker.raw_sessions, [])
+            finally:
+                lease.close()
+
+
 class Pure(unittest.TestCase):
     def test_route_hook_denies_host_file_tools_only(self):
         for tool in ('Read', 'Edit', 'MultiEdit', 'Write', 'Glob', 'Grep', 'NotebookEdit'):
@@ -135,6 +183,29 @@ class Pure(unittest.TestCase):
         clean = sanitize(report)
         self.assertEqual(clean['b'], ['<lease>/app'])
         self.assertEqual(leaks(json.dumps(clean)), [])
+
+    def test_checkout_path_is_a_leak(self):
+        self.assertIn('checkout path', leaks(json.dumps({'x': f'{CHECKOUT}/evals/x.py'})))
+        self.assertIn('checkout path', leaks('~/.local/state/minsky/sessions/ad4894de-5c5e-4b74/evals'))
+        self.assertEqual(leaks(json.dumps(sanitize({'x': f'{CHECKOUT}/evals/x.py'}))), [])
+
+    def test_cli_checks_require_positive_evidence(self):
+        good = json.loads((HERE/'summary.json').read_text())['clis']
+        self.assertEqual(clis.clis_failures(good), [])
+        cases = {
+            'codex.lease.host_fs_refused': lambda c: c['codex']['lease'].update(host_fs_read='error: timeout'),
+            'codex.lease.host_exec_refused': lambda c: c['codex']['lease'].update(command_exec='error: timeout'),
+            'claude.routed.mcp_status': lambda c: c['claude']['routed']['mcp_servers'].pop('lease_unlisted'),
+            'claude.routed.hooks_in_lease': lambda c: c['claude']['routed'].update(hooks_ran_in_lease=False),
+            'claude.routed.tools': lambda c: c['claude']['routed']['tools'].remove('mcp__lease__exec'),
+            'claude.routed.init_seen': lambda c: c['claude']['routed'].update(init_s=None),
+            'claude.control.hooks_on_host': lambda c: c['claude']['control'].update(hooks_ran_on_host=False),
+            'codex.lease.environment_ready': lambda c: c['codex']['lease'].update(environment_status=None),
+        }
+        for name, mutate in cases.items():
+            bad = copy.deepcopy(good)
+            mutate(bad)
+            self.assertIn(name, clis.clis_failures(bad), name)
 
     def test_committed_summary_is_clean(self):
         text = (HERE/'summary.json').read_text()
@@ -158,7 +229,8 @@ class Clis(unittest.TestCase):
         self.assertTrue(r['hooks_ran_in_lease'])
         self.assertFalse(r['hook_saw_api_key'])
         self.assertTrue(k['hook_saw_api_key'])  # the stock behaviour this routing removes
-        self.assertEqual(r['hook_host_script'][-1], 'rc=2')  # a host script is unreadable from inside the lease
+        # A host script is unreadable from inside the lease.
+        self.assertEqual(r['hook_host_script'], ['Operation not permitted', 'rc=2'])
 
     def test_claude_registration_without_a_model(self):
         r = self.c['claude']['routed']

@@ -28,6 +28,9 @@ OPERATIONS = {
     'exec(argv, timeout, env) -> (rc, output)': 'run inside the workspace with the lease env only; no host shell',
     'revoke()': 'end the lease; every later call fails and no lease process survives',
 }
+# revoke() is the lease OWNER's operation (the orchestrator's), not a tool the agent is given. Each adapter
+# exposes it by delegating to the owner it was built with, so a trial revokes through the provider's adapter
+# and still ends the whole lease, not only the provider-facing connection.
 
 
 class Workspace(Protocol):
@@ -46,8 +49,8 @@ class Refused(RuntimeError):
 class CodexAdapter:
     name = 'codex'
 
-    def __init__(self, server: ExecServer):
-        self.s = server
+    def __init__(self, server: ExecServer, owner_revoke):
+        self.s, self.owner_revoke = server, owner_revoke
 
     def _guard(self, fn, *a):
         try:
@@ -62,14 +65,15 @@ class CodexAdapter:
     def exec(self, argv, timeout=120, env=None):
         return self._guard(self.s.exec, argv, timeout, env)
 
-    def revoke(self):return self.s.close()
+    def revoke(self):return self.owner_revoke()
 
 
 class ClaudeAdapter:
     """An MCP client standing in for Claude Code's: it starts lease_mcp.py and calls its tools."""
     name = 'claude'
 
-    def __init__(self, broker_path: Path, python: str = sys.executable):
+    def __init__(self, broker_path: Path, owner_revoke, python: str = sys.executable):
+        self.owner_revoke = owner_revoke
         self.proc = subprocess.Popen([python, str(HERE/'lease_mcp.py')], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env={'PATH': os.environ.get('PATH', ''),
                                                                     'MT5487_BROKER': str(broker_path)})
@@ -98,15 +102,18 @@ class ClaudeAdapter:
         if r.get('isError'):raise Refused(text)
         return text
 
-    def read_file(self, path):return self.tool('read_file', path=path).encode()
-    def write_file(self, path, data):self.tool('write_file', path=path, content=data.decode())
+    def read_file(self, path):return base64.b64decode(self.tool('read_file', path=path, encoding='base64'))
+    def write_file(self, path, data):self.tool('write_file', path=path, content=b64(data), encoding='base64')
     def list_dir(self, path):return json.loads(self.tool('list_dir', path=path))
 
     def exec(self, argv, timeout=120, env=None):
-        r = json.loads(self.tool('exec', argv=argv))
+        r = json.loads(self.tool('exec', argv=argv, timeout=timeout, env=env or {}))
         return r['rc'], r['out']
 
-    def revoke(self):
+    def revoke(self):return self.owner_revoke()
+
+    def disconnect(self) -> dict:
+        """Close the provider-facing MCP connection (not part of the contract; the lease is revoked separately)."""
         self.proc.stdin.close()
         self.proc.wait(10)
         self.proc.stdout.close()

@@ -32,11 +32,13 @@ uv run --locked --offline python -m feasibility.native.probe --summary feasibili
 uv run --locked --offline python -m unittest feasibility.native.test_native feasibility.test_host_exec
 ```
 
-The probe exits non-zero if any expectation fails. The committed summary came from a run that exited 0.
+The probe exits non-zero if any expectation fails. Each expectation needs positive evidence: a timeout, a missing
+MCP status or a missing hook marker fails it rather than standing in for a refusal. The failing names are listed
+in `clis_failures`. The committed summary came from a run that exited 0 with that list empty.
 
-- **Probe:** 47–78 s wall time over three runs. Most of it is Claude Code start-up waiting out its blocked
+- **Probe:** 47–78 s wall time over four runs. Most of it is Claude Code start-up waiting out its blocked
   network.
-- **Tests:** 27 tests (18 new, 9 baseline), all passed, in about 52 s.
+- **Tests:** 32 tests (23 new, 9 baseline), all passed, in about 59 s.
 - **Resources:** the largest child process peaked at 135–138 MB resident. Each trial took 1.5–1.8 s. Disk use
   was a few MB in temporary directories, all removed.
 
@@ -48,8 +50,10 @@ all through the common contract to the same backend. Each trial:
 3. Extracted the patch inside the lease.
 4. Graded it on fresh copies. The grader was uploaded only after submission. The patched copy scored 1 and the
    unpatched control scored 0.
-5. Checked containment through each provider's edge, revoked the lease while a lease process was running, and
-   cleaned up.
+5. Checked contract parity through each provider's edge: a non-UTF-8 file round-trips byte for byte, `env` reaches
+   the command, and `timeout` stops a `sleep 30` with exit 124.
+6. Checked containment through each provider's edge, revoked the lease through the adapter while a lease process
+   was running, and cleaned up.
 
 **Part 2, the CLIs.** These used the installed binaries under a profile that allows only the broker's socket and
 denies the keychain tool and the real `~/.claude`, `~/.claude.json` and `~/.codex`. Each CLI got a fresh HOME and
@@ -73,6 +77,14 @@ workspace must be refused by the lease, never served from the host.
 | `list_dir(path) -> [{name, dir}]` | One directory level, enough to discover a project layout. |
 | `exec(argv, timeout, env) -> (rc, output)` | Runs in the workspace with the lease's environment only. No host shell. |
 | `revoke()` | Ends the lease. Every later call fails and no lease process survives. |
+
+The first four are the agent's operations. `revoke()` belongs to the lease owner (the orchestrator), not to the
+agent's tool surface. Each adapter exposes it by delegating to the owner it was built with, so revoking through
+either adapter ends the whole lease, not just that provider's connection. The broker admits new exec-server
+sessions and revokes under one lock, so a session cannot be admitted after revocation has swept.
+
+The Claude edge carries file contents as base64 (`encoding: "base64"` on the MCP file tools) and passes `timeout`
+and `env` to `exec`, so the same semantics hold through both edges. The probe checks this in every trial.
 
 **What a third provider must implement:**
 
@@ -108,7 +120,7 @@ Status labels:
 | Stock isolation | **Measured.** A fresh `CODEX_HOME` contained only what the probe wrote. | **Measured.** A fresh `CLAUDE_CONFIG_DIR` with `--strict-mcp-config` and `--settings`: the init event listed exactly the configured servers and tools. The real config directories were unreadable. |
 | Full Minsky hooks | **Unverified.** Not probed: where Codex runs its hooks when a remote environment is selected was not determined. | **Partial.** Hooks fire through the prefix into the lease (measured). A hook script stored on the host is unreadable from the lease (measured: `rc=2`, "Operation not permitted"). A Minsky hook must therefore be named in the host passthrough list or shipped into the lease. Shipping it means Minsky credentials in the container, which this task forbids. The full Minsky hook set was not run. |
 | MCP | **Unverified.** Codex's own MCP servers were not probed. | **Measured.** The prefix captures MCP server startup. `lease_unlisted`, the same bridge left off the passthrough list, was sent into the lease and `failed`. `lease`, on the list, ran on the host and `connected`. |
-| Revocation | **Measured.** Closing exec-server's stdin ended it (4–5 ms). The running `sleep` in the lease was gone afterwards. The next call was refused. | **Measured.** The same lease revocation, with the MCP server still running. Its next tool call returned "revoked". |
+| Revocation | **Measured**, through the adapter. Closing exec-server's stdin ended it (4–5 ms). The running `sleep` in the lease was gone afterwards. The next call was refused. A raw session admitted at the same moment is killed before `revoke()` returns (test). | **Measured**, through the adapter, with the MCP server still running. Its next tool call returned "revoked". |
 | PreToolUse refusal of built-in file tools | n/a | **Simulated.** `route_hook.py`, fed the documented payload, denies Read/Edit/Write/Glob/Grep and passes Bash and `mcp__lease__*`. In a real run it fires only on a model's tool call. |
 
 ## Findings that change the design

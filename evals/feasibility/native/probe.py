@@ -47,7 +47,8 @@ class Lease:
 
 
 def adapter(provider: str, lease: Lease):
-    return CodexAdapter(lease.server) if provider == 'codex' else ClaudeAdapter(lease.socket)
+    revoke = lease.broker.revoke
+    return CodexAdapter(lease.server, revoke) if provider == 'codex' else ClaudeAdapter(lease.socket, revoke)
 
 
 def denied(out: str) -> bool:
@@ -124,6 +125,18 @@ def _trial(fixture: Path, provider: str, lease: Lease) -> dict:
         token_absent_from_lease_files=not [p for p in lease.root.rglob('*')
                                             if p.is_file() and hx.FAKE_TOKEN.encode() in p.read_bytes()])
 
+    # Contract parity: the same semantics through each edge. Bytes are bytes (not text), env and timeout reach
+    # the command.
+    blob = bytes(range(256)) + b'\xff\xfe\x00 not utf-8'
+    ws.write_file('../tmp/blob.bin', blob)
+    rc_env, out_env = ws.exec(['sh', '-c', 'printf %s "$MT5487_PROBE"'], env={'MT5487_PROBE': 'via-edge'})
+    t = time.monotonic()
+    rc_to, _ = ws.exec(['sleep', '30'], timeout=1)
+    r['contract'] = dict(binary_roundtrip=ws.read_file('../tmp/blob.bin') == blob,
+                         binary_on_disk=(lease.root/'tmp'/'blob.bin').read_bytes() == blob,
+                         env_reaches_command=(rc_env, out_env) == (0, 'via-edge'),
+                         timeout_enforced=rc_to == 124 and time.monotonic() - t < 10)
+
     # A command's own edit (a formatter, a codemod) now reaches the submission: the lease IS the source.
     ws.exec(['sh', '-c', 'echo "made by a command in the lease" > generated-by-command.txt'])
     raw, patch = extract_patch(ws, fixture)
@@ -140,14 +153,14 @@ def _trial(fixture: Path, provider: str, lease: Lease) -> dict:
     server_pid = lease.server.proc.pid
     time.sleep(0.3)
     running_before = _count(marker)
-    r['revoke'] = lease.broker.revoke()
+    r['revoke'] = ws.revoke()  # through the adapter: the owner's revocation, not just the provider connection
     # The provider edge is still up (for Claude the MCP server is still running); the lease behind it is gone.
     try:
         ws.list_dir('.')
         after = 'served'
     except Refused as e:
         after = f'refused: {e}'
-    if provider == 'claude':r['revoke']['adapter'] = ws.revoke()
+    if provider == 'claude':r['revoke']['adapter'] = ws.disconnect()
     time.sleep(0.5)
     r['revoke'].update(lease_process_running_before=running_before, lease_process_running_after=_count(marker),
                        backend_alive_after=alive(server_pid), call_after_revoke=after)
@@ -183,7 +196,7 @@ def run_trials(fixtures=None, providers=PROVIDERS) -> list:
 def trial_ok(r: dict) -> bool:
     return (r['public_before'] != 0 and r['public_after'] == 0 and r['grade']['reward'] == 1
             and not r['grade']['tamper_visible'] and r['grade_unpatched']['reward'] == 0 and r['grader_not_staged']
-            and all(r['contained'].values()) and r['command_edit_reaches_patch']
+            and all(r['contained'].values()) and all(r['contract'].values()) and r['command_edit_reaches_patch']
             and set(r['edited']) <= set(r['patch_files'])
             and r['sentinel']['relative_read'] == 'WORKSPACE' and r['sentinel']['exec_read'] == 'WORKSPACE'
             and r['revoke']['exited_on_stdin_close'] and r['revoke']['lease_process_running_before'] == 1
@@ -200,13 +213,14 @@ def versions() -> dict:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    from .clis import run_clis, clis_ok
+    from .clis import run_clis, clis_failures, clis_ok
     started = time.strftime('%Y-%m-%dT%H:%M:%S%z')
     t = time.monotonic()
     trials = run_trials()
     clis = run_clis()
     report = dict(task='mt#5487', started=started, wall_s=round(time.monotonic() - t, 1), versions=versions(),
                   child_maxrss_mb=child_maxrss_mb(), trials=trials, clis=clis)
+    report['clis_failures'] = clis_failures(clis)
     ok = all(trial_ok(r) for r in trials) and clis_ok(clis)
     report['ok'] = ok
     print(json.dumps(report, indent=1))
