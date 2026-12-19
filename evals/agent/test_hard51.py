@@ -268,6 +268,32 @@ class ReplayTests(unittest.TestCase):
                    '.claude/settings.json', 'CLAUDE.md', 'node_modules/x/index.js', 'dev', '.bench/x.req']
         self.assertEqual(self.patch_paths(['src/a.ts', *dropped]), ['src/a.ts'])
 
+    def test_the_submission_applies_to_a_clean_checkout_with_its_contents(self):
+        from agent import adapter
+        with tempfile.TemporaryDirectory() as tmp:
+            work, clean = Path(tmp)/'work', Path(tmp)/'clean'
+            for root in (work, clean):
+                for p in ('src/a.ts', 'res/css/_A.pcss', 'res/img/a.svg', 'test/a-test.ts'):
+                    (root/p).parent.mkdir(parents=True, exist_ok=True); (root/p).write_text('base\n')
+                git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base')
+            (work/'src/a.ts').write_text('fixed\n')
+            (work/'res/css/_A.pcss').write_text('.a { color: red; }\n')
+            (work/'res/css/views').mkdir(); (work/'res/css/views/_New.pcss').write_text('.new {}\n')
+            (work/'res/img/a.svg').write_text('<svg/>\n')
+            (work/'test/a-test.ts').write_text('changed test\n')
+            (work/'package.json').write_text('{}\n')
+            with mock.patch.dict(os.environ, {'HARBOR_DEV': '1'}):
+                patch = adapter.make_patch(work, self.ELEMENT)
+            (Path(tmp)/'s.patch').write_bytes(patch)
+            git(clean, 'apply', '--check', str(Path(tmp)/'s.patch'))
+            git(clean, 'apply', str(Path(tmp)/'s.patch'))
+            self.assertEqual((clean/'src/a.ts').read_text(), 'fixed\n')
+            self.assertEqual((clean/'res/css/_A.pcss').read_text(), '.a { color: red; }\n')
+            self.assertEqual((clean/'res/css/views/_New.pcss').read_text(), '.new {}\n')
+            self.assertEqual((clean/'res/img/a.svg').read_text(), 'base\n')
+            self.assertEqual((clean/'test/a-test.ts').read_text(), 'base\n')
+            self.assertFalse((clean/'package.json').exists())
+
     def test_paths_outside_the_profile_roots_do_not_survive(self):
         outside = ['res/img/x.png', 'res/themes/dark/x.pcss', 'resx/css/x.pcss', 'res/cssx/a.pcss', 'package.json',
                    'scripts/x.js', 'docs/x.md']
@@ -466,6 +492,47 @@ class InventoryTests(unittest.TestCase):
                 i, inv = self.run_inventory(record_edit=edit)
                 self.assertEqual(self.by(inv)[i['fresh']]['category'], 'preflight-stale')
 
+    def test_an_extra_or_symlinked_task_entry_is_not_clean(self):
+        for name, tamper in {'extra file': lambda d, i: (d/'v2/tasks'/i['css']/'tests/extra.sh').write_text('x\n'),
+                             'symlink': lambda d, i: (d/'v2/tasks'/i['css']/'tests/link').symlink_to('/etc/hosts')}.items():
+            with self.subTest(name):
+                i, inv = self.run_inventory(tamper=tamper)
+                row = self.by(inv)[i['css']]
+                self.assertEqual((row['category'], row['hash']['unexpected']), ('hash-mismatch', 1))
+
+    def test_a_supported_status_without_matching_evidence_is_not_supported(self):
+        edits = {'no controls': lambda r, c: r.pop('controls'),
+                 'oracle scored 0': lambda r, c: r['controls']['oracle'].update(reward='0'),
+                 'different test sets': lambda r, c: r['controls']['nop'].update(executed=5),
+                 'oracle failed a test': lambda r, c: r['controls']['oracle'].update(passed=6),
+                 'no negative control': lambda r, c: r['checks'].pop('negative_control'),
+                 'no public run': lambda r, c: r['checks'].pop('public_reference_updated')}
+        for name, edit in edits.items():
+            with self.subTest(name):
+                i, inv = self.run_inventory(record_edit=edit)
+                row = self.by(inv)[i['fresh']]
+                self.assertEqual(row['category'], 'preflight-incomplete')
+                self.assertTrue(row['preflight_stale'].startswith('evidence'))
+
+    def test_before_flag_uses_the_old_toolchains_and_no_records(self):
+        i = self.ids()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(hard51, 'EXPECTED', 6):
+            tasks = {i['fresh']: (diff('src/a.ts', 'src/b.ts'), diff('test/a-test.tsx')),
+                     i['css']: (diff('src/a.ts', 'res/css/_A.pcss'), diff('test/a-test.tsx')),
+                     i['single']: (diff('src/a.ts'), diff('test/a-test.tsx')),
+                     i['control']: (diff('src/a.ts', 'src/b.ts'), diff('test/a-test.tsx')),
+                     i['tutanota']: (diff('src/a.ts', 'src/b.ts'), diff('test/a.ts'))}
+            up, commit = self.upstream(tmp, list(i.values()), tasks)
+            dest = hard51.checkout(Path(tmp)/'suite', url=str(up), commit=commit)
+            out = Path(tmp)/'before.json'
+            with contextlib.redirect_stdout(io.StringIO()):
+                hard51.main(['inventory', '--suite', str(dest), '--commit', commit, '--before', '--out', str(out)])
+            rows = {r['task']: r for r in json.loads(out.read_text())['rows']}
+            self.assertEqual(rows[i['css']]['category'], 'edit-restriction')
+            self.assertEqual(rows[i['fresh']]['category'], 'needs-preflight')
+            self.assertIn('assets', profiles.TOOLCHAINS['element-web'], 'toolchains were not restored')
+            self.assertIn('ansible', profiles.TOOLCHAINS)
+
     def test_an_image_mismatch_is_never_supported_even_with_a_record(self):
         def retag(v2, i):
             (v2/'tasks'/i['fresh']/'task.toml').write_text('[environment]\ndocker_image = "ghcr.io/x/y:wrong"\nmemory_mb = 4096\n')
@@ -575,6 +642,15 @@ class PinnedHashTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             v2, commit = self.suite(tmp, extra=lambda f: f.name == 'instruction.md')
             with self.assertRaisesRegex(tp.Failed, 'not covered'): self.check(v2, commit)
+
+    def test_an_extra_file_or_symlink_in_the_task_directory_fails(self):
+        for name, add in {'extra file': lambda d: (d/'tests/extra.sh').write_text('x\n'),
+                          'symlink': lambda d: (d/'tests/link').symlink_to('/etc/hosts'),
+                          'symlinked dir': lambda d: (d/'linked').symlink_to(d/'tests')}.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                v2, commit = self.suite(tmp)
+                add(v2/'tasks'/ELEMENT)
+                with self.assertRaisesRegex(tp.Failed, 'unexpected entr'): self.check(v2, commit)
 
     def test_a_suite_that_is_not_a_checkout_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

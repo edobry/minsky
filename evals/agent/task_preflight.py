@@ -28,6 +28,16 @@ def pinned(*args):
     if p.returncode: raise Failed(f'Cannot read the pinned suite ({args[0]}): {p.stderr.decode(errors="replace")[-200:]}')
     return p.stdout.decode()
 
+def unexpected_entries(task_dir:Path, prefix:str, tree:set):
+    """Entries Harbor would read from TASK_DIR that the pinned tree does not vouch for: files it does not hold
+    (PREFIX/relative-path form), and anything that is not a plain file or directory, such as a symlink."""
+    bad = []
+    for path in sorted(task_dir.rglob('*')):
+        rel = f'{prefix}/{path.relative_to(task_dir).as_posix()}'
+        if path.is_symlink() or not (path.is_file() or path.is_dir()): bad.append(rel)
+        elif path.is_file() and rel not in tree: bad.append(rel)
+    return bad
+
 def verify_hashes(task):
     """Hash every task file against SHA256SUMS as committed at SUITE_COMMIT (mt#5461: not the working-tree copy,
     which could be edited together with a file), and require the manifest to cover every file the commit holds."""
@@ -37,6 +47,8 @@ def verify_hashes(task):
     listed = {row.split(maxsplit=1)[1].lstrip('*') for row in rows}
     tree = {l[len('v2/'):] for l in pinned('ls-tree','-r','--name-only',SUITE_COMMIT,'--',f'v2/tasks/{task}/').splitlines() if l.strip()}
     if tree - listed: raise Failed(f'{len(tree - listed)} task file(s) are not covered by SHA256SUMS')
+    extra = unexpected_entries(SUITE/task, f'tasks/{task}', tree)
+    if extra: raise Failed(f'{len(extra)} unexpected entr(ies) in the task directory: not in the pinned tree, or not regular files')
     for row in rows:
         digest, name = row.split(maxsplit=1)
         path = SUITE.parent/name.lstrip('*')

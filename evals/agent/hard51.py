@@ -18,8 +18,9 @@ Rows carry ids, counts, repository-level roots and reason codes only. No instruc
 reference text, and no file name from a test or reference patch, is written to the output.
 """
 from pathlib import Path
-import argparse, collections, hashlib, json, re, subprocess as sp, sys, tomllib
+import argparse, collections, contextlib, copy, hashlib, json, os, re, subprocess as sp, sys, tomllib
 from agent import profile as profiles
+from agent import task_preflight as tp
 from agent.task_preflight import SUITE_COMMIT
 
 URL = 'https://github.com/scaleapi/SWE-bench_Pro-os.git'
@@ -43,7 +44,8 @@ CONTROLS = {
 # Category precedence: the first that applies is the row's category.
 ORDER = ['missing', 'hash-mismatch', 'unreadable', 'control', 'prior-exposure', 'screen-split', 'no-toolchain',
          'test-outside-roots', 'edit-restriction', 'no-public-test', 'image-mismatch', 'profile-other', 'single-file',
-         'preflight-rejected', 'preflight-unverified', 'preflight-stale', 'needs-preflight', 'supported']
+         'preflight-rejected', 'preflight-unverified', 'preflight-stale', 'preflight-incomplete', 'needs-preflight',
+         'supported']
 
 
 def git(repo, *args, check=True):
@@ -161,14 +163,28 @@ def exposure(task, screen=frozenset()):
 
 def integrity_ok(h):
     """Every file the pinned tree holds for the task is listed in the pinned SHA256SUMS, present and matching."""
-    return h['files'] > 0 and not (h['missing'] or h['mismatched'] or h['uncovered'])
+    return h['files'] > 0 and not (h['missing'] or h['mismatched'] or h['uncovered'] or h.get('unexpected'))
 
 
 def record_staleness(path, suite_tasks, task, commit):
     """None when a supported record still matches this suite commit and the current profile, else why not."""
     data = json.loads(path.read_text())
     if data.get('suite_commit') != commit: return 'suite_commit'
-    return profiles.stale_field(data, profiles.resolve(task, suite=suite_tasks))
+    return profiles.stale_field(data, profiles.resolve(task, suite=suite_tasks)) or missing_evidence(data)
+
+
+def missing_evidence(data):
+    """'evidence: ...' naming the first control a supported record cannot show, else None. A status alone is not
+    a receipt: the development checks and both independent controls must be on the record and agree."""
+    checks, controls = data.get('checks') or {}, data.get('controls') or {}
+    nop, oracle = controls.get('nop') or {}, controls.get('oracle') or {}
+    if not checks.get('negative_control'): return 'evidence: negative control'
+    for k in ('public_unchanged', 'public_reference_original', 'public_reference_updated'):
+        if not (checks.get(k) or {}).get('executed'): return f'evidence: {k}'
+    if nop.get('reward') != '0' or oracle.get('reward') != '1': return 'evidence: control rewards'
+    if not nop.get('executed') or nop.get('executed') != oracle.get('executed'): return 'evidence: control test sets'
+    if oracle.get('passed', -1) + oracle.get('skipped_ungraded', 0) != oracle.get('executed'): return 'evidence: oracle passes'
+    return None
 
 
 def preflight_state(task, records=profiles.RECORDS):
@@ -216,7 +232,9 @@ def classify(row):
     status = row.get('preflight')
     if status == 'supported':
         if row.get('profile') != 'resolves': return 'profile-other'
-        return 'preflight-stale' if row.get('preflight_stale') else 'supported'
+        reason = row.get('preflight_stale')
+        if not reason: return 'supported'
+        return 'preflight-incomplete' if reason.startswith('evidence') else 'preflight-stale'
     if status == 'rejected': return 'preflight-rejected'
     if status == 'unverified': return 'preflight-unverified'
     return 'needs-preflight'
@@ -240,9 +258,10 @@ def inventory(suite, commit=SUITE_COMMIT, screen=frozenset(), records=profiles.R
         checked, missing, bad = verify(suite, listed)
         expected = task_files(suite, task, commit) if task in tree else set()
         uncovered = len(expected - {name for _, name in listed})
+        unexpected = len(tp.unexpected_entries(d, f'tasks/{task}', expected)) if d.is_dir() else 0
         row = dict(task=task, short=short(task), in_tree=task in tree,
                    present=d.is_dir() and (d/'task.toml').is_file(),
-                   hash=dict(files=checked, missing=missing, mismatched=bad, uncovered=uncovered), codes=[])
+                   hash=dict(files=checked, missing=missing, mismatched=bad, uncovered=uncovered, unexpected=unexpected), codes=[])
         if not row['in_tree']: row['codes'].append('not-in-tree')
         row['repository'] = profiles.repository(task)
         row['production_files'] = None
@@ -267,6 +286,20 @@ def inventory(suite, commit=SUITE_COMMIT, screen=frozenset(), records=profiles.R
                 fresh_multi_file=len(fresh_multi), rows=rows)
 
 
+@contextlib.contextmanager
+def before_toolchains():
+    """Profiles as they stood before mt#5461, for the 'before' half of the coverage diff."""
+    saved_tools, saved_public = copy.deepcopy(profiles.TOOLCHAINS), dict(profiles.PUBLIC_TEST)
+    try:
+        for repo in ('ansible',):
+            profiles.TOOLCHAINS.pop(repo, None); profiles.PUBLIC_TEST.pop(repo, None)
+        for tool in profiles.TOOLCHAINS.values(): tool.pop('assets', None)
+        yield
+    finally:
+        profiles.TOOLCHAINS.clear(); profiles.TOOLCHAINS.update(saved_tools)
+        profiles.PUBLIC_TEST.clear(); profiles.PUBLIC_TEST.update(saved_public)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -275,10 +308,18 @@ def main(argv=None):
     i.add_argument('--suite', required=True)
     i.add_argument('--screen-split', help="mt#5456's split.json, read only")
     i.add_argument('--out')
+    i.add_argument('--commit', default=SUITE_COMMIT, help='suite commit (default: the pinned one)')
+    i.add_argument('--before', action='store_true',
+                   help='classify with the toolchains as they were before mt#5461 (no asset roots, no ansible) and no records')
     a = ap.parse_args(argv)
     if a.cmd == 'checkout':
         print(checkout(a.dest)); return 0
-    inv = inventory(a.suite, screen=screen_tasks(a.screen_split))
+    if a.before:
+        with before_toolchains():
+            inv = inventory(a.suite, a.commit, screen=screen_tasks(a.screen_split), records=Path(os.devnull)/'none')
+        inv['note'] = 'Toolchains as before mt#5461 (element-web without res/css, no ansible); no preflight records read.'
+    else:
+        inv = inventory(a.suite, a.commit, screen=screen_tasks(a.screen_split))
     text = json.dumps(inv, indent=2) + '\n'
     if a.out: Path(a.out).write_text(text)
     print(json.dumps({k: v for k, v in inv.items() if k != 'rows'}, indent=2))

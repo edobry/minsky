@@ -11,29 +11,44 @@ grading patches, so they can be committed without exposing benchmark content.
 
 ## Reproducing
 
-Run from `evals/`. Nothing here calls a model.
+Run from `evals/`. Nothing here calls a model. Each block runs as written.
 
 ```sh
 # An isolated sparse checkout of the pinned suite: the HARD-51 task directories and v2 metadata only.
 # Refuses an existing destination; never touches evals/suite.
-uv run --locked python -m agent.hard51 checkout ~/.local/share/minsky-eval-runs/hard51/suite
+SUITE=~/.local/share/minsky-eval-runs/hard51/suite
+uv run --locked python -m agent.hard51 checkout "$SUITE"
 
-# The inventory. --screen-split excludes tasks a screening run has already selected (read-only).
-uv run --locked python -m agent.hard51 inventory --suite ~/.local/share/minsky-eval-runs/hard51/suite \
-    [--screen-split PATH/TO/split.json] --out hard51/inventory.json
+# The inventory (inventory.json) and the same tasks under the toolchains from before this change (before.json).
+uv run --locked python -m agent.hard51 inventory --suite "$SUITE" --out hard51/inventory.json
+uv run --locked python -m agent.hard51 inventory --suite "$SUITE" --before --out hard51/before.json
+```
 
-# Offline controls for one task against that same checkout (needs its image pulled; see
-# pilot/preflight.md). Records are written to pilot/preflight/.
-MINSKY_EVALS_SUITE=~/.local/share/minsky-eval-runs/hard51/suite \
-    uv run --locked python -m agent.task_preflight TASK
+To exclude tasks that a screening run has already selected, add `--screen-split` with the path to that run's
+`split.json` to either inventory command. The committed files were made with mt#5456's frozen split,
+which contains no HARD-51 task, so they are the same with or without it.
+
+The offline controls for one task run against that same checkout and need its image pulled first
+(`docker pull --platform linux/amd64 <docker_image from its task.toml>`; see `pilot/preflight.md`).
+For example, the Element Web task:
+
+```sh
+TASK=instance_element-hq__element-web-772df3021201d9c73835a626df8dcb6334ad9a3e-vnan
+MINSKY_EVALS_SUITE="$SUITE" uv run --locked python -m agent.task_preflight "$TASK"
+```
+
+Every supported task id is in the manifest:
+
+```sh
+jq -r '.rows[] | select(.category == "supported") | .task' hard51/inventory.json
 ```
 
 The task list and `SHA256SUMS` are read from the pinned commit's own tree, not from the checkout's working
 files. A missing or deleted task directory is reported as `missing` or `hash-mismatch` rather than
 silently dropped, and so is a file edited together with its working-tree digest, or a task file the
 manifest does not list. The inventory refuses to write unless it finds exactly 51 distinct ids.
-`inventory.json` is regenerated from the preflight records committed in `pilot/preflight/`, so the
-commands above reproduce it.
+`inventory.json` reads the preflight records committed in `pilot/preflight/`, so the commands above
+reproduce it from tracked inputs.
 
 ## Categories
 
@@ -42,7 +57,7 @@ Each task gets the first category that applies, in this order:
 | Category | Meaning |
 | --- | --- |
 | `missing` | the task directory is not in the commit's tree |
-| `hash-mismatch` | a task file is absent, differs from the pinned `v2/SHA256SUMS`, or is not listed in it |
+| `hash-mismatch` | a task file is absent, differs from the pinned `v2/SHA256SUMS` or is not listed in it, or the directory holds an extra file or a symlink |
 | `unreadable` | the verified task files could not be parsed |
 | `control` | used as a harness control (NodeBB 8168c6c4) |
 | `prior-exposure` | already attempted by a model in an earlier pilot |
@@ -58,6 +73,7 @@ Each task gets the first category that applies, in this order:
 | `preflight-rejected` | the preflight ran and failed; `preflight_reasons` says which step |
 | `preflight-unverified` | preflight ran with `--skip-controls` |
 | `preflight-stale` | a supported record exists, but for another suite commit or a profile that has since changed |
+| `preflight-incomplete` | a supported record lacks, or contradicts, the development checks or the nop and oracle receipts |
 | `needs-preflight` | runnable by profile, not yet preflighted (or deferred because the Docker host was busy) |
 
 `receipt` on a preflighted row records what each control ran and scored: test counts and exit codes

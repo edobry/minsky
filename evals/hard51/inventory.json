@@ -65,7 +65,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "NodeBB",
@@ -126,7 +127,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-public-test"
@@ -158,7 +160,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "ansible",
@@ -211,7 +214,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-public-test"
@@ -242,7 +246,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "ansible",
@@ -302,7 +307,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "ansible",
@@ -362,7 +368,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-public-test"
@@ -404,7 +411,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "ansible",
@@ -464,7 +472,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "ansible",
@@ -526,7 +535,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "edit-restriction"
@@ -564,7 +574,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "element-web",
@@ -595,7 +606,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "element-web",
@@ -660,7 +672,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [],
       "repository": "element-web",
@@ -721,7 +734,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -755,7 +769,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -792,7 +807,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -824,7 +840,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -856,7 +873,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -891,7 +909,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -922,7 +941,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -956,7 +976,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -987,7 +1008,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1020,7 +1042,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1052,7 +1075,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1084,7 +1108,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1116,7 +1141,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1148,7 +1174,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1179,7 +1206,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1213,7 +1241,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1243,7 +1272,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1273,7 +1303,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1303,7 +1334,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1334,7 +1366,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1365,7 +1398,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1397,7 +1431,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1427,7 +1462,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1459,7 +1495,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1489,7 +1526,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1519,7 +1557,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1552,7 +1591,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1586,7 +1626,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1622,7 +1663,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1653,7 +1695,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1685,7 +1728,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1716,7 +1760,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1746,7 +1791,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1776,7 +1822,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1806,7 +1853,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1839,7 +1887,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1869,7 +1918,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
@@ -1900,7 +1950,8 @@
         "files": 10,
         "missing": 0,
         "mismatched": 0,
-        "uncovered": 0
+        "uncovered": 0,
+        "unexpected": 0
       },
       "codes": [
         "no-toolchain"
