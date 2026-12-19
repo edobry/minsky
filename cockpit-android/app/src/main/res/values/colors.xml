@@ -7,4 +7,14 @@
          the system chrome around the Cockpit is not android-browser-helper's
          default white. Change it here if the Cockpit's background changes. -->
     <color name="cockpit_background">#020202</color>
+
+    <!-- Launcher icon background (mt#5465): the near-black of
+         assets/icon/minsky-icon-on-dark.svg, the repo's mark-on-dark artwork. -->
+    <color name="ic_launcher_background">#080808</color>
+
+    <!-- Update prompt (mt#5465): text and accent from the install page's palette. -->
+    <color name="update_text">#E6EDF3</color>
+    <color name="update_muted">#8B98A8</color>
+    <color name="update_accent">#00BFD8</color>
+    <color name="update_accent_ink">#00262C</color>
 </resources>
