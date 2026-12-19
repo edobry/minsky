@@ -10,8 +10,10 @@
  * hook did that on every run from the day it shipped.
  *
  * What it does: builds the command tree with the same `createCli` the binary
- * uses, replaces every command's action with one that only records which
- * command was reached, and has Commander parse each argv list. So an unknown
+ * uses, replaces every action a command HAS with one that only records which
+ * command was reached, and has Commander parse each argv list. A command with
+ * no action gets none, so args that reach one are reported as reaching
+ * nothing, as they would do nothing in the real CLI. So an unknown
  * command, an unknown flag, a flag missing its value, a value given to a
  * boolean flag and an extra positional argument are each rejected by Commander
  * itself, exactly as the real CLI would reject them. Nothing is read from the
@@ -53,16 +55,6 @@ export interface ResolvedCliArgv {
   message?: string;
 }
 
-/** The input, when it was given as the command-line argument. Read before argv is replaced below. */
-const inputArgument = process.argv[2];
-
-// `createCli` registers the lazily loaded command groups only for a help or a
-// bare invocation (it reads process.argv[2]). Ask for all of them: an argv
-// list may name any command.
-process.argv = [...process.argv.slice(0, 2), "--help"];
-// Importing src/cli.ts must not run the CLI.
-process.env.MINSKY_SKIP_CLI_AUTORUN = "1";
-
 async function readStdin(): Promise<string> {
   return await new Response(Bun.stdin.stream()).text();
 }
@@ -82,18 +74,111 @@ function pathOf(command: Command): string[] {
 
 function hasActionHandler(command: Command): boolean {
   // Commander keeps the handler in a private field and has no public way to
-  // ask whether one is set. See the check in main() that this still holds.
+  // ask whether one is set. resolveArgvLists refuses to run if no command in
+  // the tree shows one, which is what a moved field would look like.
   return Boolean(Reflect.get(command, "_actionHandler"));
 }
 
+/** What a shared-registry command contributes to naming the command reached. */
+export interface RegisteredCommandSummary {
+  id: string;
+  name: string;
+  description: string;
+}
+
+/**
+ * Parse each argv list with `program` and report what Commander reached.
+ *
+ * MUTATES `program`: every existing action is replaced by a recorder, and
+ * every command is made to throw rather than exit or print. Give it a tree
+ * built for this purpose, never one that will be used to run commands.
+ */
+export async function resolveArgvLists(
+  program: Command,
+  registered: readonly RegisteredCommandSummary[],
+  inputs: readonly string[][]
+): Promise<ResolvedCliArgv[]> {
+  const all: Command[] = [];
+  walk(program, (command) => all.push(command));
+  if (!all.some(hasActionHandler)) {
+    // A real CLI tree has hundreds of actions. If none shows, the private
+    // field moved and nothing below could tell a runnable command from one
+    // that is not: refuse rather than report every argv list as unrunnable
+    // (or, worse, run a real action that was not replaced).
+    throw new Error("no command in the tree shows an action; Commander internals changed?");
+  }
+
+  let reached: Command | undefined;
+  for (const command of all) {
+    command.exitOverride();
+    command.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+    // Only where the CLI has an action. A command without one stays without
+    // one, so args that end there reach nothing here, as in the real CLI.
+    if (hasActionHandler(command)) {
+      command.action(() => {
+        reached = command;
+      });
+    }
+  }
+
+  const results: ResolvedCliArgv[] = [];
+  for (const args of inputs) {
+    reached = undefined;
+    try {
+      await program.parseAsync([...args], { from: "user" });
+      const command = reached as Command | undefined;
+      if (!command) {
+        results.push({
+          args: [...args],
+          ok: false,
+          code: "no-command-reached",
+          message: "Commander accepted the args but they reached no command with an action",
+        });
+        continue;
+      }
+      results.push({
+        args: [...args],
+        ok: true,
+        path: pathOf(command),
+        commandIds: registered
+          .filter((def) => def.name === command.name() && def.description === command.description())
+          .map((def) => def.id)
+          .sort(),
+      });
+    } catch (error) {
+      const failure = error as { code?: unknown; message?: unknown };
+      results.push({
+        args: [...args],
+        ok: false,
+        code: typeof failure.code === "string" ? failure.code : "error",
+        message: String(failure.message ?? error).split("\n")[0],
+      });
+    }
+  }
+  return results;
+}
+
 async function main(): Promise<void> {
-  const inputs: unknown = JSON.parse(inputArgument ?? (await readStdin()));
+  // The input is the one command-line argument, or stdin. Read it before argv
+  // is replaced below.
+  const inputs: unknown = JSON.parse(process.argv[2] ?? (await readStdin()));
   if (
     !Array.isArray(inputs) ||
     !inputs.every((entry) => Array.isArray(entry) && entry.every((arg) => typeof arg === "string"))
   ) {
     throw new Error("the input must be a JSON array of string arrays");
   }
+
+  // Both of these are process-wide, so they are set here, when this file runs
+  // as a script, and never on import: a test that imports the names above
+  // must not have its own argv or environment changed.
+  //
+  // `createCli` registers the lazily loaded command groups only for a help or
+  // a bare invocation (it reads process.argv[2]). Ask for all of them: an argv
+  // list may name any command.
+  process.argv = [...process.argv.slice(0, 2), "--help"];
+  // Importing src/cli.ts must not run the CLI.
+  process.env.MINSKY_SKIP_CLI_AUTORUN = "1";
 
   const { createCli } = await import("../src/cli");
   const { createCliContainer } = await import("../src/composition/cli");
@@ -105,59 +190,11 @@ async function main(): Promise<void> {
   container.initialize = async () => {};
   const program = await createCli(container);
 
-  const leaves: Command[] = [];
-  walk(program, (command) => {
-    if (command.commands.length === 0) leaves.push(command);
-  });
-  if (!leaves.some(hasActionHandler)) {
-    // Every generated leaf command has an action. If none shows one, the
-    // private field moved and the replacement below would miss command groups
-    // that have a real action: refuse to parse anything.
-    throw new Error("cannot tell which commands have an action; Commander internals changed");
-  }
-
-  let reached: Command | undefined;
-  walk(program, (command) => {
-    command.exitOverride();
-    command.configureOutput({ writeOut: () => {}, writeErr: () => {} });
-    if (command.commands.length === 0 || hasActionHandler(command)) {
-      command.action(() => {
-        reached = command;
-      });
-    }
-  });
-
-  const registered = sharedCommandRegistry.getAllCommands();
-  const results: ResolvedCliArgv[] = [];
-  for (const args of inputs as string[][]) {
-    reached = undefined;
-    try {
-      await program.parseAsync(args, { from: "user" });
-      const command = reached as Command | undefined;
-      if (!command) {
-        results.push({ args, ok: false, code: "no-command-reached", message: "no action ran" });
-        continue;
-      }
-      results.push({
-        args,
-        ok: true,
-        path: pathOf(command),
-        commandIds: registered
-          .filter((def) => def.name === command.name() && def.description === command.description())
-          .map((def) => def.id)
-          .sort(),
-      });
-    } catch (error) {
-      const failure = error as { code?: unknown; message?: unknown };
-      results.push({
-        args,
-        ok: false,
-        code: typeof failure.code === "string" ? failure.code : "error",
-        message: String(failure.message ?? error).split("\n")[0],
-      });
-    }
-  }
-
+  const results = await resolveArgvLists(
+    program,
+    sharedCommandRegistry.getAllCommands(),
+    inputs as string[][]
+  );
   process.stdout.write(`\n${RESULT_MARKER}${JSON.stringify(results)}\n`);
 }
 

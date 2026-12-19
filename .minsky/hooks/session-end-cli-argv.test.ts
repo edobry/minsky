@@ -26,7 +26,12 @@ import {
 } from "./guard-events-ingest-on-session-end";
 import { releaseCommandFor } from "./release-work-package-claims-on-session-end";
 import { transcriptEmbedArgs, transcriptIngestArgs } from "./transcript-ingest-on-session-end";
-import { RESULT_MARKER, type ResolvedCliArgv } from "../../scripts/resolve-cli-argv";
+import { Command } from "commander";
+import {
+  RESULT_MARKER,
+  resolveArgvLists,
+  type ResolvedCliArgv,
+} from "../../scripts/resolve-cli-argv";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const SESSION_ID = "11111111-2222-4333-8444-555555555555";
@@ -85,6 +90,59 @@ function resolved(): Record<CaseName, ResolvedCliArgv> {
   resolvedOnce = byName;
   return byName;
 }
+
+describe("importing the resolver", () => {
+  it("leaves this process's argv and environment alone", () => {
+    // The names above were imported at the top of this file. The resolver sets
+    // both of these when it RUNS; set on import, they would be inherited by
+    // every child process a later test spawns.
+    expect(process.argv).not.toContain("--help");
+    expect(process.env.MINSKY_SKIP_CLI_AUTORUN).toBeUndefined();
+  });
+});
+
+describe("resolveArgvLists on a hand-made tree", () => {
+  function tree(): Command {
+    const program = new Command("cli");
+    const group = program.command("group");
+    group
+      .command("runs")
+      .description("has an action")
+      .action(() => {
+        throw new Error("a real action ran");
+      });
+    // Registered, named and described, but with no action: the CLI would do nothing.
+    group.command("inert").description("has no action");
+    return program;
+  }
+
+  it("reports a command with an action as reached, without running its action", async () => {
+    const [result] = await resolveArgvLists(
+      tree(),
+      [{ id: "group.runs", name: "runs", description: "has an action" }],
+      [["group", "runs"]]
+    );
+    expect(result).toMatchObject({ ok: true, path: ["group", "runs"], commandIds: ["group.runs"] });
+  });
+
+  it("reports a command with no action as reaching nothing, whatever its name and description", async () => {
+    const [result] = await resolveArgvLists(
+      tree(),
+      [{ id: "group.inert", name: "inert", description: "has no action" }],
+      [["group", "inert"]]
+    );
+    expect(result).toMatchObject({ ok: false, code: "no-command-reached" });
+    expect(result?.commandIds).toBeUndefined();
+  });
+
+  it("refuses a tree in which no command shows an action", async () => {
+    const program = new Command("cli");
+    program.command("inert");
+    await expect(resolveArgvLists(program, [], [["inert"]])).rejects.toThrow(
+      /no command in the tree/
+    );
+  });
+});
 
 describe("guard-events SessionEnd hook", () => {
   it(
