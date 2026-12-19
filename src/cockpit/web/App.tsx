@@ -43,6 +43,9 @@ const MessagesPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
+const ServicesPage = lazy(() =>
+  import("./pages/ServicesPage").then((m) => ({ default: m.ServicesPage }))
+);
 const WorkstreamsPage = lazy(() =>
   import("./pages/WorkstreamsPage").then((m) => ({ default: m.WorkstreamsPage }))
 );
@@ -629,6 +632,14 @@ export function App() {
             element={
               <ErrorBoundary id="settings-page">
                 <SettingsPage />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path="/services"
+            element={
+              <ErrorBoundary id="services-page">
+                <ServicesPage />
               </ErrorBoundary>
             }
           />
