@@ -249,7 +249,9 @@ spawns it with `Bun.spawn` (`detached: true`). The results did not differ.
   release worker exited 0 (`No IN-PROGRESS work package is claimed by conversation …`). The
   transcript worker exited 1 for the reason in Known limitations. The guard-events worker exited 1
   with `unknown command 'guard-events'`, which every production run of that hook has done since it
-  shipped. That is a CLI defect independent of Codex and of the hand-off.
+  shipped. That was independent of Codex and of the hand-off, and has been fixed since: the hook
+  named a command path the CLI does not have, and now spawns `minsky observability guard-events
+ingest`.
 - In r10, whose scratch `cwd` is not a Minsky project, the release and transcript workers exited 1
   with `This project hasn't been initialized`. The worker inherits the harness's `cwd` exactly as
   the hook did before the hand-off.
