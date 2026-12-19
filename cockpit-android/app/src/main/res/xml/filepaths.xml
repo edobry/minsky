@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- android-browser-helper writes the splash image to files/twa_splash/ and
+     hands it to Chrome through this FileProvider. Nothing else is shared. -->
+<paths>
+    <files-path name="twa_splash" path="twa_splash/" />
+</paths>

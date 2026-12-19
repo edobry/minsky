@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The Cockpit's dark page background: the `.dark` background token
+         (0.078 0 0) in src/cockpit/web/index.css, i.e. oklch(0.078 0 0) = #020202
+         in sRGB.
+         Used for the status bar, the navigation (gesture) bar and the splash, so
+         the system chrome around the Cockpit is not android-browser-helper's
+         default white. Change it here if the Cockpit's background changes. -->
+    <color name="cockpit_background">#020202</color>
+</resources>
