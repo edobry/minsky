@@ -336,6 +336,24 @@ class CrashEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '^Development container is not running'):
             b.invoke(['check'], 'baseline')
 
+    def test_a_sync_into_an_oom_killed_container_keeps_the_evidence(self):
+        """Review finding (R2): the container can die before the checker starts, when edited files are synced."""
+        import types
+        def run(args, **kw):
+            if args[1] == 'inspect':
+                return types.SimpleNamespace(returncode=0, stdout='false true 137\n', stderr='')
+            return types.SimpleNamespace(returncode=1, stdout='', stderr='container is not running')
+        b = self.bridge(run)
+        def dead_sync():
+            raise RuntimeError('docker exec tar: container is not running')
+        b.sync = dead_sync
+        with self.assertRaisesRegex(RuntimeError, r'^Checker killed by the out-of-memory killer \(exit 1, oom_kill 1, container exited with 137, OOMKilled True\)'):
+            b.invoke(['check'], 'shell')
+        row = json.loads(b.log.read_text().splitlines()[-1])
+        self.assertEqual((row['memory']['container_oom_killed'], row['memory']['container_exit'], row['raw_rc']), (1, 137, 1))
+        self.assertIn('container is not running', row['raw'])
+        self.assertEqual(len(b.infra), 1)
+
     def test_a_kill_under_a_passing_test_command_is_still_a_failure(self):
         run, _ = self.container(0, 'Tests: 2 passed, 2 total\n', kills=1)
         b = self.bridge(run)

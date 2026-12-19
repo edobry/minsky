@@ -139,27 +139,35 @@ class Bridge:
         self.previous=changed
         return sorted(changed)
 
+    def new_kills(self,memory):
+        """OOM kills not yet reported: the cgroup counter is cumulative, and a dead container's OOMKilled counts once."""
+        kills=memory.get('oom_kill',self.oom_kills)-self.oom_kills
+        self.oom_kills+=kills
+        if memory.get('container_oom_killed') and not self.container_lost:kills=max(kills,1)
+        self.container_lost=self.container_lost or memory.get('container_running')==0
+        return kills
+
     def invoke(self,args,via):
         start=time.monotonic()
         cmd=command(self.profile,args)
         try:
             files=self.sync()
-        except Exception:
+        except Exception as e:
             memory=self.cgroup()
-            if memory.get('container_running')==0:  # the container died between commands
-                crash=crashed(1,0,memory)
-                self.infra.append(crash)
-                raise RuntimeError(crash)
-            raise
+            if memory.get('container_running')!=0:raise
+            # The container died between commands: record its final state and any OOM kill as structured evidence.
+            kills=self.new_kills(memory)
+            crash=crashed(1,kills,memory)
+            self.infra.append(crash)
+            failed=sp.CompletedProcess(['sync'],1,f'{type(e).__name__}: {e}'[:500])
+            self.record(via,args,[],start,failed,1,memory,crash)
+            raise RuntimeError(crash)
         p=self.run(['docker','exec',self.cid,*cmd],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',timeout=300)
         rc,out=p.returncode,p.stdout
         # mt#5445: read the exit status and the cgroup's OOM counters while the container still exists,
         # before any comparison, so a killed checker is reported as one even when it printed nothing.
         memory=self.cgroup()
-        kills=memory.get('oom_kill',self.oom_kills)-self.oom_kills
-        self.oom_kills+=kills
-        if memory.get('container_oom_killed') and not self.container_lost:kills=max(kills,1)
-        self.container_lost=self.container_lost or memory.get('container_running')==0
+        kills=self.new_kills(memory)
         crash=crashed(p.returncode,kills,memory)
         if crash:self.infra.append(crash)
         check=args in (['check'],['typecheck'])

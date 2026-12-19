@@ -3,14 +3,17 @@ import tempfile, threading, unittest
 from pathlib import Path
 from agent import capacity
 from agent.capacity import Snapshot, CapacityError, plan, refusal, trial_demand, admitted, mib, HEADROOM_MB
+import functools
+admitted = functools.partial(admitted, busy=lambda: False)  # no Harbor job holds the host unless a test says so
 
 MAC = 16009  # MiB the Docker VM reports on the 16 GiB Mac where the OOM was observed
 
 
 class Plan(unittest.TestCase):
-    def test_trial_demand_is_the_larger_limit_not_the_sum(self):
-        self.assertEqual(trial_demand(5120, 4096), 5120)
-        self.assertEqual(trial_demand(3072, 4096), 4096)
+    def test_trial_demand_is_development_plus_an_idle_grader_or_the_grading_limit(self):
+        self.assertEqual(capacity.TASK_IDLE_MB, 1024)
+        self.assertEqual(trial_demand(5120, 4096), 6144)  # checks run beside an idle task container
+        self.assertEqual(trial_demand(3072, 4096), 4096)  # grading dominates
         self.assertEqual(trial_demand(0, 4096), 4096)  # source-only: grading only
 
     def test_effective_concurrency_is_bounded_by_memory_request_and_cap(self):
@@ -48,14 +51,14 @@ class Admission(unittest.TestCase):
 
     def test_admits_when_the_limit_fits(self):
         snap = Snapshot(total=MAC, others=700, reserved=5120, containers=6)
-        with admitted(5120, self.lock, observe=lambda: snap) as got:
+        with admitted(5120, self.lock, observe=lambda **k: snap) as got:
             self.assertIs(got, snap)
         self.assertTrue(self.lock.exists())
 
     def test_waits_for_memory_then_admits(self):
         states = iter([Snapshot(MAC, 700, 10240, 7), Snapshot(MAC, 700, 10240, 7), Snapshot(MAC, 700, 5120, 6)])
         slept = []
-        with admitted(5120, self.lock, wait_s=60, observe=lambda: next(states), sleep=slept.append, clock=lambda: 0):
+        with admitted(5120, self.lock, wait_s=60, observe=lambda **k: next(states), sleep=slept.append, clock=lambda: 0):
             pass
         self.assertEqual(len(slept), 2)
 
@@ -66,7 +69,7 @@ class Admission(unittest.TestCase):
             return t[0]
         ran = []
         with self.assertRaises(CapacityError) as e:
-            with admitted(5120, self.lock, wait_s=30, observe=lambda: Snapshot(MAC, 700, 10240, 7),
+            with admitted(5120, self.lock, wait_s=30, observe=lambda **k: Snapshot(MAC, 700, 10240, 7),
                           sleep=lambda s: None, clock=clock):
                 ran.append('container created')
         self.assertEqual(ran, [])
@@ -78,7 +81,7 @@ class Admission(unittest.TestCase):
         """Two admissions cannot both read the same free memory: the second sees the first's container."""
         held = {'dev': 0.0}
         order, inside = [], threading.Event()
-        def observe():
+        def observe(**k):
             return Snapshot(MAC, 700, held['dev'], 0)
         def trial(name, hold, wait=5):
             with admitted(5120, self.lock, wait_s=wait, poll_s=0.01, observe=observe):
@@ -109,7 +112,7 @@ class Admission(unittest.TestCase):
             t[0] += 10
             return t[0]
         with self.assertRaises(CapacityError) as e:
-            with admitted(5120, self.lock, wait_s=60, observe=lambda: observed.append(1) or Snapshot(MAC, 0, 0, 0),
+            with admitted(5120, self.lock, wait_s=60, observe=lambda **k: observed.append(1) or Snapshot(MAC, 0, 0, 0),
                           sleep=lambda s: None, clock=clock):
                 ran.append('container created')
         self.assertEqual((ran, observed), ([], []))  # never admitted, memory never even read
@@ -117,7 +120,7 @@ class Admission(unittest.TestCase):
 
     def test_an_unreadable_docker_is_retried_until_the_deadline(self):
         reads = iter([CapacityError('docker inspect failed: No such object'), Snapshot(MAC, 700, 0, 5)])
-        def observe():
+        def observe(**k):
             r = next(reads)
             if isinstance(r, Exception):
                 raise r
@@ -126,15 +129,70 @@ class Admission(unittest.TestCase):
             self.assertEqual(snap.reserved, 0)
 
     def test_a_trials_development_container_needs_only_what_it_adds_to_its_grader(self):
-        snap = Snapshot(MAC, 700, 4096 * 3, 3, trials={'p1': dict(development=0, task=4096),
+        snap = Snapshot(MAC, 0, 4096 * 3, 3, trials={'p1': dict(development=0, task=4096),
                                                        'p2': dict(development=0, task=4096),
                                                        'p3': dict(development=0, task=4096)})
-        self.assertEqual((snap.extra(5120, 'p1'), snap.extra(3072, 'p1'), snap.extra(5120)), (1024, 0, 5120))
-        with admitted(5120, self.lock, observe=lambda: snap, trial='p1'):
-            pass  # 16009 - 1024 - 700 - 12288 = 1997 free; joining p1 adds 1024
+        self.assertEqual((snap.extra(5120, 'p1'), snap.extra(3072, 'p1'), snap.extra(5120)), (2048, 0, 5120))
+        with admitted(5120, self.lock, wait_s=0, observe=lambda **k: snap, trial='p1'):
+            pass  # 16009 - 1024 - 12288 = 2697 free; joining p1 adds 5120 + 1024 - 4096 = 2048
         with self.assertRaises(CapacityError):  # an unpaired container (a preflight) needs all 5120
-            with admitted(5120, self.lock, wait_s=0, observe=lambda: snap):
+            with admitted(5120, self.lock, wait_s=0, observe=lambda **k: snap):
                 pass
+
+
+    def test_never_granted_after_the_deadline(self):
+        """Review finding (R2): a read that returns late, or a lock freed late, cannot admit a container."""
+        t = [0]
+        def slow_read(**k):
+            t[0] = 61  # the Docker read finished past the 60 s deadline, with room to spare
+            return Snapshot(MAC, 0, 0, 0)
+        ran = []
+        with self.assertRaises(CapacityError):
+            with admitted(5120, self.lock, wait_s=60, observe=slow_read, sleep=lambda s: None, clock=lambda: t[0]):
+                ran.append('container created')
+        self.assertEqual(ran, [])
+
+    def test_reads_are_bounded_by_the_remaining_time(self):
+        seen = []
+        with admitted(5120, self.lock, wait_s=30, observe=lambda **k: seen.append(k['timeout']) or Snapshot(MAC, 0, 0, 0),
+                      clock=lambda: 0):
+            pass
+        self.assertEqual(seen, [30])
+
+    def test_a_running_job_holds_back_containers_outside_its_trials(self):
+        snap = Snapshot(MAC, 0, 0, 0, trials={'p1': dict(development=0, task=4096, task_use=100)})
+        ran = []
+        with self.assertRaisesRegex(CapacityError, 'a Harbor job holds this Docker host'):
+            with capacity.admitted(5120, self.lock, wait_s=0, observe=lambda **k: snap, busy=lambda: True):
+                ran.append('preflight container')
+        with capacity.admitted(5120, self.lock, wait_s=0, observe=lambda **k: snap, busy=lambda: True, trial='p1'):
+            ran.append('the job\'s own trial')
+        self.assertEqual(ran, ["the job's own trial"])
+
+
+class LaunchLock(unittest.TestCase):
+    def test_a_second_launcher_is_refused_while_the_first_holds_the_host(self):
+        path = Path(tempfile.mkdtemp())/'launch.lock'
+        self.assertFalse(capacity.job_running(path))
+        with capacity.launch_lock(path):
+            self.assertTrue(capacity.job_running(path))
+            with self.assertRaisesRegex(CapacityError, 'Another Harbor job holds this Docker host \\(pid \\d+\\)'):
+                with capacity.launch_lock(path):
+                    pass
+        self.assertFalse(capacity.job_running(path))
+        with capacity.launch_lock(path):  # released: the next job may start
+            pass
+
+    def test_hold_runs_the_command_under_the_lock_and_refuses_when_held(self):
+        import os, sys
+        from unittest import mock
+        path = Path(tempfile.mkdtemp())/'launch.lock'
+        probe = [sys.executable, '-c', 'import os,sys; sys.exit(0 if os.environ.get("HARBOR_LAUNCH_LOCKED") == "1" else 3)']
+        with mock.patch.object(capacity, 'launch_lock_path', lambda: path):
+            self.assertEqual(capacity.hold(probe), 0)
+            with capacity.launch_lock(path):
+                self.assertEqual(capacity.hold(probe), 1)
+
 
 
 class Snapshot_(unittest.TestCase):
@@ -161,9 +219,16 @@ class Snapshot_(unittest.TestCase):
 
     def test_limited_containers_are_charged_their_limit_and_a_trial_its_larger_container(self):
         snap = capacity.snapshot(run=self.fake(self.CONTAINERS))
-        self.assertEqual((round(snap.total), round(snap.others), round(snap.reserved), snap.containers), (MAC, 700, 9216, 5))
-        self.assertEqual(snap.trials['trial-a'], dict(development=5120, task=4096))
-        self.assertEqual(round(snap.free), MAC - 1024 - 700 - 9216)
+        # trial-a: 5120 development + its idle grader's 1024 allowance (it uses 200); trial-b: its 4096 grading limit.
+        self.assertEqual((round(snap.total), round(snap.others), round(snap.reserved), snap.containers), (MAC, 700, 10240, 5))
+        self.assertEqual(snap.trials['trial-a'], dict(development=5120, task=4096, task_use=200))
+        self.assertEqual(round(snap.free), MAC - 1024 - 700 - 10240)
+
+    def test_a_busy_task_container_is_charged_its_use_beside_development(self):
+        """Review finding (R2): a paired task container's resident memory is not free while development runs."""
+        busy = dict(self.CONTAINERS, task1=(4096, '', '', 'trial-a', '1.5GiB'))
+        snap = capacity.snapshot(run=self.fake(busy))
+        self.assertEqual(round(capacity.charge(snap.trials['trial-a'])), 5120 + 1536)
 
     def test_idle_graders_hold_their_limit_against_a_new_development_container(self):
         """Review finding: three 4 GiB graders using little memory now must still refuse a 5 GiB preflight."""
@@ -173,7 +238,7 @@ class Snapshot_(unittest.TestCase):
         self.assertEqual(round(snap.reserved), 12288)
         lock = Path(tempfile.mkdtemp())/'capacity.lock'
         with self.assertRaises(CapacityError):
-            with admitted(5120, lock, wait_s=0, observe=lambda: snap):
+            with admitted(5120, lock, wait_s=0, observe=lambda **k: snap):
                 pass
         _, report = plan(4, 4, 5120, snap)
         self.assertEqual(report['effective'], 0)

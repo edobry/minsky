@@ -4,6 +4,10 @@
 set -eu
 umask 077
 cd "$(dirname "$0")"
+# mt#5445: one Harbor job per Docker host, so this job's memory plan below is not shared with another launcher.
+if [ "${HARBOR_LAUNCH_LOCKED:-}" != 1 ]; then
+  exec uv run --locked python -m agent.capacity hold -- "$PWD/$(basename "$0")" "$@"
+fi
 test "$(git -C suite rev-parse HEAD)" = 66f92766bba642462d4bbe5479e83f91f9211862
 task=$(basename "${1:-$(cat task.path)}")
 (cd suite/v2 && grep -F "tasks/$task/" SHA256SUMS | shasum -a 256 -c - >/dev/null)

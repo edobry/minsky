@@ -277,7 +277,8 @@ def docker_memory():
     return capacity.snapshot()
 
 
-def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_dir=None, out=None, memory=docker_memory):
+def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_dir=None, out=None, memory=docker_memory,
+         host_lock=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--provider', choices=sorted(PROVIDERS), required=True)
     ap.add_argument('--models', nargs='+', required=True)
@@ -358,6 +359,19 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     # and trials in later jobs must match it, so nothing fingerprinted can change between split jobs.
     frozen = out / f'{job}.frozen'
     frozen.mkdir()
+    from agent import capacity
+    # mt#5445: hold this Docker host for every job, so no other launcher plans against the same memory and a
+    # development container outside these trials (a preflight) waits instead of joining mid-job.
+    try:
+        with (host_lock or capacity.launch_lock)():
+            return run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription)
+    except capacity.CapacityError as e:
+        print(json.dumps(dict(refused=dict(global_=[str(e)])), indent=2), file=sys.stderr)
+        return 1
+
+
+def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription):
+    """Launch each job in turn; refuse a job whose evidence or Docker memory no longer holds."""
     for j in jobs:
         # Evidence can age past its 24-hour limit while an earlier job runs; check again before each one.
         again, _ = assess([t for t in tasks if task_name(t) in j['tasks']], a.provider, evidence, dev)
