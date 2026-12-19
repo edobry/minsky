@@ -1,7 +1,9 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, DEV as DATA, ROOT, host
+from agent.profile import Profile, ROOT, host, dev_memory_mb
+from agent import capacity
+
 
 def delta(rc, out, known):
     """Remove at most one occurrence of each exact baseline line. Never hides a new line."""
@@ -11,6 +13,28 @@ def delta(rc, out, known):
     for line in known.splitlines(keepends=True):
         if line in lines: lines.remove(line)
     return (rc or 1, ''.join(lines)) if lines else (0,'')
+
+def counters(text):
+    """'oom_kill 1\\npeak_bytes 5331120128\\nlimit_bytes max' -> {'oom_kill': 1, 'peak_bytes': 5331120128}."""
+    out={}
+    for line in text.splitlines():
+        parts=line.split()
+        if len(parts)==2 and parts[1].isdigit():out[parts[0]]=int(parts[1])
+    return out
+
+def crashed(rc, kills, memory):
+    """Why a checker died instead of reporting, or None. Exit status and OOM counters decide, never the output."""
+    mib=lambda k:f"{memory[k]/1048576:.0f} MiB" if k in memory else 'unknown'
+    where=f"peak {mib('peak_bytes')} of a {mib('limit_bytes')} limit"
+    if 'container_running' in memory:  # cgroup unreadable because the container itself exited
+        where=f"container exited with {memory['container_exit']}, OOMKilled {bool(memory['container_oom_killed'])}"
+    if kills>0:
+        return f'Checker killed by the out-of-memory killer (exit {rc}, oom_kill {kills}, {where}). Infrastructure failure, not a diagnostic.'
+    if memory.get('container_running')==0:  # stopped or removed under the checker, whatever docker exec returned
+        return f'Development container is not running (exit {rc}, {where}). Infrastructure failure, not a diagnostic.'
+    if rc<0 or rc>=128:
+        return f'Checker terminated by signal (exit {rc}, {where}). Infrastructure failure, not a diagnostic.'
+    return None
 
 def command(profile:Profile, args):
     if args in (['check'],['typecheck']):
@@ -37,28 +61,61 @@ def executed_tests(profile:Profile, out):
     raise ValueError(profile.runner)
 
 @contextlib.contextmanager
-def instance(profile:Profile, revision=None):
+def instance(profile:Profile, revision=None, memory=None, trial=None):
+    """The task's development container. MEMORY (MiB) overrides the profile's limit for diagnostics only.
+
+    TRIAL is the Harbor compose project of the trial it serves; the label pairs it with that trial's task
+    container so Docker memory is charged once per trial (agent/capacity.py)."""
     mounts=[]
     for rel,target in profile.mounts:
         src=host(rel)
         if not Path(src).exists(): raise RuntimeError(f'Missing development mount {rel}')
         mounts+=['-v',f'{src}:{target}:ro']
     env=[a for k,v in profile.env.items() for a in ('--env',f'{k}={v}')]
-    cid=sp.check_output(['docker','run','--rm','-d','--pull','never','--platform','linux/amd64','--network','none','--memory','3g','--cpus','2','--label','minsky.harbor=development','--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True).strip()
+    memory=memory or dev_memory_mb(profile)
+    # mt#5445: admit the container only if its limit fits beside what Docker already holds, so parallel
+    # trials (and any other process starting development containers) cannot overcommit the VM.
+    labels=['--label',capacity.LABEL]+(['--label',f'{capacity.TRIAL_LABEL}={trial}'] if trial else [])
+    with capacity.admitted(memory,capacity.admission_lock_path(),trial=trial):
+        # No --rm: if the OOM killer takes the whole container, its exit state must survive for Bridge.cgroup to read.
+        cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True,timeout=120).strip()
     try:
         head=sp.check_output(['docker','exec',cid,'git','rev-parse','HEAD'],text=True).strip()
         expected=revision or profile.revision
         if expected and head!=expected: raise RuntimeError(f'Mismatched revision: image has {head}, profile records {expected}')
         yield cid
     finally:
-        sp.run(['docker','stop','-t','1',cid],check=True,timeout=25,stdout=sp.DEVNULL)
+        sp.run(['docker','stop','-t','1',cid],timeout=25,stdout=sp.DEVNULL,stderr=sp.DEVNULL)  # already exited is fine
+        sp.run(['docker','rm','-f',cid],check=True,timeout=25,stdout=sp.DEVNULL)
 
 class Bridge:
-    def __init__(self,cid,d,log,profile:Profile):
+    def __init__(self,cid,d,log,profile:Profile,run=sp.run):
         self.cid,self.d,self.log,self.profile=cid,d,log,profile
+        self.run=run  # docker exec of checker commands and cgroup reads; tests pass a fake container
         self.queue=d/'.bench'
         self.previous=set()
         self.end=threading.Event()
+        self.oom_kills=0
+        self.container_lost=False
+        self.infra=[]  # checker crashes: infrastructure failures, never diagnostics
+
+    def cgroup(self):
+        """The container's cgroup memory counters (memory.events, plus peak and limit in bytes); {} if unreadable."""
+        script='cat /sys/fs/cgroup/memory.events; echo peak_bytes $(cat /sys/fs/cgroup/memory.peak 2>/dev/null); echo limit_bytes $(cat /sys/fs/cgroup/memory.max)'
+        try:
+            p=self.run(['docker','exec',self.cid,'sh','-c',script],capture_output=True,text=True,timeout=20)
+            if p.returncode==0:return counters(p.stdout)
+            # The container itself died (the OOM killer can choose its init process): read its final state.
+            p=self.run(['docker','inspect','--format','{{.State.Running}} {{.State.OOMKilled}} {{.State.ExitCode}}',self.cid],capture_output=True,text=True,timeout=20)
+        except (OSError,sp.SubprocessError):
+            return {}
+        state=p.stdout.split() if p.returncode==0 else []
+        if len(state)!=3:return {}
+        return dict(container_running=int(state[0]=='true'),container_oom_killed=int(state[1]=='true'),container_exit=int(state[2]))
+
+    def record(self,via,args,files,start,p,rc,memory,crash):
+        with self.log.open('a') as f:
+            print(json.dumps(dict(task=self.profile.task,via=via,args=args,files=files,seconds=round(time.monotonic()-start,3),raw_rc=p.returncode,rc=rc,raw=p.stdout[:9000],memory=memory,crash=crash)),file=f)
 
     def sync(self):
         roots=tuple(r+'/' for r in self.profile.roots)
@@ -81,18 +138,45 @@ class Bridge:
         self.previous=changed
         return sorted(changed)
 
+    def new_kills(self,memory):
+        """OOM kills not yet reported: the cgroup counter is cumulative, and a dead container's OOMKilled counts once."""
+        kills=memory.get('oom_kill',self.oom_kills)-self.oom_kills
+        self.oom_kills+=kills
+        if memory.get('container_oom_killed') and not self.container_lost:kills=max(kills,1)
+        self.container_lost=self.container_lost or memory.get('container_running')==0
+        return kills
+
     def invoke(self,args,via):
         start=time.monotonic()
         cmd=command(self.profile,args)
-        files=self.sync()
-        p=sp.run(['docker','exec',self.cid,*cmd],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',timeout=300)
+        try:
+            files=self.sync()
+        except Exception as e:
+            memory=self.cgroup()
+            if memory.get('container_running')!=0:raise
+            # The container died between commands: record its final state and any OOM kill as structured evidence.
+            kills=self.new_kills(memory)
+            crash=crashed(1,kills,memory)
+            self.infra.append(crash)
+            failed=sp.CompletedProcess(['sync'],1,f'{type(e).__name__}: {e}'[:500])
+            self.record(via,args,[],start,failed,1,memory,crash)
+            raise RuntimeError(crash)
+        p=self.run(['docker','exec',self.cid,*cmd],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',timeout=300)
         rc,out=p.returncode,p.stdout
+        # mt#5445: read the exit status and the cgroup's OOM counters while the container still exists,
+        # before any comparison, so a killed checker is reported as one even when it printed nothing.
+        memory=self.cgroup()
+        kills=self.new_kills(memory)
+        crash=crashed(p.returncode,kills,memory)
+        if crash:self.infra.append(crash)
         check=args in (['check'],['typecheck'])
         if check:
-            if via=='baseline' and out!=self.profile.baseline:raise RuntimeError('Unexpected baseline: '+out[:500])
+            if via=='baseline' and (crash or out!=self.profile.baseline):
+                self.record(via,args,files,start,p,rc,memory,crash)
+                raise RuntimeError(f'{crash or "Unexpected baseline (exit "+str(p.returncode)+")"}'+(': '+out[:500] if out else ' (no output)'))
             rc,out=delta(rc,out,self.profile.baseline)
-        with self.log.open('a') as f:
-            print(json.dumps(dict(task=self.profile.task,via=via,args=args,files=files,seconds=round(time.monotonic()-start,3),raw_rc=p.returncode,rc=rc,raw=p.stdout[:9000])),file=f)
+        if crash:rc,out=rc or 1,crash+'\n'+out
+        self.record(via,args,files,start,p,rc,memory,crash)
         n=len(self.profile.baseline.splitlines())
         return rc,out[:12000] or (f'No new diagnostics. {n} recorded baseline line(s) excluded.\n' if check and not rc else 'Exit '+str(rc)+'\n')
 

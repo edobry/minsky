@@ -57,6 +57,29 @@ TOOLCHAINS = {
     ),
 }
 
+# Memory limit (MiB) of each task's development container, the same for every arm (mt#5445).
+# Element Web: two simultaneous cold `tsc --noEmit` runs of 1077729a each peaked at about
+# 5,084 MiB of cgroup memory (page cache included) with a 6 GiB limit; one of two parallel
+# runs at 3 GiB was OOM-killed (exit 137, oom_kill 1); 4 GiB passed while reclaiming at its
+# limit. 5 GiB covers the measured peak. NodeBB's ESLint check keeps the original 3 GiB.
+# Kept out of the preflight record so existing records and development reports stay valid.
+DEV_MEMORY_MB = {'element-web': 5120, 'NodeBB': 3072}
+
+def dev_memory_mb(profile):
+    """Development container memory limit for PROFILE's repository, in MiB."""
+    return DEV_MEMORY_MB[profile.repository]
+
+def task_dev_memory_mb(task):
+    """dev_memory_mb for a task by name, without a preflight record."""
+    repo=repository(Path(task).name)
+    if repo not in DEV_MEMORY_MB: raise Unsupported(f'No development memory limit for repository {repo}')
+    return DEV_MEMORY_MB[repo]
+
+def task_memory_mb(task):
+    """Memory limit Harbor gives TASK's own container (task.toml environment.memory_mb), in MiB."""
+    config=tomllib.loads((SUITE/Path(task).name/'task.toml').read_text())
+    return int(config['environment']['memory_mb'])
+
 class Unsupported(Exception):
     """The task cannot be run in the development environment. The message is the reason."""
 
