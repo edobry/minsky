@@ -326,6 +326,41 @@ Deliberately a pointer and not a copy: none of those variables are listed here t
 adding one would create a second, partial home for the set and leave a reader unable to tell
 whether an absent variable is undocumented or nonexistent.
 
+## Entity Links in Tool Results
+
+The tools that name a task, ask, memory, workspace or changeset (`refs.status`, `tasks.get` /
+`tasks.list`, `asks.get` / `asks.list`, and the `changeset` reads) can return a `link` per row: an
+http(s) URL that opens the entity. It exists for chat surfaces that reach Minsky through an MCP
+connector. Such a surface has no display hook to turn a bare task id into a link, accepts only http(s)
+link targets, and its agent may only pass on a link a tool returned.
+
+```yaml
+mcp:
+  entityLinks:
+    # Origin where your devices reach the cockpit, e.g. a `tailscale serve` address.
+    # link = <cockpitUrl> + the cockpit's own path for the entity.
+    cockpitUrl: "http://my-node.tail1234.ts.net:3737"
+
+    # Origin that serves the `/r/<type>/<id>` bridge route, e.g. a hosted MCP server.
+    # link = <bridgeUrl>/r/<type>/<id>, which hands off to `minsky://<type>/<id>`.
+    bridgeUrl: "https://mcp.example.com"
+```
+
+- Both keys are optional. With neither set, results carry no `link` and are unchanged.
+- `cockpitUrl` wins when both are set. The cockpit page opens on any device that can reach that
+  origin, including one with no `minsky://` handler (a phone); the bridge page can only hand off
+  to that handler.
+- The value is machine scope: it is an address of this machine's services. Set it in user config
+  (`minsky config set mcp.entityLinks.cockpitUrl <origin>`) or `.minsky/config.local.yaml`, not in
+  the committed project file.
+- If the origin is a `tailscale serve` name, it must also be listed in `cockpit.allowedHosts`
+  (below), or the cockpit answers 403 for it. Through such a name the cockpit is read-only: it
+  withholds its mutation cookie from off-box hosts.
+- A base must be an absolute `http:` or `https:` URL with no username, password, query or
+  fragment. Anything else yields no link, so a link never carries a credential.
+- A running process reads configuration at start. The local MCP daemon picks a new value up the
+  next time it restarts.
+
 ## Cockpit Configuration
 
 The cockpit daemon binds to loopback (`127.0.0.1`) and enforces a Host-header allowlist as a

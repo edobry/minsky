@@ -15,7 +15,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { resolveChangesetRepoUrl } from "./changeset-commands";
+import { resolveChangesetRepoUrl, withChangesetLinks } from "./changeset-commands";
 import type { RepositoryBackendDetectionDeps } from "@minsky/domain/session/repository-backend-detection";
 
 const OTHER_REPO = "https://github.com/other-org/other-repo.git";
@@ -91,5 +91,33 @@ describe("changeset handlers are bound to the repo-aware resolver (mt#2745)", ()
       expect(cmd?.parameters?.repo).toBeDefined();
       expect(cmd?.execute.toString()).toContain("resolveChangesetRepoUrl");
     }
+  });
+});
+
+// mt#5462: JSON results carry a web link per changeset when a base is configured.
+describe("withChangesetLinks", () => {
+  const COCKPIT = "http://my-node.tail1234.ts.net:3737";
+
+  test("each changeset links to the cockpit's changeset page by its id", () => {
+    const changesets = [
+      { id: "4004", title: "one" },
+      { id: "3991", title: "two" },
+    ];
+    expect(withChangesetLinks(changesets, { cockpitUrl: COCKPIT })).toEqual([
+      { id: "4004", title: "one", link: `${COCKPIT}/changeset/4004` },
+      { id: "3991", title: "two", link: `${COCKPIT}/changeset/3991` },
+    ]);
+  });
+
+  test("an id that is not a PR number gets no link", () => {
+    const [changeset] = withChangesetLinks([{ id: "not-a-number" }], { cockpitUrl: COCKPIT });
+    expect(changeset && "link" in changeset).toBe(false);
+  });
+
+  test("with no base configured every changeset is the same object, unchanged", () => {
+    const changesets = [{ id: "4004", title: "one" }];
+    const result = withChangesetLinks(changesets, {});
+    expect(result).toEqual(changesets);
+    expect(result[0] === changesets[0]).toBe(true);
   });
 });

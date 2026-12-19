@@ -22,6 +22,7 @@ import {
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { CommonParameters, composeParams } from "../../common-parameters";
+import { loadEntityLinkBases, withEntityLink, type EntityLinkBases } from "../../entity-links";
 
 /**
  * Parameters for changeset list command
@@ -181,6 +182,23 @@ export async function resolveChangesetRepoUrl(
 }
 
 /**
+ * Add a web `link` to each changeset when `mcp.entityLinks` is configured (mt#5462).
+ *
+ * The link target is the changeset's `id`. The shared codec accepts it only in the
+ * forms the cockpit's `/changeset/:id` route resolves (a bare PR number, or
+ * `owner/repo#N`); an id in any other shape gets no link. With nothing configured
+ * every changeset is returned as the same object, so the result is unchanged.
+ *
+ * Exported for unit tests.
+ */
+export function withChangesetLinks<T extends { id: string }>(
+  changesets: T[],
+  bases: EntityLinkBases
+): Array<T & { link?: string }> {
+  return changesets.map((changeset) => withEntityLink(changeset, "changeset", changeset.id, bases));
+}
+
+/**
  * List changesets in the repository
  */
 async function executeChangesetList(
@@ -223,7 +241,7 @@ async function executeChangesetList(
       return {
         success: true,
         data: {
-          changesets,
+          changesets: withChangesetLinks(changesets, await loadEntityLinkBases()),
           count: changesets.length,
           repository: repoUrl,
           platform: changesets[0]?.platform,
@@ -312,7 +330,7 @@ async function executeChangesetSearch(
         success: true,
         data: {
           query: params.query,
-          changesets,
+          changesets: withChangesetLinks(changesets, await loadEntityLinkBases()),
           count: changesets.length,
           repository: repoUrl,
         },
@@ -385,7 +403,7 @@ async function executeChangesetGet(
     if (params.json || ctx?.format === "json") {
       return {
         success: true,
-        data: changeset,
+        data: withChangesetLinks([changeset], await loadEntityLinkBases())[0],
       };
     }
 

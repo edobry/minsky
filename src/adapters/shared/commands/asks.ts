@@ -40,6 +40,7 @@ import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/
 import { log } from "@minsky/shared/logger";
 import { APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "@minsky/shared/ask-approval";
 import { emitAnsweredAskWakeBestEffort } from "./asks-answered-wake";
+import { loadEntityLinkBases, withEntityLink } from "../entity-links";
 import {
   DrizzleAskRepository,
   type AskRepository,
@@ -310,6 +311,8 @@ export interface AskSummaryRow {
   parentTaskId?: string;
   createdAt: string;
   routedAt?: string;
+  /** http(s) URL that opens this ask, when `mcp.entityLinks` is configured (mt#5462). */
+  link?: string;
 }
 
 /**
@@ -2097,11 +2100,22 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         // `response.responder`/`response.payload` off unfiltered asks.list rows
         // with no explicit mode flag; a summary-by-default would silently strip
         // those fields and fail that check closed for every grant.
-        if (!summary) return result;
+        // mt#5462: each row carries a web `link` when `mcp.entityLinks` is
+        // configured. An ask's `id` is its UUID, which ADR-029 makes the sole
+        // link target; with nothing configured the rows are returned as they are.
+        const linkBases = await loadEntityLinkBases();
+        if (!summary) {
+          return {
+            ...result,
+            asks: result.asks.map((ask) => withEntityLink(ask, "ask", ask.id, linkBases)),
+          };
+        }
         return {
           ...result,
           summary: true,
-          asks: result.asks.map(toAskSummary),
+          asks: result.asks
+            .map(toAskSummary)
+            .map((row) => withEntityLink(row, "ask", row.id, linkBases)),
         };
       },
     })
@@ -2128,7 +2142,9 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         // Postgres `uuid` column comparison.
         const resolvedId = await resolveAskIdInput(rawId, container);
 
-        return getAskByResolvedId(repo, rawId, resolvedId);
+        const ask = await getAskByResolvedId(repo, rawId, resolvedId);
+        // mt#5462: web `link` targeting the UUID, when `mcp.entityLinks` is configured.
+        return withEntityLink(ask, "ask", ask.id, await loadEntityLinkBases());
       },
     })
   );

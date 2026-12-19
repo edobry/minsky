@@ -7894,7 +7894,7 @@
       "subcommands": [
         {
           "name": "status",
-          "description": "Cross-reference mixed entity refs (task ids, PR numbers, ask/memory/workspace short ids or uuids) to their current status in one call. Each ref carries an `outcome`: found, absent (it does not exist), unavailable (the lookup did not complete — existence is UNKNOWN, retry), or unparseable (bad ref format — retrying never helps). Read `outcome`, not `found`, before concluding a ref does not exist",
+          "description": "Cross-reference mixed entity refs (task ids, PR numbers, ask/memory/workspace short ids or uuids) to their current status in one call. Each ref carries an `outcome`: found, absent (it does not exist), unavailable (the lookup did not complete — existence is UNKNOWN, retry), or unparseable (bad ref format — retrying never helps). Read `outcome`, not `found`, before concluding a ref does not exist. When `mcp.entityLinks` is configured, a found row also carries `link`: an http(s) URL that opens the entity, for linking its id on a surface that accepts only http(s) targets",
           "options": [
             {
               "flags": ["--repo"],
