@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Collect stock screen trials into per-trial rows and recompute solve rates from saved grades (mt#5456).
 
-    uv run --locked python pilot/screen_collect.py --jobs-dir jobs --job dev-screen-d1-claude-4ab9d08 ... \\
-        --out pilot/screen/trials.csv [--summary pilot/screen/summary.json]
+    uv run --locked python pilot/screen_collect.py --jobs-dir jobs --job dev-screen-d1-claude-fb6d935wt-1 \\
+        --job dev-screen-d1-claude-fb6d935wt-2 ... --expect-trials 88 --out pilot/screen/trials.csv \\
+        [--summary pilot/screen/summary.json]
 
-A job name matches itself and its split jobs (`<name>-1`, `<name>-2`, ...). Every trial directory under a
-matched job becomes one row, including errored and invalid ones. Nothing is copied from transcripts: a row
-holds identifiers, the requested and observed configuration, the outcome, the independent grade read from the
-verifier's own files, timings, token counts and API-equivalent estimates.
+Job names are exact Harbor job directories; a split job is named by each child. Each job must be finished and
+hold exactly the trials its own `result.json` counts, every trial must be a stock-arm trial on a task in the
+frozen split, and `--expect-trials` pins the planned total, so a partial archive is an error rather than a
+smaller denominator. Every trial becomes one row, including errored and invalid ones. Nothing is copied from
+transcripts: a row holds identifiers, the requested and observed configuration, the outcome, the independent
+grade read from the verifier's own files, timings, token counts and API-equivalent estimates.
 
 A trial is SCORED when its client reached a scored outcome (completed, turn_cap or timeout), Harbor recorded
-no exception, and the verifier wrote a reward and a required-test count. Its grade then comes only from
+no exception, and the verifier wrote a reward and a positive required-test count. Its grade then comes only from
 `verifier/reward.txt` and `verifier/test-stdout.txt`. Anything else is an INFRASTRUCTURE row with its reason;
 it is reported, never counted as a failed solve. A scored trial with no submitted patch is labelled
 `no_patch`, because its grade then describes the unchanged checkout.
@@ -107,6 +110,8 @@ def trial_row(trial, job, split_of):
         status, reason = 'infra', f"outcome {m.get('outcome')}"
     elif reward is None or required is None:
         status, reason = 'infra', 'verifier wrote no reward or required-test count'
+    elif required <= 0:
+        status, reason = 'infra', 'verifier ran no required tests'
     elif m.get('subscription_only') is not True or m.get('actual_spend_usd') not in (0, 0.0):
         status, reason = 'infra', 'subscription-only usage not confirmed'
     else:
@@ -120,18 +125,28 @@ class CollectError(Exception):
 
 
 def resolve_jobs(jobs_dir, jobs):
-    """Each requested name's job directories, every directory once. A name matching nothing is an error."""
-    found, missing = {}, []
-    for name in jobs:
-        dirs = [d for d in Path(jobs_dir).iterdir()
-                if d.is_dir() and (d.name == name or re.fullmatch(re.escape(name) + r'-\d+', d.name))]
-        if not dirs:
-            missing.append(name)
-        for d in dirs:
-            found[d.name] = d
-    if missing:
-        raise CollectError(f'no job directory under {jobs_dir} for: {", ".join(missing)}')
-    return [found[k] for k in sorted(found)]
+    """The named Harbor job directories, each once. Names are exact: a split job is named by each of its
+    children (`<name>-1`, `<name>-2`), so a missing child is a missing job rather than a smaller denominator.
+    Each job must be finished and hold exactly the trials its own record counts."""
+    problems, out = [], []
+    for name in sorted(set(jobs)):
+        d = Path(jobs_dir)/name
+        record = read_json(d/'result.json') if d.is_dir() else None
+        if record is None:
+            problems.append(f'{name}: no job directory with a result.json')
+            continue
+        stats = record.get('stats') or {}
+        trials = [p for p in d.iterdir() if p.is_dir()]
+        if not record.get('finished_at') or stats.get('n_running_trials') or stats.get('n_pending_trials'):
+            problems.append(f'{name}: job is not finished')
+        if any(not (p/'config.json').is_file() for p in trials):
+            problems.append(f'{name}: a trial directory has no config.json')
+        if len(trials) != record.get('n_total_trials'):
+            problems.append(f'{name}: {len(trials)} trial directories, job record counts {record.get("n_total_trials")}')
+        out.append(d)
+    if problems:
+        raise CollectError('incomplete job collection:\n  ' + '\n  '.join(problems))
+    return out
 
 
 def stock_problem(trial, task, split_of):
@@ -147,7 +162,7 @@ def stock_problem(trial, task, split_of):
     return None
 
 
-def collect(jobs_dir, jobs, split_file):
+def collect(jobs_dir, jobs, split_file, expect_trials=None):
     manifest = read_json(split_file) or {'splits': {}}
     split_of = {t['task']: s for s, rows in manifest['splits'].items() for t in rows}
     rows, problems = [], []
@@ -160,6 +175,8 @@ def collect(jobs_dir, jobs, split_file):
             rows.append(row)
     if problems:
         raise CollectError('not a stock screen trial:\n  ' + '\n  '.join(problems))
+    if expect_trials is not None and len(rows) != expect_trials:
+        raise CollectError(f'{len(rows)} trials collected, the frozen plan has {expect_trials}')
     return rows
 
 
@@ -206,9 +223,10 @@ def main(argv=None):
     ap.add_argument('--split-file', default=str(HERE/'screen/split.json'))
     ap.add_argument('--out', required=True)
     ap.add_argument('--summary')
+    ap.add_argument('--expect-trials', type=int, help='the frozen plan\'s trial count; anything else is an error')
     a = ap.parse_args(argv)
     try:
-        rows = collect(a.jobs_dir, a.job, a.split_file)
+        rows = collect(a.jobs_dir, a.job, a.split_file, a.expect_trials)
     except CollectError as e:
         print(e, file=sys.stderr)
         return 1

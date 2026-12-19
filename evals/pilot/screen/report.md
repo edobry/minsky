@@ -21,7 +21,8 @@ higher tiers as a ceiling reference.**
   and Haiku low slightly above it.
 
 Aggregates only. No task text, patches or transcripts are in this directory. `trials.csv` has one row per
-trial and `summary.json` the strata, both written by `pilot/screen_collect.py` over the six jobs below.
+trial and `summary.json` the strata, both written by `pilot/screen_collect.py` over the twelve Harbor job directories below (each stage's two
+providers, each split into `-1` and `-2`), reconciled against each job's own trial count and the planned 88.
 
 ## Design
 

@@ -36,8 +36,18 @@ class Collect(unittest.TestCase):
         if patch:
             (d/'agent/model.patch').write_text(patch)
 
-    def collect(self, *jobs):
-        return {r['trial']: r for r in sc.collect(self.tmp/'jobs', jobs, self.split)}
+    def record(self, job, total=None, finished=True, running=0):
+        """Harbor's job-level result.json; by default it counts the trial directories present."""
+        d = self.tmp/'jobs'/job
+        n = sum(1 for p in d.iterdir() if p.is_dir()) if total is None else total
+        (d/'result.json').write_text(json.dumps(dict(n_total_trials=n, finished_at='x' if finished else None,
+                                                     stats=dict(n_running_trials=running, n_pending_trials=0))))
+
+    def collect(self, *jobs, **kw):
+        for job in jobs:
+            if (self.tmp/'jobs'/job).is_dir() and not (self.tmp/'jobs'/job/'result.json').exists():
+                self.record(job)
+        return {r['trial']: r for r in sc.collect(self.tmp/'jobs', jobs, self.split, **kw)}
 
     def test_scored_failed_infra_and_no_patch_are_kept_apart(self):
         self.trial('dev-screen-a-1', 'solved')
@@ -49,7 +59,7 @@ class Collect(unittest.TestCase):
         self.trial('dev-screen-a-2', 'ungraded', reward=None)
         self.trial('dev-screen-a-2', 'heldout', task=HELD, reward='0', passed=1)
         self.trial('dev-screen-ab', 'other-job')  # a different job whose name merely shares a prefix
-        rows = self.collect('dev-screen-a')
+        rows = self.collect('dev-screen-a-1', 'dev-screen-a-2')
         self.assertNotIn('other-job', rows)
         self.assertEqual({k: (r['status'], r['solved']) for k, r in rows.items()},
                          dict(solved=('scored', True), failed=('scored', False), nopatch=('scored', False),
@@ -70,6 +80,7 @@ class Collect(unittest.TestCase):
 
     def test_a_missing_job_is_an_error_not_a_smaller_denominator(self):
         self.trial('dev-screen-c', 'one')
+        self.record('dev-screen-c')
         with self.assertRaises(sc.CollectError):
             self.collect('dev-screen-c', 'dev-screen-absent')
         out = self.tmp/'out.csv'
@@ -77,11 +88,42 @@ class Collect(unittest.TestCase):
                                   '--split-file', str(self.split), '--out', str(out)]), 1)
         self.assertFalse(out.exists())
 
-    def test_a_job_named_twice_or_by_parent_and_child_is_counted_once(self):
+    def test_a_job_named_twice_is_counted_once(self):
         self.trial('dev-screen-d-1', 'one')
         self.trial('dev-screen-d-2', 'two')
-        rows = sc.collect(self.tmp/'jobs', ['dev-screen-d', 'dev-screen-d-1', 'dev-screen-d'], self.split)
-        self.assertEqual(sorted(r['trial'] for r in rows), ['one', 'two'])
+        rows = self.collect('dev-screen-d-1', 'dev-screen-d-2', 'dev-screen-d-1')
+        self.assertEqual(len(rows), 2)
+
+    def test_a_parent_name_with_a_missing_child_is_refused(self):
+        # Only the second half of a split job survives; naming the parent must not collect it as the whole.
+        self.trial('dev-screen-h-2', 'two')
+        self.record('dev-screen-h-2')
+        with self.assertRaisesRegex(sc.CollectError, 'dev-screen-h:'):
+            self.collect('dev-screen-h')
+        with self.assertRaisesRegex(sc.CollectError, 'dev-screen-h-1'):
+            self.collect('dev-screen-h-1', 'dev-screen-h-2')
+
+    def test_a_job_missing_trials_or_unfinished_is_refused(self):
+        self.trial('dev-screen-i', 'one')
+        self.record('dev-screen-i', total=2)
+        with self.assertRaisesRegex(sc.CollectError, '1 trial directories, job record counts 2'):
+            self.collect('dev-screen-i')
+        self.record('dev-screen-i', finished=False, running=1)
+        with self.assertRaisesRegex(sc.CollectError, 'not finished'):
+            self.collect('dev-screen-i')
+
+    def test_the_frozen_plan_total_is_enforced(self):
+        self.trial('dev-screen-j', 'one')
+        with self.assertRaisesRegex(sc.CollectError, 'the frozen plan has 2'):
+            self.collect('dev-screen-j', expect_trials=2)
+        self.assertEqual(len(self.collect('dev-screen-j', expect_trials=1)), 1)
+
+    def test_a_verifier_that_ran_no_required_tests_is_infrastructure(self):
+        self.trial('dev-screen-k', 'zero', reward='0', required=0, passed=0)
+        row = self.collect('dev-screen-k')['zero']
+        self.assertEqual((row['status'], row['reason'], row['solved']), ('infra', 'verifier ran no required tests', False))
+        s = sc.summarize([row])['split']['discovery']
+        self.assertEqual((s['scored'], s['infra']), (0, 1))
 
     def test_a_paired_matrix_job_is_refused(self):
         self.trial('dev-matrix-e', 'stock')
