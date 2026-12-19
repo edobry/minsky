@@ -44,6 +44,9 @@ Claude-only events are not merely inert: **an unknown event name is a configurat
 with `unknown configuration field` when passed through `-c` (live, one run each). Through a project
 `hooks.json` this was not measured; see Bounds.
 
+The vendor page's list of hook-free tool paths is not reliable either. A web search, which the page
+says does not fire tool hooks, fired PreToolUse and PostToolUse live, with `tool_name: "webrun"`.
+
 ## Corrections to earlier claims
 
 Three claims about Codex hooks were circulating in this repository's planning records. All three are
@@ -51,7 +54,7 @@ stale against 0.177.4:
 
 | Claim | Status |
 | --- | --- |
-| `PreToolUse` intercepts Bash only; `apply_patch`, MCP and other tools do not fire it | **False.** The vendor page's tool-coverage table lists PreToolUse and PostToolUse for shell, unified exec, `apply_patch` (matchable as `apply_patch`, `Edit`, `Write`), model-called MCP tools, and other local function tools. Hosted tools (`WebSearch`) and direct MCP-App calls do not fire. `apply_patch` was live-verified under an `Edit\|Write` matcher. |
+| `PreToolUse` intercepts Bash only; `apply_patch`, MCP and other tools do not fire it | **False.** The vendor page's tool-coverage table lists PreToolUse and PostToolUse for shell, unified exec, `apply_patch` (matchable as `apply_patch`, `Edit`, `Write`), model-called MCP tools, and other local function tools. The page says hosted tools (`WebSearch`) and direct MCP-App calls do not fire. `apply_patch` was live-verified under an `Edit\|Write` matcher. **The web-search exclusion did not hold live.** With `codex --search exec`, a model web search fired both PreToolUse and PostToolUse `*` hooks as `tool_name: "webrun"`, with `tool_input.search_query` (run r7b). The `--json` stream still reported the call as a `web_search` item. Do not rely on the vendor page's "No" to keep a catch-all guard off web search. |
 | The hook engine is under development and opt-in via `[features].codex_hooks = true` | **False.** "Hooks are enabled by default." The feature key is `hooks`; `codex_hooks` is a deprecated alias. |
 | Codex's event set (`UserPromptSubmit`, `PermissionRequest`, `SubagentStart`, …) diverges from Claude's (`SessionEnd`, `SubagentStop`, `Stop`) | **Mostly false.** Codex documents `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, `Interrupt`, `PreModelRequest`, `PostModelRequest`. Of the events Minsky registers, three have no Codex equivalent and are rejected as config: `StopFailure`, `Notification`, `MessageDisplay`. |
 
@@ -59,6 +62,13 @@ stale against 0.177.4:
 
 The rows cover every event and matcher Minsky's `.claude/settings.json` registers. Matchers that
 only name `mcp__*` tools are grouped into one row per event.
+
+**Mixed matchers have mixed status.** A matcher such as `Bash|mcp__minsky__session_exec` or
+`mcp__minsky__session_search_replace|…|Edit|Write` combines a Claude built-in name with `mcp__*`
+names. Its built-in branch has the status of the matching built-in row. **Every `mcp__*` branch of
+every matcher is doc only**: no MCP server was configured in any run. A mixed row marked live is
+live for its built-in branch only. A guard whose job is the MCP branch, such as a
+`session_exec` or `session_write_file` gate, is untested under Codex.
 
 Evidence key:
 - **live**: observed in a Codex run.
@@ -73,13 +83,14 @@ Evidence key:
 | `PreToolUse` `Bash`, `Bash\|mcp__minsky__session_exec` | yes for the `Bash` branch (live) | yes (live): exit 2 + stderr, deny JSON, legacy `decision:"block"` | yes (live) | yes: `tool_input.command` |
 | `PreToolUse` `Edit\|Write\|NotebookEdit` and the `…\|Edit\|Write` combinations | yes for `Edit\|Write` (live), as `tool_name: "apply_patch"`; `NotebookEdit` untested | yes (live), same three shapes | doc | **partial**: no `file_path`; paths only inside the patch text |
 | `PreToolUse` `mcp__*` (all MCP-only matchers) | doc | doc | doc | doc: arguments object as `tool_input` |
-| `PreToolUse` `Agent` | doc: `spawn_agent` matches `Agent` | doc | doc | untested: Codex's spawn arguments are not Claude's `subagent_type`/`prompt` |
+| `PreToolUse` `Agent` | doc: `spawn_agent` matches `Agent` | doc | doc | untested. The registered hooks read `tool_input.subagent_type` (`block-nested-fork-dispatch.ts`, `check-prompt-watermark.ts`) and `tool_input.prompt` (`check-prompt-watermark.ts`, `warn-bare-prohibition-dispatch.ts`); whether `spawn_agent`'s arguments carry either was not observed |
 | `PreToolUse` `Skill`, `AskUserQuestion` | untested: no corresponding call was attempted, and the vendor page names no tool with these names. The `Skill` matcher stayed silent during Bash and `apply_patch` calls (live), which shows only that it does not match those tools | — | — | — |
 | `PreToolUse` `*` | doc: `*` matches every supported occurrence | doc | doc | per tool, as above |
 | `PostToolUse` `Bash` | yes (live) | doc: `decision:"block"` replaces the tool result; cannot undo | yes (live) | **partial**: `tool_response` is the raw output string (see field diff) |
 | `PostToolUse` `Write\|Edit\|…` combinations | yes for `Edit\|Write` (live), as `apply_patch` | doc, as above | doc | **partial**: no path field; `tool_response` is a formatted string (`Exit code: 0 … A a.txt`) |
 | `PostToolUse` `Bash\|Edit\|Write\|Read\|Grep\|Glob\|mcp__.*` | `Bash` and `Edit\|Write` branches yes (live); `mcp__.*` doc; `Read`, `Grep`, `Glob` untested (no such call attempted) | as the rows above | as the rows above | as the rows above |
-| `PostToolUse` `Agent\|Task` | doc for `Agent` (`spawn_agent`); `Task` untested | doc | doc | untested |
+| `PostToolUse` `Agent\|Task` | doc for `Agent` (`spawn_agent`); `Task` untested | doc | doc | untested. `verify-subagent-model.ts` needs `tool_input.model` and `tool_response.resolvedModel`, and also reads `tool_response.status`, `agentId` and `isAsync`; all are Claude `Agent`-tool fields, and none was observed on a Codex payload. Given that Bash and `apply_patch` send `tool_response` as a string, an object with these keys should not be assumed |
+| `PreToolUse` / `PostToolUse` web search (any catch-all matcher) | **yes (live)**, as `tool_name: "webrun"`, contrary to the vendor page | not tested | not tested | `tool_input.search_query` (array of `{q}`), `response_length`; `tool_response` is a JSON-encoded array of `input_text` blocks |
 | `PostToolUse` `mcp__*` (all MCP-only matchers) | doc | doc | doc | doc: "MCP tools send the MCP call result" |
 | `PostToolUse` `*` | doc | doc | doc | per tool, as above |
 | `PermissionRequest` `*` | doc | doc | doc | doc |
@@ -125,6 +136,8 @@ Fields Minsky hooks read, against what the captured Codex payloads carry:
 | `tool_result` (normalized from `tool_response`) | ~11 PostToolUse hooks | see below |
 | `agent_id` | ~20 hooks | **absent** on tool events (live, main-thread captures); doc: present only on `SubagentStart`/`SubagentStop` |
 | `agent_type` | subagent recorders | doc: `SubagentStart`/`SubagentStop` only |
+| `tool_input.subagent_type`, `tool_input.prompt` | `Agent` PreToolUse guards (see table) | untested: no `spawn_agent` call was made |
+| `tool_input.model`; `tool_response.resolvedModel`, `.status`, `.agentId`, `.isAsync` | `verify-subagent-model.ts` (PostToolUse `Agent\|Task`) | untested: no `spawn_agent` call was made |
 | `agent_transcript_path` | `record-subagent-invocation.ts`, `record-agent-dispatch.ts`, `agent-dispatch-stamp.ts` (dispatch-to-close join) | doc: on `SubagentStop`, typed `string \| null`. Not observed live. |
 | `stop_hook_active`, `last_assistant_message` | Stop hooks | present (live) |
 | `reason` | SessionEnd hooks | present (live), value `other` |
@@ -195,11 +208,31 @@ The probe writes its stdin to a file, then acts according to a mode argument:
 
 Each blocking test has its own positive and negative case.
 
-**The negative control and its limit.** In run r1 the model made exactly two tool calls: one Bash
-command and one `apply_patch`. Hooks registered on `Read` and `Skill` stayed silent while the
-`Bash` and `Edit|Write` hooks fired, so the probe could fail. That shows those matchers do not
-spuriously match Bash or `apply_patch`. It does not show that a read or skill operation can never
-fire them, because no such call was attempted. The table marks those rows untested.
+**Negative controls.** Three were run, and they answer different questions.
+
+- **An operation that occurred, with a hook that must not fire (r8).** A `startup` session ran with
+  two SessionStart hooks, one matching `startup` and one matching `resume`.
+  - The session start is shown to have occurred: the `startup` hook captured a payload with
+    `source: "startup"`.
+  - The `resume` hook produced no capture.
+  - This is the control that shows the probe can report "did not fire" for a real event.
+- **Matcher discrimination (r1).** The model made exactly two tool calls, one Bash and one
+  `apply_patch`. Hooks on `Read` and `Skill` stayed silent while the `Bash` and `Edit|Write` hooks
+  fired. That shows those matchers do not spuriously match Bash or `apply_patch`. It does not show
+  that a read or skill operation can never fire them, because no such call was attempted. The table
+  marks those rows untested.
+- **A documented-unreachable surface (r7b).** The vendor page lists hosted web search as not firing
+  tool hooks. A run with `codex --search exec` registered `*` on PreToolUse and PostToolUse.
+  - The model made one web search and one Bash call. Both appear in the `--json` stream as a
+    `web_search` and a `command_execution` item.
+  - All four hooks fired, the web search as `tool_name: "webrun"`.
+  - So this control **falsified the documented unreachability** rather than confirming it. No
+    surface that genuinely does not fire was found to replace it.
+
+The probe originally named capture files by counting existing ones. Two hooks running concurrently
+(run r7) then wrote to the same name, and one capture was lost. r7b and r8 use a per-process unique
+name. The earlier runs made one tool call at a time, and their conclusions rest on which files the
+calls created rather than on capture counts.
 
 Each unsupported event (`StopFailure`, `Notification`, `MessageDisplay`) was tested in its own run,
 beside a `SessionStart` capture hook, with the prompt "Reply with the word OK."
