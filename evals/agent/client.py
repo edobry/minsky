@@ -117,16 +117,47 @@ approval_mode = "approve"
  (home/'config.toml').write_text(config)
  p=sp.run(['codex','login','status'],cwd=d,env=env,capture_output=True,text=True)
  assert p.returncode==0 and 'Logged in using ChatGPT' in p.stderr+p.stdout
+class Cancelled(BaseException):
+ """This client was told to stop (SIGTERM from the adapter when Harbor's deadline fired) before it finished."""
+def cancel_on_sigterm():
+ """Turn SIGTERM into Cancelled, once, so runproc reaps the session's process group and run_trial writes metrics."""
+ def handler(signum,frame):
+  signal.signal(signal.SIGTERM,signal.SIG_IGN)
+  raise Cancelled('SIGTERM')
+ signal.signal(signal.SIGTERM,handler)
+POLL_S=5
+def wait_deadline(p,timeout,clock=time.time,poll=POLL_S):
+ """Wait for P up to TIMEOUT seconds of elapsed time, counting time the host spends asleep (mt#5458).
+
+ Popen.wait(timeout) measures time.monotonic, which on macOS stops while the host sleeps, so a sleeping
+ laptop could hold a 1100s client budget open for hours while Harbor's own deadline, which counts wall time
+ (harbor/trial/deadline.py), expired first. The monotonic bound is kept too; whichever is reached first wins.
+ Raises subprocess.TimeoutExpired like Popen.wait."""
+ wall_end=clock()+timeout
+ mono_end=time.monotonic()+timeout
+ while True:
+  left=min(wall_end-clock(),mono_end-time.monotonic())
+  if left<=0:raise sp.TimeoutExpired(p.args,timeout)
+  try:return p.wait(timeout=min(poll,left))
+  except sp.TimeoutExpired:pass
+def kill_group(pgid):
+ try:os.killpg(pgid,signal.SIGKILL)
+ except (ProcessLookupError,PermissionError):pass
 def runproc(opts,d,env,base,timeout=1100):
  base.with_suffix('.t0').write_text(str(time.time()))
  start=time.monotonic()
  with base.with_suffix('.jsonl').open('x') as out,base.with_suffix('.stderr').open('x') as err:
   p=sp.Popen(opts,cwd=d,env=env,stdin=sp.DEVNULL,stdout=out,stderr=err,start_new_session=True)
+  # The session leads its own process group. Recorded so the adapter can still reap it if this client
+  # is killed outright: a SIGKILLed client cannot run the cleanup below (mt#5458).
+  base.with_suffix('.pgid').write_text(str(p.pid))
   timed_out=False
-  try:p.wait(timeout=timeout)
+  try:
+   wait_deadline(p,timeout)
+   # The session has exited; background commands it started may not have. The trial is over, so reap them.
+   kill_group(p.pid)
   except BaseException as e:
-   try:os.killpg(p.pid,signal.SIGKILL)
-   except ProcessLookupError:pass
+   kill_group(p.pid)
    p.wait()
    # A timeout is a scored outcome, not a lost trial: keep the partial trace and its usage.
    if not isinstance(e,sp.TimeoutExpired):raise
@@ -241,15 +272,18 @@ def parse_claude(seconds,ev,full,started):
  obs=acct.claude_observed(ev)
  use=acct.claude_usage(ev)
  models=sorted(set(obs['message_models'])|set(use['model_usage']))
- r=next((e for e in ev if e.get('type')=='result'),None)
- # usage_fields() carries its own turn count; the result event's num_turns is the authoritative one when
+ results=[e for e in ev if e.get('type')=='result']
+ # A background task finishing after a result re-wakes the session, so one process can emit several results;
+ # the LAST one ends the session. num_turns and permission_denials are per segment, so they are summed (mt#5458).
+ r=results[-1] if results else None
+ # usage_fields() carries its own turn count; the result events' num_turns are the authoritative one when
  # present. Passing both as keywords raised TypeError on every Claude trial (found by mt#5426's live smoke).
  fields=usage_fields(use)
- if r:fields['turns']=r.get('num_turns')
+ if results:fields['turns']=sum(x.get('num_turns') or 0 for x in results)
  RECORD.update(session=next((e.get('session_id') for e in ev if e.get('subtype')=='init'),None),
                models_observed=models,init_model=obs['init_model'],effort_observed=obs['effort'],
-               model_fallback=acct.model_fallback(MODEL,models),**fields,
-               denials=len(r.get('permission_denials',[])) if r else None)
+               model_fallback=acct.model_fallback(MODEL,models),**fields,claude_results=len(results),
+               denials=sum(len(x.get('permission_denials') or []) for x in results) if results else None)
  if obs['client_version']:RECORD['client_version_init']=obs['client_version']
  init=next((e for e in ev if e.get('subtype')=='init'),None)
  check(init is not None,'Claude emitted no init event')
@@ -273,7 +307,8 @@ def metrics(row,error=None):
  out={**RECORD,**row}
  out.pop('timed_out',None)
  if error is not None:
-  out['outcome']='harness_invalid' if isinstance(error,(HarnessInvalid,AssertionError)) else 'infra_error'
+  out['outcome']=('harness_invalid' if isinstance(error,(HarnessInvalid,AssertionError)) else
+                  'cancelled' if isinstance(error,Cancelled) else 'infra_error')
   out['error']=f'{type(error).__name__}: {error}'[:400]
  out.update(arm=arm,provider='claude' if LEVEL=='haiku' else 'codex',model_requested=MODEL,effort_requested=EFFORT,
             auth='claude.ai' if LEVEL=='haiku' else 'chatgpt',
@@ -336,6 +371,7 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
   if error is not None:raise error
 
 if __name__=='__main__':
+ cancel_on_sigterm()
  d=Path.cwd()
  base=Path(logpath)
  env=environment(d.parent.parent)
