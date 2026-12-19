@@ -1164,6 +1164,17 @@ export async function sessionPrWaitForReview(
     // the reset to A, not A's first push. A cache keyed by sha would keep the
     // first answer, and one invalidated on an observed head change would still
     // miss a round trip that happens between two polls.
+    //
+    // READ ORDER, on every read: reviews first, then the head sha, then this
+    // time. The order is what closes the window, not a convenience. Say the
+    // reviews are listed at t1, the head read as H at t2, and the latest push
+    // to H read as P at t3. No push to H happened in (P, t2], and the ref was H
+    // at t2, so the ref was H for all of [P, t2]: leaving H and coming back
+    // would itself be a push to H later than P. A listed review was submitted
+    // at some s <= t1, so one that passes `s >= P` was submitted while H was
+    // the head. Reading this time BEFORE the reviews leaves a gap in which the
+    // ref can go H -> B -> H and a review written on B can be listed under H
+    // against a P that is already out of date.
     let headSinceMs: number | undefined;
     const getHeadSince = getHeadSha ? backend.review.getPullRequestHeadSince : undefined;
     const refreshHeadSince = async (budgetMs: number): Promise<void> => {
@@ -1287,14 +1298,19 @@ export async function sessionPrWaitForReview(
       let finalCheckPerformed = false;
       const finalCheckDeadline = now() + finalCheckBudgetMs;
       try {
+        // Reviews BEFORE the head and its time; see READ ORDER above.
+        const freshReviews = await withDeadline(
+          listReviews(prNumber),
+          Math.max(0, finalCheckDeadline - now())
+        );
         if (getHeadSha) {
           headSha = await withDeadline(
             getHeadSha(prNumber),
             Math.max(0, finalCheckDeadline - now())
           );
           // Contained on its own: if the head's time cannot be read here, the
-          // reviews are still re-read below so the timeout payload can list
-          // them. `headSinceMs` is left undefined by the failed read, which
+          // fresh reviews are still reported in the timeout payload.
+          // `headSinceMs` is left undefined by the failed read, which
           // `headSinceUnresolved()` turns into "match nothing" just below.
           try {
             await refreshHeadSince(Math.max(0, finalCheckDeadline - now()));
@@ -1306,10 +1322,8 @@ export async function sessionPrWaitForReview(
             );
           }
         }
-        const freshReviews = await withDeadline(
-          listReviews(prNumber),
-          Math.max(0, finalCheckDeadline - now())
-        );
+        // Published only once the head read has succeeded, so the timeout
+        // payload never annotates fresh reviews against an earlier head.
         lastReviews = freshReviews;
         finalCheckPerformed = true;
 
@@ -1376,6 +1390,9 @@ export async function sessionPrWaitForReview(
       const remainingIoMs = (): number => Math.max(0, deadline - now());
 
       try {
+        // Reviews BEFORE the head and its time; see READ ORDER above.
+        const reviews = await withDeadline(listReviews(prNumber), remainingIoMs());
+
         // mt#2586: refresh HEAD each poll so a mid-wait HEAD advance keeps
         // rejecting reviews of the prior head (getHeadSha captured once above).
         if (getHeadSha) {
@@ -1411,7 +1428,8 @@ export async function sessionPrWaitForReview(
           await refreshHeadSince(remainingIoMs());
         }
 
-        const reviews = await withDeadline(listReviews(prNumber), remainingIoMs());
+        // Published only once this poll's head read has succeeded, so the
+        // timeout payload never annotates these reviews against an earlier head.
         lastReviews = reviews;
         // mt#3877: while the remote is still serving the pre-push tree, every
         // review on it is about superseded code — including one that

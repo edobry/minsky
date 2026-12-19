@@ -346,3 +346,160 @@ describe("sessionPrWaitForReview — a review that predates its head (mt#5447)",
     ).rejects.toThrow(/unparseable time/);
   });
 });
+
+/**
+ * A small model of the forge for the reset-during-a-read cases. Every backend
+ * read is one tick. `beforeCall[n]` runs just before the n-th read (counted
+ * from 1), so a test can move the ref and submit a review in the gap between
+ * two reads of the same poll, whichever reads those happen to be.
+ *
+ * `A` and `B` have the same diff, so the forge lists every review under
+ * whatever the ref currently points at, as GitHub does.
+ */
+function makeForge(beforeCall: Record<number, (forge: Forge) => void>): {
+  deps: SessionPrWaitForReviewDependencies;
+  forge: Forge;
+} {
+  const forge: Forge = {
+    head: SHA_A,
+    pushes: [{ sha: SHA_A, at: "2026-12-19T01:00:00Z" }],
+    reviews: [],
+    calls: 0,
+  };
+  let clock = 1_000_000;
+
+  const tick = (): void => {
+    forge.calls += 1;
+    beforeCall[forge.calls]?.(forge);
+  };
+
+  const sessionRecord = {
+    session: "s",
+    repoName: "edobry-minsky",
+    repoUrl: "https://github.com/edobry/minsky.git",
+    createdAt: new Date(0).toISOString(),
+    pullRequest: { number: 3974, branch: "task/mt-test", baseBranch: "main" },
+    taskId: "mt#5447",
+  } as unknown as SessionRecord;
+
+  const backend = {
+    review: {
+      listReviews: async () => {
+        tick();
+        return forge.reviews.map((review) => ({ ...review, commitId: forge.head }));
+      },
+      getPullRequestCreatedAt: async () => new Date(0).toISOString(),
+      getPullRequestHeadSha: async () => {
+        tick();
+        return forge.head;
+      },
+      getPullRequestHeadSince: async (_pr: number, sha: string) => {
+        tick();
+        const latest = forge.pushes.filter((push) => push.sha === sha).at(-1);
+        return { at: latest?.at ?? "1970-01-01T00:00:00Z", source: "push" as const };
+      },
+    },
+  } as unknown as RepositoryBackend;
+
+  const deps = {
+    sessionDB: { getSession: async () => sessionRecord } as unknown as SessionProviderInterface,
+    createBackend: async () => backend,
+    now: () => clock,
+    sleep: async (ms: number) => {
+      clock += ms;
+    },
+  } as unknown as SessionPrWaitForReviewDependencies;
+
+  return { deps, forge };
+}
+
+interface Forge {
+  head: string;
+  pushes: { sha: string; at: string }[];
+  reviews: ReviewListEntry[];
+  calls: number;
+}
+
+const SHA_A = "a".repeat(40);
+const SHA_B = "b".repeat(40);
+
+/** The ref goes A -> B, a review is approved on B, and the ref is reset to A. */
+function leaveApproveAndReturn(forge: Forge): void {
+  forge.head = SHA_B;
+  forge.pushes.push({ sha: SHA_B, at: "2026-12-19T02:00:00Z" });
+  forge.reviews.push({
+    reviewId: 501,
+    state: APPROVED_STATE,
+    submittedAt: "2026-12-19T02:00:30Z",
+    reviewerLogin: REVIEWER_BOT,
+    body: "",
+  });
+  forge.head = SHA_A;
+  forge.pushes.push({ sha: SHA_A, at: "2026-12-19T02:01:00Z" });
+}
+
+describe("sessionPrWaitForReview — the head leaves and returns during one read (mt#5447)", () => {
+  // Each read sequence is three backend reads. The round trip is placed in
+  // both gaps of the sequence: whichever read comes last must still not see an
+  // approval from the intervening head paired with an out-of-date push time.
+  for (const gap of [2, 3]) {
+    test(`a round trip before read ${gap} of the first poll does not admit the approval written on the other head`, async () => {
+      const { deps } = makeForge({ [gap]: leaveApproveAndReturn });
+
+      const result = await sessionPrWaitForReview(
+        { sessionId: "s", intervalSeconds: 5, timeoutSeconds: 10 },
+        deps
+      );
+
+      expect(result.matched).toBe(false);
+      if (!result.matched) {
+        expect(result.lastSeenReviews[0]?.reviewId).toBe(501);
+        expect(result.lastSeenReviews[0]?.rejectionReason).toMatch(/^predates-head:/);
+      }
+    });
+
+    test(`a round trip before read ${gap} of the final check does not admit it either`, async () => {
+      // timeoutSeconds: 1 leaves room for one poll (reads 1-3); the final
+      // check is reads 4-6.
+      const { deps, forge } = makeForge({ [3 + gap]: leaveApproveAndReturn });
+
+      const result = await sessionPrWaitForReview(
+        { sessionId: "s", intervalSeconds: 5, timeoutSeconds: 1 },
+        deps
+      );
+
+      expect(forge.calls).toBe(6);
+      expect(result.matched).toBe(false);
+      if (!result.matched) {
+        expect(result.pollCount).toBe(1);
+      }
+    });
+  }
+
+  test("a review approved on the head after its latest push is still returned", async () => {
+    // The control for the model: the same round trip, then a genuine review
+    // of A after the reset, is matched.
+    const { deps } = makeForge({
+      2: leaveApproveAndReturn,
+      4: (forge) => {
+        forge.reviews.push({
+          reviewId: 502,
+          state: APPROVED_STATE,
+          submittedAt: "2026-12-19T02:03:00Z",
+          reviewerLogin: REVIEWER_BOT,
+          body: "",
+        });
+      },
+    });
+
+    const result = await sessionPrWaitForReview(
+      { sessionId: "s", intervalSeconds: 5, timeoutSeconds: 30 },
+      deps
+    );
+
+    expect(result.matched).toBe(true);
+    if (result.matched) {
+      expect(result.review.reviewId).toBe(502);
+    }
+  });
+});
