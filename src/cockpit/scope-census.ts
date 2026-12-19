@@ -157,6 +157,12 @@ export const ROUTE_ALLOWLIST: AllowlistEntry[] = [
       "not project-attributable: acts on one already-identified agent id (POST /api/agents/:id/focus).",
   },
   {
+    id: "asset-links",
+    reason:
+      "not project-attributable: serves the instance's Android Digital Asset Links statement " +
+      "(GET /.well-known/assetlinks.json) from cockpit.androidApp config, not project data.",
+  },
+  {
     id: "agents",
     reason:
       "not project-attributable: single-agent detail/live-tail by id, not a project-wide list.",
