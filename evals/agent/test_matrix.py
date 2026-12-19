@@ -86,8 +86,9 @@ class Matrix(unittest.TestCase):
     def setUp(self):
         self.fx = Fixtures(self)
         self.jobs = self.fx.tmp/'jobs'
+        self.ledger = _capacity.Ledger(self.fx.tmp/'ledger')  # never this machine's lock directory
 
-    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None, memory=None, host_lock=None):
+    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None, memory=None):
         out = io.StringIO()
         launch = launch or Launches()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -95,7 +96,7 @@ class Matrix(unittest.TestCase):
             rc = matrix.main(['--provider', provider, *PLAN, '--job-name', name, *extra],
                              evidence=evidence or self.fx.evidence(), launch=launch, subscription=subscription,
                              jobs_dir=self.jobs, out=self.fx.tmp/'matrix', memory=memory or memory_of(ROOMY),
-                             host_lock=host_lock or functools.partial(_capacity.launch_lock, self.fx.tmp/'launch.lock', self.fx.tmp/'capacity.lock'))
+                             ledger=self.ledger)
         return rc, json.loads(out.getvalue()), launch
 
     def finish(self, launch, planned):
@@ -172,7 +173,8 @@ class Matrix(unittest.TestCase):
             (home/'.claude.json').write_text(json.dumps(dict(oauthAccount=dict(hasExtraUsageEnabled=extra))))
             with mock.patch.object(matrix, 'run', side_effect=lambda args, **kw: max_plan if args[0] == 'claude' else idle):
                 rc, out, launch = self.main(provider, '--execute',
-                                            subscription=lambda p: matrix.preflight(p, env=env, home=home))
+                                            subscription=lambda p: matrix.preflight(p, env=env, home=home,
+                                                                                    unmanaged=lambda: []))
             self.assertEqual(rc, 1)
             self.assertTrue(any(expect in r for r in out['preflight_blockers']['global']), out['preflight_blockers'])
             self.assertEqual(launch.calls, [])
@@ -302,19 +304,64 @@ class Matrix(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(len(launch.calls), 1)  # the second job is refused, not overcommitted
 
-    def test_a_second_launcher_on_the_same_host_launches_nothing(self):
-        """Review finding (R2): two matrices seeing the same empty VM cannot both spend it."""
-        from agent import capacity
-        lock = self.fx.tmp/'launch.lock'
-        held = functools.partial(capacity.launch_lock, lock, self.fx.tmp/'capacity.lock')
+    def test_a_launcher_from_before_mt5469_holding_the_host_launches_nothing(self):
+        """Review finding (R2), kept for the live exclusive screen: a new matrix never joins an old exclusive job."""
+        held = functools.partial(_capacity.launch_lock, self.ledger.launch, self.ledger.admission)
         launch = Launches()
         with held():
-            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24), host_lock=held)
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
         self.assertEqual(rc, 1)
         self.assertEqual(launch.calls, [])
-        rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24), host_lock=held)
+        rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
         self.assertEqual(rc, 0, out['preflight_blockers'])
         self.assertEqual(len(launch.calls), 2)
+
+    def test_a_job_runs_beside_another_reservation_that_leaves_room_and_records_it(self):
+        """mt#5469 AT: two launchers overlap when the budget holds both; each job's record names the other."""
+        launch = Launches()
+        with _capacity.reserve(_capacity.fixed(20000), 'preflight', 'pf-x', ledger=self.ledger,
+                               observe=lambda **k: ROOMY):
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(len(launch.calls), 2)
+        for j in out['jobs']:
+            record = json.loads((self.fx.tmp/'matrix'/f"{j['job']}.capacity.json").read_text())
+            self.assertEqual([r['label'] for r in record['concurrent']], ['pf-x'])
+            self.assertEqual(record['harbor_exit'], 0)
+        self.assertEqual(list(self.ledger.reservations.glob('*.json')), [])
+
+    def test_a_reservation_that_fills_the_host_lowers_or_refuses_later_jobs(self):
+        """mt#5469 AT: an oversized or racing launch is sized under the lock and never overcommits."""
+        launch = Launches()
+        # 64000 - 1024 - 52000 leaves 10976 MiB: one Element trial (6144) or two NodeBB trials (4096).
+        with _capacity.reserve(_capacity.fixed(52000), 'matrix', 'other', ledger=self.ledger,
+                               observe=lambda **k: ROOMY):
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(sorted(c['config']['n_concurrent_trials'] for c in launch.calls), [1, 2])
+        launch = Launches()
+        with _capacity.reserve(_capacity.fixed(60000), 'matrix', 'other', ledger=self.ledger,
+                               observe=lambda **k: ROOMY):
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+        self.assertEqual(rc, 1)
+        self.assertEqual(launch.calls, [])
+
+    def test_provider_sessions_reserved_elsewhere_lower_this_job(self):
+        launch = Launches()
+        with _capacity.reserve(_capacity.fixed(1000, {'claude': 3}), 'dev-pilot', 'dp', ledger=self.ledger,
+                               observe=lambda **k: ROOMY):
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+            self.assertEqual(rc, 0, out['preflight_blockers'])
+            self.assertEqual({c['config']['n_concurrent_trials'] for c in launch.calls}, {1})
+            launch = Launches()
+            rc, out, _ = self.main('codex', '--execute', launch=self.finish(launch, 24))  # codex is not held
+            self.assertEqual({c['config']['n_concurrent_trials'] for c in launch.calls}, {4})
+
+    def test_harbor_outside_any_reservation_refuses(self):
+        problems = matrix.preflight('codex', env={}, home=self.fx.tmp, unmanaged=lambda: [4242])
+        self.assertTrue(any('1 Harbor process(es) run outside any capacity reservation' in p for p in problems))
+        problems = matrix.preflight('codex', env={}, home=self.fx.tmp, unmanaged=lambda: [])
+        self.assertFalse(any('Harbor process' in p for p in problems))
 
     def test_job_name_must_carry_the_execution_mode(self):
         for extra in (['--job-name', 'matrix-x'], ['--source-only', '--job-name', 'dev-x']):
