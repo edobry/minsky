@@ -1,0 +1,21 @@
+{
+ "repository": "https://github.com/jjbuck/harbor",
+ "branch": "asp-reference-implementation",
+ "commit": "25f11fcf4bd8565d78f225b5be16e4fd84d35e7b",
+ "license": "Apache-2.0",
+ "source_dir": "src/harbor/agents/hosted",
+ "rewrite": [
+  "harbor.agents.hosted",
+  "feasibility.placement.asp_ref"
+ ],
+ "files": {
+  "contract.py": "71699196aee6e774d17e6bb51945158f0af6e575abdad708e91d94c82d0e172d",
+  "access_session.py": "5c58dd7ed7ffda9a6c364394fedde481c9dc5593b318cf5f31ffbbb3abc40033",
+  "backend.py": "1aba6ad1e471d3738b7456b0683e070a1287128b86d2d918809241b43a2c7882",
+  "http_binding.py": "fb944391d003596eb2314e0311729e929c051453a654ff6ff2316ef31020bb9d",
+  "task_client.py": "1bb65fa139d1c485e200c86dba3592f49abf61606275b04dbffa204f76c3f9ca",
+  "task_shell.py": "c7cfe03be8e39a50fad6ede56831c0e88ea9d7e88c327109ec5ea8079be3090d",
+  "bindings.py": "766efc3b0513aef3d5a1f6f0d794f9251793d1a0010d33af187be07d5a568cf7",
+  "runtime.py": "7d61ccd447d13c08ed7ca79d1e97619b21e1de32bbfe1a938e7fb353717df397"
+ }
+}
