@@ -181,38 +181,71 @@ SERVER_REFUSALS = {'unauthenticated_list', 'harbor_default_timeout', 'secure_acc
                    'credential_proxy_without_dns_nft', 'timeout_over_server_max'}
 
 
+# Every observation a published finding states, pinned to the value it states. A run whose observations differ
+# gets no recommendation: a finding is never printed over evidence that contradicts it.
+EXPECTED_FINDINGS = {
+    'wire.network_policy': {'defaultAction': 'deny', 'egress': []},
+    'wire.timeout_s': 86400,
+    'wire.api_key_sent': True,
+    'wire.provider_key_in_env_plaintext': True,
+    'wire.credential_proxy': False,
+    'wire.secure_access': False,
+    'harbor.prebuilt_image.accepted': True,
+    'harbor.dockerfile_only.accepted': False,
+    'harbor.compose.accepted': False,
+    'harbor.no_definition.accepted': False,
+    'harbor.no_network_policy.sent': "default_action='deny' egress=[]",
+    'harbor.public_network_policy.sent': 'None',
+    'harbor.model_only_allowlist.accepted': False,
+    'harbor.dynamic_network_policy.value': False,
+    'harbor.credential_proxy.evidence': UNSUPPORTED,
+    'harbor.mounted.value': False,
+    'agents.claude-code.credential_env_vars': ['ANTHROPIC_API_KEY'],
+    'agents.claude-code.writes_credential_file': False,
+    'agents.claude-code.bypass_flags': ['--permission-mode=bypassPermissions'],
+    'agents.claude-code.install_hosts': ['downloads.claude.ai'],
+    'agents.codex.credential_env_vars': ['OPENAI_API_KEY'],
+    'agents.codex.writes_credential_file': True,
+    'agents.codex.bypass_flags': ['--dangerously-bypass-approvals-and-sandbox'],
+    'agents.codex.install_hosts': ['raw.githubusercontent.com'],
+    'server.no_containers_created': True,
+    'server.server_reaped': True,
+}
+SERVER_REFUSALS = {'unauthenticated_list', 'harbor_default_timeout', 'secure_access_on_docker', 'pool_ref_on_docker',
+                   'credential_proxy_without_dns_nft', 'timeout_over_server_max'}
+_MISSING = object()
+
+
+def _at(rep: dict, dotted: str):
+    section, *rest = dotted.split('.', 1)
+    node = rep.get(section, _MISSING)
+    if rest:
+        # agents.<provider-name>.field: provider names contain dashes, never dots
+        for key in rest[0].split('.'):
+            node = node.get(key, _MISSING) if isinstance(node, dict) else _MISSING
+    return node
+
+
 def validate_evidence(rep: dict) -> list[str]:
-    """Every non-trial claim the matrix and recommendation cite must have been observed in this run."""
+    """Every non-trial claim the matrix and recommendation cite must have been observed, with the stated value."""
     bad = []
-
-    def need(cond, msg):
-        if not cond:
-            bad.append(msg)
-
-    w = rep.get('wire') or {}
-    need((w.get('create_attempts') or 0) >= 1, f"wire: no create request captured ({w.get('create_attempts')})")
-    need(w.get('timeout_s') == 86400, f"wire: timeout_s {w.get('timeout_s')!r}, the 24h-TTL claim needs 86400")
-    need(w.get('provider_key_in_env_plaintext') is True, 'wire: plaintext provider key not observed')
-    need(w.get('credential_proxy') is False and w.get('secure_access') is False,
-         'wire: credentialProxy/secureAccess not observed off')
-    h = rep.get('harbor') or {}
-    need((h.get('prebuilt_image') or {}).get('accepted') is True, 'harbor: prebuilt image not accepted')
-    for k in ('dockerfile_only', 'compose', 'model_only_allowlist'):
-        need((h.get(k) or {}).get('accepted') is False, f'harbor: {k} refusal not observed')
-    need((h.get('dynamic_network_policy') or {}).get('value') is False, 'harbor: dynamic policy capability not read')
-    need((h.get('credential_proxy') or {}).get('evidence') == UNSUPPORTED, 'harbor: credential_proxy not checked')
-    ag = rep.get('agents') or {}
-    for name in PROVIDER_PINS:
-        a = ag.get(name) or {}
-        need(bool(a.get('credential_env_vars')) and not a.get('errors'),
-             f'agents: {name} recording incomplete ({a.get("errors")})')
-    srv = rep.get('server') or {}
-    if 'skipped' in srv:
+    if 'skipped' in (rep.get('server') or {}):
         bad.append('server: skipped, so the Docker-runtime refusals behind the no-go are unmeasured in this run')
-    else:
-        need(SERVER_REFUSALS <= set(srv.get('refusals') or {}), 'server: refusal set incomplete')
-        need(srv.get('no_containers_created') is True and srv.get('server_reaped') is True,
-             'server: postflight not clean')
+    for path, want in EXPECTED_FINDINGS.items():
+        if path.startswith('server.') and 'skipped' in (rep.get('server') or {}):
+            continue
+        got = _at(rep, path)
+        if got != want:
+            bad.append(f'{path}: observed {"<missing>" if got is _MISSING else repr(got)}, finding states {want!r}')
+    if (_at(rep, 'wire.create_attempts') if isinstance(_at(rep, 'wire.create_attempts'), int) else 0) < 1:
+        bad.append('wire: no create request captured')
+    if 'skipped' not in (rep.get('server') or {}) and not SERVER_REFUSALS <= set((rep.get('server') or {})
+                                                                                 .get('refusals') or {}):
+        bad.append('server: refusal set incomplete')
+    for name in PROVIDER_PINS:
+        errs = _at(rep, f'agents.{name}.errors')
+        if errs not in ({}, [], None, _MISSING) :
+            bad.append(f'agents: {name} recording errors {errs}')
     return bad
 
 

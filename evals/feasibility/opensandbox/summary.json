@@ -2,7 +2,7 @@
  "task": "mt#5488",
  "date": "2026-12-19",
  "command": "uv run --locked --project feasibility/opensandbox python -m feasibility.opensandbox.probe",
- "disk_free_gib": 219.6,
+ "disk_free_gib": 220.7,
  "aborted": null,
  "versions": {
   "python": "3.13.18",
@@ -108,7 +108,7 @@
   "server": "simulated",
   "outcome": "SandboxApiException",
   "create_attempts": 3,
-  "seconds_until_give_up": 3.55,
+  "seconds_until_give_up": 3.56,
   "api_key_sent": true,
   "provider_key_in_env_plaintext": true,
   "timeout_s": 86400,
@@ -146,7 +146,7 @@
   },
   "docker_version": "29.10.2 linux/arm64",
   "preexisting_opensandbox_containers": 0,
-  "startup_seconds": 1.09,
+  "startup_seconds": 1.1,
   "refusals": {
    "unauthenticated_list": {
     "evidence": "measured",
@@ -162,8 +162,8 @@
     "evidence": "measured",
     "refused": true,
     "error": "SandboxApiException",
-    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=7872f8517d3540c18779e205f7b1cee4",
-    "seconds": 3.05,
+    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=60c60d4d8e784e83a0d8c71c7eb37627",
+    "seconds": 3.08,
     "detail": "Harbor sends timeout=86400 (its sandbox_timeout default); this server's max is 3600s"
    },
    "secure_access_on_docker": {
@@ -204,7 +204,7 @@
   "opensandbox_containers_after": 0,
   "docker_calls": {
    "evidence": "measured",
-   "forwarded_reads": 48,
+   "forwarded_reads": 44,
    "refused_mutations": []
   },
   "no_containers_created": true
@@ -266,7 +266,7 @@
     "cli_list_rc": 0,
     "stored_command_matches": true,
     "handshake_by_provider": true,
-    "seconds": 0.34
+    "seconds": 0.35
    },
    "containment_config": {
     "native_shell_denied_by_config": {
@@ -359,7 +359,7 @@
     "cli_list_rc": 0,
     "stored_command_matches": true,
     "handshake_by_provider": true,
-    "seconds": 0.34
+    "seconds": 0.35
    },
    "containment_config": {
     "native_shell_denied_by_config": {
@@ -444,7 +444,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.61
+   "seconds": 1.57
   },
   {
    "provider": "codex",
@@ -455,7 +455,7 @@
     "cli_list_rc": 0,
     "stored_command_matches": true,
     "handshake_by_provider": null,
-    "seconds": 0.06
+    "seconds": 0.05
    },
    "containment_config": {
     "native_shell_denied_by_config": {
@@ -543,7 +543,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.22
+   "seconds": 1.07
   },
   {
    "provider": "codex",
@@ -645,7 +645,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.38
+   "seconds": 1.24
   }
  ],
  "validation": {
@@ -736,7 +736,7 @@
      "cli_list_rc": 0,
      "stored_command_matches": true,
      "handshake_by_provider": true,
-     "seconds": 0.34
+     "seconds": 0.35
     },
     "tool_registration": {
      "evidence": "measured",
@@ -840,7 +840,7 @@
      "cli_list_rc": 0,
      "stored_command_matches": true,
      "handshake_by_provider": null,
-     "seconds": 0.06
+     "seconds": 0.05
     },
     "tool_registration": {
      "evidence": "measured",
@@ -880,11 +880,11 @@
   ]
  },
  "timings_s": {
-  "versions": 0.06,
-  "harbor": 0.16,
-  "wire": 3.55,
-  "server": 4.99,
-  "agents": 1.25,
-  "trials": 5.67
+  "versions": 0.05,
+  "harbor": 0.15,
+  "wire": 3.57,
+  "server": 5.11,
+  "agents": 1.35,
+  "trials": 5.32
  }
 }

@@ -282,6 +282,27 @@ class ReportGate(unittest.TestCase):
         self.assertIsNone(w['aborted'])
         self.assertTrue(any(f.startswith('wire: no create request') for f in w['validation']['failures']))
 
+    def test_contradicting_observation_withholds(self):
+        """Start from the real, valid report and change one finding-bearing observation at a time."""
+        base = json.loads((common.HERE/'summary.json').read_text())
+        self.assertEqual(probe.validate_evidence(base), [])
+        mutations = {
+            'wire.network_policy': lambda r: r['wire'].__setitem__('network_policy', None),
+            'harbor.no_network_policy.sent': lambda r: r['harbor']['no_network_policy'].__setitem__('sent', 'None'),
+            'agents.codex.writes_credential_file': lambda r: r['agents']['codex'].__setitem__(
+                'writes_credential_file', False),
+            'agents.codex.credential_env_vars': lambda r: r['agents']['codex'].__setitem__(
+                'credential_env_vars', ['SOMETHING_ELSE']),
+            'agents.claude-code.bypass_flags': lambda r: r['agents']['claude-code'].pop('bypass_flags'),
+        }
+        for path, mutate in mutations.items():
+            rep = json.loads(json.dumps(base))
+            mutate(rep)
+            failures = probe.validate_evidence(rep)
+            self.assertEqual([f.split(':')[0] for f in failures], [path], failures)
+            rep['validation'] = dict(failures=failures)
+            self.assertEqual(probe.recommendation(rep)['verdict'], 'withheld')
+
     def test_provider_version_mismatch_withholds(self):
         v = dict(pinned_match={k: True for k in common.PINNED}, packages=dict(common.PINNED),
                  **{'claude-code': dict(version='2.1.353 (Claude Code)'), 'codex': dict(version='codex-cli 0.152.1')})

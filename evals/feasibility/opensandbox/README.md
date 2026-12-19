@@ -236,10 +236,12 @@ things:
   count before and after goes through the same proxy, so both checks see the daemon the server sees.
 - The Docker daemon version is read inside this step, through the proxy; with `--skip-server` Docker is not
   contacted at all.
-- The probe validates every claim its recommendation cites before writing one: versions, the captured Harbor
-  create request, Harbor's capability refusals, the stock-agent recordings, the server refusals and postflight
-  (so `--skip-server` always yields a withheld report), and the trial results (coverage of both providers and
-  both layouts, fail-then-pass, fresh-copy rewards, tamper and canary controls, cleanup, and the Codex feature
+- The probe validates every claim its recommendation cites before writing one. Each observation a finding states
+  (the captured create request and its network policy, Harbor's capability refusals and sent policies, each stock
+  agent's credential variables, credential file, bypass flags and install hosts, the server postflight) is pinned
+  in `probe.EXPECTED_FINDINGS` and compared exactly. The server refusal set must be complete, so
+  `--skip-server` always yields a withheld report. The trial results are checked too (coverage of both providers
+  and both layouts, fail-then-pass, fresh-copy rewards, tamper and canary controls, cleanup, and the Codex feature
   reading). On any failure, or if any step raises, the verdict is `withheld`, a report is still written, and
   the command exits 1.
 - It refuses to start if any container already carries `opensandbox.io/id`, because the server's startup
