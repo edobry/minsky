@@ -57,7 +57,7 @@ function run(cmd: string[]): string {
   const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   if (proc.exitCode !== 0) {
     throw new Error(
-      `${basename(cmd[0])} failed (exit ${proc.exitCode}): ${proc.stderr.toString()}`
+      `${basename(cmd[0] ?? "command")} failed (exit ${proc.exitCode}): ${proc.stderr.toString()}`
     );
   }
   return proc.stdout.toString();
@@ -81,7 +81,7 @@ function badging(apk: string) {
 function signerDigests(apk: string): string[] {
   const out = run([buildTool("apksigner"), "verify", "--print-certs", apk]);
   const digests = [...out.matchAll(/certificate SHA-256 digest: ([0-9a-f]{64})/gi)].map((m) =>
-    m[1].toLowerCase()
+    (m[1] ?? "").toLowerCase()
   );
   if (digests.length === 0) throw new Error("apksigner found no signing certificate");
   return [...new Set(digests)];
