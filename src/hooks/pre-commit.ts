@@ -2388,6 +2388,10 @@ export class PreCommitHook {
       // review). For a hooks-source commit Step 3f already regenerated the
       // output, so this check then passes on the fresh output.
       hooks: await dirExists(`${this.projectRoot}/.minsky/hooks`),
+      // mt#3854: the OUTPUT tree, not a source dir — this asks whether the
+      // workspace has opted in to the Codex harness, so a clone that never
+      // adopted it is never asked to keep a `.codex/` fresh.
+      codex: await dirExists(`${this.projectRoot}/.codex`),
       // mt#4866 SC3 — mirrors probeMinskyCompileTargets so this check verifies
       // exactly the targets a bare `minsky compile` would regenerate. In this
       // repository both outputs exist, so nothing changes here.
@@ -2655,6 +2659,13 @@ export function compileCheckTargets(present: {
   rules: boolean;
   agents: boolean;
   hooks: boolean;
+  /**
+   * Whether `.codex/` exists (mt#3854). Gated on the OUTPUT tree rather than a
+   * `.minsky/` source dir, because it asks whether this workspace has opted in
+   * to the Codex harness — see the matching field on
+   * `minskyCompileTargetsFromPresence`, which carries the full rationale.
+   */
+  codex?: boolean;
   /** Recorded `workspace.harness`; absent means "gate nothing" (pre-mt#4866). */
   harness?: string;
   /** Whether each harness-specific output already exists on disk. */
@@ -2707,6 +2718,8 @@ export function compileCheckTargetsWithGateReport(present: {
   rules: boolean;
   agents: boolean;
   hooks: boolean;
+  /** Whether `.codex/` exists — the Codex opt-in (mt#3854). See `compileCheckTargets`. */
+  codex?: boolean;
   harness?: string;
   existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
   /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
@@ -2746,6 +2759,10 @@ export function compileCheckTargetsWithGateReport(present: {
   }
   if (present.agents) targets.push("claude-agents");
   if (present.hooks) targets.push("claude-hooks");
+  if (present.codex) {
+    if (present.hooks) targets.push("codex-hooks");
+    if (present.agents) targets.push("codex-agents");
+  }
 
   return { targets, gatedOut };
 }

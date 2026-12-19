@@ -99,6 +99,26 @@ export function minskyCompileTargetsFromPresence(present: {
   agents: boolean;
   hooks: boolean;
   /**
+   * Whether a `.codex/` directory exists in the workspace (mt#3854).
+   *
+   * Gated on the OUTPUT tree, not on a `.minsky/` source dir, and that
+   * asymmetry is deliberate. Every other flag here asks "is there something to
+   * compile FROM"; this one asks "has this workspace opted IN to the Codex
+   * harness". Probing the source would regenerate `.codex/` on every clone in
+   * the fleet, because `.minsky/hooks` and `.minsky/agents` are always present
+   * — creating a harness config nobody asked for. mt#3854 SC3 states it
+   * directly: a bare `compile` refreshes these "when `.codex/` is present — and
+   * does NOT create `.codex/` on a machine that has never had it."
+   *
+   * To adopt Codex in a workspace, run the targets explicitly once
+   * (`minsky compile --target codex-hooks --target codex-agents`); the
+   * directory then exists and bare invocations keep it fresh from there.
+   *
+   * Optional so callers that never probe it (most tests, any pre-mt#3854 caller)
+   * get the old target set: absent means "not adopted".
+   */
+  codex?: boolean;
+  /**
    * The harness recorded for this project (`workspace.harness` in
    * `.minsky/config.local.yaml`, written by `performSetup`). Optional: when
    * absent — an unsignalled project, or any caller that does not probe it —
@@ -161,6 +181,8 @@ export function minskyCompileTargetsWithGateReport(present: {
   rules: boolean;
   agents: boolean;
   hooks: boolean;
+  /** Whether `.codex/` exists — the Codex opt-in (mt#3854). See `minskyCompileTargetsFromPresence`. */
+  codex?: boolean;
   harness?: string;
   existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
   /**
@@ -258,6 +280,14 @@ export function minskyCompileTargetsWithGateReport(present: {
   }
   if (present.agents) targets.push("claude-agents");
   if (present.hooks) targets.push("claude-hooks");
+  // Codex targets need BOTH the opt-in directory and their own source tree —
+  // `.codex/` present with no `.minsky/hooks` would otherwise emit an empty
+  // hooks directory and, with orphan detection on, report every existing file
+  // there as stale.
+  if (present.codex) {
+    if (present.hooks) targets.push("codex-hooks");
+    if (present.agents) targets.push("codex-agents");
+  }
 
   return { targets, gatedOut };
 }
@@ -342,6 +372,8 @@ export async function probeMinskyCompileTargetsWithGateReport(
     rules: await pathExists(path.join(workspacePath, ".minsky", "rules")),
     agents: await pathExists(path.join(workspacePath, ".minsky", "agents")),
     hooks: await pathExists(path.join(workspacePath, ".minsky", "hooks")),
+    // mt#3854: the OUTPUT tree, not a source dir — see the `codex` field's doc comment.
+    codex: await pathExists(path.join(workspacePath, ".codex")),
     // mt#4866 SC3: the harness gate, plus the already-exists escape that keeps a
     // project already consuming these outputs from having them go stale.
     harness: await readRecordedHarness(workspacePath, fsDeps),
