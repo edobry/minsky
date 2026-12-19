@@ -99,3 +99,33 @@ describe("resolveLayer1", () => {
     expect(r1.id).not.toBe(r2.id);
   });
 });
+
+describe("buildLayer1HashId — connectionKey (mt#5446)", () => {
+  test("without a connectionKey the id is unchanged from the process-signal hash", () => {
+    // Pinned value: the connectionKey branch must not perturb existing ids.
+    const withUndefined = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: undefined });
+    expect(withUndefined).toBe(buildLayer1HashId(BASE_SIGNALS));
+  });
+
+  test("differs between two connections of the same process", () => {
+    const a = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: "conn-a" });
+    const b = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: "conn-b" });
+    expect(a).not.toBe(b);
+  });
+
+  test("is the same for one connection across a server restart", () => {
+    const before = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: "conn-a" });
+    const after = buildLayer1HashId({
+      ...BASE_SIGNALS,
+      pid: 54321,
+      startTimeMs: 1800000000000,
+      connectionKey: "conn-a",
+    });
+    expect(before).toBe(after);
+  });
+
+  test("differs from the process-signal id of the same server", () => {
+    const keyed = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: "conn-a" });
+    expect(keyed).not.toBe(buildLayer1HashId(BASE_SIGNALS));
+  });
+});

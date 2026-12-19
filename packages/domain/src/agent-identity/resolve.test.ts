@@ -3,6 +3,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import {
+  isConversationGrain,
   resolveAgentId,
   resolveAgentIdParsed,
   resolveAgentIdWithLayer,
@@ -288,5 +289,62 @@ describe("resolveAgentIdWithLayer (provenance output, mt#3986)", () => {
     const resolution = resolveAgentIdWithLayer(inputs);
     expect(resolveAgentId(inputs)).toBe(resolution.agentId);
     expect(resolveAgentIdParsed(inputs)).toEqual(resolution.parsed);
+  });
+});
+
+describe("connectionKey threading (mt#5446)", () => {
+  test("two connections that declare nothing resolve to different Layer 1 ids", () => {
+    const a = resolveAgentIdWithLayer({
+      clientInfo: { name: "claude-code" },
+      signals: BASE_SIGNALS,
+      connectionKey: "conn-a",
+    });
+    const b = resolveAgentIdWithLayer({
+      clientInfo: { name: "claude-code" },
+      signals: BASE_SIGNALS,
+      connectionKey: "conn-b",
+    });
+    expect(a.layer).toBe(1);
+    expect(a.agentId).not.toBe(b.agentId);
+  });
+
+  test("a declared id still wins over the connection-keyed fallback", () => {
+    const r = resolveAgentIdWithLayer({
+      extras: { _meta: { [AGENT_ID_META_KEY]: VALID_DECLARED_ID } },
+      signals: BASE_SIGNALS,
+      connectionKey: "conn-a",
+    });
+    expect(r.layer).toBe(2);
+    expect(r.agentId).toBe(VALID_DECLARED_ID);
+  });
+});
+
+describe("isConversationGrain (mt#5446)", () => {
+  const CONV = "com.anthropic.claude-code:conv:d58a68d3-ca0e-4516-81b7-709c35a3f677";
+  const PROC = "com.anthropic.claude-desktop:proc:0123456789abcdef";
+
+  test("Layer 1 is never conversation grain", () => {
+    const r = resolveAgentIdWithLayer({ signals: BASE_SIGNALS });
+    expect(isConversationGrain(r)).toBe(false);
+  });
+
+  test("a declared conversation id is conversation grain", () => {
+    const r = resolveAgentIdWithLayer({ extras: { _meta: { [AGENT_ID_META_KEY]: CONV } } });
+    expect(r.layer).toBe(2);
+    expect(isConversationGrain(r)).toBe(true);
+  });
+
+  test("a declared process id is NOT conversation grain, though it answered at Layer 2", () => {
+    const r = resolveAgentIdWithLayer({ extras: { _meta: { [AGENT_ID_META_KEY]: PROC } } });
+    expect(r.layer).toBe(2);
+    expect(isConversationGrain(r)).toBe(false);
+  });
+
+  test("a declared hash id is NOT conversation grain", () => {
+    const r = resolveAgentIdWithLayer({
+      extras: { _meta: { [AGENT_ID_META_KEY]: "unknown:hash:0123456789abcdef" } },
+    });
+    expect(r.layer).toBe(2);
+    expect(isConversationGrain(r)).toBe(false);
   });
 });

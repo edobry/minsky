@@ -47,7 +47,12 @@
  */
 
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
-import { parseAgentId } from "@minsky/domain/agent-identity/format";
+import { parseAgentId, serializeAgentId } from "@minsky/domain/agent-identity/format";
+import {
+  getDefaultProcessSignals,
+  resolveLayer1,
+  type ProcessSignals,
+} from "@minsky/domain/agent-identity/layer1";
 import {
   BAGGAGE_META_KEY,
   GEN_AI_CONVERSATION_ID_KEY,
@@ -150,6 +155,61 @@ export function injectAgentIdMeta(msg: JsonRpcMessage, agentId: string): JsonRpc
       },
     },
   };
+}
+
+/**
+ * The id this shim declares for a `tools/call` when it has no conversation id
+ * to stamp (mt#5446).
+ *
+ * Without it, such a call reaches the shared daemon with no declared identity
+ * and the daemon falls back to ADR-006 Layer 1 over ITS OWN process: every
+ * non-declaring caller on the machine then shares one id, and that id changes
+ * on every daemon restart. The shim is a process per client, so a Layer 1 id
+ * computed HERE — over the shim's pid and start time — is distinct per client
+ * and stable for the client's lifetime.
+ *
+ * The kind comes from the `clientInfo.name` the client sent in `initialize`, so
+ * the id says which client it is (e.g. `local-agent-mode-minsky` →
+ * `com.anthropic.claude-desktop:proc:<hash>`). Until an `initialize` has been
+ * seen the kind is `unknown`, which ADR-006 renders as `unknown:hash:<hash>`.
+ *
+ * The id is process-scoped, never conversation-scoped: `injectAgentIdMeta`
+ * therefore adds no `gen_ai.conversation.id` baggage for it, and the daemon's
+ * wake routing does not treat it as a conversation address
+ * (`isConversationGrain`).
+ */
+export class ShimProcessIdentity {
+  private clientInfoName: string | undefined;
+  private cachedAgentId: string | null = null;
+
+  constructor(private readonly signals: ProcessSignals = getDefaultProcessSignals()) {}
+
+  /** Record the client's name from an `initialize` request; ignore anything else. */
+  observe(msg: JsonRpcMessage): void {
+    if (msg.method !== "initialize") return;
+    const params = msg.params;
+    if (!params || typeof params !== "object" || Array.isArray(params)) return;
+    const clientInfo = (params as Record<string, unknown>)["clientInfo"];
+    if (!clientInfo || typeof clientInfo !== "object") return;
+    const name = (clientInfo as Record<string, unknown>)["name"];
+    if (typeof name !== "string" || name.length === 0) return;
+    if (name === this.clientInfoName) return;
+    this.clientInfoName = name;
+    this.cachedAgentId = null;
+  }
+
+  /** The declared process id, computed once per client name. */
+  agentId(): string {
+    if (this.cachedAgentId === null) {
+      const parsed = resolveLayer1(
+        this.clientInfoName ? { name: this.clientInfoName } : undefined,
+        this.signals
+      );
+      this.cachedAgentId =
+        serializeAgentId(parsed) ?? `${parsed.kind}:${parsed.scope}:${parsed.id}`;
+    }
+    return this.cachedAgentId;
+  }
 }
 
 export { redactAgentId } from "@minsky/domain/agent-identity/format";

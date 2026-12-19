@@ -94,6 +94,28 @@ Fallback when Layers 3 and 2 don't produce a value. Construct an ID from `client
 **Threats handled:** silence (always produces some ID).
 **Threats not handled:** confusion (multiple tabs with the same harness + different connections get different hashes, but not a conversation-scoped distinction), forgery.
 
+**Behind a multiplexing server (2026-12-18).** "Stable per MCP connection" assumes one
+client per server process. The shared local daemon (ADR-038) serves every shim from one process,
+so a hash over the daemon's own pid and start time named the daemon: every caller that declared
+nothing got the same id, and the id changed whenever the daemon restarted. Two changes restore the
+property this section states:
+
+- **The shim declares a process id when it has no conversation id.** It computes the Layer 1 form
+  over its own `(hostname, user, pid, start-time)`, with the `kind` taken from the `clientInfo.name`
+  its client sent in `initialize`, and sends it as `_meta["io.minsky/agent_id"]`. The shim is one
+  process per client, so the id is distinct per client and survives daemon restarts. It therefore
+  answers at Layer 2 while remaining `proc`-scoped.
+- **The HTTP server keys its fallback on the connection.** For a caller that declares nothing and
+  does not come through the shim, the hash uses the per-connection session key in place of pid and
+  start time. Stdio servers keep the process signals, since there one process is one client.
+
+Because a `proc`-scoped id can now arrive at Layer 2, **a layer is no longer enough to tell a
+conversation address from a process label**. Anything that routes work back to "the conversation
+that did this" (ask wakes) must also exclude the `proc` and `hash` scopes (`isConversationGrain`).
+Neither change can split several conversations that share one connection — the desktop app's
+app-level server routes every Code-tab conversation through one shim — which needs the client to
+send a conversation id.
+
 ### Format
 
 ```

@@ -26,7 +26,13 @@ import {
   DEFAULT_DECLARED_IDENTITY_KEYS,
   type DeclaredIdentityKey,
 } from "./declared";
-import { resolveLayer1, type ClientInfo, type ProcessSignals, type Layer1Config } from "./layer1";
+import {
+  getDefaultProcessSignals,
+  resolveLayer1,
+  type ClientInfo,
+  type ProcessSignals,
+  type Layer1Config,
+} from "./layer1";
 
 /** Which ADR-006 layer answered. */
 export type IdentityLayer = 1 | 2 | 3;
@@ -67,6 +73,12 @@ export interface ResolveAgentIdInputs {
   clientInfo?: ClientInfo;
   /** Process signals for Layer 1 hash (defaults to current process) */
   signals?: ProcessSignals;
+  /**
+   * The serving connection's key, when the server multiplexes many clients
+   * (mt#5446). Folded into the Layer 1 signals so the fallback id names the
+   * connection rather than the server process; see `ProcessSignals.connectionKey`.
+   */
+  connectionKey?: string;
   /** Layer 1 hostname-hashing config */
   layer1Config?: Layer1Config;
   /**
@@ -142,7 +154,11 @@ export function resolveAgentIdWithLayer(inputs: ResolveAgentIdInputs): AgentIdRe
   // `layer: 2` — a resolution whose three fields disagree is exactly the
   // silent-misattribution shape this task exists to eliminate, and it would
   // also skip the fallback notification (PR #2877 R1).
-  const parsed = resolveLayer1(inputs.clientInfo, inputs.signals, inputs.layer1Config);
+  const layer1Signals =
+    inputs.connectionKey !== undefined
+      ? { ...(inputs.signals ?? getDefaultProcessSignals()), connectionKey: inputs.connectionKey }
+      : inputs.signals;
+  const parsed = resolveLayer1(inputs.clientInfo, layer1Signals, inputs.layer1Config);
   const agentId = serializeAgentId(parsed) ?? `${parsed.kind}:${parsed.scope}:${parsed.id}`;
 
   inputs.onFallback?.({
@@ -154,6 +170,26 @@ export function resolveAgentIdWithLayer(inputs: ResolveAgentIdInputs): AgentIdRe
   });
 
   return { agentId, parsed, layer: 1, keyThatAnswered: null, keysTried };
+}
+
+/**
+ * Whether a resolution names a CONVERSATION-grain caller, i.e. one that may be
+ * used as an address for work routed back to "the conversation that did this"
+ * (an answered ask's wake, mt#4476).
+ *
+ * The layer alone stopped answering this in mt#5446. Layer 1 is a process or
+ * connection hash and was always excluded; but the shim now DECLARES a
+ * process-scoped id at Layer 2 when it has no conversation to stamp, and the
+ * desktop app routes every Code-tab conversation through one such shim. Keyed
+ * on layer only, those conversations would share one address and drain each
+ * other's wakes. So both the `proc` and `hash` scopes are excluded at any layer.
+ */
+export function isConversationGrain(resolution: {
+  readonly layer: IdentityLayer;
+  readonly parsed: ParsedAgentId;
+}): boolean {
+  if (resolution.layer === 1) return false;
+  return resolution.parsed.scope !== "proc" && resolution.parsed.scope !== "hash";
 }
 
 /**

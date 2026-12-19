@@ -38,6 +38,18 @@ export interface ProcessSignals {
   pid: number;
   /** Milliseconds since epoch when this process started. Use Date.now() at startup. */
   startTimeMs: number;
+  /**
+   * Identifies one client CONNECTION to a server that multiplexes many (mt#5446).
+   *
+   * Under the shared local daemon (ADR-038) every shim connects to one
+   * process, so `pid` and `startTimeMs` name the DAEMON: every caller that
+   * declares nothing would hash to the same id, and that id would change on
+   * every daemon restart. When set, this key replaces `pid` and `startTimeMs`
+   * in the hash, so the id names the connection instead. Leave it unset for a
+   * server that serves one client per process (stdio), where the process
+   * signals already name the client.
+   */
+  connectionKey?: string;
 }
 
 /**
@@ -81,6 +93,8 @@ export function getDefaultProcessSignals(): ProcessSignals {
  *
  * Hash inputs (canonical order, tab-separated):
  *   hostname (raw or hashed per config) \t username \t pid \t startTimeMs
+ * or, when `connectionKey` is set (mt#5446):
+ *   hostname (raw or hashed per config) \t username \t conn=<connectionKey>
  *
  * Returns 16 lowercase hex characters (first 64 bits of SHA-256).
  */
@@ -90,12 +104,11 @@ export function buildLayer1HashId(signals: ProcessSignals, config: Layer1Config 
       ? createHash("sha256").update(signals.hostname).digest("hex").slice(0, 16)
       : signals.hostname;
 
-  const canonical = [
-    hostnameComponent,
-    signals.username,
-    String(signals.pid),
-    String(signals.startTimeMs),
-  ].join("\t");
+  const canonical = (
+    signals.connectionKey !== undefined
+      ? [hostnameComponent, signals.username, `conn=${signals.connectionKey}`]
+      : [hostnameComponent, signals.username, String(signals.pid), String(signals.startTimeMs)]
+  ).join("\t");
 
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }
