@@ -32,7 +32,11 @@ import {
   type DeploymentWaitResult,
   assessBuildIdentityForPlatform,
   gitCommitContains,
+  type BuildIdentityAssessment,
+  type CommitContainmentCheck,
+  type DeploymentPlatformAdapter,
   type LogLine,
+  type WaitForLatestOptions,
 } from "@minsky/domain/deployment";
 // Side-effect import registers built-in adapters with the registry.
 import "@minsky/domain/deployment";
@@ -393,6 +397,54 @@ export function makeDeployBuildObserver(
   };
 }
 
+/**
+ * Can the caller of `deployment.wait-for-latest` wait out the restart of a
+ * local service?
+ *
+ * Only a CLI run can: it is its own process, which no service restart ends.
+ * Every other interface is hosted by a long-lived server (the MCP daemon),
+ * which is itself a self-restarting local service. Its restart waits for the
+ * calls in flight and then cuts them off, so a wait held open there delays the
+ * restart it is waiting for, or is cut off by the daemon's own restart for the
+ * same merge. An unknown or missing interface is treated like MCP: answering
+ * at once is always safe, waiting is not.
+ */
+export function callerOutlivesLocalRestart(interfaceName: string | undefined): boolean {
+  return interfaceName === "cli";
+}
+
+/**
+ * One `deployment.wait-for-latest` invocation: wait for the deployment, then
+ * judge whether it is the caller's change.
+ *
+ * mt#4583: the status answers "did a deploy finish?"; the identity answers
+ * "was it MINE?". mt#5327: a local target runs whatever the checkout held at
+ * start-up, so a LATER commit that contains the merge is the merge deployed.
+ *
+ * `contains` must be the SAME check the adapter used while waiting (the local
+ * adapter's default is `gitCommitContains`, which is what the command passes).
+ * That check remembers a positive answer, so when the adapter has already shown
+ * that the running commit contains the expected one, this second ask is
+ * answered from that result: it runs no git, takes no time beyond the wait's
+ * own bound, and cannot report "indeterminate" for a deployment the wait just
+ * confirmed.
+ */
+export async function waitForLatestAndAssess(
+  adapter: Pick<DeploymentPlatformAdapter, "waitForLatestDeployment">,
+  platform: string,
+  options: WaitForLatestOptions,
+  contains: CommitContainmentCheck
+): Promise<{ result: DeploymentRecord; identity: BuildIdentityAssessment }> {
+  const result = await adapter.waitForLatestDeployment(options);
+  const identity = await assessBuildIdentityForPlatform(
+    platform,
+    result,
+    options.expectCommitSha,
+    contains
+  );
+  return { result, identity };
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -406,7 +458,9 @@ export function registerDeploymentCommands(): void {
       description:
         "Block until the latest deployment for the configured service reaches a terminal state " +
         "(SUCCESS/FAILED/CANCELLED/CRASHED). Returns the final deployment record. " +
-        "Platform-neutral; routes to the platform declared in services/<svc>/deploy.config.ts.",
+        "Platform-neutral; routes to the platform declared in services/<svc>/deploy.config.ts. " +
+        "For a local service that restarts itself, only a CLI run waits for the restart; over " +
+        "MCP the call answers at once and its error says when to check again.",
       requiresSetup: false,
       parameters: deploymentWaitParams,
       execute: async (params, ctx): Promise<DeploymentWaitResult> => {
@@ -421,29 +475,26 @@ export function registerDeploymentCommands(): void {
           platform: config.platform,
         });
         const expectCommitSha = params.expectCommitSha as string | undefined;
-        const result = await adapter.waitForLatestDeployment({
-          timeoutSeconds: params.timeoutSeconds as number,
-          pollIntervalSeconds: params.pollIntervalSeconds as number,
-          notBefore: params.notBefore as string | undefined,
-          // mt#5327: enforced by adapters that cannot replace a deployment by
-          // waiting (local); ignored by platform adapters.
-          expectCommitSha,
-          onStatusObserved: makeDeployBuildObserver(ctx?.container, service),
-          // mt#1576: keeps the MCP transport from reading this wait as idle.
-          // Separate from the observer above, which fires only once a
-          // deployment is being tracked — see WaitForLatestOptions.onProgress.
-          onProgress: ctx?.onProgress,
-        });
-
-        // mt#4583: the status answers "did a deploy finish?"; this answers
-        // "was it MINE?". Logged alongside the status so an operator reading
-        // service logs sees both, not just the half that always looks fine.
-        // mt#5327: a local target runs whatever the checkout held at start-up,
-        // so a LATER commit that contains the merge is the merge deployed.
-        const identity = await assessBuildIdentityForPlatform(
+        const { result, identity } = await waitForLatestAndAssess(
+          adapter,
           config.platform,
-          result,
-          expectCommitSha,
+          {
+            timeoutSeconds: params.timeoutSeconds as number,
+            pollIntervalSeconds: params.pollIntervalSeconds as number,
+            notBefore: params.notBefore as string | undefined,
+            // mt#5327: enforced by adapters that cannot replace a deployment by
+            // waiting (local); ignored by platform adapters.
+            expectCommitSha,
+            // A CLI run is its own process, so it can wait out a local service's
+            // self-restart. An MCP call is hosted by the daemon, which may itself
+            // restart for the same merge and cut the call off; it never waits.
+            callerOutlivesRestart: callerOutlivesLocalRestart(ctx?.interface),
+            onStatusObserved: makeDeployBuildObserver(ctx?.container, service),
+            // mt#1576: keeps the MCP transport from reading this wait as idle.
+            // Separate from the observer above, which fires only once a
+            // deployment is being tracked — see WaitForLatestOptions.onProgress.
+            onProgress: ctx?.onProgress,
+          },
           gitCommitContains
         );
         log.info("deployment.wait-for-latest: complete", {

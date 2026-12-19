@@ -7,6 +7,7 @@ import {
   LocalRestartRequiredError,
   LocalSchemaNotCurrentError,
   type HealthFetcher,
+  localRestartRemedy,
 } from "./adapter";
 
 const START_COMMAND = "bun scripts/local-start.ts";
@@ -261,4 +262,68 @@ test("getDeploymentLogs says where a local deployment's output goes", async () =
   await expect(adapter.getDeploymentLogs("local:x", "deploy")).rejects.toThrow(
     "keeps no log store"
   );
+});
+
+describe("a local service that restarts itself", () => {
+  const SELF_RESTART = {
+    how: "it checks the checkout once a minute and exits when idle; the tray respawns it",
+    expectWithinSeconds: 120,
+  };
+  const SELF_RESTARTING: LocalTargetConfig = {
+    ...CONFIG,
+    local: { ...CONFIG.local, selfRestart: SELF_RESTART },
+  };
+
+  async function staleError(config: LocalTargetConfig): Promise<LocalRestartRequiredError> {
+    const adapter = new LocalDeploymentAdapter(
+      config,
+      healthy({ commit: SHA, startedAt: STARTED }),
+      NOW
+    );
+    const err = await adapter
+      .waitForLatestDeployment({ notBefore: "2026-12-17T16:48:04Z" })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LocalRestartRequiredError);
+    return err as LocalRestartRequiredError;
+  }
+
+  test("is told to update the checkout and check again, and not to ask the operator", async () => {
+    const err = await staleError(SELF_RESTARTING);
+    expect(err.message).toContain("so it is not running this change.");
+    expect(err.message).toContain(
+      `This service restarts itself once the checkout that holds \`${WORKING_DIRECTORY}\` contains the change: ${SELF_RESTART.how}.`
+    );
+    expect(err.message).toContain("run this check again in about 120 seconds");
+    expect(err.message).toContain("Do not ask the operator to restart it.");
+    expect(err.message).toContain(
+      "If it has still not restarted 10 minutes after its checkout was updated, the change did not " +
+        `touch what triggers its restart or the restart failed; \`${START_COMMAND}\` forces one.`
+    );
+    expect(err.message).not.toContain("waiting will not help");
+    expect(err.selfRestart).toEqual(SELF_RESTART);
+  });
+
+  test("the message is one line, because the CLI prints only the first", async () => {
+    const err = await staleError(SELF_RESTARTING);
+    expect(err.message).not.toContain("\n");
+  });
+
+  test("a service that does not declare it keeps the restart instruction unchanged", async () => {
+    const err = await staleError(CONFIG);
+    expect(err.message).toContain(
+      "A merge does not reach a local deployment by itself, so waiting will not help: " +
+        `update the checkout that holds \`${WORKING_DIRECTORY}\`, then restart it with \`${START_COMMAND}\`.`
+    );
+    expect(err.message).not.toContain("restarts itself");
+    expect(err.selfRestart).toBeUndefined();
+  });
+
+  test("the overdue threshold is five times the expected delay, in whole minutes", () => {
+    const remedy = (expectWithinSeconds: number) =>
+      localRestartRemedy("cmd", "dir", { how: "h", expectWithinSeconds });
+    expect(remedy(60)).toContain("still not restarted 5 minutes after");
+    expect(remedy(90)).toContain("still not restarted 8 minutes after");
+    expect(remedy(1)).toContain("still not restarted 1 minutes after");
+    expect(remedy(60)).toContain("`cmd` forces one.");
+  });
 });

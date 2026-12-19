@@ -1,0 +1,95 @@
+{
+  "task": "instance_ansible__ansible-b748edea457a4576847a10275678127895d2f02f-v1055803c3a812189a1133297f7f5468579283f86",
+  "status": "rejected",
+  "reasons": [
+    "nop and oracle executed different test sets"
+  ],
+  "checked_at": "2026-12-19T18:56:30+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 0,
+    "negative_control": "lib/ansible/preflight_control.py:1: SyntaxError: invalid syntax",
+    "public_unchanged": {
+      "exit": 0,
+      "executed": 41,
+      "failing_files": []
+    },
+    "public_reference_original": {
+      "exit": 1,
+      "executed": 41,
+      "failing_files": [
+        "test/units/galaxy/test_api.py"
+      ]
+    },
+    "public_reference_updated": {
+      "exit": 0,
+      "executed": 41,
+      "failing_files": []
+    },
+    "reference_original_diagnostics": "",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [],
+    "obsolete_test_files_runtime": [
+      "test/units/galaxy/test_api.py"
+    ]
+  },
+  "repository": "ansible",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_ansible__ansible-b748edea457a4576847a10275678127895d2f02f-v1055803c3a812189a1133297f7f5468579283f86",
+  "language": "python",
+  "roots": [
+    "lib",
+    "test"
+  ],
+  "editable": [
+    "lib"
+  ],
+  "public_tests": [
+    "test/units/galaxy/test_api.py"
+  ],
+  "hidden_tests": [
+    "test/integration/targets/ansible-galaxy-collection/vars/main.yml",
+    "test/integration/targets/uri/files/formdata.txt",
+    "test/units/module_utils/urls/fixtures/multipart.txt",
+    "test/units/module_utils/urls/test_prepare_multipart.py"
+  ],
+  "check": [
+    "python",
+    "-c",
+    "import pathlib,sys\nbad=0\nfor p in sorted(pathlib.Path('lib').rglob('*.py')):\n    try: compile(p.read_bytes(),str(p),'exec')\n    except (SyntaxError,ValueError) as e: bad=1; print(f'{p}:{getattr(e,\"lineno\",0)}: {type(e).__name__}: {getattr(e,\"msg\",e)}')\nsys.exit(bad)\n"
+  ],
+  "lint": [
+    "python",
+    "-m",
+    "py_compile"
+  ],
+  "test": [
+    "python",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-rfE",
+    "-q",
+    "--tb=short"
+  ],
+  "runner": "pytest",
+  "mounts": [],
+  "env": {
+    "CI": "true",
+    "PYTHONPATH": "/app/lib:/app/test/lib",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "compose": [],
+  "hook_typecheck": false,
+  "control": [
+    "lib/ansible/preflight_control.py",
+    "def preflight_control(:\n",
+    "SyntaxError"
+  ],
+  "revision": "08da8f49b83adec1427abb350d734e6c0569410e",
+  "baseline": "",
+  "assets": [
+    "changelogs/fragments"
+  ]
+}

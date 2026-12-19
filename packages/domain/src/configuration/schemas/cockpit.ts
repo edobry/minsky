@@ -102,6 +102,33 @@ export const cockpitConfigSchema = z
         mcpServers: z.array(z.string().min(1)).default(["minsky", "github"]),
       })
       .optional(),
+
+    /**
+     * The Android Trusted Web Activity that opens `minsky://` links in this
+     * cockpit (mt#5429, `cockpit-android/`). When BOTH fields are set the
+     * daemon serves `GET /.well-known/assetlinks.json` declaring that app as
+     * allowed to show this origin full-screen; Chrome fetches that file from
+     * the phone and, if it does not match the APK's signing certificate,
+     * opens the page with browser controls visible instead.
+     *
+     * Unset (the default) means the route answers 404 — a cockpit that has
+     * not been paired with an APK declares nothing.
+     *
+     * Overrides: `MINSKY_COCKPIT_ANDROID_PACKAGE`,
+     * `MINSKY_COCKPIT_ANDROID_CERT_SHA256` (comma-separated).
+     */
+    androidApp: z
+      .strictObject({
+        /** Application id of the APK, e.g. `dev.minsky.cockpit`. */
+        packageName: z.string().min(1).optional(),
+        /**
+         * SHA-256 fingerprints of the APK signing certificate(s), in the
+         * colon-separated hex form `keytool -list -v` prints. More than one
+         * is allowed so a debug and a release key can both be paired.
+         */
+        sha256CertFingerprints: z.array(z.string().min(1)).default([]),
+      })
+      .optional(),
   })
   .optional();
 

@@ -326,6 +326,45 @@ Deliberately a pointer and not a copy: none of those variables are listed here t
 adding one would create a second, partial home for the set and leave a reader unable to tell
 whether an absent variable is undocumented or nonexistent.
 
+## Entity Links in Tool Results
+
+The tools that name a task, ask, memory, workspace or changeset (`refs.status`, `tasks.get` /
+`tasks.list`, `asks.get` / `asks.list`, and the `changeset` reads) can return a `link` per row: an
+http(s) URL that opens the entity. It exists for chat surfaces that reach Minsky through an MCP
+connector. Such a surface has no display hook to turn a bare task id into a link, accepts only http(s)
+link targets, and its agent may only pass on a link a tool returned.
+
+```yaml
+mcp:
+  entityLinks:
+    # Origin where your devices reach the cockpit, e.g. a `tailscale serve` address.
+    # link = <cockpitUrl> + the cockpit's own path for the entity.
+    cockpitUrl: "http://my-node.tail1234.ts.net:3737"
+
+    # Origin that serves the `/r/<type>/<id>` bridge route, e.g. a hosted MCP server.
+    # link = <bridgeUrl>/r/<type>/<id>, which hands off to `minsky://<type>/<id>`.
+    bridgeUrl: "https://mcp.example.com"
+```
+
+- Both keys are optional. With neither set, results carry no `link` and are unchanged.
+- `cockpitUrl` wins when both are set. The cockpit page opens on any device that can reach that
+  origin, including one with no `minsky://` handler (a phone); the bridge page can only hand off
+  to that handler.
+- The value is machine scope: it is an address of this machine's services. Set it in user config
+  (`minsky config set mcp.entityLinks.cockpitUrl <origin>`) or `.minsky/config.local.yaml`, not in
+  the committed project file.
+- If the origin is a `tailscale serve` name, it must also be listed in `cockpit.allowedHosts`
+  (below), or the cockpit answers 403 for it. Through such a name the cockpit is read-only: it
+  withholds its mutation cookie from off-box hosts.
+- A base must be an absolute `http:` or `https:` URL with no username, password, query or
+  fragment. Anything else, an empty value included, yields no link and does not fail
+  configuration load. A link therefore never carries a credential.
+- A changeset read with an explicit `repo` links by the qualified `owner/repo#N` id, because a
+  bare PR number in a link means the default project's PR. When the named repository cannot be
+  expressed that way, those rows carry no link.
+- A running process reads configuration at start. The local MCP daemon picks a new value up the
+  next time it restarts.
+
 ## Cockpit Configuration
 
 The cockpit daemon binds to loopback (`127.0.0.1`) and enforces a Host-header allowlist as a
@@ -376,6 +415,36 @@ cockpit:
   address (see `src/cockpit/auth.ts`'s `cookieBootstrapMiddleware`/`buildOffBoxHostSet`) — a
   request via the standard loopback aliases is unaffected and keeps minting the cookie as before.
 - Per the precedence order above, environment variables override the config-file value.
+
+### Pairing the Android app
+
+`cockpit.androidApp` pairs this Cockpit with the Android app in `cockpit-android/`, which opens
+`minsky://` links on a phone. When both fields are set, the daemon serves
+`GET /.well-known/assetlinks.json` naming that app and its signing certificate. Chrome on the
+phone reads that file to decide whether the app may show the Cockpit full-screen; without a
+match it opens the page in a browser tab with its address bar showing.
+
+```yaml
+cockpit:
+  androidApp:
+    packageName: "dev.minsky.cockpit"
+    sha256CertFingerprints:
+      - "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5"
+```
+
+- `cockpit.androidApp.packageName` — the app's application id. Environment override:
+  `MINSKY_COCKPIT_ANDROID_PACKAGE`.
+- `cockpit.androidApp.sha256CertFingerprints` — SHA-256 fingerprints of the signing
+  certificate(s), colon-separated or bare hex. List more than one to pair a debug and a release
+  key at once. Environment override: `MINSKY_COCKPIT_ANDROID_CERT_SHA256` (comma-separated).
+- Unset, or only half set, the route answers 404. A half-set or malformed value also logs a
+  warning at startup naming what is wrong.
+- The route is served without authentication, including on the passkey-gated public
+  deployment: Chrome fetches it with no credentials. It reveals only the package name and
+  certificate fingerprint, both of which anyone holding the APK can already read.
+- Read once at startup, like the rest of this section. Restart the daemon after changing it.
+
+Building, signing and installing the app: `cockpit-android/README.md`.
 
 ## Deployment Configuration
 

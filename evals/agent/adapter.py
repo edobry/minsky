@@ -11,14 +11,21 @@ def prepare(d):
     git(d,'init','-q')
     git(d,'add','-f','.')
     git(d,'-c','user.name=Pilot','-c','user.email=pilot@localhost','commit','-qm','Source snapshot')
-def make_patch(d):
+def make_patch(d,allowed=None):
+    """The submission: staged production edits, without test, tool or configuration paths. ALLOWED, when given,
+    is the task profile's editable and asset roots (mt#5461); any other path is dropped as well, so the grader
+    receives exactly the edits the development bridge synced and the profile permits."""
     git(d,'add','-A','--','.')
     paths=git(d,'diff','--cached','HEAD','--name-only','-z','--no-renames').decode().strip('\0').split('\0')
     ignored=re.compile(r'(^|/)(\.claude|\.codex|\.agents|\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\.md$|\.(test|spec)\.',re.I)
     prod=[p for p in paths if p and p != '.pilot-started' and not (os.getenv('HARBOR_DEV')=='1' and (p=='dev' or p.startswith('.bench/'))) and not ignored.search(p)]
+    if allowed is not None:prod=[p for p in prod if '..' not in Path(p).parts and any(p.startswith(r.rstrip('/')+'/') for r in allowed)]
     if any((d/p).is_symlink() for p in prod):raise ValueError('Unexpected symlink in proposed edit')
     if not prod:return b''
-    return git(d,'diff','--binary','--cached','--no-renames','HEAD','--',*prod)
+    # Literal pathspecs (mt#5461): a permitted name such as 'src/foo*.ts' must not match a rejected 'src/foo.test.ts'.
+    if sorted(git(d,'--literal-pathspecs','diff','--cached','HEAD','--name-only','-z','--no-renames','--',*prod).decode().strip('\0').split('\0'))!=sorted(prod):
+        raise ValueError('Proposed edit paths changed while building the patch')
+    return git(d,'--literal-pathspecs','diff','--binary','--cached','--no-renames','HEAD','--',*prod)
 def validate(arm,row):
     if arm=='minsky' and (row['hooks']<1 or row['mcp_tools']<1):raise ValueError('Minsky was inactive')
     if arm=='stock' and (row['hooks'] or row['mcp_tools']):raise ValueError('Contaminated baseline')
@@ -32,10 +39,14 @@ def record_usage(context,row):
 
 def child_environment(task=None,model=None,effort=None,base=None,trial=None):
     """The client's environment. HARBOR_DEV_TASK names the task whose development container it gets;
-    HARBOR_DEV_TRIAL names the trial's compose project, so that container is charged with its grader (mt#5445)."""
+    HARBOR_DEV_TRIAL names the trial's compose project, so that container is charged with its grader (mt#5445);
+    HARBOR_DEV_PROTOCOL names the development prompt protocol the client records and fingerprints (mt#5470)."""
     env=dict(os.environ if base is None else base)
+    env.pop('HARBOR_DEV_PROTOCOL',None)  # only this checkout's prompt decides the protocol (mt#5470)
     if env.get('HARBOR_DEV')=='1':
+        from agent.development import PROTOCOL
         env['HARBOR_DEV_TASK']=task
+        env['HARBOR_DEV_PROTOCOL']=PROTOCOL
         if trial:env['HARBOR_DEV_TRIAL']=trial
     if model:env['HARBOR_MODEL']=model
     if effort:env['HARBOR_EFFORT']=effort
@@ -98,6 +109,17 @@ def unsubmitted(row,level,log,cancelled):
     return row
 
 
+def task_prompt(instruction,dev_profile=None):
+    """What every arm and provider is sent: the task's own instruction, then the harness's. DEV_PROFILE
+    (development mode) swaps in the development instructions, which name no grading test (mt#5470)."""
+    prompt=instruction.replace('the `/app` directory','the current directory')+"""
+
+Use only the current disposable source checkout. Work independently and edit production sources only. No network, outside files, git history, commits, installations, delegation, or external state changes. The dependency environment and tests are held by the evaluator. Review the source and your edits, then stop. Do not ask for input."""
+    if dev_profile is not None:
+        from agent import development
+        prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
+    return prompt
+
 def trial_name(environment):
     """The compose project Harbor runs this trial's task container under, or None outside Docker."""
     sid=getattr(environment,'session_id',None)
@@ -130,14 +152,13 @@ class MacAgent(BaseAgent):
             with tarfile.open(root/'src.tar') as tar:
                 tar.extractall(d,filter='data')
             await asyncio.to_thread(prepare,d)
-            prompt=instruction.replace('the `/app` directory','the current directory')+"""
-
-Use only the current disposable source checkout. Work independently and edit production sources only. No network, outside files, git history, commits, installations, delegation, or external state changes. The dependency environment and tests are held by the evaluator. Review the source and your edits, then stop. Do not ask for input."""
+            allowed=dev_profile=None
             if os.getenv("HARBOR_DEV")=="1":
-                from agent import profile as profiles, development
+                from agent import profile as profiles
                 dev_profile=profiles.load(task)
                 if result.stdout.strip().splitlines()[0]!=dev_profile.revision:raise RuntimeError("Mismatched development checkout")
-                prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
+                allowed=[*dev_profile.editable,*dev_profile.assets]
+            prompt=task_prompt(instruction,dev_profile)
             base=log/'session'
             revision=result.stdout.strip()
             def settle(row,cancelled):
@@ -182,7 +203,7 @@ Use only the current disposable source checkout. Work independently and edit pro
             except ValueError:
                 settle(row,False)
                 raise
-            patch=await asyncio.to_thread(make_patch,d)
+            patch=await asyncio.to_thread(make_patch,d,allowed)
             (log/'model.patch').write_bytes(patch)
             # An empty patch is a finished session that changed nothing: a scored failure on the unchanged checkout,
             # like every unchanged control. A non-empty one counts as submitted only once it has replayed.

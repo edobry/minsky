@@ -156,6 +156,11 @@ export const environmentMappings = {
   // configuration tree, the same way it reads `cockpit.port`. Needs the `csv`
   // conversion registered below — `cockpit.allowedHosts` is the precedent.
   MINSKY_COCKPIT_DRIVEN_SESSION_MCP_SERVERS: "cockpit.drivenSession.mcpServers",
+  // mt#5429: the Android TWA paired with this cockpit, published as
+  // /.well-known/assetlinks.json. The fingerprint list needs the `csv`
+  // conversion registered below.
+  MINSKY_COCKPIT_ANDROID_PACKAGE: "cockpit.androidApp.packageName",
+  MINSKY_COCKPIT_ANDROID_CERT_SHA256: "cockpit.androidApp.sha256CertFingerprints",
 
   // OAuth configuration
   MINSKY_OAUTH_SIGNING_KEY: "oauth.signingKey",
@@ -745,6 +750,8 @@ const fieldTypes: Record<string, keyof typeof typeConverters> = {
   // `cockpit.port` comment below describes: without this entry the env layer
   // hands the schema a raw STRING and `z.array(z.string())` rejects it.
   "cockpit.drivenSession.mcpServers": "csv",
+  // mt#5429 — same reason as the entry above.
+  "cockpit.androidApp.sha256CertFingerprints": "csv",
   // mt#3988: without this entry the env layer hands the schema the raw STRING
   // and `cockpit.port`'s `z.number()` rejects it, so setting
   // MINSKY_COCKPIT_PORT crashes config resolution instead of overriding the

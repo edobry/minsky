@@ -180,6 +180,20 @@ export interface WaitForLatestOptions {
    * (see `notBefore` above).
    */
   expectCommitSha?: string;
+  /**
+   * True when the caller is a process that a restart of the checked service
+   * cannot end, so it may wait a restart out. The CLI sets it. A long-lived
+   * server hosting the call (the MCP daemon) must leave it unset: that daemon
+   * is itself a self-restarting local service, its restart waits for the calls
+   * in flight and then cuts them off, so a wait held open inside it either
+   * delays the restart it is waiting for or is cut off by the daemon's own
+   * restart for the same merge.
+   *
+   * Read by the local adapter only, for a service that declares
+   * `local.selfRestart`. Platform adapters ignore it: their deployments are
+   * replaced by the platform, whoever is waiting.
+   */
+  callerOutlivesRestart?: boolean;
 }
 
 /**

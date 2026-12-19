@@ -111,6 +111,7 @@ import { createConversationShareRoutes } from "./conversation-shares";
 import { createLazyDrizzleShareStore } from "./conversation-shares-store";
 import { assertScrubGate } from "@minsky/domain/transcripts/gource-exporter";
 import { cspMiddleware } from "./csp";
+import { mountAssetLinksRoute, type AndroidAppConfig } from "./routes/asset-links";
 import { getConfiguration } from "@minsky/domain/configuration/index";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -151,6 +152,23 @@ function resolveExtraAllowedHosts(override?: readonly string[]): string[] {
       error: getLoggableErrorSummary(err),
     });
     return [];
+  }
+}
+
+/**
+ * Resolve `cockpit.androidApp` (mt#5429). Same fail-open-to-restrictive
+ * posture as `resolveExtraAllowedHosts`: unreadable config means no paired
+ * app, so the asset-links route answers 404 and the daemon still boots.
+ */
+function resolveAndroidApp(override?: AndroidAppConfig | null): AndroidAppConfig | undefined {
+  if (override !== undefined) return override ?? undefined;
+  try {
+    return getConfiguration().cockpit?.androidApp;
+  } catch (err) {
+    log.warn("[cockpit] could not read cockpit.androidApp config; no Android app paired", {
+      error: getLoggableErrorSummary(err),
+    });
+    return undefined;
   }
 }
 
@@ -238,6 +256,12 @@ export interface CockpitServerOptions {
    * without writing a real config file. Never set in production.
    */
   extraAllowedHosts?: readonly string[];
+  /**
+   * Test-only override for `cockpit.androidApp` (mt#5429), the paired Android
+   * TWA published at `/.well-known/assetlinks.json`. `null` means "explicitly
+   * none"; absent reads config. Never set in production.
+   */
+  androidApp?: AndroidAppConfig | null;
   /**
    * Set ONLY by `services/cockpit/src/server.ts`, the Railway-deployed
    * entrypoint — a separate consumer of this shared factory that binds
@@ -442,6 +466,15 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // ./auth.ts.
     app.use(mutationAuthMiddleware(cockpitToken));
   }
+
+  // Digital Asset Links for the Android TWA (mt#5429). Registered BEFORE the
+  // passkey gate below: Chrome fetches it without credentials, so it must
+  // answer on a gated deployment too. It discloses only the paired app's
+  // package name and certificate fingerprint, both of which ship inside the
+  // APK anyway.
+  mountAssetLinksRoute(app, resolveAndroidApp(opts.androidApp), (reason) => {
+    log.warn(`[cockpit] /.well-known/assetlinks.json disabled: ${reason}`);
+  });
 
   if (opts.isPublicDeployment) {
     // Passkey gate for the publicly-reachable deployment (mt#4023).

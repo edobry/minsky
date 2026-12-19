@@ -12,8 +12,10 @@
 export {
   defineDeployment,
   isPlatformName,
+  selfRestartOverdueMinutes,
   type DeploymentConfig,
   type LocalDeploymentConfig,
+  type LocalSelfRestart,
   type LocalTargetConfig,
   type PlatformName,
   type RailwayDeploymentConfig,

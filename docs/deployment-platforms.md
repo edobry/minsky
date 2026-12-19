@@ -366,6 +366,9 @@ export default defineDeployment({
     workingDirectory: "services/reviewer",
     port: 3000,
     publicUrl: "https://<node>.ts.net",
+    // The reviewer restarts itself once the checkout holds new code, so
+    // tools say "update the checkout and check again", not "restart it".
+    selfRestart: { how: "...", expectWithinSeconds: 120 },
   },
   // Optional and unread while platform is "local": kept so moving back to
   // Railway is a change of `platform` alone.
@@ -388,13 +391,65 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
 
 - `deployment_status` reads the health endpoint. An unreachable or non-200
   instance is `CRASHED`.
-- `deployment_wait-for-latest` does not poll. A merge does not reach a local
-  process until its checkout is updated, so waiting cannot change the answer.
-  (The MCP daemon restarts itself once its checkout moves and a server source
-  file changed; the reviewer must be restarted by hand.) The call fails at once, naming
-  the restart command and directory, when the instance started before
+- `deployment_wait-for-latest` treats an instance that started before
   `notBefore`, does not report its start time, or cannot be shown to contain
-  `expectCommitSha`.
+  `expectCommitSha` as not running the change. Whether it then waits depends on
+  who is asking, because a wait can only see a restart through if the process
+  doing the waiting outlives it:
+
+  - From the CLI (`minsky deployment wait-for-latest`), for a service that
+    declares `local.selfRestart`, it polls the health endpoint until an
+    instance running the change answers. The wait lasts at most the smaller of
+    `timeoutSeconds` and the service's `expectWithinSeconds`, measured as
+    elapsed time from before the first health read: sleeps, health reads and
+    the judging of each answer all count, no read is given more time than is
+    left, and an answer that arrives, or is judged current, only after the
+    bound is not counted. In the last 2 seconds it reads every half second, so
+    an instance that comes up just before the bound is still seen. An answer
+    cut short by the bound itself is inconclusive and does not change what was
+    last observed. An instance that is unreachable is expected, on the first read
+    as much as on a later one, since it may be between its old process and
+    its new one. When the time is up and a reachable instance still does not
+    run the change, the call fails with the message described below. If the
+    instance is unreachable at that point, its `CRASHED` record is returned.
+  - Over MCP it never polls and answers at once. The MCP daemon hosts the
+    call, and the daemon is itself a self-restarting local service: its
+    restart waits for the calls in flight and cuts them off after 30 seconds.
+    A poll for the daemon's own restart would hold that restart back and then
+    be cut off with it. A poll for another service could be cut off by the
+    daemon's own restart for the same merge. So the caller checks again after
+    the declared delay, as the error says.
+  - When the instance that answered is the very process running the check
+    (the MCP daemon checking `minsky-mcp`; the daemon reports its `pid` on its
+    health endpoint for this), the error says which step is missing. If the
+    daemon's checkout does not contain `expectCommitSha`, the checkout is
+    behind and no restart can bring the change until it is updated. If it
+    does, the restart follows the call.
+  - A service that does not declare `local.selfRestart` is never polled.
+
+  What the error asks for depends on whether the service declares
+  `local.selfRestart`:
+
+  - Both current local services declare it, because each restarts itself once
+    its checkout holds new code. The MCP daemon exits on a tool call after its
+    checkout's HEAD moved and a server source file changed. The reviewer checks
+    its checkout once a minute and, when the new commits touch its deploy
+    surface, exits as soon as no review is in flight. The tray app respawns
+    either one. For these the error says to update the checkout if it is behind
+    and to run the check again after the declared delay, and says not to ask
+    the operator for a restart.
+  - The two triggers differ in reach. The reviewer's is the same predicate
+    that decides a merge must be verified against the reviewer
+    (`findAffectedServices`), plus any workspace package source, so every
+    merge verified against it also restarts it. The MCP daemon's covers `src/`
+    and `packages/*/src/` only, so a merge verified against it that touches
+    nothing there (a manifest-only change, for example) does not restart it.
+    For that case, and for a restart that failed, the error says what a
+    service that has still not restarted after five times its declared delay
+    means, and names the command that forces a restart.
+  - A local service that does not declare it is replaced only when someone
+    restarts it, so the error names the restart command and directory.
+
 - `expectCommitSha` is judged by containment: a process started after later
   merges still runs the expected commit, so a running commit that contains it
   is `confirmed`. One that does not contain it means the checkout was not

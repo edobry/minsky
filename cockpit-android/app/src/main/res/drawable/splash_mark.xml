@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Minsky mark (assets/icon/minsky-icon.svg), shown on the launch splash
+     while the Cockpit loads. Same path data and fill as the SVG. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="128dp"
+    android:height="128dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <path
+        android:fillColor="#00BFD8"
+        android:fillType="evenOdd"
+        android:pathData="M 155,445 C 30,360 16,105 256,22 C 496,105 482,360 357,445 C 362,410 387,300 360,200 Q 345,268 256,350 Q 167,268 152,200 C 125,300 150,410 155,445 Z M 256,71 Q 391,175 256,279 Q 121,175 256,71 Z M 225,175 a 31,31 0 1,0 62,0 a 31,31 0 1,0 -62,0 Z" />
+</vector>

@@ -1,7 +1,7 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, ROOT, host, dev_memory_mb
+from agent.profile import Profile, ROOT, host, dev_memory_mb, synced
 from agent import capacity
 
 # The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
@@ -62,7 +62,17 @@ def executed_tests(profile:Profile, out):
     if profile.runner=='mocha':
         m=re.search(r'"stats"\s*:\s*\{[^}]*"tests"\s*:\s*(\d+)',out)
         return int(m.group(1)) if m else None
+    if profile.runner=='pytest':
+        counts=pytest_counts(out)
+        return sum(counts.values()) if counts else None
     raise ValueError(profile.runner)
+
+def pytest_counts(out):
+    """Outcome counts from pytest's final summary line ('2 failed, 10 passed, 1 skipped in 3.1s'), or {}."""
+    lines=[l for l in out.splitlines() if re.search(r'\bin [\d.]+s\b',l) and re.search(r'\d+ (passed|failed|errors?|skipped|xfailed|xpassed)\b',l)]
+    if not lines: return {}
+    found=re.findall(r'(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)\b',lines[-1])
+    return {('error' if k.startswith('error') else k):int(n) for n,k in found}
 
 @contextlib.contextmanager
 def instance(profile:Profile, revision=None, memory=None, trial=None):
@@ -80,6 +90,8 @@ def instance(profile:Profile, revision=None, memory=None, trial=None):
     # mt#5445: admit the container only if its limit fits beside what Docker already holds, so parallel
     # trials (and any other process starting development containers) cannot overcommit the VM.
     labels=['--label',capacity.LABEL]+(['--label',f'{capacity.TRIAL_LABEL}={trial}'] if trial else [])
+    if capacity.current_reservation():   # mt#5469: started under a reservation, so charged to it, not beside it
+        labels+=['--label',f'{capacity.RESERVATION_LABEL}={capacity.current_reservation()}']
     with capacity.admitted(memory,capacity.admission_lock_path(),trial=trial):
         # No --rm: if the OOM killer takes the whole container, its exit state must survive for Bridge.cgroup to read.
         cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True,timeout=120).strip()
@@ -122,9 +134,10 @@ class Bridge:
             print(json.dumps(dict(task=self.profile.task,via=via,args=args,files=files,seconds=round(time.monotonic()-start,3),raw_rc=p.returncode,rc=rc,raw=p.stdout[:9000],memory=memory,crash=crash)),file=f)
 
     def sync(self):
-        roots=tuple(r+'/' for r in self.profile.roots)
+        sync_roots=synced(self.profile)
+        roots=tuple(r+'/' for r in sync_roots)
         def git(*args):
-            return set(filter(None,sp.check_output(['git','-c','core.fsmonitor=false',*args,'--',*self.profile.roots],cwd=self.d).decode().split('\0')))
+            return set(filter(None,sp.check_output(['git','-c','core.fsmonitor=false',*args,'--',*sync_roots],cwd=self.d).decode().split('\0')))
         changed=git('diff','--no-renames','--name-only','-z','HEAD')|git('ls-files','-oz','--exclude-standard')
         paths=changed|self.previous
         if paths:
@@ -133,7 +146,7 @@ class Bridge:
             with tarfile.open(fileobj=buf,mode='w') as arc:
                 for name in sorted(paths):
                     src=self.d/name
-                    if src.resolve()!=src or not name.startswith(roots): raise ValueError('Unsafe source path')
+                    if src.resolve()!=src or '..' in Path(name).parts or not name.startswith(roots): raise ValueError('Unsafe source path')
                     if src.is_file():arc.add(src,arcname=name,recursive=False)
                     elif not src.exists():missing.append(name)
                     else:raise ValueError('Unexpected directory')
@@ -217,14 +230,22 @@ class Bridge:
             self.end.set()
             runner.join(310)
 
+# The development prompt's protocol (mt#5470), recorded on every development trial and in its harness
+# fingerprint. 'unguided-1' names no test file: the agent chooses which tests to run from the public
+# checkout and the issue. Development trials recorded without a protocol ran the earlier guided prompt,
+# which told the agent to run the existing test files the private grading patch modifies.
+PROTOCOL='unguided-1'
+
 def prompt(profile:Profile):
-    """Development instructions given to every arm for this task."""
-    tests=' and '.join('./dev test '+t for t in profile.public_tests)
-    check={'typescript':'project TypeScript','javascript':'ESLint over the editable sources'}[profile.language]
+    """Development instructions given to every arm for this task. Nothing in them derives from the grading
+    patch: profile.public_tests stays a private preflight control and is never shown to the agent."""
+    check={'typescript':'project TypeScript','javascript':'ESLint over the editable sources',
+           'python':'a Python syntax check over the editable sources'}[profile.language]
+    dep=', ./dev dep node_modules/pkg/package.json' if profile.language in ('typescript','javascript') else ''
     n=len(profile.baseline.splitlines())
     return (f"An isolated, offline Docker development container has the task's installed dependencies and original tests. "
             f"From the checkout root use ./dev check ({check}; reports diagnostics beyond {n} recorded baseline line(s)), "
-            f"./dev lint {profile.editable[0]}/path, ./dev dep node_modules/pkg/package.json, and ./dev test <test file>. "
-            f"Your {', '.join(profile.roots)} edits sync automatically. Use these commands one at a time, directly, without wrappers or redirects. "
-            f"After editing, run ./dev check and {tests} and review the results before finishing. "
+            f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>. "
+            f"Your {', '.join(synced(profile))} edits sync automatically. Use these commands one at a time, directly, without wrappers or redirects. "
+            "After editing, run ./dev check and the tests you judge relevant, and review the results before finishing. "
             "Allow up to 300 seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")

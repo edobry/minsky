@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cockpit TWA (mt#5429). Incoming links: the custom minsky:// scheme ONLY.
+  There is deliberately no http/https VIEW filter - this app does not claim
+  web URLs (no Android App Links), so a Cockpit URL tapped elsewhere still
+  opens in the browser.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Updater (mt#5465): lets the app ask Android to install its own newer,
+         same-signer APK. Android still requires the user to turn on "Install
+         unknown apps" for this app, and to confirm unless the app installed the
+         current copy itself (Android 12+). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 12+: without this, PackageInstaller ignores USER_ACTION_NOT_REQUIRED
+         and always asks, even for a self-update by the installer of record
+         (observed on the API 34 emulator, mt#5465). A normal permission: no prompt. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Required by JobScheduler for the update check's "network available"
+         constraint (mt#5465). A normal permission: no prompt. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- "Update available" notification (mt#5465). Android 13+ asks the user;
+         the update prompt requests it once, when the user defers an update. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <queries>
+        <!-- Android 11+ package visibility: find a browser that can host a TWA. -->
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:manageSpaceActivity="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Cockpit">
+
+        <activity
+            android:name=".CockpitLauncherActivity"
+            android:exported="true">
+
+            <!-- Read by android-browser-helper; CockpitLauncherActivity overrides
+                 the URL it launches, but the default must still name the origin. -->
+            <meta-data
+                android:name="android.support.customtabs.trusted.DEFAULT_URL"
+                android:value="${cockpitOrigin}/" />
+
+            <!-- System bars (mt#5464). Without these, android-browser-helper
+                 defaults every bar colour to android.R.color.white, which frames
+                 the dark Cockpit in white. The _DARK variants otherwise copy the
+                 light ones, so they are set explicitly too. -->
+            <meta-data
+                android:name="android.support.customtabs.trusted.STATUS_BAR_COLOR"
+                android:resource="@color/cockpit_background" />
+            <meta-data
+                android:name="android.support.customtabs.trusted.STATUS_BAR_COLOR_DARK"
+                android:resource="@color/cockpit_background" />
+            <meta-data
+                android:name="android.support.customtabs.trusted.NAVIGATION_BAR_COLOR"
+                android:resource="@color/cockpit_background" />
+            <meta-data
+                android:name="android.support.customtabs.trusted.NAVIGATION_BAR_COLOR_DARK"
+                android:resource="@color/cockpit_background" />
+            <!-- The library's own key spelling ("androix"), not a typo here. -->
+            <meta-data
+                android:name="androix.browser.trusted.NAVIGATION_BAR_DIVIDER_COLOR"
+                android:resource="@color/cockpit_background" />
+            <meta-data
+                android:name="androix.browser.trusted.NAVIGATION_BAR_DIVIDER_COLOR_DARK"
+                android:resource="@color/cockpit_background" />
+
+            <!-- Launch splash: the Minsky mark on the Cockpit background, shown
+                 until the page's first paint so launch is not a white flash. The
+                 image reaches Chrome through the FileProvider declared below. -->
+            <meta-data
+                android:name="android.support.customtabs.trusted.SPLASH_IMAGE_DRAWABLE"
+                android:resource="@drawable/splash_mark" />
+            <meta-data
+                android:name="android.support.customtabs.trusted.SPLASH_SCREEN_BACKGROUND_COLOR"
+                android:resource="@color/cockpit_background" />
+            <meta-data
+                android:name="android.support.customtabs.trusted.SPLASH_SCREEN_FADE_OUT_DURATION"
+                android:value="300" />
+            <meta-data
+                android:name="android.support.customtabs.trusted.FILE_PROVIDER_AUTHORITY"
+                android:value="${applicationId}.fileprovider" />
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="minsky" />
+            </intent-filter>
+        </activity>
+
+        <!-- Required by android-browser-helper's LauncherActivity (it resolves
+             this component on every launch and crashes without it). It backs
+             the system "Manage space" entry, opening the Cockpit's own site
+             settings in the browser. Not exported. -->
+        <activity
+            android:name="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
+            android:exported="false">
+            <meta-data
+                android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL"
+                android:value="${cockpitOrigin}/" />
+        </activity>
+
+        <!-- Updater (mt#5465). None of these is reachable by another app. -->
+        <activity
+            android:name=".update.UpdateActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Cockpit.Update" />
+
+        <!-- Exported only to JobScheduler: the BIND_JOB_SERVICE permission is
+             held by the system alone. -->
+        <service
+            android:name=".update.UpdateJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".update.InstallResultReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".update.PackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Shares only files/twa_splash/ (res/xml/filepaths.xml): the splash
+             image android-browser-helper hands to Chrome. Not exported; Chrome
+             gets a one-off read grant per launch. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/filepaths" />
+        </provider>
+    </application>
+</manifest>

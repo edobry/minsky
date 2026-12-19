@@ -1992,9 +1992,15 @@ export const CAPABILITY_CLAIM_EXEMPLAR_SET: ExemplarSet = {
 /**
  * Similarity at or above which a sentence is nominated as a capability claim.
  *
- * `NaN` means UNMEASURED and nominates nothing: `score >= NaN` is false for
- * every score. See `scripts/replay-capability-claim.ts` for the measurement
- * that sets it, and this detector's doc page for the corpus it was run on.
+ * `NaN` nominates nothing: `score >= NaN` is false for every score.
+ *
+ * It was MEASURED on 2026-12-19 (`scripts/replay-capability-claim.ts`, run
+ * once on this detector's own corpus) and no value separates the populations:
+ * the required positives score 0.2414 to 0.4560, a must-not-nominate passage
+ * scores 0.5148 and the organic sentences reach 0.7447. So `NaN` here now
+ * means "measured, and no threshold on this score works", not "not yet
+ * measured". The figures and the corpus are on this detector's doc page. Do
+ * not set a number without a new measurement that finds a band.
  * Not inherited from {@link PERMISSION_SETTLED_RUNG2_THRESHOLD} or the sibling
  * detector's 0.5144 — mt#4280 records an inherited threshold under-scoring a
  * corpus it was not measured on.
@@ -2165,7 +2171,7 @@ export interface CapabilityNominationRecord {
  * as not having been scored, rather than passing as scored-and-clean.
  *
  * @param threshold Overridable so a test can pose a finite threshold while the
- *   shipped constant is unmeasured.
+ *   shipped constant is `NaN`.
  */
 export async function nominateCapabilityClaim(
   turnLines: TranscriptLine[],

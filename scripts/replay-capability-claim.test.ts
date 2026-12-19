@@ -505,7 +505,7 @@ describe("checkFailures", () => {
 
   test("an unmeasured threshold fails it", () => {
     expect(checkFailures({ ...sound, threshold: Number.NaN })).toEqual([
-      "the detector's threshold is unmeasured",
+      "the detector's threshold is NaN: none is set",
     ]);
   });
 

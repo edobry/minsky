@@ -57,14 +57,35 @@ class ProfileTests(unittest.TestCase):
         for marker in ('RoomSearchView','f34c1609','IMAGE','KNOWN','REVISION'):
             self.assertNotIn(marker, src)
 
-    def test_prompt_names_this_tasks_tests_only(self):
+    def test_prompt_names_no_grading_test(self):
+        # mt#5470: the grading patch chooses public_tests, so naming them would hint at the private grade.
+        for profile in (self.element, self.nodebb):
+            p = prompt(replace(profile, baseline=''))
+            for t in (*profile.public_tests, *profile.hidden_tests):
+                self.assertNotIn(t, p)
+            self.assertIn('./dev test <test file>', p)
+            self.assertIn('run ./dev check and the tests you judge relevant', p)
         p = prompt(replace(self.nodebb, baseline=''))
-        self.assertIn('./dev test test/groups.js', p)
         self.assertNotIn('RoomSearchView', p)
         self.assertNotIn('TypeScript', p)
         p = prompt(replace(self.element, baseline='a\nb\n'))
         self.assertIn('2 recorded baseline line(s)', p)
-        self.assertIn('./dev test test/components/views/rooms/SearchResultTile-test.tsx', p)
+
+    def test_prompt_does_not_depend_on_grading_test_selection(self):
+        # Only the grader's test selection changes between these; the agent-facing text may not.
+        for profile in (self.element, self.nodebb):
+            base = replace(profile, baseline='')
+            other = replace(base, public_tests=['test/other-test.js'], hidden_tests=['test/new-test.js'])
+            self.assertEqual(prompt(base), prompt(other))
+
+    def test_agent_selected_public_tests_still_run(self):
+        # Any existing test file under the test roots is a valid target, not only the grading-modified ones.
+        self.assertEqual(command(self.nodebb, ['test', 'test/user.js'])[-1], 'test/user.js')
+        self.assertEqual(command(self.element, ['test', 'test/components/views/rooms/RoomList-test.tsx'])[-1],
+                         'test/components/views/rooms/RoomList-test.tsx')
+        for bad in (['test', 'src/user.js'], ['test', '../tests/test_patch.patch'], ['test', '/tests/x.js']):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                command(self.nodebb, bad)
 
     def test_command_interface_is_per_profile(self):
         for profile in (self.element, self.nodebb):
@@ -160,6 +181,43 @@ class ControlTests(unittest.TestCase):
             with self.subTest(reason):
                 with self.assertRaisesRegex(tp.Failed, reason): tp.verify_controls(job)
 
+    def test_any_reference_skip_is_rejected_and_only_a_benign_one_is_diagnosed(self):
+        oracle = [dict(name='a', status='PASSED'), dict(name='b', status='PASSED'), dict(name='s', status='SKIPPED')]
+        nop = [dict(name='a', status='FAILED'), dict(name='b', status='PASSED'), dict(name='s', status='SKIPPED')]
+        job = lambda o, n=nop: self.job([('nop','0',n,None),('oracle','1',o,None)])
+        with self.assertRaisesRegex(tp.Failed, r'failed verifier tests \(only cause: 1 test\(s\) skipped on both trials, outside the graded set\)'):
+            tp.verify_controls(job(oracle), frozenset({'a','b'}))
+        for graded, n in ((None, nop), (frozenset({'a','s'}), nop),
+                          (frozenset({'a'}), [dict(name='a', status='FAILED'), dict(name='b', status='PASSED'), dict(name='s', status='PASSED')])):
+            with self.subTest(graded=graded), self.assertRaises(tp.Failed) as e: tp.verify_controls(job(oracle, n), graded)
+            self.assertEqual(str(e.exception), 'Reference solution failed verifier tests')
+        failed = [dict(oracle[0]), dict(name='b', status='FAILED'), oracle[2]]
+        with self.assertRaisesRegex(tp.Failed, r'failed verifier tests$'): tp.verify_controls(job(failed), frozenset({'a'}))
+        passing = [dict(name='a', status='PASSED'), dict(name='b', status='PASSED')]
+        nop2 = [dict(name='a', status='FAILED'), dict(name='b', status='PASSED')]
+        self.assertEqual(tp.verify_controls(job(passing, nop2), frozenset({'a','b'}))['oracle']['passed'], 2)
+        with self.assertRaisesRegex(tp.Failed, 'every graded'): tp.verify_controls(job(passing, nop2), frozenset({'a','missing'}))
+
+    def test_a_strict_subset_under_nop_is_still_a_different_test_set(self):
+        oracle = [dict(name=n, status='PASSED') for n in ('a', 'b', 'new1')]
+        nop = [dict(name='a', status='PASSED'), dict(name='b', status='FAILED')]
+        job = self.job([('nop','0',nop,None),('oracle','1',oracle,None)])
+        with self.assertRaisesRegex(tp.Failed, 'different test sets'): tp.verify_controls(job, frozenset({'a','b','new1'}))
+
+    def test_graded_tests_reads_both_lists_in_either_encoding(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d)/'tests').mkdir()
+            (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': json.dumps(['x']), 'pass_to_pass': ['y']}))
+            self.assertEqual(tp.graded_tests(Path(d)), frozenset({'x','y'}))
+            (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': "['x', 'y']", 'pass_to_pass': '[]'}))
+            self.assertEqual(tp.graded_tests(Path(d)), frozenset({'x','y'}))
+            for bad in ("['x'", "{'x': 1}", '[1, 2]', "__import__('os')"):
+                (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': bad}))
+                with self.subTest(bad), self.assertRaisesRegex(tp.Failed, 'Unreadable fail_to_pass'): tp.graded_tests(Path(d))
+            (Path(d)/'tests/config.json').write_text(json.dumps({'selected_test_files_to_run': []}))
+            self.assertIsNone(tp.graded_tests(Path(d)))
+            self.assertIsNone(tp.graded_tests(Path(d)/'absent'))
+
 class RecordTests(unittest.TestCase):
     def test_load_refuses_unapproved_or_stale_records(self):
         from agent import profile as profiles
@@ -193,6 +251,7 @@ class PreflightRecordTests(unittest.TestCase):
              mock.patch.object(tp, 'RECORDS', Path(d)), \
              mock.patch('agent.profile.RECORDS', Path(d)), \
              mock.patch.object(tp.sp, 'run', return_value=types.SimpleNamespace(returncode=0)), \
+             mock.patch.object(tp, 'verify_hashes', return_value=4), \
              mock.patch.object(tp, 'container_checks', side_effect=failure):
             rec = tp.preflight(NODEBB, skip_controls=True)
             saved = json.loads((Path(d)/(NODEBB+'.json')).read_text())

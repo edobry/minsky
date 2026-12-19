@@ -10,21 +10,48 @@ and runs Harbor's own nop and oracle agents through the independent verifier.
 The result is written to pilot/preflight/<task>.json. A task is usable by
 ./dev-pilot only if that record says "supported". No model is called.
 """
-import argparse, datetime, hashlib, json, os, re, subprocess as sp, sys
+import argparse, ast, datetime, hashlib, json, os, re, subprocess as sp, sys
 from dataclasses import asdict
 from pathlib import Path
 from agent.profile import Profile, Unsupported, resolve, record_path, host, ROOT, SUITE, RECORDS, DEV
-from agent.development import instance, delta, executed_tests
+from agent.development import instance, delta, executed_tests, pytest_counts
+from agent import capacity
 
 SUITE_COMMIT = '66f92766bba642462d4bbe5479e83f91f9211862'
 
 class Failed(Exception):
     """A preflight check failed. The message is the reason."""
 
+def pinned(*args):
+    """git output from the suite checkout, which must be a clone at SUITE_COMMIT."""
+    p = sp.run(['git','-c','core.hooksPath=/dev/null',*args], cwd=SUITE.parent.parent, stdout=sp.PIPE, stderr=sp.PIPE, timeout=120)
+    if p.returncode: raise Failed(f'Cannot read the pinned suite ({args[0]}): {p.stderr.decode(errors="replace")[-200:]}')
+    return p.stdout.decode()
+
+def unexpected_entries(task_dir:Path, prefix:str, tree:set):
+    """Entries Harbor would read from TASK_DIR that the pinned tree does not vouch for: files it does not hold
+    (PREFIX/relative-path form), and anything that is not a plain file or directory, such as a symlink."""
+    # mt#5461: the task directory and its two parents inside the checkout must be real directories, or Harbor would
+    # read a byte-identical copy outside the isolated checkout.
+    if any(p.is_symlink() for p in (task_dir, task_dir.parent, task_dir.parent.parent)): return [prefix]
+    bad = []
+    for path in sorted(task_dir.rglob('*')):
+        rel = f'{prefix}/{path.relative_to(task_dir).as_posix()}'
+        if path.is_symlink() or not (path.is_file() or path.is_dir()): bad.append(rel)
+        elif path.is_file() and rel not in tree: bad.append(rel)
+    return bad
+
 def verify_hashes(task):
-    sums = (SUITE.parent/'SHA256SUMS').read_text().splitlines()
+    """Hash every task file against SHA256SUMS as committed at SUITE_COMMIT (mt#5461: not the working-tree copy,
+    which could be edited together with a file), and require the manifest to cover every file the commit holds."""
+    sums = pinned('show', f'{SUITE_COMMIT}:v2/SHA256SUMS').splitlines()
     rows = [l for l in sums if f'tasks/{task}/' in l]
     if not rows: raise Failed('Task files are not listed in SHA256SUMS')
+    listed = {row.split(maxsplit=1)[1].lstrip('*') for row in rows}
+    tree = {l[len('v2/'):] for l in pinned('ls-tree','-r','--name-only',SUITE_COMMIT,'--',f'v2/tasks/{task}/').splitlines() if l.strip()}
+    if tree - listed: raise Failed(f'{len(tree - listed)} task file(s) are not covered by SHA256SUMS')
+    extra = unexpected_entries(SUITE/task, f'tasks/{task}', tree)
+    if extra: raise Failed(f'{len(extra)} unexpected entr(ies) in the task directory: not in the pinned tree, or not regular files')
     for row in rows:
         digest, name = row.split(maxsplit=1)
         path = SUITE.parent/name.lstrip('*')
@@ -39,6 +66,9 @@ def failing_files(profile:Profile, out):
         if start < 0: return None
         data, _ = json.JSONDecoder().raw_decode(out[start:])
         return sorted({str(Path(f['file']).relative_to('/app')) if f.get('file','').startswith('/app/') else f.get('file','?') for f in data.get('failures', [])})
+    if profile.runner == 'pytest':
+        if not pytest_counts(out): return None
+        return sorted(set(re.findall(r'^(?:FAILED|ERROR) ([^\s:]+)', out, re.M)))
     raise ValueError(profile.runner)
 
 def run(cid, cmd, timeout=900, stdin=None):
@@ -52,7 +82,27 @@ def run_tests(cid, profile, files, label):
     if not n: raise Failed(f'Empty or unreadable test run ({label}): exit {rc}, {out[-300:]!r}')
     fails = failing_files(profile, out)
     if rc and fails is None: raise Failed(f'Test runner crashed ({label}): exit {rc}')
-    return dict(exit=rc, executed=n, failing_files=fails or [])
+    result = dict(exit=rc, executed=n, failing_files=fails or [])
+    obsolete = obsolete_snapshots_only(profile, rc, out)
+    if obsolete: result['obsolete_snapshots'] = obsolete
+    return result
+
+def obsolete_snapshots_only(profile, rc, out):
+    """Count of obsolete snapshots when they are a Jest run's ONLY reason for a non-zero exit, else 0.
+
+    Under CI Jest fails a run that leaves snapshot entries no test checked. A grading patch that deletes or
+    renames snapshot tests without touching the .snap file produces exactly that, while every test passes;
+    the task's verifier scores per test, so the run is a pass for grading. Anything else in the summary
+    (a failed suite or test, an unmatched or written snapshot) keeps the exit code meaningful."""
+    if profile.runner != 'jest' or rc != 1: return 0
+    suites = re.findall(r'^Test Suites:(.*)$', out, re.M)
+    tests = re.findall(r'^Tests:(.*)$', out, re.M)
+    snaps = re.findall(r'^Snapshots:(.*)$', out, re.M)
+    if len(suites) != 1 or len(tests) != 1 or len(snaps) != 1: return 0
+    if any(re.search(r'\b(failed|skipped)\b', line) for line in (suites[0], tests[0])): return 0
+    if re.search(r'\b(failed|written|updated|removed)\b', snaps[0]): return 0
+    m = re.search(r'(\d+) obsolete', snaps[0])
+    return int(m.group(1)) if m else 0
 
 def check_diagnostics(cid, profile, label):
     rc, out = run(cid, profile.check, timeout=600)
@@ -130,25 +180,54 @@ def container_checks(profile:Profile, expected, result):
     result['obsolete_test_files_runtime'] = runtime_obsolete
     if other: raise Failed('Reference diagnostics outside the replaced tests changed with the test patch: '+'; '.join(other)[:500])
     if remaining: raise Failed('Reference solution fails the project check with the updated tests: '+'; '.join(remaining)[:500])
-    if result['public_reference_updated']['exit']:
-        raise Failed('Reference solution fails public tests after the grading patch: '+', '.join(result['public_reference_updated']['failing_files']))
+    require_passing_update(result['public_reference_updated'])
     return result
+
+def require_passing_update(updated):
+    """The reference with the updated tests must exit 0 (mt#5461: unchanged). The message only diagnoses the case
+    where obsolete snapshots were the sole cause, so the evidence for any later exception is kept."""
+    if not updated['exit']: return
+    parts = [', '.join(updated['failing_files'])] if updated['failing_files'] else []
+    if updated.get('obsolete_snapshots'): parts.append(f'(only cause: {updated["obsolete_snapshots"]} obsolete snapshot(s))')
+    raise Failed('Reference solution fails public tests after the grading patch: '+' '.join(parts))
 
 def controls_config(profile:Profile, path:Path):
     env = {'type':'docker'}
     if profile.compose: env['extra_docker_compose'] = [host(c) for c in profile.compose]
     cfg = dict(schema_version=2, n_samples=1, n_concurrent_trials=2, agents=[{'name':'nop'},{'name':'oracle'}],
-               environment=env, tasks=[{'path':str(profile.path.relative_to(ROOT))}])
+               environment=env, tasks=[{'path':str(profile.path.relative_to(ROOT)) if profile.path.is_relative_to(ROOT) else str(profile.path)}])
     path.write_text(json.dumps(cfg, indent=2)+'\n')   # JSON is valid YAML
     return path
 
-def verify_controls(job:Path):
-    """Independent-verifier controls: nop scores 0, oracle 1, both with real test runs."""
+def graded_tests(task_dir:Path):
+    """The tests the task's verifier grades (fail_to_pass + pass_to_pass), or None if it lists none."""
+    cfg = task_dir/'tests/config.json'
+    if not cfg.is_file(): return None
+    data = json.loads(cfg.read_text())
+    names = []
+    for key in ('fail_to_pass', 'pass_to_pass'):
+        v = data.get(key) or []
+        if isinstance(v, str):   # upstream stores these as JSON or as a Python list literal
+            try: v = json.loads(v)
+            except ValueError:
+                try: v = ast.literal_eval(v)
+                except (ValueError, SyntaxError): raise Failed(f'Unreadable {key} in tests/config.json')
+        if not isinstance(v, list) or not all(isinstance(n, str) for n in v): raise Failed(f'Unreadable {key} in tests/config.json')
+        names += v
+    return frozenset(names) or None
+
+def verify_controls(job:Path, graded=None):
+    """Independent-verifier controls: nop scores 0, oracle 1, both with real test runs.
+
+    Both trials must execute the same test set, and every test the oracle's verifier ran must pass; a skip is
+    not a pass. With GRADED (the task's own graded set) every graded test must also be among those passes.
+    skip_diagnosis() only explains a rejection caused by ungraded tests skipped on both trials (mt#5461:
+    element-web 772df302 has one); it never accepts the task."""
     res = json.loads((job/'result.json').read_text())
     if res.get('finished_at') is None: raise Failed('Harbor controls did not finish')
     stats = res.get('stats', {})
     if stats.get('n_errored_trials') != 0 or stats.get('n_completed_trials') != 2: raise Failed(f'Harbor controls errored: {stats.get("n_errored_trials")} errored, {stats.get("n_completed_trials")} completed')
-    seen, names = {}, {}
+    seen, names, statuses = {}, {}, {}
     for trial in sorted(job.glob('*/config.json')):
         d = trial.parent
         agent = json.loads(trial.read_text())['agent']['name']
@@ -161,12 +240,24 @@ def verify_controls(job:Path):
         reward = (d/'verifier/reward.txt').read_text().strip()
         names[agent] = sorted(t['name'] for t in verdict)
         seen[agent] = dict(reward=reward, executed=len(verdict), passed=sum(t['status']=='PASSED' for t in verdict))
+        statuses[agent] = {t['name']: t['status'] for t in verdict}
     if sorted(seen) != ['nop','oracle']: raise Failed(f'Expected nop and oracle trials, found {sorted(seen)}')
     if seen['nop']['reward'] != '0': raise Failed('Unchanged checkout scored '+seen['nop']['reward'])
     if seen['oracle']['reward'] != '1': raise Failed('Reference solution scored '+seen['oracle']['reward'])
     if names['nop'] != names['oracle']: raise Failed('nop and oracle executed different test sets')
-    if seen['oracle']['passed'] != seen['oracle']['executed']: raise Failed('Reference solution failed verifier tests')
+    if seen['oracle']['passed'] != seen['oracle']['executed']:
+        raise Failed('Reference solution failed verifier tests'+skip_diagnosis(statuses, graded))
+    if graded is not None and any(statuses['oracle'].get(n) != 'PASSED' for n in graded):
+        raise Failed('Reference solution did not pass every graded test')
     return seen
+
+def skip_diagnosis(statuses, graded):
+    """' (only cause: ...)' when every test the reference did not pass was skipped on both trials and is outside
+    GRADED, else ''. Diagnosis only: the task is still rejected (mt#5461)."""
+    missed = {n: s for n, s in statuses['oracle'].items() if s != 'PASSED'}
+    if graded is None or not missed or any(s != 'SKIPPED' or n in graded or statuses['nop'].get(n) != 'SKIPPED' for n, s in missed.items()):
+        return ''
+    return f' (only cause: {len(missed)} test(s) skipped on both trials, outside the graded set)'
 
 def harbor_env():
     """A clean environment for `harbor run`. MINSKY_EVALS_ROOT is the directory the
@@ -175,17 +266,36 @@ def harbor_env():
     env.update(DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(ROOT))
     return env
 
-def run_controls(profile:Profile, run=sp.run):
-    """`run` launches Harbor; tests pass a recorder to observe the environment it gets."""
+CONTROL_TRIALS = 2   # nop and oracle, run at once: controls_config's n_concurrent_trials
+
+def controls_reservation(profile:Profile, job:str, **reserve):
+    """Docker memory for the controls job (mt#5469): its two trials' task containers at Harbor's limit.
+
+    Harbor creates those containers outside the admission lock, so the job reserves them first, beside
+    whatever else this Docker daemon runs; they use no provider session. A reservation that does not fit
+    raises capacity.CapacityError at once: preflight records the task as deferred and the caller retries."""
+    from agent.profile import task_memory_mb
+    mb = CONTROL_TRIALS * capacity.trial_demand(0, task_memory_mb(profile.task))
+    return capacity.reserve(capacity.fixed(mb), 'preflight', job, job_dir=ROOT/'jobs'/job, **reserve)
+
+def run_controls(profile:Profile, run=sp.run, lock=None):
+    """`run` launches Harbor; tests pass a recorder to observe the environment it gets, and `lock` a
+    stand-in for the reservation (controls_reservation) the Harbor job runs under."""
     stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
     job = f'preflight-{profile.repository}-{hashlib.sha256(profile.task.encode()).hexdigest()[:8]}-{stamp}'
     (ROOT/'jobs').mkdir(exist_ok=True)
     cfg = controls_config(profile, ROOT/'jobs'/f'{job}.yaml')   # holds machine paths; jobs/ is not committed
-    p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
+    with (lock or (lambda: controls_reservation(profile, job)))() as reservation:
+        # Harbor inherits the reservation's locks, so an orphaned controls job keeps its memory reserved.
+        fds = capacity.inherited_fds(reservation) if isinstance(reservation, capacity.Reservation) else ()
+        p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200,
+                **({'pass_fds': fds} if fds else {}))
+    if isinstance(reservation, capacity.Reservation):   # beside the job, in uncommitted jobs/, never in the record
+        capacity.write_record(ROOT/'jobs'/f'{job}.capacity.json', reservation, harbor_exit=p.returncode)
     (ROOT/'jobs'/f'{job}.log').write_bytes(p.stdout)
     jobdir = ROOT/'jobs'/job
     if not (jobdir/'result.json').is_file(): raise Failed(f'Harbor produced no result (exit {p.returncode})')
-    return dict(job=str(jobdir.relative_to(ROOT)), **verify_controls(jobdir))
+    return dict(job=str(jobdir.relative_to(ROOT)), **verify_controls(jobdir, graded_tests(profile.path)))
 
 def portable(text):
     """Replace this machine's paths in a record with ones relative to evals/ or ~, so committed records stay portable."""
@@ -213,6 +323,13 @@ def preflight(task, skip_controls=False):
         record.update(asdict(profile))
         record['status'] = 'supported' if not skip_controls else 'unverified'
         if skip_controls: record['reasons'] = ['Harbor controls skipped']
+    except capacity.CapacityError as exc:
+        # The host was busy (a launcher from before mt#5469 holding it, or no memory for the development
+        # container or the controls beside what other launchers reserved). That says
+        # nothing about the task, so an existing record is left as it was and a new one says deferred.
+        record['status'] = 'deferred'
+        record['reasons'] = [f'Docker host busy, retry later: {exc}'[:500]]
+        if record_path(task).is_file(): return json.loads(portable(json.dumps(record)))
     except (Unsupported, Failed, RuntimeError, sp.SubprocessError) as exc:
         record['reasons'] = [str(exc) if isinstance(exc,(Unsupported,Failed)) else f'{type(exc).__name__}: {exc}']
         if 'profile' in locals(): record.update({k:v for k,v in asdict(profile).items() if k not in record})

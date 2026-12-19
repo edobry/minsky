@@ -89,5 +89,16 @@ describe("minsky-mcp deploy target (mt#5336)", () => {
     expect(error).toBeInstanceOf(LocalRestartRequiredError);
     expect((error as Error).message).toContain("before 2026-12-17T17:40:24.000Z");
     expect((error as Error).message).toContain("`minsky mcp restart --execute`");
+    // The daemon restarts itself once the checkout moves, so the instruction is
+    // to update the checkout and check again, never to ask for a restart.
+    expect((error as Error).message).toContain("This service restarts itself");
+    expect((error as Error).message).toContain("Do not ask the operator to restart it.");
+    expect((error as Error).message).not.toContain("waiting will not help");
+  });
+
+  test("declares that the daemon restarts itself", async () => {
+    const config = await loadTarget();
+    expect(config.local.selfRestart?.expectWithinSeconds).toBe(120);
+    expect(config.local.selfRestart?.how).toContain("the tray respawns it");
   });
 });
