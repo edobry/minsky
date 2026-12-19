@@ -82,6 +82,51 @@ class Synthetic(unittest.TestCase):
         self.assertEqual(ss.batch(m, 'discovery', 2, skip={ordered[0]}), ordered[1:3])
 
 
+class Check(Synthetic):
+    """`check` judges a committed manifest against what it froze, not against today's profile."""
+
+    def names(self):
+        return [p.name for p in self.tmp.iterdir() if p.is_dir()]
+
+    def test_a_frozen_manifest_passes(self):
+        m = self.build()
+        self.assertEqual(ss.check(m, m, self.names()), [])
+
+    def test_eligibility_drift_is_reported_not_failed(self):
+        frozen = self.build()
+        widened = ss.build(self.tmp, FakeProfiles(self.repos), hard51=[])
+        self.assertEqual(ss.check(frozen, widened, self.names()), [])
+        self.assertEqual(ss.drift(frozen, widened), (['instance_o__repo-unsupported'], []))
+
+    def test_a_task_moved_between_splits_fails(self):
+        m = self.build()
+        m['splits']['heldout'].append(dict(m['splits']['discovery'].pop(0), split='heldout'))
+        self.assertTrue(ss.check(m, m, self.names()))
+
+    def test_a_reordered_split_fails(self):
+        m = self.build()
+        rows = m['splits']['discovery']
+        rows[0]['order'], rows[1]['order'] = rows[1]['order'], rows[0]['order']
+        self.assertIn('splits do not re-derive from the frozen pool with this seed and rule',
+                      ss.check(m, m, self.names()))
+
+    def test_a_changed_seed_or_suite_commit_fails(self):
+        m = self.build()
+        self.assertTrue(ss.check(dict(m, seed='other'), m, self.names()))
+        self.assertTrue(ss.check(m, dict(m, suite_commit='other'), self.names()))
+
+    def test_a_suite_task_neither_pooled_nor_excluded_fails(self):
+        m = self.build()
+        m['excluded'] = m['excluded'][1:]
+        self.assertTrue(any('do not cover the suite' in p for p in ss.check(m, m, self.names())))
+
+    def test_write_never_replaces_a_frozen_manifest(self):
+        out = self.tmp/'split.json'
+        out.write_text('{}')
+        self.assertEqual(ss.main(['--write', '--out', str(out)]), 1)
+        self.assertEqual(out.read_text(), '{}')
+
+
 @unittest.skipUnless(SUITE, 'needs the pinned suite checkout under evals/suite')
 class Committed(unittest.TestCase):
     def test_committed_manifest_matches_the_pinned_suite(self):

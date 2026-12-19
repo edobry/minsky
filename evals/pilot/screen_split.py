@@ -101,6 +101,13 @@ def build(suite=None, profiles=None, hard51=None):
         else:
             row['hard51'] = d.name in hard
             rows.append(row)
+    return dict(seed=SEED, rule=RULE, suite_commit=_suite_commit(), splits=assign(rows),
+                excluded=sorted(excluded, key=lambda e: e['task']))
+
+
+def assign(rows):
+    """Deal the eligible ROWS into splits by family, in frozen order. Pure: reads nothing else."""
+    rows = [{k: v for k, v in r.items() if k not in ('split', 'order')} for r in rows]
     splits = {s: [] for s in SPLITS}
     families = collections.defaultdict(list)
     for r in rows:
@@ -116,11 +123,51 @@ def build(suite=None, profiles=None, hard51=None):
         splits[s].sort(key=lambda r: (r['repository'], rank(r['task'])))
         for i, r in enumerate(splits[s]):
             r['order'] = sum(1 for x in splits[s][:i] if x['repository'] == r['repository']) + 1
-    return dict(seed=SEED, rule=dict(min_production_files=MIN_PRODUCTION_FILES, family_depth=FAMILY_DEPTH,
-                                     order='sha256(seed|repository|family) for families, sha256(seed|task) within a split',
-                                     replacement='a task failing task preflight is excluded and the next task in order is taken'),
-                suite_commit=_suite_commit(), splits=splits,
-                excluded=sorted(excluded, key=lambda e: e['task']))
+    return splits
+
+
+def check(manifest, current=None, suite_tasks=None):
+    """Problems with a committed MANIFEST, judged against what it froze rather than today's profile.
+
+    Eligibility (which tasks are in the pool) was decided by `agent.profile` as of FROZEN_PROFILE_COMMIT.
+    A later change to the profile, such as widening the editable roots, must not rewrite which tasks were
+    held out after results exist, so it is reported by `drift` and is not a problem here. What must hold:
+    the seed and rule are unchanged, the suite commit is the pinned one, every suite task is either in the
+    pool or excluded exactly once, the splits re-derive exactly from the manifest's own pool, and no task or
+    family is in two splits."""
+    problems = list(overlap(manifest))
+    if manifest.get('seed') != SEED:
+        problems.append(f"seed {manifest.get('seed')!r} is not {SEED!r}")
+    if manifest.get('rule') != RULE:
+        problems.append('rule differs from RULE')
+    if current is not None and manifest.get('suite_commit') != current['suite_commit']:
+        problems.append(f"suite_commit {manifest.get('suite_commit')} is not the pinned {current['suite_commit']}")
+    pool = [r for rows in manifest['splits'].values() for r in rows]
+    names = [r['task'] for r in pool] + [e['task'] for e in manifest['excluded']]
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        problems.append(f'listed more than once: {dupes}')
+    if suite_tasks is not None and set(names) != set(suite_tasks):
+        problems.append(f'pool and exclusions do not cover the suite: missing {sorted(set(suite_tasks) - set(names))}, '
+                        f'extra {sorted(set(names) - set(suite_tasks))}')
+    if assign(pool) != manifest['splits']:
+        problems.append('splits do not re-derive from the frozen pool with this seed and rule')
+    return problems
+
+
+def drift(manifest, current):
+    """Tasks whose eligibility under the current profile differs from the frozen manifest."""
+    frozen = {r['task'] for rows in manifest['splits'].values() for r in rows}
+    now = {r['task'] for rows in current['splits'].values() for r in rows}
+    return sorted(now - frozen), sorted(frozen - now)
+
+
+RULE = dict(min_production_files=MIN_PRODUCTION_FILES, family_depth=FAMILY_DEPTH,
+            order='sha256(seed|repository|family) for families, sha256(seed|task) within a split',
+            replacement='a task failing task preflight is excluded and the next task in order is taken')
+# The commit whose `agent/profile.py` decided eligibility for the committed manifest. The screen ran from
+# a checkout pinned there; later profile changes are reported as drift, never applied to the frozen split.
+FROZEN_PROFILE_COMMIT = 'fb6d93599'
 
 
 def _suite_commit():
@@ -163,11 +210,25 @@ def main(argv=None):
     text = json.dumps(manifest, indent=2) + '\n'
     out = Path(a.out)
     if a.check:
-        if not out.is_file() or out.read_text() != text:
-            print(f'{out} differs from the manifest the pinned suite produces', file=sys.stderr)
+        if not out.is_file():
+            print(f'{out} is missing', file=sys.stderr)
             return 1
+        committed = json.loads(out.read_text())
+        from agent import profile
+        suite = Path(profile.SUITE)
+        problems = check(committed, manifest, [d.name for d in suite.iterdir() if d.is_dir()])
+        if problems:
+            print('\n'.join(problems), file=sys.stderr)
+            return 1
+        added, removed = drift(committed, manifest)
+        if added or removed:
+            print(f'note: eligibility frozen at {FROZEN_PROFILE_COMMIT}; under the current profile '
+                  f'{len(added)} more and {len(removed)} fewer tasks would be eligible (not applied)', file=sys.stderr)
         return 0
     if a.write:
+        if out.exists():
+            print(f'{out} exists and is frozen; results depend on it, so it is never rewritten', file=sys.stderr)
+            return 1
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text)
     else:

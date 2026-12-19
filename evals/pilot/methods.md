@@ -30,6 +30,8 @@ Each arm's permissions, tools, delegation, turn cap and timeout are listed in `p
 
 `pilot/matrix.py` plans a run over models, efforts, both arms and repeats. It is a dry run by default. `--arms stock` plans a stock-only screen (the default stays paired), and `--split NAME` refuses any task outside that split of `pilot/screen/split.json`, the discovery and held-out split `pilot/screen_split.py` freezes from task metadata before any inference (mt#5456). It checks the plan against Harbor's own trial expansion, caps each provider at four concurrent sessions and disables retries. It refuses to launch when an API key is set, when either client is signed in with anything but its subscription, when Claude extra usage is on, or when another Harbor job is running. `--execute` also pins a harness fingerprint (client version, model, effort, limits, Minsky revision and files, runner code, generated config) so a trial whose harness changed mid-run is invalid.
 
+`pilot/screen_collect.py` turns screen jobs into one row per trial. Only verifier-graded trials count toward solve rates; infrastructure rows are counted separately, with a reason. The stock screen's results, frozen-suite proposal and three-repeat plan are in `pilot/screen/report.md`, with per-trial rows in `pilot/screen/trials.csv` and strata in `pilot/screen/summary.json`.
+
 Every matrix trial runs in the Docker development mode `./dev-pilot` uses: each client gets its task's network-disabled development container, and grading stays independent. Before any quota is used, the matrix checks for each task:
 
 - that the task path is the pinned suite's copy, plus the pinned suite commit and the task's file hashes
