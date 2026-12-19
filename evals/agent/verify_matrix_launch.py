@@ -94,7 +94,8 @@ def inspect(job: Path):
         if not env.get('frozen_dir'): fail('client ran without the frozen-harness directory')
         if not env.get('development_prompt'): fail('prompt lacked the development instructions')
         if env.get('dev_protocol') != PROTOCOL: fail(f"client recorded protocol {env.get('dev_protocol')!r}, not {PROTOCOL!r}")
-        if metrics.get('grading_tests_in_prompt'): fail(f"prompt named grading tests: {metrics['grading_tests_in_prompt']}")
+        # The client must report the check it ran: a missing observation is not a clean one.
+        if metrics.get('grading_tests_in_prompt') != []: fail(f"prompt leak check: {metrics.get('grading_tests_in_prompt', 'not recorded')}")
         if dev.get('rc') != 0: fail(f"./dev check exited {dev.get('rc')}")
         if not dev.get('bridged') or any(b.get('rc') != 0 for b in dev['bridged']): fail(f"bridge did not run ./dev check cleanly: {dev.get('bridged')}")
         # The client edits nothing, so a correct grader fails the unchanged checkout, as the nop control does.

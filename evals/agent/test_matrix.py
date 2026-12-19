@@ -337,6 +337,22 @@ class ClientEnvironment(unittest.TestCase):
         self.assertEqual(env['HARBOR_DEV_PROTOCOL'], PROTOCOL)
         self.assertNotIn('HARBOR_DEV_PROTOCOL', adapter.child_environment(ELEMENT, base=dict(HARBOR_DEV_PROTOCOL='x', PATH='/bin')))
 
+    def test_every_approved_task_prompt_hides_its_grading_tests(self):
+        # The adapter's own composition over every supported preflight record: the arms and providers share
+        # task_prompt(), so one prompt per task is what each of them receives.
+        from agent import offline, profile as profiles
+        issue = 'Fix the reported bug in the current checkout.'
+        records = [r for r in profiles.RECORDS.glob('*.json') if json.loads(r.read_text()).get('status') == 'supported']
+        self.assertTrue(records)
+        for r in records:
+            p = profiles.Profile(**{k: v for k, v in json.loads(r.read_text()).items() if k in profiles.Profile.__dataclass_fields__})
+            with self.subTest(p.task):
+                text = adapter.task_prompt(issue, p)
+                self.assertIn('./dev check', text)
+                self.assertEqual(offline.grading_tests_in_prompt(p, text), [])
+                self.assertNotIn('held by the evaluator', text)
+        self.assertIn('held by the evaluator', adapter.task_prompt(issue))
+
     def test_offline_client_reports_grading_tests_in_the_harness_instructions(self):
         from types import SimpleNamespace
         from agent import offline
@@ -372,7 +388,7 @@ class OfflineVerification(unittest.TestCase):
             harbor_dev='1', task=NODEBB, model=model, effort=v.EFFORT, frozen_dir=True, development_prompt=True,
             dev_protocol=protocol if protocol is not None else v.PROTOCOL),
             dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]),
-            grading_tests_in_prompt=leaked or [])))
+            **({} if leaked == 'absent' else dict(grading_tests_in_prompt=leaked or [])))))
         (d/'verifier/output.json').write_text(json.dumps(dict(tests=[{}]*tests)))
         if docker:
             mem = {} if oom_kill is None else dict(oom_kill=oom_kill, peak_bytes=3 << 30, limit_bytes=5 << 30)
@@ -388,7 +404,7 @@ class OfflineVerification(unittest.TestCase):
 
     def test_failed_check_wrong_settings_or_bogus_grading_fail(self):
         cases = (dict(dev_rc=1), dict(bridge_rc=2), dict(model='haiku'), dict(reward=1.0), dict(tests=0),
-                 dict(protocol=''), dict(protocol='guided'), dict(leaked=['test/groups.js']),  # mt#5470
+                 dict(protocol=''), dict(protocol='guided'), dict(leaked=['test/groups.js']), dict(leaked='absent'),  # mt#5470
                  dict(oom_kill=1), dict(docker=False), dict(oom_kill=None),  # unreadable counters are not zero kills
                  dict(log='Required tests: 9\nRequired tests that passed: 9\nRESULT: PASSED\n'), dict(log=''))
         for case in cases:

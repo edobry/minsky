@@ -109,6 +109,17 @@ def unsubmitted(row,level,log,cancelled):
     return row
 
 
+def task_prompt(instruction,dev_profile=None):
+    """What every arm and provider is sent: the task's own instruction, then the harness's. DEV_PROFILE
+    (development mode) swaps in the development instructions, which name no grading test (mt#5470)."""
+    prompt=instruction.replace('the `/app` directory','the current directory')+"""
+
+Use only the current disposable source checkout. Work independently and edit production sources only. No network, outside files, git history, commits, installations, delegation, or external state changes. The dependency environment and tests are held by the evaluator. Review the source and your edits, then stop. Do not ask for input."""
+    if dev_profile is not None:
+        from agent import development
+        prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
+    return prompt
+
 def trial_name(environment):
     """The compose project Harbor runs this trial's task container under, or None outside Docker."""
     sid=getattr(environment,'session_id',None)
@@ -141,16 +152,13 @@ class MacAgent(BaseAgent):
             with tarfile.open(root/'src.tar') as tar:
                 tar.extractall(d,filter='data')
             await asyncio.to_thread(prepare,d)
-            prompt=instruction.replace('the `/app` directory','the current directory')+"""
-
-Use only the current disposable source checkout. Work independently and edit production sources only. No network, outside files, git history, commits, installations, delegation, or external state changes. The dependency environment and tests are held by the evaluator. Review the source and your edits, then stop. Do not ask for input."""
-            allowed=None
+            allowed=dev_profile=None
             if os.getenv("HARBOR_DEV")=="1":
-                from agent import profile as profiles, development
+                from agent import profile as profiles
                 dev_profile=profiles.load(task)
                 if result.stdout.strip().splitlines()[0]!=dev_profile.revision:raise RuntimeError("Mismatched development checkout")
-                prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
                 allowed=[*dev_profile.editable,*dev_profile.assets]
+            prompt=task_prompt(instruction,dev_profile)
             base=log/'session'
             revision=result.stdout.strip()
             def settle(row,cancelled):
