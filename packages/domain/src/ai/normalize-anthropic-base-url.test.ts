@@ -52,19 +52,23 @@ describe("anthropic provider request URL", () => {
     }) as unknown as typeof fetch;
 
     const settings = buildAnthropicProviderSettings({
+      provider: "anthropic",
+      supportedCapabilities: [],
       apiKey: "test-key",
       baseURL: "https://api.anthropic.com",
     });
     const provider = createAnthropic({ ...settings, fetch: fakeFetch });
     const model = provider("claude-sonnet-5");
 
-    await model
-      .doGenerate({
+    try {
+      await model.doGenerate({
         inputFormat: "prompt",
         mode: { type: "regular" },
         prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
-      })
-      .catch(() => undefined);
+      });
+    } catch {
+      // The fake fetch answers 500; only the requested URL matters here.
+    }
 
     expect(requested.length).toBe(1);
     expect(requested[0]).toBe("https://api.anthropic.com/v1/messages");
