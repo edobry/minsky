@@ -221,6 +221,40 @@ class Lifecycle(unittest.TestCase):
                 client.close()
                 lease.close()
 
+    def test_grace_bounds_shutdown_when_stdin_is_blocked(self):
+        # A server that never reads stdin, with the proxy thread stuck writing into its full pipe: closing stdin
+        # would wait on that writer forever. Revocation must still return within the grace period plus the kill.
+        def deaf(argv, **k):
+            return subprocess.Popen(['/bin/sh', '-c', 'exec sleep 120'], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
+            lease = self.lease(td, launcher=deaf, grace=0.5)
+            client = self.raw_client(lease)
+            try:
+                deadline = time.monotonic() + 10
+                while not lease.broker.raw_sessions and time.monotonic() < deadline:time.sleep(0.05)
+                def flood():  # far more than a pipe holds: the proxy's write blocks, and so does this send
+                    try:
+                        client.sendall(b'x' * (1 << 20))
+                    except OSError:
+                        pass  # intentional-swallow: the socket is closed when the test ends
+                threading.Thread(target=flood, daemon=True).start()
+                time.sleep(1.0)
+                done, out = threading.Event(), {}
+
+                def run():
+                    out['r'] = lease.broker.revoke()
+                    done.set()
+                started = time.monotonic()
+                threading.Thread(target=run, daemon=True).start()
+                self.assertTrue(done.wait(10), 'revoke() did not return: stdin close is unbounded')
+                self.assertLess(time.monotonic() - started, 5)
+                self.assertFalse(out['r']['raw_sessions'][0]['orderly'])
+                self.assertEqual([p for p in lease.broker.raw_sessions if p.poll() is None], [])
+            finally:
+                client.close()
+                lease.close()
+
     def test_no_admission_after_revoke(self):
         with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
             lease = self.lease(td)

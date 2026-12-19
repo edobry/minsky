@@ -147,15 +147,22 @@ def _alive(pid: int) -> bool:
 def end_session(p: subprocess.Popen, grace: float) -> dict:
     """End one raw exec-server session and everything it started.
 
-    Orderly first: close its stdin, which is how exec-server is told to stop, and wait up to GRACE seconds so it
+    Orderly first: close its stdin, which is how exec-server is told to stop, and wait up to GRACE seconds (the
+    close included) so it
     can terminate its own processes. Then a lease-owned fallback: anything from the process tree snapshotted
     before shutdown that is still alive is killed. The snapshot is taken first because a child whose parent has
     died is re-parented and can no longer be found from the session's PID."""
     tree = descendants(p.pid) if p.poll() is None else []
-    try:
-        p.stdin.close()
-    except (OSError, ValueError):
-        pass  # intentional-swallow: already closed by the proxy thread; the wait below decides the outcome
+
+    def close_stdin():
+        try:
+            p.stdin.close()
+        except (OSError, ValueError):
+            pass  # intentional-swallow: already closed by the proxy thread; the wait below decides the outcome
+    # Closing can block: if the proxy thread is mid-write into a full pipe the server never reads, close() waits
+    # for that writer. It runs off-thread so GRACE bounds the whole orderly phase; the kill below breaks the pipe,
+    # which releases the writer and lets the close finish.
+    threading.Thread(target=close_stdin, daemon=True).start()
     try:
         p.wait(grace)
         orderly = True
