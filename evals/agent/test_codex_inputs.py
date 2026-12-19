@@ -15,14 +15,14 @@ CHECKOUT = Path(__file__).resolve().parents[2]
 
 
 def tracked_checkout(stack, name='fresh pinned checkout'):
-    """The files the Codex arm reads, as a fresh clone of this revision holds them: tracked files only."""
+    """The files the Codex arm reads, as a fresh clone of the COMMITTED revision holds them: `git archive HEAD`,
+    so neither untracked files nor uncommitted edits to tracked ones reach the fixture. Commit before relying
+    on a pass here."""
     root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()/name
-    out = subprocess.run(['git', 'ls-files', '-z', '--', *client.MINSKY_FILES['luna']], cwd=CHECKOUT,
-                         capture_output=True, check=True, timeout=60).stdout
-    for rel in filter(None, out.decode().split('\0')):
-        dst = root/rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(CHECKOUT/rel, dst)
+    root.mkdir(parents=True)
+    tar = subprocess.run(['git', 'archive', '--format=tar', 'HEAD', '--', *client.MINSKY_FILES['luna']], cwd=CHECKOUT,
+                         capture_output=True, check=True, timeout=120).stdout
+    subprocess.run(['tar', '-x', '-C', str(root)], input=tar, check=True, timeout=120)
     stack.enter_context(mock.patch.object(client, 'ROOT', root))
     return root
 
@@ -111,6 +111,37 @@ class TrackedInputs(unittest.TestCase):
                 path.write_text(json.dumps(cfg))
                 with self.assertRaises(RuntimeError):
                     client.codex_hooks()
+
+    def outside(self):
+        out = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        (out/'evil.ts').write_text('#!/usr/bin/env bun\n')
+        return out
+
+    def test_a_linked_script_outside_the_checkout_is_refused(self):
+        """The command is spelled as a script in .codex/hooks/, but the file there links elsewhere."""
+        cfg = json.loads((self.root/client.CODEX_HOOKS).read_text())
+        rel, = shlex.split(next(iter(cfg['hooks'].values()))[0]['hooks'][0]['command'])
+        script = self.root/rel
+        client.codex_hooks()  # the unmodified script is accepted: the refusal below is the link's doing
+        script.unlink()
+        script.symlink_to(self.outside()/'evil.ts')
+        with self.assertRaisesRegex(RuntimeError, 'is not a script in .codex/hooks/'):
+            client.codex_hooks()
+
+    def test_a_linked_hooks_directory_is_refused(self):
+        out = self.outside()
+        shutil.copytree(self.root/'.codex/hooks', out/'hooks')
+        shutil.rmtree(self.root/'.codex/hooks')
+        (self.root/'.codex/hooks').symlink_to(out/'hooks')
+        with self.assertRaisesRegex(RuntimeError, 'is a link'):
+            client.codex_hooks()
+
+    def test_a_link_in_the_skills_tree_is_refused(self):
+        out = self.outside()
+        (out/'SKILL.md').write_text('---\nname: elsewhere\n---\n')
+        (self.root/client.CODEX_SKILLS/'elsewhere').symlink_to(out)
+        with self.assertRaisesRegex(RuntimeError, 'holds links'):
+            self.setup_trial()
 
 
 if __name__ == '__main__':

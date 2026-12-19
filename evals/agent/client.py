@@ -135,14 +135,18 @@ CODEX_SKILLS='.claude/skills'
 CODEX_HOOKS='evals/agent/codex-hooks.json'
 def codex_hooks():
  """The Codex arm's hook manifest with each command resolved to this checkout's .codex/hooks.
- Refuses a command that is not one checkout-relative script there, or whose script is missing."""
+ Refuses a command that is not one checkout-relative script there, or whose script is missing. Checked after
+ resolving symlinks too, so neither a linked script nor a linked .codex/hooks can run code from elsewhere."""
  cfg=json.loads((ROOT/CODEX_HOOKS).read_text())
+ hooks=(ROOT/'.codex/hooks').resolve()
+ check(hooks==ROOT.resolve()/'.codex/hooks',f'.codex/hooks is a link, to {hooks}')
  for groups in cfg['hooks'].values():
   for g in groups:
    for h in g['hooks']:
     rel,=shlex.split(h['command'])
     path=ROOT/rel
-    check(not Path(rel).is_absolute() and path.parent==ROOT/'.codex/hooks' and path.is_file(),
+    check(not Path(rel).is_absolute() and path.parent==ROOT/'.codex/hooks' and path.is_file()
+          and path.resolve().parent==hooks,
           f'{CODEX_HOOKS}: {h["command"]!r} is not a script in .codex/hooks/')
     h['command']=str(path)
  return cfg
@@ -180,7 +184,10 @@ mcp_lazy_stdio_startup = false
   cod=d/'.codex'
   cod.mkdir(exist_ok=True)
   shutil.copytree(ROOT/'.codex/agents',cod/'agents')
-  shutil.copytree(ROOT/CODEX_SKILLS,d/'.agents/skills')
+  skills=ROOT/CODEX_SKILLS
+  links=[p for p in [skills,*skills.rglob('*')] if p.is_symlink()]
+  check(not links,f'{CODEX_SKILLS} holds links, which would stage content from outside the checkout: {links[:3]}')
+  shutil.copytree(skills,d/'.agents/skills')
   cfg=codex_hooks()
   inst=[sys.executable,str(F/'instrument.py')]
   for event,groups in cfg['hooks'].items():
