@@ -38,7 +38,7 @@ API_KEY_VARS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BE
 # agent.harness_preflight names checks '<provider>.<check>'; another provider's checks do not gate this one.
 HARNESS_PROVIDERS = ('claude', 'codex')
 # Verification only: these classes run agent/offline.py instead of a model client. See --offline-client.
-OFFLINE = 'agent.offline:Offline'
+OFFLINE = 'agent.offline:Offline'  # + Haiku/Luna + Stock/Minsky
 
 
 def task_name(t):
@@ -46,14 +46,14 @@ def task_name(t):
 
 
 def agent_import(provider, arm, offline=False):
-    return f'{OFFLINE}{arm.capitalize()}' if offline else f'agent.adapter:{PROVIDERS[provider]}{arm.capitalize()}'
+    cls = f'{PROVIDERS[provider]}{arm.capitalize()}'
+    return f'{OFFLINE}{cls}' if offline else f'agent.adapter:{cls}'
 
 
 def job_config(provider, models, efforts, repeats, tasks, concurrency, compose=(), offline=False):
-    extra = dict(pilot_provider=provider) if offline else {}
     agents = [dict(import_path=agent_import(provider, arm, offline),
                    n_concurrent=concurrency, concurrency_group=provider,
-                   kwargs=dict(pilot_model=m, pilot_effort=e, **extra))
+                   kwargs=dict(pilot_model=m, pilot_effort=e))
               for m in models for e in efforts for arm in ARMS]
     environment = dict(type='docker')
     if compose:
@@ -153,6 +153,7 @@ class Evidence:
         self.dev = dev or hp.dev_gate
         self.controls = controls or (lambda: (REPO/'pilot/dev/verified.log').read_text())
         self.failed, self.unsupported = tp.Failed, profiles.Unsupported
+        self.suite_dir = profiles.SUITE
 
     def suite(self):
         head = self.suite_head()
@@ -161,9 +162,14 @@ class Evidence:
     def harness_reasons(self, provider):
         return [f'harness: {r}' for r in for_provider(self.harness(), provider)]
 
-    def task(self, task, provider, dev=True):
-        """Reasons TASK must not run for PROVIDER, and its record (None when there is no usable one)."""
+    def task(self, task, provider, dev=True, path=None):
+        """Reasons TASK must not run for PROVIDER, and its record (None when there is no usable one).
+
+        PATH is the directory Harbor will be given; it must be the pinned suite's copy of TASK, because
+        the hashes and the record below are checked against that copy."""
         reasons = []
+        if path is not None and (REPO/path).resolve() != (self.suite_dir/task).resolve():
+            reasons.append(f'task path {path} is not the pinned suite directory suite/v2/tasks/{task}')
         try:
             self.hashes(task)
         except (self.failed, OSError) as e:
@@ -199,7 +205,7 @@ def assess(tasks, provider, evidence, dev=True):
     compose = {}
     for t in tasks:
         name = task_name(t)
-        reasons, record = evidence.task(name, provider, dev)
+        reasons, record = evidence.task(name, provider, dev, path=t)
         blockers['tasks'][name] = reasons
         compose[t] = tuple(record.get('compose') or ()) if (dev and record) else ()
     return blockers, compose
@@ -267,7 +273,13 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     dev = not a.source_only
     tasks = a.task or [(REPO / 'task.path').read_text().strip()]
     stamp = f"{datetime.datetime.now(datetime.UTC):%Y%m%dT%H%M%SZ}"
-    job = a.job_name or f"matrix-{'offline-' if a.offline_client else ''}{a.provider}-{stamp}"
+    # pilot/summary.ts reports jobs/dev-* as development trials and every other job as source-only,
+    # so the job name carries the execution mode, whoever chose it.
+    prefix = '' if a.source_only else 'dev-'
+    job = a.job_name or f"{prefix}matrix-{'offline-' if a.offline_client else ''}{a.provider}-{stamp}"
+    if job.startswith('dev-') != (not a.source_only):
+        ap.error(f"--job-name must {'not ' if a.source_only else ''}start with 'dev-' for a "
+                 f"{'source-only' if a.source_only else 'development'} run; pilot/summary.ts classifies jobs by it")
     os.chdir(REPO)
     evidence = evidence or Evidence()
     blockers, compose = assess(tasks, a.provider, evidence, dev)
@@ -309,6 +321,10 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     if not a.execute:
         print('Dry run only. Re-run with --execute to launch.', file=sys.stderr)
         return 0
+    # One frozen directory for every job: the first trial of a configuration pins its harness fingerprint,
+    # and trials in later jobs must match it, so nothing fingerprinted can change between split jobs.
+    frozen = out / f'{job}.frozen'
+    frozen.mkdir()
     for j in jobs:
         # Evidence can age past its 24-hour limit while an earlier job runs; check again before each one.
         again, _ = assess([t for t in tasks if task_name(t) in j['tasks']], a.provider, evidence, dev)
@@ -316,8 +332,6 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
         if blocked(again):
             print(json.dumps(dict(job=j['job'], refused=again), indent=2), file=sys.stderr)
             return 1
-        frozen = out / f"{j['job']}.frozen"
-        frozen.mkdir()
         rc = launch(j['path'], j['job'], launch_env(frozen, dev))
         why = f'harbor exited {rc}' if rc else finished(j['job'], j['planned_trials'], jobs_dir)
         if why:

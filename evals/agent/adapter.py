@@ -39,20 +39,19 @@ def child_environment(task=None,model=None,effort=None,base=None):
     return env
 
 class MacAgent(BaseAgent):
-    # The process that drives the session. agent/offline.py substitutes its own for verification runs (mt#5443).
+    # The process that drives the session, and the check its record must pass before the patch is graded.
     client=Path(__file__).with_name('client.py')
     # mt#5428: the matrix planner passes these as agent kwargs; unset keeps the client's pilot defaults.
     def __init__(self,*args,pilot_model=None,pilot_effort=None,**kwargs):
         super().__init__(*args,**kwargs)
         self.pilot_model,self.pilot_effort=pilot_model,pilot_effort
     def version(self):return '1.0'
-    def level_arm(self):return self.name().split('-')
     def validate(self,arm,row):validate(arm,row)
     async def setup(self,environment):pass
     async def run(self,instruction,environment,context):
         log=self.logs_dir.resolve()
         log.mkdir(exist_ok=True,parents=True)
-        level,arm=self.level_arm()
+        level,arm=self.name().split('-')
         task=Path(environment.environment_dir).resolve().parent.name
         with tempfile.TemporaryDirectory(prefix='minsky-eval-') as td:
             root=Path(td).resolve()

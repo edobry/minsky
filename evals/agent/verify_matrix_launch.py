@@ -37,6 +37,18 @@ def fixture_evidence(tmp: Path, tasks):
                            controls=lambda: 'All controls passed\n')
 
 
+MODEL, EFFORT = 'offline', 'high'
+
+
+def required_tests(verifier: Path):
+    """(required, passed, outcome) from the grader's own log, as pilot/summary.ts reads it."""
+    import re
+    log = (verifier/'test-stdout.txt').read_text() if (verifier/'test-stdout.txt').exists() else ''
+    num = lambda pat: int(m.group(1)) if (m := re.search(pat, log, re.M)) else None
+    outcome = re.search(r'^RESULT: (PASSED|FAILED)', log, re.M)
+    return num(r'^Required tests: (\d+)'), num(r'^Required tests that passed: (\d+)'), outcome and outcome.group(1)
+
+
 def inspect(job: Path):
     """Problems with each trial of a finished job; empty means every trial checked out."""
     problems, trials = [], [d for d in job.iterdir() if (d/'result.json').exists()]
@@ -48,15 +60,29 @@ def inspect(job: Path):
         metrics = json.loads((d/'agent/session.metrics').read_text()) if (d/'agent/session.metrics').exists() else {}
         env, dev = metrics.get('environment', {}), metrics.get('dev_command', {})
         task = Path(res.get('task_name') or '').name  # Harbor prefixes the dataset: 'swebench-pro/<task>'
+        try:
+            executed = len(json.loads((d/'verifier/output.json').read_text()).get('tests') or [])
+        except (OSError, ValueError):
+            executed = 0
+        required, passed, outcome = required_tests(d/'verifier')
         row = dict(trial=d.name, task=task, arm=metrics.get('arm'), env=env, dev_rc=dev.get('rc'),
                    bridged=dev.get('bridged'), reward=(res.get('verifier_result') or {}).get('rewards'),
+                   tests_executed=executed, required=required, required_passed=passed, result=outcome,
                    exception=(res.get('exception_info') or {}).get('exception_type'))
         rows.append(row)
-        if row['exception']: problems.append(f"{d.name}: exception {row['exception']}")
-        if env.get('harbor_dev') != '1' or env.get('task') != task: problems.append(f"{d.name}: client got task {env.get('task')!r}, dev={env.get('harbor_dev')!r}")
-        if not env.get('development_prompt'): problems.append(f'{d.name}: prompt lacked the development instructions')
-        if not dev.get('bridged'): problems.append(f'{d.name}: no Docker command reached the container')
-        if row['reward'] is None: problems.append(f'{d.name}: not graded')
+        fail = lambda why: problems.append(f'{d.name}: {why}')
+        if row['exception']: fail(f"exception {row['exception']}")
+        if env.get('harbor_dev') != '1' or env.get('task') != task: fail(f"client got task {env.get('task')!r}, dev={env.get('harbor_dev')!r}")
+        if (env.get('model'), env.get('effort')) != (MODEL, EFFORT): fail(f"client got {env.get('model')}/{env.get('effort')}, not {MODEL}/{EFFORT}")
+        if not env.get('frozen_dir'): fail('client ran without the frozen-harness directory')
+        if not env.get('development_prompt'): fail('prompt lacked the development instructions')
+        if dev.get('rc') != 0: fail(f"./dev check exited {dev.get('rc')}")
+        if not dev.get('bridged') or any(b.get('rc') != 0 for b in dev['bridged']): fail(f"bridge did not run ./dev check cleanly: {dev.get('bridged')}")
+        # The client edits nothing, so a correct grader fails the unchanged checkout, as the nop control does.
+        if not executed: fail('grader executed no tests')
+        if not (required and outcome == 'FAILED' and passed is not None and passed < required):
+            fail(f'grader did not fail the unchanged checkout: {passed}/{required} required tests, {outcome}')
+        if row['reward'] != {'reward': 0.0}: fail(f"reward {row['reward']}, expected 0.0 for the unchanged checkout")
     return problems, rows
 
 
@@ -65,9 +91,9 @@ def main(argv=None):
     ap.add_argument('--task', action='append', required=True)
     ap.add_argument('--provider', choices=sorted(matrix.PROVIDERS), default='claude')
     a = ap.parse_args(argv)
-    job = f'verify-offline-{uuid.uuid4().hex[:8]}'
+    job = f'dev-verify-offline-{uuid.uuid4().hex[:8]}'  # dev-: a development-mode job, as pilot/summary.ts expects
     with tempfile.TemporaryDirectory(prefix='matrix-verify-') as tmp:
-        rc = matrix.main(['--provider', a.provider, '--models', 'offline', '--efforts', 'high', '--repeats', '1',
+        rc = matrix.main(['--provider', a.provider, '--models', MODEL, '--efforts', EFFORT, '--repeats', '1',
                           '--offline-client', '--execute', '--job-name', job, *[x for t in a.task for x in ('--task', t)]],
                          evidence=fixture_evidence(Path(tmp), a.task))
     jobs = sorted((EVALS/'jobs').glob(f'{job}*'))

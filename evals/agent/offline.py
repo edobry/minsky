@@ -3,7 +3,7 @@
     uv run --locked python pilot/matrix.py --provider claude --models haiku --efforts high \\
         --repeats 1 --task suite/v2/tasks/<id> --offline-client [--execute]
 
-pilot/matrix.py --offline-client puts OfflineStock and OfflineMinsky in the Harbor job in place of
+pilot/matrix.py --offline-client puts Offline<Haiku|Luna><Stock|Minsky> in the Harbor job in place of
 the model adapters. Everything else is the benchmark's own path: the matrix's gates, its job split
 and launch environment, Harbor, agent/adapter.py's checkout, prompt and patch replay, and the
 independent grader. In development mode the client starts the task's container and bridge exactly
@@ -37,6 +37,7 @@ def bridged(log: Path):
 def main(level, arm, logpath):
     d, base = Path.cwd(), Path(logpath)
     prompt = sys.stdin.read()
+    level = level.removeprefix('offline_')
     row = dict(offline=True, provider=next(p for p, lv in LEVELS.items() if lv == level), arm=arm, outcome='completed',
                hooks=0, mcp_tools=0, environment=observed_environment(os.environ, prompt))
     error = None
@@ -70,24 +71,17 @@ else:
     from agent.adapter import MacAgent
 
     class OfflineAgent(MacAgent):
+        """Harbor-facing classes: names are 'offline_<level>-<arm>', so the adapter passes 'offline_<level>' on."""
         client = Path(__file__).resolve()
-
-        def __init__(self, *args, pilot_provider='claude', **kwargs):
-            super().__init__(*args, **kwargs)
-            self.pilot_provider = pilot_provider
-
-        def level_arm(self):
-            return LEVELS[self.pilot_provider], self.name().split('-')[1]
 
         def validate(self, arm, row):
             # No model ran, so neither arm can show Minsky activity; only the client's own outcome is checked.
             if not row.get('offline') or row.get('outcome') != 'completed':
                 raise ValueError(f"Offline client failed: {row.get('error', row.get('outcome'))}")
 
-    class OfflineStock(OfflineAgent):
-        @staticmethod
-        def name(): return 'offline-stock'
+    def _offline(level, arm):
+        name = f'offline_{level}-{arm}'
+        return type(f'Offline{level.capitalize()}{arm.capitalize()}', (OfflineAgent,), {'name': staticmethod(lambda: name)})
 
-    class OfflineMinsky(OfflineAgent):
-        @staticmethod
-        def name(): return 'offline-minsky'
+    OfflineHaikuStock, OfflineHaikuMinsky = _offline('haiku', 'stock'), _offline('haiku', 'minsky')
+    OfflineLunaStock, OfflineLunaMinsky = _offline('luna', 'stock'), _offline('luna', 'minsky')

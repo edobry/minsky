@@ -71,7 +71,8 @@ class Matrix(unittest.TestCase):
         out = io.StringIO()
         launch = launch or Launches()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            rc = matrix.main(['--provider', provider, *PLAN, '--job-name', f'test-{uuid.uuid4().hex[:8]}', *extra],
+            name = f"{'' if '--source-only' in extra else 'dev-'}test-{uuid.uuid4().hex[:8]}"
+            rc = matrix.main(['--provider', provider, *PLAN, '--job-name', name, *extra],
                              evidence=evidence or self.fx.evidence(), launch=launch, subscription=subscription,
                              jobs_dir=self.jobs, out=self.fx.tmp/'matrix')
         return rc, json.loads(out.getvalue()), launch
@@ -160,6 +161,9 @@ class Matrix(unittest.TestCase):
         rc, out, _ = self.main('codex', '--execute', launch=self.finish(launch, 24))
         self.assertEqual(rc, 0, out['preflight_blockers'])
         self.assertEqual([c['job'] for c in launch.calls], [j['job'] for j in out['jobs']])
+        self.assertTrue(all(c['job'].startswith('dev-') for c in launch.calls))  # pilot/summary.ts: development
+        # One frozen harness for the whole matrix, so a fingerprint pinned in the first job binds the second.
+        self.assertEqual(len({c['env']['HARBOR_FROZEN_DIR'] for c in launch.calls}), 1)
         for call in launch.calls:
             env = call['env']
             self.assertEqual(env['HARBOR_DEV'], '1')
@@ -196,14 +200,33 @@ class Matrix(unittest.TestCase):
         self.assertEqual(rc, 0, out['preflight_blockers'])
         self.assertEqual(out['environment'], 'source-only')
         self.assertEqual(len(out['jobs']), 1)
+        self.assertFalse(launch.calls[0]['job'].startswith('dev-'))
         self.assertNotIn('HARBOR_DEV', launch.calls[0]['env'])
 
     def test_offline_client_replaces_only_the_agent_classes(self):
         _, out, _ = self.main('claude', '--offline-client')
         cfg = json.loads(Path(out['jobs'][0]['config']).read_text())
-        self.assertEqual({a['import_path'] for a in cfg['agents']}, {'agent.offline:OfflineStock', 'agent.offline:OfflineMinsky'})
-        self.assertEqual({a['kwargs']['pilot_provider'] for a in cfg['agents']}, {'claude'})
+        self.assertEqual({a['import_path'] for a in cfg['agents']},
+                         {'agent.offline:OfflineHaikuStock', 'agent.offline:OfflineHaikuMinsky'})
         self.assertEqual(out['client'], 'offline')
+
+    def test_task_path_must_be_the_pinned_suite_copy(self):
+        copy = self.fx.tmp/'elsewhere'/NODEBB
+        shutil.copytree(EVALS/'suite/v2/tasks'/NODEBB, copy, symlinks=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = matrix.main(['--provider', 'claude', '--models', 'm1', '--efforts', 'high', '--repeats', '1',
+                              '--task', str(copy), '--job-name', 'dev-copy'], evidence=self.fx.evidence(),
+                             launch=Launches(), subscription=ok, jobs_dir=self.jobs, out=self.fx.tmp/'matrix')
+        self.assertEqual(rc, 1)
+        self.assertTrue(any('not the pinned suite directory' in r
+                            for r in json.loads(out.getvalue())['preflight_blockers']['tasks'][NODEBB]))
+
+    def test_job_name_must_carry_the_execution_mode(self):
+        for extra in (['--job-name', 'matrix-x'], ['--source-only', '--job-name', 'dev-x']):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                matrix.main(['--provider', 'claude', *PLAN, *extra], evidence=self.fx.evidence(), launch=Launches(),
+                            subscription=ok, jobs_dir=self.jobs, out=self.fx.tmp/'matrix')
 
 
 class ClientEnvironment(unittest.TestCase):
@@ -214,10 +237,11 @@ class ClientEnvironment(unittest.TestCase):
     def test_source_only_client_gets_no_development_task(self):
         self.assertNotIn('HARBOR_DEV_TASK', adapter.child_environment(ELEMENT, base=dict(PATH='/bin')))
 
-    def test_offline_agent_maps_provider_and_checks_its_own_outcome(self):
+    def test_offline_agent_names_its_provider_and_checks_its_own_outcome(self):
         from agent import offline
-        a = offline.OfflineMinsky(logs_dir=Path(tempfile.mkdtemp()), pilot_provider='codex')
-        self.assertEqual(a.level_arm(), ('luna', 'minsky'))
+        a = offline.OfflineLunaMinsky(logs_dir=Path(tempfile.mkdtemp()))
+        self.assertEqual(a.name(), 'offline_luna-minsky')
+        self.assertEqual(a.client, Path(offline.__file__).resolve())
         a.validate('minsky', dict(offline=True, outcome='completed'))
         with self.assertRaises(ValueError):
             a.validate('minsky', dict(offline=True, outcome='infra_error'))
@@ -225,3 +249,31 @@ class ClientEnvironment(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OfflineVerification(unittest.TestCase):
+    """agent/verify_matrix_launch.inspect over trial records shaped like Harbor's."""
+    def trial(self, root, name='t1', dev_rc=0, bridge_rc=0, reward=0.0, model='offline', log=None, tests=3):
+        from agent import verify_matrix_launch as v
+        d = root/name
+        (d/'agent').mkdir(parents=True); (d/'verifier').mkdir()
+        (d/'result.json').write_text(json.dumps(dict(task_name=f'swebench-pro/{NODEBB}', verifier_result=dict(rewards=dict(reward=reward)))))
+        (d/'agent/session.metrics').write_text(json.dumps(dict(arm='stock', environment=dict(
+            harbor_dev='1', task=NODEBB, model=model, effort=v.EFFORT, frozen_dir=True, development_prompt=True),
+            dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]))))
+        (d/'verifier/output.json').write_text(json.dumps(dict(tests=[{}]*tests)))
+        (d/'verifier/test-stdout.txt').write_text(log if log is not None else 'Required tests: 9\nRequired tests that passed: 2\nRESULT: FAILED\n')
+        return v
+
+    def test_clean_offline_trial_passes(self):
+        root = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, root)
+        v = self.trial(root)
+        self.assertEqual(v.inspect(root)[0], [])
+
+    def test_failed_check_wrong_settings_or_bogus_grading_fail(self):
+        cases = (dict(dev_rc=1), dict(bridge_rc=2), dict(model='haiku'), dict(reward=1.0), dict(tests=0),
+                 dict(log='Required tests: 9\nRequired tests that passed: 9\nRESULT: PASSED\n'), dict(log=''))
+        for case in cases:
+            root = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, root)
+            v = self.trial(root, **case)
+            self.assertTrue(v.inspect(root)[0], case)
