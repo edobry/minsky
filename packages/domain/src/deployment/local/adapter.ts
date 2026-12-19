@@ -58,6 +58,12 @@ import type {
 const HEALTH_TIMEOUT_MS = 10_000;
 const GIT_HEAD_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_INTERVAL_SECONDS = 10;
+/**
+ * What the last health read of a wait is given. A healthy local health endpoint
+ * answers in milliseconds, and the tray app that supervises these services
+ * gives the same endpoint 2 seconds before calling it down.
+ */
+const FINAL_PROBE_MS = 2_000;
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
 /** The health-endpoint fields the local adapter reads. */
@@ -80,6 +86,8 @@ export interface LocalAdapterHost {
   /** HEAD of the checkout this process runs in, or null when git cannot say. */
   checkoutHead(): Promise<string | null>;
   sleep(ms: number): Promise<void>;
+  /** A monotonic clock in milliseconds, for measuring how long a wait has run. */
+  nowMs(): number;
 }
 
 const defaultHost: LocalAdapterHost = {
@@ -95,6 +103,7 @@ const defaultHost: LocalAdapterHost = {
     return FULL_SHA_PATTERN.test(head) ? head : null;
   },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  nowMs: () => performance.now(),
 };
 
 /**
@@ -157,7 +166,7 @@ export function localRestartRemedy(
   startCommand: string,
   workingDirectory: string,
   selfRestart?: LocalSelfRestart,
-  selfCheck?: LocalSelfCheck
+  selfCheck?: { checkoutHoldsChange: boolean }
 ): string {
   if (selfRestart === undefined) {
     return (
@@ -200,17 +209,6 @@ export function localRestartRemedy(
 }
 
 /**
- * Set when the instance that answered the health read is the process running
- * the check. `checkoutHoldsChange` is true only when git showed that the
- * process's checkout contains the expected commit; false means "not shown"
- * (no expected commit was given, or git could not say), never "behind", which
- * is {@link LocalCheckoutBehindError}.
- */
-export interface LocalSelfCheck {
-  checkoutHoldsChange: boolean;
-}
-
-/**
  * The running instance cannot be shown to run the change being verified, and
  * waiting here will not change that (or has been tried for the allowed time).
  * For a service that restarts itself the caller is told to update the checkout
@@ -224,8 +222,14 @@ export class LocalRestartRequiredError extends Error {
     public readonly workingDirectory: string,
     /** Present when the service restarts itself; see {@link localRestartRemedy}. */
     public readonly selfRestart?: LocalSelfRestart,
-    /** Present when the instance that answered is the checking process itself. */
-    public readonly selfCheck?: LocalSelfCheck
+    /**
+     * Present when the instance that answered is the checking process itself.
+     * `checkoutHoldsChange` is true only when git showed that the process's
+     * checkout contains the expected commit; false means "not shown" (no
+     * expected commit was given, or git could not say), never "behind", which
+     * is {@link LocalCheckoutBehindError}.
+     */
+    public readonly selfCheck?: { checkoutHoldsChange: boolean }
   ) {
     super(
       `${reason} ${localRestartRemedy(startCommand, workingDirectory, selfRestart, selfCheck)}`
@@ -312,12 +316,27 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
   async waitForLatestDeployment(options: WaitForLatestOptions = {}): Promise<DeploymentRecord> {
     let observation = await this.observe();
     await this.notifyObserved(options, observation.record);
-    // An unreachable or failing instance is its own answer: return it.
-    if (observation.record.status !== "SUCCESS") return observation.record;
+    const selfRestart = this.config.local.selfRestart;
+
+    if (observation.record.status !== "SUCCESS") {
+      // An unreachable or failing instance is its own answer, with one
+      // exception: a self-restarting service checked by a caller that can wait
+      // may simply be between its old process and its new one. That is the
+      // same refused connection the poll tolerates on later reads, so it is
+      // given the same bounded wait. `UNKNOWN` (no health URL) cannot change.
+      if (
+        selfRestart === undefined ||
+        options.callerOutlivesRestart !== true ||
+        observation.record.status === "UNKNOWN"
+      ) {
+        return observation.record;
+      }
+      observation = await this.pollForRestart(observation, null, selfRestart, options);
+      if (observation.record.status !== "SUCCESS") return observation.record;
+    }
 
     const notRunning = await this.whyNotRunningChange(observation, options);
     if (notRunning !== null) {
-      const selfRestart = this.config.local.selfRestart;
       if (selfRestart === undefined) {
         // Replaced only when someone restarts it: nothing to wait for.
         this.restartRequired(notRunning, observation.record);
@@ -440,20 +459,32 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
   /**
    * Poll the health endpoint until an instance running the change answers, for
    * at most the smaller of the caller's timeout and the service's declared
-   * `expectWithinSeconds`. Returns the observation that satisfied the wait, or
-   * the last one when it is an unreachable or failing instance at the end of
-   * the wait (that is its own answer, as on the first read). Throws
-   * {@link LocalRestartRequiredError} when a reachable instance still does not
-   * run the change once the time is up.
+   * `expectWithinSeconds`, measured as ELAPSED time on a monotonic clock: the
+   * sleeps, the health reads and the judging of each answer all count.
    *
-   * The time allowed is counted in sleeps, not read from a clock, so the wait
-   * always ends. A health read that hangs adds up to its own timeout on top.
-   * An instance that is unreachable part-way through is expected (it is
-   * restarting) and does not end the wait early.
+   * Returns the observation that satisfied the wait. When the time is up it
+   * returns the last observation if that is an unreachable or failing instance
+   * (its own answer, as on a first read), and throws
+   * {@link LocalRestartRequiredError} if it is a reachable instance that still
+   * does not run the change.
+   *
+   * - Every health read is given no more than the time left, so a hung read
+   *   cannot carry the wait past its bound, and an answer that arrives after
+   *   the bound is not counted.
+   * - The last read is scheduled `FINAL_PROBE_MS` before the bound rather than
+   *   at it, so the final stretch of the wait still ends in a read.
+   * - An instance that is unreachable part-way through is expected (it is
+   *   restarting) and does not end the wait early.
+   * - A read cut short by the bound itself is inconclusive: it does not turn
+   *   the last conclusive observation into "unreachable".
+   * - The sleeps are also totalled, and the wait ends once they reach the time
+   *   allowed, so a clock that fails to advance cannot keep it going.
+   *
+   * `firstReason` is null when `first` is an unreachable instance.
    */
   private async pollForRestart(
     first: Observation,
-    firstReason: string,
+    firstReason: string | null,
     selfRestart: LocalSelfRestart,
     options: WaitForLatestOptions
   ): Promise<Observation> {
@@ -461,14 +492,17 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       positiveOr(options.timeoutSeconds, selfRestart.expectWithinSeconds),
       selfRestart.expectWithinSeconds
     );
+    const allowedMs = allowedSeconds * 1000;
     const intervalMs =
       positiveOr(options.pollIntervalSeconds, DEFAULT_POLL_INTERVAL_SECONDS) * 1000;
-    let remainingMs = allowedSeconds * 1000;
+    const deadlineMs = this.host.nowMs() + allowedMs;
+    let sleptMs = 0;
     let last = first;
-    let lastReason: string | null = firstReason;
+    let lastReason = firstReason;
 
-    while (remainingMs > 0) {
-      const stepMs = Math.min(intervalMs, remainingMs);
+    for (;;) {
+      const remainingMs = Math.min(deadlineMs - this.host.nowMs(), allowedMs - sleptMs);
+      if (remainingMs <= 0) break;
       try {
         options.onProgress?.(
           `Waiting for the local instance to restart on the change ` +
@@ -477,22 +511,49 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       } catch {
         // intentional-swallow: progress is best-effort by contract (WaitForLatestOptions).
       }
-      await this.host.sleep(stepMs);
-      remainingMs -= stepMs;
 
-      last = await this.observe();
-      await this.notifyObserved(options, last.record);
-      if (last.record.status !== "SUCCESS") {
-        lastReason = null;
+      // The final round: too little time is left for a full interval and a
+      // read after it, so sleep up to the reserved read time and read once.
+      const finalRound = remainingMs <= intervalMs + FINAL_PROBE_MS;
+      const stepMs = finalRound ? Math.max(0, remainingMs - FINAL_PROBE_MS) : intervalMs;
+      if (stepMs > 0) {
+        await this.host.sleep(stepMs);
+        sleptMs += stepMs;
+      }
+
+      const probeBudgetMs = Math.min(HEALTH_TIMEOUT_MS, deadlineMs - this.host.nowMs());
+      if (probeBudgetMs <= 0) break;
+      const probeStartedMs = this.host.nowMs();
+      const observed = await this.observe(probeBudgetMs);
+      // An answer that arrived after the bound is not counted.
+      if (this.host.nowMs() > deadlineMs) break;
+      // A read that was given less than the normal health timeout, and used
+      // all of it without an answer, was cut short by this wait's own bound.
+      // That says nothing about the instance, so it does not replace the last
+      // conclusive observation. A refusal (which fails fast) still does.
+      const cutShortByBound =
+        observed.record.status !== "SUCCESS" &&
+        probeBudgetMs < HEALTH_TIMEOUT_MS &&
+        this.host.nowMs() - probeStartedMs >= probeBudgetMs;
+      if (cutShortByBound) {
+        if (finalRound) break;
         continue;
       }
-      lastReason = await this.whyNotRunningChange(last, options);
-      if (lastReason === null) return last;
+
+      last = observed;
+      await this.notifyObserved(options, last.record);
+      if (last.record.status === "SUCCESS") {
+        lastReason = await this.whyNotRunningChange(last, options);
+        if (lastReason === null) return last;
+      } else {
+        lastReason = null;
+      }
+      if (finalRound) break;
     }
 
     if (lastReason === null) return last;
     throw new LocalRestartRequiredError(
-      `${lastReason} It was checked for ${allowedSeconds} seconds and did not restart on the change in that time.`,
+      `${lastReason} It was given ${allowedSeconds} seconds to restart on the change and did not.`,
       last.record,
       this.config.local.startCommand,
       this.config.local.workingDirectory,
@@ -533,7 +594,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     );
   }
 
-  private async observe(): Promise<Observation> {
+  private async observe(timeoutMs: number = HEALTH_TIMEOUT_MS): Promise<Observation> {
     const url = this.config.healthUrl;
     const observedAt = this.now().toISOString();
     if (!url) {
@@ -546,7 +607,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     }
     let response: Awaited<ReturnType<HealthFetcher>>;
     try {
-      response = await this.fetchHealth(url, HEALTH_TIMEOUT_MS);
+      response = await this.fetchHealth(url, timeoutMs);
     } catch {
       // intentional-swallow: an unreachable instance is reported as CRASHED, which is the finding.
       return {

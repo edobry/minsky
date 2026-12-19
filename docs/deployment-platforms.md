@@ -400,10 +400,14 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
   - From the CLI (`minsky deployment wait-for-latest`), for a service that
     declares `local.selfRestart`, it polls the health endpoint until an
     instance running the change answers. The wait lasts at most the smaller of
-    `timeoutSeconds` and the service's `expectWithinSeconds`. An instance that
-    is unreachable part-way through is expected, since it is restarting. When
-    the time is up and a reachable instance still does not run the change, the
-    call fails with the message described below.
+    `timeoutSeconds` and the service's `expectWithinSeconds`, measured as
+    elapsed time: sleeps and health reads both count, no read is given more
+    time than is left, and an answer that arrives after the bound is not
+    counted. An instance that is unreachable is expected, on the first read
+    as much as on a later one, since it may be between its old process and
+    its new one. When the time is up and a reachable instance still does not
+    run the change, the call fails with the message described below. If the
+    instance is unreachable at that point, its `CRASHED` record is returned.
   - Over MCP it never polls and answers at once. The MCP daemon hosts the
     call, and the daemon is itself a self-restarting local service: its
     restart waits for the calls in flight and cuts them off after 30 seconds.

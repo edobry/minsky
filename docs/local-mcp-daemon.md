@@ -160,12 +160,18 @@ field fails a test rather than surfacing later as a downstream misread. The fiel
 | `dbRetry`     | `{ saturationRetries, staleConnectionRetries, retriesExhausted, lastRetryAt }` — connection-retry outcomes since boot. See below                    |
 | `startedAt`   | ISO, when this process started                                                                                                                      |
 | `commit`      | commit the running build was made from: the bundle's build stamp, or the checkout HEAD for a source run; omitted when unknown. Not the current HEAD |
+| `pid`         | process id of the daemon; emitted only when it listens on loopback, which the shared daemon does                                                    |
 
 `startedAt` and `commit` are what deploy verification reads: `services/minsky-mcp/deploy.config.ts`
 targets this endpoint, and `deployment_wait-for-latest` counts a merge live when the daemon started
 after it from a commit that contains it. `commit` lags the checkout's HEAD after a merge that touched
 no server source, because the daemon restarts only when a source root changed. That lag is
 correct: the code it serves did not change.
+
+`pid` is read by the same check for one purpose. When `deployment_wait-for-latest` runs inside the
+daemon it is checking, the `pid` in the answer equals its own, so it knows it cannot wait for its own
+restart. It then says whether the daemon's checkout is behind or the restart follows the call. A
+daemon bound to any address other than loopback omits `pid`.
 
 `db` and `dbCheck` are a machine-readable rendering of the same probe that decides `ready` — nothing
 they say is absent from `ready` + `persistence.reason`, but `reason` is prose and the consumer
