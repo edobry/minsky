@@ -90,6 +90,81 @@ describe("isSubsystemAnomalous", () => {
     );
   });
 
+  test("reviewer: unreachable service is anomalous even with zero query failures (mt#5481)", () => {
+    expect(
+      isSubsystemAnomalous(
+        "reviewer-bot-status",
+        ok({
+          health: { ok: false },
+          anomalies: { a1ServiceUnreachable: true },
+          db: { queryFailureCount: 0 },
+        })
+      )
+    ).toBe(true);
+    // health probe not ok alone (no flags) still counts
+    expect(
+      isSubsystemAnomalous(
+        "reviewer-bot-status",
+        ok({ health: { ok: false }, anomalies: {}, db: { queryFailureCount: 0 } })
+      )
+    ).toBe(true);
+  });
+
+  test("reviewer: outage flags (stale in-flight, failure-rate spike) are anomalous", () => {
+    for (const flag of ["a2StaleInflight", "a3FailureRateSpike"]) {
+      expect(
+        isSubsystemAnomalous(
+          "reviewer-bot-status",
+          ok({
+            health: { ok: true },
+            anomalies: { a1ServiceUnreachable: false, [flag]: true },
+            db: { queryFailureCount: 0 },
+          })
+        )
+      ).toBe(true);
+    }
+  });
+
+  test("reviewer: trend flags alone do not expand the card on home (mt#5481)", () => {
+    expect(
+      isSubsystemAnomalous(
+        "reviewer-bot-status",
+        ok({
+          health: { ok: true },
+          anomalies: {
+            a1ServiceUnreachable: false,
+            a2StaleInflight: false,
+            a3FailureRateSpike: false,
+            a4LatencyRegression: true,
+            a5CostTrend: true,
+            a6VerdictDrift: true,
+          },
+          db: { queryFailureCount: 0 },
+        })
+      )
+    ).toBe(false);
+  });
+
+  test("reviewer: healthy payload (all flags false) is not anomalous", () => {
+    expect(
+      isSubsystemAnomalous(
+        "reviewer-bot-status",
+        ok({
+          health: { ok: true },
+          anomalies: {
+            a1ServiceUnreachable: false,
+            a2StaleInflight: false,
+            a3FailureRateSpike: false,
+            a4LatencyRegression: false,
+            a5CostTrend: false,
+            a6VerdictDrift: false,
+          },
+          db: { queryFailureCount: 0 },
+        })
+      )
+    ).toBe(false);
+  });
+
   test("embeddings: any non-healthy provider status", () => {
     expect(isSubsystemAnomalous("embeddings-health", ok({ status: "healthy" }))).toBe(false);
     expect(isSubsystemAnomalous("embeddings-health", ok({ status: "degraded" }))).toBe(true);
