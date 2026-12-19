@@ -50,11 +50,12 @@ class OpenLibraryProfileTests(unittest.TestCase):
             resolve(OPENLIBRARY, diff('openlibrary/core/a.py', 'openlibrary/core/b.py'),
                     diff('openlibrary/tests/core/conftest.py', new=['openlibrary/tests/core/test_new.py']))
 
-    def test_prompt_names_the_colocated_test(self):
+    def test_prompt_has_python_commands_only(self):
         p = resolve(OPENLIBRARY, diff('openlibrary/core/a.py'), diff('openlibrary/tests/core/test_a.py'))
         p.baseline = ''
         text = development.prompt(p)
-        self.assertIn('./dev test openlibrary/tests/core/test_a.py', text)
+        self.assertIn('./dev test <test file>', text)
+        self.assertIn('Your openlibrary, scripts edits sync automatically', text)
         self.assertNotIn('node_modules', text)
 
 
