@@ -387,23 +387,23 @@ jq -c 'select(.event != null and .daemon == "mcp")' ~/.local/state/minsky/logs/t
 
 One JSON object per line. Every line has these fields:
 
-| Field    | Meaning                                                                                  |
-| -------- | ---------------------------------------------------------------------------------------- |
-| `ts`     | Wall-clock time, UTC, RFC 3339 with milliseconds                                         |
-| `tsMs`   | The same instant as Unix epoch milliseconds                                              |
+| Field    | Meaning                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------- |
+| `ts`     | Wall-clock time, UTC, RFC 3339 with milliseconds                                            |
+| `tsMs`   | The same instant as Unix epoch milliseconds                                                 |
 | `level`  | `info` (routine transition), `warn` (degraded, fallback, alert), `error` (something failed) |
-| `target` | The source module: `supervisor`, `deeplink`, `hotkey`, `menu`, …                         |
-| `msg`    | The diagnostic, for a person                                                             |
+| `target` | The source module: `supervisor`, `deeplink`, `hotkey`, `menu`, …                            |
+| `msg`    | The diagnostic, for a person                                                                |
 
 Lifecycle records are lines with an `event` field and typed fields beside it. Code that reads the
 log should filter on `event` and read those fields, not match `msg`, which may be reworded.
 
-| `event`                   | Written when                                              | Fields                                                  |
-| ------------------------- | --------------------------------------------------------- | ------------------------------------------------------- |
-| `daemon.exit`             | a supervised daemon process ended                         | `daemon`, `exitClass`, `exitCode`, `cause`, `operator`  |
-| `daemon.spawn`            | the tray started a daemon process                         | `daemon`, `pid`, `cause`, `operator`                    |
-| `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`          |
-| `tray.start`              | the tray launched                                         | `pid`, `version`, `schema`                              |
+| `event`                   | Written when                                               | Fields                                                 |
+| ------------------------- | ---------------------------------------------------------- | ------------------------------------------------------ |
+| `daemon.exit`             | a supervised daemon process ended                          | `daemon`, `exitClass`, `exitCode`, `cause`, `operator` |
+| `daemon.spawn`            | the tray started a daemon process                          | `daemon`, `pid`, `cause`, `operator`                   |
+| `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`         |
+| `tray.start`              | the tray launched                                          | `pid`, `version`, `schema`                             |
 
 - `daemon` is `cockpit`, `mcp` or `reviewer`.
 - `exitClass` is the supervisor's classification of an exit it observed: `crash`, `clean-stop`,
