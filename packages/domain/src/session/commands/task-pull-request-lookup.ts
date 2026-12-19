@@ -34,7 +34,7 @@
  * routing with no database and no forge.
  */
 
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage, getLoggableErrorSummary } from "../../errors/index";
@@ -264,66 +264,33 @@ export async function findTaskPullRequestWithoutSession(
 
 /** The two event types that carry a task's PR number. */
 export const PR_NUMBER_EVENT_TYPES = ["pr.merged", "changeset.created"] as const;
-export type PrNumberEventType = (typeof PR_NUMBER_EVENT_TYPES)[number];
 
 /** The event fields the selection reads. */
 export interface PrNumberEvent {
   eventType: string;
   payload: Record<string, unknown>;
-  createdAt: string;
 }
 
-/** A recorded PR together with when its event was written. */
-interface DatedRecordedPr extends RecordedTaskPullRequest {
-  at: number;
-}
-
-/** The usable PR an event names, or `undefined` when it names none. Pure. */
-function usableRecordedPr(event: PrNumberEvent): DatedRecordedPr | undefined {
+/**
+ * The usable PR an event names, or `undefined` when it names none: an event of
+ * another type, or one whose `prNumber` is missing or not a positive integer,
+ * is skipped rather than trusted. Pure.
+ */
+function recordedPrOfEvent(event: PrNumberEvent): RecordedTaskPullRequest | undefined {
   if (!(PR_NUMBER_EVENT_TYPES as readonly string[]).includes(event.eventType)) return undefined;
   const prNumber = event.payload["prNumber"];
   if (typeof prNumber !== "number" || !Number.isInteger(prNumber) || prNumber <= 0) {
     return undefined;
   }
-  const at = Date.parse(event.createdAt);
-  if (Number.isNaN(at)) return undefined;
   const prUrl = event.payload["prUrl"];
-  return { prNumber, at, ...(typeof prUrl === "string" && prUrl ? { prUrl } : {}) };
-}
-
-function newestOf(
-  candidates: ReadonlyArray<DatedRecordedPr | undefined>
-): DatedRecordedPr | undefined {
-  let best: DatedRecordedPr | undefined;
-  for (const candidate of candidates) {
-    if (candidate && (!best || candidate.at > best.at)) best = candidate;
-  }
-  return best;
-}
-
-/**
- * Pick the recorded PR from a set of a task's events: the NEWEST `pr.merged`
- * or `changeset.created` event whose payload carries a usable `prNumber`.
- *
- * Newest wins because a task can have more than one PR over its life (one
- * closed and replaced), and the latest event names the one that matters now.
- * An event with a missing or malformed number is skipped rather than trusted.
- *
- * Pure, so the selection is tested without a database.
- */
-export function pickRecordedPr(
-  events: ReadonlyArray<PrNumberEvent>
-): RecordedTaskPullRequest | undefined {
-  const best = newestOf(events.map(usableRecordedPr));
-  if (!best) return undefined;
-  return { prNumber: best.prNumber, ...(best.prUrl ? { prUrl: best.prUrl } : {}) };
+  return { prNumber, ...(typeof prUrl === "string" && prUrl ? { prUrl } : {}) };
 }
 
 /** Rows asked for per page of events. */
 export const RECORDED_PR_PAGE_SIZE = 50;
 /**
- * Pages read per event type before the walk refuses to go on. Reaching it is
- * reported as an error, never read as "no pull request recorded".
+ * Pages read before the walk refuses to go on. Reaching it is reported as an
+ * error, never read as "no pull request recorded".
  */
 export const RECORDED_PR_MAX_PAGES = 200;
 
@@ -341,7 +308,7 @@ export interface PrNumberEventCursor {
   id: string;
 }
 
-/** One page of events, newest first, and where it ended. */
+/** One page of events, NEWEST FIRST in the database's order, and where it ended. */
 export interface PrNumberEventPage {
   events: PrNumberEvent[];
   /** Position of the last row. Absent when the page is empty. */
@@ -349,29 +316,40 @@ export interface PrNumberEventPage {
 }
 
 /**
- * One page of a task's events of one type, NEWEST FIRST, holding only rows
- * strictly after `after` in the walk's order (from the newest row when `after`
- * is omitted).
+ * One page of a task's `pr.merged` and `changeset.created` events TOGETHER,
+ * newest first, holding only rows strictly after `after` in the walk's order
+ * (from the newest row when `after` is omitted).
  */
 export type PrNumberEventPageReader = (
-  eventType: PrNumberEventType,
   after: PrNumberEventCursor | undefined
 ) => Promise<PrNumberEventPage>;
 
 /**
- * Find the newest USABLE recorded PR, reading pages until one turns up.
+ * Find the newest USABLE recorded PR: the first usable row, in the database's
+ * own newest-first order, across both event types.
  *
- * The usability test runs on every row before any row is discarded. The first
- * version asked for the five newest rows of each type and filtered afterwards,
- * so five newer rows with an unusable payload hid a valid sixth: the limit was
- * applied before the predicate. Here a page that holds no usable row leads to
- * the next, older page.
+ * Newest wins because a task can have more than one PR over its life (one
+ * closed and replaced), and the latest event names the one that matters now.
  *
- * The second version paged by timestamp alone, with an inclusive bound. A full
- * page of rows sharing one timestamp then came back unchanged, and the walk
- * stopped there without ever reaching an older valid row. The cursor is now the
- * pair `(created_at, id)`, which is unique per row, so every page starts
- * strictly after the last row of the one before and the walk always advances.
+ * Three earlier shapes of this were wrong, each in a way worth keeping in mind:
+ *
+ * 1. Asking for the five newest rows and filtering afterwards: five newer rows
+ *    with an unusable payload hid a valid sixth, because the limit ran before
+ *    the usability test. Here a page with no usable row leads to the next one.
+ * 2. Paging by timestamp alone with an inclusive bound: a full page of rows
+ *    sharing one timestamp came back unchanged and the walk stopped in front of
+ *    an older valid row. The cursor is now the pair `(created_at, id)`, unique
+ *    per row, so every page starts strictly after the last row of the one
+ *    before.
+ * 3. Walking each event type on its own and comparing the two winners by their
+ *    JavaScript timestamps: those keep milliseconds while the column keeps
+ *    microseconds, so two events of different types inside one millisecond
+ *    tied, and the type visited first won even when it was the older. Now there
+ *    is ONE walk over both types and no timestamp is compared here at all: the
+ *    order the database returned IS the answer.
+ *
+ * Two rows stamped with the very same microsecond have no knowable order. The
+ * id breaks that tie, so the answer is at least the same on every read.
  *
  * The walk ends when a page comes back short. It has two guards that should
  * never fire against the real query, and both THROW rather than return
@@ -388,34 +366,29 @@ export async function selectRecordedPr(
   const pageSize = options.pageSize ?? RECORDED_PR_PAGE_SIZE;
   const maxPages = options.maxPages ?? RECORDED_PR_MAX_PAGES;
 
-  const newestUsableOfType = async (
-    eventType: PrNumberEventType
-  ): Promise<DatedRecordedPr | undefined> => {
-    let after: PrNumberEventCursor | undefined;
-    for (let page = 0; page < maxPages; page++) {
-      const { events, next } = await readPage(eventType, after);
-      // Pages arrive newest first, so the first page with a usable row holds
-      // the newest usable row there is.
-      const usable = newestOf(events.map(usableRecordedPr));
-      if (usable) return usable;
-      if (events.length < pageSize || !next) return undefined;
-      if (after && next.createdAt === after.createdAt && next.id === after.id) {
-        throw new Error(`paging through ${eventType} events made no progress`);
-      }
-      after = next;
+  let after: PrNumberEventCursor | undefined;
+  for (let page = 0; page < maxPages; page++) {
+    const { events, next } = await readPage(after);
+    for (const event of events) {
+      const recorded = recordedPrOfEvent(event);
+      if (recorded) return recorded;
     }
-    throw new Error(
-      `more than ${maxPages * pageSize} ${eventType} events for this task; stopped reading`
-    );
-  };
-
-  const best = newestOf(await Promise.all(PR_NUMBER_EVENT_TYPES.map(newestUsableOfType)));
-  if (!best) return undefined;
-  return { prNumber: best.prNumber, ...(best.prUrl ? { prUrl: best.prUrl } : {}) };
+    if (events.length < pageSize || !next) return undefined;
+    if (after && next.createdAt === after.createdAt && next.id === after.id) {
+      throw new Error("paging through the task's pull request events made no progress");
+    }
+    after = next;
+  }
+  throw new Error(
+    `more than ${maxPages * pageSize} pull request events for this task; stopped reading`
+  );
 }
 
 /**
- * The WHERE conditions for one page of a task's events of one type.
+ * The WHERE conditions for one page of a task's PR-number events.
+ *
+ * Both event types are read in one query, so the database orders them against
+ * each other at the column's full precision.
  *
  * The cursor condition is a row comparison on `(created_at, id)`, the same pair
  * the page is ordered by, so "strictly after the last row" means the same thing
@@ -427,12 +400,11 @@ export async function selectRecordedPr(
  */
 export function buildPrNumberEventPageConditions(
   taskId: string,
-  eventType: PrNumberEventType,
   after: PrNumberEventCursor | undefined
 ): SQL[] {
   const conditions: SQL[] = [
     eq(systemEventsTable.relatedTaskId, taskId),
-    eq(systemEventsTable.eventType, eventType),
+    inArray(systemEventsTable.eventType, [...PR_NUMBER_EVENT_TYPES]),
   ];
   if (after) {
     conditions.push(
@@ -442,11 +414,10 @@ export function buildPrNumberEventPageConditions(
   return conditions;
 }
 
-/** Read one page of a task's events of one type, newest first. */
+/** Read one page of a task's PR-number events, both types together, newest first. */
 export async function readPrNumberEventPage(
   db: PostgresJsDatabase,
   taskId: string,
-  eventType: PrNumberEventType,
   after: PrNumberEventCursor | undefined,
   pageSize: number = RECORDED_PR_PAGE_SIZE
 ): Promise<PrNumberEventPage> {
@@ -455,11 +426,10 @@ export async function readPrNumberEventPage(
       id: systemEventsTable.id,
       eventType: systemEventsTable.eventType,
       payload: systemEventsTable.payload,
-      createdAt: systemEventsTable.createdAt,
       position: sql<string>`${systemEventsTable.createdAt}::text`,
     })
     .from(systemEventsTable)
-    .where(and(...buildPrNumberEventPageConditions(taskId, eventType, after)))
+    .where(and(...buildPrNumberEventPageConditions(taskId, after)))
     .orderBy(desc(systemEventsTable.createdAt), desc(systemEventsTable.id))
     .limit(pageSize);
 
@@ -468,7 +438,6 @@ export async function readPrNumberEventPage(
     events: rows.map((row) => ({
       eventType: row.eventType,
       payload: (row.payload ?? {}) as Record<string, unknown>,
-      createdAt: row.createdAt.toISOString(),
     })),
     ...(last ? { next: { createdAt: last.position, id: last.id } } : {}),
   };
@@ -479,9 +448,7 @@ export async function findRecordedPrForTask(
   db: PostgresJsDatabase,
   taskId: string
 ): Promise<RecordedTaskPullRequest | undefined> {
-  return selectRecordedPr((eventType, after) =>
-    readPrNumberEventPage(db, taskId, eventType, after)
-  );
+  return selectRecordedPr((after) => readPrNumberEventPage(db, taskId, after));
 }
 
 // ---------------------------------------------------------------------------

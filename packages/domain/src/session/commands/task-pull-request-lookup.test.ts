@@ -12,18 +12,17 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import {
   GITHUB_HOST,
   MAX_CHECKED_LINE_LENGTH,
+  PR_NUMBER_EVENT_TYPES,
   buildPrNumberEventPageConditions,
   describeSessionFreeLookupMiss,
   findTaskPullRequestWithoutSession,
   lookUpTaskPullRequestWithoutSession,
   parsePullRequestUrl,
-  pickRecordedPr,
   selectRecordedPr,
   toTaskPullRequestSnapshot,
   type PrNumberEvent,
   type PrNumberEventCursor,
   type PrNumberEventPage,
-  type PrNumberEventType,
   type TaskPrForgeLookup,
   type TaskPullRequestSnapshot,
 } from "./task-pull-request-lookup";
@@ -498,152 +497,199 @@ describe("parsePullRequestUrl (mt#5438)", () => {
   });
 });
 
-const at = (iso: string, eventType: string, payload: Record<string, unknown>): PrNumberEvent => ({
-  eventType,
-  payload,
-  createdAt: iso,
-});
-
-describe("pickRecordedPr (mt#5438)", () => {
-  test("no events: undefined", () => {
-    expect(pickRecordedPr([])).toBeUndefined();
-  });
-
-  test("a changeset.created event gives its PR number, and no URL", () => {
-    expect(
-      pickRecordedPr([at("2026-12-17T10:00:00Z", EVENT_CREATED, { prNumber: PR_NUMBER })])
-    ).toEqual({ prNumber: PR_NUMBER });
-  });
-
-  test("a pr.merged event gives its PR number and its URL", () => {
-    expect(
-      pickRecordedPr([
-        at("2026-12-17T10:00:00Z", EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL }),
-      ])
-    ).toEqual({ prNumber: PR_NUMBER, prUrl: PR_URL });
-  });
-
-  test("the newest event wins, whatever order the rows arrive in", () => {
-    const older = at("2026-12-10T10:00:00Z", EVENT_MERGED, { prNumber: PR_NUMBER });
-    const newer = at("2026-12-17T10:00:00Z", EVENT_CREATED, { prNumber: OTHER_PR_NUMBER });
-
-    expect(pickRecordedPr([older, newer])).toEqual({ prNumber: OTHER_PR_NUMBER });
-    expect(pickRecordedPr([newer, older])).toEqual({ prNumber: OTHER_PR_NUMBER });
-  });
-
-  test("a newer event with an unusable number does not hide an older usable one", () => {
-    const usable = at("2026-12-10T10:00:00Z", EVENT_CREATED, { prNumber: PR_NUMBER });
-    const malformed = [
-      at("2026-12-17T10:00:00Z", EVENT_MERGED, {}),
-      at("2026-12-17T11:00:00Z", EVENT_MERGED, { prNumber: "3984" }),
-      at("2026-12-17T12:00:00Z", EVENT_MERGED, { prNumber: 0 }),
-      at("2026-12-17T13:00:00Z", EVENT_MERGED, { prNumber: 1.5 }),
-      at("2026-12-17T14:00:00Z", EVENT_MERGED, { prNumber: -3 }),
-    ];
-
-    expect(pickRecordedPr([...malformed, usable])).toEqual({ prNumber: PR_NUMBER });
-  });
-
-  test("other event types are ignored even when they carry a prNumber", () => {
-    expect(
-      pickRecordedPr([at("2026-12-17T10:00:00Z", "review.posted", { prNumber: OTHER_PR_NUMBER })])
-    ).toBeUndefined();
-  });
-
-  test("an event with an unparseable timestamp is skipped", () => {
-    expect(
-      pickRecordedPr([at("not a date", EVENT_MERGED, { prNumber: PR_NUMBER })])
-    ).toBeUndefined();
-  });
-});
-
 /**
- * Review round 1. The first version asked for the five newest rows of each type
- * and filtered afterwards, so five newer unusable rows hid a valid sixth: the
- * limit ran before the predicate.
+ * The event walk. Three review rounds each found a way for it to return the
+ * wrong event, and each has its regression test here:
  *
- * Review round 2. The second version paged by timestamp with an inclusive
- * bound, so a full page of rows sharing one timestamp came back unchanged and
- * the walk stopped in front of an older valid row.
+ * - round 1: the limit ran before the usability test, so newer unusable rows
+ *   hid a valid older one;
+ * - round 2: a timestamp-only cursor stopped at a full page of rows sharing one
+ *   timestamp;
+ * - round 3: the two event types were walked apart and their winners compared
+ *   at millisecond precision, so the older of two events inside one
+ *   millisecond could win.
  */
-describe("selectRecordedPr: the usability test runs before any row is dropped (mt#5438)", () => {
-  /** A minute-resolution timestamp, `minutesAgo` before a fixed instant. */
-  const stamp = (minutesAgo: number) =>
-    new Date(Date.UTC(2026, 11, 17, 12, 0, 0) - minutesAgo * 60_000).toISOString();
-
-  type StoredEvent = PrNumberEvent & { id: string };
+describe("selectRecordedPr: the newest usable event, in the database's order (mt#5438)", () => {
+  /** A row as the events table holds it. `position` is the timestamp at microsecond precision. */
+  type StoredEvent = PrNumberEvent & { id: string; position: string };
   let nextId = 0;
-  /** A stored row. Ids are handed out in creation order and compare as text. */
-  const row = (iso: string, eventType: string, payload: Record<string, unknown>): StoredEvent => ({
-    ...at(iso, eventType, payload),
-    id: `id-${String(nextId++).padStart(6, "0")}`,
-  });
-
-  /** True when `a` sorts strictly after `b` in `(createdAt, id)` DESCENDING order. */
-  const isAfter = (a: PrNumberEventCursor, b: PrNumberEventCursor) =>
-    a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
 
   /**
-   * An in-memory events table read the way the real query reads it: one type,
-   * ordered by `(createdAt, id)` descending, only rows strictly after the
-   * cursor, at most `pageSize` rows.
+   * A stored row `minutesAgo` before a fixed instant, with `micros` (0 to
+   * 999999) as the fraction of its second. Ids are handed out in creation order
+   * and compare as text.
    */
-  function mkReader(rows: StoredEvent[], pageSize: number) {
-    const calls: Array<{ eventType: PrNumberEventType; after: PrNumberEventCursor | undefined }> =
-      [];
-    const readPage = async (
-      eventType: PrNumberEventType,
-      after: PrNumberEventCursor | undefined
-    ): Promise<PrNumberEventPage> => {
-      calls.push({ eventType, after });
-      const page = rows
-        .filter((candidate) => candidate.eventType === eventType)
-        .filter((candidate) => after === undefined || isAfter(candidate, after))
-        .sort((a, b) => (isAfter(a, b) ? 1 : -1))
-        .slice(0, pageSize);
-      const last = page[page.length - 1];
-      return {
-        events: page,
-        ...(last ? { next: { createdAt: last.createdAt, id: last.id } } : {}),
-      };
+  const row = (
+    minutesAgo: number,
+    eventType: string,
+    payload: Record<string, unknown>,
+    micros = 0
+  ): StoredEvent => {
+    const second = new Date(Date.UTC(2026, 11, 17, 12, 0, 0) - minutesAgo * 60_000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
+    return {
+      eventType,
+      payload,
+      id: `id-${String(nextId++).padStart(6, "0")}`,
+      position: `${second}.${String(micros).padStart(6, "0")}+00`,
     };
-    return { readPage, calls };
-  }
+  };
 
-  const mergedCalls = (calls: Array<{ eventType: PrNumberEventType }>) =>
-    calls.filter((call) => call.eventType === EVENT_MERGED);
-
-  test("a usable event behind a full page of unusable newer ones is still found", async () => {
-    const PAGE = 5;
-    const unusable = Array.from({ length: PAGE }, (_, i) => row(stamp(i), EVENT_MERGED, {}));
-    const usable = row(stamp(60), EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL });
-    const { readPage, calls } = mkReader([...unusable, usable], PAGE);
-
-    const result = await selectRecordedPr(readPage, { pageSize: PAGE });
-
-    expect(result).toEqual({ prNumber: PR_NUMBER, prUrl: PR_URL });
-    expect(mergedCalls(calls).length).toBeGreaterThan(1);
+  /** True when `a` sorts strictly after `b` in `(position, id)` DESCENDING order. */
+  const isAfter = (a: PrNumberEventCursor, b: PrNumberEventCursor) =>
+    a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
+  const cursorOf = (event: StoredEvent): PrNumberEventCursor => ({
+    createdAt: event.position,
+    id: event.id,
   });
 
-  // Review round 2: the regression. With a timestamp-only cursor this returned undefined.
+  /**
+   * An in-memory events table read the way the real query reads it: both event
+   * types together, ordered by `(position, id)` descending, only rows strictly
+   * after the cursor, at most `pageSize` rows.
+   */
+  function mkReader(rows: StoredEvent[], pageSize: number) {
+    const calls: Array<PrNumberEventCursor | undefined> = [];
+    const seen: string[] = [];
+    const readPage = async (after: PrNumberEventCursor | undefined): Promise<PrNumberEventPage> => {
+      calls.push(after);
+      const page = rows
+        .filter((candidate) => after === undefined || isAfter(cursorOf(candidate), after))
+        .sort((a, b) => (isAfter(cursorOf(a), cursorOf(b)) ? 1 : -1))
+        .slice(0, pageSize);
+      seen.push(...page.map((event) => event.id));
+      const last = page[page.length - 1];
+      return { events: page, ...(last ? { next: cursorOf(last) } : {}) };
+    };
+    return { readPage, calls, seen };
+  }
+
+  test("no events: undefined, after one read", async () => {
+    const { readPage, calls } = mkReader([], 5);
+
+    expect(await selectRecordedPr(readPage, { pageSize: 5 })).toBeUndefined();
+    expect(calls).toEqual([undefined]);
+  });
+
+  test("a changeset.created event gives its PR number, and no URL", async () => {
+    const { readPage } = mkReader([row(5, EVENT_CREATED, { prNumber: PR_NUMBER })], 5);
+
+    expect(await selectRecordedPr(readPage, { pageSize: 5 })).toEqual({ prNumber: PR_NUMBER });
+  });
+
+  test("a pr.merged event gives its PR number and its URL", async () => {
+    const { readPage } = mkReader(
+      [row(5, EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL })],
+      5
+    );
+
+    expect(await selectRecordedPr(readPage, { pageSize: 5 })).toEqual({
+      prNumber: PR_NUMBER,
+      prUrl: PR_URL,
+    });
+  });
+
+  test("the newest event wins across the two types, whatever order the rows were stored in", async () => {
+    const older = row(60, EVENT_MERGED, { prNumber: PR_NUMBER });
+    const newer = row(1, EVENT_CREATED, { prNumber: OTHER_PR_NUMBER });
+
+    expect(await selectRecordedPr(mkReader([older, newer], 5).readPage, { pageSize: 5 })).toEqual({
+      prNumber: OTHER_PR_NUMBER,
+    });
+    expect(await selectRecordedPr(mkReader([newer, older], 5).readPage, { pageSize: 5 })).toEqual({
+      prNumber: OTHER_PR_NUMBER,
+    });
+  });
+
+  // Review round 3: the regression. Both rows are in millisecond .123, so a
+  // comparison of JavaScript timestamps sees a tie.
+  test("two events of different types inside ONE millisecond: the later one wins, by microseconds", async () => {
+    const mergedEarlier = row(0, EVENT_MERGED, { prNumber: PR_NUMBER }, 123_100);
+    const createdLater = row(0, EVENT_CREATED, { prNumber: OTHER_PR_NUMBER }, 123_900);
+    const { readPage } = mkReader([mergedEarlier, createdLater], 5);
+
+    expect(await selectRecordedPr(readPage, { pageSize: 5 })).toEqual({
+      prNumber: OTHER_PR_NUMBER,
+    });
+  });
+
+  test("the same pair the other way round: the later pr.merged wins over the earlier changeset.created", async () => {
+    const createdEarlier = row(0, EVENT_CREATED, { prNumber: OTHER_PR_NUMBER }, 123_100);
+    const mergedLater = row(0, EVENT_MERGED, { prNumber: PR_NUMBER }, 123_900);
+    const { readPage } = mkReader([mergedLater, createdEarlier], 5);
+
+    expect(await selectRecordedPr(readPage, { pageSize: 5 })).toEqual({ prNumber: PR_NUMBER });
+  });
+
+  test("both event types are read in one walk: one read in the ordinary case", async () => {
+    const { readPage, calls } = mkReader(
+      [
+        row(5, EVENT_CREATED, { prNumber: PR_NUMBER }),
+        row(1, EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL }),
+      ],
+      50
+    );
+
+    expect(await selectRecordedPr(readPage)).toEqual({ prNumber: PR_NUMBER, prUrl: PR_URL });
+    expect(calls).toEqual([undefined]);
+  });
+
+  test("newer events with an unusable number do not hide an older usable one", async () => {
+    const usable = row(600, EVENT_CREATED, { prNumber: PR_NUMBER });
+    const malformed = [
+      row(5, EVENT_MERGED, {}),
+      row(4, EVENT_MERGED, { prNumber: "3984" }),
+      row(3, EVENT_MERGED, { prNumber: 0 }),
+      row(2, EVENT_MERGED, { prNumber: 1.5 }),
+      row(1, EVENT_MERGED, { prNumber: -3 }),
+    ];
+    const { readPage } = mkReader([...malformed, usable], 50);
+
+    expect(await selectRecordedPr(readPage)).toEqual({ prNumber: PR_NUMBER });
+  });
+
+  test("an event of another type is ignored even when it carries a prNumber", async () => {
+    const { readPage } = mkReader([row(1, "review.posted", { prNumber: OTHER_PR_NUMBER })], 5);
+
+    expect(await selectRecordedPr(readPage, { pageSize: 5 })).toBeUndefined();
+  });
+
+  // Review round 1.
+  test("a usable event behind a full page of unusable newer ones is still found", async () => {
+    const PAGE = 5;
+    const unusable = Array.from({ length: PAGE }, (_, i) => row(i, EVENT_MERGED, {}));
+    const usable = row(60, EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL });
+    const { readPage, calls } = mkReader([...unusable, usable], PAGE);
+
+    expect(await selectRecordedPr(readPage, { pageSize: PAGE })).toEqual({
+      prNumber: PR_NUMBER,
+      prUrl: PR_URL,
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  // Review round 2. With a timestamp-only cursor this returned undefined.
   test("a usable OLDER event behind more than a page of unusable rows sharing one timestamp is still found", async () => {
     const PAGE = 3;
-    const tied = Array.from({ length: 2 * PAGE + 1 }, () => row(stamp(0), EVENT_MERGED, {}));
-    const usable = row(stamp(60), EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL });
+    const tied = Array.from({ length: 2 * PAGE + 1 }, () => row(0, EVENT_MERGED, {}));
+    const usable = row(60, EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL });
     const { readPage, calls } = mkReader([...tied, usable], PAGE);
 
-    const result = await selectRecordedPr(readPage, { pageSize: PAGE });
-
-    expect(result).toEqual({ prNumber: PR_NUMBER, prUrl: PR_URL });
-    // Three pages of tied rows are walked through (3 + 3 + 1 and the usable row).
-    expect(mergedCalls(calls)).toHaveLength(3);
+    expect(await selectRecordedPr(readPage, { pageSize: PAGE })).toEqual({
+      prNumber: PR_NUMBER,
+      prUrl: PR_URL,
+    });
+    // Pages of 3, 3, and then the last tied row with the usable one.
+    expect(calls).toHaveLength(3);
   });
 
   test("a usable event that SHARES the timestamp of a full page of unusable rows is still found", async () => {
     const PAGE = 3;
     // Created first, so it has the smallest id and sorts last among the tied rows.
-    const usable = row(stamp(0), EVENT_MERGED, { prNumber: PR_NUMBER });
-    const tied = Array.from({ length: 2 * PAGE }, () => row(stamp(0), EVENT_MERGED, {}));
+    const usable = row(0, EVENT_MERGED, { prNumber: PR_NUMBER });
+    const tied = Array.from({ length: 2 * PAGE }, () => row(0, EVENT_CREATED, {}));
     const { readPage } = mkReader([usable, ...tied], PAGE);
 
     expect(await selectRecordedPr(readPage, { pageSize: PAGE })).toEqual({ prNumber: PR_NUMBER });
@@ -651,90 +697,51 @@ describe("selectRecordedPr: the usability test runs before any row is dropped (m
 
   test("every row of a tied run is read exactly once", async () => {
     const PAGE = 3;
-    const tied = Array.from({ length: 2 * PAGE + 2 }, () => row(stamp(0), EVENT_MERGED, {}));
-    const seen: string[] = [];
-    const { readPage } = mkReader(tied, PAGE);
+    const tied = Array.from({ length: 2 * PAGE + 2 }, () => row(0, EVENT_MERGED, {}));
+    const { readPage, seen } = mkReader(tied, PAGE);
 
-    const result = await selectRecordedPr(
-      async (eventType, after) => {
-        const page = await readPage(eventType, after);
-        seen.push(...(page.events as StoredEvent[]).map((event) => event.id));
-        return page;
-      },
-      { pageSize: PAGE }
-    );
-
-    expect(result).toBeUndefined();
+    expect(await selectRecordedPr(readPage, { pageSize: PAGE })).toBeUndefined();
     expect([...seen].sort()).toEqual(tied.map((event) => event.id).sort());
   });
 
-  test("it does not settle for an older event of the OTHER type while a newer usable one is paged in", async () => {
-    const PAGE = 5;
-    const unusableMerged = Array.from({ length: PAGE }, (_, i) => row(stamp(i), EVENT_MERGED, {}));
-    const usableMerged = row(stamp(30), EVENT_MERGED, { prNumber: PR_NUMBER });
-    const olderCreated = row(stamp(90), EVENT_CREATED, { prNumber: OTHER_PR_NUMBER });
-    const { readPage } = mkReader([...unusableMerged, usableMerged, olderCreated], PAGE);
-
-    expect(await selectRecordedPr(readPage, { pageSize: PAGE })).toEqual({ prNumber: PR_NUMBER });
-  });
-
   test("a short page ends the walk: no usable event anywhere gives undefined", async () => {
-    const { readPage, calls } = mkReader([row(stamp(1), EVENT_MERGED, {})], 5);
+    const { readPage, calls } = mkReader([row(1, EVENT_MERGED, {})], 5);
 
     expect(await selectRecordedPr(readPage, { pageSize: 5 })).toBeUndefined();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
+  });
+
+  const stuckPage = (size: number): PrNumberEventPage => ({
+    events: Array.from({ length: size }, () => ({ eventType: EVENT_MERGED, payload: {} })),
+    next: { createdAt: "2026-12-17 12:00:00.000000+00", id: "same" },
   });
 
   test("a reader that keeps returning the same full page is an error, not 'nothing recorded'", async () => {
-    const PAGE = 2;
-    const stuck: PrNumberEventPage = {
-      events: [at(stamp(0), EVENT_MERGED, {}), at(stamp(0), EVENT_MERGED, {})],
-      next: { createdAt: stamp(0), id: "same" },
-    };
-
-    await expect(selectRecordedPr(async () => stuck, { pageSize: PAGE })).rejects.toThrow(
+    await expect(selectRecordedPr(async () => stuckPage(2), { pageSize: 2 })).rejects.toThrow(
       "made no progress"
     );
   });
 
   test("running past maxPages is an error, not 'nothing recorded'", async () => {
     const PAGE = 2;
-    const unusable = Array.from({ length: 40 }, (_, i) => row(stamp(i), EVENT_MERGED, {}));
+    const unusable = Array.from({ length: 40 }, (_, i) => row(i, EVENT_MERGED, {}));
     const { readPage, calls } = mkReader(unusable, PAGE);
 
     await expect(selectRecordedPr(readPage, { pageSize: PAGE, maxPages: 3 })).rejects.toThrow(
       "stopped reading"
     );
-    expect(mergedCalls(calls)).toHaveLength(3);
+    expect(calls).toHaveLength(3);
   });
 
   test("a walk that could not finish is reported by the lookup as an unreadable event record, and the head branch still answers", async () => {
     const forge = mkForge({ byBranch: { [TASK_BRANCH]: mkSnapshot() } });
-    const stuck: PrNumberEventPage = {
-      events: [at(stamp(0), EVENT_MERGED, {})],
-      next: { createdAt: stamp(0), id: "same" },
-    };
 
     const result = await findTaskPullRequestWithoutSession(TASK_ID, {
       ...forge,
-      findRecordedPr: () => selectRecordedPr(async () => stuck, { pageSize: 1 }),
+      findRecordedPr: () => selectRecordedPr(async () => stuckPage(1), { pageSize: 1 }),
     });
 
     expect(result).toEqual({ found: true, pullRequest: mkSnapshot(), via: VIA_HEAD_BRANCH });
-  });
-
-  test("the first page is enough in the ordinary case: one read per event type", async () => {
-    const { readPage, calls } = mkReader(
-      [
-        row(stamp(5), EVENT_CREATED, { prNumber: PR_NUMBER }),
-        row(stamp(1), EVENT_MERGED, { prNumber: PR_NUMBER, prUrl: PR_URL }),
-      ],
-      50
-    );
-
-    expect(await selectRecordedPr(readPage)).toEqual({ prNumber: PR_NUMBER, prUrl: PR_URL });
-    expect(calls).toHaveLength(2);
-    expect(calls.every((call) => call.after === undefined)).toBe(true);
   });
 });
 
@@ -743,14 +750,16 @@ describe("buildPrNumberEventPageConditions (mt#5438)", () => {
   const render = (conditions: ReturnType<typeof buildPrNumberEventPageConditions>) =>
     pgDialect.sqlToQuery(and(...conditions) as never);
 
-  test("the first page filters by task and event type only", () => {
-    const conditions = buildPrNumberEventPageConditions(TASK_ID, EVENT_MERGED, undefined);
+  test("the first page filters by task and by BOTH event types in one query", () => {
+    const conditions = buildPrNumberEventPageConditions(TASK_ID, undefined);
 
     expect(conditions).toHaveLength(2);
     const { sql: rendered, params } = render(conditions);
     expect(rendered).toContain('"related_task_id"');
-    expect(rendered).toContain('"event_type"');
-    expect(params).toEqual([TASK_ID, EVENT_MERGED]);
+    expect(rendered).toContain('"event_type" in ($2, $3)');
+    expect(params).toEqual([TASK_ID, EVENT_MERGED, EVENT_CREATED]);
+    const types: string[] = [...PR_NUMBER_EVENT_TYPES];
+    expect(types.sort()).toEqual([EVENT_CREATED, EVENT_MERGED].sort());
   });
 
   test("a later page adds a strict row comparison on (created_at, id), with the cursor as bound parameters", () => {
@@ -758,17 +767,17 @@ describe("buildPrNumberEventPageConditions (mt#5438)", () => {
       createdAt: "2026-12-17 12:00:00.123456+00",
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     };
-    const conditions = buildPrNumberEventPageConditions(TASK_ID, EVENT_MERGED, cursor);
+    const conditions = buildPrNumberEventPageConditions(TASK_ID, cursor);
 
     expect(conditions).toHaveLength(3);
     const { sql: rendered, params } = render(conditions);
     expect(rendered).toContain(
-      '("system_events"."created_at", "system_events"."id") < ($3::timestamptz, $4::uuid)'
+      '("system_events"."created_at", "system_events"."id") < ($4::timestamptz, $5::uuid)'
     );
     // The cursor text is never spliced into the SQL.
     expect(rendered).not.toContain(cursor.createdAt);
     expect(rendered).not.toContain(cursor.id);
-    expect(params).toEqual([TASK_ID, EVENT_MERGED, cursor.createdAt, cursor.id]);
+    expect(params).toEqual([TASK_ID, EVENT_MERGED, EVENT_CREATED, cursor.createdAt, cursor.id]);
   });
 });
 
