@@ -123,6 +123,7 @@ describe("minskyCompileTargetsFromPresence (mt#2803)", () => {
         rules: false,
         agents: false,
         hooks: false,
+        codex: false,
       })
     ).toEqual([]);
   });
@@ -175,7 +176,13 @@ describe("minskyCompileTargetsFromPresence (mt#2803)", () => {
 
   it("includes only the present targets, preserving the canonical order", () => {
     expect(
-      minskyCompileTargetsFromPresence({ skills: true, rules: false, agents: true, hooks: false })
+      minskyCompileTargetsFromPresence({
+        skills: true,
+        rules: false,
+        agents: true,
+        hooks: false,
+        codex: false,
+      })
     ).toEqual(["claude-skills", "claude-agents"]);
   });
 
