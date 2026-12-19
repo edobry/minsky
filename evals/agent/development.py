@@ -1,7 +1,7 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, ROOT, host, dev_memory_mb, synced
+from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, colocated_test
 from agent import capacity
 
 # The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
@@ -48,7 +48,9 @@ def command(profile:Profile, args):
     bases={'test':[r+'/' for r in profile.roots if r not in profile.editable] or ['test/'],
            'lint':[r+'/' for r in profile.editable],
            'dep':['node_modules/']}.get(op)
-    if not bases or not all(any(p.startswith(b) for b in bases) and '..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
+    # Tests that live beside the code (mt#5467) are accepted by the repository's runnable-test pattern instead.
+    located=(lambda p:colocated_test(profile,p)) if op=='test' else (lambda p:False)
+    if not bases or not all((any(p.startswith(b) for b in bases) or located(p)) and '..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
         raise ValueError('Expected check, test <test file>, lint <source file> or dep node_modules/...')
     if op=='test':return [*profile.test,*files]
     if op=='lint':return [*profile.lint,*files]

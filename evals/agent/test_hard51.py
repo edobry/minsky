@@ -71,7 +71,7 @@ class ProfileAssetTests(unittest.TestCase):
 
     def test_assets_are_narrow_and_never_code_or_test_roots(self):
         self.assertEqual({r: t.get('assets') for r, t in profiles.TOOLCHAINS.items() if t.get('assets')},
-                         {'element-web': ['res/css'], 'ansible': ['changelogs/fragments']})
+                         {'element-web': ['res/css'], 'ansible': ['changelogs/fragments'], 'qutebrowser': ['doc/help']})
         for repo, tool in profiles.TOOLCHAINS.items():
             for a in tool.get('assets', []):
                 self.assertNotIn(a, tool['roots'], repo)
