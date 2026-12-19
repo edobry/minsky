@@ -23,9 +23,10 @@ class Trial:
     """One trial laid out as Harbor lays it out: a temporary task checkout, and the event log under a
     separate job directory. Names may carry spaces and non-ASCII, as real paths can."""
 
-    def __init__(self, stack, job='job-a', trial='trial-1'):
+    def __init__(self, stack, job='job-a', trial='trial-1', src='src'):
         self.tmp = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
-        self.d = self.tmp/'src'/'sessions'/'task'
+        # The trial root (client.freeze's d.parent.parent) is tmp/SRC; a space in SRC changes its quoting.
+        self.d = self.tmp/src/'sessions'/'task'
         self.d.mkdir(parents=True)
         self.base = self.tmp/'jobs'/job/trial/'agent'/'session'
         self.base.parent.mkdir(parents=True)
@@ -139,8 +140,9 @@ class Fingerprints(unittest.TestCase):
         os.environ.pop('HARBOR_FROZEN_DIR', None)
 
     def trials(self):
-        # The second trial's paths carry spaces and non-ASCII, which shell quoting and JSON escaping change.
-        return Trial(self.stack, 'job-a', 'trial-1'), Trial(self.stack, 'jöb b', 'trial 7')
+        # The second trial's root and event log carry spaces and non-ASCII, which change how a hook
+        # command quotes them and how JSON escapes them.
+        return Trial(self.stack, 'job-a', 'trial-1'), Trial(self.stack, 'jöb b', 'trial 7', 'src dïr')
 
     def test_generated_configs_embed_the_trial_event_log(self):
         # The precondition this task exists for: without it, the rest proves nothing.
@@ -190,6 +192,34 @@ class Fingerprints(unittest.TestCase):
                 c = Trial(self.stack, 'job-c', 'trial-3')
                 with self.assertRaises(client.HarnessInvalid):
                     fingerprint(provider, c, lambda g: rewrite(g, str(c.events), '/tmp/elsewhere/session.events'))
+
+    def test_quoting_outside_the_per_trial_words_still_counts(self):
+        """Only the words naming the log or the trial root are canonicalised. An unquoted glob after the
+        log expands filenames, and a quoted one passes literal text; they must not fingerprint alike."""
+        for provider in LEVELS:
+            with self.subTest(provider=provider):
+                a, b = self.trials()
+                # The commands are built with shlex.join, so the log appears in its quoted form.
+                qa, qb = shlex.quote(str(a.events)), shlex.quote(str(b.events))
+                glob = fingerprint(provider, a, lambda g: rewrite(g, qa, qa+' *.ts'))
+                literal = fingerprint(provider, b, lambda g: rewrite(g, qb, qb+" '*.ts'"))
+                self.assertNotEqual(glob, literal)
+                # ...while the same unquoted glob behind either trial's log is the same harness.
+                c = Trial(self.stack, 'jöb c', 'trial 9', 'src c')
+                qc = shlex.quote(str(c.events))
+                self.assertEqual(fingerprint(provider, c, lambda g: rewrite(g, qc, qc+' *.ts')), glob)
+
+    def test_frozen_run_accepts_a_differently_quoted_trial_root(self):
+        """A trial root that needs shell quoting is still the same harness."""
+        os.environ['HARBOR_FROZEN_DIR'] = self.stack.enter_context(tempfile.TemporaryDirectory())
+        for provider in LEVELS:
+            with self.subTest(provider=provider):
+                plain = Trial(self.stack, 'job-a', 'trial-1', 'src')
+                spaced = Trial(self.stack, 'job-a', 'trial-2', "src d'ir")
+                seen, _ = run_trial(provider, plain)
+                fingerprint(provider, spaced)  # raises HarnessInvalid if the quoted root changed the hash
+                if provider == 'claude':
+                    self.assertTrue(any(f'HOME={plain.tmp}/src/minsky-home' in c for c in commands(seen['generated'])))
 
     def test_source_changes_still_change_the_fingerprint(self):
         """The staged Minsky files are part of the fingerprint; editing one must not be masked."""

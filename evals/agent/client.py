@@ -39,33 +39,74 @@ def minsky_revision():
   return dict(head=head or acct.UNAVAILABLE,dirty=bool(dirty.strip()),dirty_sha256=acct.digest(dirty) if dirty.strip() else None)
  except (OSError,sp.SubprocessError):return dict(head=acct.UNAVAILABLE,dirty=None,dirty_sha256=None)
 TRIAL_EVENTS='<trial-events>'
-def portable(x,events):
- """GENERATED as the fingerprint sees it (mt#5457). Harbor puts each trial's event log under its own job
- directory, outside the trial root, and the hook and MCP commands embed it. Only an argument that IS that
- path becomes a placeholder: a shell command is split into words, and a nested JSON document is decoded,
- so neither quoting nor escaping hides it, and a different destination sharing its prefix stays visible."""
- if isinstance(x,dict):return {k:portable(v,events) for k,v in x.items()}
- if isinstance(x,list):return [portable(v,events) for v in x]
- if not isinstance(x,str) or events is None:return x
- e=str(events)
+# Needs no shell quoting, so a word re-quoted by portable() reads the same as a path left to freeze()'s
+# plain replacement: a trial root with a space splits a plain path argument into words containing neither.
+TRIAL_ROOT='@TRIAL@'
+def shell_words(s):
+ """(start, end, value) for each POSIX shell word of S: the span as written and the word it denotes.
+ Raises ValueError on an unterminated quote or a trailing backslash."""
+ out,i,n=[],0,len(s)
+ while i<n:
+  if s[i].isspace():i+=1;continue
+  start,val=i,[]
+  while i<n and not s[i].isspace():
+   c=s[i]
+   if c=="'":
+    j=s.find("'",i+1)
+    if j<0:raise ValueError('unterminated single quote')
+    val.append(s[i+1:j]);i=j+1
+   elif c=='"':
+    i+=1
+    while True:
+     if i>=n:raise ValueError('unterminated double quote')
+     c=s[i]
+     if c=='"':i+=1;break
+     if c=='\\' and i+1<n and s[i+1] in '$`"\\\n':val.append(s[i+1]);i+=2;continue
+     val.append(c);i+=1
+   elif c=='\\':
+    if i+1>=n:raise ValueError('trailing backslash')
+    val.append(s[i+1]);i+=2
+   else:val.append(c);i+=1
+  out.append((start,i,''.join(val)))
+ return out
+def portable(x,events,trial=None):
+ """GENERATED as the fingerprint sees it (mt#5457). Two paths differ between trials of one harness: the
+ trial root, and the event log Harbor puts under its job directory, outside that root. Hook and MCP
+ commands embed both, shell-quoted only when a path needs it. In each shell word that DENOTES one of
+ them, that word alone is rewritten to a single canonical form, whatever its quoting: the log becomes a
+ placeholder, and a word containing the root is re-quoted with the root replaced. Every other byte of the
+ command is kept as written, so quoting elsewhere still counts, and a destination that merely shares
+ the log's prefix is a different word. Nested JSON documents are decoded first, so escaping hides nothing."""
+ if isinstance(x,dict):return {k:portable(v,events,trial) for k,v in x.items()}
+ if isinstance(x,list):return [portable(v,events,trial) for v in x]
+ if not isinstance(x,str):return x
+ e=str(events) if events is not None else None
  if x==e:return TRIAL_EVENTS
  if x[:1] in '{[':
-  try:return portable(json.loads(x),events)
+  try:return portable(json.loads(x),events,trial)
   except ValueError:pass
- try:words=shlex.split(x)
+ # No substring pre-check: quoting can split a path in the raw text (d'"'"'ir), so only the words can tell.
+ if e is None and not trial:return x
+ try:spans=shell_words(x)
  except ValueError:return x
- return shlex.join(TRIAL_EVENTS if w==e else w for w in words) if e in words else x
+ out,last=[],0
+ for a,b,v in spans:
+  if v==e:rep=TRIAL_EVENTS
+  elif trial and trial in v:rep=shlex.quote(v.replace(trial,TRIAL_ROOT))
+  else:continue
+  out.append(x[last:a]+rep);last=b
+ return ''.join(out)+x[last:]
 def freeze(d,generated,client_version,limits,events=None):
  """Fingerprint the harness just before the model starts; refuse a changed one in a frozen run.
  GENERATED is the parsed configuration the client wrote (a string only in older tests); EVENTS is this
- trial's event log, normalised by portable()."""
+ trial's event log. portable() normalises both per-trial paths in it."""
  trial=str(d.parent.parent)
- if not isinstance(generated,str):generated=json.dumps(portable(generated,events),sort_keys=True,ensure_ascii=False)
+ if not isinstance(generated,str):generated=json.dumps(portable(generated,events,trial),sort_keys=True,ensure_ascii=False)
  parts=dict(provider=LEVEL,arm=arm,model=MODEL,effort=EFFORT,client_version=client_version,limits=limits,
             minsky=minsky_revision(),
             minsky_files=acct.tree_digest(ROOT,MINSKY_FILES[LEVEL]) if arm=='minsky' else None,
             runner=acct.tree_digest(F,[p.name for p in F.glob('*.py')]+['local.sb']),
-            generated=acct.digest(generated.replace(trial,'<trial>')))
+            generated=acct.digest(generated.replace(trial,TRIAL_ROOT)))
  fp=acct.harness_fingerprint(parts)
  RECORD['harness_fingerprint']=fp
  frozen=os.getenv('HARBOR_FROZEN_DIR')
