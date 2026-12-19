@@ -758,26 +758,69 @@ def dev_path(task: str):
 
 HOOK_PIN = EVALS/'pilot/dev/hook-sha256'
 PINNED_HOOKS = [f'.{p}/hooks/typecheck-on-{k}.ts' for p in PROVIDERS for k in ('edit', 'stop')]
+RELATIVE_IMPORT = re.compile(r'''(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["'](\.{1,2}/[^"']+)["']''')
+SHA256 = re.compile(r'[0-9a-f]{64}')
+
+
+def hook_inputs(root: Path = ROOT):
+    """The entry-point hooks plus every file they reach through relative imports, as sorted root-relative
+    paths. A change to any of them changes the code the controls exercised. Package imports (bun built-ins,
+    node_modules) are not followed; the pin speaks only for files in this checkout."""
+    seen, todo = set(), list(PINNED_HOOKS)
+    while todo:
+        rel = todo.pop()
+        if rel in seen: continue
+        seen.add(rel)
+        f = root/rel
+        if not f.is_file(): continue
+        for spec in RELATIVE_IMPORT.findall(f.read_text(errors='replace')):
+            base = (f.parent/spec).resolve()
+            for cand in (base, base.with_name(base.name+'.ts'), base/'index.ts'):
+                if cand.is_file() and cand.is_relative_to(root.resolve()):
+                    todo.append(str(cand.relative_to(root.resolve())))
+                    break
+    return sorted(seen)
 
 
 def hook_pin(root: Path = ROOT):
     """The installed hook files agent.verify_dev's controls ran against, in `shasum -a 256` format."""
-    return ''.join(f'{hashlib.sha256((root/rel).read_bytes()).hexdigest()}  {rel}\n' for rel in PINNED_HOOKS)
+    return ''.join(f'{hashlib.sha256((root/rel).read_bytes()).hexdigest()}  {rel}\n' for rel in hook_inputs(root))
+
+
+def read_pin(pin: Path):
+    """({path: sha256}, [reasons]) from a pin file; any unreadable or malformed content is a reason, never an exception."""
+    try:
+        text = pin.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as e:
+        return {}, [f'hook pin {pin} is unreadable ({type(e).__name__}); re-run agent.verify_dev']
+    pinned, reasons = {}, []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip(): continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not SHA256.fullmatch(parts[0]) or parts[1].strip() in pinned:
+            reasons.append(f'hook pin {pin.name} line {n} is malformed; re-run agent.verify_dev')
+            continue
+        pinned[parts[1].strip()] = parts[0]
+    return pinned, reasons
 
 
 def pin_mismatches(pin: Path = HOOK_PIN, root: Path = ROOT):
-    """Reasons the pin no longer names the installed hooks: they changed after the controls last passed,
-    so the controls say nothing about the hooks a run would use. Re-run agent.verify_dev to re-pin."""
+    """Reasons the pin no longer names the installed hooks and their imports: they changed after the
+    controls last passed, so the controls say nothing about the code a run would use. Re-run
+    agent.verify_dev to re-pin."""
     if not pin.exists():
         return [f'no hook pin at {pin}; run agent.verify_dev']
-    pinned = dict(reversed(line.split(None, 1)) for line in pin.read_text().splitlines() if line.strip())
-    reasons = []
-    for rel in PINNED_HOOKS:
+    pinned, reasons = read_pin(pin)
+    if reasons: return reasons
+    inputs = hook_inputs(root)
+    for rel in inputs:
         f = root/rel
-        now = hashlib.sha256(f.read_bytes()).hexdigest() if f.exists() else '<missing>'
+        now = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else '<missing>'
         if pinned.get(rel) != now:
             reasons.append(f'{rel} differs from its pin ({pinned.get(rel, "unpinned")[:12]} pinned, {now[:12]} installed);'
                            ' re-run agent.verify_dev')
+    for rel in sorted(set(pinned) - set(inputs)):
+        reasons.append(f'{rel} is pinned but no longer a hook input; re-run agent.verify_dev')
     return reasons
 
 

@@ -301,15 +301,56 @@ TASK = next((p.stem for p in sorted((hp.EVALS/'pilot/preflight').glob('*.json'))
 class HookPin(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.root)
+        # Each entry point imports a sibling, which imports a file outside the hooks tree, as fire-log.ts does.
         for i, rel in enumerate(hp.PINNED_HOOKS):
             (self.root/rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.root/rel).write_text(f'// hook {i}\n')
+            (self.root/rel).write_text(f'// hook {i}\nimport {{ x }} from "./dep";\n')
+            (self.root/rel).with_name('dep.ts').write_text('export { y } from "../../shared/vocab";\n')
+        (self.root/'shared').mkdir()
+        (self.root/'shared/vocab.ts').write_text('export const y = 1;\n')
         self.pin = self.root/'hook-sha256'
         self.pin.write_text(hp.hook_pin(self.root))
 
     def test_pin_of_installed_hooks_passes(self):
         self.assertEqual(hp.pin_mismatches(self.pin, self.root), [])
-        self.assertEqual(len(self.pin.read_text().splitlines()), 4)
+        # 4 entry points, 2 sibling deps (one per provider tree), 1 shared file.
+        self.assertEqual(len(self.pin.read_text().splitlines()), 7)
+
+    def test_dependency_changed_after_pinning_blocks(self):
+        # The entry points are byte-identical, but the code they run is not.
+        for rel in ('.codex/hooks/dep.ts', 'shared/vocab.ts'):
+            with self.subTest(rel=rel):
+                original = (self.root/rel).read_text()
+                (self.root/rel).write_text(original + '// changed\n')
+                reasons = hp.pin_mismatches(self.pin, self.root)
+                self.assertEqual(len(reasons), 1, reasons)
+                self.assertIn(rel, reasons[0])
+                (self.root/rel).write_text(original)
+
+    def test_import_dropped_after_pinning_blocks(self):
+        rel = '.codex/hooks/typecheck-on-edit.ts'
+        (self.root/rel).write_text('// hook, no imports\n')
+        (self.root/'.codex/hooks/dep.ts').unlink()
+        reasons = hp.pin_mismatches(self.pin, self.root)
+        self.assertTrue(any('.codex/hooks/dep.ts' in r and 'no longer a hook input' in r for r in reasons), reasons)
+
+    def test_malformed_pin_returns_reasons_instead_of_raising(self):
+        good = self.pin.read_text()
+        first = good.splitlines()[0]
+        cases = {
+            'separator deleted': good.replace(first, first.replace('  ', '', 1), 1),
+            'truncated line': good + first[:20] + '\n',
+            'short hash': good.replace(first, first[1:], 1),
+            'duplicate path': good + first + '\n',
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.pin.write_text(text)
+                reasons = hp.pin_mismatches(self.pin, self.root)
+                self.assertTrue(reasons and 'malformed' in reasons[0], reasons)
+        self.pin.write_bytes(b'\xff\xfe' + good.encode())
+        reasons = hp.pin_mismatches(self.pin, self.root)
+        self.assertTrue(reasons and 'unreadable' in reasons[0], reasons)
 
     def test_hook_changed_after_pinning_blocks(self):
         # The controls ran against the old bytes; they say nothing about the new ones.
@@ -345,7 +386,7 @@ class DevGate(unittest.TestCase):
         self.pin.write_text(self.pin.read_text().replace(hp.hook_pin().split()[0], '0' * 64, 1))
         reasons = self.gate(self.report())
         self.assertEqual(len(reasons), 1, reasons)
-        self.assertIn(hp.PINNED_HOOKS[0], reasons[0])
+        self.assertIn(hp.hook_inputs()[0], reasons[0])
 
     def report(self, checks=None, task=TASK, revision=None, age_h=0, profile=None):
         tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
