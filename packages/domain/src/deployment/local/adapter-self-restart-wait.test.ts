@@ -70,10 +70,12 @@ const slow = (reply: Reply | "unreachable", takesMs: number): Step => ({ reply, 
  */
 function world(
   steps: Step[],
-  overrides: Partial<LocalAdapterHost> = {}
+  overrides: Partial<LocalAdapterHost> = {},
+  opts: { containsTakesMs?: number } = {}
 ): {
   fetch: HealthFetcher;
   host: LocalAdapterHost;
+  contains: typeof contains;
   reads: () => number;
   budgets: number[];
   slept: number[];
@@ -88,6 +90,10 @@ function world(
     slept,
     reads: () => reads,
     elapsedMs: () => clock,
+    contains: async (ancestor, descendant) => {
+      clock += opts.containsTakesMs ?? 0;
+      return contains(ancestor, descendant);
+    },
     fetch: async (_url, timeoutMs) => {
       const step = steps[Math.min(reads, steps.length - 1)];
       reads += 1;
@@ -116,7 +122,7 @@ function world(
 }
 
 function adapterIn(w: ReturnType<typeof world>, config = SELF_RESTARTING): LocalDeploymentAdapter {
-  return new LocalDeploymentAdapter(config, w.fetch, NOW, contains, w.host);
+  return new LocalDeploymentAdapter(config, w.fetch, NOW, w.contains, w.host);
 }
 
 const VERIFY = { notBefore: MERGED_AT, expectCommitSha: MERGE_SHA };
@@ -174,9 +180,9 @@ describe("a caller that outlives the restart (the CLI)", () => {
     );
 
     expect(err).toBeInstanceOf(LocalRestartRequiredError);
-    // 120s allowed: two full intervals, then the final round sleeps up to the
-    // 2s reserved for the last read.
-    expect(w.slept).toEqual([50_000, 50_000, 18_000]);
+    // 120s allowed: two full intervals, one sleep that arrives 2s before the
+    // bound, then short steps through that last stretch.
+    expect(w.slept).toEqual([50_000, 50_000, 18_000, 500, 500, 500, 250]);
     expect(w.elapsedMs()).toBeLessThanOrEqual(120_000);
     expect(err.message).toContain("It was given 120 seconds to restart on the change and did not.");
     expect(err.message).toContain("Do not ask the operator to restart it.");
@@ -190,9 +196,78 @@ describe("a caller that outlives the restart (the CLI)", () => {
     );
 
     expect(err).toBeInstanceOf(LocalRestartRequiredError);
-    expect(w.slept).toEqual([10_000, 10_000, 3_000]);
+    expect(w.slept).toEqual([10_000, 10_000, 3_000, 500, 500, 500, 250]);
     expect(w.elapsedMs()).toBeLessThanOrEqual(25_000);
     expect(err.message).toContain("It was given 25 seconds");
+  });
+
+  test("an instance that comes up in the last stretch before the bound is still seen", async () => {
+    // 25s allowed at a 10s interval: stale at 10s, 20s and 23s, current from
+    // 23.5s. Stopping at the first read of the last stretch would miss it.
+    const w = world([oldInstance(), oldInstance(), oldInstance(), oldInstance(), newInstance()]);
+    const record = await adapterIn(w).waitForLatestDeployment({
+      ...CLI,
+      pollIntervalSeconds: 10,
+      timeoutSeconds: 25,
+    });
+
+    expect(record).toMatchObject({ status: "SUCCESS", commitHash: MERGE_SHA });
+    expect(w.slept).toEqual([10_000, 10_000, 3_000, 500]);
+    expect(w.elapsedMs()).toBeLessThanOrEqual(25_000);
+  });
+
+  test("the FIRST read is part of the time allowed, not a prelude to it", async () => {
+    // A first read that would take 8s, with 5s allowed: it gets 5s, not the
+    // usual 10s, and no second wait starts after it.
+    const w = world([slow(oldInstance(), 8_000), newInstance()]);
+    const record = await adapterIn(w).waitForLatestDeployment({
+      ...CLI,
+      pollIntervalSeconds: 1,
+      timeoutSeconds: 5,
+    });
+
+    expect(w.budgets).toEqual([5_000]);
+    expect(w.elapsedMs()).toBeLessThanOrEqual(5_000);
+    expect(w.slept).toEqual([]);
+    // Nothing conclusive was learned in the time allowed.
+    expect(record.status).toBe("CRASHED");
+  });
+
+  test("a caller that may not wait still gives the first read the full health timeout", async () => {
+    const w = world([newInstance()]);
+    await adapterIn(w).waitForLatestDeployment({ ...VERIFY, timeoutSeconds: 5 });
+    expect(w.budgets).toEqual([10_000]);
+  });
+
+  test("an answer judged current only after the bound is not accepted", async () => {
+    // The new instance answers at once, on a later commit, so containment has
+    // to be checked, and that check outlasts the time allowed.
+    const w = world([newInstance(LATER_SHA)], {}, { containsTakesMs: 30_000 });
+    const err = await rejection(
+      adapterIn(w).waitForLatestDeployment({ ...CLI, pollIntervalSeconds: 5, timeoutSeconds: 20 })
+    );
+
+    expect(err).toBeInstanceOf(LocalRestartRequiredError);
+    expect(err.message).toContain("could not be established within the time allowed");
+    expect(w.slept).toEqual([]);
+  });
+
+  test("a slow containment check during the poll cannot carry success past the bound", async () => {
+    // Stale on the first read (same commit as before, so no containment
+    // check), then a new instance on a later commit whose check takes 30s.
+    const w = world([oldInstance(), newInstance(LATER_SHA)], {}, { containsTakesMs: 30_000 });
+    const err = await rejection(
+      adapterIn(w).waitForLatestDeployment({
+        notBefore: MERGED_AT,
+        expectCommitSha: MERGE_SHA,
+        callerOutlivesRestart: true,
+        pollIntervalSeconds: 5,
+        timeoutSeconds: 20,
+      })
+    );
+
+    expect(err).toBeInstanceOf(LocalRestartRequiredError);
+    expect(err.message).toContain("could not be established within the time allowed");
   });
 
   test("slow health reads count against the bound: elapsed time, not sleeps", async () => {

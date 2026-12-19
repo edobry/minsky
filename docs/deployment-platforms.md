@@ -401,9 +401,13 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
     declares `local.selfRestart`, it polls the health endpoint until an
     instance running the change answers. The wait lasts at most the smaller of
     `timeoutSeconds` and the service's `expectWithinSeconds`, measured as
-    elapsed time: sleeps and health reads both count, no read is given more
-    time than is left, and an answer that arrives after the bound is not
-    counted. An instance that is unreachable is expected, on the first read
+    elapsed time from before the first health read: sleeps, health reads and
+    the judging of each answer all count, no read is given more time than is
+    left, and an answer that arrives, or is judged current, only after the
+    bound is not counted. In the last 2 seconds it reads every half second, so
+    an instance that comes up just before the bound is still seen. An answer
+    cut short by the bound itself is inconclusive and does not change what was
+    last observed. An instance that is unreachable is expected, on the first read
     as much as on a later one, since it may be between its old process and
     its new one. When the time is up and a reachable instance still does not
     run the change, the call fails with the message described below. If the
