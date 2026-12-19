@@ -50,7 +50,7 @@
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
-import { readInput } from "./types";
+import { runSessionEndHook } from "./types";
 import { resolveStateDir } from "./session-end-common";
 import type { ClaudeHookInput, ExecResult } from "./types";
 import { truncateWithMarker } from "@minsky/shared/truncate-with-marker";
@@ -70,7 +70,7 @@ export function isOverridden(env: Record<string, string | undefined>): boolean {
 }
 /** Observable JSONL log filename under the minsky state dir. */
 export const RELEASE_CLAIMS_HOOK_LOG_FILENAME = "release-work-package-claims-hook-log.jsonl";
-/** Bound on the one CLI call; the settings.json host timeout sits above it. */
+/** Bound on the one CLI call, made by the detached worker (mt#5442). */
 export const RELEASE_CLAIMS_TIMEOUT_MS = 20_000;
 
 export const NO_SESSION_ID_REASON = "no-session-id";
@@ -200,22 +200,19 @@ async function main(): Promise<void> {
     return;
   }
 
-  let input: SessionEndHookInput;
-  try {
-    input = await readInput<SessionEndHookInput>();
-  } catch {
-    return; // garbage-in → no-op
-  }
-
-  runReleaseClaimsOnSessionEnd(input, {
-    runCommand: realRunCommand,
-    appendLog: (logPath, line) => {
-      mkdirSync(dirname(logPath), { recursive: true });
-      appendFileSync(logPath, line);
-    },
-    resolveLogPath: () => join(resolveStateDir(env), RELEASE_CLAIMS_HOOK_LOG_FILENAME),
-    now: () => new Date(),
-    minskyBin: "minsky",
+  // The release runs in a detached worker so this process returns in well under Codex's 3s
+  // SessionEnd clamp (mt#5442); the worker writes the log line.
+  await runSessionEndHook<SessionEndHookInput>(import.meta.path, (input) => {
+    runReleaseClaimsOnSessionEnd(input, {
+      runCommand: realRunCommand,
+      appendLog: (logPath, line) => {
+        mkdirSync(dirname(logPath), { recursive: true });
+        appendFileSync(logPath, line);
+      },
+      resolveLogPath: () => join(resolveStateDir(env), RELEASE_CLAIMS_HOOK_LOG_FILENAME),
+      now: () => new Date(),
+      minskyBin: "minsky",
+    });
   });
 }
 

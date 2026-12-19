@@ -37,7 +37,7 @@
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
-import { readInput } from "./types";
+import { runSessionEndHook } from "./types";
 import { resolveStateDir } from "./session-end-common";
 import type { ClaudeHookInput, ExecResult } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
@@ -152,22 +152,19 @@ async function main(): Promise<void> {
     return;
   }
 
-  let input: ClaudeHookInput;
-  try {
-    input = await readInput<ClaudeHookInput>();
-  } catch {
-    return; // garbage-in → no-op
-  }
-
-  runGuardEventsIngestOnSessionEnd(input, {
-    runCommand: realRunCommand,
-    appendLog: (logPath, line) => {
-      mkdirSync(dirname(logPath), { recursive: true });
-      appendFileSync(logPath, line);
-    },
-    resolveLogPath: () => join(resolveStateDir(env), HOOK_LOG_FILENAME),
-    now: () => new Date(),
-    minskyBin: "minsky",
+  // The ingest runs in a detached worker so this process returns in well under Codex's 3s
+  // SessionEnd clamp (mt#5442); the worker writes the log line.
+  await runSessionEndHook<ClaudeHookInput>(import.meta.path, (input) => {
+    runGuardEventsIngestOnSessionEnd(input, {
+      runCommand: realRunCommand,
+      appendLog: (logPath, line) => {
+        mkdirSync(dirname(logPath), { recursive: true });
+        appendFileSync(logPath, line);
+      },
+      resolveLogPath: () => join(resolveStateDir(env), HOOK_LOG_FILENAME),
+      now: () => new Date(),
+      minskyBin: "minsky",
+    });
   });
 }
 
