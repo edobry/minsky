@@ -192,9 +192,10 @@ def task_ceiling(project, mb=TASK_CEILING_MB, run=_run, fill=0.75, records=None,
                 continue
             records = records or ceiling_dir(run=run)
             records.mkdir(parents=True, exist_ok=True)
-            (records/cid).write_text(str(limit))
-            lowered[cid] = (limit, swap)
-            run(['docker', 'update', f'--memory={mb}m', cid], timeout=30)
+            with _holding(records.parent/'capacity.lock'):  # admitted() reads snapshots under this lock
+                (records/cid).write_text(str(limit))
+                lowered[cid] = (limit, swap)
+                run(['docker', 'update', f'--memory={mb}m', cid], timeout=30)
             report.append(dict(container=cid[:12], ceiling_mib=mb, limit_mib=limit // 1048576))
         yield report
     finally:
@@ -206,16 +207,17 @@ def task_ceiling(project, mb=TASK_CEILING_MB, run=_run, fill=0.75, records=None,
         failed = []
         for cid, (limit, swap) in lowered.items():
             try:
-                run(['docker', 'update', f'--memory={limit}', *([f'--memory-swap={swap}'] if swap else []), cid], timeout=30)
-                now = int(run(['docker', 'inspect', '--format', '{{.HostConfig.Memory}}', cid], timeout=30).strip())
-                if now != limit:
-                    failed.append(f'{cid[:12]} is at {now} bytes, not {limit}')
-                else:
-                    (records/cid).unlink(missing_ok=True)
-            except (CapacityError, sp.SubprocessError, ValueError) as e:
+                with _holding(records.parent/'capacity.lock'):
+                    run(['docker', 'update', f'--memory={limit}', *([f'--memory-swap={swap}'] if swap else []), cid], timeout=30)
+                    now = int(run(['docker', 'inspect', '--format', '{{.HostConfig.Memory}}', cid], timeout=30).strip())
+                    if now != limit:
+                        failed.append(f'{cid[:12]} is at {now} bytes, not {limit}')
+                    else:
+                        (records/cid).unlink(missing_ok=True)
+            except (CapacityError, sp.SubprocessError, ValueError, OSError) as e:
                 failed.append(f'{cid[:12]}: {str(e)[:200]}')
-        if failed:
-            raise CapacityError('Task container memory limit not restored before grading: ' + '; '.join(failed))
+        if failed:  # the task may still be at the ceiling: never grade it there
+            raise MemoryLimitExceededError('Task container memory limit not restored before grading: ' + '; '.join(failed))
 
 
 def plan(requested, cap, demand_mb, snap):
@@ -284,6 +286,17 @@ def lock_dir(run=_run):
         raise CapacityError(f'Unreadable Docker daemon id {daemon!r}')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
     return state/'minsky-evals'/'docker'/daemon.replace(':', '-')
+
+
+@contextlib.contextmanager
+def _holding(path):
+    """Hold the admission lock at PATH (blocking): ceiling transitions and admission snapshots exclude each other."""
+    with path.open('a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def ceiling_dir(run=_run):

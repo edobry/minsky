@@ -329,9 +329,25 @@ class TaskCeiling(unittest.TestCase):
 
     def test_an_unverified_restore_fails_the_trial(self):
         run, _, _ = self.docker(restore_to=2 << 30)
-        with self.assertRaisesRegex(CapacityError, 'not restored before grading: task is at 2147483648 bytes'):
+        with self.assertRaisesRegex(capacity.MemoryLimitExceededError, 'not restored before grading: task is at 2147483648 bytes'):
             with self.ceiling(run):
                 pass
+        from harbor.models.trial.error_policy import policy_for
+        self.assertFalse(policy_for(capacity.MemoryLimitExceededError.__name__).should_grade)  # Review finding (R5)
+
+    def test_limit_and_record_change_together_under_the_admission_lock(self):
+        """Review finding (R5): a snapshot taken under the admission lock never sees a limit without its record."""
+        run, state, _ = self.docker()
+        seen = []
+        def observed(args, timeout=60):
+            if args[1] == 'update':
+                with open(self.records.parent/'capacity.lock', 'a') as f:  # as admitted() would try to snapshot now
+                    seen.append((args[2], capacity._try_lock(f), sorted(capacity.read_ceilings(self.records))))
+            return run(args, timeout)
+        with self.ceiling(observed):
+            pass
+        self.assertEqual(seen, [('--memory=1024m', False, ['task']), (f'--memory={4 << 30}', False, ['task'])])
+        self.assertEqual(capacity.read_ceilings(self.records), {})
 
 
 
