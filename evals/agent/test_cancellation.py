@@ -226,6 +226,42 @@ class ClientCancellation(unittest.TestCase):
             self.assertTrue(wait_for(lambda: not alive(bg)), 'background command outlived its client')
 
 
+LAUNCH_WINDOW = textwrap.dedent('''
+    # SIGTERM arrives after the session starts but before its process group is recorded.
+    import os, signal, subprocess as sp, sys
+    from pathlib import Path
+    sys.path.insert(0, sys.argv[1])
+    from agent import client
+    client.cancel_on_sigterm()
+    root = Path(sys.argv[2])
+    real = sp.Popen
+    def popen(*a, **k):
+        p = real(*a, **k)
+        (root / 'launched.pid').write_text(str(p.pid))
+        os.kill(os.getpid(), signal.SIGTERM)  # handled at the next bytecode, inside the launch window
+        return p
+    client.sp.Popen = popen
+    try:
+        client.runproc([sys.executable, '-c', 'import time; time.sleep(60)'], root, dict(os.environ), root / 'session', 600)
+    except client.Cancelled:
+        raise SystemExit(7)
+    raise SystemExit(0)
+''')
+
+
+class LaunchWindow(unittest.TestCase):
+    def test_sigterm_before_the_group_is_recorded_still_reaps_the_session(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'h.py').write_text(LAUNCH_WINDOW)
+            r = sp.run([sys.executable, str(root / 'h.py'), str(AGENT.parent), str(root)], timeout=30)
+            launched = int((root / 'launched.pid').read_text())
+            self.addCleanup(lambda: os.killpg(launched, signal.SIGKILL) if alive(launched) else None)
+            self.assertEqual(r.returncode, 7)
+            self.assertEqual(int((root / 'session.pgid').read_text()), launched)
+            self.assertTrue(wait_for(lambda: not alive(launched)), 'session started in the launch window survived')
+
+
 STUBBORN_CLIENT = textwrap.dedent('''
     import signal, subprocess, sys, time
     from pathlib import Path
@@ -320,8 +356,9 @@ STUB_CLIENT = textwrap.dedent('''
     base.with_suffix('.jsonl').write_text(os.environ['STUB_TRACE'])
     usage = dict(usage_source='result.modelUsage', tokens=6158966, input=6137689, cache_read=6010979,
                  output=21277, usd=2.6409998)
-    if mode == 'success':
-        Path('fix.ts').write_text('edited')
+    if mode in ('success', 'empty'):
+        if mode == 'success':
+            Path('fix.ts').write_text('edited')
         base.with_suffix('.metrics').write_text(json.dumps(dict(usage, outcome='completed', hooks=0, mcp_tools=0)))
         raise SystemExit(0)
     def stop(signum, frame):
@@ -342,9 +379,7 @@ class FakeEnvironment:
         self.calls = []
 
     async def exec(self, cmd, timeout_sec=None):
-        from types import SimpleNamespace
-        self.calls.append(cmd)
-        return SimpleNamespace(return_code=0, stdout='abc123\n', stderr='')
+        return await self.exec_replay(cmd, timeout_sec)
 
     async def download_file(self, src, dst):
         import io, tarfile
@@ -354,8 +389,19 @@ class FakeEnvironment:
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
 
+    upload_delay = 0
+    replay_code = 0
+
     async def upload_file(self, src, dst):
         self.calls.append(('upload', dst))
+        await asyncio.sleep(self.upload_delay)
+
+    async def exec_replay(self, cmd, timeout_sec=None):
+        from types import SimpleNamespace
+        self.calls.append(cmd)
+        if 'git apply' in cmd:
+            return SimpleNamespace(return_code=self.replay_code, stdout='', stderr='patch does not apply')
+        return SimpleNamespace(return_code=0, stdout='abc123\n', stderr='')
 
 
 class AdapterRun(unittest.TestCase):
@@ -397,6 +443,26 @@ class AdapterRun(unittest.TestCase):
         self.assertIn(('upload', '/tmp/submission.patch'), self.env.calls)
         self.assertEqual(self.ctx.n_input_tokens, 6137689)
         self.assertTrue(wait_for(lambda: not alive(self.session_pid())))
+
+    def test_an_empty_patch_is_not_submitted_and_not_uploaded(self):
+        log = self.run_agent('empty', 30)
+        self.assertEqual((self.ctx.metadata['delivery'], self.ctx.metadata['patch_submitted']), ('empty', False))
+        self.assertEqual((log / 'model.patch').read_bytes(), b'')
+        self.assertNotIn(('upload', '/tmp/submission.patch'), self.env.calls)
+
+    def test_a_patch_that_fails_to_replay_is_not_submitted(self):
+        self.env.replay_code = 1
+        with self.assertRaisesRegex(RuntimeError, 'Patch replay failed'):
+            self.run_agent('success', 30)
+        self.assertEqual((self.ctx.metadata['delivery'], self.ctx.metadata['patch_submitted']), ('replay_failed', False))
+
+    def test_cancellation_during_upload_is_not_submitted(self):
+        self.env.upload_delay = 60
+        with self.assertRaises(TimeoutError):
+            self.run_agent('success', 4)
+        self.assertIn(('upload', '/tmp/submission.patch'), self.env.calls)
+        self.assertEqual((self.ctx.metadata['delivery'], self.ctx.metadata['patch_submitted']), ('cancelled', False))
+        self.assertEqual(self.ctx.n_input_tokens, 6137689)
 
     def check_cancelled(self, log, recovered):
         m = self.ctx.metadata

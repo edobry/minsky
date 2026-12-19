@@ -184,14 +184,20 @@ Use only the current disposable source checkout. Work independently and edit pro
                 raise
             patch=await asyncio.to_thread(make_patch,d)
             (log/'model.patch').write_bytes(patch)
+            # An empty patch is a finished session that changed nothing: a scored failure on the unchanged checkout,
+            # like every unchanged control. A non-empty one counts as submitted only once it has replayed.
             context.metadata={**row,'source_revision':revision,'patch_bytes':len(patch),'patch_sha256':hashlib.sha256(patch).hexdigest(),
-                              'delivery':'submitted' if patch else 'empty','patch_submitted':bool(patch)}
+                              'delivery':'replaying' if patch else 'empty','patch_submitted':False}
             if patch:
-                await environment.upload_file(log/'model.patch','/tmp/submission.patch')
-                applied=await environment.exec('cd /app && git apply --check /tmp/submission.patch && git apply /tmp/submission.patch',timeout_sec=60)
-                if applied.return_code:
-                    context.metadata={**context.metadata,'delivery':'replay_failed','patch_submitted':False}
-                    raise RuntimeError('Patch replay failed: '+applied.stderr[:320])
+                try:
+                    await environment.upload_file(log/'model.patch','/tmp/submission.patch')
+                    applied=await environment.exec('cd /app && git apply --check /tmp/submission.patch && git apply /tmp/submission.patch',timeout_sec=60)
+                    if applied.return_code:raise RuntimeError('Patch replay failed: '+applied.stderr[:320])
+                except BaseException as e:
+                    context.metadata={**context.metadata,'patch_submitted':False,
+                                      'delivery':'cancelled' if isinstance(e,asyncio.CancelledError) else 'replay_failed'}
+                    raise
+                context.metadata={**context.metadata,'delivery':'submitted','patch_submitted':True}
 
 class HaikuStock(MacAgent):
     @staticmethod

@@ -2,7 +2,7 @@
 from pathlib import Path
 try:from project import project
 except ImportError:from agent.project import project  # imported as a package by tests
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 import json, subprocess as sp, os,sys,time,shutil,signal,shlex,collections
 F=Path(__file__).resolve().parent
 ROOT=Path.home()/'Projects/minsky'
@@ -119,12 +119,28 @@ approval_mode = "approve"
  assert p.returncode==0 and 'Logged in using ChatGPT' in p.stderr+p.stdout
 class Cancelled(BaseException):
  """This client was told to stop (SIGTERM from the adapter when Harbor's deadline fired) before it finished."""
+_DEFER={'depth':0,'pending':False}
+def _cancel():
+ signal.signal(signal.SIGTERM,signal.SIG_IGN)
+ raise Cancelled('SIGTERM')
 def cancel_on_sigterm():
  """Turn SIGTERM into Cancelled, once, so runproc reaps the session's process group and run_trial writes metrics."""
  def handler(signum,frame):
-  signal.signal(signal.SIGTERM,signal.SIG_IGN)
-  raise Cancelled('SIGTERM')
+  if _DEFER['depth']:_DEFER['pending']=True
+  else:_cancel()
  signal.signal(signal.SIGTERM,handler)
+@contextmanager
+def deferred_cancel():
+ """Hold a SIGTERM until the block ends. Between Popen starting the session and its process group being recorded,
+ a Cancelled would leave a running session that neither runproc nor the adapter knows to kill (mt#5458). Blocking the
+ signal with sigmask instead would be inherited by the session itself."""
+ _DEFER['depth']+=1
+ try:yield
+ finally:
+  _DEFER['depth']-=1
+  if not _DEFER['depth'] and _DEFER['pending']:
+   _DEFER['pending']=False
+   _cancel()
 POLL_S=5
 def wait_deadline(p,timeout,clock=time.time,poll=POLL_S):
  """Wait for P up to TIMEOUT seconds of elapsed time, counting time the host spends asleep (mt#5458).
@@ -147,16 +163,19 @@ def runproc(opts,d,env,base,timeout=1100):
  base.with_suffix('.t0').write_text(str(time.time()))
  start=time.monotonic()
  with base.with_suffix('.jsonl').open('x') as out,base.with_suffix('.stderr').open('x') as err:
-  p=sp.Popen(opts,cwd=d,env=env,stdin=sp.DEVNULL,stdout=out,stderr=err,start_new_session=True)
-  # The session leads its own process group. Recorded so the adapter can still reap it if this client
-  # is killed outright: a SIGKILLed client cannot run the cleanup below (mt#5458).
-  base.with_suffix('.pgid').write_text(str(p.pid))
+  p=None
   timed_out=False
   try:
+   with deferred_cancel():
+    p=sp.Popen(opts,cwd=d,env=env,stdin=sp.DEVNULL,stdout=out,stderr=err,start_new_session=True)
+    # The session leads its own process group. Recorded so the adapter can still reap it if this client
+    # is killed outright: a SIGKILLed client cannot run the cleanup below (mt#5458).
+    base.with_suffix('.pgid').write_text(str(p.pid))
    wait_deadline(p,timeout)
    # The session has exited; background commands it started may not have. The trial is over, so reap them.
    kill_group(p.pid)
   except BaseException as e:
+   if p is None:raise
    kill_group(p.pid)
    p.wait()
    # A timeout is a scored outcome, not a lost trial: keep the partial trace and its usage.
