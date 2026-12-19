@@ -8,11 +8,16 @@ import { log } from "@minsky/shared/logger";
 import type { CommitContainmentCheck } from "./build-identity";
 
 const SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 const GIT_ANCESTRY_TIMEOUT_MS = 10_000;
+const GIT_HEAD_TIMEOUT_MS = 10_000;
+/** Settled containment answers kept per check; the oldest is dropped past this. */
+const MAX_SETTLED_ANSWERS = 512;
 
 /** How one `git` invocation ended. `exitCode` is null when it was killed. */
 export interface GitRunResult {
   exitCode: number | null;
+  stdout: string;
   stderr: string;
 }
 
@@ -29,13 +34,21 @@ export type GitRunner = (args: string[], timeoutMs: number) => Promise<GitRunRes
  */
 const runGit: GitRunner = async (args, timeoutMs) => {
   const proc = Bun.spawn(["git", ...args], {
-    stdout: "ignore",
+    stdout: "pipe",
     stderr: "pipe",
     timeout: timeoutMs,
   });
-  const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
   // A process killed at the timeout has a signal and no clean exit status.
-  return { exitCode: proc.signalCode === null ? exitCode : null, stderr: stderr.trim() };
+  return {
+    exitCode: proc.signalCode === null ? exitCode : null,
+    stdout: stdout.trim(),
+    stderr: stderr.trim(),
+  };
 };
 
 /**
@@ -48,10 +61,24 @@ const runGit: GitRunner = async (args, timeoutMs) => {
  * caller passes a smaller `timeoutMs`: a caller that has only so much time left
  * gets "cannot tell" when that time is up, not an answer that arrives late. A
  * `timeoutMs` at or below zero answers "cannot tell" without running git.
+ *
+ * A settled answer (true or false) is remembered for the life of the check and
+ * returned without running git again. Whether one commit is in another's
+ * history is a fact that cannot change, and an abbreviated sha can stop being
+ * unique but can never come to name a different commit, so the remembered
+ * answer stays true of the commits it was given for. This is what lets one
+ * invocation ask twice (the local adapter while it waits, then the command for
+ * its identity verdict) and pay for git once: the second ask costs no time and
+ * cannot disagree with the first. "Cannot tell" is never remembered, since a
+ * fetch or more time can change it.
  */
 export function createGitCommitContains(run: GitRunner = runGit): CommitContainmentCheck {
+  const settled = new Map<string, boolean>();
   return async (ancestor, descendant, options) => {
     if (!SHA_PATTERN.test(ancestor) || !SHA_PATTERN.test(descendant)) return null;
+    const key = `${ancestor.toLowerCase()}..${descendant.toLowerCase()}`;
+    const remembered = settled.get(key);
+    if (remembered !== undefined) return remembered;
     const requested = options?.timeoutMs;
     if (requested !== undefined && !(requested > 0)) return null;
     const timeoutMs =
@@ -69,8 +96,15 @@ export function createGitCommitContains(run: GitRunner = runGit): CommitContainm
       });
       return null;
     }
-    if (result.exitCode === 0) return true;
-    if (result.exitCode === 1) return false;
+    if (result.exitCode === 0 || result.exitCode === 1) {
+      const contained = result.exitCode === 0;
+      if (settled.size >= MAX_SETTLED_ANSWERS) {
+        const oldest = settled.keys().next();
+        if (!oldest.done) settled.delete(oldest.value);
+      }
+      settled.set(key, contained);
+      return contained;
+    }
     log.debug("deployment: commit containment check failed", {
       ancestor,
       descendant,
@@ -83,3 +117,36 @@ export function createGitCommitContains(run: GitRunner = runGit): CommitContainm
 }
 
 export const gitCommitContains: CommitContainmentCheck = createGitCommitContains();
+
+/**
+ * Build a reader for HEAD of the checkout this process runs in.
+ *
+ * Answers the full sha, or null whenever git cannot say: it exits non-zero,
+ * prints something that is not a sha, is killed at the timeout, or cannot be
+ * started at all (git missing from `PATH`). Never throws: its callers use the
+ * answer to decide what to tell someone, and "cannot say" is one of the
+ * things they know how to tell. `timeoutMs` at or below zero answers null
+ * without running git.
+ */
+export function createCheckoutHeadReader(
+  run: GitRunner = runGit
+): (timeoutMs?: number) => Promise<string | null> {
+  return async (timeoutMs) => {
+    if (timeoutMs !== undefined && !(timeoutMs > 0)) return null;
+    try {
+      const result = await run(
+        ["rev-parse", "HEAD"],
+        Math.min(GIT_HEAD_TIMEOUT_MS, timeoutMs ?? GIT_HEAD_TIMEOUT_MS)
+      );
+      if (result.exitCode !== 0) return null;
+      return FULL_SHA_PATTERN.test(result.stdout) ? result.stdout : null;
+    } catch (error) {
+      log.debug("deployment: checkout HEAD could not be read", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+      return null;
+    }
+  };
+}
+
+export const readCheckoutHead = createCheckoutHeadReader();

@@ -141,6 +141,9 @@ function adapterIn(w: ReturnType<typeof world>, config = SELF_RESTARTING): Local
   return new LocalDeploymentAdapter(config, w.fetch, NOW, w.contains, w.host);
 }
 
+/** The phrase every self-check message carries. */
+const CANNOT_WAIT_FOR_SELF = "cannot wait for its own restart";
+
 const VERIFY = { notBefore: MERGED_AT, expectCommitSha: MERGE_SHA };
 
 const rejection = (promise: Promise<unknown>): Promise<Error> =>
@@ -485,7 +488,7 @@ describe("the instance that answered is the checking process itself", () => {
     expect(err).toBeInstanceOf(LocalRestartRequiredError);
     expect((err as LocalRestartRequiredError).selfCheck).toEqual({ checkoutHoldsChange: true });
     expect(err.message).toContain("Its checkout already holds the change, so it restarts itself");
-    expect(err.message).toContain("cannot wait for its own restart");
+    expect(err.message).toContain(CANNOT_WAIT_FOR_SELF);
     expect(err.message).toContain("Run this check again in about 120 seconds.");
     expect(err.message).not.toContain("If that checkout is behind");
     expect(err.message).not.toContain("\n");
@@ -508,9 +511,24 @@ describe("the instance that answered is the checking process itself", () => {
 
     expect(err).toBeInstanceOf(LocalRestartRequiredError);
     expect((err as LocalRestartRequiredError).selfCheck).toEqual({ checkoutHoldsChange: false });
-    expect(err.message).toContain("cannot wait for its own restart");
+    expect(err.message).toContain(CANNOT_WAIT_FOR_SELF);
     expect(err.message).toContain("If that checkout is behind, update it");
     expect(err.message).not.toContain("already holds the change");
+  });
+
+  test("a checkout read that fails outright still ends in the self-check message", async () => {
+    // The production reader answers null when git cannot be started. If a
+    // host's reader throws all the same, that must not replace the diagnostic.
+    const w = world([oldInstance(THIS_PID)], {
+      checkoutHead: async () => {
+        throw new Error("Executable not found in $PATH: git");
+      },
+    });
+    const err = await rejection(adapterIn(w).waitForLatestDeployment(VERIFY));
+
+    expect(err).toBeInstanceOf(LocalRestartRequiredError);
+    expect((err as LocalRestartRequiredError).selfCheck).toEqual({ checkoutHoldsChange: false });
+    expect(err.message).toContain(CANNOT_WAIT_FOR_SELF);
   });
 
   test("with no expected commit the checkout is not judged", async () => {

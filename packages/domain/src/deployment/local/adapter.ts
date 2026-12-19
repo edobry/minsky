@@ -40,7 +40,7 @@ import {
   CHECK_MIGRATIONS_COMMAND,
 } from "../../persistence/schema-status";
 import type { CommitContainmentCheck } from "../build-identity";
-import { gitCommitContains } from "../commit-containment";
+import { gitCommitContains, readCheckoutHead } from "../commit-containment";
 import {
   selfRestartOverdueMinutes,
   type DeploymentConfig,
@@ -56,7 +56,6 @@ import type {
 } from "../types";
 
 const HEALTH_TIMEOUT_MS = 10_000;
-const GIT_HEAD_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_INTERVAL_SECONDS = 10;
 /**
  * What the last health read of a wait is given. A healthy local health endpoint
@@ -82,7 +81,6 @@ interface WaitBudget {
   /** On the host's monotonic clock. */
   deadlineMs: number;
 }
-const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
 /** The health-endpoint fields the local adapter reads. */
 interface HealthBody {
@@ -113,18 +111,7 @@ export interface LocalAdapterHost {
 
 const defaultHost: LocalAdapterHost = {
   pid: process.pid,
-  checkoutHead: async (timeoutMs) => {
-    if (timeoutMs !== undefined && !(timeoutMs > 0)) return null;
-    const proc = Bun.spawn(["git", "rev-parse", "HEAD"], {
-      stdout: "pipe",
-      stderr: "ignore",
-      timeout: Math.min(GIT_HEAD_TIMEOUT_MS, timeoutMs ?? GIT_HEAD_TIMEOUT_MS),
-    });
-    const [exitCode, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-    if (exitCode !== 0 || proc.signalCode !== null) return null;
-    const head = stdout.trim();
-    return FULL_SHA_PATTERN.test(head) ? head : null;
-  },
+  checkoutHead: readCheckoutHead,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   nowMs: () => performance.now(),
 };
@@ -481,7 +468,13 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
   ): Promise<never> {
     let checkoutHoldsChange = false;
     if (expected !== undefined) {
-      const head = await this.host.checkoutHead(this.timeLeft(budget)?.timeoutMs);
+      let head: string | null = null;
+      try {
+        head = await this.host.checkoutHead(this.timeLeft(budget)?.timeoutMs);
+      } catch {
+        // intentional-swallow: a checkout that cannot be read is "not shown", reported below.
+        head = null;
+      }
       if (head !== null) {
         const contained = sameCommit(head, expected)
           ? true
