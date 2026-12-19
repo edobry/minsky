@@ -59,6 +59,15 @@ exclusion as a cost concession that more money reverses.
 applies it to the gate-battery checkers — _"A checker that reads an ARTIFACT … or joins against
 TOOL CALLS … has no paraphrase axis and is outside that family."_ One test, two subjects.
 
+**The retrospective-trigger family's user-prompt surface has Rungs 2 and 3, recording-only
+(2026-12-19).** Three user corrections worded outside the Rung-1 pattern list went undetected
+(2026-06-11, 2026-08-03, 2026-12-18) — the measured Rung-1 insufficiency sign-off (a) asks for, on
+the surface the earlier climb left on Rung 1 alone. The stages nominate and confirm, and a
+confirmed nomination is recorded and not injected: over 323 distinct real prompts they confirmed
+9, of which 2 do not hand-classify as corrections, against sign-off (b)'s zero-known-false-positive
+bar. Detail and the full measurement:
+`docs/architecture/hooks/retrospective-trigger-scanner.md §The user-prompt surface`.
+
 ## Context
 
 Minsky runs several `UserPromptSubmit` **guidance hooks** — `retrospective-trigger-scanner`,

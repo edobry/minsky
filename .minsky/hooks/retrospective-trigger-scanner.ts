@@ -12,7 +12,9 @@
 //   R3: future-behavior commitments ("going forward I will X")
 //   R4: decline-to-retrospective ("no need for a full retrospective")
 //
-// Plus user-correction signals in the current prompt ("why did you do that?"),
+// Plus user-correction signals in the current prompt ("why did you do that?") —
+// a pattern list, with embedding nomination and a model confirm above it for
+// corrections worded outside the list (./retrospective-user-correction.ts) —
 // and method-redirect signals (mt#2446): the user redirecting HOW the agent
 // should have arrived at an answer ("you should do some research on the
 // appropriate way to handle this") after the agent produced a design —
@@ -33,7 +35,6 @@ import {
   resolveParentTranscriptLinesForPath,
   resolveCompletedTurnWithAnchor,
   extractAssistantText,
-  extractLastUserMessage,
   findRealPromptIndices,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
@@ -86,6 +87,17 @@ import { flagKey, readFlagged, turnKeyFor } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import {
+  USER_CORRECTION_CONFIRMED_INJECTS,
+  USER_CORRECTION_FAMILY,
+  detectUserCorrectionByMeaning,
+  firingUserPrompt,
+  reportedPhrase,
+  startUserCorrectionLadder,
+  userCorrectionLadderNeedsRecord,
+  userCorrectionRecordFields,
+  type UserCorrectionLadderResult,
+} from "./retrospective-user-correction";
 
 // ---------------------------------------------------------------------------
 // Public API: exported constants
@@ -1341,6 +1353,16 @@ export function buildReminder(matches: TriggerMatch[]): string {
 export interface RunDeps {
   /** Defaults to the real `appendEvaluationRecord`. */
   appendEvaluationRecordFn?: (cwd: string, record: Record<string, unknown>) => void;
+  /**
+   * Defaults to the hook entry point, which also records stage health. A
+   * substitute is called as given, so a test's stub writes nothing to the
+   * operator's guard-health or fire logs.
+   */
+  detectAssistantFn?: (text: string) => Promise<NominatedDetection>;
+  /** Defaults to the real user-prompt ladder. */
+  detectUserCorrectionByMeaningFn?: typeof detectUserCorrectionByMeaning;
+  /** Defaults to `USER_CORRECTION_CONFIRMED_INJECTS`; tests exercise both settings. */
+  userCorrectionInjects?: boolean;
 }
 
 /**
@@ -1354,6 +1376,11 @@ export async function run(
   runDeps: RunDeps = {}
 ): Promise<GuardOutcome | null> {
   const appendEvaluation = runDeps.appendEvaluationRecordFn ?? appendEvaluationRecord;
+  const detectAssistant =
+    runDeps.detectAssistantFn ?? ((text: string) => detectTriggerPhrasesForHook(text));
+  const detectUserByMeaning =
+    runDeps.detectUserCorrectionByMeaningFn ?? detectUserCorrectionByMeaning;
+  const userInjects = runDeps.userCorrectionInjects ?? USER_CORRECTION_CONFIRMED_INJECTS;
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
   const isOverride = isTruthyEnvValue(overrideVal);
 
@@ -1365,9 +1392,11 @@ export async function run(
     };
   }
 
-  if (!input.transcript_path) return null;
   const lines = ctx.transcriptLines;
-  if (lines.length === 0) return null;
+  // The firing prompt comes from the event, so a conversation's first prompt
+  // is judged even though no transcript exists for it yet.
+  const firingPrompt = firingUserPrompt(input, lines);
+  if (firingPrompt.length === 0 && (!input.transcript_path || lines.length === 0)) return null;
 
   // mt#3036: widened `/retrospective` invocation look-back (K=5 turns), so
   // multi-turn advisor retrospectives don't false-fire on the output turn's
@@ -1399,6 +1428,30 @@ export async function run(
   let assistantScanned = false;
   let dedupError: string | undefined;
 
+  // The user-prompt ladder is STARTED here and joined after the assistant-turn
+  // scan. Each ladder may spend its whole nomination and confirm budget, and
+  // run back to back the two would not fit inside this guard's timeout.
+  let userText = "";
+  let userRung1: TriggerMatch[] = [];
+  let userLadderPending: Promise<UserCorrectionLadderResult> | undefined;
+  try {
+    userText = firingPrompt;
+    if (userText) {
+      userRung1 = detectUserCorrection(userText);
+      // Rung 1 stays authoritative: the meaning stages run only where it
+      // matched nothing, so they can add a fire and never change one.
+      if (userRung1.length === 0 && !isNominationDisabled()) {
+        userLadderPending = startUserCorrectionLadder(userText, detectUserByMeaning, {
+          confirm: !isEnvFlagSet(RUNG3_DISABLE_ENV_VAR),
+        });
+      }
+    }
+  } catch (err) {
+    process.stderr.write(
+      `[retrospective-trigger-scanner] User-correction detection error: ${getLoggableErrorSummary(err)}\n`
+    );
+  }
+
   let runAssistantText = "";
   // PR #2918 R1: the resolved window is hoisted so the excerpt below reuses the
   // SAME turn that was scanned and deduped. Re-deriving it there was a second
@@ -1423,7 +1476,7 @@ export async function run(
         // and is recorded on the calibration line rather than silently
         // dropped.
         assistantScanned = true;
-        const detected = await detectTriggerPhrasesForHook(runAssistantText);
+        const detected = await detectAssistant(runAssistantText);
         nominationDegradedReason = detected.degradedReason;
         nominationDegradedDetail = detected.degradedDetail;
         nominatedFamilies = detected.nominatedFamilies;
@@ -1454,10 +1507,21 @@ export async function run(
   // a recent `/retrospective` — user course-correction signals must not be
   // suppressed by a completed retro (PR #2169 R1; mirrors mt#2672's
   // policy that user-correction is not meta-suppressed).
+  let userLadder: UserCorrectionLadderResult | undefined;
+  let userLadderInjected = false;
   try {
-    const userText = extractLastUserMessage(lines);
     if (userText) {
-      allMatches.push(...detectUserCorrection(userText));
+      allMatches.push(...userRung1);
+      if (userLadderPending !== undefined) {
+        userLadder = await userLadderPending;
+        if (userInjects && userLadder.confirmed && userLadder.segment !== undefined) {
+          allMatches.push({
+            family: USER_CORRECTION_FAMILY,
+            matchedPhrase: reportedPhrase(userLadder.segment),
+          });
+          userLadderInjected = true;
+        }
+      }
       allMatches.push(...detectMethodRedirect(userText, runAssistantText));
     }
   } catch (err) {
@@ -1483,6 +1547,7 @@ export async function run(
     confirmed_families: confirmedFamilies,
     ...(rung3Outcome !== undefined ? { rung3: rung3Outcome } : {}),
     ...nominationDegradedFields(nominationDegradedReason, nominationDegradedDetail),
+    ...userCorrectionRecordFields(userLadder, userInjects),
     fired: allMatches.length > 0,
   });
 
@@ -1495,7 +1560,13 @@ export async function run(
     //    Dropping it here would discard the only signal the calibration review
     //    has to work from, leaving the stage permanently unmeasurable — the
     //    exact shape of a mechanism that exists and produces nothing.
-    if (nominationDegradedReason !== undefined || nominatedFamilies.length > 0) {
+    //
+    // The user-prompt ladder owes the same two records for the same reasons.
+    if (
+      nominationDegradedReason !== undefined ||
+      nominatedFamilies.length > 0 ||
+      userCorrectionLadderNeedsRecord(userLadder)
+    ) {
       return {
         calibration: {
           source: "live",
@@ -1515,6 +1586,7 @@ export async function run(
           // text Rung 3 judged. Until this landed the branch recorded neither,
           // which made ~87% of this log's records unclassifiable by anyone.
           ...captureFields(judgedCapture),
+          ...userCorrectionRecordFields(userLadder, userInjects),
         },
       };
     }
@@ -1528,7 +1600,7 @@ export async function run(
     try {
       const fullText =
         firstMatch.family === "user-correction" || firstMatch.family === "method-redirect"
-          ? extractLastUserMessage(lines)
+          ? firingUserPrompt(input, lines)
           : extractAssistantText(runTurnLines);
       const captured = captureInjectedInput(fullText, firstMatch.matchedPhrase);
       transcriptExcerpt = captured.excerpt;
@@ -1537,6 +1609,14 @@ export async function run(
       // fail-open
     }
   }
+
+  // A user-correction match that came through the confirm stage carries a
+  // nominated sentence, not a matched pattern, and must be marked as such.
+  // Rung 1 and the meaning stages are mutually exclusive on this family, so
+  // `userLadderInjected` identifies the match exactly.
+  const provenanceConfirmed = userLadderInjected
+    ? [...confirmedFamilies, USER_CORRECTION_FAMILY]
+    : confirmedFamilies;
 
   return {
     calibration: {
@@ -1550,9 +1630,10 @@ export async function run(
       matches: allMatches.map((m) => ({
         family: m.family,
         phrase: m.matchedPhrase,
-        ...rungProvenance(m.family, nominatedFamilies, confirmedFamilies),
+        ...rungProvenance(m.family, nominatedFamilies, provenanceConfirmed),
       })),
       transcript_excerpt: transcriptExcerpt,
+      ...userCorrectionRecordFields(userLadder, userInjects),
       // mt#3950: a dedup that failed open is otherwise indistinguishable from a
       // clean no-match, which is what made candidate 3 unfalsifiable from the log.
       ...(dedupError !== undefined ? { dedup_error: dedupError } : {}),
@@ -1670,7 +1751,7 @@ export async function main(): Promise<void> {
 
   // Surface 2: scan current user prompt for correction + method-redirect signals
   try {
-    const userText = extractLastUserMessage(lines);
+    const userText = firingUserPrompt(input, lines);
     if (userText) {
       const correctionMatches = detectUserCorrection(userText);
       allMatches.push(...correctionMatches);
@@ -1694,7 +1775,7 @@ export async function main(): Promise<void> {
     try {
       const fullText =
         firstMatch.family === "user-correction" || firstMatch.family === "method-redirect"
-          ? extractLastUserMessage(lines)
+          ? firingUserPrompt(input, lines)
           : extractAssistantText(mainTurnLines);
       const captured = captureInjectedInput(fullText, firstMatch.matchedPhrase);
       transcriptExcerpt = captured.excerpt;

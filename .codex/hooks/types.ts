@@ -13,6 +13,12 @@ export interface ClaudeHookInput {
   cwd: string;
   permission_mode?: string;
   hook_event_name: string;
+  /**
+   * The prompt being submitted. Present on `UserPromptSubmit` only. It is the
+   * one reliable source for that prompt: the transcript is written
+   * asynchronously and usually does not hold it yet when the hook fires.
+   */
+  prompt?: string;
   agent_id?: string;
   /**
    * The subagent's TYPE name (e.g. "reviewer", "Explore"), documented as present

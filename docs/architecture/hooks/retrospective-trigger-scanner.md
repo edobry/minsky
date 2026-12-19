@@ -164,6 +164,94 @@ is test-pinned against the 10s guard budget.
 
 **Kill switch:** `MINSKY_DISABLE_RUNG3_CONFIRM`.
 
+### The user-prompt surface
+
+The user-correction family climbs the same rungs, over the current prompt instead of the prior
+turn, and only where Rung 1 matched nothing:
+
+- **Rung 1 (regex)** — `USER_CORRECTION_PATTERNS`, unchanged; fires directly.
+- **Rung 2 (embedding nomination)** — the prompt's sentences against a set of correction-shaped
+  exemplars, with its own floor, `USER_CORRECTION_SIMILARITY_THRESHOLD` (0.40).
+- **Rung 3 (Haiku confirm)** — asked a different question from the assistant-turn stage: is the
+  user disputing something the agent did, claimed or failed to do, as opposed to asking an
+  ordinary question about a design choice. The two questions share the stage's mechanics and
+  nothing else, so each has its own prompt (`ConfirmProfile` in
+  `packages/domain/src/detectors/llm-confirm.ts`).
+
+The code is `.minsky/hooks/retrospective-user-correction.ts`; the scanner calls it.
+
+**A confirmed nomination is RECORDED, not injected** — `USER_CORRECTION_CONFIRMED_INJECTS` is
+`false`. Measured 2026-12-19 over 323 distinct prompts from the operator's 60 newest transcripts:
+Rung 1 matched 4; the stages nominated 19 of the other 319 and confirmed 9, with a mean confirm
+latency of 935 ms and no degraded calls. Hand-classified, 7 of the 9 are corrections the pattern
+list had missed ("i asked you a question"; "you gotta stop asking me for permission for every
+single command") and 2 are not clearly corrections: a question about why a hook had not fired,
+and "What are you doing now? What should you do now?", which reads either way. ADR-024's bar for a
+stage that injects is zero known false positives, and 2 of 9 does not meet it. The sample is also
+the one the exemplars, the floor and the confirm prompt were adjusted against, so it could not
+have licensed injection even at 9 of 9. The constant turns on when confirmed nominations recorded
+by the live hook hand-classify clean.
+
+Of the 10 nominations the confirm stage rejected, one is arguably a correction it turned away
+("Anyway, my instructions supersede what a tool says."); the rest are requests, neutral questions
+and one stray harness sentence.
+
+**Only the principal's words are judged.** A recorded user message also carries reminder blocks,
+subagent reports, skill bodies, and sentences the app writes itself: the canned resume after an
+error, usage-limit notes, the frame around a message sent mid-turn. `principalAuthoredText`
+removes those before either stage runs. Before it existed, 28 of 30 nominations in a 200-prompt
+sample sat inside such text, and both confirmed fires were a Stop hook's own advisory. It is a
+hand-kept list of observed shapes, not a parser; the confirm stage is the backstop for a shape it
+does not know. Rung 1 does not apply this filter and reads the whole recorded message, as it
+always has.
+
+**Which prompt is judged.** The one on the hook event (`prompt`), for Rung 1 and the stages
+alike. The transcript is not a source for it: it is written asynchronously and usually does not
+hold the submitted prompt when the hook fires, so its last user message is the previous prompt.
+Reading that judged the wrong prompt one turn late, and judged nothing on a conversation's first
+prompt. With no prompt on the event, the transcript's last user message is used only when the
+transcript itself shows the submitted prompt landed (nothing follows it); otherwise nothing is
+judged.
+
+**Timing.** The user-prompt stages start before the assistant-turn scan and are joined after it,
+so the two ladders' budgets overlap instead of adding up inside the guard's 10s timeout.
+
+**Records.** When the stages ran, the evaluation record and any calibration record carry
+`user_`-prefixed fields: `user_nominated`, `user_confirmed`, `user_nomination_enforcing`,
+`user_nomination_score`, `user_nomination_context`, `user_judged_text_hash` /
+`user_judged_text_length`, `user_rung3`, and `user_nomination_degraded` (with `_detail`) when the
+nomination stage could not run. A NOMINATED prompt also carries `user_judged_text_excerpt` and
+`user_judged_text_truncated`: the text the confirm stage was shown, cut where that stage cuts it
+(6,000 characters) and passed through the transcript credential scrubber. The nominated sentence
+alone cannot be hand-classified when the sentences around it decide whether it is a correction.
+A prompt that was not nominated stores no text. Absent fields mean the stages did not run — Rung 1 matched, or the
+nomination kill switch is set — and `user_nominated: false` means they ran and found nothing. A
+nomination, confirmed or not, and a degraded stage each write a calibration record even though
+nothing injects. `user_judged_text_hash` is over the filtered-then-elided prompt, not the raw
+message.
+
+**Kill switches** are the two the assistant-turn ladder already has.
+`MINSKY_DISABLE_RUNG2_NOMINATION` turns both stages off on both surfaces;
+`MINSKY_DISABLE_RUNG3_CONFIRM` leaves nomination running and recording.
+
+**Cost per prompt**, measured on the same sample: one embedding call of about 850 characters
+whenever Rung 1 did not match (608 of them are the exemplar set, re-sent each call), and one Haiku
+call on 19 of 319 prompts (6%), carrying a 2,735-character system prompt and the prompt itself
+(415 characters on average).
+
+**Measuring it.** `bun scripts/replay-retrospective-trigger-corpus.ts --user-pilot` runs 16
+labeled prompts, each also put to the confirm stage directly because the negatives score below the
+floor and would otherwise never reach it. `--user-prompts` runs the stages over real prompts and
+prints every nomination for hand-classification. Both call the live providers, and the second
+sends the operator's own prompts to them, as the hook does. The replay reads prompts from
+transcripts, where a prompt is recorded together with whatever the harness attached to it; the
+live hook reads the event's prompt, which carries less of that.
+
+Not handled yet: the legacy CLI `main()` entry point runs only Rung 1 on this surface; confirmed
+nominations do not inject; and a dead provider on these stages is written to the evaluation
+record but not to guard-health, which hears about the same providers only through the
+assistant-turn stages.
+
 ### Evaluation stream
 
 Also writes `.minsky/retrospective-trigger-evaluations.jsonl` — every evaluated turn, fired or
