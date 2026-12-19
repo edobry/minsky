@@ -8,6 +8,7 @@ in pilot/preflight/<task>.json. Nothing here names a specific task.
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 import json, os, re, tomllib
+from agent import golang
 
 ROOT = Path(__file__).resolve().parents[1]
 # MINSKY_EVALS_SUITE names another checkout of the pinned suite (its root, holding v2/), such as the isolated
@@ -88,6 +89,8 @@ TOOLCHAINS = {
         hook_typecheck=False,
         control=['lib/ansible/preflight_control.py','def preflight_control(:\n','SyntaxError'],
     ),
+    # Go repositories (mt#5466): flipt, navidrome, vuls and teleport. Defined in agent/golang.py.
+    **golang.TOOLCHAINS,
 }
 
 # Memory limit (MiB) of each task's development container, the same for every arm (mt#5445).
@@ -98,7 +101,7 @@ TOOLCHAINS = {
 # Kept out of the preflight record so existing records and development reports stay valid.
 # ansible (mt#5461): pytest over single unit-test files and a compile pass; 3 GiB like NodeBB, and the
 # trial's demand stays at the task container's 4 GiB either way.
-DEV_MEMORY_MB = {'element-web': 5120, 'NodeBB': 3072, 'ansible': 3072}
+DEV_MEMORY_MB = {'element-web': 5120, 'NodeBB': 3072, 'ansible': 3072, **golang.DEV_MEMORY_MB}
 
 def dev_memory_mb(profile):
     """Development container memory limit for PROFILE's repository, in MiB."""
@@ -168,7 +171,18 @@ def repository(task):
 # runs every modified file under its test roots (Jest, Mocha). Ansible's grading patches also modify
 # integration YAML, sanity ignore lists and ansible-test helpers, which pytest cannot run; the upstream
 # verifier selects only unit test modules, so only those are public tests.
-PUBLIC_TEST = {'ansible': re.compile(r'^test/units/(?:[^/]+/)*test_[^/]+\.py$')}
+PUBLIC_TEST = {'ansible': re.compile(r'^test/units/(?:[^/]+/)*test_[^/]+\.py$'), **golang.PUBLIC_TEST}
+
+# Paths the submission never carries (agent.adapter.make_patch): tool configuration and test code. Defined here so
+# resolve() can refuse a task whose reference edits one of them (mt#5466): an agent's identical edit there would be
+# dropped before grading while the oracle, which applies the reference directly, still passes. Go tests
+# (`*_test.go`) are test code too; Go testdata/ is not, since references edit it and verifiers keep it.
+SUBMISSION_EXCLUDED = re.compile(r'(^|/)(\.claude|\.codex|\.agents|\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\.md$|\.(test|spec)\.|_test\.go$',re.I)
+
+def under(path, roots):
+    """PATH lies in one of ROOTS: below a directory root, or equal to a root listed in golang.FILE_ROOTS (mt#5466:
+    a Go module's go.mod and go.sum sit at the repository root and are synced as exact paths)."""
+    return any(path == r if r in golang.FILE_ROOTS else path.startswith(r+'/') for r in roots)
 
 def synced(profile):
     """Roots whose edits the development bridge copies into the container."""
@@ -187,12 +201,14 @@ def resolve(task, suite=None):
     if not image.endswith(':'+task): raise Unsupported(f'Image tag does not match task: {image}')
     modified,created=patch_files((d/'tests/test_patch.patch').read_text())
     gold_modified,gold_created=patch_files((d/'solution/gold_patch.diff').read_text())
-    outside=[p for p in modified+created if not any(p.startswith(r+'/') for r in tool['roots'])]
+    outside=[p for p in modified+created if not under(p,tool['roots'])]
     if outside: raise Unsupported('Grading test patch touches paths outside the synced roots: '+', '.join(outside))
     production=gold_modified+gold_created
     if not production: raise Unsupported('Reference patch is empty')
-    noneditable=[p for p in production if not any(p.startswith(r+'/') for r in tool['editable']+tool.get('assets',[]))]
+    noneditable=[p for p in production if not under(p,tool['editable']+tool.get('assets',[]))]
     if noneditable: raise Unsupported('Reference patch edits outside the editable roots: '+', '.join(noneditable))
+    dropped=[p for p in production if SUBMISSION_EXCLUDED.search(p)]
+    if dropped: raise Unsupported('Reference patch edits paths a submission cannot carry: '+', '.join(dropped))
     runnable=PUBLIC_TEST.get(repo)
     public=[p for p in modified if runnable is None or runnable.match(p)]
     if not public: raise Unsupported('No public test file: the grading patch modifies no existing runnable test')

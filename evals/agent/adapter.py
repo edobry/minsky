@@ -2,6 +2,8 @@
 from pathlib import Path
 import asyncio,contextlib,hashlib,json,os,re,signal,subprocess,sys,tarfile,tempfile
 from harbor.agents.base import BaseAgent
+from agent.golang import FILE_ROOTS
+from agent.profile import SUBMISSION_EXCLUDED
 
 def git(d,*args):
     return subprocess.check_output(['git','-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false',*args],cwd=d,env={'PATH':os.environ['PATH'],'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null'})
@@ -14,12 +16,14 @@ def prepare(d):
 def make_patch(d,allowed=None):
     """The submission: staged production edits, without test, tool or configuration paths. ALLOWED, when given,
     is the task profile's editable and asset roots (mt#5461); any other path is dropped as well, so the grader
-    receives exactly the edits the development bridge synced and the profile permits."""
+    receives exactly the edits the development bridge synced and the profile permits. A root in FILE_ROOTS (go.mod,
+    go.sum) is one file and matches only itself (mt#5466). Go tests (`*_test.go`) are dropped like other tests;
+    Go fixtures under testdata/ are not, because reference patches edit them and the verifier does not reset them."""
     git(d,'add','-A','--','.')
     paths=git(d,'diff','--cached','HEAD','--name-only','-z','--no-renames').decode().strip('\0').split('\0')
-    ignored=re.compile(r'(^|/)(\.claude|\.codex|\.agents|\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\.md$|\.(test|spec)\.',re.I)
+    ignored=SUBMISSION_EXCLUDED
     prod=[p for p in paths if p and p != '.pilot-started' and not (os.getenv('HARBOR_DEV')=='1' and (p=='dev' or p.startswith('.bench/'))) and not ignored.search(p)]
-    if allowed is not None:prod=[p for p in prod if '..' not in Path(p).parts and any(p.startswith(r.rstrip('/')+'/') for r in allowed)]
+    if allowed is not None:prod=[p for p in prod if '..' not in Path(p).parts and any(p==r if r in FILE_ROOTS else p.startswith(r.rstrip('/')+'/') for r in allowed)]
     if any((d/p).is_symlink() for p in prod):raise ValueError('Unexpected symlink in proposed edit')
     if not prod:return b''
     # Literal pathspecs (mt#5461): a permitted name such as 'src/foo*.ts' must not match a rejected 'src/foo.test.ts'.

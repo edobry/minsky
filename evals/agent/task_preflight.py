@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from agent.profile import Profile, Unsupported, resolve, record_path, host, ROOT, SUITE, RECORDS, DEV
 from agent.development import instance, delta, executed_tests, pytest_counts
-from agent import capacity
+from agent import capacity, golang
 
 SUITE_COMMIT = '66f92766bba642462d4bbe5479e83f91f9211862'
 
@@ -69,6 +69,8 @@ def failing_files(profile:Profile, out):
     if profile.runner == 'pytest':
         if not pytest_counts(out): return None
         return sorted(set(re.findall(r'^(?:FAILED|ERROR) ([^\s:]+)', out, re.M)))
+    if profile.runner == 'gotest':
+        return golang.failing(profile.public_tests, out)
     raise ValueError(profile.runner)
 
 def run(cid, cmd, timeout=900, stdin=None):
@@ -171,6 +173,7 @@ def container_checks(profile:Profile, expected, result):
         rc, out = check_diagnostics(cid, profile, 'reference, updated tests')
         updated_new = delta(rc, out, raw)[1]
         result['public_reference_updated'] = run_tests(cid, profile, profile.public_tests, 'reference, updated tests')
+        result['memory_peak_mib'] = memory_peak_mib(cid)
 
     obsolete, other, remaining = classify(original_new, updated_new, profile.public_tests)
     runtime_obsolete = sorted(set(result['public_reference_original']['failing_files']) - set(result['public_reference_updated']['failing_files']))
@@ -182,6 +185,12 @@ def container_checks(profile:Profile, expected, result):
     if remaining: raise Failed('Reference solution fails the project check with the updated tests: '+'; '.join(remaining)[:500])
     require_passing_update(result['public_reference_updated'])
     return result
+
+def memory_peak_mib(cid):
+    """The development container's cgroup memory peak so far, in MiB, or None if unreadable (mt#5466). It covers
+    every check and test run above, so it is the measurement DEV_MEMORY_MB follows. Evidence only: never a gate."""
+    rc, out = run(cid, ['cat', '/sys/fs/cgroup/memory.peak'], timeout=20)
+    return round(int(out.strip())/1048576) if not rc and out.strip().isdigit() else None
 
 def require_passing_update(updated):
     """The reference with the updated tests must exit 0 (mt#5461: unchanged). The message only diagnoses the case

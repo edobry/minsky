@@ -1,8 +1,8 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, ROOT, host, dev_memory_mb, synced
-from agent import capacity
+from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, under
+from agent import capacity, golang
 
 # The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
 # and pilot/dev/check_grader_types.py import this name, which no module defined, so both failed at import).
@@ -45,6 +45,12 @@ def command(profile:Profile, args):
         return list(profile.check)
     if not 2<=len(args)<=12: raise ValueError('Specify a command and file paths')
     op,*files=args
+    if profile.runner=='gotest':
+        # Go tests sit beside their sources (mt#5466), so the root split below cannot tell them apart.
+        if op not in ('test','lint') or not all('..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
+            raise ValueError('Expected check, test <path/x_test.go> or lint <path/x.go>')
+        golang.check_files(op,files,profile.roots,profile.editable)
+        return [*(profile.test if op=='test' else profile.lint),*files]
     bases={'test':[r+'/' for r in profile.roots if r not in profile.editable] or ['test/'],
            'lint':[r+'/' for r in profile.editable],
            'dep':['node_modules/']}.get(op)
@@ -65,6 +71,8 @@ def executed_tests(profile:Profile, out):
     if profile.runner=='pytest':
         counts=pytest_counts(out)
         return sum(counts.values()) if counts else None
+    if profile.runner=='gotest':
+        return golang.executed(out)
     raise ValueError(profile.runner)
 
 def pytest_counts(out):
@@ -133,7 +141,6 @@ class Bridge:
 
     def sync(self):
         sync_roots=synced(self.profile)
-        roots=tuple(r+'/' for r in sync_roots)
         def git(*args):
             return set(filter(None,sp.check_output(['git','-c','core.fsmonitor=false',*args,'--',*sync_roots],cwd=self.d).decode().split('\0')))
         changed=git('diff','--no-renames','--name-only','-z','HEAD')|git('ls-files','-oz','--exclude-standard')
@@ -144,7 +151,7 @@ class Bridge:
             with tarfile.open(fileobj=buf,mode='w') as arc:
                 for name in sorted(paths):
                     src=self.d/name
-                    if src.resolve()!=src or '..' in Path(name).parts or not name.startswith(roots): raise ValueError('Unsafe source path')
+                    if src.resolve()!=src or '..' in Path(name).parts or not under(name,sync_roots): raise ValueError('Unsafe source path')
                     if src.is_file():arc.add(src,arcname=name,recursive=False)
                     elif not src.exists():missing.append(name)
                     else:raise ValueError('Unexpected directory')
@@ -232,12 +239,15 @@ def prompt(profile:Profile):
     """Development instructions given to every arm for this task."""
     tests=' and '.join('./dev test '+t for t in profile.public_tests)
     check={'typescript':'project TypeScript','javascript':'ESLint over the editable sources',
-           'python':'a Python syntax check over the editable sources'}[profile.language]
+           'python':'a Python syntax check over the editable sources',
+           'go':'a Go syntax check over the Go sources'}[profile.language]
     dep=', ./dev dep node_modules/pkg/package.json' if profile.language in ('typescript','javascript') else ''
     n=len(profile.baseline.splitlines())
+    go=(" ./dev test runs the whole package of the given _test.go file, and ./dev lint runs go vet on the package of a source file. "
+        if profile.language=='go' else ' ')
     return (f"An isolated, offline Docker development container has the task's installed dependencies and original tests. "
             f"From the checkout root use ./dev check ({check}; reports diagnostics beyond {n} recorded baseline line(s)), "
-            f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>. "
+            f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>.{go}"
             f"Your {', '.join(synced(profile))} edits sync automatically. Use these commands one at a time, directly, without wrappers or redirects. "
             f"After editing, run ./dev check and {tests} and review the results before finishing. "
             "Allow up to 300 seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")

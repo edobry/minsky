@@ -136,7 +136,7 @@ def static(d, task):
     if tool is None: codes.append('no-toolchain')
     else:
         editable = tool['editable'] + tool.get('assets', [])
-        under = lambda p, roots: any(p.startswith(r+'/') for r in roots)
+        under = profiles.under
         outside_tests = [p for p in test_mod+test_new if not under(p, tool['roots'])]
         if outside_tests: codes.append('test-outside-roots'); out['test_roots_outside'] = roots_of(outside_tests)
         noneditable = [p for p in production if not under(p, editable)]
@@ -290,10 +290,11 @@ def inventory(suite, commit=SUITE_COMMIT, screen=frozenset(), records=profiles.R
 
 @contextlib.contextmanager
 def before_toolchains():
-    """Profiles as they stood before mt#5461, for the 'before' half of the coverage diff."""
+    """Profiles as they stood before mt#5461, for the 'before' half of the coverage diff. Repositories added
+    since (the Go ones, mt#5466) are removed as well, so before.json keeps one fixed baseline."""
     saved_tools, saved_public = copy.deepcopy(profiles.TOOLCHAINS), dict(profiles.PUBLIC_TEST)
     try:
-        for repo in ('ansible',):
+        for repo in ('ansible', *profiles.golang.TOOLCHAINS):
             profiles.TOOLCHAINS.pop(repo, None); profiles.PUBLIC_TEST.pop(repo, None)
         for tool in profiles.TOOLCHAINS.values(): tool.pop('assets', None)
         yield
