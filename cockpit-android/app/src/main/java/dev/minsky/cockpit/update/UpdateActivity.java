@@ -138,7 +138,6 @@ public final class UpdateActivity extends Activity {
                 UpdateInstaller.install(getApplicationContext(), target);
             } catch (UpdateRejected e) {
                 Log.w(TAG, "staged update rejected at install: " + e.getMessage());
-                store.clearStaged();
                 main.post(() -> showFailed(getString(R.string.update_failed_rejected)));
             } catch (Exception e) {
                 Log.w(TAG, "install failed", e);

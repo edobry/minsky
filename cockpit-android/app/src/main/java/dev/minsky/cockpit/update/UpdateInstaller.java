@@ -75,6 +75,8 @@ public final class UpdateInstaller {
      *                     only when this app installed the current copy)
      * @param gate         checked again just before commit
      * @return true if committed; false if the gate closed (session abandoned)
+     * @throws UpdateRejected if the update fails a check; the installer has
+     *         already discarded that stage (and only that stage)
      */
     public static boolean install(
             Context context, PendingIntent statusTarget, boolean unattended, Gate gate)
@@ -89,13 +91,22 @@ public final class UpdateInstaller {
                 m = UpdateManifest.parse(
                         store.stagedManifestJson(), URI.create(BuildConfig.UPDATE_MANIFEST_URL));
                 File staged = store.stagedFile(code);
-                if (!staged.isFile()) throw new UpdateRejected("staged file is missing");
+                if (!staged.isFile()) {
+                    store.clearStaged(); // under the lock, so this is the stage just read
+                    throw new UpdateRejected("staged file is missing");
+                }
                 copy(staged, apk);
             }
-            UpdatePolicy.checkOffer(
-                    m, context.getPackageName(), PackageFacts.installedVersionCode(context),
-                    Build.VERSION.SDK_INT);
-            PackageFacts.verifyFile(context, m, apk);
+            try {
+                UpdatePolicy.checkOffer(
+                        m, context.getPackageName(), PackageFacts.installedVersionCode(context),
+                        Build.VERSION.SDK_INT);
+                PackageFacts.verifyFile(context, m, apk);
+            } catch (UpdateRejected e) {
+                // Drop the rejected stage only if a newer one has not replaced it meanwhile.
+                store.clearStagedIf(m.versionCode, m.apkSha256);
+                throw e;
+            }
             return commit(context, m, apk, statusTarget, unattended, gate);
         } finally {
             //noinspection ResultOfMethodCallIgnored

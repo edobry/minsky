@@ -52,9 +52,7 @@ public final class UpdateChecker {
         long now = System.currentTimeMillis();
         URI manifestUrl = URI.create(BuildConfig.UPDATE_MANIFEST_URL);
         long installed = PackageFacts.installedVersionCode(context);
-        if (store.stagedVersionCode() != 0 && store.stagedVersionCode() <= installed) {
-            store.clearStaged(); // installed already; drop the leftover
-        }
+        store.clearStagedUpTo(installed); // installed already; drop the leftover
         try {
             String json = new String(fetch(manifestUrl, MAX_MANIFEST_BYTES), StandardCharsets.UTF_8);
             UpdateManifest m = UpdateManifest.parse(json, manifestUrl);
@@ -62,7 +60,10 @@ public final class UpdateChecker {
                 UpdatePolicy.checkOffer(m, context.getPackageName(), installed, Build.VERSION.SDK_INT);
             } catch (UpdateRejected notNewer) {
                 if (m.versionCode <= installed && m.packageName.equals(context.getPackageName())) {
-                    store.clearStaged();
+                    synchronized (UpdateLock.STAGED) {
+                        cancel.throwIfCancelled(); // a stopped job changes nothing
+                        store.clearStaged();
+                    }
                     store.recordCheck(now, "up to date (" + m.versionName + ")");
                     Log.i(TAG, "up to date: installed " + installed + ", latest " + m.versionCode);
                     return Outcome.UP_TO_DATE;
@@ -78,7 +79,7 @@ public final class UpdateChecker {
                     } catch (UpdateRejected | IOException e) {
                         // Drop it so the next check downloads a clean copy instead of
                         // failing (and offering this file) forever.
-                        store.clearStaged();
+                        store.clearStagedIf(m.versionCode, m.apkSha256);
                         throw e;
                     }
                     store.recordCheck(now, "update " + m.versionName + " ready");
@@ -92,6 +93,9 @@ public final class UpdateChecker {
                 PackageFacts.verifyFile(context, m, tmp);
                 cancel.throwIfCancelled();
                 synchronized (UpdateLock.STAGED) {
+                    // Re-checked under the lock: the job may have been stopped while
+                    // this thread waited for an install to finish copying.
+                    cancel.throwIfCancelled();
                     store.clearStaged();
                     if (!tmp.renameTo(target)) throw new IOException("could not stage the download");
                     store.stage(m, json);

@@ -68,7 +68,6 @@ public final class UpdateStore {
                 .apply();
     }
 
-    /** Forgets the staged update and deletes every downloaded file. */
     /** Where an APK is downloaded before it is verified; never touched by {@link #clearStaged}. */
     public File downloadsDir() {
         File dir = new File(context.getNoBackupFilesDir(), "downloads");
@@ -77,9 +76,31 @@ public final class UpdateStore {
         return dir;
     }
 
+    /** Forgets the staged update and deletes its file, whatever it is. */
     public void clearStaged() {
         synchronized (UpdateLock.STAGED) {
             clearStagedLocked();
+        }
+    }
+
+    /**
+     * Forgets the staged update only if it is still the one identified by
+     * {@code versionCode} and {@code sha256}, so a caller that judged an older
+     * stage can never discard a newer one staged meanwhile.
+     */
+    public boolean clearStagedIf(int versionCode, String sha256) {
+        synchronized (UpdateLock.STAGED) {
+            if (stagedVersionCode() != versionCode || !sha256.equals(stagedSha256())) return false;
+            clearStagedLocked();
+            return true;
+        }
+    }
+
+    /** Forgets a staged update that is not newer than {@code installedVersionCode}. */
+    public void clearStagedUpTo(long installedVersionCode) {
+        synchronized (UpdateLock.STAGED) {
+            int code = stagedVersionCode();
+            if (code != 0 && code <= installedVersionCode) clearStagedLocked();
         }
     }
 

@@ -15,7 +15,7 @@ public final class PackageReplacedReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
         UpdateStore store = new UpdateStore(context);
         long installed = PackageFacts.installedVersionCode(context);
-        if (store.stagedVersionCode() <= installed) store.clearStaged();
+        store.clearStagedUpTo(installed);
         store.snoozeUntil(0L);
         UpdateNotifier.cancel(context);
         store.recordResult("now running " + PackageFacts.installedVersionName(context));

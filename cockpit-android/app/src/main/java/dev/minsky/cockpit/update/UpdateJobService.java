@@ -81,7 +81,6 @@ public final class UpdateJobService extends JobService {
                     () -> !cancel.isCancelled() && unattendedAllowed(context, store, false));
             if (!committed) UpdateNotifier.notifyStaged(context);
         } catch (UpdateRejected e) {
-            store.clearStaged();
             store.recordResult("rejected at install: " + e.getMessage());
             Log.w(UpdateChecker.TAG, "staged update rejected at install: " + e.getMessage());
         } catch (InterruptedIOException e) {
