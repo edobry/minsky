@@ -234,7 +234,8 @@ interface SubsystemHealth {
  *   anomaly banner, home expands it. The reviewer DB is separate from the
  *   reviewer process, so queries keep succeeding while the process is down.
  *   Trend flags (a4-a6) are included: no firing-rate history exists to justify
- *   excluding them; restrict to outage flags (a1-a3) if they prove noisy.
+ *   excluding them; restrict to outage flags (a1-a3) if they prove noisy
+ *   (measurement and decision tracked in mt#5491).
  * - Embeddings: provider status not "healthy".
  */
 export function isSubsystemAnomalous(id: SubstrateId, data: WidgetData | undefined): boolean {
