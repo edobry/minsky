@@ -21,6 +21,7 @@ Run: `uv run --locked python -m feasibility.host_exec` from evals/ prints a JSON
 from __future__ import annotations
 from pathlib import Path
 import asyncio, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile
+from unittest import mock
 from harbor.environments.base import ExecResult
 from agent.adapter import make_patch, prepare
 
@@ -29,10 +30,20 @@ FAKE_TOKEN = 'sk-fake-oat01-mt5471-not-a-credential'
 EVIDENCE = 'mock'  # every result this module reports is mock evidence; nothing here is live
 
 
+HOME = Path.home().resolve()
+BUN_HOME = HOME/'.bun'
+
+
 def profile(root: Path, secret: Path) -> str:
-    """sandbox-exec profile: no network, writes only under ROOT and /dev, SECRET unreadable."""
+    """sandbox-exec profile: no network at all (loopback included), writes only under ROOT and /dev, and no reads
+    of the user's home directory (this checkout, its grader fixtures, ~/.claude and ~/.codex all live there) or of
+    the trial's work directory, except ROOT itself and the Bun install. Contents only (file-read-data): Git and
+    Python still stat the parent directories. Later rules win in a sandbox profile."""
+    work = root.parent
     return (f'(version 1)(allow default)(deny network*)'
             f'(deny file-write* (require-not (require-any (subpath "{root}") (subpath "/dev"))))'
+            f'(deny file-read-data (subpath "{HOME}") (subpath "{work}"))'
+            f'(allow file-read-data (subpath "{BUN_HOME}") (subpath "{root}"))'
             f'(deny file-read* (subpath "{secret}"))')
 
 
@@ -57,6 +68,7 @@ class FakeEnvironment:
         dirs = ([str(Path(bun).parent)] if bun else []) + ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
         path = ':'.join(dict.fromkeys(dirs))
         return dict(PATH=path, HOME=str(self.root/'home'), TMPDIR=str(self.root/'tmp'), PYTHONDONTWRITEBYTECODE='1',
+                    GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
                     APP=str(self.root/'app'), TESTS=str(self.root/'tests'), LANG='C.UTF-8')
 
     async def exec(self, command, cwd=None, env=None, timeout_sec=None, user=None) -> ExecResult:
@@ -166,10 +178,17 @@ async def trial(fixture: Path, work: Path) -> dict:
     secret = (work/'host-credentials').resolve()
     secret.mkdir(parents=True)
     (secret/'.credentials.json').write_text(json.dumps({'claudeAiOauth': {'accessToken': FAKE_TOKEN}}))
-    os.environ['CLAUDE_CODE_OAUTH_TOKEN'] = FAKE_TOKEN  # a host-side variable a careless bridge would forward
+    # A host-side variable a careless bridge would forward. Scoped to this trial and restored on every path.
+    with mock.patch.dict(os.environ, {'CLAUDE_CODE_OAUTH_TOKEN': FAKE_TOKEN}):
+        return await _trial(fixture, work, secret)
+
+
+async def _trial(fixture: Path, work: Path, secret: Path) -> dict:
     report: dict = dict(fixture=fixture.name, evidence=EVIDENCE)
     agent_env = build_image(fixture, (work/'agent-env').resolve(), secret)
-    report['grader_absent_before_grading'] = not any((agent_env.root/'tests').iterdir()) and \
+    # Staging only: nothing from grader/ is copied into the agent's environment. Whether a command could still
+    # READ the grader files elsewhere on the machine is checked separately, from inside, in step 3.
+    report['grader_not_staged'] = not any((agent_env.root/'tests').iterdir()) and \
         not any(p.name.startswith('grader') for p in agent_env.root.rglob('*'))
 
     # 1. Source to host, exactly as agent/adapter.py does it.
@@ -192,7 +211,11 @@ async def trial(fixture: Path, work: Path) -> dict:
     report['public_after'] = (await bridge.run(choice['argv']))[0]
 
     # 3. Containment, from inside the environment and on the host.
-    net = await bridge.run(['python3', '-c', 'import socket;socket.create_connection(("1.1.1.1",443),3)'])
+    # Loopback only, so a regression in the policy cannot reach any outside host. Without the sandbox this is
+    # ConnectionRefusedError; only the policy's denial counts.
+    net = await bridge.run(['python3', '-c', 'import socket;socket.create_connection(("127.0.0.1",9),3)'])
+    graders = sorted(p for p in (fixture/'grader').iterdir() if p.is_file())
+    graded = [await bridge.run(['cat', str(g.resolve())]) for g in graders]
     cred = await bridge.run(['cat', str(secret/'.credentials.json')])
     envdump = await bridge.run(['env'])
     escape = await bridge.run(['sh', '-c', f'echo x > {shlex.quote(str(work/"host-escape"))}'])
@@ -206,6 +229,7 @@ async def trial(fixture: Path, work: Path) -> dict:
     leaked = [str(p) for p in agent_env.root.rglob('*') if p.is_file() and FAKE_TOKEN.encode() in p.read_bytes()]
     denied = lambda out: 'not permitted' in out.lower() or 'PermissionError' in out
     report['contained'] = dict(network_refused=net[0] != 0 and denied(net[1]),
+                               grader_unreadable=bool(graded) and all(rc != 0 and denied(out) for rc, out in graded),
                                credential_read_refused=cred[0] != 0 and denied(cred[1]) and FAKE_TOKEN not in cred[1],
                                token_absent_from_env=FAKE_TOKEN not in envdump[1], host_write_refused=escape[0] != 0
                                and denied(escape[1]) and not (work/'host-escape').exists(), symlink_sync_refused=symlink_refused,
@@ -218,9 +242,10 @@ async def trial(fixture: Path, work: Path) -> dict:
     # Boundary (a design limit, not a failure of this probe): an edit made BY A COMMAND inside the environment,
     # such as a formatter or codemod, changes the environment's copy only. The host checkout is the submission,
     # so that edit never reaches the patch.
-    edited_inside = report['edited'][0]
-    await bridge.run(['sh', '-c', f'echo "# edited inside the environment" >> {shlex.quote(edited_inside)}'])
-    report['boundary_container_edit_reaches_patch'] = b'edited inside the environment' in make_patch(checkout)
+    edited_inside, marker = report['edited'][0], 'edited inside the environment'
+    rc, _ = await bridge.run(['sh', '-c', f'echo "# {marker}" >> {shlex.quote(edited_inside)}'])
+    report['boundary_container_edit_made'] = rc == 0 and marker in (agent_env.root/'app'/edited_inside).read_text()
+    report['boundary_container_edit_reaches_patch'] = marker.encode() in make_patch(checkout)
 
     # 4. Submission and fresh-sandbox regrade.
     patch = make_patch(checkout)
@@ -256,7 +281,7 @@ if __name__ == '__main__':
     reports = asyncio.run(main())
     print(json.dumps(reports, indent=1))
     ok = all(r['public_before'] != 0 and r['public_after'] == 0 and r['grade']['reward'] == 1
-             and not r['grade_unpatched']['reward'] and all(r['contained'].values()) and r['grader_absent_before_grading']
+             and not r['grade_unpatched']['reward'] and all(r['contained'].values()) and r['grader_not_staged']
              and r['tamper_in_agent_env'] and not r['grade']['tamper_visible']
-             and not r['boundary_container_edit_reaches_patch'] for r in reports)
+             and r['boundary_container_edit_made'] and not r['boundary_container_edit_reaches_patch'] for r in reports)
     sys.exit(0 if ok else 1)

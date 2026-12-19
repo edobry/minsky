@@ -1,7 +1,7 @@
 """Offline checks for the mt#5471 proof. MOCK evidence only: no model, Docker, network or real credential.
 
 Run: `uv run --locked python -m unittest feasibility.test_host_exec` from evals/."""
-import asyncio, json, shutil, tempfile, unittest
+import asyncio, os, tempfile, unittest
 from pathlib import Path
 from feasibility import host_exec as hx
 
@@ -21,7 +21,7 @@ class Proof(unittest.TestCase):
 
     def test_fresh_regrade(self):
         for r in self.reports.values():
-            self.assertTrue(r['grader_absent_before_grading'])
+            self.assertTrue(r['grader_not_staged'])
             self.assertEqual(r['grade'], dict(applied=True, reward=1, tamper_visible=False))
             self.assertTrue(r['tamper_in_agent_env'])
             self.assertEqual(r['grade_unpatched']['reward'], 0)
@@ -32,6 +32,7 @@ class Proof(unittest.TestCase):
 
     def test_boundary_container_edits_are_not_submitted(self):
         for r in self.reports.values():
+            self.assertTrue(r['boundary_container_edit_made'], r['fixture'])
             self.assertFalse(r['boundary_container_edit_reaches_patch'])
 
     def test_bridge_refuses_escaping_paths(self):
@@ -46,6 +47,9 @@ class Proof(unittest.TestCase):
     def test_discover_refuses_unknown_layout(self):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(LookupError):hx.discover(Path(td))
+
+    def test_host_environment_is_restored(self):
+        self.assertNotEqual(os.environ.get('CLAUDE_CODE_OAUTH_TOKEN'), hx.FAKE_TOKEN)
 
     def test_every_report_is_labelled_mock(self):
         self.assertEqual({r['evidence'] for r in self.reports.values()}, {'mock'})
