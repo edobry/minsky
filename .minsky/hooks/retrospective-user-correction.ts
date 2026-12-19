@@ -80,11 +80,11 @@ export const USER_CORRECTION_EXEMPLARS: ExemplarSet[] = [
  *
  * Lower than the assistant-turn stage's 0.455, and set from the same kind of
  * evidence that one was: where real text lands. Over the measured sample of the
- * operator's own prompts, genuine corrections the pattern list had missed
- * scored between 0.406 and 0.452 as often as above 0.455 ("you gotta stop
- * asking me for permission for every single command" 0.417; "Why did you tell
- * me to paste that when our usual workflow is ..." 0.424), so the inherited
- * floor would have left half of them unnominated. The labeled pilot's
+ * operator's own prompts, four of the seven genuine corrections the pattern
+ * list had missed scored between 0.406 and 0.447 ("you gotta stop asking me
+ * for permission for every single command" 0.417; "Why did you tell me to
+ * paste that when our usual workflow is ..." 0.424), so the inherited floor
+ * would have left them unnominated. The labeled pilot's
  * non-corrections top out at 0.333. Nothing below 0.40 was measured: this is
  * the lowest floor the sample was run at, not a floor shown to be optimal.
  *
