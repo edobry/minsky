@@ -49,6 +49,17 @@ describe("LocalDeploymentAdapter.getLatestDeploymentStatus", () => {
     });
   });
 
+  test("reads the start time from processStartedAtMs when startedAt is absent (cockpit, mt#5485)", async () => {
+    const adapter = new LocalDeploymentAdapter(
+      CONFIG,
+      healthy({ service: "minsky-cockpit", commit: SHA, processStartedAtMs: Date.parse(STARTED) }),
+      NOW
+    );
+    const record = await adapter.getLatestDeploymentStatus();
+    expect(record.createdAt).toBe(STARTED);
+    expect(record.id).toBe(`local:${STARTED}`);
+  });
+
   test("an unreachable instance is CRASHED", async () => {
     const adapter = new LocalDeploymentAdapter(
       CONFIG,
