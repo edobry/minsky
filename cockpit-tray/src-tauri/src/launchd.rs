@@ -93,8 +93,8 @@ pub(crate) fn try_evict_legacy_launchd(port_holder: Option<u32>) -> bool {
     // Mismatching PID → a different process holds :3737 → do NOT evict.
     let launchd_pid = parse_launchctl_pid(&String::from_utf8_lossy(&probe_out.stdout));
     if launchd_pid != Some(holder_pid) {
-        eprintln!(
-            "[tray] legacy agent present (pid {:?}) but port holder is pid {holder_pid} — skipping eviction",
+        tray_warn!(
+            "legacy agent present (pid {:?}) but port holder is pid {holder_pid} — skipping eviction",
             launchd_pid
         );
         return false;
@@ -117,7 +117,7 @@ pub(crate) fn try_evict_legacy_launchd(port_holder: Option<u32>) -> bool {
         .status();
     if !matches!(bootout, Ok(s) if s.success()) {
         // bootout failed — log but still attempt disable
-        eprintln!("[tray] launchctl bootout {LEGACY_LAUNCHD_LABEL} failed");
+        tray_error!("launchctl bootout {LEGACY_LAUNCHD_LABEL} failed");
         return false;
     }
 
@@ -129,7 +129,7 @@ pub(crate) fn try_evict_legacy_launchd(port_holder: Option<u32>) -> bool {
     // disable failure is non-fatal: bootout already stopped the agent for this
     // session; the tray is running and will respawn the daemon itself.
 
-    eprintln!("[tray] evicted legacy launchd agent {LEGACY_LAUNCHD_LABEL} (gh#1761)");
+    tray_info!("evicted legacy launchd agent {LEGACY_LAUNCHD_LABEL} (gh#1761)");
     true
 }
 
@@ -152,24 +152,24 @@ pub(crate) fn remove_launchd_job(label: &str) -> LaunchdRemoval {
         Some(false) => return LaunchdRemoval::Absent,
         Some(true) => {}
         None => {
-            eprintln!("[tray] could not list launchd jobs; not taking over {label}");
+            tray_error!("could not list launchd jobs; not taking over {label}");
             return LaunchdRemoval::Failed;
         }
     }
     let requested = Command::new("launchctl").args(["remove", label]).status();
     if !matches!(requested, Ok(s) if s.success()) {
-        eprintln!("[tray] launchctl remove {label} failed");
+        tray_error!("launchctl remove {label} failed");
         return LaunchdRemoval::Failed;
     }
     let deadline = std::time::Instant::now() + LAUNCHD_REMOVE_CONFIRM;
     while std::time::Instant::now() < deadline {
         if launchd_job_loaded(label) == Some(false) {
-            eprintln!("[tray] removed launchd job {label}: the tray supervises it now (mt#5352)");
+            tray_info!("removed launchd job {label}: the tray supervises it now (mt#5352)");
             return LaunchdRemoval::Removed;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    eprintln!("[tray] launchd job {label} still loaded after remove");
+    tray_error!("launchd job {label} still loaded after remove");
     LaunchdRemoval::Failed
 }
 
@@ -282,7 +282,7 @@ mod tests {
         match probe {
             Ok(out) if out.status.success() => {
                 // Agent is loaded — skip rather than evict a real install.
-                eprintln!("[test] legacy agent is loaded; skipping try_evict no-op assertion");
+                println!("[test] legacy agent is loaded; skipping try_evict no-op assertion");
             }
             _ => {
                 // Agent absent — function must return false (no bootout attempted).

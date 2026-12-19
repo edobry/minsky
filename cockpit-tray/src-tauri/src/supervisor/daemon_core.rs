@@ -337,7 +337,7 @@ pub(crate) fn handle_health_down_no_child(
                  daemon may be down. Check logs: {}",
                 labels.display_name, labels.stderr_log_hint,
             );
-            eprintln!(
+            tray_warn!(
                 "[watchdog] sustained HTTP-failure (no child) alert: {}",
                 reason
             );
@@ -362,7 +362,7 @@ pub(crate) fn handle_health_down_no_child(
         // daemon may have bound the port in the gap. If so, stand down; the
         // next poll adopts it via the healthy path.
         if port_in_use() {
-            eprintln!(
+            tray_warn!(
                 "[watchdog] takeover aborted — port {port} was bound between check and spawn (operator restart in progress?)"
             );
             effect(NoChildEffect::SetStatus(labels.starting));
@@ -373,7 +373,7 @@ pub(crate) fn handle_health_down_no_child(
             effect(NoChildEffect::ClearUptime);
         } else {
             let sustained_secs = counters.consecutive_http_failed as u64 * POLL_INTERVAL.as_secs();
-            eprintln!(
+            tray_info!(
                 "[watchdog] adopted daemon gone for {sustained_secs}s and port {port} is free — taking over supervision (mt#2786)"
             );
             counters.consecutive_http_failed = 0;
@@ -472,7 +472,9 @@ fn is_executable(p: &Path) -> bool {
 // an explicit argument for the tail).
 // ---------------------------------------------------------------------------
 
-fn log_dir() -> PathBuf {
+/// `pub(crate)` so the tray's own log (`crate::tray_log`) sits beside the
+/// daemons' logs.
+pub(crate) fn log_dir() -> PathBuf {
     Path::new(&home()).join(".local/state/minsky/logs")
 }
 
@@ -698,8 +700,8 @@ pub(crate) fn port_in_use(port: u16) -> bool {
             // (PR #2684 R1). Fall back to ADR-014's authority instead -- let
             // the daemon's own bind decide -- and say so, since a probe
             // failing for an unexpected reason is worth seeing.
-            eprintln!(
-                "[cockpit-tray] bind probe on 127.0.0.1:{port} failed unexpectedly ({e}); \
+            tray_warn!(
+                "bind probe on 127.0.0.1:{port} failed unexpectedly ({e}); \
                  treating the port as available and letting the daemon's own bind decide"
             );
             false
@@ -833,7 +835,7 @@ pub(crate) fn teardown(spawned: &SpawnedPgids) {
         Err(_) => return,
     };
     for (key, pgid) in groups {
-        eprintln!("[cockpit-tray] teardown: SIGTERM process group {pgid} ({key})");
+        tray_info!("teardown: SIGTERM process group {pgid} ({key})");
         kill_group(pgid);
     }
 }
@@ -1423,6 +1425,21 @@ pub(crate) enum ExitClass {
     /// throttling on it would make the ceiling progressively slower to enforce
     /// the more often it was needed.
     CeilingKill,
+}
+
+impl ExitClass {
+    /// The stable token written as `exitClass` in the tray log's `daemon.exit`
+    /// records. Read by code outside this crate: renaming one is a format
+    /// change, not a refactor.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ExitClass::AdoptedIncumbent => "adopted-incumbent",
+            ExitClass::CleanStop => "clean-stop",
+            ExitClass::Conflict => "conflict",
+            ExitClass::Crash => "crash",
+            ExitClass::CeilingKill => "ceiling-kill",
+        }
+    }
 }
 
 /// Classify a spawned daemon's exit.
