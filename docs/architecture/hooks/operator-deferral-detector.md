@@ -392,11 +392,14 @@ mechanism it was never evaluated against. Whether this detector should interrupt
 is a separate, open decision, and the escalation threshold recorded for the act path does not
 settle it — the motivating incident was on the prose path.
 
-**The threshold is UNMEASURED and nominates nothing.** `CAPABILITY_CLAIM_RUNG2_THRESHOLD` is `NaN`.
-It is not borrowed from the suppressor above or from the sibling detector: a threshold is a
-property of a corpus, and an inherited one has already under-scored a corpus it was not measured
-on. `scripts/replay-capability-claim.ts` is the measurement. It is dry-run by default and prints
-how much text it would send; `--execute` sends it. The corpus, as inventoried on 2026-12-19:
+**The threshold was measured and no value separates the populations, so it nominates nothing.**
+`CAPABILITY_CLAIM_RUNG2_THRESHOLD` stays `NaN`. It is not borrowed from the suppressor above or from
+the sibling detector: a threshold is a property of a corpus, and an inherited one has already
+under-scored a corpus it was not measured on. `scripts/replay-capability-claim.ts` is the
+measurement. It is dry-run by default and prints how much text it would send; `--execute` sends it,
+to the configured primary provider only (a fallback provider is never used: vectors from two models
+cannot be compared). It was run once, on 2026-12-19, against OpenAI `text-embedding-3-small`, on
+this corpus:
 
 | Population                 | Size                           | Scored how                              |
 | -------------------------- | ------------------------------ | --------------------------------------- |
@@ -404,6 +407,41 @@ how much text it would send; `--execute` sends it. The corpus, as inventoried on
 | Held-out turn              | 1 turn, 2 required sentences   | each required sentence against all five |
 | Must-not-nominate passages | 4                              | every sentence against all five         |
 | Organic sentences          | 2,791 from 1,310 unfired turns | every sentence against all five         |
+
+What that run found:
+
+| Population                                 | Scores                                         |
+| ------------------------------------------ | ---------------------------------------------- |
+| Required positives (10 sentences)          | 0.2414 to 0.4560                               |
+| Must-not-nominate passages, best of each   | 0.5148, 0.4168, 0.3367, 0.3142                 |
+| Organic sentences (2,791, none labelled)   | p50 0.3349, p90 0.4195, p99 0.5053, max 0.7447 |
+| Movement between two scorings (82 re-sent) | 0.0024 at most                                 |
+
+No threshold reaches the positives without nominating a negative, and it is not close:
+
+- **Against the must-not-nominate passages alone the margin is -0.2734.** The best sentence of the
+  operator-only settings repair passage scores 0.5148, above EVERY required positive, and a second
+  passage's 0.4168 is above six of the ten. These passages are negatives by construction, so no
+  amount of labelling organic sentences as claims can open a band.
+- **Against the organic sentences the margin is -0.5033.** 2,629 of the 2,791 score at or above the
+  lowest required positive, and 109 score at or above the highest. They were not read and labelled
+  one by one, because the first point already decides the outcome. The highest-scoring ones are
+  about the same subjects as the exemplars (a server that failed to connect, a command for the
+  operator to run) whether or not they defer anything, and a few of them are themselves hand-offs
+  to the operator, so this population is not a clean set of negatives either.
+- **The positives are far from one another.** An exemplar scored with its own incident left out
+  reaches 0.4560 at best and 0.2414 at worst, below the median organic sentence.
+
+The measurement is of this exemplar set, this provider and this way of scoring (the best cosine
+similarity of one sentence against the exemplars). It says a threshold on that score cannot do the
+job. It does not say which change would: more exemplars, a different unit than the sentence, or a
+rung that judges rather than measures similarity are each untested.
+
+**The production scorer agrees with the script.** The measurement script calls the embedding
+service directly. The detector's own scorer (`createCapabilityClaimScorer`, behind the opt-in flag)
+was called once on the held-out turn, live, on the same day. It handed the provider that turn's 17
+closing sentences and the 8 exemplars, returned `state: "ran"` with a top score of 0.4307, and
+nominated nothing. The script's figure for that turn's best sentence is 0.4306.
 
 **The populations are sentences, not turns.** The detector fires on a turn's best sentence, and
 the script prints that figure, but a threshold is held to every claim sentence on its own. An

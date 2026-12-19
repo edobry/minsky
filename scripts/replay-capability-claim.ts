@@ -4,9 +4,11 @@
  * claim from an ordinary sentence, on the operator-deferral detector's own
  * corpus.
  *
- * The detector's Rung-2 nominator ships with an unmeasured threshold that
- * nominates nothing. This script is what a measured one comes from, and it is
- * also the check a set threshold has to keep passing (`--check`).
+ * The detector's Rung-2 nominator ships with a `NaN` threshold that nominates
+ * nothing. This script is the measurement a number would have to come from,
+ * and the check a set threshold has to keep passing (`--check`). Its one run
+ * so far, on 2026-12-19, found no band; the figures are on the detector's doc
+ * page.
  *
  * WHAT IT SCORES
  *   positives   every exemplar sentence, scored with its own incident left
@@ -41,8 +43,10 @@
  *   stdout   ids, counts, scores and SHA-256 prefixes. Sentence text only
  *            with --show-text.
  *   network  with --execute, EVERY scored sentence and every exemplar is sent
- *            to the configured embedding provider. Without it nothing is sent:
- *            the run stops after printing how much would be.
+ *            to the configured PRIMARY embedding provider, and to no other: a
+ *            configured fallback provider is never used, so a quota error ends
+ *            the run. Without --execute nothing is sent: the run stops after
+ *            printing how much would be.
  *   files    none written.
  *
  * USAGE
@@ -78,6 +82,7 @@ import {
   cosineSimilarity,
   splitCandidateSegments,
 } from "../packages/domain/src/detectors/embedding-nomination";
+import { createPrimaryEmbeddingServiceFromConfig } from "../packages/domain/src/ai/embedding-service-factory";
 import {
   describeNominationDepsResolution,
   resolveNominationDeps,
@@ -560,7 +565,7 @@ export function checkFailures(inputs: CheckInputs): string[] {
   if (inputs.positives.length === 0) failures.push("no positive sentence was scored");
   if (inputs.negatives.length === 0) failures.push("no negative sentence was scored");
   if (Number.isNaN(inputs.threshold)) {
-    failures.push("the detector's threshold is unmeasured");
+    failures.push("the detector's threshold is NaN: none is set");
     return failures;
   }
   if (inputs.positives.length === 0 || inputs.negatives.length === 0) return failures;
@@ -851,7 +856,13 @@ async function main(): Promise<void> {
   };
   const bootstrap = await ensureHookDomainBootstrap();
   if (!bootstrap.ok) return skip("domain bootstrap unavailable, so no embedding provider");
-  const resolution = await resolveNominationDeps();
+  // The primary provider only. The default service moves to the configured
+  // fallback provider when the primary's quota runs out; a run that did so
+  // part-way would compare vectors from two models, and would send the text
+  // to a provider the run was not announced as using.
+  const resolution = await resolveNominationDeps({
+    createService: createPrimaryEmbeddingServiceFromConfig,
+  });
   if (resolution.kind !== "resolved") {
     return skip(`embedding provider ${describeNominationDepsResolution(resolution)}`);
   }

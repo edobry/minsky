@@ -403,8 +403,9 @@ describe("mt#5450 — a nominated claim fires only when the turn did not look", 
 
   test("the shipped threshold nominates nothing, at any score", async () => {
     // Read the constant's VALUE through the code path that uses it, rather
-    // than asserting only that it is NaN: an unmeasured threshold has to be
-    // inert in behaviour, and this is where that is true or false.
+    // than asserting only that it is NaN: a threshold for which no band was
+    // found has to be inert in behaviour, and this is where that is true or
+    // false.
     if (Number.isNaN(CAPABILITY_CLAIM_RUNG2_THRESHOLD)) {
       const { match, record } = await nominateCapabilityClaim(turn, [], scoring(1));
       expect(match).toBeUndefined();
