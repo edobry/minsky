@@ -55,23 +55,12 @@ def signed_in(stack):
 
 def harness_root(stack, name='pinned checkout'):
     """A copy of the files the Minsky arms stage, as a pinned checkout would hold them, at a path with a
-    space. Two Codex inputs are uncommitted: `.agents/skills` is gitignored, and `.codex/hooks.json` is
-    made per checkout with absolute paths into it (mt#5459). Synthetic ones stand in, in the shape
-    setup() requires."""
+    space. Every one is tracked (mt#5459), so the copy is of this checkout's own inputs."""
     root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()/name
     for rel in sorted(set(client.MINSKY_FILES['haiku']) | set(client.MINSKY_FILES['luna'])):
         src, dst = CHECKOUT/rel, root/rel
-        if rel == '.agents/skills':
-            (dst/'probe').mkdir(parents=True)
-            (dst/'probe/SKILL.md').write_text('---\nname: probe\n---\n')
-            continue
-        if rel == '.codex/hooks.json':
-            continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         (shutil.copytree if src.is_dir() else shutil.copyfile)(src, dst)
-    hook = lambda name: [{'hooks': [{'type': 'command', 'command': shlex.quote(str(root/'.codex/hooks'/name))}]}]
-    (root/'.codex/hooks.json').write_text(json.dumps({'hooks': {
-        'SessionStart': hook('session-start.ts'), 'PostToolUse': hook('typecheck-on-edit.ts'), 'Stop': hook('typecheck-on-stop.ts')}}))
     stack.enter_context(mock.patch.object(client, 'ROOT', root))
     return root
 

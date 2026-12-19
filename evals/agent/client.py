@@ -124,7 +124,28 @@ def freeze(d,generated,client_version,limits,events=None):
  return fp
 # Files read from the Minsky checkout by each provider's Minsky arm, copied or executed in place.
 MINSKY_FILES={'haiku':['.minsky/rules','.minsky/skills','.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','.claude/hooks','CLAUDE.md'],
-              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','.codex/hooks.json','.codex/hooks','.agents/skills']}
+              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','evals/agent/codex-hooks.json','.codex/hooks','.claude/skills']}
+# mt#5459: every Codex Minsky-arm input is tracked, so a fresh pinned checkout reproduces the arm.
+# Skills: Codex scans a repository's .agents/skills, and the arm gets the same compiled-plus-vendored tree
+# the Claude arm stages (.claude/skills). The gitignored .agents/skills it used to copy was a stale copy of it.
+# Hooks: CODEX_HOOKS is the operator's hand-made .codex/hooks.json with each command made checkout-relative.
+# Temporary until mt#4431's codex-hooks compile target emits .codex/hooks.json; stage that then and delete
+# this copy. If the copy is hand-edited 2+ times in 5 days before then, raise mt#4431's priority.
+CODEX_SKILLS='.claude/skills'
+CODEX_HOOKS='evals/agent/codex-hooks.json'
+def codex_hooks():
+ """The Codex arm's hook manifest with each command resolved to this checkout's .codex/hooks.
+ Refuses a command that is not one checkout-relative script there, or whose script is missing."""
+ cfg=json.loads((ROOT/CODEX_HOOKS).read_text())
+ for groups in cfg['hooks'].values():
+  for g in groups:
+   for h in g['hooks']:
+    rel,=shlex.split(h['command'])
+    path=ROOT/rel
+    check(not Path(rel).is_absolute() and path.parent==ROOT/'.codex/hooks' and path.is_file(),
+          f'{CODEX_HOOKS}: {h["command"]!r} is not a script in .codex/hooks/')
+    h['command']=str(path)
+ return cfg
 def cmd(args,cwd,env=None):
  return sp.run(args,cwd=cwd,env=env,capture_output=True,check=True,text=True,timeout=30).stdout.strip()
 def environment(state):
@@ -159,15 +180,13 @@ mcp_lazy_stdio_startup = false
   cod=d/'.codex'
   cod.mkdir(exist_ok=True)
   shutil.copytree(ROOT/'.codex/agents',cod/'agents')
-  shutil.copytree(ROOT/'.agents/skills',d/'.agents/skills')
-  cfg=json.loads((ROOT/'.codex/hooks.json').read_text())
+  shutil.copytree(ROOT/CODEX_SKILLS,d/'.agents/skills')
+  cfg=codex_hooks()
   inst=[sys.executable,str(F/'instrument.py')]
   for event,groups in cfg['hooks'].items():
    for g in groups:
     for h in g['hooks']:
-     path,=shlex.split(h['command'])
-     assert Path(path).parent==ROOT/'.codex/hooks'
-     h['command']=shlex.join(inst+['hook',str(log),event,path])
+     h['command']=shlex.join(inst+['hook',str(log),event,h['command']])
   (cod/'hooks.json').write_text(json.dumps(cfg))
   mcp=inst[1:]+['mcp',str(log),shutil.which('minsky'),'mcp','start']
   config+=f'''[mcp_servers.minsky]

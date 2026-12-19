@@ -1,0 +1,359 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__minsky__session_pr_merge",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/block-subagent-merge-without-grant.ts",
+            "timeout": 10,
+            "statusMessage": "Checking subagent merge-capability grant..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/require-review-before-merge.ts",
+            "timeout": 15,
+            "statusMessage": "Checking for PR review..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/require-execution-evidence-before-merge.ts",
+            "timeout": 60,
+            "statusMessage": "Checking for execution evidence on new test files..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/require-deploy-verification-before-merge.ts",
+            "timeout": 60,
+            "statusMessage": "Checking for deploy-verification commitment on deploy/infra PRs..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/require-growth-justification-before-merge.ts",
+            "timeout": 90,
+            "statusMessage": "Checking for size-budget justification on rules-touching PRs that grow AGENTS.md..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/block-out-of-band-merge.ts",
+            "timeout": 15,
+            "statusMessage": "Checking for coupled out-of-band steps in PR body..."
+          }
+        ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/check-prompt-watermark.ts",
+            "timeout": 5,
+            "statusMessage": "Checking prompt provenance..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/block-nested-fork-dispatch.ts",
+            "timeout": 10,
+            "statusMessage": "Checking for undeclared nested fork dispatch..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/warn-bare-prohibition-dispatch.ts",
+            "timeout": 10,
+            "statusMessage": "Checking dispatch prompt for bare prohibitions..."
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|mcp__minsky__session_exec",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/block-subagent-bypass-merge.ts",
+            "timeout": 5,
+            "statusMessage": "Checking for subagent bypass-merge..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/require-checks-on-bypass-merge.ts",
+            "timeout": 30,
+            "statusMessage": "Checking required CI status before bypass-merge..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/block-git-gh-cli.ts",
+            "timeout": 5,
+            "statusMessage": "Checking for git/gh CLI..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/block-out-of-band-merge.ts",
+            "timeout": 15,
+            "statusMessage": "Checking for coupled out-of-band steps in PR body..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__github__create_pull_request|mcp__github__update_pull_request|mcp__github__merge_pull_request|mcp__github__pull_request_review_write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/block-github-mcp-pr-writes.ts",
+            "timeout": 5,
+            "statusMessage": "Checking GitHub MCP PR-write ban..."
+          }
+        ]
+      },
+      {
+        "matcher": "apply_patch|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/require-session-for-main-workspace-edits.ts",
+            "timeout": 5,
+            "statusMessage": "Checking main-workspace edit guard..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__session_start|mcp__minsky__tasks_dispatch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/parallel-work-guard.ts",
+            "timeout": 30,
+            "statusMessage": "Checking for parallel work..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__tasks_create",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/parallel-work-guard.ts",
+            "timeout": 30,
+            "statusMessage": "Checking for duplicate sibling task..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/validate-task-spec.ts",
+            "timeout": 5,
+            "statusMessage": "Validating task spec structure..."
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/loop-preflight-pr-merge-check.ts",
+            "timeout": 15,
+            "statusMessage": "Checking loop preflight (PR/task terminal state)..."
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/dispatch-pretooluse.ts",
+            "timeout": 15,
+            "statusMessage": "Checking the ask for an unprobed operator deferral..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__tasks_status_set",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/tasks-status-set-guard.ts",
+            "timeout": 10,
+            "statusMessage": "Validating task status transition..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__tasks_status_set|mcp__minsky__session_start|mcp__minsky__tasks_dispatch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/check-task-spec-read.ts",
+            "timeout": 10,
+            "statusMessage": "Checking the task spec was read before advancing/binding..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__session_commit|mcp__minsky__session_pr_create|mcp__minsky__session_pr_edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/check-branch-fresh.ts",
+            "timeout": 15,
+            "statusMessage": "Checking branch freshness..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__session_search_replace|mcp__minsky__session_edit_file|mcp__minsky__session_write_file|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/check-generated-file-edit.ts",
+            "timeout": 10,
+            "statusMessage": "Checking for generated file edit..."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|Write|Edit|mcp__minsky__session_write_file|mcp__minsky__session_edit_file|mcp__minsky__session_search_replace",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/typecheck-on-edit.ts",
+            "timeout": 30,
+            "statusMessage": "Type checking..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__session_pr_merge|mcp__github__merge_pull_request",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/post-merge-pull.ts",
+            "timeout": 20,
+            "statusMessage": "Pulling latest main..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/post-merge-unasked-direction-scan.ts",
+            "timeout": 60,
+            "statusMessage": "Scanning for unasked directions..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/deploy-verification-after-merge.ts",
+            "timeout": 30,
+            "statusMessage": "Checking for deploy-surface changes needing post-merge verification..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__session_start",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/post-session-start.ts",
+            "timeout": 10,
+            "statusMessage": "Labeling session..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/stamp-session-creator-link.ts",
+            "timeout": 20,
+            "statusMessage": "Recording the creating conversation for this workspace..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__session_pr_create",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/drive-pr-to-convergence.ts",
+            "timeout": 5,
+            "statusMessage": "Reminding agent to drive PR to convergence..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/stamp-pr-author-link.ts",
+            "timeout": 20,
+            "statusMessage": "Recording the authoring conversation for this PR..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__session_pr_merge|mcp__minsky__tasks_status_set",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/bridge-memory-retirement.ts",
+            "timeout": 10,
+            "statusMessage": "Checking for bridge memories to retire..."
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|Read|Grep|Glob|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/two-strikes-record.ts",
+            "timeout": 5,
+            "statusMessage": "Recording 2-strikes streak..."
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/session-start.ts"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/transcript-ingest-on-session-end.ts",
+            "timeout": 45,
+            "statusMessage": "Ingesting finished session transcript..."
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/typecheck-on-stop.ts",
+            "timeout": 60,
+            "statusMessage": "Subagent type check..."
+          },
+          {
+            "type": "command",
+            "command": ".codex/hooks/record-subagent-invocation.ts",
+            "timeout": 30,
+            "statusMessage": "Recording subagent invocation..."
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".codex/hooks/typecheck-on-stop.ts",
+            "timeout": 60,
+            "statusMessage": "Final type check..."
+          }
+        ]
+      }
+    ]
+  }
+}

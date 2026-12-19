@@ -2,6 +2,7 @@
 import datetime, json, os, shutil, sys, tempfile, unittest
 from pathlib import Path
 from agent import harness_preflight as hp
+from agent import client
 
 TSGO = hp.ROOT/'node_modules/.bin/tsgo'
 
@@ -165,8 +166,19 @@ class Docker(unittest.TestCase):
 class Digest(unittest.TestCase):
     def test_covers_hook_sources_and_skills_not_only_compiled_hooks(self):
         self.assertIn('.minsky/hooks', hp.INPUTS)
-        for p in ('.minsky/skills', '.minsky/rules', '.claude/skills', '.agents/skills', 'AGENTS.md', 'CLAUDE.md'):
+        for p in ('.minsky/skills', '.minsky/rules', '.claude/skills', 'AGENTS.md', 'CLAUDE.md'):
             self.assertIn(p, hp.INPUTS)
+
+    def test_covers_every_codex_arm_input_and_no_untracked_one(self):
+        """mt#5459: the Codex arm's skills and hook manifest are tracked inputs, and the report digest covers
+        everything the arm stages. The gitignored .agents/skills and the per-checkout .codex/hooks.json are not
+        inputs: a pinned checkout has neither."""
+        self.assertLessEqual(set(client.MINSKY_FILES['luna']), set(hp.INPUTS))
+        self.assertIn(client.CODEX_SKILLS, hp.INPUTS)
+        self.assertIn(client.CODEX_HOOKS, hp.INPUTS)
+        for p in ('.agents/skills', '.codex/hooks.json'):
+            self.assertNotIn(p, hp.INPUTS)
+            self.assertNotIn(p, client.MINSKY_FILES['luna'])
 
 
 class Gate(unittest.TestCase):
