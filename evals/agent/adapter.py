@@ -1,6 +1,6 @@
 """Harbor external agents for the signed-in macOS clients."""
 from pathlib import Path
-import asyncio,hashlib,json,os,re,subprocess,sys,tarfile,tempfile
+import asyncio,contextlib,hashlib,json,os,re,subprocess,sys,tarfile,tempfile
 from harbor.agents.base import BaseAgent
 
 def git(d,*args):
@@ -83,9 +83,16 @@ Use only the current disposable source checkout. Work independently and edit pro
                 prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
             base=log/'session' 
             with (log/'local.log').open('w') as diag:
-                child_env=child_environment(task,self.pilot_model,self.pilot_effort,trial=trial_name(environment))
-                p=await asyncio.create_subprocess_exec(sys.executable,str(self.client),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
-                await p.communicate(prompt.encode())
+                trial=trial_name(environment)
+                child_env=child_environment(task,self.pilot_model,self.pilot_effort,trial=trial)
+                # mt#5445: while the client may run a development container, hold this trial's task container at
+                # capacity.TASK_CEILING_MB, so the pair fits the memory plan; its limit is restored before grading.
+                from agent import capacity
+                ceiling=capacity.task_ceiling(trial) if os.getenv('HARBOR_DEV')=='1' and trial else contextlib.nullcontext([])
+                with ceiling as held:
+                    (log/'task-ceiling.json').write_text(json.dumps(held))
+                    p=await asyncio.create_subprocess_exec(sys.executable,str(self.client),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
+                    await p.communicate(prompt.encode())
             metrics=log/'session.metrics'
             row=json.loads(metrics.read_text()) if metrics.exists() else {}
             record_usage(context,row)

@@ -1,10 +1,9 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, DEV as DATA, ROOT, host, dev_memory_mb
+from agent.profile import Profile, ROOT, host, dev_memory_mb
 from agent import capacity
 
-LOCK = DATA/'local/capacity.lock'  # pilot/dev/local/ is not committed
 
 def delta(rc, out, known):
     """Remove at most one occurrence of each exact baseline line. Never hides a new line."""
@@ -77,7 +76,7 @@ def instance(profile:Profile, revision=None, memory=None, trial=None):
     # mt#5445: admit the container only if its limit fits beside what Docker already holds, so parallel
     # trials (and any other process starting development containers) cannot overcommit the VM.
     labels=['--label',capacity.LABEL]+(['--label',f'{capacity.TRIAL_LABEL}={trial}'] if trial else [])
-    with capacity.admitted(memory,LOCK,trial=trial):
+    with capacity.admitted(memory,capacity.admission_lock_path(),trial=trial):
         # No --rm: if the OOM killer takes the whole container, its exit state must survive for Bridge.cgroup to read.
         cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True,timeout=120).strip()
     try:

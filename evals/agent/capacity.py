@@ -9,14 +9,17 @@ therefore the larger of the two limits, not their sum.
 Every running container that has a memory limit is charged at that limit for as long as it
 runs, whatever it uses now: an idle grader or a development container between checks can grow
 to its limit at any moment. The two containers of one trial are paired by the development
-container's TRIAL_LABEL, which holds Harbor's compose project name. While both run, the trial
-is charged the development limit plus what the task container holds meanwhile (its current use,
-and at least TASK_IDLE_MB); after the client stops its development container, the task limit.
-So a trial costs max(development + TASK_IDLE_MB, task), never both limits. Containers without a
-limit are charged what they use now.
+container's TRIAL_LABEL, which holds Harbor's compose project name. Every charge is a limit the
+kernel enforces: while both containers run, the trial is charged both limits; otherwise the one
+that runs. Both limits at their task values would double a trial's cost, so the adapter lowers the
+task container's limit to TASK_CEILING_MB (task_ceiling) for exactly the span its client may run a
+development container, and restores it before grading. A trial therefore costs
+max(development + TASK_CEILING_MB, task). If the ceiling is not applied, both full limits are
+charged, and admission waits or refuses rather than overcommit. Containers without a limit are
+charged what they use now.
 
 Harbor creates task containers itself, outside this module's admission lock. So one Harbor job
-runs per Docker host at a time (launch_lock, taken by pilot/matrix.py and ./dev-pilot), and a
+runs per Docker daemon at a time (launch_lock, taken by pilot/matrix.py and ./dev-pilot), and a
 development container that belongs to no trial, such as a preflight's, is admitted only while no
 job holds the host. A job therefore shares Docker only with what its own plan already counted.
 The budget is the Docker VM's memory minus a fixed headroom for the VM's kernel, dockerd and
@@ -26,9 +29,9 @@ from dataclasses import dataclass, asdict, field
 import contextlib, fcntl, json, os, re, subprocess as sp, time
 
 HEADROOM_MB = 1024
-# A task container's memory while its client works: git archive and patch application only.
-# Charged at least this much, or its current use if higher (see the PR for the measured agent-phase use).
-TASK_IDLE_MB = 1024
+# The task container's limit while its client works. Nothing runs in it then: the adapter's git archive
+# finishes before, and patch application and grading start after, the limit is restored.
+TASK_CEILING_MB = 1024
 LABEL = 'minsky.harbor=development'
 TRIAL_LABEL = 'minsky.trial'
 _UNITS = {'b': 1, 'kb': 1e3, 'kib': 1024, 'mb': 1e6, 'mib': 1024**2, 'gb': 1e9, 'gib': 1024**3, 'tb': 1e12, 'tib': 1024**4}
@@ -68,7 +71,7 @@ class Snapshot:
     others: float          # current use of running containers that have no memory limit
     reserved: float        # limits of running memory-limited containers, one trial's pair counted once
     containers: int
-    trials: dict = field(default_factory=dict)  # pairing key -> {'development', 'task', 'task_use'} MiB
+    trials: dict = field(default_factory=dict)  # pairing key -> {'development': MiB, 'task': MiB} limits
 
     @property
     def free(self):
@@ -84,18 +87,20 @@ class Snapshot:
 
 
 def charge(t):
-    """One trial's reservation: development plus the task container's concurrent footprint, or the task limit."""
-    if not t['development']:
-        return t['task']
-    idle = max(t.get('task_use', 0.0), TASK_IDLE_MB) if t['task'] else 0.0
-    return max(t['development'] + idle, t['task'])
+    """One trial's reservation: the limits of its running containers, which the kernel enforces."""
+    return t['development'] + t['task']
 
 
-def snapshot(run=None, timeout=60):
+def snapshot(run=_run, deadline=None, clock=time.monotonic):
     """Read the Docker VM's memory and every running container's charge. Raises CapacityError if Docker cannot answer.
 
-    RUN replaces the docker CLI call in tests."""
-    _run_ = run or (lambda args: _run(args, timeout=timeout))
+    DEADLINE (a CLOCK value) bounds the whole read: each docker call gets only the time left. RUN replaces
+    the docker CLI call in tests."""
+    def _run_(args):
+        left = 60 if deadline is None else deadline - clock()
+        if left <= 0:
+            raise CapacityError(f'Docker memory read ran out of time before {" ".join(args[:2])}')
+        return run(args, timeout=left)
     total = int(_run_(['docker', 'info', '--format', '{{.MemTotal}}']).strip()) / 1024**2
     ids = _run_(['docker', 'ps', '-q', '--no-trunc']).split()
     if not ids:
@@ -112,11 +117,9 @@ def snapshot(run=None, timeout=60):
         if role == 'development':
             if not limit:
                 raise CapacityError(f'Running development container {cid[:12]} has no memory limit')
-            trials.setdefault(trial or cid, dict(development=0.0, task=0.0, task_use=0.0))['development'] += limit
+            trials.setdefault(trial or cid, dict(development=0.0, task=0.0))['development'] += limit
         elif limit:
-            t = trials.setdefault(project or cid, dict(development=0.0, task=0.0, task_use=0.0))
-            t['task'] += max(limit, usage.get(cid, 0.0))
-            t['task_use'] += usage.get(cid, 0.0)
+            trials.setdefault(project or cid, dict(development=0.0, task=0.0))['task'] += max(limit, usage.get(cid, 0.0))
         else:
             others += usage.get(cid, 0.0)
     reserved = sum(charge(t) for t in trials.values())
@@ -124,8 +127,52 @@ def snapshot(run=None, timeout=60):
 
 
 def trial_demand(dev_mb, task_mb):
-    """Peak memory one development trial needs: its checks and its grading do not overlap."""
-    return charge(dict(development=dev_mb, task=task_mb))
+    """Peak memory one development trial needs: its checks run beside the ceilinged task container, then it grades."""
+    return max(dev_mb + TASK_CEILING_MB, task_mb) if dev_mb else task_mb
+
+
+@contextlib.contextmanager
+def task_ceiling(project, mb=TASK_CEILING_MB, run=_run, fill=0.75):
+    """Hold PROJECT's memory-limited task containers at MB for the block, then restore and verify their limits.
+
+    A container already using more than FILL of MB keeps its limit (lowering it would make the kernel reclaim
+    or kill), so its trial is charged in full. Raises CapacityError if a limit cannot be restored: the
+    trial must not be graded under the ceiling."""
+    ids = run(['docker', 'ps', '-q', '--no-trunc', '--filter', f'label=com.docker.compose.project={project}'], timeout=30).split()
+    rows = run(['docker', 'inspect', '--format', '{{.Id}}\t{{.HostConfig.Memory}}\t{{.HostConfig.MemorySwap}}', *ids],
+               timeout=30).splitlines() if ids else []
+    use = {}
+    if ids:
+        for row in filter(None, run(['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{.ID}}\t{{.MemUsage}}', *ids],
+                                    timeout=30).splitlines()):
+            cid, u = row.split('\t', 1)
+            use[cid] = mib(u.split('/')[0])
+    lowered, report = {}, []
+    try:
+        for row in filter(None, rows):
+            cid, limit, swap = row.split('\t')
+            limit, swap = int(limit), int(swap)
+            if not limit or limit <= mb * 1024**2:
+                continue
+            if use.get(cid, 0.0) > fill * mb:
+                report.append(dict(container=cid[:12], kept_mib=limit // 1048576, use_mib=round(use.get(cid, 0.0))))
+                continue
+            run(['docker', 'update', f'--memory={mb}m', cid], timeout=30)
+            lowered[cid] = (limit, swap)
+            report.append(dict(container=cid[:12], ceiling_mib=mb, limit_mib=limit // 1048576))
+        yield report
+    finally:
+        failed = []
+        for cid, (limit, swap) in lowered.items():
+            try:
+                run(['docker', 'update', f'--memory={limit}', *([f'--memory-swap={swap}'] if swap else []), cid], timeout=30)
+                now = int(run(['docker', 'inspect', '--format', '{{.HostConfig.Memory}}', cid], timeout=30).strip())
+                if now != limit:
+                    failed.append(f'{cid[:12]} is at {now} bytes, not {limit}')
+            except (CapacityError, sp.SubprocessError, ValueError) as e:
+                failed.append(f'{cid[:12]}: {str(e)[:200]}')
+        if failed:
+            raise CapacityError('Task container memory limit not restored before grading: ' + '; '.join(failed))
 
 
 def plan(requested, cap, demand_mb, snap):
@@ -186,9 +233,22 @@ def _try_lock(f, mode=fcntl.LOCK_EX):
         return False
 
 
+def lock_dir(run=_run):
+    """Lock directory for this machine's Docker daemon, shared by every checkout and worktree that uses it."""
+    from pathlib import Path
+    daemon = run(['docker', 'info', '--format', '{{.ID}}'], timeout=30).strip()
+    if not re.fullmatch(r'[A-Za-z0-9:_.-]+', daemon):
+        raise CapacityError(f'Unreadable Docker daemon id {daemon!r}')
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
+    return state/'minsky-evals'/'docker'/daemon.replace(':', '-')
+
+
+def admission_lock_path():
+    return lock_dir()/'capacity.lock'
+
+
 def launch_lock_path():
-    from agent.profile import DEV
-    return DEV/'local/launch.lock'  # pilot/dev/local/ is not committed
+    return lock_dir()/'launch.lock'
 
 
 @contextlib.contextmanager
@@ -198,7 +258,7 @@ def launch_lock(path=None, admission=None):
     Taken under the admission lock, so a development container being admitted when the job starts is
     already visible to the job's plan."""
     path = path or launch_lock_path()
-    admission = admission or path.with_name('capacity.lock')
+    admission = admission or path.with_name('capacity.lock')  # the same daemon's admission lock
     path.parent.mkdir(parents=True, exist_ok=True)
     with admission.open('a') as a, path.open('a+') as f:
         fcntl.flock(a, fcntl.LOCK_EX)
@@ -256,7 +316,7 @@ def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=snapshot, sleep=ti
                         last = 'a Harbor job holds this Docker host and planned its memory without this container'
                     else:
                         try:
-                            snap = observe(timeout=max(1, deadline - clock()))
+                            snap = observe(deadline=deadline, clock=clock)
                         except (CapacityError, sp.SubprocessError) as e:  # e.g. a container exited mid-read
                             last = f'Docker memory could not be read: {str(e)[:200]}'
                     if snap is not None:
@@ -275,11 +335,11 @@ def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=snapshot, sleep=ti
             sleep(max(0.0, min(poll_s, deadline - clock())))
 
 
-def hold(argv):
-    """`python -m agent.capacity hold -- CMD...`: run CMD holding this Docker host's launch lock (./dev-pilot)."""
+def hold(argv, lock=launch_lock):
+    """`python -m agent.capacity hold -- CMD...`: run CMD holding this Docker daemon's launch lock (./dev-pilot)."""
     import sys
     try:
-        with launch_lock():
+        with lock():
             return sp.run(argv, env={**os.environ, 'HARBOR_LAUNCH_LOCKED': '1'}).returncode
     except CapacityError as e:
         print(e, file=sys.stderr)

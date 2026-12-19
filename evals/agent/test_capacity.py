@@ -10,9 +10,9 @@ MAC = 16009  # MiB the Docker VM reports on the 16 GiB Mac where the OOM was obs
 
 
 class Plan(unittest.TestCase):
-    def test_trial_demand_is_development_plus_an_idle_grader_or_the_grading_limit(self):
-        self.assertEqual(capacity.TASK_IDLE_MB, 1024)
-        self.assertEqual(trial_demand(5120, 4096), 6144)  # checks run beside an idle task container
+    def test_trial_demand_is_development_beside_the_ceilinged_grader_or_the_grading_limit(self):
+        self.assertEqual(capacity.TASK_CEILING_MB, 1024)
+        self.assertEqual(trial_demand(5120, 4096), 6144)  # checks run beside the task container held at its ceiling
         self.assertEqual(trial_demand(3072, 4096), 4096)  # grading dominates
         self.assertEqual(trial_demand(0, 4096), 4096)  # source-only: grading only
 
@@ -128,17 +128,18 @@ class Admission(unittest.TestCase):
         with admitted(5120, self.lock, wait_s=60, observe=observe, sleep=lambda s: None, clock=lambda: 0) as snap:
             self.assertEqual(snap.reserved, 0)
 
-    def test_a_trials_development_container_needs_only_what_it_adds_to_its_grader(self):
-        snap = Snapshot(MAC, 0, 4096 * 3, 3, trials={'p1': dict(development=0, task=4096),
-                                                       'p2': dict(development=0, task=4096),
-                                                       'p3': dict(development=0, task=4096)})
-        self.assertEqual((snap.extra(5120, 'p1'), snap.extra(3072, 'p1'), snap.extra(5120)), (2048, 0, 5120))
+    def test_a_development_container_is_charged_beside_its_ceilinged_grader(self):
+        # p1's task container is at its ceiling while its client works; p2 and p3 are grading at 4 GiB.
+        snap = Snapshot(MAC, 0, 1024 + 4096 * 2, 3, trials={'p1': dict(development=0, task=1024),
+                                                             'p2': dict(development=0, task=4096),
+                                                             'p3': dict(development=0, task=4096)})
+        self.assertEqual((snap.extra(5120, 'p1'), snap.extra(5120)), (5120, 5120))  # no discount: both limits hold
         with admitted(5120, self.lock, wait_s=0, observe=lambda **k: snap, trial='p1'):
-            pass  # 16009 - 1024 - 12288 = 2697 free; joining p1 adds 5120 + 1024 - 4096 = 2048
-        with self.assertRaises(CapacityError):  # an unpaired container (a preflight) needs all 5120
-            with admitted(5120, self.lock, wait_s=0, observe=lambda **k: snap):
+            pass  # 16009 - 1024 - 9216 = 5769 free
+        full = Snapshot(MAC, 0, 4096 * 3, 3, trials={'p1': dict(development=0, task=4096)})  # ceiling not applied
+        with self.assertRaises(CapacityError):  # 16009 - 1024 - 12288 = 2697 < 5120: wait or refuse, never overcommit
+            with admitted(5120, self.lock, wait_s=0, observe=lambda **k: full, trial='p1'):
                 pass
-
 
     def test_never_granted_after_the_deadline(self):
         """Review finding (R2): a read that returns late, or a lock freed late, cannot admit a container."""
@@ -154,10 +155,21 @@ class Admission(unittest.TestCase):
 
     def test_reads_are_bounded_by_the_remaining_time(self):
         seen = []
-        with admitted(5120, self.lock, wait_s=30, observe=lambda **k: seen.append(k['timeout']) or Snapshot(MAC, 0, 0, 0),
+        with admitted(5120, self.lock, wait_s=30, observe=lambda **k: seen.append(k['deadline']) or Snapshot(MAC, 0, 0, 0),
                       clock=lambda: 0):
             pass
-        self.assertEqual(seen, [30])
+        self.assertEqual(seen, [30])  # one absolute deadline for the whole snapshot
+
+    def test_one_deadline_covers_every_docker_call_in_a_snapshot(self):
+        """Review finding (R3): info, ps, stats and inspect share the time left, not a fresh timeout each."""
+        t, timeouts = [0], []
+        def slow(args, timeout=60):
+            timeouts.append(round(timeout))
+            t[0] += 200
+            return {'info': f'{MAC * 1024**2}', 'ps': 'a\n'}.get(args[1], '')
+        with self.assertRaisesRegex(CapacityError, 'ran out of time before docker inspect'):
+            capacity.snapshot(run=slow, deadline=500, clock=lambda: t[0])
+        self.assertEqual(timeouts, [500, 300, 100])
 
     def test_a_running_job_holds_back_containers_outside_its_trials(self):
         snap = Snapshot(MAC, 0, 0, 0, trials={'p1': dict(development=0, task=4096, task_use=100)})
@@ -188,10 +200,85 @@ class LaunchLock(unittest.TestCase):
         from unittest import mock
         path = Path(tempfile.mkdtemp())/'launch.lock'
         probe = [sys.executable, '-c', 'import os,sys; sys.exit(0 if os.environ.get("HARBOR_LAUNCH_LOCKED") == "1" else 3)']
-        with mock.patch.object(capacity, 'launch_lock_path', lambda: path):
-            self.assertEqual(capacity.hold(probe), 0)
-            with capacity.launch_lock(path):
-                self.assertEqual(capacity.hold(probe), 1)
+        lock = functools.partial(capacity.launch_lock, path)
+        self.assertEqual(capacity.hold(probe, lock=lock), 0)
+        with lock():
+            self.assertEqual(capacity.hold(probe, lock=lock), 1)
+
+    def test_locks_are_keyed_to_the_docker_daemon_not_the_checkout(self):
+        """Review finding (R3): two worktrees using one Docker daemon must exclude each other."""
+        import os
+        from unittest import mock
+        state = Path(tempfile.mkdtemp())
+        daemon = lambda args, timeout=60: 'ABCD:EF12:3456\n'
+        dirs = []
+        for checkout in (Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())):
+            with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(state)}):
+                old = os.getcwd()
+                os.chdir(checkout)
+                try:
+                    dirs.append(capacity.lock_dir(run=daemon))
+                finally:
+                    os.chdir(old)
+        self.assertEqual(dirs[0], dirs[1])
+        self.assertEqual(dirs[0], state/'minsky-evals/docker/ABCD-EF12-3456')
+        with capacity.launch_lock(dirs[0]/'launch.lock'):
+            with self.assertRaisesRegex(CapacityError, 'Another Harbor job'):
+                with capacity.launch_lock(dirs[1]/'launch.lock'):
+                    pass
+        with self.assertRaisesRegex(CapacityError, 'Unreadable Docker daemon id'):
+            capacity.lock_dir(run=lambda args, timeout=60: '\n')
+
+
+class TaskCeiling(unittest.TestCase):
+    """capacity.task_ceiling over a fake docker CLI that keeps each container's limits."""
+    def docker(self, use='20MiB', restore_to=None):
+        state = {'task': [4 << 30, 8 << 30], 'side': [0, 0]}
+        calls = []
+        def run(args, timeout=60):
+            calls.append(args)
+            if args[1] == 'ps':
+                return 'task\nside\n'
+            if args[1] == 'stats':
+                return f'task\t{use} / 4GiB\nside\t25MiB / 15.63GiB\n'
+            if args[1] == 'inspect' and '{{.HostConfig.MemorySwap}}' in args[3]:
+                return ''.join(f'{c}\t{state[c][0]}\t{state[c][1]}\n' for c in args[4:])
+            if args[1] == 'inspect':
+                return f'{state[args[4]][0]}\n'
+            if args[1] == 'update':
+                mem = args[2].split('=')[1]
+                state[args[-1]][0] = (int(mem[:-1]) << 20) if mem.endswith('m') else (restore_to or int(mem))
+                return ''
+            raise AssertionError(args)
+        return run, state, calls
+
+    def test_holds_the_task_container_at_the_ceiling_and_restores_it_before_grading(self):
+        run, state, calls = self.docker()
+        with capacity.task_ceiling('trial-a', run=run) as held:
+            self.assertEqual(state['task'][0], 1 << 30)
+            self.assertEqual(held, [dict(container='task', ceiling_mib=1024, limit_mib=4096)])
+        self.assertEqual(state['task'], [4 << 30, 8 << 30])
+        self.assertIn(['docker', 'update', f'--memory={4 << 30}', f'--memory-swap={8 << 30}', 'task'], calls)
+        self.assertEqual(state['side'], [0, 0])  # an unlimited sidecar is left alone
+
+    def test_restores_even_when_the_client_fails(self):
+        run, state, _ = self.docker()
+        with self.assertRaises(RuntimeError):
+            with capacity.task_ceiling('trial-a', run=run):
+                raise RuntimeError('client crashed')
+        self.assertEqual(state['task'][0], 4 << 30)
+
+    def test_a_busy_task_container_keeps_its_limit(self):
+        run, state, _ = self.docker(use='900MiB')
+        with capacity.task_ceiling('trial-a', run=run) as held:
+            self.assertEqual(state['task'][0], 4 << 30)  # so admission charges both full limits
+        self.assertEqual(held, [dict(container='task', kept_mib=4096, use_mib=900)])
+
+    def test_an_unverified_restore_fails_the_trial(self):
+        run, _, _ = self.docker(restore_to=2 << 30)
+        with self.assertRaisesRegex(CapacityError, 'not restored before grading: task is at 2147483648 bytes'):
+            with capacity.task_ceiling('trial-a', run=run):
+                pass
 
 
 
@@ -219,16 +306,17 @@ class Snapshot_(unittest.TestCase):
 
     def test_limited_containers_are_charged_their_limit_and_a_trial_its_larger_container(self):
         snap = capacity.snapshot(run=self.fake(self.CONTAINERS))
-        # trial-a: 5120 development + its idle grader's 1024 allowance (it uses 200); trial-b: its 4096 grading limit.
-        self.assertEqual((round(snap.total), round(snap.others), round(snap.reserved), snap.containers), (MAC, 700, 10240, 5))
-        self.assertEqual(snap.trials['trial-a'], dict(development=5120, task=4096, task_use=200))
-        self.assertEqual(round(snap.free), MAC - 1024 - 700 - 10240)
+        # trial-a: its task container was not ceilinged, so both full limits; trial-b: its 4096 grading limit.
+        self.assertEqual((round(snap.total), round(snap.others), round(snap.reserved), snap.containers), (MAC, 700, 13312, 5))
+        self.assertEqual(snap.trials['trial-a'], dict(development=5120, task=4096))
+        self.assertEqual(round(snap.free), MAC - 1024 - 700 - 13312)
 
-    def test_a_busy_task_container_is_charged_its_use_beside_development(self):
-        """Review finding (R2): a paired task container's resident memory is not free while development runs."""
-        busy = dict(self.CONTAINERS, task1=(4096, '', '', 'trial-a', '1.5GiB'))
-        snap = capacity.snapshot(run=self.fake(busy))
-        self.assertEqual(round(capacity.charge(snap.trials['trial-a'])), 5120 + 1536)
+    def test_charges_are_enforced_limits_so_growth_after_admission_cannot_exceed_them(self):
+        """Review finding (R3): a charge is the kernel's limit, never current use, so later growth stays inside it."""
+        for use in ('20MiB', '900MiB'):  # the same charge whether the task container is idle or busy
+            ceilinged = dict(self.CONTAINERS, task1=(1024, '', '', 'trial-a', use))
+            snap = capacity.snapshot(run=self.fake(ceilinged))
+            self.assertEqual(round(capacity.charge(snap.trials['trial-a'])), 5120 + 1024)
 
     def test_idle_graders_hold_their_limit_against_a_new_development_container(self):
         """Review finding: three 4 GiB graders using little memory now must still refuse a 5 GiB preflight."""
