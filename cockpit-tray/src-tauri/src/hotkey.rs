@@ -77,8 +77,8 @@ pub(crate) fn register(app: &AppHandle) -> bool {
     match app.global_shortcut().register(summon_shortcut()) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!(
-                "[cockpit-tray] failed to register summon hotkey {SUMMON_SHORTCUT_LABEL} \
+            tray_error!(
+                "failed to register summon hotkey {SUMMON_SHORTCUT_LABEL} \
                  (likely already bound by another app): {e}"
             );
             let _ = app
