@@ -5,8 +5,9 @@ conversation or PR in any app on the phone and it opens on that page in the Cock
 
 It is a [Trusted Web Activity](https://developer.chrome.com/docs/android/trusted-web-activity)
 (TWA): Chrome renders the Cockpit's own web UI, with no address bar, once Chrome has confirmed the
-app and the Cockpit belong together. There is no native UI and no copy of the Cockpit inside the
-app.
+app and the Cockpit belong together. The Cockpit itself is always the web UI, and there is no copy
+of it inside the app. The only native screen is the updater's "Update available" prompt (see
+[Updates](#updates)).
 
 ## How a link travels
 
@@ -146,6 +147,110 @@ that shares only `files/twa_splash/`.
 These are app resources, so changing them means building a new APK. Raise `versionCode` in
 `app/build.gradle.kts` and sign it with the same key so it installs over the old one.
 
+## Updates
+
+The app updates itself from a release manifest, `update.json`, that you publish next to the APK on
+your private install page. Build with its URL:
+
+```sh
+./gradlew -PcockpitOrigin=… -PcockpitUpdateManifestUrl=https://<node>.<tailnet>.ts.net:8443/update.json \
+  -PcockpitSigningProperties=… :app:assembleRelease
+```
+
+Without `cockpitUpdateManifestUrl` the updater is compiled off. Like the origin, the URL is fixed
+when the app is built.
+
+### What the app does
+
+- **Checks in the background, never at launch.** Every launch registers a periodic check (every 6
+  hours) and, if the last check is over an hour old, one more soon. Android runs them only when
+  there is a network. Offline or off the tailnet, the app launches and opens links exactly as
+  before.
+- **Verifies before it installs.** A newer release is downloaded to app-private storage and kept
+  only if every check passes: the manifest names this app; its `versionCode` is higher than the
+  installed one; the download's size and SHA-256 match the manifest; Android reads the same
+  package and `versionCode` from the APK; and the APK is signed by exactly the certificate that
+  signed the installed app, which the manifest must also list. The file is checked again just
+  before it is installed. Android separately refuses an update signed by a different key.
+- **The installed app's own certificate is the trust anchor.** The manifest and APK URL must be
+  HTTPS, the APK must be on the manifest's own host and port, and redirects are not followed, but
+  none of that is what makes an update trusted: only your signing key can produce one the app
+  will accept.
+- **Asks once.** When an update is ready, opening the app from its icon shows "Update available"
+  with **Update** and **Not now** (Not now waits a day), and a checkbox, **Install future updates
+  automatically**, off until you tick it. A `minsky://` link never shows the prompt.
+- **Notifies when the Cockpit is already open.** Tapping the icon of an app whose Cockpit is still
+  open only brings that screen back, so the launch prompt would not appear. The app also posts one
+  "Update available" notification per new version; tapping it opens the same prompt. On Android 13
+  and later this needs notification permission, which the prompt asks for once, the first time you
+  choose Not now without ticking automatic installs.
+- **Installs without asking only where Android allows it.** With that box ticked, Android 12 or
+  later, and the screen off, the background check installs the update without Android's
+  "Do you want to update this app?" dialog. Android allows that only when this app installed the
+  current copy itself, so the first update after installing from the browser still asks you to
+  confirm; later ones do not.
+
+### Google Play Protect still asks on every update
+
+On a phone with Google Play services, Play Protect shows **App scan recommended** for each new
+version, because it has never seen a privately built APK. That includes updates the app installs
+in the background: the install waits until you answer, and the dialog is on screen the next time
+you unlock. Choose **Scan app** to send the APK to Google for a scan, or **More details → Install
+without scanning**. The app does not try to suppress or get around this prompt or Android's own
+install confirmation. On the Android 14 test emulator it appeared for every version, and turning
+off Play Protect's APK upload did not stop it, so expect one tap per update even with automatic
+installs on.
+
+### Permissions
+
+The updater adds four permissions:
+
+- `REQUEST_INSTALL_PACKAGES`: lets the app ask Android to install its own update. Android also
+  requires you to turn on **Install unknown apps** for Minsky Cockpit; the prompt opens that
+  setting the first time. If you would rather not, **Download from the install page instead**
+  opens the page in the browser.
+- `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (Android 12+): without it, Android shows its install
+  dialog even for a self-update you consented to.
+- `ACCESS_NETWORK_STATE`: Android requires it for a background job that waits for a network.
+- `POST_NOTIFICATIONS` (Android 13+): the "Update available" notification.
+
+None of them is a prompt except notifications.
+
+`adb logcat -s CockpitUpdater` shows each check and, for a rejected release, which check failed.
+
+### Publishing a release
+
+1. Raise the version: `-PcockpitVersionCode=<n> -PcockpitVersionName=<x.y.z>`, or edit the
+   defaults in `app/build.gradle.kts`. Sign with the same key as every earlier release.
+2. Generate the manifest from the signed APK, which reads every field from the file:
+
+   ```sh
+   bun scripts/android/make-update-manifest.ts \
+     --apk minsky-cockpit-<x.y.z>.apk --out update.json
+   ```
+
+3. Put the APK and `update.json` on the install page, APK first, so a phone never reads a
+   manifest whose file is missing. Phones pick it up at their next check.
+
+Not handled yet: the manifest itself is not signed (an attacker who could serve one could still
+only offer an APK signed with your key), and there is no way to withdraw a release a phone has
+already installed other than publishing a higher version.
+
+## Launcher icon
+
+The icon is the Minsky mark from `assets/icon/minsky-icon.svg`, built from repository resources;
+nothing is added at build time.
+
+- **Android 8 and later** use an adaptive icon (`res/mipmap-anydpi-v26/ic_launcher.xml`): the cyan
+  mark (`#00BFD8`) on near-black (`#080808`, from `assets/icon/minsky-icon-on-dark.svg`). The mark
+  is scaled so its smallest enclosing circle has a 24dp radius on the 108dp canvas, about 45dp
+  tall, close to Android's 48dp logo size and inside the 66dp area every launcher mask keeps.
+- **Themed icons (Android 13+)** use the `<monochrome>` layer, the same mark as a silhouette, so the
+  launcher tints it like neighbouring icons: a light mark on a dark tile in dark mode, a dark mark
+  on a light tile in light mode.
+- **Android 7.x** uses `res/mipmap/ic_launcher.xml`, a vector rounded square with the mark at the
+  same proportion.
+
 ## Changing where the Cockpit lives
 
 `minsky://` links name an entity, never a host, so links already in tasks, chats and notes keep
@@ -169,4 +274,5 @@ separate decision from this app.
 
 - Only Chrome has been checked as the TWA host. Other browsers that support TWAs should work but
   have not been tried.
-- No Play Store listing; the app is installed by hand.
+- No Play Store listing; the first install is by hand. Later versions arrive through the updater
+  (see Updates).

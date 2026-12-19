@@ -1,0 +1,1 @@
+[{"path": "lib/slug.js", "old": "replace(/\\s/, \"-\")", "new": "replace(/\\s/g, \"-\")"}]

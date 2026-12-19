@@ -23,7 +23,17 @@ def observed_environment(env, prompt):
     """What the client was handed: the evidence that the launch carried the right task and settings."""
     return dict(harbor_dev=env.get('HARBOR_DEV'), task=env.get('HARBOR_DEV_TASK'), model=env.get('HARBOR_MODEL'),
                 effort=env.get('HARBOR_EFFORT'), frozen_dir=bool(env.get('HARBOR_FROZEN_DIR')),
-                development_prompt='./dev check' in prompt)
+                development_prompt='./dev check' in prompt, dev_protocol=env.get('HARBOR_DEV_PROTOCOL'))
+
+
+# The adapter's own instructions start here; everything before them is the task's public issue text.
+HARNESS_INSTRUCTIONS = 'Use only the current disposable source checkout.'
+
+
+def grading_tests_in_prompt(profile, prompt):
+    """Grading-patch test paths named in the harness's instructions (mt#5470): it must be none."""
+    harness = prompt.split(HARNESS_INSTRUCTIONS, 1)[1] if HARNESS_INSTRUCTIONS in prompt else prompt
+    return sorted(t for t in {*profile.public_tests, *profile.hidden_tests} if t in harness)
 
 
 def bridged(log: Path):
@@ -47,6 +57,7 @@ def main(level, arm, logpath):
             from agent.development import instance, Bridge
             from agent.profile import load
             profile = load(os.environ['HARBOR_DEV_TASK'])
+            row['grading_tests_in_prompt'] = grading_tests_in_prompt(profile, prompt)
             with ExitStack() as stack:
                 cid = stack.enter_context(instance(profile, trial=os.environ.get('HARBOR_DEV_TRIAL')))
                 bridge = Bridge(cid, d, base.with_suffix('.docker'), profile)
