@@ -97,7 +97,7 @@
 // @see .claude/hooks/transcript.ts — parseTranscript / findToolUseInputs /
 //      findCreatedResourceIds / resolveTranscriptCandidates
 
-import { readInput } from "./types";
+import { COMMAND_TOOL_NAMES, readInput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import { BIND_ADVANCE_SEAM_STATUS } from "../../packages/domain/src/tasks/workflows";
@@ -262,9 +262,6 @@ export function specWasSurfaced(lines: TranscriptLine[], targetId: string): bool
 // prose, and a parsed command string resolved against a generated oracle has no paraphrase axis.
 // Same boundary `detect-cli-mcp-substitution.ts` records for itself, which mt#4595 is writing into
 // ADR-024 directly.
-
-/** Tools whose input carries a shell command string — both surfaces reach the CLI. */
-const COMMAND_TOOL_NAMES = ["Bash", "mcp__minsky__session_exec"] as const;
 
 /**
  * CLI command ids that surface a spec body, mapped to the flags REQUIRED for them to do so (null =

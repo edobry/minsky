@@ -557,6 +557,43 @@ function assignParsedJsonResult(payload: Record<string, unknown>, text: string):
 }
 
 /**
+ * Codex's `apply_patch` result opens with this line (mt#4497 r1 capture). Anchored to the
+ * start of the string, not any line: the patch's own output follows and may quote one.
+ */
+const APPLY_PATCH_EXIT_CODE_LINE = /^Exit code: (-?\d+)[ \t]*(?:\r?\n|$)/;
+
+/**
+ * Normalize a STRING `tool_response` (mt#5442). Codex CLI sends a plain string for its
+ * native tools, so the string's meaning depends on which tool produced it:
+ *
+ *   - `mcp__*`: the tool's JSON result, stringified — parsed, as before.
+ *   - `apply_patch`: `Exit code: N\nWall time: …\nOutput:\n…` — the exit code becomes
+ *     `{is_error, exit_code, content}`, the shape `two-strikes-record`'s generic branch reads.
+ *   - Anything else, Codex `Bash` included: the command's raw output. Left as no
+ *     `tool_result`, because it carries no exit status — and JSON-parsing it would adopt a
+ *     command whose OUTPUT happens to be a JSON object as if it were the tool's own result.
+ */
+function normalizeStringToolResponse(payload: Record<string, unknown>, response: string): void {
+  const toolName = payload["tool_name"];
+  if (typeof toolName !== "string") return;
+
+  if (toolName.startsWith("mcp__")) {
+    assignParsedJsonResult(payload, response);
+    return;
+  }
+
+  if (toolName === "apply_patch") {
+    const match = APPLY_PATCH_EXIT_CODE_LINE.exec(response);
+    if (!match || match[1] === undefined) return;
+    const exitCode = Number(match[1]);
+    // `Wall time:` differs on every run; two-strikes keys a streak on the error text, so
+    // leaving it in would make two identical patch failures look different.
+    const content = response.replace(/^Wall time: [^\n]*\n?/m, "");
+    payload["tool_result"] = { is_error: exitCode !== 0, exit_code: exitCode, content };
+  }
+}
+
+/**
  * Normalize the measured PostToolUse payload shape onto the `tool_result` key this repo's
  * hooks read (mt#3308). Production sends `tool_response`, never `tool_result`:
  *
@@ -565,8 +602,8 @@ function assignParsedJsonResult(payload: Record<string, unknown>, text: string):
  *   - MCP tools (`mcp__*`): `tool_response` is the MCP content envelope
  *     `[{type:"text", text:"<json>"}]` with the tool's JSON result STRINGIFIED in the first
  *     text block — unwrapped and parsed.
- *   - A raw JSON-string `tool_response` (not observed in captures, but cheap to accept) is
- *     parsed the same way (PR #2402 R1).
+ *   - A STRING `tool_response` — what Codex CLI sends (mt#4497) — is interpreted per tool:
+ *     see {@link normalizeStringToolResponse}. Only an `mcp__*` string is JSON-parsed.
  *
  * Before this normalization, every PostToolUse reader gating on `tool_result` contents was
  * silently dead or degraded against production payloads (mt#3182's stamp hook wrote 0 rows in
@@ -585,7 +622,7 @@ export function normalizeToolResult(payload: Record<string, unknown>): void {
   if (!response) return;
 
   if (typeof response === "string") {
-    assignParsedJsonResult(payload, response);
+    normalizeStringToolResponse(payload, response);
     return;
   }
 
@@ -598,6 +635,151 @@ export function normalizeToolResult(payload: Record<string, unknown>): void {
     const textBlock = response.find(isTextContentBlock);
     if (!textBlock) return;
     assignParsedJsonResult(payload, textBlock.text);
+  }
+}
+
+// ── SessionEnd hand-off (mt#5442) ───────────────────────────────────────────
+
+/**
+ * argv flag marking a SessionEnd hook's detached worker invocation. The payload follows it
+ * as one JSON argument. Deliberately argv rather than a `MINSKY_*` env var: it is an internal
+ * parent→child hand-off, not configuration. argv is world-readable, which is acceptable
+ * because a SessionEnd payload carries ids and paths, never a credential.
+ */
+export const SESSION_END_WORKER_FLAG = "--session-end-worker";
+
+/** Options a SessionEnd hook hands to its detached-spawn impl. */
+export interface DetachedSpawnOptions {
+  detached: true;
+  stdin: "ignore";
+  stdout: "ignore";
+  stderr: "ignore";
+  env: SpawnEnv;
+}
+
+/** Injectable stand-in for `Bun.spawn` with `detached`; tests pass a fake. */
+export type DetachedSpawnImpl = (
+  cmd: string[],
+  options: DetachedSpawnOptions
+) => SpawnedProcessLike;
+
+/**
+ * `Bun.spawn` honours `detached` at runtime (Bun 1.4.2: the child gets its own process group
+ * and outlives the parent), but `bun-types` does not declare the option, so it is passed
+ * through a widened options type rather than dropped by the compiler.
+ */
+const realDetachedSpawn: DetachedSpawnImpl = (cmd, options) =>
+  Bun.spawn(cmd, options as Parameters<typeof Bun.spawn>[1]);
+
+/**
+ * Re-launch `scriptPath` as a detached worker carrying `payload`, and return without waiting.
+ *
+ * Why: Codex clamps a SessionEnd hook to 3s and kills it (mt#4497 run r5), and a tab-close
+ * SIGHUP can kill a Claude Code one mid-run (ADR-017). `detached` puts the worker in its own
+ * process group, so neither kill reaches it. A spawn that throws is returned as a failure
+ * carrying the error, never retried and never replaced by running the work in this process —
+ * that work can take far longer than the 3s the hook is allowed.
+ */
+export function detachSessionEndWork(
+  scriptPath: string,
+  payload: unknown,
+  spawnImpl: DetachedSpawnImpl = realDetachedSpawn,
+  // argv[0] is the running bun executable, so the worker runs under the same runtime.
+  execPath: string = process.argv[0] ?? "bun"
+): DetachResult {
+  try {
+    const cmd = [execPath, scriptPath, SESSION_END_WORKER_FLAG, JSON.stringify(payload)];
+    const child = spawnImpl(cmd, {
+      detached: true,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      env: process.env,
+    });
+    child.unref();
+    return { detached: true };
+  } catch (err) {
+    return { detached: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Outcome of {@link detachSessionEndWork}. */
+export type DetachResult = { detached: true } | { detached: false; error: string };
+
+/** What {@link readSessionEndWorkerArgs} found on argv. */
+export type SessionEndWorkerArgs<T> = { isWorker: false } | { isWorker: true; payload: T | null };
+
+/**
+ * Detect the worker invocation {@link detachSessionEndWork} produces. `payload` is `null` when
+ * the flag is present but its argument is missing or is not a JSON object.
+ */
+export function readSessionEndWorkerArgs<T>(argv: readonly string[]): SessionEndWorkerArgs<T> {
+  const flagIndex = argv.indexOf(SESSION_END_WORKER_FLAG);
+  if (flagIndex === -1) return { isWorker: false };
+  const raw = argv[flagIndex + 1];
+  if (raw === undefined) return { isWorker: true, payload: null };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? { isWorker: true, payload: parsed as T }
+      : { isWorker: true, payload: null };
+  } catch {
+    // intentional-swallow: a malformed hand-off makes the worker a no-op, same as garbage stdin.
+    return { isWorker: true, payload: null };
+  }
+}
+
+/** Seams for {@link runSessionEndHook}; production uses the defaults. */
+export interface SessionEndHookDeps<T> {
+  argv: readonly string[];
+  readPayload: () => Promise<T>;
+  detach: (scriptPath: string, payload: T) => DetachResult;
+  reportHandoffFailure: (line: string) => void;
+}
+
+/**
+ * The shared SessionEnd entrypoint shape (mt#5442). Invoked by the harness, it reads the
+ * payload, hands it to a detached worker and returns at once. Invoked as that worker, it runs
+ * `work`.
+ *
+ * If detaching fails, the work is SKIPPED and one line naming the spawn error goes to stderr.
+ * Running it in this process instead would break the hook's 3s bound — each CLI call it makes
+ * is budgeted far past that. Skipping is safe because every SessionEnd hook here is a latency
+ * layer over a periodic sweep that does the same work: the transcript watcher and sweep, the
+ * cockpit's guard-events sweeper, and the work-package lifecycle sweep.
+ *
+ * Applies under every harness: a Codex SessionEnd payload is indistinguishable from a Claude
+ * Code one, so there is nothing to branch on. The worker writes its own log line.
+ */
+export async function runSessionEndHook<T>(
+  scriptPath: string,
+  work: (payload: T) => void,
+  deps: SessionEndHookDeps<T> = {
+    argv: process.argv,
+    readPayload: () => readInput<T>(),
+    detach: (path, payload) => detachSessionEndWork(path, payload),
+    reportHandoffFailure: (line) => void process.stderr.write(`${line}\n`),
+  }
+): Promise<void> {
+  const worker = readSessionEndWorkerArgs<T>(deps.argv);
+  if (worker.isWorker) {
+    if (worker.payload !== null) work(worker.payload);
+    return;
+  }
+
+  let payload: T;
+  try {
+    payload = await deps.readPayload();
+  } catch {
+    // intentional-swallow: garbage stdin is a no-op, as in every SessionEnd hook.
+    return;
+  }
+  const result = deps.detach(scriptPath, payload);
+  if (!result.detached) {
+    const hook = scriptPath.split("/").pop() ?? scriptPath;
+    deps.reportHandoffFailure(
+      `[${hook}] SessionEnd hand-off failed (${result.error}); work skipped, the periodic sweep covers it.`
+    );
   }
 }
 
@@ -1405,4 +1587,57 @@ export function typecheckRootsStateFile(sessionId: string, agentId: string | und
   return agentId
     ? `/tmp/claude-typecheck-roots-${sessionId}-${agentId}.txt`
     : `/tmp/claude-typecheck-roots-${sessionId}-main.txt`;
+}
+
+/**
+ * True when the hook is running inside a subagent (Agent tool dispatch).
+ *
+ * The harness sets `agent_id` on every subagent invocation; it is absent when the
+ * main agent invokes the tool.
+ */
+export function isSubagentContext(input: ToolHookInput): boolean {
+  return typeof input.agent_id === "string" && input.agent_id.length > 0;
+}
+
+/** Collect all string values from a tool_input object (command + any string args). */
+export function collectStrings(toolInput: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const v of Object.values(toolInput)) {
+    if (typeof v === "string") out.push(v);
+  }
+  return out;
+}
+
+/** Tools whose `command` input is a shell command string. */
+export const COMMAND_TOOL_NAMES = ["Bash", "mcp__minsky__session_exec"] as const;
+
+/** The line of `content` containing `token` (case-insensitive), capped at 200 chars; "" when absent. */
+export function excerptAround(content: string, token: string): string {
+  const idx = content.toLowerCase().indexOf(token.toLowerCase());
+  if (idx === -1) return "";
+  const lineStart = content.lastIndexOf("\n", idx) + 1;
+  const lineEndRaw = content.indexOf("\n", idx);
+  const lineEnd = lineEndRaw === -1 ? content.length : lineEndRaw;
+  const line = content.slice(lineStart, lineEnd).trim();
+  // The excerpt is advisory context read by an agent, never re-parsed; a split
+  // surrogate at the 197-char bound would at worst render one replacement char.
+  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
+}
+
+/**
+ * `decodeURIComponent` that returns null instead of throwing.
+ *
+ * It throws a `URIError` on malformed percent-encoding (`%ZZ`, a truncated `%2`, a bare `%`).
+ * A scanner reading arbitrary prose must treat that prose as untrusted input: an undecodable
+ * link target is not a ref, and skipping it is the whole correct behaviour — letting the throw
+ * escape would turn a typo in a link into a guard failure.
+ */
+export function safeDecode(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    // intentional-swallow: a malformed target is not a ref; the throw carries nothing the
+    // caller can act on.
+    return null;
+  }
 }

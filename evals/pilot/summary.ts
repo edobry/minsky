@@ -37,7 +37,8 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
   const t = await Bun.file(file).json();
   const dir = file.slice(0, file.lastIndexOf("/"));
   const { name } = t.agent_info;
-  if (name === "nop" || name === "oracle" || name === "replay") continue;
+  // offline_*: agent/offline.py's model-free verification trials (mt#5443); they are not results.
+  if (name === "nop" || name === "oracle" || name === "replay" || name.startsWith("offline_")) continue;
   const meta = t.agent_result?.metadata;
   const usageRow = {trial: dir, agent: name, outcome: meta?.outcome ?? (t.exception_info ? "infra_error" : "completed"),
     scored: 0, tokens: meta?.tokens ?? "", input: meta?.input ?? "", cached: meta?.cache_read ?? "", output: meta?.output ?? "",

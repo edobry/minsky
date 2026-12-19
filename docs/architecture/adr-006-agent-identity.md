@@ -89,10 +89,33 @@ this, so the regression test drives the real SDK `Server` over `InMemoryTranspor
 
 ### Layer 1 — Ascribed
 
-Fallback when Layers 3 and 2 don't produce a value. Construct an ID from `clientInfo.name` (normalized to the reverse-domain `kind` table below) plus SHA-256 hash of `(hostname, user, pid, start-time)`. Stable per MCP connection, non-colliding across connections.
+Fallback when Layers 3 and 2 don't produce a value. The ID is `clientInfo.name` (normalized to the
+reverse-domain `kind` table below) plus a SHA-256 hash that names **the client**, taken from the
+first of these that applies:
+
+1. **A process id the client sent about itself**, in `_meta["io.minsky/process_agent_id"]`. The
+   `minsky mcp shim` sends one whenever it has no conversation id to stamp: the hash of
+   `(hostname, user, pid, start-time)` computed over the shim's own process, with the `kind` taken
+   from the `clientInfo.name` its client sent in `initialize`. Only the `proc` and `hash` scopes are
+   accepted under this key. It is not a declaration, so it never outranks a conversation id sent in
+   any Layer 2 form, including `baggage`.
+2. **On a server that multiplexes connections (HTTP)**: the hash of
+   `(hostname, user, <per-connection session key>)`.
+3. **On a server with one client per process (stdio)**: the hash of
+   `(hostname, user, pid, start-time)` of the server process.
+
+Persistence differs by source. The shim's id lasts as long as the shim process, so it survives
+restarts of the shared local daemon (ADR-038). An HTTP connection's id lasts as long as the
+connection; a reconnect, including the one every daemon restart forces, gets a fresh id. A stdio
+server's id lasts as long as the server process.
 
 **Threats handled:** silence (always produces some ID).
-**Threats not handled:** confusion (multiple tabs with the same harness + different connections get different hashes, but not a conversation-scoped distinction), forgery.
+**Threats not handled:** confusion (distinct clients get distinct hashes, but not a conversation-scoped distinction — several conversations sharing one client process or one connection share one ID; the desktop app's app-level server routes every Code-tab conversation through one shim), forgery.
+
+Layer 1 IDs are process or connection labels, never conversation addresses. Anything that routes
+work back to "the conversation that did this" (ask wakes) must exclude the `proc` and `hash` scopes
+whatever the layer that answered (`isConversationGrain`), since a cooperating caller may also
+declare a `proc`-scoped ID at Layer 2.
 
 ### Format
 

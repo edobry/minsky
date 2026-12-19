@@ -29,11 +29,14 @@ import type { Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { hostname } from "os";
 import {
+  isConversationGrain,
   resolveAgentIdWithLayer,
   type IdentityFallbackEvent,
 } from "@minsky/domain/agent-identity/resolve";
+import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
+import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
  * How many distinct Layer 1 agentIds the identity-fallback reporter remembers
@@ -1489,7 +1492,11 @@ export class MinskyMCPServer {
       });
 
       // Resolve agentId once per tool call — used for last-touched-by semantics
-      const callerIdentity = this.resolveCallerIdentity(server, ctx as RequestExtras | undefined);
+      const callerIdentity = this.resolveCallerIdentity(
+        server,
+        ctx as RequestExtras | undefined,
+        sessionKey
+      );
       const agentId = callerIdentity.agentId;
 
       // mt#1884: per-tool dispatch latency instrumentation (flat Braintrust event).
@@ -1749,7 +1756,10 @@ export class MinskyMCPServer {
             this.wakeService,
             this.wakeSessionResolver,
             {
-              callerAgentId: callerIdentity.layer === 1 ? undefined : callerIdentity.agentId,
+              // mt#5446: keyed on scope as well as layer — see isConversationGrain.
+              callerAgentId: isConversationGrain(callerIdentity)
+                ? callerIdentity.agentId
+                : undefined,
             }
           );
 
@@ -2029,8 +2039,9 @@ export class MinskyMCPServer {
    */
   private resolveCallerIdentity(
     server: Server,
-    extras: RequestExtras | undefined
-  ): { agentId: string; layer: 1 | 2 | 3 } {
+    extras: RequestExtras | undefined,
+    sessionKey?: string
+  ): { agentId: string; layer: 1 | 2 | 3; parsed: ParsedAgentId } {
     let clientInfoName: string | undefined;
     try {
       const clientVersion = server.getClientVersion();
@@ -2042,9 +2053,11 @@ export class MinskyMCPServer {
       extras,
       clientInfo: clientInfoName ? { name: clientInfoName } : undefined,
       declaredKeys: buildDeclaredIdentityKeys(this.options.protocolConversationIdKey),
+      // mt#5446: see layer1ConnectionKeyFor — per-connection for HTTP, none for stdio.
+      connectionKey: layer1ConnectionKeyFor(sessionKey),
       onFallback: (event) => this.reportIdentityFallback(event),
     });
-    return { agentId: resolved.agentId, layer: resolved.layer };
+    return { agentId: resolved.agentId, layer: resolved.layer, parsed: resolved.parsed };
   }
 
   /**

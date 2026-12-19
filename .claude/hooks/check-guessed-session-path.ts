@@ -32,7 +32,7 @@
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { existsSync } from "node:fs";
-import { readInput } from "./types";
+import { collectStrings, readInput } from "./types";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -92,14 +92,8 @@ export function findMissingSessionPaths(
   return missing;
 }
 
-/** Collect all string values from a tool_input object (command + any string args). */
-export function collectStrings(toolInput: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  for (const v of Object.values(toolInput)) {
-    if (typeof v === "string") out.push(v);
-  }
-  return out;
-}
+// `collectStrings` lives in `types.ts`; re-exported because the test imports it from here.
+export { collectStrings };
 
 /** Build the denial-reason message naming each nonexistent session path. */
 export function buildDenialReason(missing: MissingSessionRef[]): string {

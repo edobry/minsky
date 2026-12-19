@@ -6,7 +6,10 @@ import type {
   SessionDeleteParams,
   SessionDirParams,
 } from "../schemas/session";
-import { resolveSessionContextWithFeedback } from "./session-context-resolver";
+import {
+  describeMissingTaskSession,
+  resolveSessionContextWithFeedback,
+} from "./session-context-resolver";
 import { getCurrentSessionContext } from "../workspace";
 import type { SessionProviderInterface, Session } from "./";
 import { deriveSessionLiveness, SessionStatus } from "./types";
@@ -386,7 +389,7 @@ export async function getSessionDirImpl(
     const session = await deps.sessionDB.getSessionByTaskId(validatedTaskId);
 
     if (!session) {
-      throw new ResourceNotFoundError(`No session found for task ID "${validatedTaskId}"`);
+      throw new ResourceNotFoundError(describeMissingTaskSession(validatedTaskId));
     }
 
     resolvedId = session.sessionId;

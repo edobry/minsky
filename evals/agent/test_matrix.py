@@ -1,0 +1,279 @@
+"""pilot/matrix.py gates, job split and launch environment (mt#5443). No model, Docker or quota is used.
+
+The evidence checks run the real agent.harness_preflight gate functions over fixture reports; only the
+report files, the subscription probe and the launcher are substituted."""
+import contextlib, datetime, io, json, shutil, sys, tempfile, unittest, uuid
+from pathlib import Path
+from unittest import mock
+
+EVALS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(EVALS/'pilot'))
+import matrix  # noqa: E402
+from agent import adapter, harness_preflight as hp  # noqa: E402
+
+ELEMENT = 'instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan'
+NODEBB = 'instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e'
+TASKS = [f'suite/v2/tasks/{ELEMENT}', f'suite/v2/tasks/{NODEBB}']
+SUITE = (EVALS/'suite/v2/tasks'/ELEMENT).is_dir() and (EVALS/'suite/v2/tasks'/NODEBB).is_dir()
+PLAN = ['--models', 'm1', 'm2', '--efforts', 'medium', 'high', '--repeats', '3'] + [a for t in TASKS for a in ('--task', t)]
+
+
+def stamp(age_h=0):
+    return (datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=age_h)).isoformat(timespec='seconds')
+
+
+class Fixtures:
+    """Harness reports written where the real gate functions read them."""
+    def __init__(self, test):
+        self.tmp = Path(tempfile.mkdtemp())
+        test.addCleanup(shutil.rmtree, self.tmp)
+
+    def harness(self, status='verified', age_h=0):
+        checks = {p: {c: hp.result(status, 'x') for c in hp.OFFLINE + hp.LIVE} for p in hp.PROVIDERS}
+        f = self.tmp/f'report-{uuid.uuid4()}.json'
+        f.write_text(json.dumps(dict(generated_at=stamp(age_h), root=str(hp.ROOT), digest=hp.digests(), checks=checks)))
+        return lambda: hp.gate(f)
+
+    def dev(self, failing=(), age_h=0):
+        record = hp.record_for(ELEMENT)
+        checks = {p: {c: hp.result('failed' if f'{p}.{c}' in failing else 'verified', 'x') for c in hp.DEV}
+                  for p in hp.PROVIDERS}
+        f = self.tmp/f'dev-{uuid.uuid4()}.json'
+        f.write_text(json.dumps(dict(generated_at=stamp(age_h), root=str(hp.ROOT), task=ELEMENT, revision=record['revision'],
+                                     profile_digest=hp.profile_digest(record), digest=hp.digests(), checks=checks)))
+        return lambda task: hp.dev_gate(task, f)
+
+    def evidence(self, harness=None, dev=None, record=None, controls='All controls passed\n'):
+        return matrix.Evidence(harness=harness or self.harness(), dev=dev or self.dev(),
+                               record=record or hp.record_for, controls=lambda: controls)
+
+
+class Launches:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, path, job, env):
+        self.calls.append(dict(config=json.loads(Path(path).read_text()), job=job, env=env))
+        return 0
+
+
+def ok(_provider):
+    return []
+
+
+@unittest.skipUnless(SUITE, 'needs the pinned suite checkout under evals/suite')
+class Matrix(unittest.TestCase):
+    def setUp(self):
+        self.fx = Fixtures(self)
+        self.jobs = self.fx.tmp/'jobs'
+
+    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None):
+        out = io.StringIO()
+        launch = launch or Launches()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            name = f"{'' if '--source-only' in extra else 'dev-'}test-{uuid.uuid4().hex[:8]}"
+            rc = matrix.main(['--provider', provider, *PLAN, '--job-name', name, *extra],
+                             evidence=evidence or self.fx.evidence(), launch=launch, subscription=subscription,
+                             jobs_dir=self.jobs, out=self.fx.tmp/'matrix')
+        return rc, json.loads(out.getvalue()), launch
+
+    def finish(self, launch, planned):
+        """Harbor's record of a finished job, as matrix.finished reads it."""
+        def run(path, job, env):
+            launch(path, job, env)
+            (self.jobs/job).mkdir(parents=True)
+            (self.jobs/job/'result.json').write_text(json.dumps(dict(finished_at=stamp(), n_total_trials=planned)))
+            return 0
+        return run
+
+    def test_mixed_plan_is_48_per_provider_and_scopes_the_allocator_to_nodebb(self):
+        for provider in ('claude', 'codex'):
+            rc, out, launch = self.main(provider)
+            self.assertEqual(rc, 0, out['preflight_blockers'])
+            self.assertEqual((out['planned_trials'], out['harbor_trials']), (48, 48))
+            self.assertEqual(out['environment'], 'development')
+            by_task = {tuple(j['tasks']): j for j in out['jobs']}
+            self.assertEqual(by_task[(ELEMENT,)]['compose'], [])
+            self.assertEqual(by_task[(NODEBB,)]['compose'], ['pilot/allocator/compose.yaml'])
+            self.assertEqual(out['concurrency']['combined'], 4)
+            for j in out['jobs']:
+                cfg = json.loads(Path(j['config']).read_text())
+                overlays = cfg['environment'].get('extra_docker_compose', [])
+                self.assertEqual(bool(overlays), j['tasks'] == [NODEBB])
+                self.assertTrue(all(a['n_concurrent'] <= matrix.CAP for a in cfg['agents']))
+                self.assertLessEqual(cfg['n_concurrent_trials'], matrix.CAP)
+            self.assertEqual(launch.calls, [])  # a dry run launches nothing
+
+    def test_failing_codex_dev_report_blocks_codex_before_any_session(self):
+        """The 1330872d1 discrepancy: the dry run passed while codex.dev_edit_feedback had failed."""
+        ev = self.fx.evidence(dev=self.fx.dev(failing=('codex.dev_edit_feedback',)))
+        rc, out, launch = self.main('codex', '--execute', evidence=ev)
+        self.assertEqual(rc, 1)
+        self.assertIn('development harness: codex.dev_edit_feedback: failed', out['preflight_blockers']['tasks'][ELEMENT])
+        self.assertEqual(out['preflight_blockers']['tasks'][NODEBB], [])  # NodeBB runs no TypeScript hooks
+        self.assertEqual(launch.calls, [])
+        # The other provider's failure does not gate this one.
+        rc, out, _ = self.main('claude', evidence=ev)
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+
+    def test_expired_or_skipped_evidence_blocks(self):
+        for ev, expect in ((self.fx.evidence(dev=self.fx.dev(age_h=30)), 'development harness: report is 30h old'),
+                           (self.fx.evidence(harness=self.fx.harness(age_h=30)), 'harness: report is 30h old'),
+                           (self.fx.evidence(harness=self.fx.harness(status='skipped')), 'harness: codex.live_activation: skipped')):
+            rc, out, launch = self.main('codex', '--execute', evidence=ev)
+            blockers = out['preflight_blockers']
+            self.assertEqual(rc, 1)
+            self.assertIn(expect, blockers['global'] + blockers['tasks'][ELEMENT])
+            self.assertEqual(launch.calls, [])
+
+    def test_missing_or_unsupported_record_and_missing_controls_block(self):
+        missing = self.fx.evidence(record=lambda t: None if t == NODEBB else hp.record_for(t))
+        rejected = self.fx.evidence(record=lambda t: {**hp.record_for(t), 'status': 'rejected'})
+        no_controls = self.fx.evidence(controls='1 control failed\n')
+        for ev, task, expect in ((missing, NODEBB, 'no task preflight record'),
+                                 (rejected, ELEMENT, "is 'rejected', not supported"),
+                                 (no_controls, ELEMENT, 'hook controls')):
+            rc, out, launch = self.main('claude', '--execute', evidence=ev)
+            self.assertEqual(rc, 1)
+            self.assertTrue(any(expect in r for r in out['preflight_blockers']['tasks'][task]), out['preflight_blockers'])
+            self.assertEqual(launch.calls, [])
+
+    def test_api_credentials_and_paid_overage_refuse(self):
+        home = self.fx.tmp/'home'
+        (home/'.codex').mkdir(parents=True)
+        (home/'.codex/auth.json').write_text(json.dumps(dict(auth_mode='chatgpt')))
+        max_plan = mock.Mock(stdout=json.dumps(dict(authMethod='claude.ai', subscriptionType='max', apiProvider='firstParty')))
+        idle = mock.Mock(stdout='')
+        cases = (('codex', {'OPENAI_API_KEY': 'x'}, False, 'OPENAI_API_KEY is set'),
+                 ('claude', {'ANTHROPIC_API_KEY': 'x'}, False, 'ANTHROPIC_API_KEY is set'),
+                 ('claude', {}, True, 'extra (paid) usage is not confirmed off'))
+        for provider, env, extra, expect in cases:
+            (home/'.claude.json').write_text(json.dumps(dict(oauthAccount=dict(hasExtraUsageEnabled=extra))))
+            with mock.patch.object(matrix, 'run', side_effect=lambda args, **kw: max_plan if args[0] == 'claude' else idle):
+                rc, out, launch = self.main(provider, '--execute',
+                                            subscription=lambda p: matrix.preflight(p, env=env, home=home))
+            self.assertEqual(rc, 1)
+            self.assertTrue(any(expect in r for r in out['preflight_blockers']['global']), out['preflight_blockers'])
+            self.assertEqual(launch.calls, [])
+
+    def test_valid_evidence_launches_each_job_in_development_mode_one_after_another(self):
+        launch = Launches()
+        rc, out, _ = self.main('codex', '--execute', launch=self.finish(launch, 24))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual([c['job'] for c in launch.calls], [j['job'] for j in out['jobs']])
+        self.assertTrue(all(c['job'].startswith('dev-') for c in launch.calls))  # pilot/summary.ts: development
+        # One frozen harness for the whole matrix, so a fingerprint pinned in the first job binds the second.
+        self.assertEqual(len({c['env']['HARBOR_FROZEN_DIR'] for c in launch.calls}), 1)
+        for call in launch.calls:
+            env = call['env']
+            self.assertEqual(env['HARBOR_DEV'], '1')
+            self.assertTrue(Path(env['HARBOR_FROZEN_DIR']).is_dir())
+            self.assertFalse(set(matrix.API_KEY_VARS) & set(env))
+            self.assertEqual({a['kwargs']['pilot_model'] for a in call['config']['agents']}, {'m1', 'm2'})
+            self.assertEqual({a['import_path'] for a in call['config']['agents']},
+                             {'agent.adapter:LunaStock', 'agent.adapter:LunaMinsky'})
+
+    def test_evidence_is_rechecked_before_each_later_job(self):
+        launch, state = Launches(), {'expired': False}
+        fresh = self.fx.evidence()
+        def harness():
+            return ['report is 25h old'] if state['expired'] else []
+        fresh.harness = harness
+        def first(path, job, env):
+            self.finish(launch, 24)(path, job, env)
+            state['expired'] = True  # the evidence ages out while the first job runs
+            return 0
+        rc, _, _ = self.main('codex', '--execute', evidence=fresh, launch=first)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(launch.calls), 1)
+
+    def test_unfinished_harbor_job_stops_the_run(self):
+        launch = Launches()  # writes no result.json
+        rc, _, _ = self.main('codex', '--execute', launch=launch)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(launch.calls), 1)
+
+    def test_source_only_is_explicit_and_needs_no_development_evidence(self):
+        ev = self.fx.evidence(dev=self.fx.dev(failing=('codex.dev_edit_feedback',)), record=lambda t: None)
+        launch = Launches()
+        rc, out, _ = self.main('codex', '--source-only', '--execute', evidence=ev, launch=self.finish(launch, 48))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(out['environment'], 'source-only')
+        self.assertEqual(len(out['jobs']), 1)
+        self.assertFalse(launch.calls[0]['job'].startswith('dev-'))
+        self.assertNotIn('HARBOR_DEV', launch.calls[0]['env'])
+
+    def test_offline_client_replaces_only_the_agent_classes(self):
+        _, out, _ = self.main('claude', '--offline-client')
+        cfg = json.loads(Path(out['jobs'][0]['config']).read_text())
+        self.assertEqual({a['import_path'] for a in cfg['agents']},
+                         {'agent.offline:OfflineHaikuStock', 'agent.offline:OfflineHaikuMinsky'})
+        self.assertEqual(out['client'], 'offline')
+
+    def test_task_path_must_be_the_pinned_suite_copy(self):
+        copy = self.fx.tmp/'elsewhere'/NODEBB
+        shutil.copytree(EVALS/'suite/v2/tasks'/NODEBB, copy, symlinks=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = matrix.main(['--provider', 'claude', '--models', 'm1', '--efforts', 'high', '--repeats', '1',
+                              '--task', str(copy), '--job-name', 'dev-copy'], evidence=self.fx.evidence(),
+                             launch=Launches(), subscription=ok, jobs_dir=self.jobs, out=self.fx.tmp/'matrix')
+        self.assertEqual(rc, 1)
+        self.assertTrue(any('not the pinned suite directory' in r
+                            for r in json.loads(out.getvalue())['preflight_blockers']['tasks'][NODEBB]))
+
+    def test_job_name_must_carry_the_execution_mode(self):
+        for extra in (['--job-name', 'matrix-x'], ['--source-only', '--job-name', 'dev-x']):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                matrix.main(['--provider', 'claude', *PLAN, *extra], evidence=self.fx.evidence(), launch=Launches(),
+                            subscription=ok, jobs_dir=self.jobs, out=self.fx.tmp/'matrix')
+
+
+class ClientEnvironment(unittest.TestCase):
+    def test_development_task_and_settings_reach_the_client(self):
+        env = adapter.child_environment(ELEMENT, 'm1', 'high', base=dict(HARBOR_DEV='1', PATH='/bin'))
+        self.assertEqual((env['HARBOR_DEV_TASK'], env['HARBOR_MODEL'], env['HARBOR_EFFORT']), (ELEMENT, 'm1', 'high'))
+
+    def test_source_only_client_gets_no_development_task(self):
+        self.assertNotIn('HARBOR_DEV_TASK', adapter.child_environment(ELEMENT, base=dict(PATH='/bin')))
+
+    def test_offline_agent_names_its_provider_and_checks_its_own_outcome(self):
+        from agent import offline
+        a = offline.OfflineLunaMinsky(logs_dir=Path(tempfile.mkdtemp()))
+        self.assertEqual(a.name(), 'offline_luna-minsky')
+        self.assertEqual(a.client, Path(offline.__file__).resolve())
+        a.validate('minsky', dict(offline=True, outcome='completed'))
+        with self.assertRaises(ValueError):
+            a.validate('minsky', dict(offline=True, outcome='infra_error'))
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class OfflineVerification(unittest.TestCase):
+    """agent/verify_matrix_launch.inspect over trial records shaped like Harbor's."""
+    def trial(self, root, name='t1', dev_rc=0, bridge_rc=0, reward=0.0, model='offline', log=None, tests=3):
+        from agent import verify_matrix_launch as v
+        d = root/name
+        (d/'agent').mkdir(parents=True); (d/'verifier').mkdir()
+        (d/'result.json').write_text(json.dumps(dict(task_name=f'swebench-pro/{NODEBB}', verifier_result=dict(rewards=dict(reward=reward)))))
+        (d/'agent/session.metrics').write_text(json.dumps(dict(arm='stock', environment=dict(
+            harbor_dev='1', task=NODEBB, model=model, effort=v.EFFORT, frozen_dir=True, development_prompt=True),
+            dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]))))
+        (d/'verifier/output.json').write_text(json.dumps(dict(tests=[{}]*tests)))
+        (d/'verifier/test-stdout.txt').write_text(log if log is not None else 'Required tests: 9\nRequired tests that passed: 2\nRESULT: FAILED\n')
+        return v
+
+    def test_clean_offline_trial_passes(self):
+        root = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, root)
+        v = self.trial(root)
+        self.assertEqual(v.inspect(root)[0], [])
+
+    def test_failed_check_wrong_settings_or_bogus_grading_fail(self):
+        cases = (dict(dev_rc=1), dict(bridge_rc=2), dict(model='haiku'), dict(reward=1.0), dict(tests=0),
+                 dict(log='Required tests: 9\nRequired tests that passed: 9\nRESULT: PASSED\n'), dict(log=''))
+        for case in cases:
+            root = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, root)
+            v = self.trial(root, **case)
+            self.assertTrue(v.inspect(root)[0], case)
