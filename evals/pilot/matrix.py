@@ -1,19 +1,32 @@
 #!/usr/bin/env python3
-"""Plan a reproducible benchmark matrix (mt#5428). Dry run by default.
+"""Plan a reproducible benchmark matrix (mt#5428, mt#5443). Dry run by default.
 
     uv run --locked python pilot/matrix.py --provider claude --models haiku sonnet \\
-        --efforts medium high --repeats 3 [--task suite/v2/tasks/<id>] [--execute]
+        --efforts medium high --repeats 3 [--task suite/v2/tasks/<id>]... [--execute]
 
-The dry run writes the Harbor job config, expands it with Harbor's own planner,
-and checks the trial count, the per-provider concurrency cap and the
-subscription-only preflight. `--execute` launches only when every check passes,
-with a frozen-harness directory so a changed harness invalidates later trials.
+Every trial runs in Docker development mode, as ./dev-pilot does: each client gets
+the task's network-disabled development container and grading stays independent.
+A source-only run (no dependencies, no container) needs --source-only and says so
+in its output.
+
+The dry run writes one Harbor job config per distinct task environment, expands
+each with Harbor's own planner, and checks the trial count, the per-provider
+concurrency cap, the subscription-only preflight and, for every task, the
+evidence a development run needs: the pinned suite and task hashes, a current
+`supported` preflight record, the harness report and, where the task runs
+TypeScript hooks, the development-mode report and the hook controls. Blockers are
+listed per task and nothing launches. `--execute` launches only when every check
+passes, runs the jobs one after another so the provider never exceeds its cap,
+and re-checks the evidence before each job.
 """
 import argparse, asyncio, datetime, json, os, subprocess as sp, sys, uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
 # Provider -> the adapter class prefix. The class picks the client; the model is a kwarg.
 PROVIDERS = {'claude': 'Haiku', 'codex': 'Luna'}
 EFFORTS = {'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
@@ -22,21 +35,37 @@ ARMS = ('stock', 'minsky')
 CAP = 4  # concurrent sessions per provider subscription
 API_KEY_VARS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                 'OPENAI_API_KEY', 'CODEX_API_KEY')
+# agent.harness_preflight names checks '<provider>.<check>'; another provider's checks do not gate this one.
+HARNESS_PROVIDERS = ('claude', 'codex')
+# Verification only: these classes run agent/offline.py instead of a model client. See --offline-client.
+OFFLINE = 'agent.offline:Offline'  # + Haiku/Luna + Stock/Minsky
 
 
-def job_config(provider, models, efforts, repeats, tasks, concurrency):
-    agents = [dict(import_path=f'agent.adapter:{PROVIDERS[provider]}{arm.capitalize()}',
+def task_name(t):
+    return Path(t).name
+
+
+def agent_import(provider, arm, offline=False):
+    cls = f'{PROVIDERS[provider]}{arm.capitalize()}'
+    return f'{OFFLINE}{cls}' if offline else f'agent.adapter:{cls}'
+
+
+def job_config(provider, models, efforts, repeats, tasks, concurrency, compose=(), offline=False):
+    agents = [dict(import_path=agent_import(provider, arm, offline),
                    n_concurrent=concurrency, concurrency_group=provider,
                    kwargs=dict(pilot_model=m, pilot_effort=e))
               for m in models for e in efforts for arm in ARMS]
+    environment = dict(type='docker')
+    if compose:
+        # Harbor applies compose overlays per job, so a job only ever holds tasks that share them.
+        environment['extra_docker_compose'] = [str(REPO/c) for c in compose]
     return dict(schema_version=2, n_samples=repeats, n_concurrent_trials=concurrency,
-                retry=dict(max_retries=0), environment=dict(type='docker'), agents=agents,
+                retry=dict(max_retries=0), environment=environment, agents=agents,
                 tasks=[dict(path=t) for t in tasks])
 
 
 def expand(cfg):
     """Count trials the way Harbor will, so the plan cannot drift from the run."""
-    sys.path.insert(0, str(REPO))
     from harbor.models.job.config import JobConfig
     from harbor.job_plan import JobPlan
     config = JobConfig.model_validate(cfg)
@@ -101,55 +130,214 @@ def preflight(provider, env=os.environ, home=Path.home()):
     return problems
 
 
-def main(argv=None):
+# ---------- per-task evidence ----------
+
+def for_provider(reasons, provider):
+    """Drop the other provider's '<provider>.<check>' reasons; keep this provider's and global ones."""
+    others = {p for p in HARNESS_PROVIDERS if p != provider}
+    return [r for r in reasons if r.split('.', 1)[0] not in others]
+
+
+class Evidence:
+    """The checks that decide whether a task may spend quota. Every method returns reasons; empty means pass.
+
+    The defaults read the real records; tests replace individual sources, never the decision logic."""
+    def __init__(self, suite_head=None, hashes=None, record=None, load=None, harness=None, dev=None, controls=None):
+        from agent import harness_preflight as hp, task_preflight as tp, profile as profiles
+        self.suite_commit = tp.SUITE_COMMIT
+        self.suite_head = suite_head or (lambda: run(['git', '-C', str(REPO/'suite'), 'rev-parse', 'HEAD']).stdout.strip())
+        self.hashes = hashes or tp.verify_hashes
+        self.record = record or hp.record_for
+        self.load = load or profiles.load
+        self.harness = harness or (lambda: hp.gate(hp.OUT/'report.json'))
+        self.dev = dev or hp.dev_gate
+        self.controls = controls or (lambda: (REPO/'pilot/dev/verified.log').read_text())
+        self.failed, self.unsupported = tp.Failed, profiles.Unsupported
+        self.suite_dir = profiles.SUITE
+
+    def suite(self):
+        head = self.suite_head()
+        return [] if head == self.suite_commit else [f'suite checkout is at {head or "nothing"}, not the pinned {self.suite_commit}']
+
+    def harness_reasons(self, provider):
+        return [f'harness: {r}' for r in for_provider(self.harness(), provider)]
+
+    def task(self, task, provider, dev=True, path=None):
+        """Reasons TASK must not run for PROVIDER, and its record (None when there is no usable one).
+
+        PATH is the directory Harbor will be given; it must be the pinned suite's copy of TASK, because
+        the hashes and the record below are checked against that copy."""
+        reasons = []
+        if path is not None and (REPO/path).resolve() != (self.suite_dir/task).resolve():
+            reasons.append(f'task path {path} is not the pinned suite directory suite/v2/tasks/{task}')
+        try:
+            self.hashes(task)
+        except (self.failed, OSError) as e:
+            reasons.append(f'task files: {e}')
+        if not dev:
+            return reasons, None
+        record = self.record(task)
+        if record is None:
+            return reasons + [f'no task preflight record; run agent.task_preflight {task}'], None
+        if record.get('status') != 'supported':
+            return reasons + [f'task preflight record is {record.get("status")!r}, not supported'], None
+        if record.get('suite_commit') != self.suite_commit:
+            reasons.append(f'task preflight record checked suite {record.get("suite_commit")}, not {self.suite_commit}')
+        try:
+            self.load(task)
+        except (self.unsupported, OSError, ValueError, KeyError) as e:
+            reasons.append(f'task preflight record: {e}')
+        if record.get('hook_typecheck'):
+            reasons += [f'development harness: {r}' for r in for_provider(self.dev(task), provider)]
+            try:
+                verified = 'All controls passed' in self.controls().splitlines()
+            except OSError:
+                verified = False
+            if not verified:
+                reasons.append('hook controls: pilot/dev/verified.log does not say "All controls passed"; '
+                               'run agent.verify_dev')
+        return reasons, record
+
+
+def assess(tasks, provider, evidence, dev=True):
+    """Blockers by task (plus global ones) and the compose overlays each task needs."""
+    blockers = {'global': evidence.suite() + evidence.harness_reasons(provider), 'tasks': {}}
+    compose = {}
+    for t in tasks:
+        name = task_name(t)
+        reasons, record = evidence.task(name, provider, dev, path=t)
+        blockers['tasks'][name] = reasons
+        compose[t] = tuple(record.get('compose') or ()) if (dev and record) else ()
+    return blockers, compose
+
+
+def blocked(blockers):
+    return bool(blockers['global']) or any(blockers['tasks'].values())
+
+
+def split(tasks, compose):
+    """One job per distinct compose set, in first-seen order; a task's overlay never reaches another's job."""
+    groups = {}
+    for t in tasks:
+        groups.setdefault(compose[t], []).append(t)
+    return list(groups.items())
+
+
+# ---------- launch ----------
+
+def launch_env(frozen, dev):
+    env = {k: os.environ[k] for k in ('USER', 'LOGNAME', 'TMPDIR', 'HOME', 'PATH') if k in os.environ}
+    # MINSKY_EVALS_ROOT: pilot/allocator/compose.yaml mounts from it if a task attaches that overlay (mt#5432).
+    env.update(PYTHONPATH=str(REPO), HARBOR_FROZEN_DIR=str(frozen), DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1',
+               UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(REPO))
+    if dev:
+        env['HARBOR_DEV'] = '1'  # agent/adapter.py gives each client its task's development container only when set
+    return env
+
+
+def harbor(path, job, env):
+    return sp.call(['caffeinate', '-i', 'uv', 'run', '--locked', 'harbor', 'run', '-c', str(path), '--job-name', job], env=env)
+
+
+def finished(job, expected, jobs_dir=None):
+    """Harbor can exit 0 after a Docker error, so the job's own record decides whether it ran."""
+    try:
+        res = json.loads(((jobs_dir or REPO/'jobs')/job/'result.json').read_text())
+    except (OSError, ValueError):
+        return 'no result.json'
+    if res.get('finished_at') is None:
+        return 'job did not finish'
+    if res.get('n_total_trials') != expected:
+        return f"job ran {res.get('n_total_trials')} trials, plan expects {expected}"
+    return None
+
+
+def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_dir=None, out=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--provider', choices=sorted(PROVIDERS), required=True)
     ap.add_argument('--models', nargs='+', required=True)
     ap.add_argument('--efforts', nargs='+', required=True)
     ap.add_argument('--repeats', type=int, default=3)
-    ap.add_argument('--task', action='append', help='task directory; default: task.path')
+    ap.add_argument('--task', action='append', help='task directory; repeatable; default: task.path')
     ap.add_argument('--concurrency', type=int, default=CAP)
     ap.add_argument('--job-name')
-    ap.add_argument('--execute', action='store_true', help='launch the job (default: dry run)')
+    ap.add_argument('--source-only', action='store_true',
+                    help='run without the development container (the original source-only setup)')
+    ap.add_argument('--offline-client', action='store_true',
+                    help='verification only: agent/offline.py replaces the model client; no model is called')
+    ap.add_argument('--execute', action='store_true', help='launch the jobs (default: dry run)')
     a = ap.parse_args(argv)
     bad = [e for e in a.efforts if e not in EFFORTS[a.provider]]
     if bad:
         ap.error(f'{a.provider} efforts are {EFFORTS[a.provider]}; got {bad}')
+    dev = not a.source_only
     tasks = a.task or [(REPO / 'task.path').read_text().strip()]
-    job = a.job_name or f"matrix-{a.provider}-{datetime.datetime.now(datetime.UTC):%Y%m%dT%H%M%SZ}"
-    cfg = job_config(a.provider, a.models, a.efforts, a.repeats, tasks, a.concurrency)
-    expected = len(tasks) * len(a.models) * len(a.efforts) * len(ARMS) * a.repeats
+    stamp = f"{datetime.datetime.now(datetime.UTC):%Y%m%dT%H%M%SZ}"
+    # pilot/summary.ts reports jobs/dev-* as development trials and every other job as source-only,
+    # so the job name carries the execution mode, whoever chose it.
+    prefix = '' if a.source_only else 'dev-'
+    job = a.job_name or f"{prefix}matrix-{'offline-' if a.offline_client else ''}{a.provider}-{stamp}"
+    if job.startswith('dev-') != (not a.source_only):
+        ap.error(f"--job-name must {'not ' if a.source_only else ''}start with 'dev-' for a "
+                 f"{'source-only' if a.source_only else 'development'} run; pilot/summary.ts classifies jobs by it")
     os.chdir(REPO)
-    config, trials = expand(cfg)
-    problems = check_plan(cfg, trials, expected)
-    blockers = preflight(a.provider)
-    out = HERE / 'matrix'
-    out.mkdir(exist_ok=True)
-    path = out / f'{job}.yaml'
-    path.write_text(json.dumps(cfg, indent=2))  # JSON is valid YAML
-    cells = {}
-    for t in trials:
-        k = (t.agent.import_path.split(':')[1], t.agent.kwargs.get('pilot_model'), t.agent.kwargs.get('pilot_effort'))
-        cells[k] = cells.get(k, 0) + 1
+    evidence = evidence or Evidence()
+    blockers, compose = assess(tasks, a.provider, evidence, dev)
+    blockers['global'] += subscription(a.provider)
+    out = out or HERE / 'matrix'
+    out.mkdir(parents=True, exist_ok=True)
+    jobs, problems = [], []
+    groups = split(tasks, compose)
+    for i, (overlays, group) in enumerate(groups):
+        name = job if len(groups) == 1 else f'{job}-{i+1}'
+        cfg = job_config(a.provider, a.models, a.efforts, a.repeats, group, a.concurrency, overlays, a.offline_client)
+        expected = len(group) * len(a.models) * len(a.efforts) * len(ARMS) * a.repeats
+        _, trials = expand(cfg)
+        problems += [f'{name}: {p}' for p in check_plan(cfg, trials, expected)]
+        path = out / f'{name}.yaml'  # holds machine paths; pilot/matrix/ is not committed
+        path.write_text(json.dumps(cfg, indent=2))  # JSON is valid YAML
+        cells = {}
+        for t in trials:
+            k = (t.agent.import_path.split(':')[1], t.agent.kwargs.get('pilot_model'), t.agent.kwargs.get('pilot_effort'))
+            cells[k] = cells.get(k, 0) + 1
+        config = path.relative_to(REPO) if path.is_relative_to(REPO) else path
+        jobs.append(dict(job=name, config=str(config), tasks=[task_name(t) for t in group],
+                         compose=list(overlays), planned_trials=expected, harbor_trials=len(trials),
+                         n_concurrent_trials=cfg['n_concurrent_trials'],
+                         per_cell={f'{c}/{m}/{e}': n for (c, m, e), n in sorted(cells.items())}, path=path))
+    planned = sum(j['planned_trials'] for j in jobs)
     print(json.dumps(dict(
-        mode='execute' if a.execute else 'dry-run', job=job, config=str(path.relative_to(REPO)),
+        mode='execute' if a.execute else 'dry-run', environment='source-only' if a.source_only else 'development',
+        client='offline' if a.offline_client else 'model', job=job,
         dimensions=dict(tasks=len(tasks), models=a.models, efforts=a.efforts, arms=list(ARMS), repeats=a.repeats),
-        planned_trials=expected, harbor_trials=len(trials),
-        per_cell={f'{c}/{m}/{e}': n for (c, m, e), n in sorted(cells.items())},
-        concurrency=dict(per_provider=a.concurrency, cap=CAP, job=cfg['n_concurrent_trials']),
+        planned_trials=planned, harbor_trials=sum(j['harbor_trials'] for j in jobs),
+        jobs=[{k: v for k, v in j.items() if k != 'path'} for j in jobs],
+        # The jobs run one after another, so the provider's combined concurrency is the largest single job's.
+        concurrency=dict(per_provider=a.concurrency, cap=CAP, jobs_run='sequentially',
+                         combined=max(j['n_concurrent_trials'] for j in jobs)),
         retries=0, plan_problems=problems, preflight_blockers=blockers), indent=2))
-    if problems or blockers:
+    if problems or blocked(blockers):
         return 1
     if not a.execute:
         print('Dry run only. Re-run with --execute to launch.', file=sys.stderr)
         return 0
+    # One frozen directory for every job: the first trial of a configuration pins its harness fingerprint,
+    # and trials in later jobs must match it, so nothing fingerprinted can change between split jobs.
     frozen = out / f'{job}.frozen'
     frozen.mkdir()
-    env = {k: os.environ[k] for k in ('USER', 'LOGNAME', 'TMPDIR', 'HOME', 'PATH') if k in os.environ}
-    # MINSKY_EVALS_ROOT: pilot/allocator/compose.yaml mounts from it if a task attaches that overlay (mt#5432).
-    env.update(PYTHONPATH=str(REPO), HARBOR_FROZEN_DIR=str(frozen), DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1',
-               UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(REPO))
-    return sp.call(['caffeinate', '-i', 'uv', 'run', '--locked', 'harbor', 'run', '-c', str(path), '--job-name', job], env=env)
+    for j in jobs:
+        # Evidence can age past its 24-hour limit while an earlier job runs; check again before each one.
+        again, _ = assess([t for t in tasks if task_name(t) in j['tasks']], a.provider, evidence, dev)
+        again['global'] += subscription(a.provider)
+        if blocked(again):
+            print(json.dumps(dict(job=j['job'], refused=again), indent=2), file=sys.stderr)
+            return 1
+        rc = launch(j['path'], j['job'], launch_env(frozen, dev))
+        why = f'harbor exited {rc}' if rc else finished(j['job'], j['planned_trials'], jobs_dir)
+        if why:
+            print(f"{j['job']}: {why}; later jobs not started", file=sys.stderr)
+            return rc or 1
+    return 0
 
 
 if __name__ == '__main__':
