@@ -1,20 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Launcher icon monochrome layer (mt#5465). Themed-icon layer (Android 13+): the launcher tints this silhouette, so only its alpha matters.
      The Minsky mark, path data from assets/icon/minsky-icon.svg (512 viewport).
-     Sized for the adaptive-icon safe zone: on the 108dp canvas only the central
-     66dp circle is guaranteed visible. The mark's smallest enclosing circle is
-     r=224 around (256,246) in SVG units; scale 0.13393 makes that r=30dp,
-     centred at (54,54), so the mark is ~57dp tall with 3dp to spare. -->
+     Sized like other launcher glyphs: the mark's smallest enclosing circle,
+     r=224 around (256,246) in SVG units, becomes r=24dp centred at (54,54)
+     (scale 0.107143), so the mark is ~45dp tall, close to Android's 48dp logo
+     keyline and well inside the 66dp safe zone that every mask shape keeps.
+     (r=30dp was tried first and read as oversized next to neighbouring icons.) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group
-        android:scaleX="0.13393"
-        android:scaleY="0.13393"
-        android:translateX="19.714"
-        android:translateY="21.053">
+        android:scaleX="0.107143"
+        android:scaleY="0.107143"
+        android:translateX="26.571"
+        android:translateY="27.643">
         <path
             android:fillColor="#FFFFFFFF"
             android:fillType="evenOdd"
