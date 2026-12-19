@@ -15,6 +15,8 @@ function diffFor(path: string, ...added: string[]): string {
   ].join("\n");
 }
 
+const README_DIFF_HEADER = "diff --git a/README.md b/README.md";
+
 describe("isReaderFacingDocPath", () => {
   test("covers READMEs, DEPLOY.md files and docs/", () => {
     expect(isReaderFacingDocPath("README.md")).toBe(true);
@@ -54,7 +56,7 @@ describe("findAddedTaskIds", () => {
 
   test("ignores removed and context lines", () => {
     const diff = [
-      "diff --git a/README.md b/README.md",
+      README_DIFF_HEADER,
       "--- a/README.md",
       "+++ b/README.md",
       "@@ -3 +3 @@",
@@ -73,7 +75,7 @@ describe("findAddedTaskIds edge cases", () => {
 
   test("an added line that looks like a file header is content, not a header", () => {
     const diff = [
-      "diff --git a/README.md b/README.md",
+      README_DIFF_HEADER,
       "--- a/README.md",
       "+++ b/README.md",
       "@@ -1,0 +1,2 @@",
@@ -82,6 +84,26 @@ describe("findAddedTaskIds edge cases", () => {
     ].join("\n");
     const v = findAddedTaskIds(diff);
     expect(v).toEqual([{ filePath: "README.md", line: 2, ids: ["mt#9"] }]);
+  });
+});
+
+const CTX_DOC = "docs/context.md";
+
+describe("findAddedTaskIds with context lines", () => {
+  test("context lines between joined hunks advance the line number", () => {
+    // `diff.interHunkContext` makes git join nearby `-U0` hunks with context.
+    const diff = [
+      `diff --git a/${CTX_DOC} b/${CTX_DOC}`,
+      `--- a/${CTX_DOC}`,
+      `+++ b/${CTX_DOC}`,
+      "@@ -2,4 +2,5 @@",
+      "-old",
+      "+new",
+      " keep",
+      " keep",
+      "+see mt#7",
+    ].join("\n");
+    expect(findAddedTaskIds(diff).map((v) => v.line)).toEqual([5]);
   });
 });
 

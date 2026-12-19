@@ -30,7 +30,10 @@ import {
   isDeploySurfaceFile,
   isLocalAppDeploySurfaceFile,
 } from "../../packages/domain/src/deployment/deploy-surface";
-import { listServicesWithDeployConfig } from "../../packages/domain/src/deployment/service-resolver";
+import {
+  listDeployableServices,
+  listServicesWithDeployConfig,
+} from "../../packages/domain/src/deployment/service-resolver";
 
 // mt#5002: `findAffectedServices` and `listServicesWithDeployConfig` are re-exported
 // so the post-merge reminder can NAME the services a merge affects rather than
@@ -43,6 +46,7 @@ export {
   findAffectedServices,
   isDeploySurfaceFile,
   isLocalAppDeploySurfaceFile,
+  listDeployableServices,
   listServicesWithDeployConfig,
 };
 

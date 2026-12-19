@@ -17,6 +17,7 @@ export {
   type LocalDeploymentConfig,
   type LocalSelfRestart,
   type LocalTargetConfig,
+  type NotDeployedTargetConfig,
   type PlatformName,
   type RailwayDeploymentConfig,
   type RailwayTargetConfig,

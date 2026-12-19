@@ -357,6 +357,98 @@ to that entity's page. If the tray app is closed, macOS Launch Services
   cockpit-tray/scripts/verify-deeplink-hotstart.sh
   ```
 
+## Tray log
+
+The app's own diagnostics (supervisor decisions, watchdog alerts, deep-link recovery, hotkey and
+window failures) are appended to `~/.local/state/minsky/logs/tray.log`, beside the daemons' logs.
+The app is normally started by LaunchServices or as a Login Item, which give it `/dev/null` for
+stderr, so this file is the only place those lines exist. Under `bun run dev` they are also printed
+to the terminal.
+
+Read the recent lines:
+
+```bash
+tail -n 50 ~/.local/state/minsky/logs/tray.log | jq -r '"\(.ts) \(.level) \(.target): \(.msg)"'
+```
+
+Only what went wrong:
+
+```bash
+jq -r 'select(.level != "info") | "\(.ts) \(.level) \(.target): \(.msg)"' ~/.local/state/minsky/logs/tray.log
+```
+
+The restart history of one daemon:
+
+```bash
+jq -c 'select(.event != null and .daemon == "mcp")' ~/.local/state/minsky/logs/tray.log
+```
+
+### Format
+
+One JSON object per line. Every line has these fields:
+
+| Field    | Meaning                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------- |
+| `ts`     | Wall-clock time, UTC, RFC 3339 with milliseconds                                            |
+| `tsMs`   | The same instant as Unix epoch milliseconds                                                 |
+| `level`  | `info` (routine transition), `warn` (degraded, fallback, alert), `error` (something failed) |
+| `target` | The source module: `supervisor`, `deeplink`, `hotkey`, `menu`, …                            |
+| `msg`    | The diagnostic, for a person                                                                |
+
+Lifecycle records are lines with an `event` field and typed fields beside it. Code that reads the
+log should filter on `event` and read those fields, not match `msg`, which may be reworded.
+
+| `event`                   | Written when                                               | Fields                                                 |
+| ------------------------- | ---------------------------------------------------------- | ------------------------------------------------------ |
+| `daemon.exit`             | a supervised daemon process ended                          | `daemon`, `exitClass`, `exitCode`, `cause`, `operator` |
+| `daemon.spawn`            | the tray started a daemon process                          | `daemon`, `pid`, `cause`, `operator`                   |
+| `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`         |
+| `tray.start`              | the tray launched                                          | `pid`, `version`, `schema`                             |
+
+- `daemon` is `cockpit`, `mcp` or `reviewer`.
+- `exitClass` is the supervisor's classification of an exit it observed: `crash`, `clean-stop`,
+  `ceiling-kill`, `conflict` or `adopted-incumbent`. It is `stopped` when the tray stopped the
+  process itself.
+- `exitCode` is the process's exit code, or `null` when it died by signal or was not the tray's
+  child.
+- `cause` says why. On an exit: `unprompted`, `operator-restart`, `operator-stop`,
+  `source-change`, `watchdog-not-ready`, `stale-adoption`, `shutdown`. On a spawn: `boot`,
+  `operator-start`, `operator-restart`, `respawn`, `source-change`, `watchdog-not-ready`,
+  `stale-adoption`, `takeover`.
+- `operator` is `true` only when a tray-menu action is behind it. When a menu Start or Restart
+  finds an out-of-date daemon and replaces it, the exit is `cause: "stale-adoption"` with
+  `operator: true`, and the spawn carries the menu action as its cause.
+- A `daemon.exit` is written only for an exit the tray observed. For a process it spawned, that is
+  the process being reaped. For an adopted daemon it stopped, that is the port being released; if
+  the port stays held, a `warn` line says so and no exit is recorded.
+
+Example, a crash and its respawn:
+
+```json
+{"ts":"2026-12-19T22:30:54.123Z","tsMs":1797719454123,"level":"warn","target":"supervisor","msg":"mcp daemon exited: class crash, code 1, cause unprompted","event":"daemon.exit","daemon":"mcp","exitClass":"crash","exitCode":1,"cause":"unprompted","operator":false}
+{"ts":"2026-12-19T22:30:54.130Z","tsMs":1797719454130,"level":"info","target":"supervisor","msg":"mcp daemon spawned: pid 4242, cause respawn","event":"daemon.spawn","daemon":"mcp","pid":4242,"cause":"respawn","operator":false}
+```
+
+Limits of the record:
+
+- Quitting the tray signals an adopted daemon without waiting for it, so that exit is not recorded
+  (an `info` line notes the signal). Daemons the tray spawned are recorded with `cause: "shutdown"`.
+- A `takeover` spawn has no matching `daemon.exit`: the daemon that went away was adopted, so the
+  tray never held its process.
+- A daemon killed from outside the tray (for example `minsky cockpit restart`) is recorded as
+  `exitClass: "crash"`, `cause: "unprompted"`. The tray sees only a child that died with no exit
+  code and cannot tell who sent the signal.
+- Nothing is recorded while the tray is not running. A `tray.start` record marks where each run
+  begins.
+
+### Rotation
+
+At 5 MiB the file is renamed to `tray.log.1`, replacing the previous one, and a new `tray.log` is
+started. To read a full time window, read `tray.log.1` and then `tray.log`. A second tray process
+(a relaunch the single-instance guard turns away still writes its `tray.start` line) shares the
+file safely: every write (the check, any rotation and the append) runs under an advisory lock on
+`tray.log.lock`, and each writer reopens the file if another one rotated it.
+
 ## Testing
 
 Three tiers; standard Tauri WebDriver e2e does **not** apply (it is Windows/Linux-only

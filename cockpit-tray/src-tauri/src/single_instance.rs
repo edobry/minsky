@@ -75,7 +75,7 @@ pub(crate) fn plugin() -> tauri::plugin::TauriPlugin<Wry> {
 #[cfg_attr(debug_assertions, allow(dead_code))]
 fn on_second_launch(app: &AppHandle) {
     if should_front_on_second_launch(STARTED_AT.get().map(Instant::elapsed)) {
-        eprintln!("[cockpit-tray] refused a second instance; fronting the cockpit window");
+        tray_info!("refused a second instance; fronting the cockpit window");
         // NOT `menu::open_cockpit_window`, which builds the window inline: this
         // callback runs on a `tauri::async_runtime` task
         // (`tauri-plugin-single-instance-2.4.3/src/platform_impl/macos.rs:100-111`),
@@ -84,8 +84,8 @@ fn on_second_launch(app: &AppHandle) {
         // recovery loop, which is the deferral that fixed it.
         crate::deeplink::present_cockpit_window_no_link(app);
     } else {
-        eprintln!(
-            "[cockpit-tray] refused a second instance during startup (the login race) \
+        tray_info!(
+            "refused a second instance during startup (the login race) \
              -- leaving the tray menu-bar-only"
         );
     }
