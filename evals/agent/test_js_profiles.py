@@ -90,6 +90,21 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(p.assets, ['doc'])
         self.assertEqual(P.synced(p), ['src', 'test', 'packages/otest', 'doc'])
 
+    def test_tutanota_offline_inputs_are_mounted_read_only_and_ignored(self):
+        task_dir(self.root, TUTA, ['test/tests/ATest.ts'], ['src/a.ts', 'src/b.ts'])
+        p = P.resolve(TUTA, suite=self.root)
+        self.assertEqual(p.mounts, P.BUN_MOUNTS + js.TUTANOTA_MOUNTS)
+        self.assertEqual(p.env['ESBUILD_BINARY_PATH'], '/opt/esbuild')
+        ignored = (Path(__file__).resolve().parents[1]/'.gitignore').read_text().split()
+        for src, _ in js.TUTANOTA_MOUNTS:
+            self.assertTrue(src.startswith('pilot/dev/'))
+            self.assertTrue(src in ignored or src+'/' in ignored, src)
+
+    def test_tutanota_test_runs_only_requested_suites(self):
+        self.assertIn('Not a suite in test/tests/Suite.ts', js.TUTANOTA_TEST)
+        self.assertIn('entryPoints: ["tests/testInNode.ts"]', js.TUTANOTA_TEST)
+        self.assertNotIn('runTestBuild', js.TUTANOTA_TEST)   # TestBuilder's full build compiles natives online
+
     def test_tutanota_test_outside_roots(self):
         task_dir(self.root, TUTA, ['test/tests/ATest.ts', 'packages/tutanota-utils/test/UtilsTest.ts'], ['src/a.ts', 'src/b.ts'])
         with self.assertRaisesRegex(P.Unsupported, 'outside the synced roots'): P.resolve(TUTA, suite=self.root)

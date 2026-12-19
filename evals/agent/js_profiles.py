@@ -38,20 +38,77 @@ for f in "$@"; do rel="$rel ${f#$ws/}"; done
 cd "/app/$ws" && exec /app/node_modules/.bin/jest --runInBand --ci --silent --coverage=false --runTestsByPath $rel
 '''
 
-# test/test.js without its `tsc` step (`./dev check` owns the type check): rebuild the packages, which the grading
-# patch can modify, bundle the suite and run it in node. Prints otest's report and exits 1 on any failing test.
+# test/TestBuilder.js's node build, run on the requested suites only: rebuild the packages (the grading patch can
+# modify packages/otest), bundle test/tests/testInNode.ts with TestBuilder's esbuild settings plus one plugin that
+# drops every other test suite's import from Suite.ts in memory (the checkout is not edited), and run it under otest.
+# The full suite takes minutes under amd64 emulation and carries clock- and timing-dependent tests unrelated to any
+# one task, so a whole-suite run cannot show whether the requested suites pass. TestBuilder's tsc step is
+# `./dev check`'s job. Offline inputs, mounted read-only (agent/js_profiles.py MOUNTS, evals/hard51/README.md):
+# better-sqlite3 and keytar compiled once in the pinned image (seeded into the gitignored test/native-cache, where
+# TestBuilder's native plugins look first; without them they compile and need Node headers from the network), and
+# a linux-arm64 esbuild of the image's version (its amd64 binary crashes in the Go runtime under emulation).
 TUTANOTA_TEST = r'''
 cd /app/test || exit 2
+[ $# -gt 0 ] || { echo "Specify a test file" >&2; exit 2; }
+mkdir -p native-cache/node && cp -n /opt/minsky-native/*.node native-cache/node/ || exit 2
 exec node --enable-source-maps --input-type=module -e '
+import fs from "fs-extra"
+import path from "node:path"
+import { build as esbuild } from "esbuild"
+import { aliasPath } from "esbuild-plugin-alias-path"
+import watPlugin from "esbuild-plugin-wat"
+import * as env from "../buildSrc/env.js"
+import { getTutanotaAppVersion } from "../buildSrc/buildUtils.js"
+import { keytarNativePlugin, libDeps, preludeEnvPlugin, sqliteNativePlugin } from "../buildSrc/esbuildUtils.js"
 import { buildPackages } from "../buildSrc/packageBuilderFunctions.js"
-import { runTestBuild } from "./TestBuilder.js"
+
+const SUITE_IMPORT = /^\s*(?:await )?import\s*\(?"(\.\/[^"]+Test\.js)"\)?\s*$/
+const wanted = new Set(process.argv.slice(1).map((f) => "./" + path.relative("test/tests", f).replace(/\.ts$/, ".js")))
+const suite = await fs.readFile("tests/Suite.ts", "utf8")
+const listed = new Set(suite.split("\n").map((l) => l.match(SUITE_IMPORT)?.[1]).filter(Boolean))
+const unlisted = [...wanted].filter((w) => !listed.has(w))
+if (unlisted.length) { console.error("Not a suite in test/tests/Suite.ts: " + unlisted.join(", ")); process.exit(2) }
+const onlyRequested = {
+	name: "minsky-only-requested",
+	setup(build) {
+		build.onLoad({ filter: /[\\/]test[\\/]tests[\\/]Suite\.ts$/ }, async (args) => ({
+			loader: "ts",
+			contents: (await fs.readFile(args.path, "utf8")).split("\n")
+				.map((l) => { const m = l.match(SUITE_IMPORT); return m && !wanted.has(m[1]) ? "" : l }).join("\n"),
+		}))
+	},
+}
+
 await buildPackages("..")
-await runTestBuild({ fast: true })
+const localEnv = env.create({ staticUrl: "http://localhost:9000", version: getTutanotaAppVersion(), mode: "Test", dist: false })
+await fs.mkdir("build", { recursive: true })
+await fs.copyFile("../package.json", "build/package.json")
+await fs.copyFile("../packages/tutanota-crypto/lib/hashes/Argon2id/argon2.wasm", "build/argon2.wasm")
+await esbuild({
+	entryPoints: ["tests/testInNode.ts"], outdir: "./build", bundle: true, splitting: true, format: "esm",
+	sourcemap: "linked", target: "esnext", define: { NO_THREAD_ASSERTIONS: "true" },
+	external: ["electron", "xhr2", "better-sqlite3", "express", "server-destroy", "body-parser", "jsdom"],
+	platform: "node",
+	plugins: [
+		onlyRequested,
+		preludeEnvPlugin(localEnv),
+		libDeps(".."),
+		aliasPath({ alias: { testdouble: path.resolve("../node_modules/testdouble/dist/testdouble.js") } }),
+		sqliteNativePlugin({ environment: "node", dstPath: "../node_modules/better-sqlite3/build/Release/better_sqlite3.node",
+			platform: process.platform, nativeBindingPath: "../build/Release/better_sqlite3.node" }),
+		keytarNativePlugin({ environment: "node", dstPath: "./build/keytar.node", platform: process.platform }),
+		watPlugin({ loader: "file" }),
+	],
+})
 const { run } = await import("./build/testInNode.js")
 const result = await run({})
 process.exit(result.failingTests.length ? 1 : 0)
-'
+' "$@"
 '''
+
+
+# Read-only offline inputs for tutanota's test command, under pilot/dev/ (not committed; README says how to make them).
+TUTANOTA_MOUNTS = [['pilot/dev/tutanota-native','/opt/minsky-native'],['pilot/dev/esbuild-arm64','/opt/esbuild']]
 
 TOOLCHAINS = {
     'webclients': dict(
@@ -63,7 +120,7 @@ TOOLCHAINS = {
         lint=['/opt/bun','node_modules/eslint/bin/eslint.js'],
         test=['sh','-c',WEBCLIENTS_TEST,'jest'],
         runner='jest',
-        mounts=None,   # set by agent.profile: BUN_MOUNTS
+        mounts=[],   # agent.profile adds BUN_MOUNTS
         env={'CI':'true','NODE_ENV':'test'},
         compose=[],
         hook_typecheck=True,
@@ -80,8 +137,8 @@ TOOLCHAINS = {
         lint=['/opt/bun','node_modules/eslint/bin/eslint.js'],
         test=['sh','-c',TUTANOTA_TEST,'otest'],
         runner='otest',
-        mounts=None,
-        env={'CI':'true','TZ':'UTC','NODE_ENV':'test'},
+        mounts=TUTANOTA_MOUNTS,   # agent.profile adds BUN_MOUNTS
+        env={'CI':'true','TZ':'UTC','NODE_ENV':'test','ESBUILD_BINARY_PATH':'/opt/esbuild'},
         compose=[],
         hook_typecheck=True,
         control=['src/preflight-control.ts',"export const preflightValue: number = 'wrong';\n",'TS2322'],
