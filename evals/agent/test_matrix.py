@@ -10,6 +10,9 @@ EVALS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(EVALS/'pilot'))
 import matrix  # noqa: E402
 from agent import adapter, harness_preflight as hp  # noqa: E402
+from agent.capacity import Snapshot, CapacityError  # noqa: E402
+from agent import capacity as _capacity  # noqa: E402
+import functools  # noqa: E402
 
 ELEMENT = 'instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan'
 NODEBB = 'instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e'
@@ -61,20 +64,34 @@ def ok(_provider):
     return []
 
 
+# Docker memory for the tests: ROOMY fits every trial at the cap; MAC is the 16 GiB Mac of the mt#5445 OOM.
+ROOMY = Snapshot(total=64000, others=0, reserved=0, containers=0)
+MAC = Snapshot(total=16009, others=700, reserved=0, containers=5)
+
+
+def memory_of(*snaps):
+    """Docker memory as successive matrix.main reads see it; the last value repeats."""
+    seen = list(snaps)
+    def read():
+        return seen.pop(0) if len(seen) > 1 else seen[0]
+    return read
+
+
 @unittest.skipUnless(SUITE, 'needs the pinned suite checkout under evals/suite')
 class Matrix(unittest.TestCase):
     def setUp(self):
         self.fx = Fixtures(self)
         self.jobs = self.fx.tmp/'jobs'
 
-    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None):
+    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None, memory=None, host_lock=None):
         out = io.StringIO()
         launch = launch or Launches()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             name = f"{'' if '--source-only' in extra else 'dev-'}test-{uuid.uuid4().hex[:8]}"
             rc = matrix.main(['--provider', provider, *PLAN, '--job-name', name, *extra],
                              evidence=evidence or self.fx.evidence(), launch=launch, subscription=subscription,
-                             jobs_dir=self.jobs, out=self.fx.tmp/'matrix')
+                             jobs_dir=self.jobs, out=self.fx.tmp/'matrix', memory=memory or memory_of(ROOMY),
+                             host_lock=host_lock or functools.partial(_capacity.launch_lock, self.fx.tmp/'launch.lock', self.fx.tmp/'capacity.lock'))
         return rc, json.loads(out.getvalue()), launch
 
     def finish(self, launch, planned):
@@ -217,10 +234,83 @@ class Matrix(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             rc = matrix.main(['--provider', 'claude', '--models', 'm1', '--efforts', 'high', '--repeats', '1',
                               '--task', str(copy), '--job-name', 'dev-copy'], evidence=self.fx.evidence(),
-                             launch=Launches(), subscription=ok, jobs_dir=self.jobs, out=self.fx.tmp/'matrix')
+                             launch=Launches(), subscription=ok, jobs_dir=self.jobs, out=self.fx.tmp/'matrix',
+                             memory=memory_of(ROOMY))
         self.assertEqual(rc, 1)
         self.assertTrue(any('not the pinned suite directory' in r
                             for r in json.loads(out.getvalue())['preflight_blockers']['tasks'][NODEBB]))
+
+    def test_docker_memory_lowers_each_jobs_concurrency_and_keeps_the_trials(self):
+        """mt#5445: on the 16 GiB Mac, Element (5 GiB checks) runs 2 at once and NodeBB (4 GiB grading) 3."""
+        rc, out, launch = self.main('claude', memory=memory_of(MAC))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual((out['planned_trials'], out['harbor_trials']), (48, 48))
+        by_task = {tuple(j['tasks']): j for j in out['jobs']}
+        element, nodebb = by_task[(ELEMENT,)], by_task[(NODEBB,)]
+        self.assertEqual((element['n_concurrent_trials'], nodebb['n_concurrent_trials']), (2, 3))
+        self.assertEqual((element['memory']['trial_demand_mib'], nodebb['memory']['trial_demand_mib']), (6144, 4096))
+        self.assertEqual(element['memory']['reduced_because'], 'Docker memory')
+        self.assertEqual(out['concurrency']['effective'], {element['job']: 2, nodebb['job']: 3})
+        self.assertEqual(out['concurrency']['per_provider'], 4)
+        for j in (element, nodebb):
+            cfg = json.loads(Path(j['config']).read_text())
+            self.assertEqual({a['n_concurrent'] for a in cfg['agents']}, {j['n_concurrent_trials']})
+            self.assertEqual(cfg['n_concurrent_trials'], j['n_concurrent_trials'])
+        self.assertEqual(launch.calls, [])
+
+    def test_insufficient_or_unknown_docker_memory_refuses_before_any_session(self):
+        small = Snapshot(total=5000, others=700, reserved=0, containers=1)
+        busy = Snapshot(total=16009, others=700, reserved=3 * 5120, containers=8)
+        def down():
+            raise CapacityError('docker info failed: Cannot connect to the Docker daemon')
+        for memory, expect in ((memory_of(small), 'one trial needs 6144 MiB but only 3276 MiB is free'),
+                               (memory_of(busy), '15360 reserved by running memory-limited containers'),
+                               (down, 'Docker memory could not be assessed: docker info failed')):
+            for f in (self.fx.tmp/'matrix').glob('*.yaml'):
+                f.unlink()
+            rc, out, launch = self.main('codex', '--execute', memory=memory, launch=self.finish(Launches(), 24))
+            self.assertEqual(rc, 1)
+            self.assertTrue(any(expect in r for r in out['preflight_blockers']['global']), out['preflight_blockers'])
+            # Review finding: a refused job reports its real 0 and leaves no launchable config behind.
+            self.assertEqual(set(out['concurrency']['effective'].values()), {0})
+            self.assertEqual(out['concurrency']['combined'], 0)
+            self.assertTrue(all(j['config'] is None and j['n_concurrent_trials'] == 0 for j in out['jobs']), out['jobs'])
+            self.assertTrue(all(j['memory']['effective'] == 0 for j in out['jobs']), out['jobs'])
+            self.assertEqual(sorted((self.fx.tmp/'matrix').glob('*.yaml')), [])
+        # A refused run never reaches Harbor, so no client and no subscription session starts.
+        launch = Launches()
+        self.main('codex', '--execute', memory=memory_of(small), launch=launch)
+        self.assertEqual(launch.calls, [])
+
+    def test_docker_memory_is_rechecked_before_each_later_job(self):
+        # Reads: plan Element, plan NodeBB, then before launching each job.
+        tight = Snapshot(total=16009, others=700, reserved=2 * 4096, containers=7)  # one 4 GiB trial fits
+        launch = Launches()
+        rc, out, _ = self.main('claude', '--execute', memory=memory_of(ROOMY, ROOMY, ROOMY, tight),
+                               launch=self.finish(launch, 24))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual([c['config']['n_concurrent_trials'] for c in launch.calls], [4, 1])
+        self.assertEqual({a['n_concurrent'] for a in launch.calls[1]['config']['agents']}, {1})
+        launch = Launches()
+        full = Snapshot(total=16009, others=700, reserved=3 * 5120, containers=8)
+        rc, _, _ = self.main('claude', '--execute', memory=memory_of(ROOMY, ROOMY, ROOMY, full),
+                             launch=self.finish(launch, 24))
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(launch.calls), 1)  # the second job is refused, not overcommitted
+
+    def test_a_second_launcher_on_the_same_host_launches_nothing(self):
+        """Review finding (R2): two matrices seeing the same empty VM cannot both spend it."""
+        from agent import capacity
+        lock = self.fx.tmp/'launch.lock'
+        held = functools.partial(capacity.launch_lock, lock, self.fx.tmp/'capacity.lock')
+        launch = Launches()
+        with held():
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24), host_lock=held)
+        self.assertEqual(rc, 1)
+        self.assertEqual(launch.calls, [])
+        rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24), host_lock=held)
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(len(launch.calls), 2)
 
     def test_job_name_must_carry_the_execution_mode(self):
         for extra in (['--job-name', 'matrix-x'], ['--source-only', '--job-name', 'dev-x']):
@@ -253,7 +343,7 @@ if __name__ == '__main__':
 
 class OfflineVerification(unittest.TestCase):
     """agent/verify_matrix_launch.inspect over trial records shaped like Harbor's."""
-    def trial(self, root, name='t1', dev_rc=0, bridge_rc=0, reward=0.0, model='offline', log=None, tests=3):
+    def trial(self, root, name='t1', dev_rc=0, bridge_rc=0, reward=0.0, model='offline', log=None, tests=3, oom_kill=0, docker=True):
         from agent import verify_matrix_launch as v
         d = root/name
         (d/'agent').mkdir(parents=True); (d/'verifier').mkdir()
@@ -262,6 +352,10 @@ class OfflineVerification(unittest.TestCase):
             harbor_dev='1', task=NODEBB, model=model, effort=v.EFFORT, frozen_dir=True, development_prompt=True),
             dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]))))
         (d/'verifier/output.json').write_text(json.dumps(dict(tests=[{}]*tests)))
+        if docker:
+            mem = {} if oom_kill is None else dict(oom_kill=oom_kill, peak_bytes=3 << 30, limit_bytes=5 << 30)
+            (d/'agent/session.docker').write_text(json.dumps(dict(via='baseline', rc=0, memory=mem)) + '\n' +
+                                                  json.dumps(dict(via='cli', rc=0, memory=mem)) + '\n')
         (d/'verifier/test-stdout.txt').write_text(log if log is not None else 'Required tests: 9\nRequired tests that passed: 2\nRESULT: FAILED\n')
         return v
 
@@ -272,6 +366,7 @@ class OfflineVerification(unittest.TestCase):
 
     def test_failed_check_wrong_settings_or_bogus_grading_fail(self):
         cases = (dict(dev_rc=1), dict(bridge_rc=2), dict(model='haiku'), dict(reward=1.0), dict(tests=0),
+                 dict(oom_kill=1), dict(docker=False), dict(oom_kill=None),  # unreadable counters are not zero kills
                  dict(log='Required tests: 9\nRequired tests that passed: 9\nRESULT: PASSED\n'), dict(log=''))
         for case in cases:
             root = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, root)
