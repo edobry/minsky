@@ -416,6 +416,36 @@ cockpit:
   request via the standard loopback aliases is unaffected and keeps minting the cookie as before.
 - Per the precedence order above, environment variables override the config-file value.
 
+### Pairing the Android app
+
+`cockpit.androidApp` pairs this Cockpit with the Android app in `cockpit-android/`, which opens
+`minsky://` links on a phone. When both fields are set, the daemon serves
+`GET /.well-known/assetlinks.json` naming that app and its signing certificate. Chrome on the
+phone reads that file to decide whether the app may show the Cockpit full-screen; without a
+match it opens the page in a browser tab with its address bar showing.
+
+```yaml
+cockpit:
+  androidApp:
+    packageName: "dev.minsky.cockpit"
+    sha256CertFingerprints:
+      - "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5"
+```
+
+- `cockpit.androidApp.packageName` — the app's application id. Environment override:
+  `MINSKY_COCKPIT_ANDROID_PACKAGE`.
+- `cockpit.androidApp.sha256CertFingerprints` — SHA-256 fingerprints of the signing
+  certificate(s), colon-separated or bare hex. List more than one to pair a debug and a release
+  key at once. Environment override: `MINSKY_COCKPIT_ANDROID_CERT_SHA256` (comma-separated).
+- Unset, or only half set, the route answers 404. A half-set or malformed value also logs a
+  warning at startup naming what is wrong.
+- The route is served without authentication, including on the passkey-gated public
+  deployment: Chrome fetches it with no credentials. It reveals only the package name and
+  certificate fingerprint, both of which anyone holding the APK can already read.
+- Read once at startup, like the rest of this section. Restart the daemon after changing it.
+
+Building, signing and installing the app: `cockpit-android/README.md`.
+
 ## Deployment Configuration
 
 `deployment_status` / `deployment_wait-for-latest` / `deployment_logs` accept an optional

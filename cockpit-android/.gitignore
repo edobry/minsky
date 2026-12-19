@@ -1,0 +1,14 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+# Signing material never enters the repository.
+*.jks
+*.keystore
+signing.properties
+
+# The root .gitignore ignores `minsky` at any depth (the compiled CLI binary),
+# which would also swallow this app's `dev/minsky/` Java package directory.
+!minsky/
