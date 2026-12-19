@@ -79,6 +79,47 @@ const searchCommandParams = {
 } satisfies CommandParameterMap;
 
 /**
+ * Build the `git grep` command for `repo.search` (mt#5440).
+ *
+ * The joined string is run through a shell, so every caller-controlled value is
+ * wrapped with `safeShellQuote` UNCONDITIONALLY. Quoting the pattern only when
+ * it contained a space (the previous behaviour) left `a;b`, `a|b`, `$(...)` and
+ * `foo(` to the shell: the first three ran fragments of the pattern as
+ * commands, and the last was a shell syntax error instead of a search.
+ *
+ * Git cannot read either value as an option: the pattern is the argument of
+ * `-e`, and the path follows `--`.
+ *
+ * Pure and exported so the quoting is asserted without running git.
+ */
+export function buildRepoSearchArgs(params: {
+  workspaceRoot: string;
+  pattern: string;
+  ignoreCase?: boolean;
+  path?: string;
+}): string[] {
+  const args: string[] = [
+    "git",
+    "-C",
+    safeShellQuote(params.workspaceRoot),
+    "grep",
+    "-n",
+    "-e",
+    safeShellQuote(params.pattern),
+  ];
+
+  if (params.ignoreCase) {
+    args.push("-i");
+  }
+
+  if (params.path) {
+    args.push("--", safeShellQuote(params.path));
+  }
+
+  return args;
+}
+
+/**
  * Parameters for repo.list_directory
  */
 const listDirectoryCommandParams = {
@@ -160,22 +201,7 @@ export function registerRepoCommands(): void {
       const ignoreCase = (params.ignoreCase as boolean | undefined) ?? false;
       const searchPath = params.path as string | undefined;
 
-      const args: string[] = ["git", "-C", workspaceRoot, "grep", "-n", "-e"];
-
-      // Quote pattern if it contains spaces
-      if (pattern.includes(" ")) {
-        args.push(safeShellQuote(pattern));
-      } else {
-        args.push(pattern);
-      }
-
-      if (ignoreCase) {
-        args.push("-i");
-      }
-
-      if (searchPath) {
-        args.push("--", searchPath);
-      }
+      const args = buildRepoSearchArgs({ workspaceRoot, pattern, ignoreCase, path: searchPath });
 
       try {
         const { stdout } = await execAsync(args.join(" "));

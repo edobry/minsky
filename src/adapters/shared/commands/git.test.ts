@@ -1,5 +1,17 @@
 import { describe, test, expect } from "bun:test";
-import { buildGitLogArgs, buildGitPathHistoryProbeArgs, probeGitLogPathHistory } from "./git";
+import {
+  GIT_DIFF_REVISION_PARAMS,
+  GIT_LOG_REVISION_PARAMS,
+  assertNoOptionLikeRevision,
+  buildGitBlameArgs,
+  buildGitDiffArgs,
+  buildGitLogArgs,
+  buildGitPathHistoryProbeArgs,
+  buildGitSearchArgs,
+  findOptionLikeRevision,
+  probeGitLogPathHistory,
+} from "./git";
+import { ValidationError } from "@minsky/domain/errors/index";
 
 describe("buildGitLogArgs", () => {
   test("builds the default oneline command with a bounded limit", () => {
@@ -77,6 +89,231 @@ describe("buildGitLogArgs", () => {
     expect(args[1]).toBe("-C");
     // The fallback value is still shell-quoted, whatever it resolves to.
     expect(args[2]).toMatch(/^'.*'$/);
+  });
+});
+
+/**
+ * mt#5440. The joined command is run through a shell, so what these pin is that
+ * every caller-controlled value comes out as exactly one single-quoted token —
+ * including values with NO space in them, which is the shape that used to reach
+ * the shell bare.
+ */
+describe("buildGitSearchArgs (mt#5440)", () => {
+  const repo = "/tmp/work";
+
+  test("content: the pattern is the argument of -e, quoted", () => {
+    const cmd = buildGitSearchArgs({ repo, pattern: "foo" }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' grep -n -e 'foo'");
+  });
+
+  test("content: flags, ref and path keep their order", () => {
+    const cmd = buildGitSearchArgs({
+      repo,
+      pattern: "foo",
+      ignoreCase: true,
+      ref: "main",
+      path: "src",
+    }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' grep -i -n -e 'foo' 'main' -- 'src'");
+  });
+
+  test("commits: the pattern is attached to -S, quoted", () => {
+    const cmd = buildGitSearchArgs({ repo, pattern: "foo", type: "commits" }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' log -n 20 --oneline -S'foo'");
+  });
+
+  test("diff: the pattern is attached to -G, quoted", () => {
+    const cmd = buildGitSearchArgs({
+      repo,
+      pattern: "foo",
+      type: "diff",
+      limit: 5,
+      ignoreCase: true,
+      ref: "main",
+      path: "src",
+    }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' log -n 5 --oneline -p -i -G'foo' 'main' -- 'src'");
+  });
+
+  test.each(["content", "commits", "diff"] as const)(
+    "%s: a command substitution in the pattern stays inside the quotes",
+    (type) => {
+      const cmd = buildGitSearchArgs({ repo, pattern: "$(touch INJECTED)", type }).join(" ");
+
+      expect(cmd).toContain("'$(touch INJECTED)'");
+      // Outside single quotes the shell would run it. Strip the quoted token and
+      // nothing of the payload may remain.
+      expect(cmd.replace("'$(touch INJECTED)'", "")).not.toContain("touch");
+    }
+  );
+
+  test.each(["content", "commits", "diff"] as const)(
+    "%s: a single quote in the pattern cannot close the quoting",
+    (type) => {
+      const cmd = buildGitSearchArgs({ repo, pattern: "a';touch INJECTED;'", type }).join(" ");
+
+      // POSIX single-quote escaping: each embedded `'` becomes `'\''`.
+      expect(cmd).toContain("'a'\\'';touch INJECTED;'\\'''");
+    }
+  );
+
+  test("a pattern beginning with a dash is still an option ARGUMENT, never a flag", () => {
+    expect(buildGitSearchArgs({ repo, pattern: "--version" }).join(" ")).toContain(
+      "-e '--version'"
+    );
+    expect(buildGitSearchArgs({ repo, pattern: "--all", type: "commits" }).join(" ")).toContain(
+      "-S'--all'"
+    );
+  });
+
+  test("ref, path and repo with metacharacters are each one token", () => {
+    const cmd = buildGitSearchArgs({
+      repo: "/tmp/some dir;x",
+      pattern: "foo",
+      ref: "main;touch A",
+      path: "src;touch B",
+    }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/some dir;x' grep -n -e 'foo' 'main;touch A' -- 'src;touch B'");
+  });
+});
+
+describe("buildGitDiffArgs (mt#5440)", () => {
+  const repo = "/tmp/work";
+
+  test("no refs: plain diff of the working tree", () => {
+    expect(buildGitDiffArgs({ repo }).join(" ")).toBe("git -C '/tmp/work' diff");
+  });
+
+  test("a from..to range is ONE quoted token", () => {
+    const cmd = buildGitDiffArgs({ repo, from: "main", to: "HEAD", stat: true }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' diff --stat 'main..HEAD'");
+  });
+
+  test("from alone, name-only, with a path after --", () => {
+    const cmd = buildGitDiffArgs({ repo, from: "main", nameOnly: true, path: "src/a b.ts" }).join(
+      " "
+    );
+
+    expect(cmd).toBe("git -C '/tmp/work' diff --name-only 'main' -- 'src/a b.ts'");
+  });
+
+  test("a command separator in from or to cannot split the range", () => {
+    expect(buildGitDiffArgs({ repo, from: "main;touch INJECTED" }).join(" ")).toBe(
+      "git -C '/tmp/work' diff 'main;touch INJECTED'"
+    );
+    expect(buildGitDiffArgs({ repo, from: "main", to: "HEAD;touch INJECTED" }).join(" ")).toBe(
+      "git -C '/tmp/work' diff 'main..HEAD;touch INJECTED'"
+    );
+  });
+});
+
+describe("buildGitBlameArgs (mt#5440)", () => {
+  const repo = "/tmp/work";
+
+  test("the path always follows --, quoted", () => {
+    expect(buildGitBlameArgs({ repo, path: "src/a.ts" }).join(" ")).toBe(
+      "git -C '/tmp/work' blame -- 'src/a.ts'"
+    );
+  });
+
+  test("line range, then ref, then the path", () => {
+    const cmd = buildGitBlameArgs({
+      repo,
+      path: "src/a.ts",
+      ref: "main",
+      startLine: 3,
+      endLine: 9,
+    }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' blame -L 3,9 'main' -- 'src/a.ts'");
+  });
+
+  test("a start line alone blames that one line", () => {
+    expect(buildGitBlameArgs({ repo, path: "src/a.ts", startLine: 3 }).join(" ")).toContain(
+      "-L 3,3"
+    );
+  });
+
+  test("a path with a space and a command separator is one token", () => {
+    const cmd = buildGitBlameArgs({ repo, path: "src/a b;touch INJECTED.ts" }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' blame -- 'src/a b;touch INJECTED.ts'");
+  });
+
+  test("a line value that is not a number never reaches the shell as text", () => {
+    const cmd = buildGitBlameArgs({
+      repo,
+      path: "src/a.ts",
+      startLine: "1;touch INJECTED" as unknown as number,
+    }).join(" ");
+
+    expect(cmd).not.toContain("touch");
+    expect(cmd).toContain("-L NaN,NaN");
+  });
+});
+
+/**
+ * Quoting keeps a value in one argument; it does not stop git reading that
+ * argument as an option. These pin the second half.
+ */
+describe("option-shaped revisions (mt#5440)", () => {
+  /** `git diff` and `git log` both accept this flag, and it writes a file. */
+  const OUTPUT_FLAG = "--output=INJECTED";
+
+  test("an ordinary revision is not flagged", () => {
+    expect(findOptionLikeRevision({ ref: "main" }, GIT_LOG_REVISION_PARAMS)).toBeUndefined();
+    expect(
+      findOptionLikeRevision({ from: "HEAD~3", to: "origin/main" }, GIT_DIFF_REVISION_PARAMS)
+    ).toBeUndefined();
+  });
+
+  test("an absent or empty revision is not flagged", () => {
+    expect(findOptionLikeRevision({}, GIT_DIFF_REVISION_PARAMS)).toBeUndefined();
+    expect(findOptionLikeRevision({ from: "" }, GIT_DIFF_REVISION_PARAMS)).toBeUndefined();
+  });
+
+  test("a revision that git would read as --output is flagged, by name", () => {
+    expect(findOptionLikeRevision({ from: OUTPUT_FLAG }, GIT_DIFF_REVISION_PARAMS)).toEqual({
+      name: "from",
+      value: OUTPUT_FLAG,
+    });
+    expect(
+      findOptionLikeRevision({ from: "main", to: OUTPUT_FLAG }, GIT_DIFF_REVISION_PARAMS)
+    ).toEqual({ name: "to", value: OUTPUT_FLAG });
+  });
+
+  test("the case reproduced live: git.log ref --max-count=0", () => {
+    expect(findOptionLikeRevision({ ref: "--max-count=0" }, GIT_LOG_REVISION_PARAMS)).toEqual({
+      name: "ref",
+      value: "--max-count=0",
+    });
+  });
+
+  test("only the named parameters are checked: a pattern may begin with a dash", () => {
+    expect(
+      findOptionLikeRevision({ pattern: "--version", ref: "main" }, GIT_LOG_REVISION_PARAMS)
+    ).toBeUndefined();
+  });
+
+  test("the validate phase throws ValidationError naming the parameter", () => {
+    expect(() =>
+      assertNoOptionLikeRevision({ from: OUTPUT_FLAG }, GIT_DIFF_REVISION_PARAMS)
+    ).toThrow(ValidationError);
+    expect(() =>
+      assertNoOptionLikeRevision({ from: OUTPUT_FLAG }, GIT_DIFF_REVISION_PARAMS)
+    ).toThrow(/'from'/);
+  });
+
+  test("the validate phase passes an ordinary revision", () => {
+    expect(() =>
+      assertNoOptionLikeRevision({ from: "main", to: "HEAD" }, GIT_DIFF_REVISION_PARAMS)
+    ).not.toThrow();
   });
 });
 
