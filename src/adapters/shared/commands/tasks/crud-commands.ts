@@ -35,6 +35,7 @@ import { autoIndexTaskEmbedding } from "./auto-index-embedding";
 import { applyListCap } from "@minsky/domain/utils/list-pagination";
 import { summarizeReadScope, type ReadScopeSummary } from "@minsky/domain/project/read-scope";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
+import { loadEntityLinkBases, withEntityLink } from "../../entity-links";
 
 /** Shape of the blockingAsk field returned in tasks_list (JSON) and tasks_get. */
 export interface BlockingAskInfo {
@@ -301,9 +302,11 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
 
     const wantJson = params.json || ctx.format === "json";
     if (wantJson) {
+      // mt#5462: each task carries a web `link` when `mcp.entityLinks` is configured.
+      const linkBases = await loadEntityLinkBases();
       // For JSON output, enrich BLOCKED tasks with blockingAsk field and optionally attention rollup
       const enrichedTasks = tasks.map((t) => {
-        let enriched: Record<string, unknown> = { ...t };
+        let enriched: Record<string, unknown> = withEntityLink({ ...t }, "task", t.id, linkBases);
         if (t.status === "BLOCKED") {
           const blockingAsk = blockingAskMap.get(t.id);
           if (blockingAsk) enriched = { ...enriched, blockingAsk };
@@ -488,8 +491,15 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
         }
       }
 
-      // Build result with optional subtask info
-      const extras: Record<string, unknown> = { task };
+      // Build result with optional subtask info. mt#5462: the task carries a web
+      // `link` when `mcp.entityLinks` is configured; with nothing configured it is
+      // the same object as before.
+      const extras: Record<string, unknown> = {
+        task:
+          task && typeof task === "object"
+            ? withEntityLink(task, "task", validatedTaskId, await loadEntityLinkBases())
+            : task,
+      };
       if (subtaskSummary) {
         extras.subtasks = subtaskSummary;
       }

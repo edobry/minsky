@@ -146,6 +146,14 @@ export interface McpHealthPayload {
    */
   commit?: string;
   /**
+   * The id of the process answering. A `local` deploy target's
+   * `deployment_wait-for-latest` compares it with its own process id to tell
+   * that it is checking the very process it runs in, which cannot wait for its
+   * own restart. Emitted only by a listener bound to loopback
+   * ({@link buildRuntimeIdentity}); a hosted listener omits it.
+   */
+  pid?: number;
+  /**
    * Boot-time wiring sites that are not live (mt#5355): `pending` while waiting
    * for persistence to recover, `failed` (with `reason`) when activation threw
    * and will not be retried. Omitted when every site is `wired`, so a healthy
@@ -174,6 +182,48 @@ export interface McpHealthPayload {
 export interface McpRuntimeIdentity {
   commit: string | null;
   startedAt: string;
+  /**
+   * This process's id; see `McpHealthPayload.pid`. Set only for a listener
+   * bound to loopback; build the identity with {@link buildRuntimeIdentity}.
+   */
+  pid?: number;
+}
+
+/**
+ * Is `host` a loopback bind address, one only this machine can reach?
+ * Sibling of `isLoopbackHost` in `src/cockpit/auth.ts`, kept here so this
+ * module stays free of cockpit imports.
+ */
+export function isLoopbackBindHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "[::1]" ||
+    /^127(\.\d{1,3}){3}$/.test(normalized)
+  );
+}
+
+/**
+ * Build the boot-time identity the `/health` route reports.
+ *
+ * `pid` is included ONLY for a listener bound to loopback. A process id is of
+ * use to one reader, the local deploy adapter running in this same process,
+ * which compares it with its own. A hosted listener (any other bind address)
+ * has no such reader and no reason to tell the network its process id, so it
+ * omits the field.
+ */
+export function buildRuntimeIdentity(input: {
+  commit: string | null;
+  startedAt: string;
+  pid: number;
+  host: string;
+}): McpRuntimeIdentity {
+  return {
+    commit: input.commit,
+    startedAt: input.startedAt,
+    ...(isLoopbackBindHost(input.host) ? { pid: input.pid } : {}),
+  };
 }
 
 /** The response as the route will send it: a status code plus a body. */
@@ -287,6 +337,7 @@ export function buildMcpHealthResponse(
       ...(retryCounters ? { dbRetry: retryCounters } : {}),
       ...(identity ? { startedAt: identity.startedAt } : {}),
       ...(identity?.commit ? { commit: identity.commit } : {}),
+      ...(identity?.pid !== undefined ? { pid: identity.pid } : {}),
       ...(bootWiring && bootWiring.length > 0 ? { bootWiring: [...bootWiring] } : {}),
       ...(schema ? { schema } : {}),
     },

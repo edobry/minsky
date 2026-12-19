@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cockpit TWA (mt#5429). Incoming links: the custom minsky:// scheme ONLY.
+  There is deliberately no http/https VIEW filter - this app does not claim
+  web URLs (no Android App Links), so a Cockpit URL tapped elsewhere still
+  opens in the browser.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <queries>
+        <!-- Android 11+ package visibility: find a browser that can host a TWA. -->
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:label="@string/app_name"
+        android:manageSpaceActivity="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Cockpit">
+
+        <activity
+            android:name=".CockpitLauncherActivity"
+            android:exported="true">
+
+            <!-- Read by android-browser-helper; CockpitLauncherActivity overrides
+                 the URL it launches, but the default must still name the origin. -->
+            <meta-data
+                android:name="android.support.customtabs.trusted.DEFAULT_URL"
+                android:value="${cockpitOrigin}/" />
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="minsky" />
+            </intent-filter>
+        </activity>
+
+        <!-- Required by android-browser-helper's LauncherActivity (it resolves
+             this component on every launch and crashes without it). It backs
+             the system "Manage space" entry, opening the Cockpit's own site
+             settings in the browser. Not exported. -->
+        <activity
+            android:name="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
+            android:exported="false">
+            <meta-data
+                android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL"
+                android:value="${cockpitOrigin}/" />
+        </activity>
+    </application>
+</manifest>

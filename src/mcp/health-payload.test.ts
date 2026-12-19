@@ -22,6 +22,8 @@ import healthShapeFixtureJson from "../../contract/mcp-health-shape.json";
 import {
   buildMcpHealthResponse,
   MCP_HEALTH_SERVICE,
+  buildRuntimeIdentity,
+  isLoopbackBindHost,
   type McpRuntimeIdentity,
 } from "./health-payload";
 
@@ -29,6 +31,7 @@ import {
 const IDENTITY: McpRuntimeIdentity = {
   commit: "30a23ef217b986466c942a11543817d3be2e4f56",
   startedAt: "2026-08-22T00:50:00.000Z",
+  pid: 4242,
 };
 
 const SCHEMA_CURRENT: SchemaStatus = { state: "current", checkedAt: "2026-08-22T00:59:00.000Z" };
@@ -395,6 +398,18 @@ describe("MCP /health runtime identity (mt#5336)", () => {
     expect(body.startedAt).toBe(IDENTITY.startedAt);
   });
 
+  test("reports the process id when the identity carries one, and omits it otherwise", () => {
+    const withPid = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, IDENTITY)
+      .body as unknown as Record<string, unknown>;
+    expect(withPid.pid).toBe(4242);
+
+    const without = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, {
+      commit: IDENTITY.commit,
+      startedAt: IDENTITY.startedAt,
+    }).body as unknown as Record<string, unknown>;
+    expect("pid" in without).toBe(false);
+  });
+
   test("a caller that supplies no identity gets neither field", () => {
     const body = buildMcpHealthResponse(UNCONFIGURED, NOW).body as unknown as Record<
       string,
@@ -402,6 +417,47 @@ describe("MCP /health runtime identity (mt#5336)", () => {
     >;
     expect("commit" in body).toBe(false);
     expect("startedAt" in body).toBe(false);
+  });
+});
+
+describe("MCP /health process id is reported on a loopback listener only", () => {
+  const BOOT = { commit: IDENTITY.commit, startedAt: IDENTITY.startedAt, pid: 4242 };
+
+  test("a loopback bind address includes the pid in the identity and the body", () => {
+    for (const host of ["127.0.0.1", "localhost", "::1", "[::1]", "127.0.0.2", " LOCALHOST "]) {
+      const identity = buildRuntimeIdentity({ ...BOOT, host });
+      expect(identity.pid).toBe(4242);
+      const body = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, identity)
+        .body as unknown as Record<string, unknown>;
+      expect(body.pid).toBe(4242);
+    }
+  });
+
+  test("any other bind address omits it, from the identity and from the body", () => {
+    for (const host of [
+      "0.0.0.0",
+      "::",
+      "192.168.1.20",
+      "10.0.0.5",
+      "example.com",
+      "",
+      "1127.0.0.1",
+    ]) {
+      const identity = buildRuntimeIdentity({ ...BOOT, host });
+      expect("pid" in identity).toBe(false);
+      const body = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, identity)
+        .body as unknown as Record<string, unknown>;
+      expect("pid" in body).toBe(false);
+      // The fields deploy verification reads are unaffected by the bind address.
+      expect(body.startedAt).toBe(IDENTITY.startedAt);
+      expect(body.commit).toBe(IDENTITY.commit ?? "");
+    }
+  });
+
+  test("isLoopbackBindHost accepts loopback names and nothing that merely contains one", () => {
+    expect(isLoopbackBindHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackBindHost("127.0.0.1.example.com")).toBe(false);
+    expect(isLoopbackBindHost("localhost.example.com")).toBe(false);
   });
 });
 

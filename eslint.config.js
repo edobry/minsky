@@ -236,6 +236,10 @@ export default [
       // that `eslint .` would otherwise lint, blocking every commit (mt#2541). No
       // legitimate `target` source dir is tracked, so the broad glob is safe.
       "**/target/**",
+      // Gradle output for the Android app — its unit-test HTML report ships a
+      // report.js that `eslint .` would otherwise lint (gitignored, local only).
+      "cockpit-android/**/build/**",
+      "cockpit-android/.gradle/**",
       // The Harbor benchmark harness is a Python project; its one Bun report script
       // (evals/pilot/summary.ts) is not part of Minsky's TypeScript build.
       "evals/**",

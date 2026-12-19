@@ -37,7 +37,11 @@ import {
   type ReadinessProbe,
   type ReadinessResult,
 } from "@minsky/domain/persistence/readiness-probe";
-import { buildMcpHealthResponse, type McpRuntimeIdentity } from "../../mcp/health-payload";
+import {
+  buildMcpHealthResponse,
+  buildRuntimeIdentity,
+  type McpRuntimeIdentity,
+} from "../../mcp/health-payload";
 import { createDaemonSchemaMonitor } from "../../mcp/schema-status-wiring";
 import { defaultLoadedBuildCommitDeps, resolveLoadedBuildCommit } from "../../mcp/source-freshness";
 import { resolveDeeplinkBridge } from "../../mcp/deeplink-bridge";
@@ -752,11 +756,14 @@ async function startHttpServer(
   // `commit` is the LOADED build's commit (the launcher's build stamp for a
   // bundle), never just the checkout's HEAD, which can name a merge a stale
   // bundle does not contain. Unknown is omitted, not guessed.
-  const runtimeIdentity: McpRuntimeIdentity = {
+  const runtimeIdentity: McpRuntimeIdentity = buildRuntimeIdentity({
     commit: resolveLoadedBuildCommit(import.meta.dir, defaultLoadedBuildCommitDeps),
     // `timeOrigin` is the process start in epoch ms, not this route's registration.
     startedAt: new Date(performance.timeOrigin).toISOString(),
-  };
+    // Reported on a loopback listener only; a hosted one omits it.
+    pid: process.pid,
+    host: options.host,
+  });
 
   app.get("/health", async (_req, res) => {
     // `container.get()` is synchronous by design: `AppServices["persistence"]`

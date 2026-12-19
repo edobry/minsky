@@ -47,6 +47,22 @@ export const GUARD_EVENTS_INGEST_OVERRIDE_ENV = "MINSKY_SKIP_GUARD_EVENTS_INGEST
 export const HOOK_LOG_FILENAME = "guard-events-ingest-hook-log.jsonl";
 export const INGEST_TIMEOUT_MS = 20_000;
 
+/**
+ * What this hook passes to the `minsky` binary.
+ *
+ * The CLI gives each command CATEGORY one top-level command and nests the
+ * dotted id under it, so the command with id `guard-events.ingest` (category
+ * OBSERVABILITY) is reached as `minsky observability guard-events ingest`.
+ * `minsky guard-events ingest` names nothing: until this constant existed the
+ * hook spawned exactly that, and every run exited 1 with `unknown command
+ * 'guard-events'`.
+ *
+ * `session-end-cli-argv.test.ts` resolves this against the CLI's command tree
+ * and fails if it stops naming `guard-events.ingest`, so a later rename or
+ * re-categorisation cannot break the hook without a test saying so.
+ */
+export const GUARD_EVENTS_INGEST_ARGS = ["observability", "guard-events", "ingest"] as const;
+
 export type CommandResult = ExecResult;
 
 export interface IngestDeps {
@@ -87,7 +103,7 @@ export function runGuardEventsIngestOnSessionEnd(
 
   let ingest: CommandResult;
   try {
-    ingest = deps.runCommand([deps.minskyBin, "guard-events", "ingest"], {
+    ingest = deps.runCommand([deps.minskyBin, ...GUARD_EVENTS_INGEST_ARGS], {
       timeoutMs: INGEST_TIMEOUT_MS,
     });
   } catch (err) {

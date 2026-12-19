@@ -6,7 +6,9 @@
  * from TWO invocation paths that share this exact command:
  *
  *  - The SessionEnd hook (`.minsky/hooks/guard-events-ingest-on-session-end.ts`)
- *    spawns `minsky guard-events ingest` as a LATENCY optimization.
+ *    spawns `minsky observability guard-events ingest` as a LATENCY
+ *    optimization. (The CLI nests a command under its category, so there is
+ *    no top-level `minsky guard-events`.)
  *  - The cockpit daemon sweeper (`startGuardEventsSweepBackstop`,
  *    `src/cockpit/sweepers.ts`) calls the same underlying
  *    `runGuardEventsIngestSweep` on a periodic cadence — THE CORRECTNESS
