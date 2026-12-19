@@ -93,10 +93,14 @@ export async function resolveReviewerHealthUrl(
  */
 export async function resolveReviewerRemedy(
   env: NodeJS.ProcessEnv = process.env,
-  declared: () => Promise<{ remedy: string }> = () => resolveDeclaredTarget("reviewer")
+  declared: () => Promise<{ remedy: string; healthUrl: string | null }> = () =>
+    resolveDeclaredTarget("reviewer")
 ): Promise<string> {
   if (env.MINSKY_REVIEWER_HEALTH_URL) return GENERIC_REMEDY;
-  return (await declared()).remedy;
+  const target = await declared();
+  // No declared healthUrl means the probe fell back to the Railway constant, so
+  // the declared platform's advice would point at a service that was not probed.
+  return target.healthUrl ? target.remedy : GENERIC_REMEDY;
 }
 
 /** Probe request timeout. */

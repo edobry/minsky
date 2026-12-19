@@ -31,6 +31,8 @@ import {
 import type { WidgetContext } from "../types";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 
+const DAEMON_REMEDY = "Restart the local daemon: tray.";
+
 // ---------------------------------------------------------------------------
 // Test doubles
 // ---------------------------------------------------------------------------
@@ -306,11 +308,19 @@ describe("createReviewerBotStatusWidget — A1 remedy follows the declared platf
   });
 
   test("an endpoint override gets the generic remedy, never the declared platform's", async () => {
-    const declared = async () => ({ remedy: "Restart the local daemon: tray." });
-    expect(await resolveReviewerRemedy({}, declared)).toBe("Restart the local daemon: tray.");
+    const declared = async () => ({
+      remedy: DAEMON_REMEDY,
+      healthUrl: "http://127.0.0.1:1/health",
+    });
+    expect(await resolveReviewerRemedy({}, declared)).toBe(DAEMON_REMEDY);
     expect(
       await resolveReviewerRemedy({ MINSKY_REVIEWER_HEALTH_URL: "https://other/health" }, declared)
     ).toBe("Check the service's logs.");
+  });
+
+  test("a probe that fell back from an undeclared healthUrl gets the generic remedy", async () => {
+    const noUrl = async () => ({ remedy: DAEMON_REMEDY, healthUrl: null });
+    expect(await resolveReviewerRemedy({}, noUrl)).toBe("Check the service's logs.");
   });
 
   test("is null while the service is healthy", async () => {
