@@ -15,8 +15,8 @@ cd evals/feasibility/vercel
 bun install --frozen-lockfile --ignore-scripts      # adapters, pinned in bun.lock (490 MB)
 bun stage.ts                                        # CLIs the adapters' recipes pin (690 MB, the only network step)
                                                     # install scripts then run with Bun, confined: no network, no home, no credential CLI
-bun run probe --write-summary                       # 206 checks; rewrites summary.json
-bun run test                                        # 13 regression tests, including the whole probe
+bun run probe --write-summary                       # 213 checks, exits non-zero on any failure; rewrites summary.json
+bun run test                                        # 12 unit tests, then the whole probe
 ```
 
 Pinned versions:
@@ -24,14 +24,14 @@ Pinned versions:
 - `@ai-sdk/harness`, `@ai-sdk/harness-claude-code` and `@ai-sdk/harness-codex`: 2.0.8 each (Apache-2.0).
 - `@anthropic-ai/claude-code` 2.1.319 and `@openai/codex` 0.172.0. These are the exact versions the adapters' bootstrap recipes install. `stage.ts` reads them from the adapters' source rather than restating them.
 
-The latest run passed 206 of 206 checks in 84 s of wall time. About 45 s of that is a deliberate 1.5 s cleanup re-check after each of the 30 contained auth processes, each of which itself took about 0.2–2.4 s. `/usr/bin/time -l` reported a maximum resident set of 0.76–1.09 GB across two runs; the probe process's own peak, as recorded in the summary, was about 1.0 GB.
+The latest run passed 213 of 213 checks in 84 s of wall time. About 45 s of that is a deliberate 1.5 s cleanup re-check after each of the 30 contained auth processes, each of which itself took about 0.2–2.4 s. `/usr/bin/time -l` reported a maximum resident set of 0.76–1.09 GB across two runs; the probe process's own peak, as recorded in the summary, was about 1.0 GB.
 
 | Trial | Native tool calls (canonical kind) | Turn | Total | Sandbox disk |
 | --- | --- | --- | --- | --- |
-| Claude Code, node-package | Bash(shell) → Read(readFile) → Edit(editFile) → Bash(shell) | 709 ms | 1.7 s | 1.2 MB |
-| Claude Code, python-src | same | 605 ms | 1.9 s | 1.9 MB |
-| Codex, node-package | shell → apply_patch(patchFiles) → shell | 573 ms | 1.7 s | 2.7 MB |
-| Codex, python-src | same | 621 ms | 2.1 s | 3.4 MB |
+| Claude Code, node-package | Bash(shell) → Read(readFile) → Edit(editFile) → Bash(shell) | 497 ms | 1.4 s | 1.2 MB |
+| Claude Code, python-src | same | 528 ms | 1.7 s | 1.9 MB |
+| Codex, node-package | shell → apply_patch(patchFiles) → shell | 516 ms | 1.6 s | 2.7 MB |
+| Codex, python-src | same | 620 ms | 2.0 s | 3.4 MB |
 
 The CLIs themselves are not copied per trial. The sandbox's offline `npm` links the staged install, so a turn includes the CLI's startup but no install.
 
@@ -92,7 +92,7 @@ Legend: **M** measured in this probe; **S** simulated (named stand-in above); **
 | Containment | M | M | The host-side file API (`readFile`, `writeFile`, `stat`, `listDirectory`) resolves symlinks and refuses any that lead out of the root, including links a sandboxed command created. Deleting a link removes the link, not its target. The following were all refused:<br>• loopback to any other port and a direct IP connection (both `EPERM`)<br>• HTTPS through the proxy (`403` on CONNECT)<br>• reads of the grader, the checkout, `~/.claude`, `~/.codex/auth.json` and `~/Library/Keychains`<br>• exec of `/usr/bin/security`<br>• writes outside the root |
 | Original tool behaviour | M | M | **Claude Code:** its own Bash, Read and Edit ran.<br>**Codex:** its shell turned an `apply_patch` heredoc into a native patch item.<br>The public tests failed before the edit and passed after it, from inside the turn. |
 | Secret exposure | M | M | The CLI sent only an `aisdkhc_…` placeholder, and the proxy swapped in the key. The synthetic key never appeared in the sandbox's environment, its files, or any request leaving the sandbox. After `destroy`, the placeholder buys nothing (401). |
-| Cleanup | M | M | The root was removed, no process was left whose executable is under the root, and no live handles remained. Each auth case's root was still absent 1.5 s after removal. The sandbox gives every command its own process group and kills each group on `destroy`, even if the shell that started it has already exited. In an earlier run that killed only each command's shell, Codex's app-server outlived it and recreated 27 case roots. A regression test confirms that a background child of an exited shell dies on `destroy`. |
+| Cleanup | M | M | The root was removed, no process was left whose executable is under the root, and no live handles remained. Each auth case's root was still absent 1.5 s after removal. The sandbox gives every command its own process group and kills each group on `destroy`, even if the shell that started it has already exited. In an earlier run that killed only each command's shell, Codex's app-server outlived it and recreated 27 case roots. A unit test confirms that a background child of an exited shell dies on `destroy`. |
 | Fresh grading | M | M | The patch was taken from `git diff` in the sandbox. It was then applied to a pristine copy, with the private grader uploaded only afterwards. Patched copies scored 1 and unpatched copies scored 0. |
 | Stock isolation | M | M | Project hooks placed in the work dir did not run. The sandbox `HOME` is empty. With no `mcpServers` configured, no MCP was offered. |
 | Minsky hooks | U | U | **Claude Code:** runs with `settingSources: []`, and `trustPolicy.workDirHarnessSettings` is refused. Only the adapter's own Pre- and PostToolUse hooks run.<br>**Codex:** started with `features.hooks=false`, and the same trust flag is refused. |
@@ -168,6 +168,8 @@ Results:
 - **`trial.ts`:** fixture trials, fresh grading and containment checks.
 - **`auth.ts` / `auth-case.ts`:** contained auth and capability cases.
 - **`probe.ts`:** runs everything and holds the expectations.
-- **`probe.test.ts`:** regression tests.
+- **`fixture.ts`:** fixture discovery, the scripted edit and summary sanitization, with no adapter imports.
+- **`platform.ts`:** the macOS-only refusals measured as probe checks: a write outside the root under the trial profile, and the staging profile's refusals of home reads, outside writes, `security` and network.
+- **`unit.test.ts`:** 12 platform-independent unit tests.
 
-`evals/` is outside the repository's lint, format, typecheck and CI scope. Run `bun run test` here, and typecheck with the repository's `tsgo -p tsconfig.json`.
+`unit.test.ts` runs in the repository's CI (`bun run test:evals-vercel` from the repo root, on Linux). It imports only Node builtins and type-only adapter imports, because CI never installs this directory's own dependency tree. Its commands run without `sandbox-exec`, so it tests the sandbox's logic (path resolution, environment, process tracking, revocation, the proxy's matching, fixture discovery, and the check logic in `platform.ts`). The kernel profile's actual refusals need macOS, so they are probe checks instead, as are the trials and auth cases. Run `bun run test` here on macOS for both. `evals/` stays outside the repository's lint, format and typecheck scope; typecheck with the repository's `tsgo -p tsconfig.json`.

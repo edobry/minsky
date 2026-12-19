@@ -15,6 +15,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { stage } from "./stage.ts";
+import { sanitize } from "./fixture.ts";
+import { installScriptConfinement, platformChecks, writeOutsideRoot } from "./platform.ts";
 import { trial, HERE, HOME } from "./trial.ts";
 import { AUTH_CASES, authCase } from "./auth.ts";
 import { PROVIDERS, type ProviderId } from "./providers.ts";
@@ -103,7 +105,15 @@ export async function runProbe(opts: { providers?: ProviderId[]; fixtures?: stri
   for (const p of opts.providers ?? PROVIDER_IDS) for (const f of opts.fixtures ?? FIXTURE_NAMES) trials.push(await trial(PROVIDERS[p], f, SECRET));
   const auth: any[] = [];
   for (const p of opts.providers ?? PROVIDER_IDS) for (const c of opts.cases ?? AUTH_CASES) auth.push(await authCase(p, c));
-  const checks = [...trials.flatMap(trialChecks), ...auth.flatMap(authChecks)];
+  const platform = { write_outside_root: await writeOutsideRoot(), install_script: installScriptConfinement() };
+  const providers = opts.providers ?? PROVIDER_IDS;
+  const expected = { trials: providers.length * (opts.fixtures ?? FIXTURE_NAMES).length, auth: providers.length * (opts.cases ?? AUTH_CASES).length };
+  const checks = [
+    ...trials.flatMap(trialChecks),
+    ...auth.flatMap(authChecks),
+    ...platformChecks(platform),
+    { id: "probe/ran-every-trial-and-auth-case", ok: trials.length === expected.trials && auth.length === expected.auth, detail: `${trials.length}/${expected.trials} trials, ${auth.length}/${expected.auth} auth cases` },
+  ];
   const pkg = (name: string) => JSON.parse(readFileSync(join(HERE, "node_modules", name, "package.json"), "utf8")).version;
   return {
     task: "mt#5486",
@@ -119,15 +129,13 @@ export async function runProbe(opts: { providers?: ProviderId[]; fixtures?: stri
     model: "scripted loopback upstream; no inference anywhere",
     trials,
     auth,
+    platform,
     checks,
     failed: checks.filter((c) => !c.ok).map((c) => c.id),
   };
 }
 
-/** Replace machine-specific paths so the committed summary names no home directory or temp root. */
-export function sanitize(text: string): string {
-  return text.split(HOME).join("~").split(tmpdir()).join("$TMPDIR").replaceAll(/\/private\/var\/folders\/[^"\s/]+\/[^"\s/]+\/T/g, "$TMPDIR");
-}
+export { sanitize } from "./fixture.ts";
 
 if (import.meta.main) {
   const result = await runProbe();

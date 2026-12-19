@@ -413,12 +413,10 @@ describe("the shipped allowlist", () => {
   test("every permanent entry names the condition that keeps it out", () => {
     // A permanent exclusion is only auditable if the reader can check it. Each
     // one cites the workflow guard or trigger responsible, so a future change
-    // to that guard is visibly a change to this entry's premise. A file no
-    // suite walks at all cites the runner's `ROOTS` list instead: widening
-    // `ROOTS` to reach it is the same visible premise change (mt#5486).
+    // to that guard is visibly a change to this entry's premise.
     for (const entry of REACHABILITY_ALLOWLIST) {
       if (entry.tracking === undefined) {
-        expect(entry.reason).toMatch(/github\.event_name|needs\.check-secrets|`ROOTS` entry/);
+        expect(entry.reason).toMatch(/github\.event_name|needs\.check-secrets/);
       }
     }
   });

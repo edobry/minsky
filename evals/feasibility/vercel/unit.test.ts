@@ -1,19 +1,35 @@
 /**
- * Regression tests for the mt#5486 probe. Run from evals/feasibility/vercel after `bun stage.ts`:
- *   bun test --preload ./keychain-stub.ts --timeout=600000 ./probe.test.ts
- * The unit tests need nothing staged; the end-to-end test runs the whole probe (~35 s).
+ * Platform-independent regression tests for the mt#5486 probe. These run in the repository's CI
+ * (`bun run test:evals-vercel` from the repo root) on Linux, with no adapter packages installed:
+ * every module imported here uses Node builtins only, or type-only imports of the adapters.
+ *
+ * Commands run with `inheritContainment`, so they do not need macOS `sandbox-exec`. What these
+ * tests check is the sandbox's own logic: path resolution, the environment it builds, process
+ * tracking, revocation, the proxy's matching and fixture discovery. The kernel profile's actual
+ * refusals are macOS-only and are measured by the probe itself (platform.ts and the trials).
+ *
+ * Run locally: bun test --preload ./keychain-stub.ts ./unit.test.ts
  */
 import { afterAll, describe, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { execFile } from "node:child_process";
+import { FIXTURES, buildImage, discover, sanitize, scriptedEdit } from "./fixture.ts";
+import { platformChecks } from "./platform.ts";
 import { LocalNetworkSandbox, profile } from "./sandbox.ts";
 import { installProfile } from "./stage.ts";
 import { Upstream } from "./upstream.ts";
-import { FIXTURES, buildImage, discover, scriptedEdit } from "./trial.ts";
-import { authChecks, runProbe, sanitize, trialChecks } from "./probe.ts";
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 describe("keychain stub", () => {
   test("refuses /usr/bin/security before it runs, and passes other commands through", async () => {
@@ -27,7 +43,7 @@ describe("keychain stub", () => {
 
 describe("local sandbox", () => {
   const root = mkdtempSync(join(tmpdir(), "mt5486-unit-"));
-  const sb = new LocalNetworkSandbox({ root, upstreamPort: 9, staged: {}, proxyEnv: false });
+  const sb = new LocalNetworkSandbox({ root, upstreamPort: 9, staged: {}, proxyEnv: false, inheritContainment: true });
   // Filtered runs skip the destroy test, so ROOT is always removed here as well.
   afterAll(async () => {
     await sb.stop();
@@ -45,20 +61,6 @@ describe("local sandbox", () => {
     const r = await sb.run({ command: "env" });
     expect(r.stdout).not.toContain("MT5486_HOST_ONLY");
     expect(r.stdout).toContain(`HOME=${sb.home}`);
-  });
-
-  test("writes outside ROOT are denied by the profile", async () => {
-    const target = join(tmpdir(), `mt5486-unit-escape-${process.pid}`);
-    const r = await sb.run({ command: `echo x > ${target}` });
-    expect(r.exitCode).not.toBe(0);
-    expect(r.stderr).toMatch(/not permitted/i);
-  });
-
-  test("profile orders private denies before the staged allow", () => {
-    const sbp = profile({ root: "/r", port: 1, readable: ["/r", "/checkout/stage"], privatePaths: ["/checkout"] });
-    expect(sbp.indexOf('(deny file-read-data (subpath "/checkout"))')).toBeLessThan(sbp.indexOf('(allow file-read-data (subpath "/r")'));
-    expect(sbp).toContain('(deny process-exec (literal "/usr/bin/security"))');
-    expect(sbp).not.toContain("network-bind");
   });
 
   test("host-side file API refuses symlinks a sandboxed command left pointing outside ROOT", async () => {
@@ -88,14 +90,6 @@ describe("local sandbox", () => {
     const r = await sb.run({ command: "sleep 120 >/dev/null 2>&1 & echo $!" });
     const child = Number(r.stdout.trim());
     expect(child).toBeGreaterThan(1);
-    const alive = (pid: number) => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
     expect(alive(child)).toBe(true); // the shell is gone, the child is not
     expect(sb.liveCount()).toBe(1);
     await sb.stop();
@@ -107,43 +101,36 @@ describe("local sandbox", () => {
     await sb.addRequestTransformations([{ match: { host: "127.0.0.1" }, transform: { headers: { "x-api-key": "k" } } }]);
     await sb.destroy();
     expect(sb.transformations).toHaveLength(0);
-    rmSync(root, { recursive: true, force: true });
   });
 });
 
-describe("staging", () => {
-  test("a package install script runs with no network, no home, no credential CLI and no writes outside its directory", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mt5486-stage-"));
-    const script = join(dir, "install.js");
-    writeFileSync(
-      script,
-      `const fs = require("node:fs"); const cp = require("node:child_process"); const net = require("node:net");
-const out = {};
-const tryIt = (k, f) => { try { f(); out[k] = "allowed"; } catch (e) { out[k] = e.code || "denied"; } };
-tryIt("read_home", () => fs.readFileSync(${JSON.stringify(join(import.meta.dir, "README.md"))}));
-tryIt("write_outside", () => fs.writeFileSync(${JSON.stringify(join(tmpdir(), "mt5486-stage-escape"))}, "x"));
-tryIt("exec_security", () => cp.execFileSync("/usr/bin/security", ["-h"], { stdio: "ignore" }));
-tryIt("write_inside", () => fs.writeFileSync(${JSON.stringify(join(dir, "ok.txt"))}, "x"));
-const s = net.connect(443, "1.1.1.1");
-s.on("connect", () => { out.network = "allowed"; done(); });
-s.on("error", (e) => { out.network = e.code || "denied"; done(); });
-function done() { console.log(JSON.stringify(out)); process.exit(0); }`
-    );
+describe("sandbox profiles", () => {
+  test("the trial profile orders private denies before the staged allow", () => {
+    const sbp = profile({ root: "/r", port: 1, readable: ["/r", "/checkout/stage"], privatePaths: ["/checkout"] });
+    expect(sbp.indexOf('(deny file-read-data (subpath "/checkout"))')).toBeLessThan(sbp.indexOf('(allow file-read-data (subpath "/r")'));
+    expect(sbp).toContain('(deny process-exec (literal "/usr/bin/security"))');
+    expect(sbp).not.toContain("network-bind");
+  });
+
+  test("the staging profile allows no network at all and confines writes to the package directory", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mt5486-stage-profile-"));
     try {
-      const p = Bun.spawnSync(["/usr/bin/sandbox-exec", "-p", installProfile(dir), process.execPath, script], {
-        cwd: dir,
-        env: { PATH: "/usr/bin:/bin", HOME: join(dir, ".home"), TMPDIR: join(dir, ".tmp") },
-      });
-      const out = JSON.parse(p.stdout.toString().trim());
-      expect(out.read_home).not.toBe("allowed");
-      expect(out.write_outside).not.toBe("allowed");
-      expect(out.exec_security).not.toBe("allowed");
-      expect(out.network).not.toBe("allowed");
-      expect(out.write_inside).toBe("allowed"); // the script can still do its job
+      const sbp = installProfile(dir);
+      expect(sbp).toContain("(deny network*)");
+      expect(sbp).not.toContain("allow network");
+      expect(sbp).toContain(`(deny file-write* (require-not (require-any (subpath "${realpathSync(dir)}") (subpath "/dev"))))`);
+      expect(sbp).toContain('(deny process-exec (literal "/usr/bin/security"))');
     } finally {
       rmSync(dir, { recursive: true, force: true });
-      rmSync(join(tmpdir(), "mt5486-stage-escape"), { force: true });
     }
+  });
+
+  test("platform checks pass only when every refusal was observed", () => {
+    const refused = { write_outside_root: { exitCode: 1, stderr: "sh: /x: Operation not permitted" }, install_script: { read_home: "EPERM", write_outside: "EPERM", exec_security: "EPERM", network: "EPERM", write_inside: "allowed" } };
+    expect(platformChecks(refused).every((c) => c.ok)).toBe(true);
+    const leaked = { ...refused, install_script: { ...refused.install_script, network: "allowed" } };
+    expect(platformChecks(leaked).filter((c) => !c.ok).map((c) => c.id)).toEqual(["platform/install-script-refused-network"]);
+    expect(platformChecks({ ...refused, install_script: {} }).filter((c) => !c.ok)).toHaveLength(5);
   });
 });
 
@@ -165,25 +152,18 @@ describe("fixtures", () => {
   test("discovers both layouts from repository metadata only", () => {
     for (const [name, layout] of [["node-package", "node-package"], ["python-src", "python-unittest"]] as const) {
       const root = mkdtempSync(join(tmpdir(), "mt5486-fx-"));
-      buildImage(join(FIXTURES, name), root);
-      expect(discover(join(root, "app")).layout).toBe(layout);
-      const e = scriptedEdit(join(FIXTURES, name), join(root, "app"));
-      expect(e.oldLine).not.toBe(e.newLine);
-      rmSync(root, { recursive: true, force: true });
+      try {
+        buildImage(join(FIXTURES, name), root);
+        expect(discover(join(root, "app")).layout).toBe(layout);
+        const e = scriptedEdit(join(FIXTURES, name), join(root, "app"));
+        expect(e.oldLine).not.toBe(e.newLine);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 
   test("sanitize removes the home directory", () => {
     expect(sanitize(`${process.env.HOME}/x`)).toBe("~/x");
-  });
-});
-
-describe("end to end", () => {
-  test("every expectation holds for both providers, both fixtures and every auth case", async () => {
-    const r = await runProbe();
-    expect(r.trials).toHaveLength(4);
-    expect(r.auth.length).toBeGreaterThanOrEqual(28);
-    expect(r.checks.length).toBe(r.trials.flatMap(trialChecks).length + r.auth.flatMap(authChecks).length);
-    expect(r.failed).toEqual([]);
   });
 });

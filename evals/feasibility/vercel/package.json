@@ -6,7 +6,7 @@
   "scripts": {
     "stage": "bun stage.ts",
     "probe": "bun --preload ./keychain-stub.ts probe.ts",
-    "test": "bun test --preload ./keychain-stub.ts --timeout=600000 ./probe.test.ts"
+    "test": "bun test --preload ./keychain-stub.ts --timeout=15000 ./unit.test.ts && bun run probe"
   },
   "dependencies": {
     "@ai-sdk/harness": "2.0.8",

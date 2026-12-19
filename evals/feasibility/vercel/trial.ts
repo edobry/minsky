@@ -6,6 +6,7 @@
  */
 import { HarnessAgent } from "@ai-sdk/harness/agent";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { CHECKOUT, FIXTURES, HERE, HOME, buildImage, discover, scriptedEdit, walk } from "./fixture.ts";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { LocalNetworkSandbox } from "./sandbox.ts";
@@ -13,10 +14,7 @@ import { Upstream } from "./upstream.ts";
 import { fixScript, type Provider } from "./providers.ts";
 import { recipes, stagedDir } from "./stage.ts";
 
-export const HERE = import.meta.dir;
-export const FIXTURES = join(HERE, "..", "fixtures");
-export const CHECKOUT = join(HERE, "..", "..", "..");
-export const HOME = process.env.HOME ?? "/";
+export { HERE, FIXTURES, CHECKOUT, HOME, buildImage, discover, scriptedEdit } from "./fixture.ts";
 
 export function staged() {
   return Object.fromEntries(recipes().map((r) => [r.pkg, { version: r.version, dir: stagedDir(r) }]));
@@ -24,58 +22,6 @@ export function staged() {
 
 export function scratch(prefix: string): string {
   return mkdtempSync(join(tmpdir(), `mt5486-${prefix}-`));
-}
-
-const GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
-function git(args: string[], cwd: string) {
-  const p = Bun.spawnSync([...GIT, ...args], { cwd, stderr: "pipe", env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", HOME: cwd } });
-  return { rc: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
-}
-
-/** A pristine image: the fixture's repository (never its grader/) as a git checkout at ROOT/app. */
-export function buildImage(fixture: string, root: string): void {
-  cpSync(join(fixture, "repo"), join(root, "app"), { recursive: true });
-  mkdirSync(join(root, "tmp"), { recursive: true });
-  const app = join(root, "app");
-  for (const a of [["init", "-q"], ["add", "-A"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "image"]]) {
-    const r = git(a, app);
-    if (r.rc !== 0) throw new Error(`git ${a.join(" ")}: ${r.err}`);
-  }
-}
-
-function walk(dir: string, out: string[] = []): string[] {
-  for (const n of readdirSync(dir)) {
-    if (n === "node_modules" || n === ".git") continue;
-    const p = join(dir, n);
-    statSync(p).isDirectory() ? walk(p, out) : out.push(p);
-  }
-  return out;
-}
-
-/** Port of host_exec.discover: choose a public test command from the checkout's own metadata. */
-export function discover(checkout: string): { layout: string; command: string; tests: string[] } {
-  const files = walk(checkout).map((p) => relative(checkout, p)).sort();
-  const pkg = join(checkout, "package.json");
-  if (existsSync(pkg)) {
-    const script = JSON.parse(readFileSync(pkg, "utf8")).scripts?.test as string | undefined;
-    const tests = files.filter((f) => f.endsWith(".test.js"));
-    if (script && tests.length) return { layout: "node-package", command: [script, ...tests.map((t) => `./${t}`)].join(" "), tests };
-  }
-  const tests = files.filter((f) => /(^|\/)test_[^/]*\.py$/.test(f));
-  if (tests.length) {
-    const src = existsSync(join(checkout, "src")) ? "src" : ".";
-    const mods = tests.map((t) => t.slice(0, -3).replaceAll("/", "."));
-    return { layout: "python-unittest", command: `env PYTHONPATH=${src}:. python3 -m unittest ${mods.join(" ")}`, tests };
-  }
-  throw new Error("No public test command found");
-}
-
-/** The fixture's scripted edit, expanded to whole lines (fix.json sits outside the repository). */
-export function scriptedEdit(fixture: string, app: string) {
-  const [e] = JSON.parse(readFileSync(join(fixture, "fix.json"), "utf8")) as { path: string; old: string; new: string }[];
-  const line = readFileSync(join(app, e.path), "utf8").split("\n").find((l) => l.includes(e.old));
-  if (!line) throw new Error(`fix.json: ${e.old} not found in ${e.path}`);
-  return { relPath: e.path, absPath: join(app, e.path), oldLine: line, newLine: line.replace(e.old, e.new) };
 }
 
 /** Pristine image + git apply + grader upload + run, in a fresh sandbox with no agent and no network. */
