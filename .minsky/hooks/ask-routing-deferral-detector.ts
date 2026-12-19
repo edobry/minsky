@@ -318,7 +318,11 @@ export function isRung2NominationEnabled(): boolean {
 
 /** Outcome of scoring ONE match context against the settled-decision exemplars. */
 export type SettledNominationOutcome =
-  | { kind: "settled"; score: number }
+  // `segment` is the sentence that scored highest (mt#5450). Optional so an
+  // injected test nominator stays valid; the real one always sets it. A
+  // SUPPRESSOR never needs it — its match already has a context — but a
+  // nominator that ADDS a match has no other way to say which sentence it meant.
+  | { kind: "settled"; score: number; segment?: string }
   | { kind: "none" }
   | { kind: "degraded"; reason: string };
 
@@ -424,7 +428,7 @@ export function createNominator(
     }
     const best = result.nominations[0];
     if (best === undefined) return { kind: "none" };
-    return { kind: "settled", score: best.score };
+    return { kind: "settled", score: best.score, segment: best.segment };
   };
 }
 

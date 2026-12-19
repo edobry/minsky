@@ -16,6 +16,7 @@
  * fail-to-Rung-1 invariant forbids silent-skipping here.
  */
 
+import { safeTruncate } from "@minsky/shared/safe-truncate";
 import type { EmbeddingService } from "../ai/embeddings/types";
 
 /**
@@ -143,18 +144,63 @@ export function splitCandidateSegments(
   text: string,
   maxSegments: number = MAX_CANDIDATE_SEGMENTS
 ): string[] {
-  const segments: string[] = [];
-  for (const rawLine of text.split(/\n+/)) {
-    for (const rawSentence of rawLine.split(/(?<=[.!?])\s+/)) {
-      const trimmed = rawSentence.trim();
+  return locateCandidateSegments(text, maxSegments).map((located) => located.segment);
+}
+
+/** A candidate segment and where it begins in the text it was split from. */
+export interface LocatedSegment {
+  segment: string;
+  /** Offset of the segment's first character in the source text. */
+  start: number;
+}
+
+/**
+ * {@link splitCandidateSegments}, keeping each segment's position.
+ *
+ * A caller that acts on the sentence a score came from — reading the sentence
+ * before it, cutting a context window around it — needs the occurrence that
+ * was scored. Searching the source for the segment's text finds the FIRST
+ * sentence spelled that way, which is a different sentence whenever the text
+ * repeats. This is the one splitter; the string form above is a projection of
+ * it, so the two cannot disagree about where a sentence ends.
+ *
+ * A segment is a FIXED POINT of this function: splitting a segment again
+ * yields that segment and nothing else. Callers rely on it, because a scorer
+ * is handed segments joined by newlines and splits them itself, and the
+ * sentence it reports is matched back by text. So the cut at
+ * {@link MAX_SEGMENT_CHARS} is trimmed again (a cut that lands just after a
+ * space would otherwise leave one that the second split removes), and the
+ * length floor is applied to the result, not to the text before the cut.
+ */
+export function locateCandidateSegments(
+  text: string,
+  maxSegments: number = MAX_CANDIDATE_SEGMENTS
+): LocatedSegment[] {
+  const located: LocatedSegment[] = [];
+  for (const lineMatch of text.matchAll(/[^\n]+/g)) {
+    const line = lineMatch[0];
+    const pieces: Array<[start: number, end: number]> = [];
+    let pieceStart = 0;
+    for (const gap of line.matchAll(/(?<=[.!?])\s+/g)) {
+      pieces.push([pieceStart, gap.index]);
+      pieceStart = gap.index + gap[0].length;
+    }
+    pieces.push([pieceStart, line.length]);
+
+    for (const [start, end] of pieces) {
+      const raw = line.slice(start, end);
+      const segment = safeTruncate(raw.trim(), MAX_SEGMENT_CHARS, "head").trimEnd();
       // Very short fragments ("Yes.", "Done.") carry no admission signal and
       // only inflate the batch.
-      if (trimmed.length < 12) continue;
-      segments.push(trimmed.slice(0, MAX_SEGMENT_CHARS));
-      if (segments.length >= maxSegments) return segments;
+      if (segment.length < 12) continue;
+      located.push({
+        segment,
+        start: lineMatch.index + start + (raw.length - raw.trimStart().length),
+      });
+      if (located.length >= maxSegments) return located;
     }
   }
-  return segments;
+  return located;
 }
 
 /** Cosine similarity; returns 0 for mismatched or zero-magnitude vectors. */
@@ -275,7 +321,15 @@ export async function nominate(
         const segmentVector = segmentVectors[s];
         if (segmentVector === undefined) continue;
         const score = cosineSimilarity(segmentVector, exemplarVector);
-        if (score < threshold) continue;
+        // `!(score >= threshold)`, not `score < threshold` (mt#5450). The two
+        // agree for every finite pair and disagree on NaN: `score < NaN` is
+        // false, so the old form NOMINATED EVERYTHING against a NaN threshold —
+        // and NaN is what a detector uses to mean "unmeasured, nominate
+        // nothing" (`PERMISSION_SETTLED_RUNG2_THRESHOLD`). On a suppressor that
+        // inverted the fail-safe into silencing every match. A NaN score, which
+        // a provider returning NaN components would produce, is rejected by the
+        // same comparison.
+        if (!(score >= threshold)) continue;
         if (best === undefined || score > best.score) {
           best = {
             family: set.family,

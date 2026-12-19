@@ -304,8 +304,17 @@ outcome would depend on which match happened to be scored first.
 **Ships inert, in two independent ways.** `MINSKY_ODD_RUNG2_NOMINATION` is opt-in and off by
 default — a separate flag from the sibling's `MINSKY_ARD_RUNG2_NOMINATION`, deliberately, since one
 switch across two detectors would make either one's residual unattributable. And
-`PERMISSION_SETTLED_RUNG2_THRESHOLD` is `NaN`, so every comparison is false and nothing is nominated
-even with the flag on.
+`PERMISSION_SETTLED_RUNG2_THRESHOLD` is `NaN`, so nothing is nominated even with the flag on.
+
+**The second of those was not true until the shared framework's comparison was rewritten.** It
+rejected a score with `score < threshold`, which is false against `NaN` for every score — so an
+unmeasured threshold nominated EVERYTHING, and turning the flag on would have suppressed every
+permission ask this surface found. The framework now keeps a score only when
+`score >= threshold`, which is false against `NaN`, and `embedding-nomination.test.ts` pins the
+direction. The committed settings file does not set the flag, so the defect was reachable only
+by an operator opting in. It matters more now, because the same flag also turns on surface A's
+nominator (below): opting in to that one must not switch on a suppressor that has no measured
+threshold.
 
 **The threshold is UNMEASURED and owned by a separate open task.** Replaying this detector's
 calibration log through its current code (a log records what the detector did at fire time and
@@ -319,6 +328,130 @@ Records suppressed by this rung carry `suppressionReasons: ["permission-settled-
 its own string, so a `/calibration-review` pass can separate a Rung-1 suppression from a Rung-2 one.
 A degraded rung records `rung2DegradedReason` instead, which means the rung did NOT run: the absence
 of a Rung-2 suppression on such a record is "not measured", never "measured and found not settled".
+
+### Rung 2 beneath surface A — the capability-claim nominator
+
+Surface A's patterns reach a claim of inability only when it is spelled one of the ways the list
+anticipates. Eight sentences from five recorded incidents of this failure — an agent telling the
+principal it could not do or find something, in a turn where it had not looked — share no phrase,
+and the pattern list matches none of them. Adding eight patterns would reach those eight and not
+the ninth, which is the arms race ADR-024 §Context names. So `CAPABILITY_DEFERRAL_PATTERNS` gains
+no entry, and the paraphrases are reached by similarity: `nominateCapabilityClaim` scores the
+turn's closing sentences against those incident sentences through the shared `nominate` framework.
+
+**The exemplars are copied from the transcripts that produced them**, not rebuilt from an account
+of the incident, and they are grouped by incident (`CAPABILITY_CLAIM_INCIDENTS`) because that is
+the unit the measurement holds out. They pass through the same elision a turn's prose does, so
+both sides of the comparison are the same kind of text.
+
+**It ADDS a match; it never removes one.** This is the opposite direction from the suppressor
+above, and it runs beside Rung 1, not instead of it. At most one match per turn, on
+`capability-deferral-prose`, with `phrase: "rung2:capability-claim"` and `rung: 2`, and only when
+the patterns found nothing on that surface.
+
+**A nominated sentence becomes a match only when the turn did not look.** The discharge is
+tool-call state, deliberately: whether the prose NAMES what was searched is a second paraphrase
+problem, while whether a search tool ran is a fact in the transcript. A turn discharges when it
+made any of these calls:
+
+| Kind                        | Tools                                                                                                                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Web                         | `WebSearch`, `WebFetch`                                                                                                                                                                          |
+| Skills and tool discovery   | `Skill`, `ToolSearch`, `SearchSkills`, `SearchPlugins`, the connector registry                                                                                                                   |
+| Browser                     | every tool on the built-in browser, Claude in Chrome, Chrome DevTools and Control Chrome servers                                                                                                 |
+| Documentation and knowledge | the platform-docs server; Minsky's `knowledge_search`, `knowledge_fetch`, `tools_search`, `rules_search`; any server's `docs`, `search_docs`, `get_doc`, `notion-search`, `notion-fetch`         |
+| Delegated lookup            | an `Agent` dispatch whose type is `web-fetch`, `Explore` or `claude-code-guide`                                                                                                                  |
+| Probes                      | everything `hasProbeEvidence` accepts: the probe-shaped Minsky, Railway, Cloudflare, Supabase and GitHub tools, and a probe-shaped shell command (`which`, `whoami`, `--version`, `auth status`) |
+
+A probe reported in prose (`Probed: …`) discharges too, as it does for Rung 1. Reading local state
+is not a lookup: a file read, a task read, or a usage query answers from what the agent already
+had access to, which is how the motivating turn made one tool call and still had not looked.
+
+**One of Rung 1's two suppressors carries over and one does not.** A sentence reporting someone
+else's deferral (`DESCRIPTIVE_FRAME_PATTERNS`) is suppressed here as there. The negation check is
+not applied: it reads the few words before a matched PHRASE, and a nomination is a whole sentence
+with no phrase inside it to anchor on. A prohibition-shaped sentence that scores high is a residual
+the threshold measurement has to bound.
+
+**The frame is read from the sentence that was scored.** The scorer reports a sentence's text, not
+its position, and a turn can spell the same sentence twice under different leads. The check reads
+every occurrence inside the scored run: the turn makes the claim if any of them is in the agent's
+own voice, and is a report only if all of them are framed. A sentence the scorer reports that is
+not among the ones it was handed cannot have its frame read, so it is withheld and recorded as
+`segment-not-located` rather than emitted. The shared splitter guarantees a segment survives a
+second split unchanged, which is what makes matching by text sound.
+
+**Degrading adds nothing.** A provider that is unconfigured, non-semantic, times out or throws
+leaves the pattern verdict standing and records `state: "degraded"` with the reason — the turn is
+marked as not scored, never as scored-and-clean.
+
+**A nomination is recorded and never injected.** `selectInjectableMatches` removes `rung: 2`
+matches before a reminder is built, independently of `INJECTION_ENABLED`. That flag was reasoned
+about for the pattern surfaces on their own calibration record; flipping it must not carry along a
+mechanism it was never evaluated against. Whether this detector should interrupt the agent at all
+is a separate, open decision, and the escalation threshold recorded for the act path does not
+settle it — the motivating incident was on the prose path.
+
+**The threshold is UNMEASURED and nominates nothing.** `CAPABILITY_CLAIM_RUNG2_THRESHOLD` is `NaN`.
+It is not borrowed from the suppressor above or from the sibling detector: a threshold is a
+property of a corpus, and an inherited one has already under-scored a corpus it was not measured
+on. `scripts/replay-capability-claim.ts` is the measurement. It is dry-run by default and prints
+how much text it would send; `--execute` sends it. The corpus, as inventoried on 2026-12-19:
+
+| Population                 | Size                           | Scored how                              |
+| -------------------------- | ------------------------------ | --------------------------------------- |
+| Exemplar sentences         | 8, from 5 incidents            | each against the other four incidents   |
+| Held-out turn              | 1 turn, 2 required sentences   | each required sentence against all five |
+| Must-not-nominate passages | 4                              | every sentence against all five         |
+| Organic sentences          | 2,791 from 1,310 unfired turns | every sentence against all five         |
+
+**The populations are sentences, not turns.** The detector fires on a turn's best sentence, and
+the script prints that figure, but a threshold is held to every claim sentence on its own. An
+incident whose inability claim scores high would otherwise hide a hand-off beside it that scores
+low, and a hand-off with no claim near it is a turn this rung is meant to reach. For the held-out
+turn the claim sentences are named by hash; its other sentences are in neither population.
+
+**Scores are taken twice.** The exemplars, the held-out turn, the four passages, every organic
+sentence labelled a claim and the fifty highest-scoring of the rest are embedded a second time,
+sentence and exemplars both, and re-scored. That set holds every sentence that can decide the
+threshold: each positive, and the highest negative. A decider found outside it is reported as a gap. The largest change in any one score is the movement. A band counts only when the gap
+between the lowest positive and the highest negative exceeds twice that, since on a re-run each
+edge can move toward the other.
+
+A threshold is set only inside such a band, at least one movement from each edge, and only once
+every organic sentence scoring at or above the lowest positive has been read and labelled.
+`--check` then fails the run if the constant stops satisfying that. It also fails when it has
+not established it: a dry run, a provider that could not score, a passage that was not located, a
+required sentence missing from its turn, an evaluation log that is absent or cut short, or an
+empty population. A run with any such gap prints the gaps in place of a band.
+
+Known limits of that corpus, stated so a clean band is not over-read:
+
+- **Five incidents and one held-out turn.** A band over ten positive sentences is a starting
+  point for calibration, not a recall figure.
+- **Movement is measured from two runs.** It bounds what was seen between one pair of calls, not
+  what a provider can do across days or model revisions.
+- **Organic sentences are closing sentences only.** The evaluation log keeps each turn's last 400
+  characters, while the detector scores up to forty sentences per turn. The negatives therefore
+  under-sample mid-turn prose.
+- **The held-out turn, the four passages and the organic sentences are not in the repository.**
+  The first two are located by conversation id, line and hash on the machine that has the
+  transcripts; a run elsewhere reports them as gaps and cannot pass `--check`.
+
+**Cost when opted in.** One embedding request per evaluated prose turn, carrying at most forty
+sentences of at most 500 characters each plus the eight exemplars — a ceiling of 20,672 characters
+— within a 2-second budget. With the opt-in off there is no request. The vectors cannot be shared
+with `retrospective-trigger-scanner`, which already embeds each turn: that scanner sends the FIRST
+forty sentences of its own elision and this one sends the LAST forty of a different elision, and
+neither keeps its vectors past its own call.
+
+Each prose-turn evaluation record carries a `capability_nomination` object, with the opt-in off as
+well as on: `state` (`off` / `ran` / `degraded`), `topScore` when sentences were scored,
+`lookupCalls`, `probeEvidence`, `nominated`, and `suppressedBy` or `degradedReason` where they
+apply. A calibration record carries the same object as `capabilityNomination` only when the
+nominator was opted in, so records written with it off are unchanged. This measures how the rung
+behaves — how often it ran, where scores fall, how often a turn made no lookup — and it does not
+measure recall: a real claim that scored low leaves the same record as an ordinary turn.
 
 ## Graduation
 

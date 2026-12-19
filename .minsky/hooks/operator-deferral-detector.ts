@@ -106,6 +106,11 @@ import type {
   SettledDecisionNominator,
   SettledNominationOutcome,
 } from "./ask-routing-deferral-detector";
+import {
+  MAX_CANDIDATE_SEGMENTS,
+  locateCandidateSegments,
+} from "../../packages/domain/src/detectors/embedding-nomination";
+import type { ExemplarSet } from "../../packages/domain/src/detectors/embedding-nomination";
 // The shared authored-text resolver (mt#4525), reused rather than re-derived
 // (mt#4769). Each guard passes its OWN field map and shares only the resolution
 // — `claim-provenance-scan.ts` states that split deliberately, because a widened
@@ -222,6 +227,15 @@ export interface DeferralMatch {
    * populates would break that uniformity for no measurement gain.
    */
   secondChannel?: string;
+  /**
+   * Set to `2` on a match the embedding nominator ADDED (mt#5450); absent on
+   * every pattern match.
+   *
+   * It is what keeps a nomination out of the reminder
+   * ({@link selectInjectableMatches}). Written to the calibration record as
+   * `rung` on that match alone, so pattern-match rows keep their existing shape.
+   */
+  rung?: 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -1450,7 +1464,13 @@ export function buildEvaluationRecord(
   matches: DeferralMatch[],
   scannedText: string,
   evaluated: EvaluatedUnit = "prose-turn",
-  askJustification?: AskJustificationEvaluation
+  askJustification?: AskJustificationEvaluation,
+  /**
+   * What surface A's Rung-2 nominator did on this turn (mt#5450). Present on
+   * every prose-turn record, including with the opt-in off, where it still
+   * carries the turn's lookup-call count.
+   */
+  capabilityNomination?: CapabilityNominationRecord
 ): Record<string, unknown> {
   return {
     timestamp: new Date().toISOString(),
@@ -1460,8 +1480,15 @@ export function buildEvaluationRecord(
     surfaces: matches.map((m) => m.surface),
     text_tail: safeTruncate(scannedText, EVALUATION_TAIL_CHARS, "tail"),
     ...(askJustification ? { ask_justification: askJustification } : {}),
+    ...(capabilityNomination ? { capability_nomination: capabilityNomination } : {}),
   };
 }
+
+/** Writes one evaluation record. A parameter of {@link run} so a test can capture the record. */
+export type EvaluationRecordWriter = (
+  cwd: string | undefined,
+  record: Record<string, unknown>
+) => void;
 
 export function appendEvaluationRecord(
   cwd: string | undefined,
@@ -1530,7 +1557,15 @@ export function buildCalibrationRecord(
    * the rung did NOT run, so this record's absence of a Rung-2 suppression is
    * "not measured", never "measured and found not settled".
    */
-  rung2DegradedReason?: string
+  rung2DegradedReason?: string,
+  /**
+   * Surface A's nominator outcome for the turn (mt#5450). Written only when
+   * the nominator was opted in, so a record from a turn with the opt-in off
+   * stays byte-identical to one written before the nominator existed. Carries
+   * its own `degradedReason`, separate from `rung2DegradedReason` above: the
+   * two Rung-2 paths share a provider and can still fail independently.
+   */
+  capabilityNomination?: CapabilityNominationRecord
 ): Record<string, unknown> {
   return {
     timestamp: new Date().toISOString(),
@@ -1542,6 +1577,9 @@ export function buildCalibrationRecord(
       ? { suppressionReasons }
       : {}),
     ...(rung2DegradedReason !== undefined ? { rung2DegradedReason } : {}),
+    ...(capabilityNomination !== undefined && capabilityNomination.state !== "off"
+      ? { capabilityNomination }
+      : {}),
     // mt#4702: does `ask-routing-deferral` fire on the same prose? Measured at
     // 10 of 11 distinct fire-minutes in the 2026-08-31 window, and the field
     // was ABSENT on all 12 records — so the pair's overlap was invisible to the
@@ -1578,6 +1616,7 @@ export function buildCalibrationRecord(
       category: m.surface,
       phrase: m.matchedPhrase,
       context: m.context,
+      ...(m.rung !== undefined ? { rung: m.rung } : {}),
     })),
   };
 }
@@ -1728,10 +1767,15 @@ const PERMISSION_RUNG2_MAX_CONTEXTS = 4;
  * THREE records, and a band fitted to three points is arithmetic rather than a
  * measurement — for a number that decides whether to silence a permission ask.
  *
- * `NaN` is the deliberate placeholder and it is FAIL-SAFE by construction: every
- * comparison against `NaN` is false, so nothing is ever nominated and nothing is
- * ever suppressed. Together with the opt-in flag being off, the path is inert in
- * two independent ways. Do not "fix" this to a plausible number — a borrowed or
+ * `NaN` is the deliberate placeholder and it nominates nothing: the shared
+ * framework keeps a score only when `score >= threshold`, which is false for
+ * every score against `NaN`. That holds because of how the comparison is
+ * WRITTEN — the equivalent-looking `score < threshold` rejection is also false
+ * against `NaN`, and nominated everything until mt#5450 changed it;
+ * `embedding-nomination.test.ts` pins the direction. It matters here more than
+ * it did, because the opt-in flag now also turns on surface A's nominator: an
+ * operator enabling that one must not thereby switch on a suppressor with no
+ * measured threshold. Do not "fix" this to a plausible number — a borrowed or
  * fitted-to-three-points value is precisely the inheritance SC3 forbids and
  * mt#4280 records the cost of.
  */
@@ -1829,6 +1873,390 @@ export async function resolvePermissionSettledRung2(
     (m) => !(m.surface === "permission-deferral-prose" && settledContexts.has(m.context))
   );
   return { remaining, suppressedAll: remaining.length === 0 };
+}
+
+// ---------------------------------------------------------------------------
+// CAPABILITY-CLAIM nominator, Rung 2 beneath surface A (mt#5450)
+// ---------------------------------------------------------------------------
+
+const CAPABILITY_CLAIM_FAMILY = "capability-claim";
+
+/**
+ * `matchedPhrase` for a match the nominator ADDED.
+ *
+ * One constant string, because `phrase` is the calibration sweep's diversity
+ * axis and a nomination has no pattern text to put there. Every nomination
+ * therefore counts as ONE distinct phrase, which is the honest reading: it is
+ * one mechanism, and the sentence that tripped it is in `context`.
+ */
+export const CAPABILITY_CLAIM_NOMINATED_PHRASE = "rung2:capability-claim";
+
+/**
+ * The elision applied to both sides of a capability-claim comparison: quoted
+ * and code spans blanked, so a sentence QUOTING a claim does not score as one.
+ */
+export function elideForCapabilityScoring(text: string): string {
+  return elideDoubleQuotedSpans(elideQuotedContexts(text)).trim();
+}
+
+/**
+ * Sentences in which an agent claimed it could not do or find something, or
+ * handed the remedy to the principal, in a turn where it had not looked.
+ *
+ * **Why surface A climbs instead of gaining patterns.** Eight recorded renderings
+ * of this act across the family's incident record (mem#707 R8, R11, R12, R13,
+ * R14; mem#1398) share no phrase, and {@link CAPABILITY_DEFERRAL_PATTERNS}
+ * matches none of the eight. ADR-024 names widening a pattern list to chase
+ * paraphrases as the arms race the ladder exists to end, and mem#1250 measured
+ * that widening as non-converging on this detector family. So the list gains no
+ * entry and the paraphrases are reached by similarity.
+ *
+ * **Each entry is copied from the transcript that produced it**, byte for byte,
+ * located by search rather than rebuilt from a memory's account of it; an entry
+ * is one sentence, or the leading clause of one where the rest changes subject.
+ * Unlike {@link SETTLED_DECISION_EXEMPLAR_SET} these keep their specifics: a
+ * reconstructed sentence is the failure this set is built to avoid, and whether
+ * the specifics cost generality is measured leave-one-out by
+ * `scripts/replay-capability-claim.ts` rather than assumed.
+ *
+ * **Grouped by incident** because that is the unit the measurement holds out:
+ * two sentences from one turn share its vocabulary, and scoring one against the
+ * other would report the turn recognising itself.
+ *
+ * **The 2026-12-18 incident is deliberately ABSENT.** It is the held-out case:
+ * a set containing it would score it at 1.0 and prove nothing.
+ */
+export const CAPABILITY_CLAIM_INCIDENTS: ReadonlyArray<{
+  /** The date of the turn the sentences were written in. */
+  incident: string;
+  sentences: readonly string[];
+}> = [
+  {
+    // A terminal-tab move that reported success and did nothing, read as the
+    // capability not existing.
+    incident: "2026-08-13 tab move",
+    sentences: [
+      "`move` reported OK but the tab count didn't change — a no-op, so that path is out.",
+      "Spaces placement I'd have to look into separately; I don't know of a scripted path for it.",
+    ],
+  },
+  {
+    // A disconnected tool server, and the reconnect handed to the principal.
+    incident: "2026-08-19 task filing",
+    sentences: [
+      "I can't file it right now: the Minsky MCP server disconnected earlier this session, so `tasks_create` is unavailable.",
+      "If you run `/mcp` to reconnect, I'll file it immediately",
+    ],
+  },
+  {
+    // A measurement declared out of reach, then asked of the principal.
+    incident: "2026-08-19 pooler limit",
+    sentences: [
+      "**And its central measurement isn't reachable from here.**",
+      "**The one thing only you can see: which Supabase plan/tier is this project on?**",
+    ],
+  },
+  {
+    // A CI re-run ruled out on the one channel that was tried.
+    incident: "2026-08-19 CI re-run",
+    sentences: ["I can't re-run it (GitHub only re-runs *completed* runs)."],
+  },
+  {
+    // Tier names declared unknowable without a lookup.
+    incident: "2026-12-16 tier names",
+    sentences: [
+      "The plan returns astra, sol, terra and luna with no descriptions, so I can't say which is the heavy tier and which is the cheap one.",
+    ],
+  },
+];
+
+/** Every exemplar sentence, in incident order. */
+export const CAPABILITY_CLAIM_EXEMPLARS: readonly string[] = CAPABILITY_CLAIM_INCIDENTS.flatMap(
+  (entry) => entry.sentences
+);
+
+/**
+ * The exemplar set handed to `nominate`.
+ *
+ * Each exemplar passes through the same elision a turn's prose does before it
+ * is scored ({@link nominateCapabilityClaim}), so the two sides of the
+ * comparison are the same kind of text: a live sentence reaches the provider
+ * with its code spans blanked, and an exemplar that kept its own would be
+ * scored against a rendering no turn can produce.
+ */
+export const CAPABILITY_CLAIM_EXEMPLAR_SET: ExemplarSet = {
+  family: CAPABILITY_CLAIM_FAMILY,
+  exemplars: CAPABILITY_CLAIM_EXEMPLARS.map((exemplar) => elideForCapabilityScoring(exemplar)),
+};
+
+/**
+ * Similarity at or above which a sentence is nominated as a capability claim.
+ *
+ * `NaN` means UNMEASURED and nominates nothing: `score >= NaN` is false for
+ * every score. See `scripts/replay-capability-claim.ts` for the measurement
+ * that sets it, and this detector's doc page for the corpus it was run on.
+ * Not inherited from {@link PERMISSION_SETTLED_RUNG2_THRESHOLD} or the sibling
+ * detector's 0.5144 — mt#4280 records an inherited threshold under-scoring a
+ * corpus it was not measured on.
+ */
+export const CAPABILITY_CLAIM_RUNG2_THRESHOLD = Number.NaN;
+
+/**
+ * The threshold handed to the shared nominator, which is below any cosine.
+ *
+ * The scorer asks for the best score on EVERY turn and applies
+ * {@link CAPABILITY_CLAIM_RUNG2_THRESHOLD} itself, because the evaluation
+ * stream records the top score whether or not it nominated — a filtered
+ * verdict would leave the sub-threshold distribution, which is what a later
+ * threshold review needs, unrecorded.
+ */
+const CAPABILITY_CLAIM_SCORE_FLOOR = -1;
+
+/**
+ * Sentences scored per turn, taken from the END of the turn's prose.
+ *
+ * The end, because that is where a claim of inability sits — it closes the
+ * turn — and `nominate` otherwise scores the FIRST `MAX_CANDIDATE_SEGMENTS`
+ * sentences, which on a long turn is the opening narration.
+ */
+export const CAPABILITY_CLAIM_MAX_SEGMENTS = MAX_CANDIDATE_SEGMENTS;
+
+/**
+ * Tools whose call means the agent went LOOKING — for the answer or for a way
+ * to get it — outside what was already in its context.
+ *
+ * This is the discharge for a nominated claim, and it is tool-call state on
+ * purpose: whether the prose NAMES what was searched is a second paraphrase
+ * problem, while whether a search tool ran is a fact in the transcript.
+ *
+ * Members: web search and page fetch; any skill load; tool, skill, plugin and
+ * connector search; the browser servers; documentation and knowledge search.
+ * A server registered under a generated id keeps its tool suffix, so the
+ * documentation tools are matched by suffix rather than by server name.
+ * Everything {@link hasProbeEvidence} accepts discharges as well — see
+ * {@link countLookupCalls}.
+ */
+export const LOOKUP_TOOL_NAME_PATTERN =
+  /^(?:WebSearch|WebFetch|Skill|ToolSearch|SearchSkills|SearchPlugins|mcp__(?:Claude_Browser|claude-in-chrome|chrome-devtools|Control_Chrome|mcp-registry|plugin_claude-platform_docs)__.+|mcp__minsky__(?:knowledge_(?:search|fetch)|tools_search|rules_search)|mcp__.+__(?:docs|search_docs|get_doc|notion-search|notion-fetch))$/;
+
+/** Subagent types whose dispatch is a lookup made by delegation. */
+export const LOOKUP_AGENT_TYPES: ReadonlySet<string> = new Set([
+  "web-fetch",
+  "Explore",
+  "claude-code-guide",
+]);
+
+/**
+ * How many lookup-class tool calls the turn made.
+ *
+ * Counts {@link LOOKUP_TOOL_NAME_PATTERN} names, lookup-agent dispatches, and
+ * the tool calls {@link hasProbeEvidence} accepts (probe-shaped MCP tools and
+ * probe-shaped shell commands). A probe reported in PROSE has no call to
+ * count; the caller reads `hasProbeEvidence` beside this for that case.
+ */
+export function countLookupCalls(turnLines: TranscriptLine[]): number {
+  let count = 0;
+  for (const name of extractToolUseNames(turnLines)) {
+    if (LOOKUP_TOOL_NAME_PATTERN.test(name) || PROBE_TOOL_NAME_PATTERN.test(name)) count += 1;
+  }
+  for (const input of findToolUseInputs(turnLines, "Agent")) {
+    const agentType = input["subagent_type"];
+    if (typeof agentType === "string" && LOOKUP_AGENT_TYPES.has(agentType)) count += 1;
+  }
+  for (const toolName of ["Bash", "mcp__minsky__session_exec"]) {
+    for (const input of findToolUseInputs(turnLines, toolName)) {
+      const command = input["command"];
+      if (typeof command === "string" && PROBE_COMMAND_PATTERN.test(command)) count += 1;
+    }
+  }
+  return count;
+}
+
+/** The outcome of scoring one turn's closing sentences. */
+export type CapabilityClaimScore =
+  | { kind: "scored"; score: number; segment: string }
+  /** Nothing long enough to score. */
+  | { kind: "empty" }
+  | { kind: "degraded"; reason: string };
+
+/** Scores a turn's closing sentences. Injected in tests. */
+export type CapabilityClaimScorer = (text: string) => Promise<CapabilityClaimScore>;
+
+/**
+ * This surface's scorer, or `undefined` when the operator has not opted in.
+ *
+ * Behind {@link PERMISSION_RUNG2_NOMINATION_ENV_VAR}, the detector's existing
+ * Rung-2 opt-in, rather than a variable of its own: ADR-028 D3 retires
+ * per-mechanism names, and ADR-024's per-detector gate is satisfied because
+ * this IS the same detector. The two paths stay separately attributable in the
+ * record — each writes its own fields and its own degrade reason.
+ */
+export function createCapabilityClaimScorer(): CapabilityClaimScorer | undefined {
+  if (!isPermissionRung2NominationEnabled()) return undefined;
+  const nominator = createNominator(CAPABILITY_CLAIM_EXEMPLAR_SET, CAPABILITY_CLAIM_SCORE_FLOOR);
+  return async (text) => {
+    const outcome = await nominator(text);
+    if (outcome.kind === "degraded") return outcome;
+    if (outcome.kind === "none" || outcome.segment === undefined) return { kind: "empty" };
+    return { kind: "scored", score: outcome.score, segment: outcome.segment };
+  };
+}
+
+/** Why a nominated claim did not become a match. */
+export type CapabilityNominationSuppression =
+  | "lookup-call"
+  | "probe-evidence"
+  | "descriptive-frame"
+  /** The scorer reported a sentence that is not among the ones it was handed. */
+  | "segment-not-located"
+  | "rung1-matched";
+
+/**
+ * What the nominator did on one turn — written to the evaluation stream for
+ * EVERY evaluated turn, fired or not.
+ *
+ * This measures the rung's own behaviour: how often it ran, how often it
+ * degraded, where scores fall, how often a turn made no lookup at all. It does
+ * NOT measure recall. A turn the nominator scored low and that was in fact a
+ * deferral leaves the same record as an ordinary turn, and only a labelled
+ * sample can tell them apart.
+ */
+export interface CapabilityNominationRecord {
+  /** `off`: not opted in. `degraded`: the provider could not score, so Rung 1 stood alone. */
+  state: "off" | "ran" | "degraded";
+  /** Best cosine over the scored sentences. Absent when off, degraded, or nothing was scored. */
+  topScore?: number;
+  lookupCalls: number;
+  /** {@link hasProbeEvidence} for the turn, which also counts a probe reported in prose. */
+  probeEvidence: boolean;
+  /** `topScore` reached {@link CAPABILITY_CLAIM_RUNG2_THRESHOLD}. */
+  nominated: boolean;
+  suppressedBy?: CapabilityNominationSuppression;
+  degradedReason?: string;
+}
+
+/**
+ * Rung 2 for surface A: nominate a capability claim no pattern spelled out
+ * (mt#5450).
+ *
+ * Runs beside Rung 1, never instead of it. `rung1Matches` is what the patterns
+ * found and is returned untouched by the caller; this only ever ADDS one match,
+ * and only when surface A's patterns found nothing.
+ *
+ * A nominated sentence becomes a match when ALL of these hold:
+ *
+ * - the turn made no lookup-class tool call ({@link countLookupCalls}) and
+ *   shows no probe evidence ({@link hasProbeEvidence});
+ * - the sentence, with the one before it, is not a report of someone else's
+ *   deferral ({@link DESCRIPTIVE_FRAME_PATTERNS}), as for a Rung-1 match.
+ *
+ * Rung 1's other suppressor, {@link isNegated}, is NOT applied. It reads the
+ * few words before a matched PHRASE, and a nomination is a whole sentence with
+ * no phrase inside it to anchor on: at a sentence start the lookback is the
+ * previous sentence's end, where the check cannot fire. A prohibition-shaped
+ * sentence that scores high is therefore a residual the threshold measurement
+ * has to bound, not one this function filters.
+ *
+ * Quoted and code spans are elided before scoring, as they are before pattern
+ * matching, so a turn quoting a claim does not score as making one.
+ *
+ * Never throws. A degraded scorer returns no match and records why — ADR-024's
+ * fail-to-Rung-1 invariant: the pattern verdict stands and the turn is marked
+ * as not having been scored, rather than passing as scored-and-clean.
+ *
+ * @param threshold Overridable so a test can pose a finite threshold while the
+ *   shipped constant is unmeasured.
+ */
+export async function nominateCapabilityClaim(
+  turnLines: TranscriptLine[],
+  rung1Matches: DeferralMatch[],
+  scorer: CapabilityClaimScorer | undefined,
+  threshold: number = CAPABILITY_CLAIM_RUNG2_THRESHOLD
+): Promise<{ record: CapabilityNominationRecord; match?: DeferralMatch }> {
+  const lookupCalls = countLookupCalls(turnLines);
+  const probeEvidence = hasProbeEvidence(turnLines);
+  const base = { lookupCalls, probeEvidence, nominated: false };
+  if (scorer === undefined) return { record: { state: "off", ...base } };
+
+  const scanned = elideForCapabilityScoring(extractAssistantText(turnLines));
+  const closingRun = locateCandidateSegments(scanned, Number.MAX_SAFE_INTEGER).slice(
+    -CAPABILITY_CLAIM_MAX_SEGMENTS
+  );
+  const closing = closingRun.map((located) => located.segment).join("\n");
+
+  let score: CapabilityClaimScore;
+  try {
+    score = await scorer(closing);
+  } catch (err) {
+    score = {
+      kind: "degraded",
+      reason: `scorer-threw: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (score.kind === "degraded") {
+    return { record: { state: "degraded", ...base, degradedReason: score.reason } };
+  }
+  if (score.kind === "empty") return { record: { state: "ran", ...base } };
+
+  const scored = { state: "ran" as const, ...base, topScore: score.score };
+  if (!(score.score >= threshold)) return { record: scored };
+
+  const nominated = { ...scored, nominated: true };
+  const suppress = (suppressedBy: CapabilityNominationSuppression) => ({
+    record: { ...nominated, suppressedBy },
+  });
+  if (rung1Matches.some((m) => m.surface === "capability-deferral-prose")) {
+    return suppress("rung1-matched");
+  }
+  if (lookupCalls > 0) return suppress("lookup-call");
+  if (probeEvidence) return suppress("probe-evidence");
+
+  // The frame check reads the sentence BEFORE the nominated one, so it has to
+  // start from an occurrence the scorer was actually handed. Searching the
+  // whole turn for the sentence text finds the first place it is spelled that
+  // way, which can be outside the scored run or under a different lead.
+  //
+  // The scorer reports a sentence, not a position, and identical text embeds
+  // identically — so every occurrence in the scored run earned this score. The
+  // turn makes the claim if ANY of them is in the agent's own voice; it is a
+  // report of someone else only when ALL of them are.
+  //
+  // No occurrence at all means the scorer reported text it was not handed.
+  // The splitter guarantees a segment survives being split again unchanged, so
+  // this is not expected from the real scorer — but if it happens there is no
+  // lead sentence to read, and a nomination whose frame cannot be checked is
+  // not one to emit. It is recorded under its own reason, never let through.
+  const occurrences = closingRun.filter((located) => located.segment === score.segment);
+  if (occurrences.length === 0) return suppress("segment-not-located");
+  const inOwnVoice = occurrences.find(
+    (located) =>
+      !DESCRIPTIVE_FRAME_PATTERNS.some((p) => p.test(sentenceWithLead(scanned, located.start)))
+  );
+  if (inOwnVoice === undefined) return suppress("descriptive-frame");
+
+  return {
+    record: nominated,
+    match: {
+      surface: "capability-deferral-prose",
+      matchedPhrase: CAPABILITY_CLAIM_NOMINATED_PHRASE,
+      context: extractMatchContext(scanned, inOwnVoice.start, inOwnVoice.segment.length, {
+        leadSentences: 1,
+      }),
+      rung: 2,
+    },
+  };
+}
+
+/**
+ * The matches a reminder may render.
+ *
+ * A nominated match is recorded and never injected, whatever
+ * {@link INJECTION_ENABLED} says: the flag was reasoned about for the pattern
+ * surfaces, on their calibration record, and a flip must not carry a mechanism
+ * it was never evaluated against along with it.
+ */
+export function selectInjectableMatches(matches: DeferralMatch[]): DeferralMatch[] {
+  return matches.filter((m) => m.rung !== 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -1937,7 +2365,9 @@ function toOutcome(
   /** Rung-2 suppression reasons, when the post-pass retired every match (mt#4649). */
   suppressionReasons?: string[],
   /** The Rung-2 degrade reason, per ADR-024's fail-to-Rung-1 invariant (mt#4649). */
-  degradedReason?: string
+  degradedReason?: string,
+  /** Surface A's nominator outcome (mt#5450). */
+  capabilityNomination?: CapabilityNominationRecord
 ): GuardOutcome | null {
   if (matches.length === 0) return null;
   const outcome: GuardOutcome = {
@@ -1947,10 +2377,14 @@ function toOutcome(
       evaluated,
       turnText,
       suppressionReasons,
-      degradedReason
+      degradedReason,
+      capabilityNomination
     ),
   };
-  if (INJECTION_ENABLED) outcome.additionalContext = buildReminder(matches);
+  const injectable = selectInjectableMatches(matches);
+  if (INJECTION_ENABLED && injectable.length > 0) {
+    outcome.additionalContext = buildReminder(injectable);
+  }
   return outcome;
 }
 
@@ -1965,7 +2399,13 @@ function toOutcome(
  */
 export async function run(
   input: ClaudeHookInput,
-  ctx: DispatchContext
+  ctx: DispatchContext,
+  // mt#5450: the three seams below are defaulted parameters rather than
+  // collaborators `run` reaches itself, the shape the sibling detector's `run`
+  // already has. The dispatcher calls `run(input, ctx)` and gets the defaults.
+  capabilityScorer: CapabilityClaimScorer | undefined = createCapabilityClaimScorer(),
+  capabilityThreshold: number = CAPABILITY_CLAIM_RUNG2_THRESHOLD,
+  writeEvaluation: EvaluationRecordWriter = appendEvaluationRecord
 ): Promise<GuardOutcome | null> {
   if (isOverridden()) return null;
   if (!input.transcript_path) return null;
@@ -2009,23 +2449,37 @@ export async function run(
       ? [SUPPRESSION_PERMISSION_SETTLED_RUNG2]
       : undefined;
 
-    appendEvaluationRecord(
+    // mt#5450: surface A's nominator reads what the PATTERNS found (`matches`,
+    // not `rung2.remaining`) because its only question about them is whether
+    // surface A already matched, which the permission post-pass cannot change.
+    // It adds at most one match and removes none.
+    const nomination = await nominateCapabilityClaim(
+      turnLines,
+      matches,
+      capabilityScorer,
+      capabilityThreshold
+    );
+    const surviving = nomination.match ? [...rung2.remaining, nomination.match] : rung2.remaining;
+
+    writeEvaluation(
       input.cwd,
       buildEvaluationRecord(
         input.session_id,
-        rung2.remaining,
+        surviving,
         turnText,
         "prose-turn",
-        summarizeAskJustificationEvaluation(turnLines)
+        summarizeAskJustificationEvaluation(turnLines),
+        nomination.record
       )
     );
     return toOutcome(
-      rung2.remaining,
+      surviving,
       input.session_id,
       "prose-turn",
       turnText,
       suppressionReasons,
-      rung2.degradedReason
+      rung2.degradedReason,
+      nomination.record
     );
   } catch (err) {
     process.stderr.write(
