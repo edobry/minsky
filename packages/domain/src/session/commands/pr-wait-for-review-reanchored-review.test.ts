@@ -59,6 +59,10 @@ interface ScriptOptions {
   reviewsScript: ReviewListEntry[][];
   /** Omit to model a backend that cannot say when the head was pushed. */
   headSince?: () => Promise<PullRequestHeadSince>;
+  /** Fake-clock ms the FIRST head-sha read consumes (a slow read). */
+  firstHeadReadTakesMs?: number;
+  /** Real-timer budget for the final check, so a stalled read ends fast. */
+  finalCheckDeadlineMs?: number;
 }
 
 function makeDeps(opts: ScriptOptions): {
@@ -68,6 +72,7 @@ function makeDeps(opts: ScriptOptions): {
   let listIdx = 0;
   let clock = 1_000_000;
   let headSinceCalls = 0;
+  let headReads = 0;
 
   const sessionRecord = {
     session: "s",
@@ -84,7 +89,10 @@ function makeDeps(opts: ScriptOptions): {
       listReviews: async () =>
         opts.reviewsScript[Math.min(listIdx++, opts.reviewsScript.length - 1)],
       getPullRequestCreatedAt: async () => new Date(0).toISOString(),
-      getPullRequestHeadSha: async () => HEAD,
+      getPullRequestHeadSha: async () => {
+        if (headReads++ === 0) clock += opts.firstHeadReadTakesMs ?? 0;
+        return HEAD;
+      },
       ...(headSince
         ? {
             getPullRequestHeadSince: async () => {
@@ -103,6 +111,9 @@ function makeDeps(opts: ScriptOptions): {
     sleep: async (ms: number) => {
       clock += ms;
     },
+    ...(opts.finalCheckDeadlineMs !== undefined
+      ? { finalCheckDeadlineMs: opts.finalCheckDeadlineMs }
+      : {}),
   } as unknown as SessionPrWaitForReviewDependencies;
 
   return { deps, headSinceCalls: () => headSinceCalls };
@@ -196,9 +207,69 @@ describe("sessionPrWaitForReview — a review that predates its head (mt#5447)",
       expect(result.review.reviewId).toBe(realReview.reviewId);
       expect(result.pollCount).toBe(3);
     }
-    // One lookup for the one head sha, however many polls it took.
-    expect(headSinceCalls()).toBe(1);
+    // Asked on every poll: the answer for one sha can change between polls.
+    expect(headSinceCalls()).toBe(3);
   });
+
+  test("a head that left and came back is measured from its return, not its first push", async () => {
+    // The ref goes A -> B (empty child) -> A between two polls. An approval
+    // submitted while B was the head is moved by GitHub to A. Poll 1 sees A's
+    // first push time; poll 2 sees the reset. An answer cached from poll 1
+    // would admit the approval.
+    const FIRST_PUSH_OF_A = "2026-12-18T17:58:50Z";
+    const RESET_TO_A = "2026-12-19T05:00:00Z";
+    const approvalWrittenOnB: ReviewListEntry = {
+      ...reanchoredReview,
+      reviewId: 77,
+      submittedAt: "2026-12-19T03:30:00Z",
+    };
+    let call = 0;
+    const { deps, headSinceCalls } = makeDeps({
+      reviewsScript: [[], [approvalWrittenOnB]],
+      headSince: async () => ({
+        at: call++ === 0 ? FIRST_PUSH_OF_A : RESET_TO_A,
+        source: "push",
+      }),
+    });
+
+    const result = await sessionPrWaitForReview(
+      { sessionId: "s", intervalSeconds: 5, timeoutSeconds: 10 },
+      deps
+    );
+
+    expect(result.matched).toBe(false);
+    if (!result.matched) {
+      expect(result.lastSeenReviews[0]?.rejectionReason).toMatch(/^predates-head:/);
+      expect(result.lastSeenReviews[0]?.rejectionReason).toContain("2026-12-19T05:00:00.000Z");
+    }
+    expect(headSinceCalls()).toBeGreaterThanOrEqual(2);
+  });
+
+  test("a slow head read leaves the head-since lookup only what remains of the timeout", async () => {
+    // The head read spends the whole 10s budget on the fake clock. The
+    // head-since lookup then never settles. Given what REMAINS of the budget
+    // (nothing) it is abandoned at once; given the figure taken before the
+    // head read (10s on a real timer) this test would hang until its own 3s limit
+    // kills it.
+    const { deps } = makeDeps({
+      reviewsScript: [[reanchoredReview]],
+      headSince: () => new Promise<PullRequestHeadSince>(() => {}),
+      firstHeadReadTakesMs: 10_000,
+      finalCheckDeadlineMs: 50,
+    });
+    const result = await sessionPrWaitForReview(
+      { sessionId: "s", intervalSeconds: 5, timeoutSeconds: 10 },
+      deps
+    );
+
+    expect(result.matched).toBe(false);
+    if (!result.matched) {
+      expect(result.pollCount).toBe(1);
+      // The final check could not establish the head's time either, so the
+      // review is reported as unmatched for that reason, never as matched.
+      expect(result.lastSeenReviews[0]?.rejectionReason).toMatch(/^head-since-unresolved:/);
+    }
+  }, 3_000);
 
   test("times out rather than return the older review, and says why it was skipped", async () => {
     const { deps } = makeDeps({ reviewsScript: [[reanchoredReview]], headSince: pushedAt });

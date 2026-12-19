@@ -741,12 +741,16 @@ export interface RefActivityEntry {
 }
 
 /**
- * From a ref's activity entries, return the time `headSha` FIRST became what
- * the ref points at, or `undefined` when no entry records that.
+ * From a ref's activity entries, return the time `headSha` MOST RECENTLY
+ * became what the ref points at, or `undefined` when no entry records that.
  *
- * The earliest matching entry is used because a commit can be the head more
- * than once (pushed, replaced, force-pushed back). A review written during the
- * first of those periods is still a review of that commit.
+ * The latest matching entry is used because a commit can be the head more than
+ * once. Take a branch at `A`, then at an empty child `B`, then reset to `A`: an
+ * approval submitted while `B` was the head is moved by GitHub to `A`, because
+ * the diff did not change. Measured from the FIRST time `A` was the head that
+ * approval looks current; measured from the reset it does not. The cost is that
+ * a review written during an earlier period of the same commit is skipped too,
+ * and the reviewer has to review the head again.
  *
  * Pure, so the selection rule is testable without a GitHub call.
  */
@@ -755,24 +759,51 @@ export function pickHeadPushedAt(
   headSha: string
 ): string | undefined {
   const wanted = headSha.trim().toLowerCase();
-  let earliestMs: number | undefined;
-  let earliest: string | undefined;
+  let latestMs: number | undefined;
+  let latest: string | undefined;
   for (const activity of activities) {
     if (activity.activity_type === "branch_deletion") continue;
     if (typeof activity.after !== "string" || activity.after.toLowerCase() !== wanted) continue;
     if (typeof activity.timestamp !== "string") continue;
     const ms = Date.parse(activity.timestamp);
     if (Number.isNaN(ms)) continue;
-    if (earliestMs === undefined || ms < earliestMs) {
-      earliestMs = ms;
-      earliest = activity.timestamp;
+    if (latestMs === undefined || ms > latestMs) {
+      latestMs = ms;
+      latest = activity.timestamp;
     }
   }
-  return earliest;
+  return latest;
 }
 
 /**
- * Return when `headSha` became the PR's head.
+ * The fields of a commit response that {@link readCommitterDate} reads.
+ */
+export interface CommitDatesEntry {
+  commit?: {
+    committer?: { date?: string | null } | null;
+    author?: { date?: string | null } | null;
+  } | null;
+}
+
+/**
+ * Return the commit's COMMITTER date when it is present and parseable, else
+ * `undefined`.
+ *
+ * The author date is deliberately not a substitute. A rebase or a cherry-pick
+ * keeps the original author date on a newly created commit, so it can be far
+ * older than the commit, and using it as "when this head existed" would admit
+ * every review submitted since the change was first authored.
+ *
+ * Pure, so the rule is testable without a GitHub call.
+ */
+export function readCommitterDate(entry: CommitDatesEntry): string | undefined {
+  const date = entry.commit?.committer?.date;
+  if (typeof date !== "string" || Number.isNaN(Date.parse(date))) return undefined;
+  return date;
+}
+
+/**
+ * Return when `headSha` most recently became the PR's head.
  *
  * GitHub moves a review's `commit_id` to a new head whose diff is unchanged (a
  * merge of the base branch, an empty commit). Seen on PR #3974: a review
@@ -844,10 +875,12 @@ export async function getPullRequestHeadSince(
       repo: gh.repo,
       ref: headSha,
     });
-    const committedAt = commit.commit?.committer?.date ?? commit.commit?.author?.date;
-    if (!committedAt) {
+    const committedAt = readCommitterDate(commit);
+    if (committedAt === undefined) {
+      // Unresolved, not guessed: the caller must not match a review against a
+      // head whose time it could not establish.
       throw new MinskyError(
-        `GitHub returned no committer date for commit ${headSha} on PR #${prNumber} (${gh.owner}/${gh.repo})`
+        `GitHub returned no usable committer date for commit ${headSha} on PR #${prNumber} (${gh.owner}/${gh.repo})`
       );
     }
     return { at: committedAt, source: "commit-date" };

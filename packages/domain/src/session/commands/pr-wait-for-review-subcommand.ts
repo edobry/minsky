@@ -179,7 +179,10 @@ export interface SessionPrWaitForReviewParams {
    * review's `commit_id` to a new head whose diff is unchanged (a merge of the
    * base branch, an empty commit), so an older review can carry the current
    * head's sha. Where the backend implements `getPullRequestHeadSince`, a
-   * review submitted before the head became the head is skipped too.
+   * review submitted before the head most recently became the head is skipped
+   * too. That is exact when the backend reads the push time, and a lower bound
+   * when it falls back to the commit's committer date; a backend that resolves
+   * the head sha but not that time still matches on the sha alone.
    */
   requireCurrentHead?: boolean;
   /**
@@ -1150,25 +1153,24 @@ export async function sessionPrWaitForReview(
     const getHeadSha =
       params.requireCurrentHead !== false ? backend.review.getPullRequestHeadSha : undefined;
 
-    // When the current head became the head, in epoch ms. Paired with `headSha`
-    // on every read: GitHub moves a review's commit_id to a new head whose diff
-    // is unchanged, so the sha comparison alone admits an older review.
-    // Resolved once per distinct head sha and cached, since the answer for a
-    // given sha does not change. Undefined when there is no head filter, or the
-    // backend cannot say (then the sha comparison stands alone, as before).
+    // When the current head most recently became the head, in epoch ms. Paired
+    // with `headSha` on every read: GitHub moves a review's commit_id to a new
+    // head whose diff is unchanged, so the sha comparison alone admits an older
+    // review. Undefined when there is no head filter, or the backend cannot say
+    // (then the sha comparison stands alone, as before).
+    //
+    // Asked again on EVERY read rather than cached by sha. The answer for one
+    // sha is not fixed: the ref can go A -> B -> A, and the time that matters is
+    // the reset to A, not A's first push. A cache keyed by sha would keep the
+    // first answer, and one invalidated on an observed head change would still
+    // miss a round trip that happens between two polls.
     let headSinceMs: number | undefined;
     const getHeadSince = getHeadSha ? backend.review.getPullRequestHeadSince : undefined;
-    const headSinceBySha = new Map<string, number>();
     const refreshHeadSince = async (budgetMs: number): Promise<void> => {
-      // Cleared first so a failed lookup can never leave the PREVIOUS head's
-      // time paired with the new head's sha.
+      // Cleared first so a failed lookup can never leave an earlier answer
+      // paired with the current head's sha.
       headSinceMs = undefined;
       if (!getHeadSince || headSha === undefined) return;
-      const cached = headSinceBySha.get(headSha);
-      if (cached !== undefined) {
-        headSinceMs = cached;
-        return;
-      }
       const resolvedFor = headSha;
       const headSince = await withDeadline(getHeadSince(prNumber, resolvedFor), budgetMs);
       const parsed = Date.parse(headSince.at);
@@ -1177,7 +1179,6 @@ export async function sessionPrWaitForReview(
           `Backend returned an unparseable time for when ${resolvedFor} became the head of PR #${prNumber}: "${headSince.at}"`
         );
       }
-      headSinceBySha.set(resolvedFor, parsed);
       headSinceMs = parsed;
     };
     // True when a head-since lookup is expected for the current head and has
@@ -1291,7 +1292,19 @@ export async function sessionPrWaitForReview(
             getHeadSha(prNumber),
             Math.max(0, finalCheckDeadline - now())
           );
-          await refreshHeadSince(Math.max(0, finalCheckDeadline - now()));
+          // Contained on its own: if the head's time cannot be read here, the
+          // reviews are still re-read below so the timeout payload can list
+          // them. `headSinceMs` is left undefined by the failed read, which
+          // `headSinceUnresolved()` turns into "match nothing" just below.
+          try {
+            await refreshHeadSince(Math.max(0, finalCheckDeadline - now()));
+          } catch (headSinceError) {
+            log.debug(
+              `session_pr_wait_for_review: PR #${prNumber} final check could not read when ` +
+                `${headSha} became the head; no review will be matched on this read. ` +
+                `${getLoggableErrorSummary(headSinceError)}`
+            );
+          }
         }
         const freshReviews = await withDeadline(
           listReviews(prNumber),
@@ -1356,13 +1369,17 @@ export async function sessionPrWaitForReview(
       // iterations, so it never fires while an iteration's own I/O is stuck.
       // DeadlineExceededError is caught below and treated exactly like a
       // normal poll-loop timeout.
-      const ioDeadlineMs = Math.max(0, deadline - now());
+      //
+      // Recomputed before EACH sequential read, not once per iteration: three
+      // reads sharing one figure taken at the top could each spend the whole
+      // remainder, tripling the overshoot the bound exists to prevent.
+      const remainingIoMs = (): number => Math.max(0, deadline - now());
 
       try {
         // mt#2586: refresh HEAD each poll so a mid-wait HEAD advance keeps
         // rejecting reviews of the prior head (getHeadSha captured once above).
         if (getHeadSha) {
-          headSha = await withDeadline(getHeadSha(prNumber), ioDeadlineMs);
+          headSha = await withDeadline(getHeadSha(prNumber), remainingIoMs());
 
           // mt#4995: the FIRST poll that actually observes a remote head is
           // enough to tell a sha that has not arrived yet from one that never
@@ -1388,13 +1405,13 @@ export async function sessionPrWaitForReview(
             return await finalizeTimeout();
           }
 
-          // Resolve when this head became the head (cached per sha), so the
+          // Resolve when this head most recently became the head, so the
           // match below can reject a review that GitHub lists under the head
           // but that was submitted before the head existed.
-          await refreshHeadSince(ioDeadlineMs);
+          await refreshHeadSince(remainingIoMs());
         }
 
-        const reviews = await withDeadline(listReviews(prNumber), ioDeadlineMs);
+        const reviews = await withDeadline(listReviews(prNumber), remainingIoMs());
         lastReviews = reviews;
         // mt#3877: while the remote is still serving the pre-push tree, every
         // review on it is about superseded code — including one that

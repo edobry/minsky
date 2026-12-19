@@ -919,10 +919,14 @@ export const sessionPrWaitForReviewCommandParams = {
       "counts as a match, so a stale review of a superseded commit no longer resolves a " +
       "re-review wait (mt#2586). Set false to accept any review regardless of commit " +
       "(pre-mt#2586 behavior). Ignored on backends without HEAD-sha support. " +
-      "A review submitted before the current HEAD was pushed is skipped as well, even when " +
-      "GitHub lists it under the HEAD commit: GitHub moves a review's commit_id to a new " +
-      "head whose diff is unchanged (a merge of main, an empty commit). On timeout such a " +
-      "review appears in lastSeenReviews with a predates-head reason. " +
+      "On GitHub a review submitted before the latest push that made this commit the HEAD " +
+      "is skipped as well, even when GitHub lists it under the HEAD commit: GitHub moves a " +
+      "review's commit_id to a new head whose diff is unchanged (a merge of main, an empty " +
+      "commit). On timeout such a review appears in lastSeenReviews with a predates-head " +
+      "reason. Two limits: when the push record cannot be read the commit's committer date " +
+      "is used instead, which does not catch a review submitted between the commit's " +
+      "creation and its push; and a backend that resolves the HEAD sha but not that time " +
+      "still matches on the sha alone. " +
       "NOTE (mt#3555): this bounds a review to the current CODE — it does NOT by itself " +
       "mean the returned review is the reviewer's STANDING VERDICT. Several reviews from " +
       "one reviewer can sit on the same HEAD, in which case this filter admits all of " +
