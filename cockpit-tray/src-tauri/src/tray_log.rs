@@ -19,7 +19,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -194,13 +194,37 @@ pub(crate) fn rfc3339_utc(ts_ms: u64) -> String {
 }
 
 /// An append-only log file that rotates to `<name>.1` at a size limit.
+///
+/// More than one tray process can have this file open at once: a second launch
+/// writes its `tray.start` line before the single-instance guard turns it away.
+/// So nothing about the file is cached between writes. Each write checks that
+/// its handle is still the file at `path` (reopening if another process rotated
+/// it away) and reads the size from disk, and rotation happens under an
+/// advisory lock so two processes cannot both rotate.
 pub(crate) struct Sink {
     /// `None` writes nowhere (the unit-test default, so tests never touch the
     /// operator's real log).
     path: Option<PathBuf>,
     file: Option<File>,
-    bytes: u64,
     max_bytes: u64,
+}
+
+/// Whether two metadata records name the same file.
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_a: &std::fs::Metadata, _b: &std::fs::Metadata) -> bool {
+    true
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
 }
 
 impl Sink {
@@ -208,55 +232,82 @@ impl Sink {
         Self {
             path,
             file: None,
-            bytes: 0,
             max_bytes,
         }
     }
 
-    fn open(&mut self) -> Option<()> {
-        let path = self.path.as_ref()?;
+    fn open(&mut self, path: &Path) -> Option<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok()?;
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .ok()?;
-        self.bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
-        self.file = Some(file);
+        self.file = Some(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()?,
+        );
         Some(())
     }
 
-    fn rotated_path(&self) -> Option<PathBuf> {
-        let path = self.path.as_ref()?;
-        let mut name = path.file_name()?.to_os_string();
-        name.push(".1");
-        Some(path.with_file_name(name))
+    /// Whether the open handle is still the file a reader would find at `path`.
+    fn handle_is_current(&self, path: &Path) -> bool {
+        let Some(file) = self.file.as_ref() else {
+            return false;
+        };
+        match (file.metadata(), std::fs::metadata(path)) {
+            (Ok(ours), Ok(on_disk)) => same_file(&ours, &on_disk),
+            _ => false,
+        }
+    }
+
+    /// Move the full log aside and start a new one, unless another process got
+    /// there first. Skipped (the line is still written) if the lock cannot be
+    /// taken.
+    fn rotate_if_still_full(&mut self, path: &Path, incoming: u64) {
+        let Ok(lock) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(with_suffix(path, ".lock"))
+        else {
+            return;
+        };
+        if lock.lock().is_err() {
+            return;
+        }
+        // Re-read under the lock: the size that sent us here may describe a
+        // file another process has already rotated away.
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if size > 0 && size + incoming > self.max_bytes {
+            let _ = std::fs::rename(path, with_suffix(path, ".1"));
+        }
+        self.file = None;
+        let _ = self.open(path);
+        // `lock` drops here, releasing it.
     }
 
     /// Append one line. A failure is dropped: the log must never take the
     /// supervisor down, and the stderr mirror has already been written.
     pub(crate) fn write_line(&mut self, line: &str) {
-        if self.file.is_none() && self.open().is_none() {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if !self.handle_is_current(&path) && self.open(&path).is_none() {
             return;
         }
         let incoming = line.len() as u64 + 1;
-        if self.bytes > 0 && self.bytes + incoming > self.max_bytes {
-            self.file = None;
-            if let (Some(path), Some(rotated)) = (self.path.clone(), self.rotated_path()) {
-                let _ = std::fs::rename(path, rotated);
-            }
-            if self.open().is_none() {
-                return;
-            }
+        let size = self
+            .file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len());
+        if size > 0 && size + incoming > self.max_bytes {
+            self.rotate_if_still_full(&path, incoming);
         }
         let Some(file) = self.file.as_mut() else {
             return;
         };
-        if writeln!(file, "{line}").is_ok() {
-            self.bytes += incoming;
-        } else {
+        if writeln!(file, "{line}").is_err() {
             // Reopen on the next write rather than keep a handle that fails.
             self.file = None;
         }
@@ -365,18 +416,50 @@ pub(crate) fn event(event: Event) {
 }
 
 /// The record for a supervised daemon process that ended.
+///
+/// `action` is the lifecycle action in progress (the spawn's cause). An exit
+/// has a narrower vocabulary than a spawn, so the recorded `cause` is
+/// [`exit_cause`] of it, while `operator` still follows the action: a stale
+/// daemon replaced because the operator clicked Start is a `stale-adoption`
+/// exit that the operator initiated.
 pub(crate) fn daemon_exit(
     daemon: &'static str,
     exit_class: &'static str,
     exit_code: Option<i32>,
-    cause: Cause,
+    action: Cause,
+    stale_adoption: bool,
 ) -> Event {
     Event::DaemonExit {
         daemon,
         exit_class,
         exit_code,
-        cause,
-        operator: cause.is_operator(),
+        cause: exit_cause(action, stale_adoption),
+        operator: action.is_operator(),
+    }
+}
+
+/// The cause recorded on a `daemon.exit`, given the action in progress. Pure.
+///
+/// Always one of the documented exit causes: `unprompted`, `operator-restart`,
+/// `operator-stop`, `source-change`, `watchdog-not-ready`, `stale-adoption`,
+/// `shutdown`. The spawn-only causes cannot stop a daemon except by replacing a
+/// stale adopted one, which is `stale-adoption` whoever began it.
+pub(crate) fn exit_cause(action: Cause, stale_adoption: bool) -> Cause {
+    if stale_adoption {
+        return Cause::StaleAdoption;
+    }
+    match action {
+        Cause::Unprompted
+        | Cause::OperatorRestart
+        | Cause::OperatorStop
+        | Cause::SourceChange
+        | Cause::WatchdogNotReady
+        | Cause::StaleAdoption
+        | Cause::Shutdown => action,
+        // Spawn-only causes. None of them stops a daemon outside the
+        // stale-adoption path handled above; if one ever does, record it as
+        // nobody's request rather than emit a cause no reader expects.
+        Cause::Boot | Cause::OperatorStart | Cause::Respawn | Cause::Takeover => Cause::Unprompted,
     }
 }
 
@@ -470,7 +553,7 @@ mod tests {
 
     #[test]
     fn a_crash_exit_is_one_record_with_class_crash_and_not_operator() {
-        let event = daemon_exit("mcp", "crash", None, Cause::Unprompted);
+        let event = daemon_exit("mcp", "crash", None, Cause::Unprompted, false);
         let (level, msg) = describe(&event);
         let v = parse(&render_line(5, level, "supervisor", &msg, Some(&event)));
         assert_eq!(v["event"], "daemon.exit");
@@ -485,7 +568,7 @@ mod tests {
 
     #[test]
     fn a_clean_self_exit_is_recorded_with_a_non_crash_class() {
-        let event = daemon_exit("cockpit", "clean-stop", Some(0), Cause::Unprompted);
+        let event = daemon_exit("cockpit", "clean-stop", Some(0), Cause::Unprompted, false);
         let (level, msg) = describe(&event);
         let v = parse(&render_line(5, level, "supervisor", &msg, Some(&event)));
         assert_eq!(v["exitClass"], "clean-stop");
@@ -495,7 +578,13 @@ mod tests {
 
     #[test]
     fn an_operator_restart_is_marked_on_both_the_exit_and_the_spawn() {
-        let exit = daemon_exit("reviewer", EXIT_CLASS_STOPPED, None, Cause::OperatorRestart);
+        let exit = daemon_exit(
+            "reviewer",
+            EXIT_CLASS_STOPPED,
+            None,
+            Cause::OperatorRestart,
+            false,
+        );
         let spawn = daemon_spawn("reviewer", 4242, Cause::OperatorRestart);
         let exit_v = parse(&render_line(1, Level::Info, "supervisor", "x", Some(&exit)));
         let spawn_v = parse(&render_line(
@@ -512,6 +601,73 @@ mod tests {
         assert_eq!(spawn_v["pid"], 4242);
         assert_eq!(spawn_v["cause"], "operator-restart");
         assert_eq!(spawn_v["operator"], true);
+    }
+
+    const EXIT_CAUSES: [Cause; 7] = [
+        Cause::Unprompted,
+        Cause::OperatorRestart,
+        Cause::OperatorStop,
+        Cause::SourceChange,
+        Cause::WatchdogNotReady,
+        Cause::StaleAdoption,
+        Cause::Shutdown,
+    ];
+    const ALL_CAUSES: [Cause; 11] = [
+        Cause::Unprompted,
+        Cause::Boot,
+        Cause::OperatorStart,
+        Cause::OperatorRestart,
+        Cause::OperatorStop,
+        Cause::Respawn,
+        Cause::SourceChange,
+        Cause::WatchdogNotReady,
+        Cause::StaleAdoption,
+        Cause::Takeover,
+        Cause::Shutdown,
+    ];
+
+    #[test]
+    fn an_exit_record_only_ever_carries_a_documented_exit_cause() {
+        for action in ALL_CAUSES {
+            for stale in [false, true] {
+                let cause = exit_cause(action, stale);
+                assert!(
+                    EXIT_CAUSES.contains(&cause),
+                    "{action:?} (stale={stale}) recorded as {cause:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stale_daemon_replaced_by_an_operator_start_is_a_stale_adoption_exit_by_the_operator() {
+        let event = daemon_exit(
+            "cockpit",
+            EXIT_CLASS_STOPPED,
+            None,
+            Cause::OperatorStart,
+            true,
+        );
+        let v = parse(&render_line(
+            1,
+            Level::Info,
+            "supervisor",
+            "x",
+            Some(&event),
+        ));
+        assert_eq!(v["cause"], "stale-adoption");
+        assert_eq!(v["operator"], true);
+        // The same replacement at boot is nobody's click.
+        let event = daemon_exit("cockpit", EXIT_CLASS_STOPPED, None, Cause::Boot, true);
+        let v = parse(&render_line(
+            1,
+            Level::Info,
+            "supervisor",
+            "x",
+            Some(&event),
+        ));
+        assert_eq!(v["cause"], "stale-adoption");
+        assert_eq!(v["operator"], false);
     }
 
     #[test]
@@ -625,6 +781,43 @@ mod tests {
             "line-0003\nline-0004\n",
             "the rotated file is the previous full one; the one before it is gone"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_writer_follows_the_file_after_another_process_rotates_it() {
+        let dir = scratch_dir("two-writers");
+        let path = dir.join(TRAY_LOG);
+        let rotated = dir.join("tray.log.1");
+        // Two sinks on one path stand in for two tray processes.
+        let mut first = Sink::at(Some(path.clone()), 20);
+        let mut second = Sink::at(Some(path.clone()), 20);
+        first.write_line("line-0001");
+        second.write_line("line-0002");
+        // The second writer rotates; the first still holds the old file.
+        second.write_line("line-0003");
+        first.write_line("line-0004");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "line-0003\nline-0004\n",
+            "the first writer reopened the live file instead of writing to the rotated one"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&rotated).unwrap(),
+            "line-0001\nline-0002\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_writer_recreates_the_log_if_it_was_deleted() {
+        let dir = scratch_dir("deleted");
+        let path = dir.join(TRAY_LOG);
+        let mut sink = Sink::at(Some(path.clone()), MAX_LOG_BYTES);
+        sink.write_line("before");
+        std::fs::remove_file(&path).unwrap();
+        sink.write_line("after");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

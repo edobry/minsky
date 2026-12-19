@@ -415,7 +415,12 @@ log should filter on `event` and read those fields, not match `msg`, which may b
   `source-change`, `watchdog-not-ready`, `stale-adoption`, `shutdown`. On a spawn: `boot`,
   `operator-start`, `operator-restart`, `respawn`, `source-change`, `watchdog-not-ready`,
   `stale-adoption`, `takeover`.
-- `operator` is `true` only when a tray-menu action caused it.
+- `operator` is `true` only when a tray-menu action is behind it. When a menu Start or Restart
+  finds an out-of-date daemon and replaces it, the exit is `cause: "stale-adoption"` with
+  `operator: true`, and the spawn carries the menu action as its cause.
+- A `daemon.exit` is written only for an exit the tray observed. For a process it spawned, that is
+  the process being reaped. For an adopted daemon it stopped, that is the port being released; if
+  the port stays held, a `warn` line says so and no exit is recorded.
 
 Example, a crash and its respawn:
 
@@ -426,6 +431,8 @@ Example, a crash and its respawn:
 
 Limits of the record:
 
+- Quitting the tray signals an adopted daemon without waiting for it, so that exit is not recorded
+  (an `info` line notes the signal). Daemons the tray spawned are recorded with `cause: "shutdown"`.
 - A `takeover` spawn has no matching `daemon.exit`: the daemon that went away was adopted, so the
   tray never held its process.
 - A daemon killed from outside the tray (for example `minsky cockpit restart`) is recorded as
@@ -437,7 +444,10 @@ Limits of the record:
 ### Rotation
 
 At 5 MiB the file is renamed to `tray.log.1`, replacing the previous one, and a new `tray.log` is
-started. To read a full time window, read `tray.log.1` and then `tray.log`.
+started. To read a full time window, read `tray.log.1` and then `tray.log`. A second tray process
+(a relaunch the single-instance guard turns away still writes its `tray.start` line) shares the
+file safely: rotation is serialized through `tray.log.lock`, and each writer reopens the file if
+another one rotated it.
 
 ## Testing
 

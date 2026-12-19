@@ -429,6 +429,9 @@ pub(crate) struct Sup {
     /// poll loop merely observes is recorded as nobody's doing. On `Sup` for
     /// the reason `pending_operator_restart` is: the core has no operator.
     pub(crate) cause: Cause,
+    /// Set while a stale adopted daemon is being replaced, so the exit it
+    /// produces is recorded as `stale-adoption` whatever action found it.
+    pub(crate) replacing_stale: bool,
 }
 
 /// The per-daemon policy layer (mt#3815).
@@ -474,6 +477,7 @@ impl Sup {
             policy,
             pending_operator_restart: None,
             cause: Cause::default(),
+            replacing_stale: false,
             idle_gate: IdleGate::default(),
             held_stopped: false,
             cutover_blocked: false,
@@ -753,6 +757,7 @@ fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) 
             tray_log::EXIT_CLASS_STOPPED,
             exit_code,
             sup.cause,
+            sup.replacing_stale,
         ));
         return match pgid {
             Some(pgid) => StopTarget::SpawnedGroup { pgid },
@@ -763,13 +768,8 @@ fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) 
     } else if adopted_ok {
         if let Some(pid) = pid_on_port(port, path) {
             kill_pid(pid);
-            // Not a child of ours, so there is no exit status to read.
-            tray_log::event(tray_log::daemon_exit(
-                sup.id.slug(),
-                tray_log::EXIT_CLASS_STOPPED,
-                None,
-                sup.cause,
-            ));
+            // No `daemon.exit` here: a signal sent is not an exit observed.
+            // `stop_and_release_port` records it once the port is released.
             return StopTarget::PortHolder { pid };
         }
         // The kill was authorized and lsof resolved nothing — the stop attempt
@@ -820,8 +820,39 @@ async fn stop_and_release_port(
     path: &str,
     adopted_ok: bool,
 ) -> bool {
-    let port = sup.daemon.port;
     let target = do_stop(sup, spawned, path, adopted_ok);
+    let released = release_port_after_stop(sup, path, target).await;
+    // An adopted daemon is not our child, so there is no exit status to wait
+    // on: its released port is the observation that it ended. A spawned child
+    // was already recorded by `do_stop`, which reaped it.
+    let adopted = matches!(
+        target,
+        StopTarget::PortHolder { .. } | StopTarget::PortHolderUnresolved
+    );
+    if adopted {
+        if released {
+            tray_log::event(tray_log::daemon_exit(
+                sup.id.slug(),
+                tray_log::EXIT_CLASS_STOPPED,
+                None,
+                sup.cause,
+                sup.replacing_stale,
+            ));
+        } else {
+            tray_warn!(
+                "{} was signalled to stop but still holds port {}; no exit recorded",
+                sup.daemon.labels.display_name,
+                sup.daemon.port
+            );
+        }
+    }
+    released
+}
+
+/// The wait-and-escalate half of [`stop_and_release_port`]: whether the port
+/// came free after `target` was stopped.
+async fn release_port_after_stop(sup: &Sup, path: &str, target: StopTarget) -> bool {
+    let port = sup.daemon.port;
     if wait_port_free(port, PORT_RELEASE_GRACE_MS).await {
         return true;
     }
@@ -940,17 +971,14 @@ async fn adopt_running(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, p
             // 2026-06-04 8-day-stale case) — restart it (kill the
             // health-confirmed daemon, respawn fresh) so new widget
             // registrations / routes load before we report ready (mt#2299).
-            // An operator's Start that finds a stale daemon is still the
-            // operator's doing; otherwise this replacement is its own cause.
-            let outer_cause = sup.cause;
-            if !outer_cause.is_operator() {
-                sup.cause = Cause::StaleAdoption;
-            }
+            // The spawn keeps the cause of whatever action found the stale
+            // daemon; the exit is recorded as `stale-adoption`.
+            sup.replacing_stale = true;
             let released = stop_and_release_port(sup, spawned, path, true).await;
+            sup.replacing_stale = false;
             if released {
                 do_spawn(app, sup, spawned, path);
             }
-            sup.cause = outer_cause;
             if !released {
                 // Same shape as restart_entry's blocked branch: a spawn into
                 // the held port would refuse and re-adopt the stale daemon.
@@ -1711,6 +1739,7 @@ async fn poll_entry(
                 ExitClass::AdoptedIncumbent.as_str(),
                 code,
                 Cause::Unprompted,
+                false,
             ));
             sup.daemon.child = None;
             // Forget the group WITHOUT killing it: the incumbent is not in it,
@@ -1809,6 +1838,7 @@ async fn poll_entry(
                     tray_log::EXIT_CLASS_STOPPED,
                     code,
                     Cause::OperatorStop,
+                    false,
                 ));
                 let stopped = sup.daemon.labels.stopped;
                 set_status(app, sup, stopped);
@@ -1828,6 +1858,7 @@ async fn poll_entry(
                 class.as_str(),
                 code,
                 Cause::Unprompted,
+                false,
             ));
             handle_child_exit(app, sup, spawned, path, class, poll_now).await;
         }
@@ -2154,7 +2185,16 @@ fn run_supervisor(
                             }
                             let h = entry_is_ours(&client, sup).await;
                             sup.cause = Cause::Shutdown;
-                            do_stop(sup, &spawned, &path, h);
+                            let target = do_stop(sup, &spawned, &path, h);
+                            if let StopTarget::PortHolder { pid } = target {
+                                // Quit does not wait for the port, so this
+                                // daemon's exit is not observed and gets no
+                                // `daemon.exit` record.
+                                tray_info!(
+                                    "shutdown: sent SIGTERM to adopted {} (pid {pid}); its exit is not observed",
+                                    sup.daemon.labels.display_name
+                                );
+                            }
                         }
                         break;
                     }
