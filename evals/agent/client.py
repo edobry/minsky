@@ -5,7 +5,8 @@ except ImportError:from agent.project import project  # imported as a package by
 from contextlib import nullcontext
 import json, subprocess as sp, os,sys,time,shutil,signal,shlex,collections
 F=Path(__file__).resolve().parent
-ROOT=Path.home()/'Projects/minsky'
+# mt#5457: the checkout holding this runner, so a pinned checkout stages and runs its own harness.
+ROOT=F.parent.parent
 MODELS={'luna':'gpt-6-luna','haiku':'haiku'}
 # agent/preflight.py imports this module and sets LEVEL/MODEL itself, so argv is read only when run.
 LEVEL,arm,logpath=sys.argv[1:] if __name__=='__main__' else ('luna',None,None)
@@ -37,9 +38,12 @@ def minsky_revision():
   dirty=sp.run(['git','status','--porcelain','--untracked-files=no'],cwd=ROOT,capture_output=True,text=True,timeout=60).stdout
   return dict(head=head or acct.UNAVAILABLE,dirty=bool(dirty.strip()),dirty_sha256=acct.digest(dirty) if dirty.strip() else None)
  except (OSError,sp.SubprocessError):return dict(head=acct.UNAVAILABLE,dirty=None,dirty_sha256=None)
-def freeze(d,generated,client_version,limits):
- """Fingerprint the harness just before the model starts; refuse a changed one in a frozen run."""
+def freeze(d,generated,client_version,limits,events=None):
+ """Fingerprint the harness just before the model starts; refuse a changed one in a frozen run.
+ EVENTS is this trial's event log. Harbor puts it under the job directory, outside the trial root, and
+ the generated hook and MCP commands embed it; only that exact path is normalised (mt#5457)."""
  trial=str(d.parent.parent)
+ if events is not None:generated=generated.replace(str(events),'<trial-events>')
  parts=dict(provider=LEVEL,arm=arm,model=MODEL,effort=EFFORT,client_version=client_version,limits=limits,
             minsky=minsky_revision(),
             minsky_files=acct.tree_digest(ROOT,MINSKY_FILES[LEVEL]) if arm=='minsky' else None,
@@ -150,7 +154,7 @@ def codex(d,full,env,base,prompt):
  client_version=version(['codex','--version'])
  limits=codex_limits(full)
  RECORD.update(client_version=client_version,limits=limits)
- freeze(d,(Path(env['CODEX_HOME'])/'config.toml').read_text()+((d/'.codex/hooks.json').read_text() if full else ''),client_version,limits)
+ freeze(d,(Path(env['CODEX_HOME'])/'config.toml').read_text()+((d/'.codex/hooks.json').read_text() if full else ''),client_version,limits,log)
  elapsed,ev=runproc(opts,d,env,base,TIMEOUT)
  records=codex_records(env)
  obs=acct.codex_observed(records)
@@ -203,7 +207,7 @@ def claude(d,full,env,base,prompt):
  client_version=version(['claude','--version'])
  limits=claude_limits(opts)
  RECORD.update(client_version=client_version,limits=limits)
- freeze(d,json.dumps(opts)+((d/'.claude/settings.json').read_text() if full else ''),client_version,limits)
+ freeze(d,json.dumps(opts)+((d/'.claude/settings.json').read_text() if full else ''),client_version,limits,base.with_suffix('.events'))
  seconds,ev=runproc(opts+['--',prompt],d,env,base,TIMEOUT)
  base.with_suffix('.limits').write_text(json.dumps([e['rate_limit_info'] for e in ev if e.get('type')=='rate_limit_event']))
  base.with_suffix('.start').write_text(str((d/'.pilot-started').exists()))

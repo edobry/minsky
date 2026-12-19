@@ -25,7 +25,8 @@ with tempfile.TemporaryDirectory() as tm, instance(profile) as cid:
             target=d/'src/bench-verify.ts'
             sid=str(uuid.uuid4())
             def hook(kind):
-                path=Path.home()/f'Projects/minsky/.{provider}/hooks/typecheck-on-{kind}.ts'
+                # mt#5457: the hooks of the checkout running these controls, as client.ROOT stages them.
+                path=Path(__file__).resolve().parents[2]/f'.{provider}/hooks/typecheck-on-{kind}.ts'
                 event='Stop' if kind=='stop' else 'PostToolUse'
                 arg=[sys.executable,str(ROOT/'agent/instrument.py'),'hook',str(DATA/'hooks.log'),event,str(path)]
                 r=sp.run(arg,cwd=d,input=json.dumps(dict(session_id=sid,cwd=str(d),tool_input=dict(file_path=str(target)))),text=True,capture_output=True,timeout=35)
