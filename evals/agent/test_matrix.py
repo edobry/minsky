@@ -44,7 +44,11 @@ class Fixtures:
         f = self.tmp/f'dev-{uuid.uuid4()}.json'
         f.write_text(json.dumps(dict(generated_at=stamp(age_h), root=str(hp.ROOT), task=ELEMENT, revision=record['revision'],
                                      profile_digest=hp.profile_digest(record), digest=hp.digests(), checks=checks)))
-        return lambda task: hp.dev_gate(task, f)
+        # mt#5457: pin the hooks of the checkout under test. The committed pin speaks for the checkout
+        # verify_dev last ran in, which these tests used to read implicitly through a home-relative root.
+        pin = self.tmp/f'hook-sha256-{uuid.uuid4()}'
+        pin.write_text(hp.hook_pin())
+        return lambda task: hp.dev_gate(task, f, pin=pin)
 
     def evidence(self, harness=None, dev=None, record=None, controls='All controls passed\n'):
         return matrix.Evidence(harness=harness or self.harness(), dev=dev or self.dev(),

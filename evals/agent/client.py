@@ -3,9 +3,10 @@ from pathlib import Path
 try:from project import project
 except ImportError:from agent.project import project  # imported as a package by tests
 from contextlib import nullcontext
-import json, subprocess as sp, os,sys,time,shutil,signal,shlex,collections
+import json, subprocess as sp, os,sys,time,shutil,signal,shlex,collections,tomllib
 F=Path(__file__).resolve().parent
-ROOT=Path.home()/'Projects/minsky'
+# mt#5457: the checkout holding this runner, so a pinned checkout stages and runs its own harness.
+ROOT=F.parent.parent
 MODELS={'luna':'gpt-6-luna','haiku':'haiku'}
 # agent/preflight.py imports this module and sets LEVEL/MODEL itself, so argv is read only when run.
 LEVEL,arm,logpath=sys.argv[1:] if __name__=='__main__' else ('luna',None,None)
@@ -37,9 +38,29 @@ def minsky_revision():
   dirty=sp.run(['git','status','--porcelain','--untracked-files=no'],cwd=ROOT,capture_output=True,text=True,timeout=60).stdout
   return dict(head=head or acct.UNAVAILABLE,dirty=bool(dirty.strip()),dirty_sha256=acct.digest(dirty) if dirty.strip() else None)
  except (OSError,sp.SubprocessError):return dict(head=acct.UNAVAILABLE,dirty=None,dirty_sha256=None)
-def freeze(d,generated,client_version,limits):
- """Fingerprint the harness just before the model starts; refuse a changed one in a frozen run."""
+TRIAL_EVENTS='<trial-events>'
+def portable(x,events):
+ """GENERATED as the fingerprint sees it (mt#5457). Harbor puts each trial's event log under its own job
+ directory, outside the trial root, and the hook and MCP commands embed it. Only an argument that IS that
+ path becomes a placeholder: a shell command is split into words, and a nested JSON document is decoded,
+ so neither quoting nor escaping hides it, and a different destination sharing its prefix stays visible."""
+ if isinstance(x,dict):return {k:portable(v,events) for k,v in x.items()}
+ if isinstance(x,list):return [portable(v,events) for v in x]
+ if not isinstance(x,str) or events is None:return x
+ e=str(events)
+ if x==e:return TRIAL_EVENTS
+ if x[:1] in '{[':
+  try:return portable(json.loads(x),events)
+  except ValueError:pass
+ try:words=shlex.split(x)
+ except ValueError:return x
+ return shlex.join(TRIAL_EVENTS if w==e else w for w in words) if e in words else x
+def freeze(d,generated,client_version,limits,events=None):
+ """Fingerprint the harness just before the model starts; refuse a changed one in a frozen run.
+ GENERATED is the parsed configuration the client wrote (a string only in older tests); EVENTS is this
+ trial's event log, normalised by portable()."""
  trial=str(d.parent.parent)
+ if not isinstance(generated,str):generated=json.dumps(portable(generated,events),sort_keys=True,ensure_ascii=False)
  parts=dict(provider=LEVEL,arm=arm,model=MODEL,effort=EFFORT,client_version=client_version,limits=limits,
             minsky=minsky_revision(),
             minsky_files=acct.tree_digest(ROOT,MINSKY_FILES[LEVEL]) if arm=='minsky' else None,
@@ -150,7 +171,8 @@ def codex(d,full,env,base,prompt):
  client_version=version(['codex','--version'])
  limits=codex_limits(full)
  RECORD.update(client_version=client_version,limits=limits)
- freeze(d,(Path(env['CODEX_HOME'])/'config.toml').read_text()+((d/'.codex/hooks.json').read_text() if full else ''),client_version,limits)
+ freeze(d,dict(config=tomllib.loads((Path(env['CODEX_HOME'])/'config.toml').read_text()),
+            hooks=json.loads((d/'.codex/hooks.json').read_text()) if full else None),client_version,limits,log)
  elapsed,ev=runproc(opts,d,env,base,TIMEOUT)
  records=codex_records(env)
  obs=acct.codex_observed(records)
@@ -203,7 +225,8 @@ def claude(d,full,env,base,prompt):
  client_version=version(['claude','--version'])
  limits=claude_limits(opts)
  RECORD.update(client_version=client_version,limits=limits)
- freeze(d,json.dumps(opts)+((d/'.claude/settings.json').read_text() if full else ''),client_version,limits)
+ freeze(d,dict(argv=opts,settings=json.loads((d/'.claude/settings.json').read_text()) if full else None),
+        client_version,limits,base.with_suffix('.events'))
  seconds,ev=runproc(opts+['--',prompt],d,env,base,TIMEOUT)
  base.with_suffix('.limits').write_text(json.dumps([e['rate_limit_info'] for e in ev if e.get('type')=='rate_limit_event']))
  base.with_suffix('.start').write_text(str((d/'.pilot-started').exists()))
@@ -222,7 +245,9 @@ def claude_options(d,full,base):
       hook=h['command'].replace('$CLAUDE_PROJECT_DIR',str(ROOT))
       h['command']=shlex.join([sys.executable,str(F/'instrument.py'),'hook',str(base.with_suffix('.events')),event,hook])
       continue
-     h['command']='/usr/bin/env HOME='+str(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+str(F/'local.sb')+' '+h['command'].replace('$CLAUDE_PROJECT_DIR',str(ROOT))
+     # Quoted: the checkout and trial paths are wherever they were created, spaces included (mt#5457).
+     q=lambda p:shlex.quote(str(p))
+     h['command']='/usr/bin/env HOME='+q(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+q(F/'local.sb')+' '+h['command'].replace('$CLAUDE_PROJECT_DIR',q(ROOT))
      if event=='SessionStart' and h['command'].endswith('/session-start.ts'):h['command']+=' && touch "$CLAUDE_PROJECT_DIR/.pilot-started"'
   cfg.write_text(json.dumps(obj))
 
