@@ -19,6 +19,10 @@
   // free. `skills` and `agents` are the rest of the source tree — 16 files,
   // 0 errors — and including them is what lets the `.minsky/` entry be removed
   // from COVERAGE_ALLOWLIST (mt#3780) rather than re-scoped.
-  "include": [".claude/hooks", ".minsky/hooks", ".minsky/skills", ".minsky/agents"],
+  //
+  // `.codex/hooks` is the second generated tree (mt#3854), the same files under
+  // a different banner. Checked for the same reason `.claude/hooks` is: it is
+  // what a harness would execute, and the generator copies without typechecking.
+  "include": [".claude/hooks", ".codex/hooks", ".minsky/hooks", ".minsky/skills", ".minsky/agents"],
   "exclude": []
 }
