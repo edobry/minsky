@@ -23,12 +23,17 @@ import {
   extractTaskIdFromBranch,
   parseOwnerRepoSlug,
   resolveReviewerHealthUrl,
+  resolveReviewerEndpoint,
   FALLBACK_REVIEWER_HEALTH_URL,
   type ReviewerBotStatusPayload,
   type ReviewerHealthProbeResult,
 } from "./reviewer-bot-status";
 import type { WidgetContext } from "../types";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
+
+const DAEMON_REMEDY = "Restart the local daemon: tray.";
+const DECLARED_URL = "http://127.0.0.1:1/health";
+const GENERIC_REMEDY = "Check the service's logs.";
 
 // ---------------------------------------------------------------------------
 // Test doubles
@@ -273,6 +278,66 @@ describe("createReviewerBotStatusWidget — A1 service unreachable", () => {
     expect(payload.anomalies.a2StaleInflight).toBe(false);
     expect(payload.anomalies.a3FailureRateSpike).toBe(false);
     expect(payload.anomalies.a4LatencyRegression).toBe(false);
+  });
+});
+
+describe("createReviewerBotStatusWidget — A1 remedy follows the declared platform (mt#5480)", () => {
+  async function payloadWith(
+    probeHealth: typeof unreachableProbe,
+    resolveRemedy?: () => Promise<string>
+  ): Promise<ReviewerBotStatusPayload> {
+    const widget = createReviewerBotStatusWidget({
+      probeHealth,
+      resolveRemedy,
+      queryRows: makeQueryRows({}),
+      now: () => FIXED_NOW,
+    });
+    const data = await widget.fetch(fakeCtx());
+    return (data as { state: "ok"; payload: ReviewerBotStatusPayload }).payload;
+  }
+
+  test("carries the declared remedy while A1 fires", async () => {
+    const payload = await payloadWith(unreachableProbe, async () => "Restart it: the tray.");
+    expect(payload.remedy).toBe("Restart it: the tray.");
+  });
+
+  test("uses the remedy the probe resolved alongside its URL", async () => {
+    const probe = async () => ({ ...(await unreachableProbe()), remedy: "From the probe." });
+    expect((await payloadWith(probe)).remedy).toBe("From the probe.");
+  });
+
+  test("falls back to a generic remedy when no resolver is wired or it rejects", async () => {
+    expect((await payloadWith(unreachableProbe)).remedy).not.toContain("Railway");
+    const rejected = await payloadWith(unreachableProbe, async () => {
+      throw new Error("boom");
+    });
+    expect(rejected.remedy).not.toContain("Railway");
+  });
+
+  test("an endpoint override gets the generic remedy, never the declared platform's", async () => {
+    const declared = async () => ({ remedy: DAEMON_REMEDY, healthUrl: DECLARED_URL });
+    expect(await resolveReviewerEndpoint(declared, {})).toEqual({
+      url: DECLARED_URL,
+      remedy: DAEMON_REMEDY,
+    });
+    expect(
+      await resolveReviewerEndpoint(declared, {
+        MINSKY_REVIEWER_HEALTH_URL: "https://other/health",
+      })
+    ).toEqual({ url: "https://other/health", remedy: GENERIC_REMEDY });
+  });
+
+  test("a readable declaration with no healthUrl probes the fallback with the generic remedy", async () => {
+    const noUrl = async () => ({ remedy: DAEMON_REMEDY, healthUrl: null });
+    expect(await resolveReviewerEndpoint(noUrl, {})).toEqual({
+      url: FALLBACK_REVIEWER_HEALTH_URL,
+      remedy: GENERIC_REMEDY,
+    });
+  });
+
+  test("is null while the service is healthy", async () => {
+    const payload = await payloadWith(healthyProbe, async () => "unused");
+    expect(payload.remedy).toBeNull();
   });
 });
 

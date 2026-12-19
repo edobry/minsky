@@ -16,7 +16,7 @@
  * Tracking task: mt#1730. Multi-service disambiguation: mt#2821.
  */
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -81,6 +81,40 @@ export function listServicesWithDeployConfig(projectRoot: string = process.cwd()
     }
   }
   return out.sort();
+}
+
+/**
+ * True when the service's `deploy.config.ts` declares `platform: "not-deployed"`
+ * (mt#5485). Read as text on purpose: callers that decide which services a
+ * change affects are synchronous and must not import every service's config.
+ * Anchored to a line start so a comment that mentions the declaration does not
+ * count.
+ */
+export function isDeclaredNotDeployed(
+  service: string,
+  projectRoot: string = process.cwd()
+): boolean {
+  const configPath = join(resolveServicesDir(projectRoot), service, "deploy.config.ts");
+  try {
+    const text: string = readFileSync(configPath, "utf8") as string;
+    return /^\s*platform:\s*"not-deployed"/m.test(text);
+  } catch {
+    // intentional-swallow: an unreadable config is treated as deployable so it is still watched.
+    return false;
+  }
+}
+
+/**
+ * Services that declare a `deploy.config.ts` AND run somewhere. A service
+ * declared `not-deployed` has nothing to verify after a merge, so automatic
+ * post-merge deploy watches use this rather than
+ * {@link listServicesWithDeployConfig}. Explicit reads (`deployment.status`)
+ * keep the full list so they can say "not deployed" plainly.
+ */
+export function listDeployableServices(projectRoot: string = process.cwd()): string[] {
+  return listServicesWithDeployConfig(projectRoot).filter(
+    (service) => !isDeclaredNotDeployed(service, projectRoot)
+  );
 }
 
 /**

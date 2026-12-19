@@ -44,6 +44,7 @@ interface ReviewerDbStats {
 }
 
 interface ReviewerBotStatusPayload {
+  remedy?: string | null;
   health: {
     ok: boolean;
     statusCode: number | null;
@@ -189,7 +190,7 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
       {/* Anomaly banners */}
       {anomalies.a1ServiceUnreachable && (
         <AnomalyBanner
-          message={`A1 — Service unreachable (status: ${health.statusCode ?? "no response"}). Check Railway logs.`}
+          message={`A1 — Service unreachable (status: ${health.statusCode ?? "no response"}). ${payload.remedy ?? "Check the service's logs."}`}
         />
       )}
       {anomalies.a2StaleInflight && db && (
