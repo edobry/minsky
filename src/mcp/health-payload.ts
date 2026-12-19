@@ -146,6 +146,13 @@ export interface McpHealthPayload {
    */
   commit?: string;
   /**
+   * The id of the process answering. A `local` deploy target's
+   * `deployment_wait-for-latest` compares it with its own process id to tell
+   * that it is checking the very process it runs in, which cannot wait for its
+   * own restart. Loopback only, like the rest of this body.
+   */
+  pid?: number;
+  /**
    * Boot-time wiring sites that are not live (mt#5355): `pending` while waiting
    * for persistence to recover, `failed` (with `reason`) when activation threw
    * and will not be retried. Omitted when every site is `wired`, so a healthy
@@ -174,6 +181,8 @@ export interface McpHealthPayload {
 export interface McpRuntimeIdentity {
   commit: string | null;
   startedAt: string;
+  /** This process's id; see `McpHealthPayload.pid`. Optional for older callers. */
+  pid?: number;
 }
 
 /** The response as the route will send it: a status code plus a body. */
@@ -287,6 +296,7 @@ export function buildMcpHealthResponse(
       ...(retryCounters ? { dbRetry: retryCounters } : {}),
       ...(identity ? { startedAt: identity.startedAt } : {}),
       ...(identity?.commit ? { commit: identity.commit } : {}),
+      ...(identity?.pid !== undefined ? { pid: identity.pid } : {}),
       ...(bootWiring && bootWiring.length > 0 ? { bootWiring: [...bootWiring] } : {}),
       ...(schema ? { schema } : {}),
     },

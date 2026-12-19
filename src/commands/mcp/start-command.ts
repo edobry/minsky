@@ -756,6 +756,7 @@ async function startHttpServer(
     commit: resolveLoadedBuildCommit(import.meta.dir, defaultLoadedBuildCommitDeps),
     // `timeOrigin` is the process start in epoch ms, not this route's registration.
     startedAt: new Date(performance.timeOrigin).toISOString(),
+    pid: process.pid,
   };
 
   app.get("/health", async (_req, res) => {

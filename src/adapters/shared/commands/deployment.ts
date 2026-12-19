@@ -393,6 +393,22 @@ export function makeDeployBuildObserver(
   };
 }
 
+/**
+ * Can the caller of `deployment.wait-for-latest` wait out the restart of a
+ * local service?
+ *
+ * Only a CLI run can: it is its own process, which no service restart ends.
+ * Every other interface is hosted by a long-lived server (the MCP daemon),
+ * which is itself a self-restarting local service. Its restart waits for the
+ * calls in flight and then cuts them off, so a wait held open there delays the
+ * restart it is waiting for, or is cut off by the daemon's own restart for the
+ * same merge. An unknown or missing interface is treated like MCP: answering
+ * at once is always safe, waiting is not.
+ */
+export function callerOutlivesLocalRestart(interfaceName: string | undefined): boolean {
+  return interfaceName === "cli";
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -406,7 +422,9 @@ export function registerDeploymentCommands(): void {
       description:
         "Block until the latest deployment for the configured service reaches a terminal state " +
         "(SUCCESS/FAILED/CANCELLED/CRASHED). Returns the final deployment record. " +
-        "Platform-neutral; routes to the platform declared in services/<svc>/deploy.config.ts.",
+        "Platform-neutral; routes to the platform declared in services/<svc>/deploy.config.ts. " +
+        "For a local service that restarts itself, only a CLI run waits for the restart; over " +
+        "MCP the call answers at once and its error says when to check again.",
       requiresSetup: false,
       parameters: deploymentWaitParams,
       execute: async (params, ctx): Promise<DeploymentWaitResult> => {
@@ -428,6 +446,10 @@ export function registerDeploymentCommands(): void {
           // mt#5327: enforced by adapters that cannot replace a deployment by
           // waiting (local); ignored by platform adapters.
           expectCommitSha,
+          // A CLI run is its own process, so it can wait out a local service's
+          // self-restart. An MCP call is hosted by the daemon, which may itself
+          // restart for the same merge and cut the call off; it never waits.
+          callerOutlivesRestart: callerOutlivesLocalRestart(ctx?.interface),
           onStatusObserved: makeDeployBuildObserver(ctx?.container, service),
           // mt#1576: keeps the MCP transport from reading this wait as idle.
           // Separate from the observer above, which fires only once a

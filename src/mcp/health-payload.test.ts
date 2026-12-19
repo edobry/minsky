@@ -395,6 +395,18 @@ describe("MCP /health runtime identity (mt#5336)", () => {
     expect(body.startedAt).toBe(IDENTITY.startedAt);
   });
 
+  test("reports the process id when the identity carries one, and omits it otherwise", () => {
+    const withPid = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, {
+      ...IDENTITY,
+      pid: 4242,
+    }).body as unknown as Record<string, unknown>;
+    expect(withPid.pid).toBe(4242);
+
+    const without = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, IDENTITY)
+      .body as unknown as Record<string, unknown>;
+    expect("pid" in without).toBe(false);
+  });
+
   test("a caller that supplies no identity gets neither field", () => {
     const body = buildMcpHealthResponse(UNCONFIGURED, NOW).body as unknown as Record<
       string,

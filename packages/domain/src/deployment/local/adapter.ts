@@ -10,14 +10,28 @@
  *
  * A merge does not reach the process by itself: the checkout must be updated,
  * and a process that restarts itself does so only on that update (the MCP
- * daemon's staleness detector, the reviewer's staleness exit). So
- * `waitForLatestDeployment` does not poll: an instance that predates
- * `notBefore`, does not report when it started, or cannot be shown to contain
- * `expectCommitSha` is reported at once instead of burning the timeout. What
- * the report asks for depends on the target. A service that declares
- * `local.selfRestart` is expected to restart by itself, so the caller is told
- * to update the checkout and check again, and not to ask the operator. Any
- * other is told the restart command.
+ * daemon's staleness detector, the reviewer's staleness exit).
+ *
+ * `waitForLatestDeployment` therefore waits only where waiting can end well.
+ * An instance that predates `notBefore`, does not report when it started, or
+ * cannot be shown to contain `expectCommitSha` is "not running the change":
+ *
+ *   - A service WITHOUT `local.selfRestart` is replaced only when someone
+ *     restarts it. Reported at once, with the restart command.
+ *   - A service WITH it, checked by a caller that a restart cannot end
+ *     (`callerOutlivesRestart`, set by the CLI): polled until an instance
+ *     running the change answers, for at most the smaller of the caller's
+ *     timeout and the service's declared `expectWithinSeconds`.
+ *   - A service WITH it, checked from inside a long-lived server (the MCP
+ *     daemon): reported at once. The daemon is itself a self-restarting local
+ *     service whose restart waits for the calls in flight and then cuts them
+ *     off, so a poll held open there delays the restart it is waiting for
+ *     (when the daemon is the service being checked) or is cut off by the
+ *     daemon's own restart for the same merge (when it is another service).
+ *     When the instance that answered IS the process running the check, the
+ *     report also says which of the two steps is missing: the checkout is
+ *     behind, or the checkout holds the change and the restart follows this
+ *     call.
  */
 
 import { injectable } from "tsyringe";
@@ -42,6 +56,9 @@ import type {
 } from "../types";
 
 const HEALTH_TIMEOUT_MS = 10_000;
+const GIT_HEAD_TIMEOUT_MS = 10_000;
+const DEFAULT_POLL_INTERVAL_SECONDS = 10;
+const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
 /** The health-endpoint fields the local adapter reads. */
 interface HealthBody {
@@ -49,7 +66,36 @@ interface HealthBody {
   commit?: unknown;
   startedAt?: unknown;
   schema?: unknown;
+  pid?: unknown;
 }
+
+/**
+ * What the adapter needs to know about the process it runs in. Injectable so
+ * tests can describe a self-check, a checkout and the passing of time without
+ * a real process, a real repository or a real clock.
+ */
+export interface LocalAdapterHost {
+  /** This process's id, compared with the `pid` an instance reports. */
+  pid: number;
+  /** HEAD of the checkout this process runs in, or null when git cannot say. */
+  checkoutHead(): Promise<string | null>;
+  sleep(ms: number): Promise<void>;
+}
+
+const defaultHost: LocalAdapterHost = {
+  pid: process.pid,
+  checkoutHead: async () => {
+    const proc = Bun.spawnSync(["git", "rev-parse", "HEAD"], {
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: GIT_HEAD_TIMEOUT_MS,
+    });
+    if (proc.exitCode !== 0) return null;
+    const head = proc.stdout.toString().trim();
+    return FULL_SHA_PATTERN.test(head) ? head : null;
+  },
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
 
 /**
  * What the instance says about its database schema, when it says anything.
@@ -110,12 +156,37 @@ const defaultFetchHealth: HealthFetcher = async (url, timeoutMs) => {
 export function localRestartRemedy(
   startCommand: string,
   workingDirectory: string,
-  selfRestart?: LocalSelfRestart
+  selfRestart?: LocalSelfRestart,
+  selfCheck?: LocalSelfCheck
 ): string {
   if (selfRestart === undefined) {
     return (
       "A merge does not reach a local deployment by itself, so waiting will not help: " +
       `update the checkout that holds \`${workingDirectory}\`, then restart it with \`${startCommand}\`.`
+    );
+  }
+  if (selfCheck?.checkoutHoldsChange === true) {
+    // The checkout is known to hold the change, so "update it if it is behind"
+    // would send the caller to check something already established.
+    return (
+      `Its checkout already holds the change, so it restarts itself: ${selfRestart.how}. This ` +
+      "check was answered by that instance itself, so it cannot wait for its own restart, which " +
+      `can only follow this call. Run this check again in about ${selfRestart.expectWithinSeconds} ` +
+      "seconds. Do not ask the operator to restart it. If it has still not restarted " +
+      `${selfRestartOverdueMinutes(selfRestart)} minutes from now, the change did not touch what ` +
+      `triggers its restart or the restart failed; \`${startCommand}\` forces one.`
+    );
+  }
+  if (selfCheck !== undefined) {
+    return (
+      `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
+      `the change: ${selfRestart.how}. This check was answered by that instance itself, so it ` +
+      "cannot wait for its own restart, which can only follow this call. If that checkout is " +
+      `behind, update it; then run this check again in about ${selfRestart.expectWithinSeconds} ` +
+      "seconds. Do not ask the operator to restart it. If it has still not restarted " +
+      `${selfRestartOverdueMinutes(selfRestart)} minutes after its checkout was updated, the ` +
+      "change did not touch what triggers its restart or the restart failed; " +
+      `\`${startCommand}\` forces one.`
     );
   }
   return (
@@ -129,9 +200,21 @@ export function localRestartRemedy(
 }
 
 /**
- * The running instance cannot be shown to run the change being verified. The
- * check does not wait: for a service that restarts itself the caller is told
- * to update the checkout and check again, and for any other, to restart it.
+ * Set when the instance that answered the health read is the process running
+ * the check. `checkoutHoldsChange` is true only when git showed that the
+ * process's checkout contains the expected commit; false means "not shown"
+ * (no expected commit was given, or git could not say), never "behind", which
+ * is {@link LocalCheckoutBehindError}.
+ */
+export interface LocalSelfCheck {
+  checkoutHoldsChange: boolean;
+}
+
+/**
+ * The running instance cannot be shown to run the change being verified, and
+ * waiting here will not change that (or has been tried for the allowed time).
+ * For a service that restarts itself the caller is told to update the checkout
+ * and check again, and for any other, to restart it.
  */
 export class LocalRestartRequiredError extends Error {
   constructor(
@@ -140,10 +223,38 @@ export class LocalRestartRequiredError extends Error {
     public readonly startCommand: string,
     public readonly workingDirectory: string,
     /** Present when the service restarts itself; see {@link localRestartRemedy}. */
-    public readonly selfRestart?: LocalSelfRestart
+    public readonly selfRestart?: LocalSelfRestart,
+    /** Present when the instance that answered is the checking process itself. */
+    public readonly selfCheck?: LocalSelfCheck
   ) {
-    super(`${reason} ${localRestartRemedy(startCommand, workingDirectory, selfRestart)}`);
+    super(
+      `${reason} ${localRestartRemedy(startCommand, workingDirectory, selfRestart, selfCheck)}`
+    );
     this.name = "LocalRestartRequiredError";
+  }
+}
+
+/**
+ * The instance that answered is the checking process itself, and the checkout
+ * it runs from does not contain the change. No restart can bring the change
+ * until that checkout is updated, so the caller is told that, and is not told
+ * to wait.
+ */
+export class LocalCheckoutBehindError extends Error {
+  constructor(
+    public readonly reason: string,
+    public readonly running: DeploymentRecord,
+    public readonly checkoutHead: string,
+    public readonly expectCommitSha: string
+  ) {
+    super(
+      `${reason} The checkout it runs from is at ${checkoutHead}, which does not contain ` +
+        `${expectCommitSha}: the checkout is behind, and no restart can bring the change until ` +
+        "it is updated. Update that checkout (pull the branch the change was merged to), then " +
+        "run this check again; the instance restarts itself once the checkout holds the change. " +
+        "Do not ask the operator to restart it."
+    );
+    this.name = "LocalCheckoutBehindError";
   }
 }
 
@@ -180,6 +291,8 @@ interface Observation {
   schema: ReportedSchema | null;
   /** False when the instance did not report `startedAt` (or was not reached). */
   startTimeKnown: boolean;
+  /** The process id the instance reports, or null when it reports none. */
+  pid: number | null;
 }
 
 @injectable()
@@ -188,7 +301,8 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     private readonly config: LocalTargetConfig,
     private readonly fetchHealth: HealthFetcher = defaultFetchHealth,
     private readonly now: () => Date = () => new Date(),
-    private readonly contains: CommitContainmentCheck = gitCommitContains
+    private readonly contains: CommitContainmentCheck = gitCommitContains,
+    private readonly host: LocalAdapterHost = defaultHost
   ) {}
 
   async getLatestDeploymentStatus(): Promise<DeploymentRecord> {
@@ -196,61 +310,35 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
   }
 
   async waitForLatestDeployment(options: WaitForLatestOptions = {}): Promise<DeploymentRecord> {
-    const { record, startTimeKnown, schema } = await this.observe();
-    try {
-      await options.onStatusObserved?.(record);
-    } catch {
-      // intentional-swallow: the observer is best-effort by contract (WaitForLatestOptions).
-    }
+    let observation = await this.observe();
+    await this.notifyObserved(options, observation.record);
     // An unreachable or failing instance is its own answer: return it.
-    if (record.status !== "SUCCESS") return record;
+    if (observation.record.status !== "SUCCESS") return observation.record;
 
-    if (options.notBefore !== undefined) {
-      if (!startTimeKnown) {
-        this.restartRequired(
-          `The local instance does not report when it started, so it cannot be shown to have ` +
-            `started after ${options.notBefore}; it predates the health fields that would say.`,
-          record
-        );
+    const notRunning = await this.whyNotRunningChange(observation, options);
+    if (notRunning !== null) {
+      const selfRestart = this.config.local.selfRestart;
+      if (selfRestart === undefined) {
+        // Replaced only when someone restarts it: nothing to wait for.
+        this.restartRequired(notRunning, observation.record);
       }
-      if (Date.parse(record.createdAt) < Date.parse(options.notBefore)) {
-        this.restartRequired(
-          `The local instance started at ${record.createdAt}` +
-            `${record.commitHash ? ` on commit ${record.commitHash}` : ""}, before ` +
-            `${options.notBefore}, so it is not running this change.`,
-          record
-        );
+      if (observation.pid !== null && observation.pid === this.host.pid) {
+        // The instance that answered is this process. It cannot wait for its
+        // own restart, so say which step is missing instead.
+        await this.failSelfCheck(notRunning, observation.record, options.expectCommitSha);
       }
-    }
-
-    const expected = options.expectCommitSha;
-    if (expected !== undefined) {
-      const running = record.commitHash;
-      if (running === null) {
-        this.restartRequired(
-          `The local instance does not report its commit, so it cannot be shown to run ${expected}.`,
-          record
-        );
-      } else if (!sameCommit(running, expected)) {
-        const contained = await this.contains(expected, running);
-        if (contained === false) {
-          this.restartRequired(
-            `The local instance runs ${running}, which does not contain ${expected}.`,
-            record
-          );
-        }
-        if (contained === null) {
-          this.restartRequired(
-            `Could not tell whether the local instance's commit ${running} contains ${expected}: ` +
-              "git could not answer in this checkout (is one of them not fetched?).",
-            record
-          );
-        }
+      if (options.callerOutlivesRestart !== true) {
+        // A long-lived server hosts this call and may itself restart for the
+        // same merge, cutting the call off. Report at once, as before.
+        this.restartRequired(notRunning, observation.record);
       }
+      observation = await this.pollForRestart(observation, notRunning, selfRestart, options);
+      if (observation.record.status !== "SUCCESS") return observation.record;
     }
 
     // Last, so a stale instance is told to restart first: its schema report
     // describes the old build's migrations, not the change being verified.
+    const { schema, record } = observation;
     if (schema?.state === "behind") {
       const tags = schema.pendingTags;
       throw new LocalSchemaNotCurrentError(
@@ -270,6 +358,157 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       );
     }
     return record;
+  }
+
+  /**
+   * Why a reachable instance cannot be shown to run the change being verified,
+   * as the first sentence of the error, or null when it can.
+   */
+  private async whyNotRunningChange(
+    { record, startTimeKnown }: Observation,
+    options: WaitForLatestOptions
+  ): Promise<string | null> {
+    if (options.notBefore !== undefined) {
+      if (!startTimeKnown) {
+        return (
+          `The local instance does not report when it started, so it cannot be shown to have ` +
+          `started after ${options.notBefore}; it predates the health fields that would say.`
+        );
+      }
+      if (Date.parse(record.createdAt) < Date.parse(options.notBefore)) {
+        return (
+          `The local instance started at ${record.createdAt}` +
+          `${record.commitHash ? ` on commit ${record.commitHash}` : ""}, before ` +
+          `${options.notBefore}, so it is not running this change.`
+        );
+      }
+    }
+
+    const expected = options.expectCommitSha;
+    if (expected !== undefined) {
+      const running = record.commitHash;
+      if (running === null) {
+        return `The local instance does not report its commit, so it cannot be shown to run ${expected}.`;
+      }
+      if (!sameCommit(running, expected)) {
+        const contained = await this.contains(expected, running);
+        if (contained === false) {
+          return `The local instance runs ${running}, which does not contain ${expected}.`;
+        }
+        if (contained === null) {
+          return (
+            `Could not tell whether the local instance's commit ${running} contains ${expected}: ` +
+            "git could not answer in this checkout (is one of them not fetched?)."
+          );
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The instance that answered is this process. Say whether its checkout is
+   * behind (no restart can help yet) or holds the change (the restart follows
+   * this call). When neither can be shown, say only that it cannot wait.
+   */
+  private async failSelfCheck(
+    reason: string,
+    record: DeploymentRecord,
+    expected: string | undefined
+  ): Promise<never> {
+    let checkoutHoldsChange = false;
+    if (expected !== undefined) {
+      const head = await this.host.checkoutHead();
+      if (head !== null) {
+        const contained = sameCommit(head, expected) ? true : await this.contains(expected, head);
+        if (contained === false) {
+          throw new LocalCheckoutBehindError(reason, record, head, expected);
+        }
+        checkoutHoldsChange = contained === true;
+      }
+    }
+    throw new LocalRestartRequiredError(
+      reason,
+      record,
+      this.config.local.startCommand,
+      this.config.local.workingDirectory,
+      this.config.local.selfRestart,
+      { checkoutHoldsChange }
+    );
+  }
+
+  /**
+   * Poll the health endpoint until an instance running the change answers, for
+   * at most the smaller of the caller's timeout and the service's declared
+   * `expectWithinSeconds`. Returns the observation that satisfied the wait, or
+   * the last one when it is an unreachable or failing instance at the end of
+   * the wait (that is its own answer, as on the first read). Throws
+   * {@link LocalRestartRequiredError} when a reachable instance still does not
+   * run the change once the time is up.
+   *
+   * The time allowed is counted in sleeps, not read from a clock, so the wait
+   * always ends. A health read that hangs adds up to its own timeout on top.
+   * An instance that is unreachable part-way through is expected (it is
+   * restarting) and does not end the wait early.
+   */
+  private async pollForRestart(
+    first: Observation,
+    firstReason: string,
+    selfRestart: LocalSelfRestart,
+    options: WaitForLatestOptions
+  ): Promise<Observation> {
+    const allowedSeconds = Math.min(
+      positiveOr(options.timeoutSeconds, selfRestart.expectWithinSeconds),
+      selfRestart.expectWithinSeconds
+    );
+    const intervalMs =
+      positiveOr(options.pollIntervalSeconds, DEFAULT_POLL_INTERVAL_SECONDS) * 1000;
+    let remainingMs = allowedSeconds * 1000;
+    let last = first;
+    let lastReason: string | null = firstReason;
+
+    while (remainingMs > 0) {
+      const stepMs = Math.min(intervalMs, remainingMs);
+      try {
+        options.onProgress?.(
+          `Waiting for the local instance to restart on the change ` +
+            `(${Math.ceil(remainingMs / 1000)}s of ${allowedSeconds}s left)`
+        );
+      } catch {
+        // intentional-swallow: progress is best-effort by contract (WaitForLatestOptions).
+      }
+      await this.host.sleep(stepMs);
+      remainingMs -= stepMs;
+
+      last = await this.observe();
+      await this.notifyObserved(options, last.record);
+      if (last.record.status !== "SUCCESS") {
+        lastReason = null;
+        continue;
+      }
+      lastReason = await this.whyNotRunningChange(last, options);
+      if (lastReason === null) return last;
+    }
+
+    if (lastReason === null) return last;
+    throw new LocalRestartRequiredError(
+      `${lastReason} It was checked for ${allowedSeconds} seconds and did not restart on the change in that time.`,
+      last.record,
+      this.config.local.startCommand,
+      this.config.local.workingDirectory,
+      selfRestart
+    );
+  }
+
+  private async notifyObserved(
+    options: WaitForLatestOptions,
+    record: DeploymentRecord
+  ): Promise<void> {
+    try {
+      await options.onStatusObserved?.(record);
+    } catch {
+      // intentional-swallow: the observer is best-effort by contract (WaitForLatestOptions).
+    }
   }
 
   async getDeploymentLogs(
@@ -302,6 +541,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         record: this.record("UNKNOWN", null, observedAt, false),
         startTimeKnown: false,
         schema: null,
+        pid: null,
       };
     }
     let response: Awaited<ReturnType<HealthFetcher>>;
@@ -313,6 +553,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         record: this.record("CRASHED", null, observedAt, false),
         startTimeKnown: false,
         schema: null,
+        pid: null,
       };
     }
     if (!response.ok) {
@@ -320,6 +561,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         record: this.record("CRASHED", null, observedAt, false),
         startTimeKnown: false,
         schema: null,
+        pid: null,
       };
     }
     const body = (response.body ?? {}) as HealthBody;
@@ -334,6 +576,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       record: this.record("SUCCESS", commit, startedAt ?? observedAt, startedAt !== null),
       startTimeKnown: startedAt !== null,
       schema: readReportedSchema(body.schema),
+      pid: typeof body.pid === "number" && Number.isInteger(body.pid) ? body.pid : null,
     };
   }
 
@@ -355,6 +598,11 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       url: this.config.local.publicUrl,
     };
   }
+}
+
+/** `value` when it is a finite number above zero, else `fallback`. */
+function positiveOr(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
 /** Same commit, allowing either side to be an abbreviated SHA. */
