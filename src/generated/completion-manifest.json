@@ -7600,7 +7600,7 @@
       "subcommands": [
         {
           "name": "wait-for-latest",
-          "description": "Block until the latest deployment for the configured service reaches a terminal state (SUCCESS/FAILED/CANCELLED/CRASHED). Returns the final deployment record. Platform-neutral; routes to the platform declared in services/<svc>/deploy.config.ts.",
+          "description": "Block until the latest deployment for the configured service reaches a terminal state (SUCCESS/FAILED/CANCELLED/CRASHED). Returns the final deployment record. Platform-neutral; routes to the platform declared in services/<svc>/deploy.config.ts. For a local service that restarts itself, only a CLI run waits for the restart; over MCP the call answers at once and its error says when to check again.",
           "options": [
             {
               "flags": ["--service"],

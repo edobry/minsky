@@ -10,6 +10,7 @@ registerAdapter("local", localAdapterFactory);
 export {
   LocalDeploymentAdapter,
   LocalRestartRequiredError,
+  LocalCheckoutBehindError,
   LocalSchemaNotCurrentError,
   localAdapterFactory,
   localRestartRemedy,

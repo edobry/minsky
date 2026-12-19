@@ -167,12 +167,17 @@ export function buildIdentityIsConfirmed(assessment: BuildIdentityAssessment): b
 
 /**
  * Answers "is `ancestor` contained in `descendant`'s history?" — true, false,
- * or null when it cannot tell (unknown commit, no repository). Injected so
- * {@link assessBuildIdentityContaining} stays free of git.
+ * or null when it cannot tell (unknown commit, no repository, or the time it
+ * was given ran out). Injected so {@link assessBuildIdentityContaining} stays
+ * free of git.
+ *
+ * `options.timeoutMs` is the most the caller can wait. An implementation must
+ * answer null by then; it may also apply a smaller limit of its own.
  */
 export type CommitContainmentCheck = (
   ancestor: string,
-  descendant: string
+  descendant: string,
+  options?: { timeoutMs?: number }
 ) => Promise<boolean | null>;
 
 /**
