@@ -296,7 +296,8 @@ describe("a local service that restarts itself", () => {
     expect(err.message).toContain("run this check again in about 120 seconds");
     expect(err.message).toContain("Do not ask the operator to restart it.");
     expect(err.message).toContain(
-      `\`${START_COMMAND}\` forces a restart, and is for a service that has still not restarted 10 minutes after its checkout was updated.`
+      "If it has still not restarted 10 minutes after its checkout was updated, the change did not " +
+        `touch what triggers its restart or the restart failed; \`${START_COMMAND}\` forces one.`
     );
     expect(err.message).not.toContain("waiting will not help");
     expect(err.selfRestart).toEqual(SELF_RESTART);
@@ -323,5 +324,6 @@ describe("a local service that restarts itself", () => {
     expect(remedy(60)).toContain("still not restarted 5 minutes after");
     expect(remedy(90)).toContain("still not restarted 8 minutes after");
     expect(remedy(1)).toContain("still not restarted 1 minutes after");
+    expect(remedy(60)).toContain("`cmd` forces one.");
   });
 });

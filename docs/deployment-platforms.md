@@ -398,12 +398,20 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
   - Both current local services declare it, because each restarts itself once
     its checkout holds new code. The MCP daemon exits on a tool call after its
     checkout's HEAD moved and a server source file changed. The reviewer checks
-    its checkout once a minute and, when a file it loaded changed, exits as
-    soon as no review is in flight. The tray app respawns either one. For these
-    the error says to update the checkout if it is behind and to run the check
-    again after the declared delay, and says not to ask the operator for a
-    restart. The restart command is named only as the fallback for a service
-    that has still not restarted long after its checkout was updated.
+    its checkout once a minute and, when the new commits touch its deploy
+    surface, exits as soon as no review is in flight. The tray app respawns
+    either one. For these the error says to update the checkout if it is behind
+    and to run the check again after the declared delay, and says not to ask
+    the operator for a restart.
+  - The two triggers differ in reach. The reviewer's is the same predicate
+    that decides a merge must be verified against the reviewer
+    (`findAffectedServices`), plus any workspace package source, so every
+    merge verified against it also restarts it. The MCP daemon's covers `src/`
+    and `packages/*/src/` only, so a merge verified against it that touches
+    nothing there (a manifest-only change, for example) does not restart it.
+    For that case, and for a restart that failed, the error says what a
+    service that has still not restarted after five times its declared delay
+    means, and names the command that forces a restart.
   - A local service that does not declare it is replaced only when someone
     restarts it, so the error names the restart command and directory.
 - `expectCommitSha` is judged by containment: a process started after later

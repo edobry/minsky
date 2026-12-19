@@ -383,6 +383,9 @@ describe("platform-aware reminder (mt#5327 review)", () => {
     expect(r).toContain(
       "`reviewer`: after 10 minutes; `the tray menu's Reviewer daemon → Restart` forces a restart"
     );
+    // A restart that never comes has a stated meaning and a stated next move.
+    expect(r).toContain("the merge did not touch what triggers its restart, or the");
+    expect(r).toContain("Only then force it, with the command below if it is one you can run;");
     // The wording this replaces must be gone for such a service: it is what
     // sessions passed on to the operator as a question.
     expect(r).not.toContain(ASK_FIRST);

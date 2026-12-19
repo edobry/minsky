@@ -5,9 +5,18 @@
  * started. The supervisor that runs it (the cockpit tray app) respawns it
  * whenever the process exits, and respawns a clean exit at once without
  * counting a crash. So the reviewer picks up a merged change by exiting: once
- * the checkout's HEAD has moved since startup AND the move changed a file the
- * running process loaded, it waits until no review is in flight and exits 0.
- * The respawned process runs the updated checkout.
+ * the checkout's HEAD has moved since startup AND the commits in between touch
+ * the reviewer's deploy surface, it waits until no review is in flight and
+ * exits 0. The respawned process runs the updated checkout.
+ *
+ * "Touches the reviewer's deploy surface" is decided by `findAffectedServices`,
+ * the predicate the post-merge deploy check uses to decide that a merge must be
+ * verified against the reviewer. The two have to agree: that check passes only
+ * when the reviewer STARTED after the merge, so a merge it attributes to the
+ * reviewer but that did not restart the reviewer could never be verified. One
+ * predicate for both makes "must be verified" imply "will restart", including
+ * for a change that only touches tests or configuration. The cost is a restart
+ * the running code did not strictly need, taken while idle.
  *
  * This is the reviewer's counterpart of the MCP daemon's staleness detector
  * (`src/mcp/staleness-detector.ts`) and the cockpit daemon's tray watcher
@@ -15,21 +24,21 @@
  * rather than the tray because the tray is an installed binary: a watcher
  * there reaches the operator only after a reinstall.
  *
- * Not covered: a merge that changes dependencies still needs an install in the
- * checkout; nothing here runs one.
+ * Not covered: a merge that changes dependencies restarts the reviewer but
+ * still needs an install in the checkout; nothing here runs one.
  */
 
-import { readdirSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findAffectedServices } from "@minsky/domain/deployment/deploy-surface";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { readGitHead } from "./runtime-identity";
 
 /** How often the checkout's HEAD is re-read while nothing is pending. */
-export const DEFAULT_CHECK_INTERVAL_MS = 60_000;
+const DEFAULT_CHECK_INTERVAL_MS = 60_000;
 
 /** How often the in-flight count is re-read once an exit is pending. */
-export const DEFAULT_IDLE_POLL_MS = 2_000;
+const DEFAULT_IDLE_POLL_MS = 2_000;
 
 /**
  * The longest a pending exit waits for an idle moment. Reviews take minutes
@@ -37,134 +46,82 @@ export const DEFAULT_IDLE_POLL_MS = 2_000;
  * exit proceeds through the graceful drain, which lets the reviews then in
  * flight finish (bounded by the drain timeout) while refusing new ones.
  */
-export const DEFAULT_BUSY_CAP_MS = 30 * 60_000;
+const DEFAULT_BUSY_CAP_MS = 30 * 60_000;
 
 /** Set to `1` or `true` to keep a stale reviewer running (a hand-run instance with no supervisor). */
 export const DISABLE_ENV_VAR = "REVIEWER_DISABLE_STALENESS_EXIT";
 
 const GIT_TIMEOUT_MS = 5_000;
 
-/** This package's directory, relative to the repository root. */
-const SERVICE_DIR = "services/reviewer";
-
-/** The workspace-packages directory; each `<pkg>/src` under it is loaded through `@minsky/*`. */
-const WORKSPACE_PACKAGES_DIR = "packages";
+/** This service's name in `services/<name>/deploy.config.ts` and in the deploy-surface map. */
+const SERVICE_NAME = "reviewer";
 
 /**
- * The launcher the supervisor runs. It is the parent of the server process and
- * exits with it, so a change to it also takes effect on the next respawn.
+ * Source of any workspace package, named in the deploy-surface map or not. The
+ * map lists the packages by name, and the reviewer loads whatever `@minsky/*`
+ * resolves to; a package added later would be loaded before anyone listed it,
+ * and the only sign would be a reviewer serving old code.
  */
-const LAUNCHER_FILES = [
-  `${SERVICE_DIR}/scripts/local-start.ts`,
-  `${SERVICE_DIR}/scripts/local-start-lib.ts`,
-];
+const WORKSPACE_PACKAGE_SOURCE = /^packages\/[^/]+\/src\//;
 
 /**
- * A discovered package directory name must look like one before it becomes a
- * git pathspec. The diff runs with an argument vector and no shell, so this is
- * not what keeps a name from being executed; it keeps an odd name from being
- * read as pathspec magic (a leading `:`), and skips directories that are not
- * packages.
+ * The changed files that make a running reviewer stale: everything the deploy
+ * surface attributes to the reviewer, plus any workspace package's source.
  */
-const SAFE_PACKAGE_DIR_NAME = /^[A-Za-z0-9._-]+$/;
-
-/** The two filesystem reads root discovery needs, injectable for tests. */
-export interface SourceRootsFs {
-  /** Names of the directories directly under `dir`. Throws when `dir` is missing or unreadable. */
-  listDirectories(dir: string): string[];
-  isDirectory(path: string): boolean;
-}
-
-const realSourceRootsFs: SourceRootsFs = {
-  listDirectories: (dir) =>
-    readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name),
-  isDirectory: (path) => {
-    try {
-      return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
-    } catch {
-      // intentional-swallow: an unreadable directory is not a root that can be diffed; treat it as absent.
-      return false;
-    }
-  },
-};
-
-/**
- * Repository-relative pathspecs whose change makes the running reviewer stale:
- * the reviewer's own `src/`, its launcher, and every `packages/<pkg>/src/`.
- *
- * The packages are discovered rather than named, for the reason the MCP
- * daemon's detector gives: a named list drifts from the real import closure,
- * and the only sign is a process serving old code.
- *
- * A missing or unreadable `packages/` yields the reviewer's own roots alone.
- */
-export function discoverSourceRoots(
-  repoRoot: string,
-  fs: SourceRootsFs = realSourceRootsFs
-): string[] {
-  const roots = [`${SERVICE_DIR}/src/`, ...LAUNCHER_FILES];
-  const packagesDir = join(repoRoot, WORKSPACE_PACKAGES_DIR);
-  let names: string[];
-  try {
-    names = fs.listDirectories(packagesDir);
-  } catch {
-    // intentional-swallow: no packages directory means no workspace packages to watch.
-    return roots;
-  }
-  const discovered = names
-    .filter((name) => SAFE_PACKAGE_DIR_NAME.test(name))
-    .filter((name) => fs.isDirectory(join(packagesDir, name, "src")))
-    .map((name) => `${WORKSPACE_PACKAGES_DIR}/${name}/src/`)
-    .sort();
-  return [...roots, ...discovered];
-}
-
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
-const TEST_DIRECTORY = /(^|\/)(__fixtures__|__tests__|__mocks__|fixtures)\//;
-
-/**
- * Whether a changed file is one the running process could have loaded. Test
- * files and fixture directories are not, and restarting for them would stop a
- * healthy reviewer for nothing.
- */
-export function isRuntimeSourceFile(path: string): boolean {
-  return !TEST_FILE.test(path) && !TEST_DIRECTORY.test(path);
+export function filesThatStaleTheReviewer(changedFiles: readonly string[]): string[] {
+  return changedFiles.filter(
+    (file) =>
+      WORKSPACE_PACKAGE_SOURCE.test(file) ||
+      findAffectedServices([file], [SERVICE_NAME]).services.length > 0
+  );
 }
 
 /**
- * Files under `roots` that differ between two commits, repository-relative, or
- * null when git could not answer (a commit that is not in the checkout, no git
+ * Every file that differs between two commits, repository-relative, or null
+ * when git could not answer (a commit that is not in the checkout, no git
  * binary, a timeout).
  */
-export type ChangedFilesFn = (
-  repoRoot: string,
-  from: string,
-  to: string,
-  roots: readonly string[]
-) => string[] | null;
+export type ChangedFilesFn = (repoRoot: string, from: string, to: string) => string[] | null;
 
-export const gitChangedFiles: ChangedFilesFn = (repoRoot, from, to, roots) => {
-  if (roots.length === 0) return [];
+/** Runs git with an argument vector (no shell). Null when it could not run at all. */
+export type GitRunner = (
+  args: readonly string[],
+  cwd: string
+) => { exitCode: number; stdout: string } | null;
+
+const runGit: GitRunner = (args, cwd) => {
   try {
-    const res = Bun.spawnSync(["git", "diff", "--name-only", from, to, "--", ...roots], {
-      cwd: repoRoot,
+    const res = Bun.spawnSync(["git", ...args], {
+      cwd,
       stdout: "pipe",
       stderr: "pipe",
       timeout: GIT_TIMEOUT_MS,
     });
-    if (res.exitCode !== 0) return null;
-    return res.stdout
-      .toString()
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line !== "");
+    return { exitCode: res.exitCode ?? 1, stdout: res.stdout.toString() };
   } catch {
-    // intentional-swallow: a diff that cannot run is "cannot tell", reported as null.
+    // intentional-swallow: a git that cannot be spawned is "cannot tell", reported as null.
     return null;
   }
 };
+
+/**
+ * The whole tree is compared, with no pathspec and with rename detection off,
+ * so a deleted or moved file is reported under the path it had: a package
+ * removed by the update still counts, which a diff limited to the directories
+ * that exist after the update would miss.
+ */
+export function makeGitChangedFiles(run: GitRunner = runGit): ChangedFilesFn {
+  return (repoRoot, from, to) => {
+    const res = run(["diff", "--name-only", "--no-renames", from, to, "--"], repoRoot);
+    if (res === null || res.exitCode !== 0) return null;
+    return res.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+  };
+}
+
+export const gitChangedFiles: ChangedFilesFn = makeGitChangedFiles();
 
 /** Why the reviewer is exiting to restart. */
 export interface StaleExitRequest {
@@ -197,7 +154,6 @@ export interface StalenessExitOptions {
   env?: Record<string, string | undefined>;
   readHead?: (cwd: string) => string | null;
   changedFiles?: ChangedFilesFn;
-  discoverRoots?: (repoRoot: string) => string[];
   now?: () => number;
   checkIntervalMs?: number;
   idlePollMs?: number;
@@ -218,7 +174,7 @@ type State =
 const MAX_REPORTED_FILES = 10;
 
 /** The repository root, from this module's place in it (`services/reviewer/src`). */
-export function defaultRepoRoot(): string {
+function defaultRepoRoot(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 }
 
@@ -239,7 +195,7 @@ function isDisabled(env: Record<string, string | undefined>): boolean {
 export class StalenessExit {
   private state: State = { kind: "watching" };
   private lastHeadCheckAt: number | null = null;
-  /** A HEAD already compared with the start commit and found to change nothing the process loaded. */
+  /** A HEAD already compared with the start commit and found not to touch the reviewer. */
   private lastIrrelevantHead: string | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -247,7 +203,6 @@ export class StalenessExit {
   private readonly env: Record<string, string | undefined>;
   private readonly readHead: (cwd: string) => string | null;
   private readonly changedFiles: ChangedFilesFn;
-  private readonly discoverRoots: (repoRoot: string) => string[];
   private readonly now: () => number;
   private readonly checkIntervalMs: number;
   private readonly idlePollMs: number;
@@ -258,7 +213,6 @@ export class StalenessExit {
     this.env = options.env ?? (process.env as Record<string, string | undefined>);
     this.readHead = options.readHead ?? readGitHead;
     this.changedFiles = options.changedFiles ?? gitChangedFiles;
-    this.discoverRoots = options.discoverRoots ?? discoverSourceRoots;
     this.now = options.now ?? (() => Date.now());
     this.checkIntervalMs = options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
     this.idlePollMs = options.idlePollMs ?? DEFAULT_IDLE_POLL_MS;
@@ -337,17 +291,12 @@ export class StalenessExit {
     const head = this.readHead(this.repoRoot);
     if (head === null || head === startCommit || head === this.lastIrrelevantHead) return;
 
-    const changed = this.changedFiles(
-      this.repoRoot,
-      startCommit,
-      head,
-      this.discoverRoots(this.repoRoot)
-    );
+    const changed = this.changedFiles(this.repoRoot, startCommit, head);
     // Null is "git could not tell": leave it for the next check rather than
     // remembering this HEAD as harmless.
     if (changed === null) return;
 
-    const relevant = changed.filter(isRuntimeSourceFile);
+    const relevant = filesThatStaleTheReviewer(changed);
     if (relevant.length === 0) {
       this.lastIrrelevantHead = head;
       return;
@@ -416,7 +365,7 @@ export async function exitForRestart(
     event: "staleness_exit.exiting",
     ...request,
     message:
-      "The checkout has newer reviewer code than this process loaded; exiting so the supervisor " +
+      "The checkout has moved to commits that touch the reviewer; exiting so the supervisor " +
       `restarts it. Set ${DISABLE_ENV_VAR}=1 to keep a stale reviewer running.`,
   });
   let code = 0;

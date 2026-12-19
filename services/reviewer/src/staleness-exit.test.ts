@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { findAffectedServices } from "@minsky/domain/deployment/deploy-surface";
 import {
   DISABLE_ENV_VAR,
   StalenessExit,
-  discoverSourceRoots,
   exitForRestart,
+  filesThatStaleTheReviewer,
   gitChangedFiles,
-  isRuntimeSourceFile,
+  makeGitChangedFiles,
   type ChangedFilesFn,
-  type SourceRootsFs,
   type StaleExitRequest,
   type StalenessExitOptions,
 } from "./staleness-exit";
@@ -15,17 +15,18 @@ import {
 const START = "a".repeat(40);
 const NEXT = "b".repeat(40);
 const LATER = "c".repeat(40);
-const REVIEWER_ROOT = "services/reviewer/src/";
-const DOMAIN_ROOT = "packages/domain/src/";
-const REVIEWER_FILE = `${REVIEWER_ROOT}server.ts`;
-const REVIEWER_TEST_FILE = `${REVIEWER_ROOT}server.test.ts`;
-const DOMAIN_FILE = `${DOMAIN_ROOT}errors/index.ts`;
+const SERVICE = "reviewer";
+const REVIEWER_FILE = "services/reviewer/src/server.ts";
+const REVIEWER_TEST_FILE = "services/reviewer/src/server.test.ts";
+const DOMAIN_FILE = "packages/domain/src/errors/index.ts";
+const DOCS_FILE = "docs/notes.md";
+const MCP_FILE = "src/mcp/server.ts";
 
 interface Harness {
   watcher: StalenessExit;
   exits: StaleExitRequest[];
   logs: Array<{ message: string; fields: Record<string, unknown> }>;
-  diffCalls: Array<{ from: string; to: string; roots: readonly string[] }>;
+  diffCalls: Array<{ from: string; to: string }>;
   state: { head: string | null; changed: string[] | null; inflight: number; now: number };
 }
 
@@ -34,8 +35,8 @@ function harness(overrides: Partial<StalenessExitOptions> = {}): Harness {
   const exits: StaleExitRequest[] = [];
   const logs: Harness["logs"] = [];
   const diffCalls: Harness["diffCalls"] = [];
-  const changedFiles: ChangedFilesFn = (_root, from, to, roots) => {
-    diffCalls.push({ from, to, roots });
+  const changedFiles: ChangedFilesFn = (_root, from, to) => {
+    diffCalls.push({ from, to });
     return state.changed;
   };
   const watcher = new StalenessExit({
@@ -50,7 +51,6 @@ function harness(overrides: Partial<StalenessExitOptions> = {}): Harness {
     env: {},
     readHead: () => state.head,
     changedFiles,
-    discoverRoots: () => [REVIEWER_ROOT, DOMAIN_ROOT],
     now: () => state.now,
     checkIntervalMs: 60_000,
     idlePollMs: 2_000,
@@ -71,12 +71,12 @@ describe("StalenessExit: detecting staleness", () => {
     expect(h.watcher.isPending()).toBe(false);
   });
 
-  test("a moved HEAD that changed nothing under the source roots is not stale", () => {
+  test("a moved HEAD whose commits do not touch the reviewer is not stale", () => {
     const h = harness();
     h.state.head = NEXT;
-    h.state.changed = [];
+    h.state.changed = [DOCS_FILE, MCP_FILE, "cockpit-tray/src-tauri/src/main.rs"];
     h.watcher.tick();
-    expect(h.diffCalls).toEqual([{ from: START, to: NEXT, roots: [REVIEWER_ROOT, DOMAIN_ROOT] }]);
+    expect(h.diffCalls).toEqual([{ from: START, to: NEXT }]);
     expect(h.exits).toEqual([]);
     expect(h.watcher.isPending()).toBe(false);
   });
@@ -93,22 +93,13 @@ describe("StalenessExit: detecting staleness", () => {
     h.state.now += 60_000;
     h.watcher.tick();
     // Compared against the START commit again, so the comparison is cumulative.
-    expect(h.diffCalls[1]).toMatchObject({ from: START, to: LATER });
+    expect(h.diffCalls[1]).toEqual({ from: START, to: LATER });
   });
 
-  test("a moved HEAD that changed only test files is not stale", () => {
+  test("a reviewer source change exits at once when idle, reporting only the files that count", () => {
     const h = harness();
     h.state.head = NEXT;
-    h.state.changed = [REVIEWER_TEST_FILE, `${DOMAIN_ROOT}tasks/__fixtures__/sample.ts`];
-    h.watcher.tick();
-    expect(h.exits).toEqual([]);
-    expect(h.watcher.isPending()).toBe(false);
-  });
-
-  test("a moved HEAD that changed a reviewer source file exits at once when idle", () => {
-    const h = harness();
-    h.state.head = NEXT;
-    h.state.changed = [REVIEWER_FILE, REVIEWER_TEST_FILE];
+    h.state.changed = [DOCS_FILE, REVIEWER_FILE];
     h.watcher.tick();
     expect(h.exits).toEqual([
       {
@@ -123,7 +114,19 @@ describe("StalenessExit: detecting staleness", () => {
     ]);
   });
 
-  test("a change under a workspace package's src is stale too", () => {
+  test("a test-only reviewer change is stale too, because the deploy check will wait for a restart", () => {
+    // The post-merge check attributes this file to the reviewer and then passes
+    // only if the reviewer started after the merge. Ignoring it here would
+    // promise a restart that never comes.
+    const h = harness();
+    h.state.head = NEXT;
+    h.state.changed = [REVIEWER_TEST_FILE];
+    h.watcher.tick();
+    expect(h.exits.length).toBe(1);
+    expect(h.exits[0]?.changedFiles).toEqual([REVIEWER_TEST_FILE]);
+  });
+
+  test("a workspace package source change is stale too", () => {
     const h = harness();
     h.state.head = NEXT;
     h.state.changed = [DOMAIN_FILE];
@@ -304,96 +307,124 @@ describe("StalenessExit: failing safe", () => {
   });
 });
 
-describe("discoverSourceRoots", () => {
-  function fakeFs(packages: Record<string, boolean> | null): SourceRootsFs {
-    return {
-      listDirectories: () => {
-        if (packages === null) throw new Error("ENOENT");
-        return Object.keys(packages);
-      },
-      isDirectory: (path) => {
-        const name = path.split("/").at(-2) ?? "";
-        return packages?.[name] ?? false;
-      },
-    };
-  }
-
-  const OWN_ROOTS = [
-    REVIEWER_ROOT,
+describe("filesThatStaleTheReviewer", () => {
+  test.each([
+    REVIEWER_FILE,
+    REVIEWER_TEST_FILE,
     "services/reviewer/scripts/local-start.ts",
-    "services/reviewer/scripts/local-start-lib.ts",
-  ];
-
-  test("the reviewer's own roots plus every package with a src directory, sorted", () => {
-    const roots = discoverSourceRoots("/repo", fakeFs({ shared: true, domain: true, docs: false }));
-    expect(roots).toEqual([...OWN_ROOTS, DOMAIN_ROOT, "packages/shared/src/"]);
+    "services/reviewer/deploy.config.ts",
+    "services/reviewer/package.json",
+    "services/reviewer/migrations/0001_init.sql",
+    DOMAIN_FILE,
+    "packages/shared/src/deployment/config.ts",
+    "packages/domain/package.json",
+    "package.json",
+    "bun.lock",
+    "tsconfig.json",
+    "bunfig.toml",
+  ])("%p makes the reviewer stale", (path) => {
+    expect(filesThatStaleTheReviewer([path])).toEqual([path]);
   });
 
-  test("a package nobody named in code is discovered", () => {
-    const roots = discoverSourceRoots("/repo", fakeFs({ "zzz-future": true }));
-    expect(roots).toContain("packages/zzz-future/src/");
+  test.each([
+    DOCS_FILE,
+    MCP_FILE,
+    "src/cockpit/server.ts",
+    "cockpit-tray/src-tauri/src/main.rs",
+    "services/site/index.html",
+    ".minsky/hooks/some-hook.ts",
+    "README.md",
+  ])("%p does not", (path) => {
+    expect(filesThatStaleTheReviewer([path])).toEqual([]);
   });
 
-  test("a missing packages directory leaves the reviewer's own roots", () => {
-    expect(discoverSourceRoots("/repo", fakeFs(null))).toEqual(OWN_ROOTS);
+  test("a workspace package the deploy-surface map does not name still counts", () => {
+    const path = "packages/zzz-future/src/index.ts";
+    // Precondition: the map does not know this package, so the pattern is what catches it.
+    expect(findAffectedServices([path], [SERVICE]).services).toEqual([]);
+    expect(filesThatStaleTheReviewer([path])).toEqual([path]);
   });
 
-  test("a directory name that could be read as pathspec magic is skipped", () => {
-    const roots = discoverSourceRoots(
-      "/repo",
-      fakeFs({ ":(exclude)x": true, "a b": true, "ok-1.2_x": true })
+  test("a change that is not scoped to one service reaches the reviewer, as the deploy check says", () => {
+    expect(filesThatStaleTheReviewer(["infra/index.ts"])).toEqual(["infra/index.ts"]);
+  });
+
+  test("covers every file the deploy check attributes to the reviewer", () => {
+    // The invariant that keeps the post-merge check satisfiable: a file it
+    // attributes to the reviewer must also restart the reviewer.
+    const candidates = [
+      REVIEWER_FILE,
+      REVIEWER_TEST_FILE,
+      "services/reviewer/README.md",
+      "services/reviewer/Dockerfile",
+      "services/reviewer/deploy.config.ts",
+      DOMAIN_FILE,
+      "packages/domain/src/x.test.ts",
+      "packages/shared/tsconfig.json",
+      "package.json",
+      "bun.lock",
+      "bunfig.toml",
+      "infra/index.ts",
+      ".github/workflows/deploy-reviewer.yml",
+      "services/cockpit/package.json",
+      MCP_FILE,
+      DOCS_FILE,
+    ];
+    const attributed = candidates.filter((file) =>
+      findAffectedServices([file], [SERVICE]).services.includes(SERVICE)
     );
-    expect(roots).toEqual([...OWN_ROOTS, "packages/ok-1.2_x/src/"]);
+    // Guard against a vacuous pass: most of the list is attributed, and not all of it.
+    expect(attributed.length).toBeGreaterThan(8);
+    expect(attributed.length).toBeLessThan(candidates.length);
+    expect(filesThatStaleTheReviewer(attributed)).toEqual(attributed);
   });
 
-  test("this repository's own layout resolves to real directories", () => {
-    const repoRoot = `${import.meta.dir}/../../..`;
-    const roots = discoverSourceRoots(repoRoot);
-    expect(roots).toContain(DOMAIN_ROOT);
-    expect(roots).toContain("packages/shared/src/");
+  test("keeps only the files that count, in order", () => {
+    expect(filesThatStaleTheReviewer([DOCS_FILE, REVIEWER_FILE, MCP_FILE, DOMAIN_FILE])).toEqual([
+      REVIEWER_FILE,
+      DOMAIN_FILE,
+    ]);
   });
 });
 
-describe("isRuntimeSourceFile", () => {
-  test.each([
-    REVIEWER_FILE,
-    "services/reviewer/scripts/local-start.ts",
-    DOMAIN_FILE,
-    "packages/shared/src/deployment/config.ts",
-    "packages/domain/src/prompts/review.md",
-    "packages/domain/src/latest/contest.ts",
-  ])("%p is runtime source", (path) => {
-    expect(isRuntimeSourceFile(path)).toBe(true);
+describe("makeGitChangedFiles", () => {
+  test("diffs the whole tree with rename detection off, so a removed path is reported", () => {
+    const calls: Array<{ args: readonly string[]; cwd: string }> = [];
+    const changed = makeGitChangedFiles((args, cwd) => {
+      calls.push({ args, cwd });
+      // What git prints for a package deleted between the two commits.
+      return { exitCode: 0, stdout: "packages/gone/src/index.ts\n\n  docs/notes.md  \n" };
+    })("/repo", START, NEXT);
+    // No pathspec after `--`: a pathspec built from the directories that exist
+    // now would leave out a package the update removed.
+    expect(calls).toEqual([
+      { args: ["diff", "--name-only", "--no-renames", START, NEXT, "--"], cwd: "/repo" },
+    ]);
+    expect(changed).toEqual(["packages/gone/src/index.ts", DOCS_FILE]);
+    expect(filesThatStaleTheReviewer(changed ?? [])).toEqual(["packages/gone/src/index.ts"]);
   });
 
-  test.each([
-    REVIEWER_TEST_FILE,
-    "packages/domain/src/parser.spec.ts",
-    "packages/domain/src/ui/widget.test.tsx",
-    "packages/domain/src/x.test.mts",
-    "packages/domain/src/transcripts/__fixtures__/sample.ts",
-    "packages/domain/src/detectors/__tests__/helper.ts",
-    "packages/domain/src/tests/__mocks__/db.ts",
-    "packages/domain/src/repo/fixtures/seed.ts",
-    "fixtures/top-level.ts",
-  ])("%p is not runtime source", (path) => {
-    expect(isRuntimeSourceFile(path)).toBe(false);
+  test("a failing git is null, not an empty list", () => {
+    expect(
+      makeGitChangedFiles(() => ({ exitCode: 128, stdout: "" }))("/repo", START, NEXT)
+    ).toBeNull();
+    expect(makeGitChangedFiles(() => null)("/repo", START, NEXT)).toBeNull();
   });
 });
 
 describe("gitChangedFiles against this repository", () => {
   const repoRoot = `${import.meta.dir}/../../..`;
 
-  test("an empty root list is answered without running git", () => {
-    expect(gitChangedFiles(repoRoot, START, NEXT, [])).toEqual([]);
-  });
-
   test("a commit that is not in the checkout is null, not an empty list", () => {
-    expect(gitChangedFiles(repoRoot, START, NEXT, [REVIEWER_ROOT])).toBeNull();
+    expect(gitChangedFiles(repoRoot, START, NEXT)).toBeNull();
   });
 
   test("a commit compared with itself has no changed files", () => {
-    expect(gitChangedFiles(repoRoot, "HEAD", "HEAD", [REVIEWER_ROOT])).toEqual([]);
+    expect(gitChangedFiles(repoRoot, "HEAD", "HEAD")).toEqual([]);
+  });
+
+  test("a directory that is not a checkout is null", () => {
+    expect(gitChangedFiles("/", "HEAD", "HEAD")).toBeNull();
   });
 });
 

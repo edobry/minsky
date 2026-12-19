@@ -101,8 +101,11 @@ const defaultFetchHealth: HealthFetcher = async (url, timeoutMs) => {
  * A service that declares `selfRestart` restarts once its checkout holds the
  * change, so the remedy is the checkout and a second look, and asking the
  * operator for a restart is named as the wrong move: that request is what this
- * wording exists to stop. Any other service is replaced only when someone
- * restarts it.
+ * wording exists to stop. A service's own trigger can be narrower than the
+ * files a merge is verified against (the MCP daemon restarts on source, not on
+ * a manifest-only change), so the message also says what a restart that never
+ * comes means and names the command that forces one. Any other service is
+ * replaced only when someone restarts it.
  */
 export function localRestartRemedy(
   startCommand: string,
@@ -119,8 +122,9 @@ export function localRestartRemedy(
     `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
     `the change: ${selfRestart.how}. If that checkout is behind, update it; then run this check ` +
     `again in about ${selfRestart.expectWithinSeconds} seconds. Do not ask the operator to ` +
-    `restart it. \`${startCommand}\` forces a restart, and is for a service that has still not ` +
-    `restarted ${selfRestartOverdueMinutes(selfRestart)} minutes after its checkout was updated.`
+    `restart it. If it has still not restarted ${selfRestartOverdueMinutes(selfRestart)} minutes ` +
+    "after its checkout was updated, the change did not touch what triggers its restart or the " +
+    `restart failed; \`${startCommand}\` forces one.`
   );
 }
 

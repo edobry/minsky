@@ -13,9 +13,10 @@
  * for a `local` target.
  *
  * The reviewer restarts itself (`src/staleness-exit.ts`): once the checkout's
- * HEAD has moved and a file it loaded changed, it waits until no review is in
- * flight and exits, and the tray respawns it. So after a merge the usual step is
- * to update the local checkout, which `selfRestart` below declares.
+ * HEAD has moved and the commits in between touch the reviewer's deploy surface
+ * (the files the post-merge check attributes to this service), it waits until no
+ * review is in flight and exits, and the tray respawns it. So after a merge the
+ * usual step is to update the local checkout, which `selfRestart` below declares.
  *
  * `startCommand` is the manual fallback, and it is the tray's Restart, not
  * `local-start.ts`: that restart waits for in-flight reviews before stopping the
@@ -69,8 +70,8 @@ export default defineDeployment({
     publicUrl: LOCAL_PUBLIC_URL,
     selfRestart: {
       how:
-        "it checks the checkout once a minute and, when a file it loaded has changed, exits " +
-        "as soon as no review is in flight; the tray respawns it",
+        "it checks the checkout once a minute and, when the new commits touch its deploy " +
+        "surface, exits as soon as no review is in flight; the tray respawns it",
       expectWithinSeconds: 120,
     },
   },

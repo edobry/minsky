@@ -253,15 +253,18 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 
 - **New code is picked up without a restart by hand.** Once a minute the reviewer compares the
   checkout's HEAD with the commit it started on (`src/staleness-exit.ts`). When HEAD has moved and
-  the move changed a file the process loaded (this package's `src/`, the `local-start` launcher, or
-  any `packages/*/src/`; test files and fixtures do not count), it waits until no review is in
-  flight, shuts down gracefully and exits 0. The tray respawns a clean exit at once and does not
-  count it as a crash, and the new process runs the updated checkout. Webhooks are still served
-  while it waits; if it is never idle for 30 minutes it goes through the usual drain instead. The
-  log lines are `staleness_exit.pending` and `staleness_exit.exiting`. So after a merge the only
-  step is updating the checkout. A merge that changes dependencies still needs `bun install` there.
-  Set `REVIEWER_DISABLE_STALENESS_EXIT=1` to turn this off, for example for a hand-run instance
-  that nothing would respawn. An instance that did not start from a git checkout never does it.
+  the commits in between touch the reviewer's deploy surface, it waits until no review is in flight,
+  shuts down gracefully and exits 0. The tray respawns a clean exit at once and does not count it as
+  a crash, and the new process runs the updated checkout. "Deploy surface" is what the post-merge
+  deploy check attributes to the reviewer (everything under `services/reviewer/`, the workspace
+  packages, the root manifests), plus the source of any workspace package; the two use one
+  predicate, so a merge that has to be verified against the reviewer also restarts it, test-only
+  changes included. Webhooks are still served while it waits; if it is never idle for 30 minutes
+  it goes through the usual drain instead. The log lines are `staleness_exit.pending` and
+  `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge that
+  changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1` to
+  turn this off, for example for a hand-run instance that nothing would respawn. An instance that
+  did not start from a git checkout never does it.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
   on `/health` reads 0), for at most 290 seconds, before stopping the process, so a click does not

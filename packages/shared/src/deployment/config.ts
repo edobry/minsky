@@ -125,7 +125,9 @@ export interface LocalDeploymentConfig {
 export interface LocalSelfRestart {
   /**
    * What triggers the restart, as a clause that reads after "it restarts
-   * itself:" (lower-case start, no closing full stop).
+   * itself:" (lower-case start, no closing full stop). Say which changes
+   * trigger it: a change outside that set leaves the service running, and the
+   * reader is then pointed at `startCommand`.
    */
   how: string;
   /**
@@ -139,8 +141,9 @@ export interface LocalSelfRestart {
 
 /**
  * Minutes after a checkout update past which a self-restarting service that
- * has still not restarted is a defect to report rather than a wait to sit out:
- * five times its expected delay, rounded up. One definition, so the tools that
+ * has still not restarted will not restart by waiting longer: either the
+ * change did not touch what triggers its restart, or the restart failed. Five
+ * times its expected delay, rounded up. One definition, so the tools that
  * quote it cannot disagree.
  */
 export function selfRestartOverdueMinutes(selfRestart: LocalSelfRestart): number {

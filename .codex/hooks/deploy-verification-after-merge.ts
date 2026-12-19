@@ -180,7 +180,10 @@ export interface LocalTargetHint {
  *   reader updates the checkout and checks again. The earlier wording told the
  *   reader to "ask before restarting" every local process, and sessions did:
  *   the operator was asked to restart daemons that were about to restart
- *   themselves. So this branch says, in as many words, not to ask.
+ *   themselves. So this branch says, in as many words, not to ask. A service's
+ *   own trigger can be narrower than the files that made it "affected" here
+ *   (the MCP daemon restarts on source, not on a manifest-only merge), so the
+ *   branch ends with what a restart that never comes means and how to force one.
  * - A service only a person restarts. That process is the operator's, and the
  *   reader asks first.
  */
@@ -211,8 +214,10 @@ function renderLocalTargetLines(
         const self = localHints[s]?.selfRestart;
         return `  - \`${s}\`: ${self?.how}; expect it within about ${self?.expectWithinSeconds} seconds of the checkout update`;
       }),
-      "Only a service that has still not restarted long after its checkout was updated is worth",
-      "the operator's attention, and then as a defect to report with its `/health` output:",
+      "A service that has still not restarted long after its checkout was updated will not",
+      "restart by waiting longer: the merge did not touch what triggers its restart, or the",
+      "restart failed. Only then force it, with the command below if it is one you can run;",
+      "if it is not, report that with the service's `/health` output instead of a question:",
       ...selfRestarting.map((s) => {
         const self = localHints[s]?.selfRestart;
         return `  - \`${s}\`: after ${self?.overdueMinutes} minutes; \`${self?.forceCommand}\` forces a restart`;
