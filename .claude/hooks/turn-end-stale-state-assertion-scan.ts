@@ -55,6 +55,7 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 import type { StopHookInput } from "./turn-end-retro-scan";
 import { flagKey, readFlagged, writeFlagged } from "./turn-end-scan-store";
 import { elideQuotedAndCodeContexts } from "./elision";
+import { safeDecode } from "./types";
 import { ensureHookDomainBootstrap, describeProviderResolutionFailure } from "./domain-bootstrap";
 // mt#5000 / PR #3700 R1: the sanctioned credential-shape list, reused rather
 // than re-derived. The module has ZERO imports of its own, so this pulls no
@@ -367,27 +368,6 @@ export interface ResolvedClaim extends PendingClaim {
    * Which signal produced the contradiction. `undefined` when there is none.
    */
   contradictionKind?: "terminal-state" | "content-declares-resolved";
-}
-
-/**
- * Percent-decode a link target, or `null` when it is malformed.
- *
- * `decodeURIComponent` THROWS a `URIError` on a bad escape (`%ZZ`, a truncated
- * `%2`), and the ref regex admits `%` — so `minsky://task/mt%2`, a mistyped or
- * truncated deeplink, would throw out of a Stop guard on an ordinary message
- * (PR #3061 R3). A scanner reading arbitrary prose must treat that prose as
- * untrusted input: an unparseable target is not a ref, and skipping it is the
- * whole correct behaviour.
- */
-function safeDecode(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    // intentional-swallow: a malformed target is not a ref. The throw carries
-    // no information the caller can act on, and letting it escape would turn a
-    // typo in a link into a guard failure.
-    return null;
-  }
 }
 
 /**

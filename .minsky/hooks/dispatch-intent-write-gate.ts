@@ -101,7 +101,7 @@
 // @see .minsky/rules/hook-files.mdc "Dispatch-Intent Write Gate"
 // @see docs/architecture/hooks/dispatch-intent-write-gate.md
 
-import { readInput, writeOutput } from "./types";
+import { isSubagentContext, readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 import { getDispatchIntentStorePath, readDispatchIntentStore } from "./dispatch-intent-store";
 import {
@@ -132,14 +132,9 @@ export const GATED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "mcp__minsky__session_pr_edit",
 ]);
 
-// ---------------------------------------------------------------------------
-// Subagent context detection (identical shape to block-subagent-merge-
-// without-grant.ts's isSubagentContext)
-// ---------------------------------------------------------------------------
-
-export function isSubagentContext(input: ToolHookInput): boolean {
-  return typeof input.agent_id === "string" && input.agent_id.length > 0;
-}
+// `isSubagentContext` lives in `types.ts`; re-exported because the test and
+// `block-nested-fork-dispatch.ts` import it from here.
+export { isSubagentContext };
 
 // ---------------------------------------------------------------------------
 // Session-id resolution

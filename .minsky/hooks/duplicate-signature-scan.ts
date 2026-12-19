@@ -63,7 +63,7 @@ import {
 } from "./domain-bootstrap";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
-import { CANARY_MODE_ENV } from "./types";
+import { CANARY_MODE_ENV, excerptAround } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
@@ -173,19 +173,8 @@ function isSpecRow(row: unknown): row is SpecRow {
   return typeof r["id"] === "string" && typeof r["content"] === "string";
 }
 
-/**
- * The candidate spec line containing the token — the evidence a reader needs.
- * @internal Exported for unit testing the excerpt bounds.
- */
-export function excerptAround(content: string, token: string): string {
-  const idx = content.toLowerCase().indexOf(token.toLowerCase());
-  if (idx === -1) return "";
-  const lineStart = content.lastIndexOf("\n", idx) + 1;
-  const lineEndRaw = content.indexOf("\n", idx);
-  const lineEnd = lineEndRaw === -1 ? content.length : lineEndRaw;
-  const line = content.slice(lineStart, lineEnd).trim();
-  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
-}
+// `excerptAround` lives in `types.ts`; re-exported because the test imports it from here.
+export { excerptAround };
 
 /**
  * Scan the active task corpus for this create's signature tokens.

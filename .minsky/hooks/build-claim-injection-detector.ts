@@ -82,7 +82,7 @@
 //      is unchanged.
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
-import { readInput, readHostCap, deriveBudgets } from "./types";
+import { COMMAND_TOOL_NAMES, readInput, readHostCap, deriveBudgets } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -168,9 +168,6 @@ const REBUILD_TOOL_NAME_RE = /deployment_(?:wait-for-latest|status|logs)/i;
  */
 const REBUILD_COMMAND_RE =
   /(install-local\.sh|tauri\s+(?:build|dev)|cargo\s+build|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|bun\s+run\s+dev|railway\s+up)/i;
-
-/** Tool names whose Bash-shaped command input is scanned against {@link REBUILD_COMMAND_RE}. */
-const COMMAND_TOOL_NAMES: readonly string[] = ["Bash", "mcp__minsky__session_exec"];
 
 // ---------------------------------------------------------------------------
 // Deploy-surface edit detection (condition a)

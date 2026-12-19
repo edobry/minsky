@@ -48,6 +48,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import { storeFileName } from "./turn-end-scan-store";
 
 /**
  * Minimum time between two injected (non-suppressed) surfacings of the SAME
@@ -99,21 +100,6 @@ export function claimSetSignature(
     .sort()
     .join("|");
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
-}
-
-/**
- * Build a collision-resistant filename for `sessionId`'s cooldown-state file.
- * Mirrors `guard-health-escalation-notify-store.ts`'s `storeFileName` exactly
- * (a naive char-replace sanitization can map two distinct session ids onto
- * the same sanitized string; appending a hash of the full original id keeps
- * the combined filename unique regardless of what the readable prefix
- * collapsed to).
- */
-function storeFileName(sessionId: string): string {
-  const raw = sessionId || "unknown-session";
-  const safe = raw.replace(/[^A-Za-z0-9_-]/g, "_");
-  const hash = createHash("sha256").update(raw).digest("hex").slice(0, 8);
-  return `${safe}-${hash}`;
 }
 
 export interface ClaimDedupOptions {
