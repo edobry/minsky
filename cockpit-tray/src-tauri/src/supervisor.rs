@@ -61,10 +61,12 @@ pub(crate) use registry::DaemonId;
 use daemon_core::daemon_labels;
 use reviewer_gate::{wait_for_reviewer_idle, GateOutcome, GatedOp, IdleGate};
 
+use crate::tray_log::{self, Cause};
+
 pub(crate) use daemon_core::{
     breaches_ceiling, classify_exit, daemon_memory_bytes, daemon_start_time, decide_action,
     escalate_unreleased_port, format_duration, handle_health_down_no_child, kill_group,
-    kill_group_force, kill_pid, kill_pid_force, log_tail_last_line, open_log, path_env,
+    kill_group_force, kill_pid, kill_pid_force, log_dir, log_tail_last_line, open_log, path_env,
     pid_on_port, port_holder, port_in_use, probe_health, record_spawned, resolve_program,
     spawn_daemon, take_spawned, teardown, throttle_ok, DaemonAction, DaemonLabels, DaemonSpawnSpec,
     Escalation, ExitClass, NoChildCounters, NoChildEffect, SpawnedPgids, StopTarget,
@@ -421,6 +423,12 @@ pub(crate) struct Sup {
     /// restarts the daemon, so the next poll reports the failed Stop instead
     /// of relabelling a survivor "running".
     pub(crate) stop_failed: bool,
+    /// Why the lifecycle action now running was started, for the tray log's
+    /// `daemon.exit` / `daemon.spawn` records. Set by whoever begins an action
+    /// and cleared when it ends; `Unprompted` between actions, so an exit the
+    /// poll loop merely observes is recorded as nobody's doing. On `Sup` for
+    /// the reason `pending_operator_restart` is: the core has no operator.
+    pub(crate) cause: Cause,
 }
 
 /// The per-daemon policy layer (mt#3815).
@@ -465,6 +473,7 @@ impl Sup {
             daemon,
             policy,
             pending_operator_restart: None,
+            cause: Cause::default(),
             idle_gate: IdleGate::default(),
             held_stopped: false,
             cutover_blocked: false,
@@ -624,12 +633,22 @@ fn failure_label(sup: &Sup, what: &str) -> String {
     format!("{}: {what}", sup.daemon.labels.display_name)
 }
 
+/// The cause recorded for a spawn. A spawn nobody asked for is the supervisor
+/// restoring a daemon after an exit it observed, so `Unprompted` (the resting
+/// value, and the right word for that EXIT) reads as `Respawn` here.
+fn spawn_cause(cause: Cause) -> Cause {
+    match cause {
+        Cause::Unprompted => Cause::Respawn,
+        other => other,
+    }
+}
+
 fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) {
     let bun = match resolve_program("bun", path) {
         Some(b) => b,
         None => {
-            eprintln!(
-                "[cockpit-tray] bun not found on PATH — cannot spawn the {}",
+            tray_error!(
+                "bun not found on PATH — cannot spawn the {}",
                 sup.daemon.labels.display_name
             );
             let label = failure_label(sup, "bun not found");
@@ -643,8 +662,8 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
     let repo_root = match resolve_repo_root(path) {
         Some(r) => r,
         None => {
-            eprintln!(
-                "[cockpit-tray] could not resolve Minsky repo root with src/cli.ts — refusing to spawn into a crash cwd (run `minsky cockpit install` or link the minsky bin)"
+            tray_error!(
+                "could not resolve Minsky repo root with src/cli.ts — refusing to spawn into a crash cwd (run `minsky cockpit install` or link the minsky bin)"
             );
             let label = failure_label(sup, "repo not found");
             set_status(app, sup, &label);
@@ -694,14 +713,16 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
                 .and_then(|r| newest_backend_mtime_across(&cockpit_backend_roots(&r)));
             sup.set_source_mtime(mtime);
             record_spawned(spawned, sup.id.slug(), pid);
+            tray_log::event(tray_log::daemon_spawn(
+                sup.id.slug(),
+                pid,
+                spawn_cause(sup.cause),
+            ));
             let starting = sup.daemon.labels.starting;
             set_status(app, sup, starting);
         }
         Err(e) => {
-            eprintln!(
-                "[cockpit-tray] {} spawn failed: {e}",
-                sup.daemon.labels.display_name
-            );
+            tray_error!("{} spawn failed: {e}", sup.daemon.labels.display_name);
             let label = failure_label(sup, "start failed (see logs)");
             set_status(app, sup, &label);
             clear_uptime(app, sup);
@@ -726,7 +747,13 @@ fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) 
             kill_group(pgid);
         }
         let _ = child.kill();
-        let _ = child.wait();
+        let exit_code = child.wait().ok().and_then(|status| status.code());
+        tray_log::event(tray_log::daemon_exit(
+            sup.id.slug(),
+            tray_log::EXIT_CLASS_STOPPED,
+            exit_code,
+            sup.cause,
+        ));
         return match pgid {
             Some(pgid) => StopTarget::SpawnedGroup { pgid },
             None => StopTarget::SpawnedChildOnly {
@@ -736,6 +763,13 @@ fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) 
     } else if adopted_ok {
         if let Some(pid) = pid_on_port(port, path) {
             kill_pid(pid);
+            // Not a child of ours, so there is no exit status to read.
+            tray_log::event(tray_log::daemon_exit(
+                sup.id.slug(),
+                tray_log::EXIT_CLASS_STOPPED,
+                None,
+                sup.cause,
+            ));
             return StopTarget::PortHolder { pid };
         }
         // The kill was authorized and lsof resolved nothing — the stop attempt
@@ -794,22 +828,22 @@ async fn stop_and_release_port(
     let holder_now = pid_on_port(port, path);
     match escalate_unreleased_port(target, holder_now) {
         Escalation::KillGroup { pgid } => {
-            eprintln!(
-                "[cockpit-tray] {} still holds port {port} after SIGTERM grace; SIGKILLing its process group {pgid}",
+            tray_warn!(
+                "{} still holds port {port} after SIGTERM grace; SIGKILLing its process group {pgid}",
                 sup.daemon.labels.display_name
             );
             kill_group_force(pgid);
         }
         Escalation::KillPid { pid } => {
-            eprintln!(
-                "[cockpit-tray] {} still holds port {port} after SIGTERM grace; SIGKILLing pid {pid}",
+            tray_warn!(
+                "{} still holds port {port} after SIGTERM grace; SIGKILLing pid {pid}",
                 sup.daemon.labels.display_name
             );
             kill_pid_force(pid);
         }
         Escalation::TermThenKill { pid } => {
-            eprintln!(
-                "[cockpit-tray] port {port} held by pid {pid}, which never got the stop signal; sending SIGTERM then SIGKILL",
+            tray_warn!(
+                "port {port} held by pid {pid}, which never got the stop signal; sending SIGTERM then SIGKILL",
             );
             kill_pid(pid);
             if wait_port_free(port, PORT_RELEASE_GRACE_MS).await {
@@ -818,8 +852,8 @@ async fn stop_and_release_port(
             kill_pid_force(pid);
         }
         Escalation::Refuse => {
-            eprintln!(
-                "[cockpit-tray] port {port} is still held after stopping {}, and its holder ({}) cannot be attributed to the daemon we stopped — leaving it alone",
+            tray_error!(
+                "port {port} is still held after stopping {}, and its holder ({}) cannot be attributed to the daemon we stopped — leaving it alone",
                 sup.daemon.labels.display_name,
                 holder_now.map_or("unresolved".to_string(), |p| format!("pid {p}")),
             );
@@ -906,14 +940,24 @@ async fn adopt_running(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, p
             // 2026-06-04 8-day-stale case) — restart it (kill the
             // health-confirmed daemon, respawn fresh) so new widget
             // registrations / routes load before we report ready (mt#2299).
-            if stop_and_release_port(sup, spawned, path, true).await {
+            // An operator's Start that finds a stale daemon is still the
+            // operator's doing; otherwise this replacement is its own cause.
+            let outer_cause = sup.cause;
+            if !outer_cause.is_operator() {
+                sup.cause = Cause::StaleAdoption;
+            }
+            let released = stop_and_release_port(sup, spawned, path, true).await;
+            if released {
                 do_spawn(app, sup, spawned, path);
-            } else {
+            }
+            sup.cause = outer_cause;
+            if !released {
                 // Same shape as restart_entry's blocked branch: a spawn into
                 // the held port would refuse and re-adopt the stale daemon.
-                eprintln!(
-                    "[cockpit-tray] {} stale-adoption restart blocked: port {} was not released",
-                    sup.daemon.labels.display_name, sup.daemon.port
+                tray_warn!(
+                    "{} stale-adoption restart blocked: port {} was not released",
+                    sup.daemon.labels.display_name,
+                    sup.daemon.port
                 );
                 report_conflict(app, sup, path);
                 clear_uptime(app, sup);
@@ -1025,8 +1069,8 @@ async fn stop_entry(
         // killed would keep answering /health, and the next poll would report
         // it running again (mt#5352, PR #3971 R3).
         if !stop_and_release_port(sup, spawned, path, h).await {
-            eprintln!(
-                "[cockpit-tray] {} stop: port {port} still held after escalation",
+            tray_error!(
+                "{} stop: port {port} still held after escalation",
                 sup.daemon.labels.display_name
             );
             // Not stopped, whatever was signalled: say so rather than report
@@ -1069,8 +1113,8 @@ async fn restart_entry(
         // The port never freed. Spawning anyway would exit against the
         // incumbent and re-adopt it (see stop_and_release_port) — surface the
         // held port instead of restarting into a silent no-op (mt#4800).
-        eprintln!(
-            "[cockpit-tray] {} restart blocked: port {port} was not released — not spawning into a bind that will refuse",
+        tray_warn!(
+            "{} restart blocked: port {port} was not released — not spawning into a bind that will refuse",
             sup.daemon.labels.display_name
         );
         report_conflict(app, sup, path);
@@ -1211,9 +1255,7 @@ fn defer_behind_idle_gate(
     tokio::spawn(async move {
         let outcome = wait_for_reviewer_idle(&client, port).await;
         if outcome == GateOutcome::CeilingReached {
-            eprintln!(
-                "[cockpit-tray] {name}: reviews still in flight after the idle ceiling — stopping anyway"
-            );
+            tray_warn!("{name}: reviews still in flight after the idle ceiling — stopping anyway");
         }
         let _ = tx.send(SupervisorCmd::IdleGateCleared(id, generation));
     });
@@ -1244,8 +1286,8 @@ async fn handle_child_exit(
 ) {
     match class {
         ExitClass::AdoptedIncumbent => {
-            eprintln!(
-                "[cockpit-tray] {} child exited but an incumbent of ours holds port {} — adopting it rather than respawning (mt#3814 adopt race)",
+            tray_info!(
+                "{} child exited but an incumbent of ours holds port {} — adopting it rather than respawning (mt#3814 adopt race)",
                 sup.daemon.labels.display_name, sup.daemon.port
             );
             // No throttle increment and no restart timestamp: nothing crashed,
@@ -1259,8 +1301,8 @@ async fn handle_child_exit(
             refresh_uptime(app, sup);
         }
         ExitClass::Conflict => {
-            eprintln!(
-                "[cockpit-tray] {} child exited against a foreign listener on port {} — not respawning into a port that will keep refusing",
+            tray_warn!(
+                "{} child exited against a foreign listener on port {} — not respawning into a port that will keep refusing",
                 sup.daemon.labels.display_name, sup.daemon.port
             );
             sup.daemon.consecutive_http_failed = 0;
@@ -1282,7 +1324,7 @@ async fn handle_child_exit(
             if class == ExitClass::Crash {
                 // Record this crash; the next poll will prune + check the threshold.
                 sup.daemon.restart_timestamps.push(poll_now);
-                eprintln!(
+                tray_warn!(
                     "[watchdog] {} child crash: {} restarts in window",
                     sup.daemon.labels.display_name,
                     sup.daemon.restart_timestamps.len()
@@ -1293,8 +1335,8 @@ async fn handle_child_exit(
                 } else {
                     "exited cleanly"
                 };
-                eprintln!(
-                    "[cockpit-tray] {} child {why} — restoring it without counting a crash",
+                tray_info!(
+                    "{} child {why} — restoring it without counting a crash",
                     sup.daemon.labels.display_name
                 );
             }
@@ -1355,9 +1397,10 @@ fn handle_healthy_poll(
     match readiness {
         Readiness::Serving | Readiness::Abstain => {
             if sup.daemon.consecutive_not_ready > 0 {
-                eprintln!(
+                tray_info!(
                     "[watchdog] {} recovered after {} not-ready polls",
-                    sup.daemon.labels.display_name, sup.daemon.consecutive_not_ready
+                    sup.daemon.labels.display_name,
+                    sup.daemon.consecutive_not_ready
                 );
             }
             sup.daemon.consecutive_not_ready = 0;
@@ -1411,13 +1454,13 @@ fn handle_healthy_poll(
                 );
                 if outcome.alert {
                     notify_daemon_unhealthy(app, sup.daemon.labels.display_name, &reason);
-                    eprintln!("[watchdog] not-ready alert: {}", reason);
+                    tray_warn!("[watchdog] not-ready alert: {}", reason);
                     sup.daemon.last_not_ready_alert = Some(poll_now);
                 }
                 if outcome.restart {
                     // SC4: the restart is attributable — reason AND the observed
                     // duration, so it never reads as a spontaneous respawn.
-                    eprintln!(
+                    tray_warn!(
                         "[watchdog] not-ready RESTART of {} after {sustained_secs}s unserving \
                          ({state}) — RFC \"Thin hooks\" §Answerer recovery",
                         sup.daemon.labels.display_name,
@@ -1578,7 +1621,7 @@ async fn poll_entry(
             );
             notify_daemon_unhealthy(app, sup.daemon.labels.display_name, &reason);
             sup.daemon.last_restart_alert = Some(poll_now);
-            eprintln!("[watchdog] restart-storm alert: {}", reason);
+            tray_warn!("[watchdog] restart-storm alert: {}", reason);
         }
     } else {
         // Condition cleared — next episode re-alerts immediately.
@@ -1599,8 +1642,8 @@ async fn poll_entry(
         let measured = daemon_memory_bytes(pid);
         if breaches_ceiling(measured, MEMORY_CEILING_BYTES) {
             let bytes = measured.unwrap_or(0);
-            eprintln!(
-                "[cockpit-tray] {} pid {pid} at {} MB exceeds the {} MB ceiling — SIGKILL \
+            tray_warn!(
+                "{} pid {pid} at {} MB exceeds the {} MB ceiling — SIGKILL \
                  (its in-process watcher cannot fire if its event loop is wedged)",
                 sup.daemon.labels.display_name,
                 bytes / (1024 * 1024),
@@ -1658,10 +1701,17 @@ async fn poll_entry(
             _ => None,
         };
         if let Some(code) = dead_child {
-            eprintln!(
-                "[cockpit-tray] {} child exited ({code:?}) but an incumbent of ours serves port {} — adopting it",
-                sup.daemon.labels.display_name, port
+            tray_info!(
+                "{} child exited ({code:?}) but an incumbent of ours serves port {} — adopting it",
+                sup.daemon.labels.display_name,
+                port
             );
+            tray_log::event(tray_log::daemon_exit(
+                sup.id.slug(),
+                ExitClass::AdoptedIncumbent.as_str(),
+                code,
+                Cause::Unprompted,
+            ));
             sup.daemon.child = None;
             // Forget the group WITHOUT killing it: the incumbent is not in it,
             // and the child that was is already gone.
@@ -1671,9 +1721,10 @@ async fn poll_entry(
 
         // Health restored — reset failure counter + cooldown.
         if sup.daemon.consecutive_http_failed > 0 {
-            eprintln!(
+            tray_info!(
                 "[watchdog] {} health restored after {} failed polls",
-                sup.daemon.labels.display_name, sup.daemon.consecutive_http_failed
+                sup.daemon.labels.display_name,
+                sup.daemon.consecutive_http_failed
             );
         }
         sup.daemon.consecutive_http_failed = 0;
@@ -1686,9 +1737,11 @@ async fn poll_entry(
         ) {
             if curr != prev {
                 sup.daemon.restart_timestamps.push(poll_now);
-                eprintln!(
-                    "[watchdog] adopted-daemon restart detected via processStartedAtMs: {prev} → {curr}"
-                );
+                tray_log::event(tray_log::Event::DaemonExternalRestart {
+                    daemon: sup.id.slug(),
+                    previous_started_at_ms: prev,
+                    started_at_ms: curr,
+                });
             }
         }
         if probe.process_started_at_ms.is_some() {
@@ -1716,7 +1769,9 @@ async fn poll_entry(
                 sup.daemon.labels.display_name,
                 &format!("Restarting: {reason}"),
             );
+            sup.cause = Cause::WatchdogNotReady;
             restart_entry(app, sup, spawned, path, client).await;
+            sup.cause = Cause::default();
         }
         return;
     }
@@ -1749,6 +1804,12 @@ async fn poll_entry(
             let _ = take_spawned(spawned, sup.id.slug());
             if lifecycle_verdict(Lifecycle::ChildExit, sup) == Verdict::Ignore {
                 // Stopped on purpose while the child was still winding down.
+                tray_log::event(tray_log::daemon_exit(
+                    sup.id.slug(),
+                    tray_log::EXIT_CLASS_STOPPED,
+                    code,
+                    Cause::OperatorStop,
+                ));
                 let stopped = sup.daemon.labels.stopped;
                 set_status(app, sup, stopped);
                 clear_uptime(app, sup);
@@ -1762,6 +1823,12 @@ async fn poll_entry(
             // not survive into the next one's classification.
             let killed_for_ceiling = std::mem::take(&mut sup.daemon.killed_for_ceiling);
             let class = classify_exit(code, reprobe_is_ours, port_in_use(port), killed_for_ceiling);
+            tray_log::event(tray_log::daemon_exit(
+                sup.id.slug(),
+                class.as_str(),
+                code,
+                Cause::Unprompted,
+            ));
             handle_child_exit(app, sup, spawned, path, class, poll_now).await;
         }
         ChildState::Alive => {
@@ -1785,7 +1852,7 @@ async fn poll_entry(
                     );
                     notify_daemon_unhealthy(app, sup.daemon.labels.display_name, &reason);
                     sup.daemon.last_http_alert = Some(poll_now);
-                    eprintln!(
+                    tray_warn!(
                         "[watchdog] sustained HTTP-failure (child alive) alert: {}",
                         reason
                     );
@@ -1808,6 +1875,10 @@ async fn poll_entry(
                 return;
             }
             let labels = sup.daemon.labels;
+            // Any spawn out of this arm is the supervisor taking the port over
+            // from an adopted daemon that went away. There is no `daemon.exit`
+            // for that daemon: the tray never held its process.
+            sup.cause = Cause::Takeover;
             let mut counters = NoChildCounters::take_from(&mut sup.daemon);
             handle_health_down_no_child(
                 &mut counters,
@@ -1826,6 +1897,7 @@ async fn poll_entry(
                 },
             );
             counters.write_back_to(&mut sup.daemon);
+            sup.cause = Cause::default();
         }
     }
 }
@@ -1877,7 +1949,9 @@ fn run_supervisor(
         // bundle build, and two entries racing those would interleave their
         // output for no gain at N=2.
         for sup in entries.iter_mut() {
+            sup.cause = Cause::Boot;
             bring_up(&app, sup, &spawned, &path, &client).await;
+            sup.cause = Cause::default();
         }
 
         loop {
@@ -1890,7 +1964,9 @@ fn run_supervisor(
                             sup.idle_gate.cancel();
                             sup.held_stopped = false;
                             sup.stop_failed = false;
+                            sup.cause = Cause::OperatorStart;
                             bring_up(&app, sup, &spawned, &path, &client).await;
+                            sup.cause = Cause::default();
                         }
                     }
                     Some(SupervisorCmd::Stop(id)) => {
@@ -1903,7 +1979,9 @@ fn run_supervisor(
                             if lifecycle_verdict(Lifecycle::Stop, sup) == Verdict::Proceed {
                                 sup.held_stopped = true;
                                 if !defer_behind_idle_gate(&app, sup, GatedOp::Stop, &client) {
+                                    sup.cause = Cause::OperatorStop;
                                     stop_entry(&app, sup, &spawned, &path, &client).await;
+                                    sup.cause = Cause::default();
                                 }
                             }
                         }
@@ -1913,7 +1991,11 @@ fn run_supervisor(
                             if lifecycle_verdict(Lifecycle::Restart, sup) == Verdict::Proceed
                                 && !defer_behind_idle_gate(&app, sup, GatedOp::Restart, &client)
                             {
+                                // The only sender of `Restart` is the
+                                // backend-source watcher's `AutoRestart`.
+                                sup.cause = Cause::SourceChange;
                                 restart_entry(&app, sup, &spawned, &path, &client).await;
+                                sup.cause = Cause::default();
                             }
                         }
                     }
@@ -1929,7 +2011,9 @@ fn run_supervisor(
                                 Verdict::RetryCutover => {
                                     sup.held_stopped = false;
                                     sup.stop_failed = false;
+                                    sup.cause = Cause::OperatorRestart;
                                     bring_up(&app, sup, &spawned, &path, &client).await;
+                                    sup.cause = Cause::default();
                                 }
                                 Verdict::Ignore => {}
                                 Verdict::Proceed => {
@@ -1941,10 +2025,12 @@ fn run_supervisor(
                                         GatedOp::OperatorRestart,
                                         &client,
                                     ) {
+                                        sup.cause = Cause::OperatorRestart;
                                         operator_restart_entry(
                                             &app, sup, &spawned, &path, &client,
                                         )
                                         .await;
+                                        sup.cause = Cause::default();
                                     }
                                 }
                             }
@@ -1958,18 +2044,22 @@ fn run_supervisor(
                             }
                             match released {
                                 Some(GatedOp::Stop) => {
+                                    sup.cause = Cause::OperatorStop;
                                     stop_entry(&app, sup, &spawned, &path, &client).await;
                                 }
                                 Some(GatedOp::Restart) => {
+                                    sup.cause = Cause::SourceChange;
                                     restart_entry(&app, sup, &spawned, &path, &client).await;
                                 }
                                 Some(GatedOp::OperatorRestart) => {
+                                    sup.cause = Cause::OperatorRestart;
                                     operator_restart_entry(&app, sup, &spawned, &path, &client)
                                         .await;
                                 }
                                 // Orphaned by a Start in the meantime.
                                 None => {}
                             }
+                            sup.cause = Cause::default();
                         }
                     }
                     Some(SupervisorCmd::AutoRestart(id)) => {
@@ -2063,6 +2153,7 @@ fn run_supervisor(
                                 continue;
                             }
                             let h = entry_is_ours(&client, sup).await;
+                            sup.cause = Cause::Shutdown;
                             do_stop(sup, &spawned, &path, h);
                         }
                         break;
@@ -2251,7 +2342,22 @@ fn notify_operator_restart(app: &AppHandle, sup: &Sup, ok: bool) {
                 .unwrap_or_else(|| "See the tray status line for why.".to_string()),
         )
     };
-    let _ = builder.show();
+    // The toast is on the operator's screen for a few seconds and then gone;
+    // this line is what lets the outcome be confirmed afterwards.
+    if ok {
+        tray_info!(
+            "operator restart of {name}: confirmed serving :{}",
+            sup.daemon.port
+        );
+    } else {
+        tray_warn!(
+            "operator restart of {name}: failed ({})",
+            sup.daemon.last_status.as_deref().unwrap_or("no status")
+        );
+    }
+    if let Err(e) = builder.show() {
+        tray_error!("could not show the operator-restart notification for {name}: {e}");
+    }
 }
 
 /// The unhealthy toast's title.
@@ -2441,8 +2547,8 @@ fn report_conflict(app: &AppHandle, sup: &mut Sup, path: &str) {
         // The ADDRESS is reported, not assumed (PR #2684 R2): the probe is
         // scoped to loopback but that covers both families, and "which address"
         // is exactly what the original incident turned on.
-        eprintln!(
-            "[cockpit-tray] not spawning {}: port {port} is held by {}",
+        tray_warn!(
+            "not spawning {}: port {port} is held by {}",
             sup.daemon.labels.display_name,
             match &holder {
                 Some((pid, addr)) => format!("pid {pid} on {addr}"),
