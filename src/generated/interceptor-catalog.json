@@ -2946,9 +2946,9 @@
     },
     {
       "guardName": "node-shim-check",
-      "description": "Blocks a commit reintroducing a Node shim where the project's Bun-native path is required.",
+      "description": "Blocks a commit that adds a Node shim (a node shebang, npm run, npx) where the project's Bun-native path is required. Reads only the lines a commit adds, against both parents in a merge, so a line main already carries does not block a merge of main; a line whose subject is the command itself carries a 'node-shim-allow: <reason>' marker.",
       "failureClasses": ["broken-main"],
-      "provenance": ["src/hooks/pre-commit.ts"],
+      "provenance": ["src/hooks/pre-commit.ts", "src/hooks/node-shim-detector.ts"],
       "stratum": "precommit",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
