@@ -19,8 +19,10 @@ missing from the DB and only locatable by grepping raw JSONL.
 1. Reads the SessionEnd hook input, hands it to a detached worker (a second
    copy of the same script, in its own process group), and exits in about 35 ms.
    The steps below run in that worker, which the harness neither
-   waits for nor kills. If the worker cannot be spawned, the hook runs them
-   inline instead.
+   waits for nor kills. If the worker cannot be spawned, the hook skips the
+   work and writes one stderr line naming the spawn error; the watcher and
+   periodic sweep below ingest the session instead. Running the ingest in the
+   hook process would break the 3s bound Codex enforces.
 2. Runs `minsky transcripts ingest --session=<id> --harness=claude_code --ended`.
    The ingest is HWM-gated and incremental (a cheap no-op for an
    already-ingested session). FTS search (`transcripts_search-text`) works

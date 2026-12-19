@@ -136,7 +136,7 @@ describe("SessionEnd hand-off (mt#5442 SC1)", () => {
       },
       "/bin/bun"
     );
-    expect(ok).toBe(true);
+    expect(ok).toEqual({ detached: true });
     expect(unrefs).toBe(1);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.cmd).toEqual([
@@ -150,11 +150,11 @@ describe("SessionEnd hand-off (mt#5442 SC1)", () => {
     expect(calls[0]?.options.stderr).toBe("ignore");
   });
 
-  test("detachSessionEndWork returns false when the spawn throws", () => {
+  test("detachSessionEndWork reports the spawn error when the spawn throws", () => {
     const ok = detachSessionEndWork("/hooks/x.ts", payload, () => {
       throw new Error("EAGAIN");
     });
-    expect(ok).toBe(false);
+    expect(ok).toEqual({ detached: false, error: "EAGAIN" });
   });
 
   test("readSessionEndWorkerArgs round-trips what detachSessionEndWork puts on argv", () => {
@@ -179,21 +179,30 @@ describe("SessionEnd hand-off (mt#5442 SC1)", () => {
       readPayload: async () => payload,
       detach: (_path, p) => {
         detached.push(p);
-        return true;
+        return { detached: true };
+      },
+      reportHandoffFailure: () => {
+        throw new Error("a successful hand-off must not report a failure");
       },
     });
     expect(detached).toEqual([payload]);
     expect(ran).toEqual([]);
   });
 
-  test("invoked by the harness: runs the work inline when the hand-off fails", async () => {
+  // The work can run far past the hook's 3s bound, so a failed hand-off must not run it here.
+  test("invoked by the harness: a failed hand-off skips the work and reports the error", async () => {
     const ran: unknown[] = [];
+    const reported: string[] = [];
     await runSessionEndHook("/hooks/x.ts", (p) => ran.push(p), {
       argv: ["/bin/bun", "/hooks/x.ts"],
       readPayload: async () => payload,
-      detach: () => false,
+      detach: () => ({ detached: false, error: "EAGAIN" }),
+      reportHandoffFailure: (line) => reported.push(line),
     });
-    expect(ran).toEqual([payload]);
+    expect(ran).toEqual([]);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toContain("[x.ts]");
+    expect(reported[0]).toContain("EAGAIN");
   });
 
   test("invoked as the worker: runs the work and never reads stdin or detaches again", async () => {
@@ -206,6 +215,9 @@ describe("SessionEnd hand-off (mt#5442 SC1)", () => {
       detach: () => {
         throw new Error("worker must not detach again");
       },
+      reportHandoffFailure: () => {
+        throw new Error("worker must not report a hand-off");
+      },
     });
     expect(ran).toEqual([payload]);
   });
@@ -217,7 +229,8 @@ describe("SessionEnd hand-off (mt#5442 SC1)", () => {
       readPayload: async () => {
         throw new SyntaxError("bad json");
       },
-      detach: () => true,
+      detach: () => ({ detached: true }),
+      reportHandoffFailure: () => {},
     });
     expect(ran).toEqual([]);
   });

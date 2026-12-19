@@ -680,8 +680,9 @@ const realDetachedSpawn: DetachedSpawnImpl = (cmd, options) =>
  *
  * Why: Codex clamps a SessionEnd hook to 3s and kills it (mt#4497 run r5), and a tab-close
  * SIGHUP can kill a Claude Code one mid-run (ADR-017). `detached` puts the worker in its own
- * process group, so neither kill reaches it. Returns `false` when the spawn throws, so the
- * caller can fall back to doing the work inline.
+ * process group, so neither kill reaches it. A spawn that throws is returned as a failure
+ * carrying the error, never retried and never replaced by running the work in this process —
+ * that work can take far longer than the 3s the hook is allowed.
  */
 export function detachSessionEndWork(
   scriptPath: string,
@@ -689,7 +690,7 @@ export function detachSessionEndWork(
   spawnImpl: DetachedSpawnImpl = realDetachedSpawn,
   // argv[0] is the running bun executable, so the worker runs under the same runtime.
   execPath: string = process.argv[0] ?? "bun"
-): boolean {
+): DetachResult {
   try {
     const cmd = [execPath, scriptPath, SESSION_END_WORKER_FLAG, JSON.stringify(payload)];
     const child = spawnImpl(cmd, {
@@ -700,12 +701,14 @@ export function detachSessionEndWork(
       env: process.env,
     });
     child.unref();
-    return true;
-  } catch {
-    // intentional-swallow: the caller runs the work inline instead, which is the pre-mt#5442 behaviour.
-    return false;
+    return { detached: true };
+  } catch (err) {
+    return { detached: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+
+/** Outcome of {@link detachSessionEndWork}. */
+export type DetachResult = { detached: true } | { detached: false; error: string };
 
 /** What {@link readSessionEndWorkerArgs} found on argv. */
 export type SessionEndWorkerArgs<T> = { isWorker: false } | { isWorker: true; payload: T | null };
@@ -734,13 +737,20 @@ export function readSessionEndWorkerArgs<T>(argv: readonly string[]): SessionEnd
 export interface SessionEndHookDeps<T> {
   argv: readonly string[];
   readPayload: () => Promise<T>;
-  detach: (scriptPath: string, payload: T) => boolean;
+  detach: (scriptPath: string, payload: T) => DetachResult;
+  reportHandoffFailure: (line: string) => void;
 }
 
 /**
  * The shared SessionEnd entrypoint shape (mt#5442). Invoked by the harness, it reads the
  * payload, hands it to a detached worker and returns at once. Invoked as that worker, it runs
- * `work`. If detaching fails, `work` runs inline so the hook still does its job.
+ * `work`.
+ *
+ * If detaching fails, the work is SKIPPED and one line naming the spawn error goes to stderr.
+ * Running it in this process instead would break the hook's 3s bound — each CLI call it makes
+ * is budgeted far past that. Skipping is safe because every SessionEnd hook here is a latency
+ * layer over a periodic sweep that does the same work: the transcript watcher and sweep, the
+ * cockpit's guard-events sweeper, and the work-package lifecycle sweep.
  *
  * Applies under every harness: a Codex SessionEnd payload is indistinguishable from a Claude
  * Code one, so there is nothing to branch on. The worker writes its own log line.
@@ -752,6 +762,7 @@ export async function runSessionEndHook<T>(
     argv: process.argv,
     readPayload: () => readInput<T>(),
     detach: (path, payload) => detachSessionEndWork(path, payload),
+    reportHandoffFailure: (line) => void process.stderr.write(`${line}\n`),
   }
 ): Promise<void> {
   const worker = readSessionEndWorkerArgs<T>(deps.argv);
@@ -767,7 +778,13 @@ export async function runSessionEndHook<T>(
     // intentional-swallow: garbage stdin is a no-op, as in every SessionEnd hook.
     return;
   }
-  if (!deps.detach(scriptPath, payload)) work(payload);
+  const result = deps.detach(scriptPath, payload);
+  if (!result.detached) {
+    const hook = scriptPath.split("/").pop() ?? scriptPath;
+    deps.reportHandoffFailure(
+      `[${hook}] SessionEnd hand-off failed (${result.error}); work skipped, the periodic sweep covers it.`
+    );
+  }
 }
 
 /** A spawned process handle — the only member `emitHookFiredOnDeny` touches. */

@@ -32,7 +32,7 @@ and turned out to be wrong; it stays in the list with its correction:
 
    **Adapted.** The first three now hand their work to a detached worker and return in
    about 35 ms. The worker is in its own process group, so neither the clamp nor a tab-close
-   SIGHUP reaches it. Run-state recording is a single POST with a 500 ms timeout and already fits.
+   SIGHUP reaches it. If the worker cannot be spawned, the hook skips the work and says so on stderr; each of the three has a periodic sweep doing the same work. Run-state recording is a single POST with a 500 ms timeout and already fits.
    Run r10c shows each hook exiting 0 in 31–32 ms with the clamp notice logged and nothing
    killed. See [Run r10](#run-r10-sessionend-hand-off-under-the-clamp).
 
@@ -252,7 +252,7 @@ spawns it with `Bun.spawn` (`detached: true`). The results did not differ.
   shipped. That is a CLI defect independent of Codex and of the hand-off.
 - In r10, whose scratch `cwd` is not a Minsky project, the release and transcript workers exited 1
   with `This project hasn't been initialized`. The worker inherits the harness's `cwd` exactly as
-  the inline version did.
+  the hook did before the hand-off.
 
 ## How Codex loads hooks, which matters for any test
 
