@@ -671,14 +671,36 @@ def reserve(size, kind, label, job_dir=None, ledger=None, wait_s=0, poll_s=5, ob
         yield res
     finally:
         _CURRENT.reset(token)
+        path = ledger.reservations/f'{res.id}.json'
         try:
             with _holding(ledger.admission):
                 res.concurrent = _overlapping(ledger, res)
-                (ledger.reservations/f'{res.id}.json').unlink(missing_ok=True)
-                ledger.log('release', dict(asdict(res)))
+                handle.close()
+                host.close()
+                # A job that inherited the locks (inherited_fds) may outlive this launcher, for instance when
+                # the launcher is interrupted. The reservation stays in the ledger until its last holder exits;
+                # the next reader then reaps it.
+                if _unheld(path):
+                    path.unlink(missing_ok=True)
+                    ledger.log('release', dict(asdict(res)))
+                else:
+                    ledger.log('release-deferred', dict(asdict(res)))
         finally:
             handle.close()
             host.close()
+
+
+def _unheld(path):
+    """True if no process holds PATH's reservation lock (or the file is gone)."""
+    try:
+        f = path.open('r')
+    except FileNotFoundError:
+        return True
+    with f:
+        if _try_lock(f, fcntl.LOCK_SH):
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return True
+        return False
 
 
 def write_record(path, res, **extra):

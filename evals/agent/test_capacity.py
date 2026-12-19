@@ -600,6 +600,31 @@ class Reservations(unittest.TestCase):
         with self.reserve(9000):
             pass
 
+    def test_an_interrupted_launcher_leaves_its_running_job_reserved(self):
+        """R2: unwinding reserve() while the inherited job still runs keeps the reservation until the job exits."""
+        child = None
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                with self.reserve(9000) as res:
+                    child = subprocess.Popen(['sleep', '60'], pass_fds=capacity.inherited_fds(res),
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    raise KeyboardInterrupt  # the launcher is interrupted while Harbor runs
+            self.assertEqual(list(self.live()), [res.id])
+            events = [json.loads(line)['event'] for line in self.ledger.activity.read_text().splitlines()]
+            self.assertEqual(events[-1], 'release-deferred')
+            with self.assertRaisesRegex(CapacityError, 'No Docker capacity'):
+                with self.reserve(9000):
+                    pass
+        finally:
+            if child is not None:
+                child.kill()
+                child.wait(timeout=30)
+        self.assertEqual(self.live(), {})  # the job exited: the next reader reaps it
+        events = [json.loads(line)['event'] for line in self.ledger.activity.read_text().splitlines()]
+        self.assertIn('reaped', events)
+        with self.reserve(9000):
+            pass
+
     def test_an_unreadable_live_reservation_fails_closed(self):
         self.ledger.reservations.mkdir(parents=True)
         path = self.ledger.reservations/'abc.json'
