@@ -13,6 +13,10 @@
          unknown apps" for this app, and to confirm unless the app installed the
          current copy itself (Android 12+). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 12+: without this, PackageInstaller ignores USER_ACTION_NOT_REQUIRED
+         and always asks, even for a self-update by the installer of record
+         (observed on the API 34 emulator, mt#5465). A normal permission: no prompt. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Required by JobScheduler for the update check's "network available"
          constraint (mt#5465). A normal permission: no prompt. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

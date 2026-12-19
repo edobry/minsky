@@ -178,17 +178,42 @@ when the app is built.
 - **Asks once.** When an update is ready, opening the app from its icon shows "Update available"
   with **Update** and **Not now** (Not now waits a day), and a checkbox, **Install future updates
   automatically**, off until you tick it. A `minsky://` link never shows the prompt.
-- **Installs automatically only where Android allows it.** With that box ticked, Android 12 or
-  later, and the screen off, the background check installs the update with no dialog. Android
-  allows that only when this app installed the current copy itself, so the first update after
-  installing from the browser still asks you to confirm; later ones do not. On Android 11 or
-  earlier, or without your consent, the update waits for the prompt.
+- **Notifies when the Cockpit is already open.** Tapping the icon of an app whose Cockpit is still
+  open only brings that screen back, so the launch prompt would not appear. The app also posts one
+  "Update available" notification per new version; tapping it opens the same prompt. On Android 13
+  and later this needs notification permission, which the prompt asks for once, the first time you
+  choose Not now without ticking automatic installs.
+- **Installs without asking only where Android allows it.** With that box ticked, Android 12 or
+  later, and the screen off, the background check installs the update without Android's
+  "Do you want to update this app?" dialog. Android allows that only when this app installed the
+  current copy itself, so the first update after installing from the browser still asks you to
+  confirm; later ones do not.
+
+### Google Play Protect still asks on every update
+
+On a phone with Google Play services, Play Protect shows **App scan recommended** for each new
+version, because it has never seen a privately built APK. That includes updates the app installs
+in the background: the install waits until you answer, and the dialog is on screen the next time
+you unlock. Choose **Scan app** to send the APK to Google for a scan, or **More details → Install
+without scanning**. The app does not try to suppress or get around this prompt or Android's own
+install confirmation. On the Android 14 test emulator it appeared for every version, and turning
+off Play Protect's APK upload did not stop it, so expect one tap per update even with automatic
+installs on.
 
 ### Permissions
 
-The app declares `REQUEST_INSTALL_PACKAGES`. Android also requires you to turn on **Install
-unknown apps** for Minsky Cockpit; the prompt opens that setting the first time. If you would
-rather not, **Download from the install page instead** opens the page in the browser.
+The updater adds four permissions:
+
+- `REQUEST_INSTALL_PACKAGES`: lets the app ask Android to install its own update. Android also
+  requires you to turn on **Install unknown apps** for Minsky Cockpit; the prompt opens that
+  setting the first time. If you would rather not, **Download from the install page instead**
+  opens the page in the browser.
+- `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (Android 12+): without it, Android shows its install
+  dialog even for a self-update you consented to.
+- `ACCESS_NETWORK_STATE`: Android requires it for a background job that waits for a network.
+- `POST_NOTIFICATIONS` (Android 13+): the "Update available" notification.
+
+None of them is a prompt except notifications.
 
 `adb logcat -s CockpitUpdater` shows each check and, for a rejected release, which check failed.
 
@@ -209,6 +234,21 @@ rather not, **Download from the install page instead** opens the page in the bro
 Not handled yet: the manifest itself is not signed (an attacker who could serve one could still
 only offer an APK signed with your key), and there is no way to withdraw a release a phone has
 already installed other than publishing a higher version.
+
+## Launcher icon
+
+The icon is the Minsky mark from `assets/icon/minsky-icon.svg`, built from repository resources;
+nothing is added at build time.
+
+- **Android 8 and later** use an adaptive icon (`res/mipmap-anydpi-v26/ic_launcher.xml`): the cyan
+  mark (`#00BFD8`) on near-black (`#080808`, from `assets/icon/minsky-icon-on-dark.svg`). The mark
+  is scaled so its smallest enclosing circle has a 24dp radius on the 108dp canvas, about 45dp
+  tall, close to Android's 48dp logo size and inside the 66dp area every launcher mask keeps.
+- **Themed icons (Android 13+)** use the `<monochrome>` layer, the same mark as a silhouette, so the
+  launcher tints it like neighbouring icons: a light mark on a dark tile in dark mode, a dark mark
+  on a light tile in light mode.
+- **Android 7.x** uses `res/mipmap/ic_launcher.xml`, a vector rounded square with the mark at the
+  same proportion.
 
 ## Changing where the Cockpit lives
 

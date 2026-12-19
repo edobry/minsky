@@ -56,7 +56,9 @@ function buildTool(name: string): string {
 function run(cmd: string[]): string {
   const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   if (proc.exitCode !== 0) {
-    throw new Error(`${basename(cmd[0])} failed (exit ${proc.exitCode}): ${proc.stderr.toString()}`);
+    throw new Error(
+      `${basename(cmd[0])} failed (exit ${proc.exitCode}): ${proc.stderr.toString()}`
+    );
   }
   return proc.stdout.toString();
 }
@@ -85,7 +87,7 @@ function signerDigests(apk: string): string[] {
 
 /** `51bdd1…` → `51:BD:D1:…`, the form keytool and the install page show. */
 function colonHex(hex: string): string {
-  return hex.toUpperCase().match(/../g)!.join(":");
+  return (hex.toUpperCase().match(/../g) ?? []).join(":");
 }
 
 function main(): void {
