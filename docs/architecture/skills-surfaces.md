@@ -117,15 +117,25 @@ rm -rf .agents
 This is a one-time cleanup; nothing in the repo will recreate `.agents/` after
 the postinstall hook is gone.
 
+### The one current consumer: the Codex eval trial
+
+Codex looks for repository skills in `.agents/skills/`. So the Harbor eval's
+Codex Minsky arm (`evals/agent/client.py`) creates that directory inside each
+disposable trial checkout. It fills it with a copy of the compiled
+`.claude/skills/`, the same set the Claude arm gets. That copy lives only in the
+trial. The repository's own `.agents/` stays retired and ignored, nothing
+installs into it, and the eval does not read it. Run with Codex, outside the
+eval, this repository offers no `.agents/skills/` today.
+
 ## Quick reference
 
-| Question                              | `.minsky/skills/`         | `.agents/skills/` |
-| ------------------------------------- | ------------------------- | ----------------- |
-| Canonical authoring location?         | Yes                       | No                |
-| Compiled by `bun run minsky compile`? | Yes                       | No                |
-| Checked into git?                     | Yes                       | No (gitignored)   |
-| Active?                               | Yes                       | No (retired)      |
-| Read by any agent surface?            | Yes (via compiled output) | No                |
+| Question                              | `.minsky/skills/`         | `.agents/skills/`                                             |
+| ------------------------------------- | ------------------------- | ------------------------------------------------------------- |
+| Canonical authoring location?         | Yes                       | No                                                            |
+| Compiled by `bun run minsky compile`? | Yes                       | No                                                            |
+| Checked into git?                     | Yes                       | No (gitignored)                                               |
+| Active?                               | Yes                       | No (retired)                                                  |
+| Read by any agent surface?            | Yes (via compiled output) | Only inside Codex eval trials, as a copy of `.claude/skills/` |
 
 ## Cross-references
 

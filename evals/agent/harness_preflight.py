@@ -58,7 +58,9 @@ GOOD = 'export const count: number = 1;\n'
 # Inputs the checks assert something about. A change to any of them invalidates the report.
 INPUTS = ['AGENTS.md', 'CLAUDE.md', '.minsky/hooks', '.minsky/rules', '.minsky/skills', '.claude/hooks',
           '.claude/settings.json', '.claude/skills', '.claude/rules', '.claude/agents', '.codex/hooks',
-          '.codex/hooks.json', '.codex/agents', '.agents/skills']
+          client.CODEX_HOOKS, '.codex/agents']
+# mt#5459: every input above is tracked. The Codex arm's skills come from client.CODEX_SKILLS (.claude/skills,
+# listed above) and its hook manifest from client.CODEX_HOOKS, so none is read from an uncommitted path.
 
 
 def result(status, detail, **evidence):
