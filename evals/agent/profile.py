@@ -170,6 +170,13 @@ def repository(task):
 # verifier selects only unit test modules, so only those are public tests.
 PUBLIC_TEST = {'ansible': re.compile(r'^test/units/(?:[^/]+/)*test_[^/]+\.py$')}
 
+# JavaScript and TypeScript repositories (mt#5468) live in agent/js_profiles.py; their checks run under the same
+# mounted Bun as element-web's.
+from agent import js_profiles
+for _repo, _tool in js_profiles.TOOLCHAINS.items(): TOOLCHAINS[_repo] = dict(_tool, mounts=BUN_MOUNTS)
+PUBLIC_TEST.update(js_profiles.PUBLIC_TEST)
+DEV_MEMORY_MB.update(js_profiles.DEV_MEMORY_MB)
+
 def synced(profile):
     """Roots whose edits the development bridge copies into the container."""
     return [*profile.roots,*profile.assets]

@@ -71,11 +71,15 @@ class ProfileAssetTests(unittest.TestCase):
 
     def test_assets_are_narrow_and_never_code_or_test_roots(self):
         self.assertEqual({r: t.get('assets') for r, t in profiles.TOOLCHAINS.items() if t.get('assets')},
-                         {'element-web': ['res/css'], 'ansible': ['changelogs/fragments']})
+                         {'element-web': ['res/css'], 'ansible': ['changelogs/fragments'], 'tutanota': ['doc']})
+        # mt#5468: tutanota's doc/ holds six developer documents (Markdown and one SVG) and no code; a fix there edits
+        # doc/HACKING.md directly, so no narrower directory exists. Any other top-level asset still fails.
+        top_level = {('tutanota', 'doc')}
         for repo, tool in profiles.TOOLCHAINS.items():
             for a in tool.get('assets', []):
                 self.assertNotIn(a, tool['roots'], repo)
                 self.assertNotIn('..', a); self.assertFalse(a.startswith('/'))
+                if (repo, a) in top_level: continue
                 self.assertGreaterEqual(a.count('/'), 1, f'{repo}: an asset root is a subdirectory, never a top-level tree')
 
 
@@ -388,7 +392,7 @@ class InventoryTests(unittest.TestCase):
         e = lambda h: f'instance_element-hq__element-web-{h}{"0"*32}-vnan'
         return dict(
             fresh=e('11111111'), css=e('22222222'), single=e('33333333'), control=e('1077729a'),
-            missing=e('44444444'), tutanota=f'instance_tutao__tutanota-55555555{"0"*32}-vbc4f',
+            missing=e('44444444'), unprofiled=f'instance_example__unprofiled-55555555{"0"*32}-vbc4f',
         )
 
     def run_inventory(self, tamper=None, screen=frozenset(), before_commit=None, record_edit=None):
@@ -398,7 +402,7 @@ class InventoryTests(unittest.TestCase):
             i['css']: (diff('src/a.ts', 'res/css/_A.pcss'), diff('test/a-test.tsx')),
             i['single']: (diff('src/a.ts'), diff('test/a-test.tsx')),
             i['control']: (diff('src/a.ts', 'src/b.ts'), diff('test/a-test.tsx')),
-            i['tutanota']: (diff('src/a.ts', 'src/b.ts'), diff('test/a.ts')),
+            i['unprofiled']: (diff('src/a.ts', 'src/b.ts'), diff('test/a.ts')),
         }
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(hard51, 'EXPECTED', 6):
             up, commit = self.upstream(tmp, list(i.values()), tasks, extra_tree=['instance_NodeBB__NodeBB-66666666'+'0'*32+'-vnan'],
@@ -435,7 +439,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(rows[i['css']]['category'], 'needs-preflight')
         self.assertEqual(rows[i['single']]['category'], 'single-file')
         self.assertEqual(rows[i['control']]['category'], 'control')
-        self.assertEqual(rows[i['tutanota']]['category'], 'no-toolchain')
+        self.assertEqual(rows[i['unprofiled']]['category'], 'no-toolchain')
         self.assertEqual(rows[i['missing']]['category'], 'missing')
         self.assertFalse(rows[i['missing']]['in_tree'])
         self.assertEqual(rows[i['fresh']]['hidden_tests'], 1)
@@ -551,7 +555,7 @@ class InventoryTests(unittest.TestCase):
                      i['css']: (diff('src/a.ts', 'res/css/_A.pcss'), diff('test/a-test.tsx')),
                      i['single']: (diff('src/a.ts'), diff('test/a-test.tsx')),
                      i['control']: (diff('src/a.ts', 'src/b.ts'), diff('test/a-test.tsx')),
-                     i['tutanota']: (diff('src/a.ts', 'src/b.ts'), diff('test/a.ts'))}
+                     i['unprofiled']: (diff('src/a.ts', 'src/b.ts'), diff('test/a.ts'))}
             up, commit = self.upstream(tmp, list(i.values()), tasks)
             dest = hard51.checkout(Path(tmp)/'suite', url=str(up), commit=commit)
             out = Path(tmp)/'before.json'

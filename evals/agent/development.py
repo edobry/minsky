@@ -2,7 +2,7 @@
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
 from agent.profile import Profile, ROOT, host, dev_memory_mb, synced
-from agent import capacity
+from agent import capacity, js_profiles
 
 # The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
 # and pilot/dev/check_grader_types.py import this name, which no module defined, so both failed at import).
@@ -48,7 +48,11 @@ def command(profile:Profile, args):
     bases={'test':[r+'/' for r in profile.roots if r not in profile.editable] or ['test/'],
            'lint':[r+'/' for r in profile.editable],
            'dep':['node_modules/']}.get(op)
-    if not bases or not all(any(p.startswith(b) for b in bases) and '..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
+    # JavaScript and TypeScript repositories (mt#5468) take a test file only if their public-test pattern matches it
+    # under a synced root: WebClients' Jest files sit inside editable roots, and its Karma specs are not runnable.
+    js_test=op=='test' and profile.repository in js_profiles.PUBLIC_TEST
+    placed=lambda p:js_profiles.test_file(profile.repository,p,profile.roots) if js_test else any(p.startswith(b) for b in bases)
+    if not bases or not all(placed(p) and '..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
         raise ValueError('Expected check, test <test file>, lint <source file> or dep node_modules/...')
     if op=='test':return [*profile.test,*files]
     if op=='lint':return [*profile.lint,*files]
@@ -65,6 +69,8 @@ def executed_tests(profile:Profile, out):
     if profile.runner=='pytest':
         counts=pytest_counts(out)
         return sum(counts.values()) if counts else None
+    if profile.runner in js_profiles.RUNNERS:
+        return js_profiles.executed_tests(profile.runner,out)
     raise ValueError(profile.runner)
 
 def pytest_counts(out):

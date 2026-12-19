@@ -293,7 +293,7 @@ def before_toolchains():
     """Profiles as they stood before mt#5461, for the 'before' half of the coverage diff."""
     saved_tools, saved_public = copy.deepcopy(profiles.TOOLCHAINS), dict(profiles.PUBLIC_TEST)
     try:
-        for repo in ('ansible',):
+        for repo in ('ansible', 'webclients', 'tutanota'):   # profiles added by mt#5461 and mt#5468
             profiles.TOOLCHAINS.pop(repo, None); profiles.PUBLIC_TEST.pop(repo, None)
         for tool in profiles.TOOLCHAINS.values(): tool.pop('assets', None)
         yield

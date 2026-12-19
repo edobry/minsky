@@ -82,9 +82,9 @@ class ProfileTests(unittest.TestCase):
             old = profiles.SUITE
             profiles.SUITE = Path(d)
             try:
-                fake = 'instance_tutao__tutanota-51818218c6ae33de00cbea3a4d30daac8c34142e-vc4e41fd0029957297843cb9dec4a25c7c756f029'
+                fake = 'instance_example__unprofiled-51818218c6ae33de00cbea3a4d30daac8c34142e-vc4e41fd0029957297843cb9dec4a25c7c756f029'
                 shutil.copytree(SUITE/NODEBB, Path(d)/fake)
-                with self.assertRaisesRegex(Unsupported, 'No development toolchain for repository tutanota'): profiles.resolve(fake)
+                with self.assertRaisesRegex(Unsupported, 'No development toolchain for repository unprofiled'): profiles.resolve(fake)
                 shutil.copytree(SUITE/NODEBB, Path(d)/NODEBB)
                 (Path(d)/NODEBB/'tests/test_patch.patch').write_text('diff --git a/test/new.js b/test/new.js\nnew file mode 100644\n--- /dev/null\n+++ b/test/new.js\n')
                 with self.assertRaisesRegex(Unsupported, 'No public test file'): profiles.resolve(NODEBB)
@@ -408,7 +408,7 @@ class MemoryProfileTests(unittest.TestCase):
         self.assertEqual((task_dev_memory_mb(ELEMENT), task_dev_memory_mb(NODEBB)), (5120, 3072))
         self.assertEqual(task_memory_mb(ELEMENT), 4096)
         with self.assertRaisesRegex(Unsupported, 'No development memory limit'):
-            task_dev_memory_mb('instance_tutao__tutanota-51818218c6ae33de00cbea3a4d30daac8c34142e-vc4e41fd0029957297843cb9dec4a25c7c756f029')
+            task_dev_memory_mb('instance_example__unprofiled-51818218c6ae33de00cbea3a4d30daac8c34142e-vc4e41fd0029957297843cb9dec4a25c7c756f029')
         # The limit is a toolchain fact, not a record field, so existing records and dev reports stay valid.
         from agent.profile import Profile
         self.assertNotIn('memory', ' '.join(Profile.__dataclass_fields__))

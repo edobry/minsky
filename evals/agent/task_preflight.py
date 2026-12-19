@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from agent.profile import Profile, Unsupported, resolve, record_path, host, ROOT, SUITE, RECORDS, DEV
 from agent.development import instance, delta, executed_tests, pytest_counts
-from agent import capacity
+from agent import capacity, js_profiles
 
 SUITE_COMMIT = '66f92766bba642462d4bbe5479e83f91f9211862'
 
@@ -69,6 +69,8 @@ def failing_files(profile:Profile, out):
     if profile.runner == 'pytest':
         if not pytest_counts(out): return None
         return sorted(set(re.findall(r'^(?:FAILED|ERROR) ([^\s:]+)', out, re.M)))
+    if profile.runner in js_profiles.RUNNERS:
+        return js_profiles.failing_files(profile.runner, out)
     raise ValueError(profile.runner)
 
 def run(cid, cmd, timeout=900, stdin=None):
