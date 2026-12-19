@@ -4,12 +4,14 @@
 set -eu
 umask 077
 cd "$(dirname "$0")"
-# mt#5445: one Harbor job per Docker host, so this job's memory plan below is not shared with another launcher.
+task=$(basename "${1:-$(cat task.path)}")
+# mt#5469: reserve this job's Docker memory and both providers' sessions in the Docker daemon's ledger, beside
+# whatever else runs there, and run as many trials at once as that reservation holds (HARBOR_CAPACITY_N);
+# refuse before any session if not even one fits. The reservation lasts until this script exits.
 if [ "${HARBOR_LAUNCH_LOCKED:-}" != 1 ]; then
-  exec uv run --locked python -m agent.capacity hold -- "$PWD/$(basename "$0")" "$@"
+  exec uv run --locked python -m agent.capacity hold --task "$task" --requested 4 -- "$PWD/$(basename "$0")" "$@"
 fi
 test "$(git -C suite rev-parse HEAD)" = 66f92766bba642462d4bbe5479e83f91f9211862
-task=$(basename "${1:-$(cat task.path)}")
 (cd suite/v2 && grep -F "tasks/$task/" SHA256SUMS | shasum -a 256 -c - >/dev/null)
 record="pilot/preflight/$task.json"
 jq -e '.status == "supported"' "$record" >/dev/null || { echo "Run: uv run --locked python -m agent.task_preflight $task" >&2; exit 1; }
@@ -18,11 +20,8 @@ if jq -e '.hook_typecheck' "$record" >/dev/null; then
   uv run --locked python -m agent.harness_preflight dev-gate "$task" || { echo "Run: uv run --locked python -m agent.harness_preflight dev $task" >&2; exit 1; }
   grep -qx 'All controls passed' pilot/dev/verified.log
 fi
-# mt#5445: run only as many trials at once as Docker memory holds (agent.capacity); refuse before any session if none fits.
-memory=$(uv run --locked python -m agent.capacity "$task" 4) || { echo "$memory" >&2; exit 1; }
-n=$(printf '%s' "$memory" | jq -e '.effective')
-echo "Docker memory plan: $memory" >&2
-job="dev-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+n=$HARBOR_CAPACITY_N
+job=$HARBOR_JOB_NAME   # the reservation finds this job's containers under jobs/$job
 test "$(jq -r '.oauthAccount.hasExtraUsageEnabled' "$HOME/.claude.json")" = false
 test "$(jq -r .auth_mode "$HOME/.codex/auth.json")" = chatgpt
 mkdir -p jobs

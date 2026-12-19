@@ -98,6 +98,8 @@ def instance(profile:Profile, revision=None, memory=None, trial=None):
     # mt#5445: admit the container only if its limit fits beside what Docker already holds, so parallel
     # trials (and any other process starting development containers) cannot overcommit the VM.
     labels=['--label',capacity.LABEL]+(['--label',f'{capacity.TRIAL_LABEL}={trial}'] if trial else [])
+    if capacity.current_reservation():   # mt#5469: started under a reservation, so charged to it, not beside it
+        labels+=['--label',f'{capacity.RESERVATION_LABEL}={capacity.current_reservation()}']
     with capacity.admitted(memory,capacity.admission_lock_path(),trial=trial):
         # No --rm: if the OOM killer takes the whole container, its exit state must survive for Bridge.cgroup to read.
         cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True,timeout=120).strip()
