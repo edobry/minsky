@@ -121,6 +121,20 @@ function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…[truncated]` : s;
 }
 
+/**
+ * What this hook passes to the `minsky` binary to ingest one session. Exported
+ * so `session-end-cli-argv.test.ts` can resolve it against the CLI's command
+ * tree: a command or flag the CLI does not have fails that test.
+ */
+export function transcriptIngestArgs(sessionId: string): string[] {
+  return ["transcripts", "ingest", `--session=${sessionId}`, "--harness=claude_code", "--ended"];
+}
+
+/** What this hook passes to the `minsky` binary to embed one session. */
+export function transcriptEmbedArgs(sessionId: string): string[] {
+  return ["transcripts", "index-embeddings", `--session=${sessionId}`];
+}
+
 export interface IngestOutcome {
   skipped: boolean;
   reason?: string;
@@ -168,17 +182,9 @@ export function runTranscriptIngestOnSessionEnd(
   // ── Ingest (fast, no external API needed). ──
   let ingest: CommandResult;
   try {
-    ingest = deps.runCommand(
-      [
-        deps.minskyBin,
-        "transcripts",
-        "ingest",
-        `--session=${sessionId}`,
-        "--harness=claude_code",
-        "--ended",
-      ],
-      { timeoutMs: INGEST_TIMEOUT_MS }
-    );
+    ingest = deps.runCommand([deps.minskyBin, ...transcriptIngestArgs(sessionId)], {
+      timeoutMs: INGEST_TIMEOUT_MS,
+    });
   } catch (err) {
     writeRecord({
       sessionId,
@@ -194,10 +200,9 @@ export function runTranscriptIngestOnSessionEnd(
   let embed: CommandResult | undefined;
   if (ingestOk && deps.embeddingsEnabled) {
     try {
-      embed = deps.runCommand(
-        [deps.minskyBin, "transcripts", "index-embeddings", `--session=${sessionId}`],
-        { timeoutMs: EMBED_TIMEOUT_MS }
-      );
+      embed = deps.runCommand([deps.minskyBin, ...transcriptEmbedArgs(sessionId)], {
+        timeoutMs: EMBED_TIMEOUT_MS,
+      });
       embeddingsRan = true;
     } catch (err) {
       embed = {
