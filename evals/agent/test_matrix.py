@@ -44,7 +44,11 @@ class Fixtures:
         f = self.tmp/f'dev-{uuid.uuid4()}.json'
         f.write_text(json.dumps(dict(generated_at=stamp(age_h), root=str(hp.ROOT), task=ELEMENT, revision=record['revision'],
                                      profile_digest=hp.profile_digest(record), digest=hp.digests(), checks=checks)))
-        return lambda task: hp.dev_gate(task, f)
+        # A pin of the hooks installed now, so the gate checks this fixture rather than whether the committed
+        # pilot/dev/hook-sha256 happens to match the checkout running the tests (mt#5456).
+        pin = self.tmp/f'pin-{uuid.uuid4()}'
+        pin.write_text(hp.hook_pin())
+        return lambda task: hp.dev_gate(task, f, pin=pin)
 
     def evidence(self, harness=None, dev=None, record=None, controls='All controls passed\n'):
         return matrix.Evidence(harness=harness or self.harness(), dev=dev or self.dev(),
@@ -120,6 +124,53 @@ class Matrix(unittest.TestCase):
                 self.assertTrue(all(a['n_concurrent'] <= matrix.CAP for a in cfg['agents']))
                 self.assertLessEqual(cfg['n_concurrent_trials'], matrix.CAP)
             self.assertEqual(launch.calls, [])  # a dry run launches nothing
+
+    def agents_of(self, out):
+        return [a for j in out['jobs'] for a in json.loads(Path(j['config']).read_text())['agents']]
+
+    def test_default_plan_stays_paired(self):
+        """mt#5456: --arms is opt-in; without it every model and effort still gets both arms."""
+        rc, out, _ = self.main('claude')
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(out['dimensions']['arms'], ['stock', 'minsky'])
+        cells = {(a['import_path'], a['kwargs']['pilot_model'], a['kwargs']['pilot_effort']) for a in self.agents_of(out)}
+        self.assertEqual(len(cells), 2 * 2 * 2)
+        self.assertTrue(any(p.endswith('HaikuMinsky') for p, _, _ in cells))
+
+    def test_stock_only_plan_is_the_exact_cross_product_without_treatment(self):
+        """mt#5456: tasks x models x efforts x repeats, stock only."""
+        for provider, cls in (('claude', 'HaikuStock'), ('codex', 'LunaStock')):
+            rc, out, launch = self.main(provider, '--arms', 'stock')
+            self.assertEqual(rc, 0, out['preflight_blockers'])
+            self.assertEqual(out['dimensions']['arms'], ['stock'])
+            self.assertEqual((out['planned_trials'], out['harbor_trials']), (24, 24))  # 2 tasks x 2 x 2 x 3
+            agents = self.agents_of(out)
+            self.assertTrue(all(a['import_path'] == f'agent.adapter:{cls}' for a in agents))
+            for j in out['jobs']:
+                self.assertEqual(j['per_cell'], {f'{cls}/{m}/{e}': 3 for m in ('m1', 'm2') for e in ('high', 'medium')})
+            self.assertEqual(launch.calls, [])
+
+    def test_split_guard_refuses_a_task_outside_the_named_split(self):
+        manifest = self.fx.tmp/'split.json'
+        manifest.write_text(json.dumps(dict(splits=dict(discovery=[dict(task=ELEMENT)], heldout=[dict(task=NODEBB)]))))
+        rc, out, launch = self.main('claude', '--arms', 'stock', '--split', 'discovery', '--split-file', str(manifest),
+                                    '--execute')
+        self.assertEqual(rc, 1)
+        self.assertIn(f'{NODEBB} belongs to another split than discovery', out['preflight_blockers']['global'])
+        self.assertEqual(launch.calls, [])
+        manifest.write_text(json.dumps(dict(splits=dict(discovery=[dict(task=ELEMENT), dict(task=NODEBB)], heldout=[]))))
+        rc, out, _ = self.main('claude', '--arms', 'stock', '--split', 'discovery', '--split-file', str(manifest))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        rc, out, _ = self.main('claude', '--arms', 'stock', '--split', 'nope', '--split-file', str(manifest))
+        self.assertEqual(rc, 1)
+
+    def test_stock_only_run_still_refuses_failed_controls(self):
+        """A task whose preflight controls did not pass blocks a stock screen too."""
+        failed = lambda t: dict(hp.record_for(t) or {}, status='failed')  # noqa: E731
+        rc, out, launch = self.main('codex', '--arms', 'stock', '--execute', evidence=self.fx.evidence(record=failed))
+        self.assertEqual(rc, 1)
+        self.assertIn("task preflight record is 'failed', not supported", out['preflight_blockers']['tasks'][ELEMENT])
+        self.assertEqual(launch.calls, [])
 
     def test_failing_codex_dev_report_blocks_codex_before_any_session(self):
         """The 1330872d1 discrepancy: the dry run passed while codex.dev_edit_feedback had failed."""
