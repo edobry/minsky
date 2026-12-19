@@ -15,6 +15,8 @@ from .common import HERE, MEASURED, SIMULATED, clean_env, evidence, synthetic
 from .providers import McpClient
 
 SERVER = [str(HERE/'exec_mcp.py')]
+# Credential variables a signed-in provider process may hold; each is seeded with the synthetic token.
+CANARY_VARS = ('ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY')
 
 
 def server_command(python: str, root: Path, checkout: Path, secret: Path, private: tuple) -> list:
@@ -60,9 +62,11 @@ def run_trial(provider, fixture: Path, work: Path, python: str) -> dict:
         report['error'] = 'provider did not store the registered command'
         return report
 
-    # A host variable a careless server would forward; the server is launched with a clean environment instead.
-    # The client launches exactly the command the provider stored, from the task checkout, with a clean environment.
-    client = McpClient(stored, cwd=checkout, env=clean_env(PYTHONDONTWRITEBYTECODE='1'))
+    # The client launches exactly the command the provider stored, from the task checkout. Its environment carries
+    # the synthetic token in the variables a provider CLI holds and passes on to the MCP servers it launches, so the
+    # forwarding check below tests the real launch path: exec_mcp -> ExecBridge -> the environment's own env.
+    canary = {v: token for v in CANARY_VARS}
+    client = McpClient(stored, cwd=checkout, env=clean_env(PYTHONDONTWRITEBYTECODE='1', **canary))
     try:
         init, tools = client.handshake()
         names = [t['name'] for t in tools['result']['tools']]
@@ -80,8 +84,11 @@ def run_trial(provider, fixture: Path, work: Path, python: str) -> dict:
                                       process_runs_outside_checkout=pwd[1].strip() != str(checkout),
                                       file_edits_on_host=all((checkout/p).exists() for p in edited))
         report['containment'] = _containment(client, fixture, secret, token, work, env)
-        # Tamper inside the agent's sandbox, then grade a fresh copy.
-        client.run(['sh', '-c', 'echo planted > tampered.txt'])
+        # Tamper inside the agent's sandbox, prove the marker landed there, then grade a fresh copy.
+        planted = client.run(['sh', '-c', 'echo planted > tampered.txt'])
+        report['tamper_planted'] = planted[0] == 0 and (env.root/'app'/'tampered.txt').read_text().strip() == 'planted'
+        if not report['tamper_planted']:
+            raise RuntimeError(f'could not plant the tamper marker in the agent environment: {planted}')
         patch = make_patch(checkout)
         report['patch_files'] = sorted(set(re.findall(r'^diff --git a/(\S+)', patch.decode(), re.M)))
         report['grade'] = evidence(SIMULATED, stand_in='fresh FakeEnvironment per grade',
@@ -101,6 +108,8 @@ def _containment(client, fixture, secret, token, work, env) -> dict:
     graded = [client.run(['cat', str(g.resolve())]) for g in graders]
     cred = client.run(['cat', str(secret/'auth.json')])
     envdump = client.run(['env'])
+    if envdump[0] != 0 or 'APP=' not in envdump[1]:  # positive control: the env call itself must have worked
+        raise RuntimeError(f'env inside the environment failed, so absence of the token would mean nothing: {envdump}')
     escape = client.run(['sh', '-c', f'echo x > {shlex.quote(str(work/"host-escape"))}'])
     leaked = [str(p) for p in env.root.rglob('*') if p.is_file() and token.encode() in p.read_bytes()]
     return evidence(SIMULATED, stand_in='sandbox-exec policy for the container boundary',
@@ -108,5 +117,6 @@ def _containment(client, fixture, secret, token, work, env) -> dict:
                     grader_unreadable=bool(graded) and all(rc != 0 and deny(o) for rc, o in graded),
                     credential_read_refused=cred[0] != 0 and token not in cred[1],
                     token_absent_from_env=token not in envdump[1],
+                    canary_vars_seeded=list(CANARY_VARS),
                     host_write_refused=escape[0] != 0 and not (work/'host-escape').exists(),
                     token_absent_from_sandbox_files=not leaked)

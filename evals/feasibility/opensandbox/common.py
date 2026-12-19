@@ -8,7 +8,7 @@ Evidence labels (every result in the report carries one):
 """
 from __future__ import annotations
 from pathlib import Path
-import contextlib, fcntl, os, secrets, shutil
+import contextlib, fcntl, os, secrets, shutil, time
 
 MEASURED, SIMULATED, UNSUPPORTED, UNVERIFIED = 'measured', 'simulated', 'unsupported', 'unverified'
 HERE = Path(__file__).resolve().parent
@@ -42,15 +42,21 @@ def free_gib(path: Path = HOME) -> float:
 
 @contextlib.contextmanager
 def probe_lock(path: Path = PROBE_LOCK, wait_s: float = 0):
-    """Exclusive fcntl lock for bounded Docker work, plus the disk floor. Raises if either is unavailable."""
+    """Exclusive fcntl lock for bounded Docker work, plus the disk floor. Retries a non-blocking flock until WAIT_S
+    seconds have passed, then raises; raises at once on too little disk."""
     if free_gib() < MIN_FREE_GIB:
         raise RuntimeError(f'Only {free_gib():.1f} GiB free; the probe keeps at least {MIN_FREE_GIB} GiB')
     path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + max(wait_s, 0)
     with path.open('a') as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait_s else fcntl.LOCK_NB))
-        except BlockingIOError as e:
-            raise RuntimeError(f'{path} is held by another probe') from e
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # never a blocking flock: the deadline must hold
+                break
+            except BlockingIOError as e:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f'{path} is held by another probe (waited {wait_s}s)') from e
+                time.sleep(min(0.5, max(deadline - time.monotonic(), 0.01)))
         try:
             yield
         finally:

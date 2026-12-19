@@ -10,7 +10,7 @@ CLI or config file, plus `contain(home)` if it can restrict its native shell. Ev
 """
 from __future__ import annotations
 from pathlib import Path
-import json, os, shutil, subprocess, time
+import json, os, select, shutil, subprocess, tempfile, time
 
 from .common import MEASURED, SIMULATED, UNSUPPORTED, UNVERIFIED, cli_profile, clean_env, evidence
 
@@ -31,11 +31,6 @@ def resolve(binary: str) -> str | None:
     probe from a checkout with node_modules/.bin on PATH cannot silently swap in a different version."""
     path = os.pathsep.join(p for p in os.environ.get('PATH', '').split(os.pathsep) if 'node_modules' not in p)
     return shutil.which(binary, path=path)
-
-
-def _version(binary: str) -> str:
-    p = subprocess.run([binary, '--version'], capture_output=True, text=True, timeout=30, env=clean_env())
-    return p.stdout.strip()
 
 
 class ClaudeCode:
@@ -128,24 +123,53 @@ PROVIDERS = (ClaudeCode(), Codex())
 
 
 def versions() -> dict:
-    found = {p.name: resolve(p.binary) for p in PROVIDERS}
-    return {name: dict(version=_version(path), path=path) for name, path in found.items() if path}
+    """`--version` for each signed-in CLI, run inside the same boundary as registration: sandbox-exec with no
+    network and no keychain, and a disposable home."""
+    out = {}
+    with tempfile.TemporaryDirectory(prefix='mt5488-ver-') as td:
+        work = Path(td).resolve()
+        home = work/'home'
+        for d in ('.claude', '.codex'):
+            (home/d).mkdir(parents=True)
+        for p in PROVIDERS:
+            path = resolve(p.binary)
+            if path:
+                r = _cli(work, home, [path, '--version'])
+                out[p.name] = dict(version=r['out'].strip().splitlines()[-1] if r['rc'] == 0 and r['out'].strip()
+                                   else None, rc=r['rc'], path=path)
+    return out
 
 
 class McpClient:
     """A scripted client speaking to the registered server exactly as the provider's MCP client would. It stands
-    in for the MODEL's tool choice (SIMULATED); the transport, server and tool are real."""
+    in for the MODEL's tool choice (SIMULATED); the transport, server and tool are real. Every response read has a
+    deadline, and close() always reaps the child, killing it if it will not exit."""
 
-    def __init__(self, command: list, cwd: Path, env: dict):
+    def __init__(self, command: list, cwd: Path, env: dict, timeout_s: float = 150):
         self.p = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, text=True)
-        self.n = 0
+                                  stderr=subprocess.DEVNULL)
+        self.n, self.timeout_s, self.buf = 0, timeout_s, b''
+
+    def _readline(self) -> dict:
+        deadline = time.monotonic() + self.timeout_s
+        while b'\n' not in self.buf:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f'MCP server sent no response within {self.timeout_s}s')
+            ready, _, _ = select.select([self.p.stdout], [], [], left)
+            if ready:
+                chunk = os.read(self.p.stdout.fileno(), 65536)
+                if not chunk:
+                    raise EOFError('MCP server closed its stdout')
+                self.buf += chunk
+        line, self.buf = self.buf.split(b'\n', 1)
+        return json.loads(line)
 
     def call(self, method, params=None, notify=False):
         self.n += 1
         msg = {'jsonrpc': '2.0', 'method': method, **({} if notify else {'id': self.n}), 'params': params or {}}
-        self.p.stdin.write(json.dumps(msg) + '\n'); self.p.stdin.flush()
-        return None if notify else json.loads(self.p.stdout.readline())
+        self.p.stdin.write((json.dumps(msg) + '\n').encode()); self.p.stdin.flush()
+        return None if notify else self._readline()
 
     def handshake(self):
         init = self.call('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
@@ -157,10 +181,14 @@ class McpClient:
         r = self.call('tools/call', {'name': 'sandbox_exec', 'arguments': {'argv': argv}})['result']
         return r.get('structuredContent', {}).get('exit_code', 1 if r.get('isError') else 0), r['content'][0]['text']
 
-    def close(self):
-        self.p.stdin.close()
+    def close(self, grace_s: float = 15) -> int:
         try:
-            self.p.wait(timeout=15)
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.wait(timeout=grace_s)
         except subprocess.TimeoutExpired:
             self.p.kill()
+            self.p.wait(timeout=grace_s)
         return self.p.returncode

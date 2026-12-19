@@ -52,17 +52,17 @@ shadow the Homebrew one, so `PATH` entries under `node_modules` are skipped. `uv
 
 ## Timings and resource use
 
-The whole run took 78s wall time and peaked at 306 MB resident. The table breaks that down by section.
+The whole run took 16.6s wall time and peaked at 311 MB resident (2026-12-19). The table breaks that down by section.
 
 | Section | Seconds | Where the time goes |
 | --- | --- | --- |
 | Harbor capability checks | 0.2 | |
-| Wire capture | 38.6 | Harbor gives up after 3 create attempts (3.6s). The remaining time is the SDK's HTTP client winding down after the failure. Denying non-loopback egress with sandbox-exec doesn't change the timing, so it isn't an outbound attempt. |
-| Real server | 31.0 | Server startup takes 1.4s. Harbor's own create is refused after 3.0s. The remainder is the same client teardown. |
-| Harbor agent recording | 1.6 | |
+| Wire capture | 3.5 | Harbor gives up after 3 create attempts. An earlier run on the same day took 38.6s here, with the extra time in the SDK's HTTP client winding down after the failure; that run also held under a sandbox-exec profile denying non-loopback egress, so the delay was not an outbound attempt. The variance is unexplained. |
+| Real server | 4.9 | Startup through the read-only Docker proxy, Harbor's own refused create, five refusal requests, then shutdown. |
+| Harbor agent recording | 1.3 | |
 | Four provider trials | 5.8 | 1.3 to 1.7s each. Registering the MCP server takes 0.15s on Codex and 0.35s on Claude Code. |
 
-Disk use: 514 MB for the uv environment (`.venv`, git-ignored). No images were pulled, and 216 GiB was free
+Disk use: 514 MB for the uv environment (`.venv`, git-ignored). No images were pulled, and 219 GiB was free
 at the start.
 
 ## What ran, and how authentic each part is
@@ -110,8 +110,10 @@ copying it, and every result built on it is labelled simulated.
 
 ### OpenSandbox server, Docker runtime (measured, and nothing was created)
 
-Before startup, no container carried the `opensandbox.io/id` label, and none did afterwards. The server
-process exited on SIGTERM and was reaped.
+The server reached Docker only through a read-only proxy (see Safety controls): 43 reads were forwarded and it
+attempted no mutation. Before startup, no container carried the `opensandbox.io/id` label, and none did
+afterwards. The server process exited on SIGTERM and was reaped. Each refusal below is required, not just
+recorded: the probe stops at the first request that is not refused with the expected message.
 
 | Request | Result |
 | --- | --- |
@@ -177,11 +179,11 @@ way.
 | Dimension | Claude Code | Codex |
 | --- | --- | --- |
 | File and process location | simulated: edits land on the host checkout and commands run in the environment | same |
-| Containment | simulated: no network, grader unreadable, credential unreadable, no write to the host; OpenSandbox's own isolation is unverified | same |
+| Containment | simulated: no network, grader unreadable, credential unreadable, no write to the host; the MCP server was launched with the synthetic token in `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY` and `CODEX_API_KEY`, and a working `env` inside the environment did not show it (a negative-control test shows `env` does show a token that is passed); OpenSandbox's own isolation is unverified | same |
 | Original tool behaviour | unverified: `permissions.deny=[Bash]` is written, and enforcing it needs a live session | unsupported: `unified_exec` can't be disabled; `shell_tool` can |
 | Secret exposure | measured: Harbor puts the key in the sandbox env as plaintext; the host path keeps the token out of the sandbox (simulated); the vault isn't available through Harbor or on Docker with `dns` egress; live auth is unverified | measured: the same, plus `auth.json` written inside the sandbox |
 | Cleanup | measured: the MCP server exits and is reaped; the OpenSandbox server is reaped and created no containers; sandbox kill is unverified | same |
-| Fresh grading | simulated: reward 1 patched and 0 unpatched on fresh copies; tampering invisible; the grader is uploaded only after the patch | same |
+| Fresh grading | simulated: reward 1 patched and 0 unpatched on fresh copies; a tamper marker was confirmed written in the agent's environment and was absent from both grading copies; the grader is uploaded only after the patch | same |
 | Stock isolation | unsupported: no allowlist, and the stock agent needs install egress | same |
 | Full Minsky hooks | unverified: one deny-Bash `PreToolUse` hook command was run on a synthetic payload and denied; the full set needs a live session and, on the Harbor path, the hooks and Bun inside the image | unverified: the `hooks` feature is on, and no hook was exercised |
 | MCP | registration measured: `claude mcp add`, read back from config, health check reports Connected; tool list is `sandbox_exec`; invocation simulated | registration measured: `codex mcp add`, read back with `mcp get --json`; Codex's `mcp list` does no health check, so the probe's client did the handshake; invocation simulated |
@@ -215,13 +217,21 @@ things:
 
 ## Safety controls used
 
-- The provider CLIs run under sandbox-exec. Network access is denied, as are keychain lookups and reads of the
-  real `~/.claude`, `~/.claude.json` and `~/.codex`. Each CLI runs against a disposable home.
+- Every provider CLI call, including `--version`, runs under sandbox-exec. Network access is denied, as are
+  keychain lookups and reads of the real `~/.claude`, `~/.claude.json` and `~/.codex`. Each CLI runs against a
+  disposable home.
 - The real server runs on 127.0.0.1 on an ephemeral port, with a synthetic API key and a disposable HOME,
   sqlite store and config. Its bind-mount allowlist is an empty directory.
-- The server step holds an exclusive `fcntl.flock` on `~/.local/share/minsky-eval-runs/architecture-probes.lock`,
-  checks for at least 12 GiB of free disk, and refuses to start if any container already carries
-  `opensandbox.io/id`. That last check exists because the server's startup routine would adopt and expire
-  such containers.
+- The server step refuses to run unless the installed versions match the pins, because the refusal ordering it
+  relies on was read from those versions.
+- It holds an exclusive `fcntl.flock` on `~/.local/share/minsky-eval-runs/architecture-probes.lock`, retrying
+  without blocking until `--lock-wait` seconds pass, and checks for at least 12 GiB of free disk.
+- It requires the current Docker context to be a local Unix socket owned by this user, then puts a read-only
+  proxy in front of it. The proxy forwards GET and HEAD and answers every other method with 403, so the server
+  cannot create, start, stop or remove anything even if a request under test were accepted. The container
+  count before and after goes through the same proxy, so both checks see the daemon the server sees.
+- It refuses to start if any container already carries `opensandbox.io/id`, because the server's startup
+  routine would adopt and expire such containers. It fails the run if the proxy refused any mutation, if the
+  count changed, or if the server was not reaped.
 - No image pulls, Docker restarts or prunes. The only resources created were temporary directories and
   processes, all removed.

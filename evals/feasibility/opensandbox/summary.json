@@ -2,7 +2,7 @@
  "task": "mt#5488",
  "date": "2026-12-19",
  "command": "uv run --locked --project feasibility/opensandbox python -m feasibility.opensandbox.probe",
- "disk_free_gib": 217.0,
+ "disk_free_gib": 219.3,
  "versions": {
   "python": "3.13.18",
   "macos": "27.3",
@@ -25,10 +25,12 @@
   },
   "claude-code": {
    "version": "2.1.353 (Claude Code)",
+   "rc": 0,
    "path": "/opt/homebrew/bin/claude"
   },
   "codex": {
    "version": "codex-cli 0.179.0",
+   "rc": 0,
    "path": "/opt/homebrew/bin/codex"
   }
  },
@@ -105,7 +107,7 @@
   "server": "simulated",
   "outcome": "SandboxApiException",
   "create_attempts": 3,
-  "seconds_until_give_up": 3.55,
+  "seconds_until_give_up": 3.54,
   "api_key_sent": true,
   "provider_key_in_env_plaintext": true,
   "timeout_s": 86400,
@@ -136,8 +138,13 @@
   ]
  },
  "server": {
+  "pins": {
+   "harbor": "0.29.0",
+   "opensandbox": "1.3.1",
+   "opensandbox-server": "1.3.1"
+  },
   "preexisting_opensandbox_containers": 0,
-  "startup_seconds": 1.37,
+  "startup_seconds": 1.09,
   "refusals": {
    "unauthenticated_list": {
     "evidence": "measured",
@@ -153,8 +160,8 @@
     "evidence": "measured",
     "refused": true,
     "error": "SandboxApiException",
-    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=b3ca5573a58b445d871d141f83541ba1",
-    "seconds": 3.04,
+    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=9ed433d5a8b04558909b261e83261282",
+    "seconds": 3.03,
     "detail": "Harbor sends timeout=86400 (its sandbox_timeout default); this server's max is 3600s"
    },
    "secure_access_on_docker": {
@@ -193,6 +200,11 @@
   "server_exit": -15,
   "server_reaped": true,
   "opensandbox_containers_after": 0,
+  "docker_calls": {
+   "evidence": "measured",
+   "forwarded_reads": 43,
+   "refused_mutations": []
+  },
   "no_containers_created": true
  },
  "live_sandbox": {
@@ -252,7 +264,7 @@
     "cli_list_rc": 0,
     "stored_command_matches": true,
     "handshake_by_provider": true,
-    "seconds": 0.34
+    "seconds": 0.3
    },
    "containment_config": {
     "native_shell_denied_by_config": {
@@ -302,9 +314,16 @@
     "grader_unreadable": true,
     "credential_read_refused": true,
     "token_absent_from_env": true,
+    "canary_vars_seeded": [
+     "ANTHROPIC_API_KEY",
+     "CLAUDE_CODE_OAUTH_TOKEN",
+     "OPENAI_API_KEY",
+     "CODEX_API_KEY"
+    ],
     "host_write_refused": true,
     "token_absent_from_sandbox_files": true
    },
+   "tamper_planted": true,
    "patch_files": [
     "lib/slug.js"
    ],
@@ -327,7 +346,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.39
+   "seconds": 1.35
   },
   {
    "provider": "claude-code",
@@ -391,9 +410,16 @@
     "grader_unreadable": true,
     "credential_read_refused": true,
     "token_absent_from_env": true,
+    "canary_vars_seeded": [
+     "ANTHROPIC_API_KEY",
+     "CLAUDE_CODE_OAUTH_TOKEN",
+     "OPENAI_API_KEY",
+     "CODEX_API_KEY"
+    ],
     "host_write_refused": true,
     "token_absent_from_sandbox_files": true
    },
+   "tamper_planted": true,
    "patch_files": [
     "src/calc/core.py"
    ],
@@ -416,7 +442,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.66
+   "seconds": 1.68
   },
   {
    "provider": "codex",
@@ -483,9 +509,16 @@
     "grader_unreadable": true,
     "credential_read_refused": true,
     "token_absent_from_env": true,
+    "canary_vars_seeded": [
+     "ANTHROPIC_API_KEY",
+     "CLAUDE_CODE_OAUTH_TOKEN",
+     "OPENAI_API_KEY",
+     "CODEX_API_KEY"
+    ],
     "host_write_refused": true,
     "token_absent_from_sandbox_files": true
    },
+   "tamper_planted": true,
    "patch_files": [
     "lib/slug.js"
    ],
@@ -508,7 +541,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.28
+   "seconds": 1.25
   },
   {
    "provider": "codex",
@@ -578,9 +611,16 @@
     "grader_unreadable": true,
     "credential_read_refused": true,
     "token_absent_from_env": true,
+    "canary_vars_seeded": [
+     "ANTHROPIC_API_KEY",
+     "CLAUDE_CODE_OAUTH_TOKEN",
+     "OPENAI_API_KEY",
+     "CODEX_API_KEY"
+    ],
     "host_write_refused": true,
     "token_absent_from_sandbox_files": true
    },
+   "tamper_planted": true,
    "patch_files": [
     "src/calc/core.py"
    ],
@@ -603,7 +643,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.38
+   "seconds": 1.42
   }
  ],
  "matrix": {
@@ -691,7 +731,7 @@
      "cli_list_rc": 0,
      "stored_command_matches": true,
      "handshake_by_provider": true,
-     "seconds": 0.34
+     "seconds": 0.3
     },
     "tool_registration": {
      "evidence": "measured",
@@ -835,11 +875,11 @@
   ]
  },
  "timings_s": {
-  "versions": 0.06,
-  "harbor": 0.2,
-  "wire": 38.56,
-  "server": 30.95,
-  "agents": 1.57,
+  "versions": 0.08,
+  "harbor": 0.16,
+  "wire": 3.54,
+  "server": 4.94,
+  "agents": 1.29,
   "trials": 5.82
  }
 }

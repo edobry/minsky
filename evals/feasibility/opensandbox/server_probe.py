@@ -13,13 +13,22 @@ is free, and no container already carries the `opensandbox.io/id` label, because
 `_restore_existing_sandboxes` would adopt and expire such containers.
 """
 from __future__ import annotations
+from http.server import BaseHTTPRequestHandler
+from importlib import metadata
 from pathlib import Path
-import asyncio, json, os, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
+from urllib.parse import urlparse
+import asyncio, http.client, json, os, socket, socketserver, stat, subprocess, sys, tempfile, threading, time
+import urllib.error, urllib.request
 
-from .common import EGRESS_IMAGE, EXECD_IMAGE, MEASURED, UNSUPPORTED, UNVERIFIED, evidence, probe_lock, synthetic
+from .common import (EGRESS_IMAGE, EXECD_IMAGE, MEASURED, PINNED, UNSUPPORTED, UNVERIFIED, evidence, probe_lock,
+                     synthetic)
 
 LABEL = 'opensandbox.io/id'
 MAX_TIMEOUT_S = 3600
+
+
+class ProbeAbort(RuntimeError):
+    """A safety precondition or an expected refusal did not hold: stop before touching anything else."""
 
 
 def _free_port() -> int:
@@ -28,21 +37,92 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def docker_host() -> str:
+def local_docker_socket() -> Path:
+    """The current Docker context's endpoint, required to be a local Unix socket owned by this user. Remote
+    endpoints (tcp://, ssh://) are refused: the probe only ever talks to this machine's daemon."""
     out = subprocess.run(['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'],
                          capture_output=True, text=True, timeout=30)
-    if out.returncode or not out.stdout.strip():
-        raise RuntimeError(f'docker context inspect failed: {out.stderr.strip()[:200]}')
-    return out.stdout.strip()
+    host = out.stdout.strip()
+    if out.returncode or not host:
+        raise ProbeAbort(f'docker context inspect failed: {out.stderr.strip()[:200]}')
+    url = urlparse(host)
+    if url.scheme != 'unix':
+        raise ProbeAbort(f'Docker endpoint is not a local Unix socket: scheme {url.scheme!r}')
+    path = Path(url.path).resolve()
+    st = path.stat()
+    if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+        raise ProbeAbort(f'{path} is not a Unix socket owned by the current user')
+    return path
 
 
-def labelled_containers() -> int:
-    """How many containers (any state) carry the OpenSandbox id label. Prints no container data."""
-    out = subprocess.run(['docker', 'ps', '-aq', '--filter', f'label={LABEL}'], capture_output=True, text=True,
-                         timeout=30)
+class ReadOnlyDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """A Unix-socket proxy to the local daemon that forwards GET/HEAD and answers every other method 403.
+
+    Both the preflight container count and the OpenSandbox server go through it, so they see the same daemon by
+    construction, and the server is unable to create, start, stop or remove anything whether or not the request
+    under test is refused. Refused calls are recorded; the probe fails if there are any."""
+    daemon_threads = True
+
+    def __init__(self, path: Path, upstream: Path):
+        self.upstream, self.refused, self.forwarded = upstream, [], 0
+        super().__init__(str(path), _ReadOnlyHandler)
+        self.path = path
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.shutdown(); self.server_close()
+
+
+class _ReadOnlyHandler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+
+    def _handle(self):
+        if self.command not in ('GET', 'HEAD'):
+            self.server.refused.append(f'{self.command} {self.path.split("?")[0]}')
+            body = b'{"message":"read-only docker proxy (mt5488 probe)"}'
+            self.send_response(403); self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+            return
+        conn = http.client.HTTPConnection('docker', timeout=60)
+        conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.sock.settimeout(60)
+        conn.sock.connect(str(self.server.upstream))
+        try:
+            conn.request(self.command, self.path, headers={'Host': 'docker'})
+            r = conn.getresponse()
+            data = r.read()
+        finally:
+            conn.close()
+        self.server.forwarded += 1
+        self.send_response(r.status)
+        for k, v in r.getheaders():
+            if k.lower() not in ('transfer-encoding', 'connection', 'content-length'):
+                self.send_header(k, v)
+        self.send_header('Content-Length', str(len(data))); self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(data)
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = _handle
+
+    def log_message(self, *a):
+        pass
+
+
+def labelled_containers(endpoint: Path) -> int:
+    """How many containers (any state) carry the OpenSandbox id label, asked through ENDPOINT. Prints no data."""
+    out = subprocess.run(['docker', '-H', f'unix://{endpoint}', 'ps', '-aq', '--filter', f'label={LABEL}'],
+                         capture_output=True, text=True, timeout=30, env={'PATH': os.environ['PATH']})
     if out.returncode:
-        raise RuntimeError(f'docker ps failed: {out.stderr.strip()[:200]}')
+        raise ProbeAbort(f'docker ps failed: {out.stderr.strip()[:200]}')
     return len(out.stdout.split())
+
+
+def check_pins() -> dict:
+    """The refusal ordering this probe relies on was read from these exact versions. Refuse to run on others."""
+    got = {name: metadata.version(name) for name in PINNED}
+    if got != PINNED:
+        raise ProbeAbort(f'installed {got} differ from the pinned {PINNED}; re-read the validation order first')
+    return got
 
 
 def write_config(d: Path, port: int, api_key: str) -> Path:
@@ -86,8 +166,9 @@ mode = "dns"
 
 
 class Server:
-    def __init__(self, work: Path):
+    def __init__(self, work: Path, docker_endpoint: Path):
         self.work, self.port, self.key = work, _free_port(), synthetic('server-key')
+        self.docker_endpoint = docker_endpoint
         self.home = work/'home'; self.home.mkdir()
         self.cfg = write_config(work, self.port, self.key)
         self.base = f'http://127.0.0.1:{self.port}'
@@ -95,8 +176,8 @@ class Server:
 
     def start(self, wait_s=60):
         binary = Path(sys.executable).with_name('opensandbox-server')
-        env = {'PATH': os.environ['PATH'], 'HOME': str(self.home), 'LANG': 'C.UTF-8', 'DOCKER_HOST': docker_host(),
-               'NO_PROXY': '127.0.0.1,localhost'}
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.home), 'LANG': 'C.UTF-8',
+               'DOCKER_HOST': f'unix://{self.docker_endpoint}', 'NO_PROXY': '127.0.0.1,localhost'}
         self.log = (self.work/'server.log').open('w')
         t = time.monotonic()
         self.p = subprocess.Popen([str(binary), '--config', str(self.cfg)], env=env, stdout=self.log,
@@ -170,10 +251,17 @@ async def _harbor_create(server: Server) -> tuple:
         return type(e).__name__, str(e)[:400]
 
 
+def _expect(cond: bool, what: str, out: dict):
+    if not cond:
+        raise ProbeAbort(f'expected refusal did not happen: {what}; stopping before any further request ({out})')
+
+
 def refusals(server: Server) -> dict:
+    """Each create is required to be refused; the first one that is not aborts the probe."""
     out = {}
     code, body = server.request('GET', '/v1/sandboxes', auth=False)
     out['unauthenticated_list'] = evidence(MEASURED, status=code, refused=code == 401)
+    _expect(code == 401, 'unauthenticated list', out['unauthenticated_list'])
     code, body = server.request('GET', '/v1/sandboxes')
     out['authenticated_list'] = evidence(MEASURED, status=code, items=len((body or {}).get('items', [])) if
                                          isinstance(body, dict) else None)
@@ -182,18 +270,22 @@ def refusals(server: Server) -> dict:
     out['harbor_default_timeout'] = evidence(MEASURED, refused=kind != 'started', error=kind, message=msg,
                                              seconds=round(time.monotonic() - t, 2), detail=(
         f"Harbor sends timeout=86400 (its sandbox_timeout default); this server's max is {MAX_TIMEOUT_S}s"))
+    _expect(kind != 'started' and 'exceeds configured maximum' in (msg or ''), 'Harbor default create',
+            out['harbor_default_timeout'])
     cases = {
-        'secure_access_on_docker': _create(secureAccess=True),
-        'pool_ref_on_docker': _create(extensions={'poolRef': 'mt5488-pool'}),
+        'secure_access_on_docker': (_create(secureAccess=True), 'secureAccess is not supported'),
+        'pool_ref_on_docker': (_create(extensions={'poolRef': 'mt5488-pool'}), 'poolRef is not supported'),
         # Refused in _ensure_network_policy_support because [egress].mode is "dns", before any Docker call.
-        'credential_proxy_without_dns_nft': _create(
+        'credential_proxy_without_dns_nft': (_create(
             credentialProxy={'enabled': True},
             networkPolicy={'defaultAction': 'deny', 'egress': [{'action': 'allow', 'target': 'api.anthropic.com'}]}),
-        'timeout_over_server_max': _create(timeout=MAX_TIMEOUT_S + 1),
+            'requires server [egress].mode'),
+        'timeout_over_server_max': (_create(timeout=MAX_TIMEOUT_S + 1), 'exceeds configured maximum'),
     }
-    for name, body in cases.items():
+    for name, (body, expected) in cases.items():
         code, resp = server.request('POST', '/v1/sandboxes', body)
         out[name] = evidence(MEASURED, status=code, message=_msg(resp))
+        _expect(code == 400 and expected in out[name]['message'], name, out[name])
     # Revocation and vault routes exist and are authenticated; their effect needs a live sandbox.
     for name, path in (('egress_policy_route', '/v1/sandboxes/mt5488-none/networkpolicy'),
                        ('credential_vault_route', '/v1/sandboxes/mt5488-none/credential-vault')):
@@ -204,27 +296,41 @@ def refusals(server: Server) -> dict:
 
 
 def run(lock_wait_s: float = 0) -> dict:
-    report: dict = {}
+    """Fail closed: pins checked, the daemon verified local, the read-only proxy in place, zero labelled containers
+    before; every refusal required; zero proxy-refused mutations and zero labelled containers after."""
+    report: dict = dict(pins=check_pins())
     with probe_lock(wait_s=lock_wait_s):
-        before = labelled_containers()
-        report['preexisting_opensandbox_containers'] = before
-        if before:
-            return dict(report, skipped=evidence(UNVERIFIED, detail=(
-                'containers carrying opensandbox.io/id exist; the server would adopt them at startup')))
-        with tempfile.TemporaryDirectory(prefix='mt5488-server-') as td:
-            server = Server(Path(td).resolve())
-            ok = False
-            try:
-                report['startup_seconds'] = server.start()
-                report['refusals'] = refusals(server)
-                ok = True
-            finally:
-                report['server_exit'] = server.stop()
-                report['server_reaped'] = server.p is not None and server.p.poll() is not None
-                if not ok and (Path(td)/'server.log').exists():
-                    report['server_log_tail'] = server.tail()  # access log lines only; the key is never logged
-        report['opensandbox_containers_after'] = labelled_containers()
+        upstream = local_docker_socket()
+        # A short directory: Unix socket paths are limited to ~104 bytes on macOS.
+        sockdir = Path(tempfile.mkdtemp(prefix='mt5488-', dir='/tmp')).resolve()
+        proxy = ReadOnlyDocker(sockdir/'docker.sock', upstream)
+        try:
+            before = labelled_containers(proxy.path)
+            report['preexisting_opensandbox_containers'] = before
+            if before:
+                raise ProbeAbort('containers carrying opensandbox.io/id exist; the server would adopt them at startup')
+            with tempfile.TemporaryDirectory(prefix='mt5488-server-') as td:
+                server = Server(Path(td).resolve(), proxy.path)
+                ok = False
+                try:
+                    report['startup_seconds'] = server.start()
+                    report['refusals'] = refusals(server)
+                    ok = True
+                finally:
+                    report['server_exit'] = server.stop()
+                    report['server_reaped'] = server.p is not None and server.p.poll() is not None
+                    if not ok and (Path(td)/'server.log').exists():
+                        report['server_log_tail'] = server.tail()  # access log lines only; the key is never logged
+            report['opensandbox_containers_after'] = labelled_containers(proxy.path)
+            report['docker_calls'] = evidence(MEASURED, forwarded_reads=proxy.forwarded,
+                                              refused_mutations=list(proxy.refused))
+        finally:
+            proxy.close()
+            (sockdir/'docker.sock').unlink(missing_ok=True); sockdir.rmdir()
     report['no_containers_created'] = report['opensandbox_containers_after'] == before
+    if report['docker_calls']['refused_mutations'] or not report['no_containers_created'] \
+            or not report['server_reaped']:
+        raise ProbeAbort(f'postflight failed: {report}')
     return report
 
 

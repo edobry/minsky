@@ -7,8 +7,12 @@ The real-server test needs the local Docker daemon and the shared probe lock; it
 MT5488_SERVER=1 (it creates nothing, see server_probe.py)."""
 from __future__ import annotations
 from pathlib import Path
-import asyncio, fcntl, json, os, shutil, sys, tempfile, unittest
+import asyncio, fcntl, http.client, json, os, shutil, socket, socketserver, subprocess, sys, tempfile, time
+import unittest
+from http.server import BaseHTTPRequestHandler
+from unittest import mock
 
+from feasibility import host_exec as hx
 from feasibility.host_exec import FIXTURES
 from feasibility.opensandbox import common, exec_mcp, harbor_agents, probe, providers, server_probe, trials, wire
 
@@ -126,6 +130,99 @@ class Guards(unittest.TestCase):
         self.assertEqual(out, {'a': '<checkout>/x', 'b': '<home>/y', 'c': '<synthetic-secret>'})
 
 
+    def test_lock_wait_has_a_deadline(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)/'probe.lock'
+            with path.open('a') as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                t = time.monotonic()
+                with self.assertRaisesRegex(RuntimeError, 'waited 1'):
+                    with common.probe_lock(path, wait_s=1):
+                        pass
+                self.assertLess(time.monotonic() - t, 5)
+
+    def test_pins_are_enforced(self):
+        with mock.patch.object(server_probe, 'PINNED', {**common.PINNED, 'harbor': '0.0.0'}):
+            with self.assertRaises(server_probe.ProbeAbort):
+                server_probe.check_pins()
+        self.assertEqual(server_probe.check_pins(), common.PINNED)
+
+    def test_remote_docker_endpoint_is_refused(self):
+        fake = subprocess.CompletedProcess([], 0, stdout='tcp://10.0.0.5:2376\n', stderr='')
+        with mock.patch.object(server_probe.subprocess, 'run', return_value=fake):
+            with self.assertRaisesRegex(server_probe.ProbeAbort, 'not a local Unix socket'):
+                server_probe.local_docker_socket()
+
+    def test_forwarding_detector_sees_a_forwarded_token(self):
+        """Negative control for token_absent_from_env: when an exec DOES pass the token, `env` shows it."""
+        token = common.synthetic('control')
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td).resolve()
+            fake = hx.build_image(FIXTURES/'python-src', work/'env', work/'secret')
+            forwarded = asyncio.run(fake.exec('env', env={'ANTHROPIC_API_KEY': token}))
+            clean = asyncio.run(fake.exec('env'))
+        self.assertEqual((forwarded.return_code, clean.return_code), (0, 0))
+        self.assertIn(token, forwarded.stdout)
+        self.assertNotIn(token, clean.stdout)
+
+
+class _Upstream(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+
+    def do_GET(self):
+        body = b'{"ok":true}'
+        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_DELETE = do_GET
+
+    def log_message(self, *a):
+        pass
+
+
+class _UnixHTTP(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def _unix_request(path, method):
+    conn = http.client.HTTPConnection('docker', timeout=10)
+    conn.sock = socket.socket(socket.AF_UNIX); conn.sock.connect(str(path))
+    conn.request(method, '/containers/json')
+    r = conn.getresponse(); data = r.read(); conn.close()
+    return r.status, data
+
+
+class ReadOnlyDockerProxy(unittest.TestCase):
+    def test_reads_forwarded_mutations_refused(self):
+        d = Path(tempfile.mkdtemp(prefix='mt5488t-', dir='/tmp'))
+        up = _UnixHTTP(str(d/'up.sock'), _Upstream)
+        import threading
+        threading.Thread(target=up.serve_forever, daemon=True).start()
+        proxy = server_probe.ReadOnlyDocker(d/'proxy.sock', d/'up.sock')
+        try:
+            self.assertEqual(_unix_request(proxy.path, 'GET'), (200, b'{"ok":true}'))
+            self.assertEqual(_unix_request(proxy.path, 'POST')[0], 403)
+            self.assertEqual(_unix_request(proxy.path, 'DELETE')[0], 403)
+            self.assertEqual(proxy.refused, ['POST /containers/json', 'DELETE /containers/json'])
+            self.assertEqual(proxy.forwarded, 1)
+        finally:
+            proxy.close(); up.shutdown(); up.server_close(); shutil.rmtree(d)
+
+
+class McpClientDeadline(unittest.TestCase):
+    def test_silent_server_times_out_and_is_reaped(self):
+        client = providers.McpClient([sys.executable, '-c', 'import time; time.sleep(120)'], cwd=Path.cwd(),
+                                     env={'PATH': os.environ['PATH']}, timeout_s=1)
+        t = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            client.handshake()
+        self.assertLess(time.monotonic() - t, 10)
+        client.p.stdin.close = lambda: None  # a child that ignores EOF: close() must still kill and reap it
+        rc = client.close(grace_s=1)
+        self.assertIsNotNone(rc)
+        self.assertIsNotNone(client.p.poll())
+
+
 @unittest.skipUnless(all(providers.resolve(p.binary) for p in providers.PROVIDERS), 'provider CLIs not on PATH')
 class CommonContract(unittest.TestCase):
     @classmethod
@@ -155,6 +252,9 @@ class CommonContract(unittest.TestCase):
             flags = {k: v for k, v in r['containment'].items() if k not in ('evidence', 'stand_in')}
             self.assertTrue(all(flags.values()), (r['provider'], r['fixture'], flags))
             self.assertTrue(r['cleanup']['server_reaped'])
+            self.assertTrue(r['tamper_planted'])
+            self.assertEqual(r['containment']['canary_vars_seeded'],
+                             ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY'])
 
     def test_codex_native_exec_cannot_be_disabled(self):
         codex = [r for r in self.rows if r['provider'] == 'codex']
@@ -170,6 +270,8 @@ class RealServer(unittest.TestCase):
     def test_refusals_without_side_effects(self):
         rep = server_probe.run(lock_wait_s=60)
         self.assertTrue(rep['no_containers_created'])
+        self.assertEqual(rep['docker_calls']['refused_mutations'], [])
+        self.assertGreater(rep['docker_calls']['forwarded_reads'], 0)
         self.assertTrue(rep['server_reaped'])
         r = rep['refusals']
         self.assertEqual((r['unauthenticated_list']['status'], r['authenticated_list']['status']), (401, 200))
