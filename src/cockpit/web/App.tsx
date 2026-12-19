@@ -19,6 +19,7 @@ import { HomePage } from "./pages/HomePage";
 // flashing the Suspense fallback while a chunk loads for a URL that is
 // already known to be wrong. It is a handful of elements.
 import { NotFoundPage } from "./pages/NotFoundPage";
+import { OpenLinkPage } from "./pages/OpenLinkPage";
 
 // Lazy-loaded page routes — each becomes its own chunk on first visit.
 const AgentsPage = lazy(() =>
@@ -526,6 +527,10 @@ export function App() {
           {/* Legacy redirect (mt#2769): /session/:id was the pre-mt#2686 path for
               the route above. Old deep links / persisted tabs still reference it. */}
           <Route path="/session/:id" element={<SessionIdRedirect />} />
+          {/* minsky:// resolver for native shells that can only pass a URL
+              (mt#5429: the Android Trusted Web Activity). Eager, not lazy: it
+              is a redirect hop and must not wait on a chunk. */}
+          <Route path="/open" element={<OpenLinkPage />} />
           <Route
             path="/workstreams"
             element={
