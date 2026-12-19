@@ -49,8 +49,9 @@ MT5488_SERVER=1 uv run --locked --offline --project feasibility/opensandbox \
 
 The probe resolves each CLI once from `PATH`, skipping entries under `node_modules` (a repo-local
 `node_modules/.bin/codex` 0.152.1 used to shadow the Homebrew one), and uses that binary for the version check
-and every trial. If either CLI does not report the version above, or a Python package differs from `uv.lock`,
-the recommendation is withheld, the evidence matrix is skipped, and the command exits 1. Any existing summary
+and every trial. Versions are checked first: if either CLI is missing or does not report the version above, or
+a Python package differs from `uv.lock`, no further evidence is collected, the recommendation is withheld, the
+evidence matrix is skipped, and the command exits 1. A section that raises is handled the same way. Any existing summary
 file is deleted at the start, so a run that fails part-way never leaves an earlier result behind.
 
 ## Timings and resource use

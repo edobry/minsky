@@ -7,7 +7,7 @@ The real-server test needs the local Docker daemon and the shared probe lock; it
 MT5488_SERVER=1 (it creates nothing, see server_probe.py)."""
 from __future__ import annotations
 from pathlib import Path
-import asyncio, fcntl, http.client, json, os, shutil, socket, socketserver, subprocess, sys, tempfile, time
+import asyncio, contextlib, fcntl, http.client, json, os, shutil, socket, socketserver, subprocess, sys, tempfile, time
 import unittest
 from http.server import BaseHTTPRequestHandler
 from unittest import mock
@@ -211,6 +211,54 @@ class ReportGate(unittest.TestCase):
         self.assertEqual(rep['recommendation']['verdict'], 'withheld')
         self.assertIn('skipped', rep['matrix'])
         json.dumps(rep)
+
+    def test_one_failed_row_beside_successful_rows(self):
+        ok = dict(provider='codex', fixture='node-package', layout='node-package')
+        bad = dict(provider='codex', fixture='python-src', error='provider did not store the registered command')
+        failures = probe.validate_trials([ok, bad])  # mixed None/str identities must not crash the sort
+        self.assertTrue(any('did not store' in f for f in failures))
+
+    def _main_with(self, td, **patches):
+        summary = Path(td)/'summary.json'
+        summary.write_text('{"recommendation": {"verdict": "partial"}}')  # a stale earlier result
+        with contextlib.ExitStack() as st:
+            for target, value in patches.items():
+                st.enter_context(mock.patch(target, **value))
+            rep = probe.main(['--summary', str(summary), '--skip-server'])
+        written = json.loads(summary.read_text())
+        self.assertEqual((rep['recommendation']['verdict'], written['recommendation']['verdict']),
+                         ('withheld', 'withheld'))
+        return written
+
+    def test_main_mismatched_cli_collects_nothing(self):
+        stale = {'claude-code': dict(version='2.1.353 (Claude Code)'), 'codex': dict(version='codex-cli 0.152.1')}
+        tripwire = dict(side_effect=AssertionError('evidence collected after a version mismatch'))
+        with tempfile.TemporaryDirectory() as td:
+            w = self._main_with(td, **{'feasibility.opensandbox.providers.versions': dict(return_value=stale),
+                                       'feasibility.opensandbox.wire.capabilities': tripwire,
+                                       'feasibility.opensandbox.probe.run_trials': tripwire})
+        self.assertIn('version check failed', w['aborted'])
+        self.assertTrue(any('codex CLI version' in f for f in w['validation']['failures']))
+
+    def test_main_missing_cli_collects_nothing(self):
+        only_claude = {'claude-code': dict(version='2.1.353 (Claude Code)')}
+        tripwire = dict(side_effect=AssertionError('evidence collected without a CLI'))
+        with tempfile.TemporaryDirectory() as td:
+            w = self._main_with(td, **{'feasibility.opensandbox.providers.versions': dict(return_value=only_claude),
+                                       'feasibility.opensandbox.wire.capabilities': tripwire})
+        self.assertTrue(any("codex CLI version None" in f for f in w['validation']['failures']))
+
+    def test_main_section_failure_is_withheld_not_crashed(self):
+        good = {n: dict(version=f'{v} (x)') for n, v in common.PROVIDER_PINS.items()}
+        with tempfile.TemporaryDirectory() as td:
+            w = self._main_with(td, **{
+                'feasibility.opensandbox.providers.versions': dict(return_value=good),
+                'feasibility.opensandbox.wire.capabilities': dict(return_value={}),
+                'feasibility.opensandbox.wire.capture': dict(return_value={}),
+                'feasibility.opensandbox.harbor_agents.run': dict(return_value={}),
+                'feasibility.opensandbox.probe.run_trials': dict(side_effect=KeyError('layout'))})
+        self.assertIn('KeyError', w['aborted'])
+        self.assertIn('skipped', w['matrix'])
 
     def test_provider_version_mismatch_withholds(self):
         v = dict(pinned_match={k: True for k in common.PINNED}, packages=dict(common.PINNED),

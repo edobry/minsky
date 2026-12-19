@@ -127,7 +127,7 @@ def validate_trials(rows: list) -> list[str]:
     bad = []
     got = {(r.get('provider'), r.get('layout')) for r in rows}
     if got != EXPECTED_LAYOUTS:
-        bad.append(f'provider x layout coverage {sorted(got)} != {sorted(EXPECTED_LAYOUTS)}')
+        bad.append(f'provider x layout coverage {sorted(got, key=str)} != {sorted(EXPECTED_LAYOUTS)}')
     for r in rows:
         who = f"{r.get('provider')}/{r.get('fixture')}"
         try:
@@ -179,8 +179,8 @@ def validate_versions(v: dict) -> list[str]:
 
 def finalize(rep: dict) -> dict:
     """Validate first; only a fully valid run gets an evidence matrix and a recommendation."""
-    rep['validation'] = dict(failures=validate_versions(rep.get('versions', {})) +
-                             validate_trials(rep.get('trials', [])))
+    rep['validation'] = dict(failures=([f"aborted: {rep['aborted']}"] if rep.get('aborted') else []) +
+                             validate_versions(rep.get('versions', {})) + validate_trials(rep.get('trials', [])))
     if rep['validation']['failures']:
         rep['matrix'] = dict(skipped='validation failed; see validation.failures')
     else:
@@ -236,17 +236,26 @@ def main(argv=None) -> dict:
                      disk_free_gib=round(free_gib(), 1))
     timings = {}
     rep['versions'], timings['versions'] = _timed(versions)
-    rep['harbor'], timings['harbor'] = _timed(wire.capabilities)
-    rep['wire'], timings['wire'] = _timed(wire.capture)
-    if args.skip_server:
-        rep['server'] = dict(skipped=evidence(UNVERIFIED, detail='--skip-server; Docker was not contacted'))
+    rep['aborted'] = None
+    # Versions are checked before anything uses the CLIs or packages: a mismatch collects no further evidence.
+    early = validate_versions(rep['versions'])
+    if early:
+        rep['aborted'] = 'version check failed before any evidence was collected'
     else:
-        rep['server'], timings['server'] = _timed(server_probe.run, args.lock_wait)
-    # The daemon version is read only inside the guarded server step, through the verified local endpoint.
-    rep['versions']['docker'] = rep['server'].get('docker_version')
-    rep['live_sandbox'] = server_probe.live_sandbox_blocker()
-    rep['agents'], timings['agents'] = _timed(harbor_agents.run)
-    rep['trials'], timings['trials'] = _timed(run_trials, sys.executable)
+        try:
+            rep['harbor'], timings['harbor'] = _timed(wire.capabilities)
+            rep['wire'], timings['wire'] = _timed(wire.capture)
+            if args.skip_server:
+                rep['server'] = dict(skipped=evidence(UNVERIFIED, detail='--skip-server; Docker was not contacted'))
+            else:
+                rep['server'], timings['server'] = _timed(server_probe.run, args.lock_wait)
+            # The daemon version is read only inside the guarded server step, through the verified local endpoint.
+            rep['versions']['docker'] = rep['server'].get('docker_version')
+            rep['live_sandbox'] = server_probe.live_sandbox_blocker()
+            rep['agents'], timings['agents'] = _timed(harbor_agents.run)
+            rep['trials'], timings['trials'] = _timed(run_trials, sys.executable)
+        except Exception as e:  # noqa: BLE001 - any failed section withholds the report rather than crashing it
+            rep['aborted'] = f'{type(e).__name__}: {str(e)[:500]}'
     finalize(rep)
     rep['timings_s'] = timings
     rep = sanitize(rep, [str(CHECKOUT), str(HOME)])
