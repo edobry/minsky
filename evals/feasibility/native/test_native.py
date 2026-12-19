@@ -126,41 +126,107 @@ class Wrappers(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_CODEX, 'needs macOS sandbox-exec and the codex CLI')
 class Lifecycle(unittest.TestCase):
-    """Revocation against a raw exec-server session that is being admitted at the same moment."""
+    """Revocation of raw exec-server sessions: admission races, running commands, uncooperative servers."""
+
+    def lease(self, td, **options):
+        return probe.Lease(hx.FIXTURES/'python-src', Path(td).resolve(), **options)
+
+    @staticmethod
+    def count(pattern):
+        out = subprocess.run(['pgrep', '-f', pattern], capture_output=True, text=True).stdout
+        return len(out.split())
+
+    @staticmethod
+    def raw_client(lease):
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        c.settimeout(30)
+        c.connect(str(lease.socket))
+        c.sendall(b'{"op": "exec_server"}\n')
+        return c
+
+    @staticmethod
+    def rpc(c, rfile, rid, method, params):
+        c.sendall((json.dumps({'id': rid, 'method': method, 'params': params}) + '\n').encode())
+        while True:
+            msg = json.loads(rfile.readline())
+            if msg.get('id') == rid:return msg
 
     def test_revoke_waits_for_an_admission_in_progress(self):
-        with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
-            lease = probe.Lease(hx.FIXTURES/'python-src', Path(td).resolve())
-            broker, real = lease.broker, lease.broker.popen
-            entered = threading.Event()
+        entered = threading.Event()
 
-            def slow_popen(*a, **k):
-                entered.set()
-                time.sleep(0.5)  # revoke() is called inside this window
-                return real(*a, **k)
-            broker.popen = slow_popen
-            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        def slow_launcher(*a, **k):
+            entered.set()
+            time.sleep(0.5)  # revoke() is called inside this window
+            return subprocess.Popen(*a, **k)
+        with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
+            lease = self.lease(td, launcher=slow_launcher)
+            client = self.raw_client(lease)
             try:
-                client.connect(str(lease.socket))
-                client.sendall(b'{"op": "exec_server"}\n')
                 self.assertTrue(entered.wait(10))
-                result = broker.revoke()
+                result = lease.broker.revoke()
                 # Once revoke() returns, no backend admitted before the cutoff may still be running.
                 self.assertEqual(result['raw_sessions_killed'], 1)
-                self.assertEqual([p for p in broker.raw_sessions if p.poll() is None], [])
+                self.assertEqual([p for p in lease.broker.raw_sessions if p.poll() is None], [])
+            finally:
+                client.close()
+                lease.close()
+
+    def test_revoke_stops_a_command_running_on_a_raw_session(self):
+        marker = f'mt5487-raw-{os.getpid()}-{time.monotonic_ns()}'
+        with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
+            lease = self.lease(td)
+            client = self.raw_client(lease)
+            rfile = client.makefile('rb')
+            try:
+                init = self.rpc(client, rfile, 1, 'initialize', {'clientName': 'mt5487-test'})
+                self.assertIn('result', init)
+                client.sendall(b'{"method": "initialized", "params": {}}\n')
+                started = self.rpc(client, rfile, 2, 'process/start', {
+                    'processId': 'long', 'argv': ['/bin/sh', '-c', f'sleep 300; echo {marker}'],
+                    'cwd': (lease.root/'app').as_uri(), 'env': {'PATH': '/usr/bin:/bin'}, 'tty': False,
+                    'pipeStdin': False, 'arg0': None})
+                self.assertIn('result', started, started)
+                time.sleep(0.5)
+                self.assertEqual(self.count(marker), 1)
+                result = lease.broker.revoke()
+                time.sleep(0.3)
+                self.assertEqual(self.count(marker), 0)
+                self.assertEqual(len(result['raw_sessions']), 1)
+            finally:
+                rfile.close()
+                client.close()
+                lease.close()
+
+    def test_fallback_kills_what_an_uncooperative_session_left_behind(self):
+        # A "server" that ignores stdin EOF and leaves a child: only the lease-owned fallback can stop it.
+        seconds = str(40000 + os.getpid() % 9999)
+
+        def stubborn(argv, **k):
+            return subprocess.Popen(['/bin/sh', '-c', f'sleep {seconds} & wait'], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
+            lease = self.lease(td, launcher=stubborn, grace=0.5)
+            client = self.raw_client(lease)
+            try:
+                deadline = time.monotonic() + 10
+                while not lease.broker.raw_sessions and time.monotonic() < deadline:time.sleep(0.05)
+                time.sleep(0.3)
+                self.assertEqual(self.count(f'^sleep {seconds}$'), 1)
+                ended = lease.broker.revoke()['raw_sessions'][0]
+                time.sleep(0.3)
+                self.assertFalse(ended['orderly'])
+                self.assertGreaterEqual(ended['survivors_killed'], 1)
+                self.assertEqual(self.count(f'^sleep {seconds}$'), 0)
             finally:
                 client.close()
                 lease.close()
 
     def test_no_admission_after_revoke(self):
         with tempfile.TemporaryDirectory(prefix='mt5487-') as td:
-            lease = probe.Lease(hx.FIXTURES/'python-src', Path(td).resolve())
+            lease = self.lease(td)
             try:
                 lease.broker.revoke()
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
-                    c.settimeout(10)
-                    c.connect(str(lease.socket))
-                    c.sendall(b'{"op": "exec_server"}\n')
+                with self.raw_client(lease) as c:
                     self.assertEqual(c.recv(10), b'')  # closed with nothing behind it
                 self.assertEqual(lease.broker.raw_sessions, [])
             finally:

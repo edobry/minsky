@@ -15,19 +15,20 @@ Two request kinds, one per connection, as a single JSON line:
 """
 from __future__ import annotations
 from pathlib import Path
-import base64, json, os, socket, socketserver, subprocess, threading
+import base64, json, os, signal, socket, socketserver, subprocess, threading
 from .execserver import CODEX, SANDBOX_EXEC, ExecServer, Revoked, RpcError
 
 
 class LeaseBroker:
-    def __init__(self, lease: ExecServer, socket_path: Path, launch: tuple[list[str], Path, dict]):
-        self.lease, self.path, self.launch = lease, socket_path, launch
+    def __init__(self, lease: ExecServer, socket_path: Path, launch: tuple[list[str], Path, dict],
+                 launcher=subprocess.Popen, grace: float = 3.0):
+        """LAUNCHER starts a raw exec-server session (injectable for tests); GRACE bounds its orderly shutdown."""
+        self.lease, self.path, self.launch, self.popen, self.grace = lease, socket_path, launch, launcher, grace
         self.revoked, self.requests, self.raw_sessions, self.abandoned = False, [], [], 0
         # One boundary for admission, registration and the revocation cutoff: a raw session is either registered
         # before revoke() sweeps, or refused after it. Without it, revoke() could finish between the revoked check
         # and the registration, and a backend would outlive the lease.
         self.lifecycle = threading.Lock()
-        self.popen = subprocess.Popen  # seam for the concurrency test
         broker = self
 
         class Handler(socketserver.StreamRequestHandler):
@@ -108,16 +109,67 @@ class LeaseBroker:
             self.revoked = True
             sessions = list(self.raw_sessions)
         result = self.lease.close()
-        for p in sessions:
-            if p.poll() is None:p.kill()
-            p.wait()
-        result['raw_sessions_killed'] = len(sessions)
+        ended = [end_session(p, self.grace) for p in sessions]
+        result.update(raw_sessions_killed=len(sessions), raw_sessions=ended)
         return result
 
     def close(self):
         self.server.shutdown()
         self.server.server_close()
         self.path.unlink(missing_ok=True)
+
+
+def descendants(pid: int) -> list[int]:
+    """Every process below PID, from one `ps` snapshot (pid and ppid columns only; no argv)."""
+    out = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=10).stdout
+    children: dict = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2:children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, stack = [], [pid]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            found.append(child)
+            stack.append(child)
+    return found
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def end_session(p: subprocess.Popen, grace: float) -> dict:
+    """End one raw exec-server session and everything it started.
+
+    Orderly first: close its stdin, which is how exec-server is told to stop, and wait up to GRACE seconds so it
+    can terminate its own processes. Then a lease-owned fallback: anything from the process tree snapshotted
+    before shutdown that is still alive is killed. The snapshot is taken first because a child whose parent has
+    died is re-parented and can no longer be found from the session's PID."""
+    tree = descendants(p.pid) if p.poll() is None else []
+    try:
+        p.stdin.close()
+    except (OSError, ValueError):
+        pass  # intentional-swallow: already closed by the proxy thread; the wait below decides the outcome
+    try:
+        p.wait(grace)
+        orderly = True
+    except subprocess.TimeoutExpired:
+        orderly = False
+        p.kill()
+        p.wait()
+    survivors = [q for q in tree if _alive(q)]
+    for q in survivors:
+        try:
+            os.kill(q, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # intentional-swallow: it exited between the check and the kill
+    return dict(orderly=orderly, tree=len(tree), survivors_killed=len(survivors))
 
 
 def lease_launch(root: Path, profile: str, env: dict) -> tuple[list[str], Path, dict]:

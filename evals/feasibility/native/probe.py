@@ -26,7 +26,7 @@ EVIDENCE = 'measured-offline'  # real codex exec-server, real sandbox; the AGENT
 class Lease:
     """A pristine fixture checkout confined by mt#5471's sandbox profile, served by an exec-server inside it."""
 
-    def __init__(self, fixture: Path, work: Path):
+    def __init__(self, fixture: Path, work: Path, **broker_options):
         self.work = work
         self.secret = (work/'host-credentials').resolve()
         self.secret.mkdir(parents=True)
@@ -38,7 +38,7 @@ class Lease:
         self.server = ExecServer(*self.launch)
         # Resolved: a sandbox rule names the real path (/private/var/...), not the /var symlink.
         self.socket = Path(tempfile.mkdtemp(prefix='mt5487-sock-')).resolve()/'lease.sock'
-        self.broker = LeaseBroker(self.server, self.socket, self.launch)
+        self.broker = LeaseBroker(self.server, self.socket, self.launch, **broker_options)
 
     def close(self):
         if not self.broker.revoked:self.broker.revoke()

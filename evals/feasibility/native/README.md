@@ -36,9 +36,9 @@ The probe exits non-zero if any expectation fails. Each expectation needs positi
 MCP status or a missing hook marker fails it rather than standing in for a refusal. The failing names are listed
 in `clis_failures`. The committed summary came from a run that exited 0 with that list empty.
 
-- **Probe:** 47–78 s wall time over four runs. Most of it is Claude Code start-up waiting out its blocked
+- **Probe:** 47–78 s wall time over five runs. Most of it is Claude Code start-up waiting out its blocked
   network.
-- **Tests:** 32 tests (23 new, 9 baseline), all passed, in about 59 s.
+- **Tests:** 34 tests (25 new, 9 baseline), all passed, in about 67 s.
 - **Resources:** the largest child process peaked at 135–138 MB resident. Each trial took 1.5–1.8 s. Disk use
   was a few MB in temporary directories, all removed.
 
@@ -81,7 +81,8 @@ workspace must be refused by the lease, never served from the host.
 The first four are the agent's operations. `revoke()` belongs to the lease owner (the orchestrator), not to the
 agent's tool surface. Each adapter exposes it by delegating to the owner it was built with, so revoking through
 either adapter ends the whole lease, not just that provider's connection. The broker admits new exec-server
-sessions and revokes under one lock, so a session cannot be admitted after revocation has swept.
+sessions and revokes under one lock, so a session cannot be admitted after revocation has swept. Each session is
+ended in order (stdin closed, bounded wait), with a fallback that kills whatever is left of its process tree.
 
 The Claude edge carries file contents as base64 (`encoding: "base64"` on the MCP file tools) and passes `timeout`
 and `env` to `exec`, so the same semantics hold through both edges. The probe checks this in every trial.
@@ -120,7 +121,7 @@ Status labels:
 | Stock isolation | **Measured.** A fresh `CODEX_HOME` contained only what the probe wrote. | **Measured.** A fresh `CLAUDE_CONFIG_DIR` with `--strict-mcp-config` and `--settings`: the init event listed exactly the configured servers and tools. The real config directories were unreadable. |
 | Full Minsky hooks | **Unverified.** Not probed: where Codex runs its hooks when a remote environment is selected was not determined. | **Partial.** Hooks fire through the prefix into the lease (measured). A hook script stored on the host is unreadable from the lease (measured: `rc=2`, "Operation not permitted"). A Minsky hook must therefore be named in the host passthrough list or shipped into the lease. Shipping it means Minsky credentials in the container, which this task forbids. The full Minsky hook set was not run. |
 | MCP | **Unverified.** Codex's own MCP servers were not probed. | **Measured.** The prefix captures MCP server startup. `lease_unlisted`, the same bridge left off the passthrough list, was sent into the lease and `failed`. `lease`, on the list, ran on the host and `connected`. |
-| Revocation | **Measured**, through the adapter. Closing exec-server's stdin ended it (4–5 ms). The running `sleep` in the lease was gone afterwards. The next call was refused. A raw session admitted at the same moment is killed before `revoke()` returns (test). | **Measured**, through the adapter, with the MCP server still running. Its next tool call returned "revoked". |
+| Revocation | **Measured**, through the adapter. Closing exec-server's stdin ended it (4–5 ms). The running `sleep` in the lease was gone afterwards. The next call was refused. Raw exec-server sessions (the ones Codex's environment program opens) are ended in order, by closing stdin with a bounded grace period, then any process from a tree snapshot taken beforehand that is still alive is killed. Tests cover a command running on a raw session, a session that ignores shutdown and leaves a child, and a session admitted during revocation. Killing only the server PID, the earlier behaviour, left the running command alive. | **Measured**, through the adapter, with the MCP server still running. Its next tool call returned "revoked". |
 | PreToolUse refusal of built-in file tools | n/a | **Simulated.** `route_hook.py`, fed the documented payload, denies Read/Edit/Write/Glob/Grep and passes Bash and `mcp__lease__*`. In a real run it fires only on a model's tool call. |
 
 ## Findings that change the design
