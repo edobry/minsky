@@ -11,9 +11,12 @@
   "categories": {
     "control": 1,
     "prior-exposure": 3,
-    "no-toolchain": 38,
-    "no-public-test": 3,
-    "preflight-rejected": 2,
+    "no-toolchain": 18,
+    "edit-restriction": 1,
+    "no-public-test": 6,
+    "single-file": 1,
+    "preflight-rejected": 6,
+    "needs-preflight": 11,
     "supported": 4
   },
   "repositories": {
@@ -30,10 +33,13 @@
       "preflight-rejected": 1
     },
     "flipt": {
-      "no-toolchain": 7
+      "needs-preflight": 5,
+      "preflight-rejected": 1,
+      "no-public-test": 1
     },
     "navidrome": {
-      "no-toolchain": 3
+      "preflight-rejected": 1,
+      "needs-preflight": 2
     },
     "openlibrary": {
       "no-toolchain": 8
@@ -42,13 +48,18 @@
       "no-toolchain": 4
     },
     "teleport": {
-      "no-toolchain": 6
+      "edit-restriction": 1,
+      "preflight-rejected": 1,
+      "needs-preflight": 1,
+      "no-public-test": 2,
+      "single-file": 1
     },
     "tutanota": {
       "no-toolchain": 1
     },
     "vuls": {
-      "no-toolchain": 4
+      "needs-preflight": 3,
+      "preflight-rejected": 1
     },
     "webclients": {
       "no-toolchain": 5
@@ -726,12 +737,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "flipt",
       "production_files": 9,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 3,
         "config": 2,
@@ -739,15 +748,16 @@
         "internal/config": 2,
         "internal/metrics": 1
       },
-      "public_tests": 5,
+      "public_tests": 2,
       "hidden_tests": 3,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_flipt-io__flipt-3d5a345f94c2adc8a0eaa102c189c08ad4c0f8e8",
@@ -761,12 +771,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "flipt",
       "production_files": 16,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 2,
         "config": 2,
@@ -780,12 +788,13 @@
       "public_tests": 3,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_flipt-io__flipt-524f277313606f8cd29b299617d6565c01642e15",
@@ -799,26 +808,36 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "flipt",
       "production_files": 7,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "build/internal": 1,
         "internal/ext": 3,
         "internal/storage": 3
       },
-      "public_tests": 7,
+      "public_tests": 4,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
-      "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "Negative control did not surface"
+      ],
+      "receipt": {
+        "revision": "190b3cdc8e354d1b4d1d2811cb8a29f62cab8488",
+        "flags": [],
+        "negative_control": false,
+        "public_unchanged": null,
+        "reference_original": null,
+        "reference_updated": null,
+        "nop": null,
+        "oracle": null
+      },
+      "category": "preflight-rejected"
     },
     {
       "task": "instance_flipt-io__flipt-c1728053367c753688f114ec26e703c8fdeda125",
@@ -833,11 +852,11 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "no-public-test"
       ],
       "repository": "flipt",
       "production_files": 8,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 2,
         "cmd/flipt": 2,
@@ -846,12 +865,13 @@
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "no-public-test"
     },
     {
       "task": "instance_flipt-io__flipt-c188284ff0c094a4ee281afebebd849555ebee59",
@@ -865,12 +885,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "flipt",
       "production_files": 15,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 3,
         "cmd/flipt": 1,
@@ -882,12 +900,13 @@
       "public_tests": 1,
       "hidden_tests": 2,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_flipt-io__flipt-cd18e54a0371fa222304742c6312e9ac37ea86c1",
@@ -901,12 +920,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "flipt",
       "production_files": 6,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "config": 1,
         "internal/config": 5
@@ -914,12 +931,13 @@
       "public_tests": 1,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_flipt-io__flipt-e2bd19dafa7166c96b082fb2a59eb54b4be0d778",
@@ -933,12 +951,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "flipt",
       "production_files": 7,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "build/hack": 1,
         "internal/cache": 1,
@@ -946,15 +962,16 @@
         "internal/server": 1,
         "internal/storage": 2
       },
-      "public_tests": 5,
+      "public_tests": 2,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_future-architect__vuls-5af1a227339e46c7abf3f2815e4c636a0c01098e",
@@ -968,12 +985,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "vuls",
       "production_files": 4,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "oval": 2,
         "scanner": 2
@@ -981,12 +996,13 @@
       "public_tests": 2,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_future-architect__vuls-ca3f6b1dbf2cd24d1537bfda43e788443ce03a0c",
@@ -1000,12 +1016,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "vuls",
       "production_files": 5,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 2,
         "config": 1,
@@ -1015,12 +1029,24 @@
       "public_tests": 3,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
-      "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "Negative control did not surface"
+      ],
+      "receipt": {
+        "revision": "f1c78e42a22aaefe3aa816c0ebd47a845850b856",
+        "flags": [],
+        "negative_control": false,
+        "public_unchanged": null,
+        "reference_original": null,
+        "reference_updated": null,
+        "nop": null,
+        "oracle": null
+      },
+      "category": "preflight-rejected"
     },
     {
       "task": "instance_future-architect__vuls-e1fab805afcfc92a2a615371d0ec1e667503c254-v264a82e2f4818e30f5a25e4da53b27ba119f62b5",
@@ -1034,12 +1060,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "vuls",
       "production_files": 5,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "gost": 3,
         "models": 1,
@@ -1048,12 +1072,13 @@
       "public_tests": 4,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_future-architect__vuls-ef2be3d6ea4c0a13674aaab08b182eca4e2b9a17-v264a82e2f4818e30f5a25e4da53b27ba119f62b5",
@@ -1067,12 +1092,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "vuls",
       "production_files": 6,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 2,
         "gost": 2,
@@ -1081,12 +1104,13 @@
       "public_tests": 3,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_gravitational__teleport-1316e6728a3ee2fc124e2ea0cc6a02044c87a144-v626ec2a48416b10a88641359a169d99e935ff037",
@@ -1101,11 +1125,11 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "edit-restriction"
       ],
       "repository": "teleport",
       "production_files": 3,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 1,
         "lib/events": 1,
@@ -1114,12 +1138,17 @@
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "edit_roots_outside": {
+        ".": 1,
+        "rfd": 1
+      },
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "edit-restriction"
     },
     {
       "task": "instance_gravitational__teleport-2b15263e49da5625922581569834eec4838a9257-vee9b09fb20c43af7e520f57e9239bbcf46b7113d",
@@ -1133,12 +1162,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "teleport",
       "production_files": 7,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "lib/ai": 5,
         "lib/assist": 1,
@@ -1147,12 +1174,24 @@
       "public_tests": 1,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
-      "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "Negative control did not surface"
+      ],
+      "receipt": {
+        "revision": "189d41a956ebf5b90b6cf5829d60be46c1df992e",
+        "flags": [],
+        "negative_control": false,
+        "public_unchanged": null,
+        "reference_original": null,
+        "reference_updated": null,
+        "nop": null,
+        "oracle": null
+      },
+      "category": "preflight-rejected"
     },
     {
       "task": "instance_gravitational__teleport-65438e6e44b6ce51458d09b7bb028a2797cfb0ea-vce94f93ad1030e3136852817f2423c1b3ac37bc4",
@@ -1166,12 +1205,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "teleport",
       "production_files": 8,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "lib/auth": 6,
         "tool/tsh": 2
@@ -1179,12 +1216,13 @@
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_gravitational__teleport-7744f72c6eb631791434b648ba41083b5f6d2278-vce94f93ad1030e3136852817f2423c1b3ac37bc4",
@@ -1199,11 +1237,11 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "no-public-test"
       ],
       "repository": "teleport",
       "production_files": 11,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 2,
         "lib/auditd": 3,
@@ -1214,12 +1252,13 @@
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "no-public-test"
     },
     {
       "task": "instance_gravitational__teleport-eda668c30d9d3b56d9c69197b120b01013611186",
@@ -1233,24 +1272,23 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "teleport",
       "production_files": 1,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "lib/kube": 1
       },
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "single-file"
     },
     {
       "task": "instance_gravitational__teleport-f432a71a13e698b6e1c4672a2e9e9c1f32d35c12",
@@ -1265,23 +1303,24 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "no-public-test"
       ],
       "repository": "teleport",
       "production_files": 2,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "lib/auth": 2
       },
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "no-public-test"
     },
     {
       "task": "instance_internetarchive__openlibrary-0dc5b20fa186f9714f8a838178597e69f549d026-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59",
@@ -1549,27 +1588,37 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "navidrome",
       "production_files": 7,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "core/artwork": 2,
         "server": 1,
         "server/public": 1,
         "server/subsonic": 3
       },
-      "public_tests": 4,
+      "public_tests": 3,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
-      "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "Negative control did not surface"
+      ],
+      "receipt": {
+        "revision": "8f0d002922272432f5f6fed869c02480147cea6e",
+        "flags": [],
+        "negative_control": false,
+        "public_unchanged": null,
+        "reference_original": null,
+        "reference_updated": null,
+        "nop": null,
+        "oracle": null
+      },
+      "category": "preflight-rejected"
     },
     {
       "task": "instance_navidrome__navidrome-874b17b8f614056df0ef021b5d4f977341084185",
@@ -1583,12 +1632,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "navidrome",
       "production_files": 8,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         ".": 2,
         "model": 1,
@@ -1599,12 +1646,13 @@
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_navidrome__navidrome-bf2bcb12799b21069f137749e0c331f761d1f693",
@@ -1618,12 +1666,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "navidrome",
       "production_files": 10,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "core": 2,
         "db/migration": 1,
@@ -1636,12 +1682,13 @@
       "public_tests": 1,
       "hidden_tests": 2,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "needs-preflight"
     },
     {
       "task": "instance_protonmail__webclients-08bb09914d0d37b0cd6376d4cab5b77728a43e7b",

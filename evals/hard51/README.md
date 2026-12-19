@@ -90,12 +90,14 @@ Measured on December 19, 2026 with the parallel screening run's frozen split exc
 | | before | after |
 | --- | ---: | ---: |
 | `supported` (fresh, offline controls pass) | 0 | 4 |
-| `preflight-rejected` | 0 | 2 |
+| `preflight-rejected` | 0 | 6 |
+| `needs-preflight` | 0 | 11 |
 | `control` | 1 | 1 |
 | `prior-exposure` | 3 | 3 |
-| `edit-restriction` | 1 | 0 |
-| `no-public-test` | 0 | 3 |
-| `no-toolchain` | 46 | 38 |
+| `edit-restriction` | 1 | 1 |
+| `no-public-test` | 0 | 6 |
+| `single-file` | 0 | 1 |
+| `no-toolchain` | 46 | 18 |
 
 The four supported tasks are ansible d33bedc4, d62496fe, de5858f4 and e9e60012, made possible by the
 new ansible profile. In each one, the unchanged checkout scored 0 and the reference 1 under the task's own
@@ -125,16 +127,46 @@ Blocked:
   touches is new and therefore hidden, so the agent would have no test to run. Next step: none within
   this harness's rules. Exposing a hidden test is not an option.
 
-The remaining 38 are in repositories with no profile: openlibrary 8, flipt 7, teleport 6,
-webclients 5, qutebrowser 4, vuls 4, navidrome 3, tutanota 1. Supporting another repository means a
-profile for its toolchain, checked against its image as the ansible one was. The next candidates are
-the two Go repositories with the most multi-file tasks that have public tests (flipt and vuls) and
-openlibrary, which uses pytest like ansible.
+### Go: flipt, navidrome, teleport, vuls
+
+These 20 tasks now have development profiles (`agent/golang.py`): `go test -v` per package directory of
+the public test files, `go vet`, and a `gofmt -e` syntax check, run with `GOPROXY=off` and
+`GOTOOLCHAIN=local`, so a missing module or toolchain fails the run instead of being fetched.
+
+- **Unsupported, with a reason that reproduces from the suite alone (5):**
+  - flipt c1728053, teleport 7744f72c and f432a71a (`no-public-test`): the grading patch touches no
+    existing test file.
+  - teleport 1316e672 (`edit-restriction`): the reference edits files at the repository root and under
+    `rfd/`, outside the `lib` and `tool` roots.
+  - teleport eda668c3 (`single-file`).
+- **Preflighted and rejected (4), one per repository:** flipt 524f2773, navidrome 69e0a266, teleport
+  2b15263e and vuls ca3f6b1d. In all four, the negative control did not surface: `gofmt` aborted with
+  the Go runtime error `lfstack.push invalid packing` instead of reporting the deliberate syntax error.
+  The same abort occurred in five of five direct `gofmt` runs in the flipt image, including with
+  `GOMAXPROCS=1`. Each record keeps the failing output in `pilot/preflight/`.
+- **Not yet preflighted (11):** flipt 2ca5dfb3, 3d5a345f, c188284f, cd18e54a and e2bd19da;
+  navidrome 874b17b8 and bf2bcb12; teleport 65438e6e; vuls 5af1a227, e1fab805 and ef2be3d6.
+  They are untested, not failed.
+
+The abort comes from the host, not from the profiles. Docker Desktop on this Mac has its
+Rosetta setting enabled, but the VM's `binfmt_misc` registers amd64 binaries to
+`/usr/bin/qemu-x86_64` and there is no Rosetta entry, so these images run under QEMU user-mode
+emulation. The error matches a known Go-runtime failure under QEMU
+([qemu#2560](https://gitlab.com/qemu-project/qemu/-/issues/2560),
+[golang/go#54104](https://github.com/golang/go/issues/54104)). Every gate is unchanged; no Go
+task is reported as supported until its controls pass on an amd64 host or under working Rosetta
+translation. The development memory limits for the Go repositories (4 GiB, and 6 GiB for teleport)
+are provisional because no run reached the test step to measure them.
+
+The remaining 18 are in repositories with no profile: openlibrary 8, webclients 5, qutebrowser 4,
+tutanota 1.
 
 ## Limits
 
 - `before.json` is computed with the current classifier and the old toolchain data; it is not a
   historical artifact, and it reads no preflight records.
+- Go images do not run on this host (see above), so the Go profiles are checked only against
+  host Go on a fixture module (`agent/test_golang.py`) and by the rejected preflights.
 - A `supported` row means the offline controls passed on this host (arm64 Mac, amd64 images under
   emulation). It says nothing about how hard the task is for a model.
 - The ansible check is a syntax compile of `lib`, not a linter: the images carry no pyflakes, pylint
