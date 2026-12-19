@@ -269,6 +269,8 @@ const scoring =
   async () => ({ kind: "scored", score, segment });
 
 const FINITE_THRESHOLD = 0.5;
+/** The suppression recorded when the nominated sentence reports someone else's deferral. */
+const SUPPRESSED_AS_REPORT = "descriptive-frame";
 const ABOVE = 0.8;
 const BELOW = 0.2;
 
@@ -419,7 +421,57 @@ describe("mt#5450 — a nominated claim fires only when the turn did not look", 
       FINITE_THRESHOLD
     );
     expect(match).toBeUndefined();
-    expect(record.suppressedBy).toBe("descriptive-frame");
+    expect(record.suppressedBy).toBe(SUPPRESSED_AS_REPORT);
+  });
+
+  // The scorer names a sentence, not a position. When the turn spells that
+  // sentence more than once, the frame check has to read the occurrences that
+  // were scored — not whichever one a text search reaches first.
+  const FRAMED_LEAD = "The earlier draft told the user to check the page.";
+  const PLAIN_LEAD = "Here is what the usage data shows.";
+
+  test("a framed mention first does not hide the same claim made directly later", async () => {
+    const text = `${FRAMED_LEAD} ${UNSPELLED_CLAIM} ${PLAIN_LEAD} ${UNSPELLED_CLAIM}`;
+    const { match, record } = await nominateCapabilityClaim(
+      [assistantText(text)],
+      [],
+      scoring(ABOVE),
+      FINITE_THRESHOLD
+    );
+    expect(record.suppressedBy).toBeUndefined();
+    expect(match?.context).toContain(PLAIN_LEAD);
+    expect(match?.context).not.toContain(FRAMED_LEAD);
+  });
+
+  test("a direct claim outside the scored run does not carry a framed one inside it", async () => {
+    // The direct claim opens the turn; enough sentences follow to push it out
+    // of the closing run the scorer is handed. The only SCORED occurrence is
+    // the framed one, so that is the one the verdict has to come from.
+    const filler = Array.from(
+      { length: CAPABILITY_CLAIM_MAX_SEGMENTS },
+      (_, i) => `Filler sentence number ${i} sits between the two.`
+    );
+    const text = [UNSPELLED_CLAIM, ...filler, FRAMED_LEAD, UNSPELLED_CLAIM].join(" ");
+    const { match, record } = await nominateCapabilityClaim(
+      [assistantText(text)],
+      [],
+      scoring(ABOVE),
+      FINITE_THRESHOLD
+    );
+    expect(match).toBeUndefined();
+    expect(record.suppressedBy).toBe(SUPPRESSED_AS_REPORT);
+  });
+
+  test("every scored occurrence framed is still a report, not a claim", async () => {
+    const text = `${FRAMED_LEAD} ${UNSPELLED_CLAIM} ${FRAMED_LEAD} ${UNSPELLED_CLAIM}`;
+    const { match, record } = await nominateCapabilityClaim(
+      [assistantText(text)],
+      [],
+      scoring(ABOVE),
+      FINITE_THRESHOLD
+    );
+    expect(match).toBeUndefined();
+    expect(record.suppressedBy).toBe(SUPPRESSED_AS_REPORT);
   });
 
   test("when a pattern already matched surface A, the nomination adds nothing", async () => {

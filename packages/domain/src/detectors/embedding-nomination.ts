@@ -143,18 +143,55 @@ export function splitCandidateSegments(
   text: string,
   maxSegments: number = MAX_CANDIDATE_SEGMENTS
 ): string[] {
-  const segments: string[] = [];
-  for (const rawLine of text.split(/\n+/)) {
-    for (const rawSentence of rawLine.split(/(?<=[.!?])\s+/)) {
-      const trimmed = rawSentence.trim();
+  return locateCandidateSegments(text, maxSegments).map((located) => located.segment);
+}
+
+/** A candidate segment and where it begins in the text it was split from. */
+export interface LocatedSegment {
+  segment: string;
+  /** Offset of the segment's first character in the source text. */
+  start: number;
+}
+
+/**
+ * {@link splitCandidateSegments}, keeping each segment's position.
+ *
+ * A caller that acts on the sentence a score came from — reading the sentence
+ * before it, cutting a context window around it — needs the occurrence that
+ * was scored. Searching the source for the segment's text finds the FIRST
+ * sentence spelled that way, which is a different sentence whenever the text
+ * repeats. This is the one splitter; the string form above is a projection of
+ * it, so the two cannot disagree about where a sentence ends.
+ */
+export function locateCandidateSegments(
+  text: string,
+  maxSegments: number = MAX_CANDIDATE_SEGMENTS
+): LocatedSegment[] {
+  const located: LocatedSegment[] = [];
+  for (const lineMatch of text.matchAll(/[^\n]+/g)) {
+    const line = lineMatch[0];
+    const pieces: Array<[start: number, end: number]> = [];
+    let pieceStart = 0;
+    for (const gap of line.matchAll(/(?<=[.!?])\s+/g)) {
+      pieces.push([pieceStart, gap.index]);
+      pieceStart = gap.index + gap[0].length;
+    }
+    pieces.push([pieceStart, line.length]);
+
+    for (const [start, end] of pieces) {
+      const raw = line.slice(start, end);
+      const trimmed = raw.trim();
       // Very short fragments ("Yes.", "Done.") carry no admission signal and
       // only inflate the batch.
       if (trimmed.length < 12) continue;
-      segments.push(trimmed.slice(0, MAX_SEGMENT_CHARS));
-      if (segments.length >= maxSegments) return segments;
+      located.push({
+        segment: trimmed.slice(0, MAX_SEGMENT_CHARS),
+        start: lineMatch.index + start + (raw.length - raw.trimStart().length),
+      });
+      if (located.length >= maxSegments) return located;
     }
   }
-  return segments;
+  return located;
 }
 
 /** Cosine similarity; returns 0 for mismatched or zero-magnitude vectors. */

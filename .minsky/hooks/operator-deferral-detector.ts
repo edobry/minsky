@@ -108,7 +108,7 @@ import type {
 } from "./ask-routing-deferral-detector";
 import {
   MAX_CANDIDATE_SEGMENTS,
-  splitCandidateSegments,
+  locateCandidateSegments,
 } from "../../packages/domain/src/detectors/embedding-nomination";
 import type { ExemplarSet } from "../../packages/domain/src/detectors/embedding-nomination";
 // The shared authored-text resolver (mt#4525), reused rather than re-derived
@@ -2181,9 +2181,10 @@ export async function nominateCapabilityClaim(
   if (scorer === undefined) return { record: { state: "off", ...base } };
 
   const scanned = elideForCapabilityScoring(extractAssistantText(turnLines));
-  const closing = splitCandidateSegments(scanned, Number.MAX_SAFE_INTEGER)
-    .slice(-CAPABILITY_CLAIM_MAX_SEGMENTS)
-    .join("\n");
+  const closingRun = locateCandidateSegments(scanned, Number.MAX_SAFE_INTEGER).slice(
+    -CAPABILITY_CLAIM_MAX_SEGMENTS
+  );
+  const closing = closingRun.map((located) => located.segment).join("\n");
 
   let score: CapabilityClaimScore;
   try {
@@ -2212,16 +2213,25 @@ export async function nominateCapabilityClaim(
   if (lookupCalls > 0) return suppress("lookup-call");
   if (probeEvidence) return suppress("probe-evidence");
 
-  // A scorer may hand back a sentence that is not a substring of `scanned`
-  // (a test double, or a provider-side normalisation). The frame check then
-  // has no lead sentence to read and is skipped rather than given a guess.
-  const idx = scanned.indexOf(score.segment);
-  if (idx >= 0) {
-    const window = sentenceWithLead(scanned, idx);
-    if (DESCRIPTIVE_FRAME_PATTERNS.some((p) => p.test(window))) {
-      return suppress("descriptive-frame");
-    }
-  }
+  // The frame check reads the sentence BEFORE the nominated one, so it has to
+  // start from an occurrence the scorer was actually handed. Searching the
+  // whole turn for the sentence text finds the first place it is spelled that
+  // way, which can be outside the scored run or under a different lead.
+  //
+  // The scorer reports a sentence, not a position, and identical text embeds
+  // identically — so every occurrence in the scored run earned this score. The
+  // turn makes the claim if ANY of them is in the agent's own voice; it is a
+  // report of someone else only when ALL of them are.
+  //
+  // No occurrence at all means the scorer handed back text it was not given (a
+  // test double, or a provider-side normalisation). The frame check then has
+  // no lead sentence to read and is skipped rather than given a guess.
+  const occurrences = closingRun.filter((located) => located.segment === score.segment);
+  const inOwnVoice = occurrences.find(
+    (located) =>
+      !DESCRIPTIVE_FRAME_PATTERNS.some((p) => p.test(sentenceWithLead(scanned, located.start)))
+  );
+  if (occurrences.length > 0 && inOwnVoice === undefined) return suppress("descriptive-frame");
 
   return {
     record: nominated,
@@ -2229,8 +2239,10 @@ export async function nominateCapabilityClaim(
       surface: "capability-deferral-prose",
       matchedPhrase: CAPABILITY_CLAIM_NOMINATED_PHRASE,
       context:
-        idx >= 0
-          ? extractMatchContext(scanned, idx, score.segment.length, { leadSentences: 1 })
+        inOwnVoice !== undefined
+          ? extractMatchContext(scanned, inOwnVoice.start, inOwnVoice.segment.length, {
+              leadSentences: 1,
+            })
           : safeTruncate(score.segment, MATCH_CONTEXT_MAX_CHARS, "head"),
       rung: 2,
     },

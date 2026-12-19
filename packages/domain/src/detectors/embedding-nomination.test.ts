@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { EmbeddingService } from "../ai/embeddings/types";
 import {
   cosineSimilarity,
+  locateCandidateSegments,
   nominate,
   splitCandidateSegments,
   isSemanticProvider,
@@ -80,6 +81,60 @@ describe("splitCandidateSegments", () => {
     const long = `${"a".repeat(MAX_SEGMENT_CHARS + 200)}.`;
     const [segment] = splitCandidateSegments(long);
     expect(segment).toHaveLength(MAX_SEGMENT_CHARS);
+  });
+});
+
+describe("locateCandidateSegments", () => {
+  /** The splitter as it was written before it kept positions, as an oracle. */
+  const referenceSplit = (text: string): string[] => {
+    const segments: string[] = [];
+    for (const rawLine of text.split(/\n+/)) {
+      for (const rawSentence of rawLine.split(/(?<=[.!?])\s+/)) {
+        const trimmed = rawSentence.trim();
+        if (trimmed.length < 12) continue;
+        segments.push(trimmed.slice(0, MAX_SEGMENT_CHARS));
+      }
+    }
+    return segments;
+  };
+
+  const AWKWARD_INPUTS = [
+    "The first sentence here. The second sentence here.\nA third line entirely.",
+    "  Leading spaces on a line.   Trailing ones too.   \n\n\n   An indented third line.  ",
+    "A line ending in punctuation. \n A line that starts with a space.",
+    "Windows line endings here.\r\nAnd a second line after it.",
+    "No terminal punctuation on this line\nnor on this one either",
+    "Is this a question? It certainly is! And this one trails off...   Then resumes here.",
+    `${"a".repeat(MAX_SEGMENT_CHARS + 200)}. A sentence after the long one.`,
+    "Yes. Done. Ok. A sentence long enough to keep.",
+    "",
+    "\n\n",
+  ];
+
+  test("yields exactly the segments the string form always produced", () => {
+    for (const input of AWKWARD_INPUTS) {
+      const located = locateCandidateSegments(input, Number.MAX_SAFE_INTEGER);
+      expect(located.map((entry) => entry.segment)).toEqual(referenceSplit(input));
+      expect(splitCandidateSegments(input, Number.MAX_SAFE_INTEGER)).toEqual(referenceSplit(input));
+    }
+  });
+
+  test("each start is where that segment sits in the source", () => {
+    for (const input of AWKWARD_INPUTS) {
+      for (const { segment, start } of locateCandidateSegments(input, Number.MAX_SAFE_INTEGER)) {
+        expect(input.slice(start, start + segment.length)).toBe(segment);
+      }
+    }
+  });
+
+  test("a repeated sentence is located once per occurrence", () => {
+    const repeated = "The same sentence twice.";
+    const text = `${repeated} Something else in between. ${repeated}`;
+    const starts = locateCandidateSegments(text)
+      .filter((entry) => entry.segment === repeated)
+      .map((entry) => entry.start);
+    expect(starts).toEqual([0, text.lastIndexOf(repeated)]);
+    expect(starts[0]).not.toBe(starts[1]);
   });
 });
 

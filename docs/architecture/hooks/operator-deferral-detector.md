@@ -390,28 +390,44 @@ property of a corpus, and an inherited one has already under-scored a corpus it 
 on. `scripts/replay-capability-claim.ts` is the measurement. It is dry-run by default and prints
 how much text it would send; `--execute` sends it. The corpus, as inventoried on 2026-12-19:
 
-| Population                 | Size                           | Scored how                           |
-| -------------------------- | ------------------------------ | ------------------------------------ |
-| Exemplar incidents         | 5 incidents, 8 sentences       | each incident against the other four |
-| Held-out turn              | 1                              | against all five                     |
-| Must-not-nominate passages | 4                              | against all five                     |
-| Organic sentences          | 2,787 from 1,308 unfired turns | against all five                     |
+| Population                 | Size                           | Scored how                              |
+| -------------------------- | ------------------------------ | --------------------------------------- |
+| Exemplar sentences         | 8, from 5 incidents            | each against the other four incidents   |
+| Held-out turn              | 1 turn, 2 required sentences   | each required sentence against all five |
+| Must-not-nominate passages | 4                              | every sentence against all five         |
+| Organic sentences          | 2,791 from 1,310 unfired turns | every sentence against all five         |
 
-A threshold is set only if it reaches every positive and no negative with a margin wider than the
-score movement between two embedding calls, and only once every organic sentence scoring at or
-above the lowest positive has been read and labelled. `--check` then fails the run if the constant
-stops satisfying that.
+**The populations are sentences, not turns.** The detector fires on a turn's best sentence, and
+the script prints that figure, but a threshold is held to every claim sentence on its own. An
+incident whose inability claim scores high would otherwise hide a hand-off beside it that scores
+low, and a hand-off with no claim near it is a turn this rung is meant to reach. For the held-out
+turn the claim sentences are named by hash; its other sentences are in neither population.
+
+**Scores are taken twice.** The exemplars, the held-out turn, the four passages and the fifty
+highest-scoring organic sentences are embedded a second time, sentence and exemplars both, and
+re-scored. The largest change in any one score is the movement. A band counts only when the gap
+between the lowest positive and the highest negative exceeds twice that, since on a re-run each
+edge can move toward the other.
+
+A threshold is set only inside such a band, at least one movement from each edge, and only once
+every organic sentence scoring at or above the lowest positive has been read and labelled.
+`--check` then fails the run if the constant stops satisfying that. It also fails when it has
+not established it: a dry run, a provider that could not score, a passage that was not located, a
+required sentence missing from its turn, an evaluation log that is absent or cut short, or an
+empty population. A run with any such gap prints the gaps in place of a band.
 
 Known limits of that corpus, stated so a clean band is not over-read:
 
-- **Five incidents and one held-out turn.** A band over six positives is a starting point for
-  calibration, not a recall figure.
+- **Five incidents and one held-out turn.** A band over ten positive sentences is a starting
+  point for calibration, not a recall figure.
+- **Movement is measured from two runs.** It bounds what was seen between one pair of calls, not
+  what a provider can do across days or model revisions.
 - **Organic sentences are closing sentences only.** The evaluation log keeps each turn's last 400
   characters, while the detector scores up to forty sentences per turn. The negatives therefore
   under-sample mid-turn prose.
 - **The held-out turn, the four passages and the organic sentences are not in the repository.**
   The first two are located by conversation id, line and hash on the machine that has the
-  transcripts; a run elsewhere reports them as not located and scores what it has.
+  transcripts; a run elsewhere reports them as gaps and cannot pass `--check`.
 
 **Cost when opted in.** One embedding request per evaluated prose turn, carrying at most forty
 sentences of at most 500 characters each plus the eight exemplars — a ceiling of 20,672 characters

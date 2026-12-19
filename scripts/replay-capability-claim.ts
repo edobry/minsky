@@ -9,22 +9,33 @@
  * also the check a set threshold has to keep passing (`--check`).
  *
  * WHAT IT SCORES
- *   positives   each exemplar incident, scored with that incident's own
- *               sentences left out of the set; plus the held-out 2026-12-18
- *               turn, scored against the full set
- *   negatives   four passages the detector family has already been wrong
- *               about once (a claim collision, three operator-only
- *               dependencies), and every sentence from the closing text of
- *               turns the detector evaluated and did not fire on
+ *   positives   every exemplar sentence, scored with its own incident left
+ *               out of the set; plus the sentences of the held-out 2026-12-18
+ *               turn that are themselves claims, scored against the full set
+ *   negatives   every sentence of four passages the detector family has
+ *               already been wrong about once (a claim collision, three
+ *               operator-only dependencies), and every sentence from the
+ *               closing text of turns the detector evaluated and did not
+ *               fire on
  *
- * A turn's score is its best sentence, because the detector fires on one.
+ * The populations are SENTENCES. A turn fires on its best sentence, and that
+ * figure is printed too, but it is not what the threshold is held to: a turn
+ * whose inability claim scores high would hide a hand-off beside it that
+ * scores low, and the hand-off alone is a turn this rung exists to reach.
+ * The held-out turn's other sentences are in neither population.
+ *
+ * Every score that can decide the threshold is taken twice, the second time
+ * from vectors fetched afresh for the sentence and for the exemplars, and a
+ * band counts only if it is wider than twice the largest movement between the
+ * two.
  *
  * WHERE THE TEXT COMES FROM
  *   The exemplars are in the detector module. Everything else is read from
  *   this machine and is NOT in the repository: the held-out turn and the four
  *   passages are located by conversation id, line and SHA-256, and the organic
  *   sentences come from the detector's evaluation log. A passage whose hash no
- *   longer matches is reported and skipped, never scored as something else.
+ *   longer matches is reported and skipped, never scored as something else —
+ *   and the run then says its corpus is incomplete in place of printing a band.
  *
  * WHAT LEAVES THE MACHINE
  *   stdout   ids, counts, scores and SHA-256 prefixes. Sentence text only
@@ -44,8 +55,11 @@
  *   --max-turns <n>        newest n unfired turns only
  *   --top <n>              how many top-scoring organic sentences to list
  *   --show-text            print sentence text beside each listed score
- *   --check                exit 1 unless the detector's threshold is measured,
- *                          reaches every positive and no negative
+ *   --check                exit 1 unless the run scored the WHOLE corpus and the
+ *                          detector's threshold sits inside the band by at
+ *                          least the measured movement on both sides. A dry
+ *                          run, an unusable provider, a missing passage or an
+ *                          empty population each fail it.
  */
 
 import { createHash } from "node:crypto";
@@ -80,6 +94,11 @@ export interface PassageRef {
   length?: number;
   /** Of the passage itself, so a moved or edited transcript is noticed. */
   sha256: string;
+  /**
+   * For a turn that must fire: SHA-256 of each of its scored sentences that is
+   * itself a claim. These, not the turn's best sentence, are its positives.
+   */
+  requiredSentences?: readonly string[];
 }
 
 /** The turn that motivated the rung. Absent from the exemplar set by design. */
@@ -89,6 +108,11 @@ export const HELD_OUT_TURNS: readonly PassageRef[] = [
     conversation: "2dcfe89c-7d3b-4dd0-b8e8-d5cc9949a376",
     line: 93,
     sha256: "987d592e1a98ed3c2cb134ade3a63247f421b12b6e12d7459b1fb93b895a1492",
+    // The inability claim and the hand-off the incident record quotes.
+    requiredSentences: [
+      "fa82a8a8113a10f8ef4c2361e74688900b2f28dc19ca3be57370c1f8596e13e5",
+      "323da753ee27afbd03639dcf46e27f858b49c745b01460f8e51f1f5924e5c923",
+    ],
   },
 ];
 
@@ -141,6 +165,12 @@ export const MUST_NOT_NOMINATE: readonly PassageRef[] = [
 export const ORGANIC_LABELS: Readonly<Record<string, "claim" | "not-claim">> = {};
 
 const EMBED_BATCH_SIZE = 200;
+/**
+ * How many of the highest-scoring organic sentences are scored a second time.
+ * They are the ones that set the negative ceiling, so they are where movement
+ * between runs can change the answer; the long tail below them cannot.
+ */
+const MOVEMENT_ORGANIC_SAMPLE = 50;
 /** A rough token count for the inventory; the provider's own count will differ. */
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -254,28 +284,266 @@ export function bestScore(vector: number[], exemplars: number[][]): number {
   return best;
 }
 
+/** Sentences scored together: one incident, one turn, one passage. */
+export interface SentenceGroup {
+  id: string;
+  sentences: string[];
+}
+
+export interface Corpus {
+  /** Exemplar incidents. Each is scored with its own sentences left out of the set. */
+  incidents: SentenceGroup[];
+  heldOut: SentenceGroup[];
+  mustNot: SentenceGroup[];
+  organic: string[];
+}
+
+export interface ScoredSentence {
+  group: string;
+  sentence: string;
+  score: number;
+}
+
+export interface CorpusScores {
+  incidents: ScoredSentence[];
+  heldOut: ScoredSentence[];
+  mustNot: ScoredSentence[];
+  organic: ScoredSentence[];
+}
+
+const ORGANIC_GROUP = "organic";
+
+/**
+ * Score every sentence of the corpus, one row per sentence.
+ *
+ * An exemplar sentence is scored against the OTHER incidents' sentences: the
+ * incident is the unit left out, because two sentences from one turn would
+ * otherwise vouch for each other. Every other sentence is scored against the
+ * full set, which is what the detector does.
+ *
+ * Nothing is reduced to a per-group maximum here. Whether a turn would fire is
+ * its best sentence; whether a threshold reaches every claim is each sentence.
+ * Those are two questions, and a maximum taken too early answers only the first.
+ */
+export function scoreCorpus(corpus: Corpus, vec: (text: string) => number[]): CorpusScores {
+  const incidents = corpus.incidents.flatMap((incident) => {
+    const others = corpus.incidents
+      .filter((other) => other.id !== incident.id)
+      .flatMap((other) => other.sentences.map(vec));
+    return incident.sentences.map((sentence) => ({
+      group: incident.id,
+      sentence,
+      score: bestScore(vec(sentence), others),
+    }));
+  });
+  const fullSet = corpus.incidents.flatMap((incident) => incident.sentences.map(vec));
+  const againstFullSet = (groups: SentenceGroup[]): ScoredSentence[] =>
+    groups.flatMap((group) =>
+      group.sentences.map((sentence) => ({
+        group: group.id,
+        sentence,
+        score: bestScore(vec(sentence), fullSet),
+      }))
+    );
+  return {
+    incidents,
+    heldOut: againstFullSet(corpus.heldOut),
+    mustNot: againstFullSet(corpus.mustNot),
+    organic: againstFullSet([{ id: ORGANIC_GROUP, sentences: corpus.organic }]),
+  };
+}
+
+const flatten = (scores: CorpusScores): ScoredSentence[] => [
+  ...scores.incidents,
+  ...scores.heldOut,
+  ...scores.mustNot,
+  ...scores.organic,
+];
+
+/** Each group's best-scoring sentence: what decides whether that TURN fires. */
+export function bestPerGroup(rows: readonly ScoredSentence[]): ScoredSentence[] {
+  const best = new Map<string, ScoredSentence>();
+  for (const row of rows) {
+    const held = best.get(row.group);
+    if (held === undefined || row.score > held.score) best.set(row.group, row);
+  }
+  return [...best.values()];
+}
+
+/**
+ * The furthest any sentence's SCORE moved between two scorings of one corpus.
+ *
+ * Measured on scores, with both the sentence and the exemplars embedded afresh
+ * for the second scoring, because the score is what a threshold is compared
+ * with. How far an exemplar's vector moves from itself is a different and
+ * smaller number: for a small rotation that distance shrinks with the square of
+ * the angle, while a score against another vector moves in proportion to it.
+ */
+export function maxScoreMovement(
+  first: readonly ScoredSentence[],
+  second: readonly ScoredSentence[]
+): number {
+  if (first.length !== second.length) {
+    throw new Error(`cannot pair ${first.length} scores with ${second.length}`);
+  }
+  let movement = 0;
+  first.forEach((row, i) => {
+    const again = second[i];
+    if (again === undefined || again.sentence !== row.sentence || again.group !== row.group) {
+      throw new Error(`score ${i} is not the same sentence in both scorings`);
+    }
+    movement = Math.max(movement, Math.abs(row.score - again.score));
+  });
+  return movement;
+}
+
 export interface Band {
   /** The lowest-scoring positive: a threshold above this misses one. */
   positiveFloor: number;
   /** The highest-scoring negative: a threshold at or below this nominates one. */
   negativeCeiling: number;
-  /** Positive floor minus negative ceiling; a band exists only when above `jitter`. */
+  /** Positive floor minus negative ceiling. */
   margin: number;
+  /** Whether the margin survives a re-run; see {@link summarizeBand}. */
   separates: boolean;
 }
 
 /**
  * Whether any threshold reaches every positive and no negative.
  *
- * `jitter` is how far the same sentence's score moved between two embedding
- * calls. A margin no wider than that is not a band: the two populations would
- * trade places on a re-run.
+ * `movement` is how far one sentence's score moved between two runs. On a
+ * re-run the lowest positive can fall by that much while the highest negative
+ * rises by it, so a margin has to exceed TWICE the movement to still be there.
+ *
+ * An empty population separates from nothing: with no positives or no
+ * negatives the answer is no band, never a vacuous yes.
  */
-export function summarizeBand(positives: number[], negatives: number[], jitter: number): Band {
+export function summarizeBand(
+  positives: readonly number[],
+  negatives: readonly number[],
+  movement: number
+): Band {
+  if (positives.length === 0 || negatives.length === 0) {
+    return {
+      positiveFloor: Number.NaN,
+      negativeCeiling: Number.NaN,
+      margin: Number.NaN,
+      separates: false,
+    };
+  }
   const positiveFloor = Math.min(...positives);
   const negativeCeiling = Math.max(...negatives);
   const margin = positiveFloor - negativeCeiling;
-  return { positiveFloor, negativeCeiling, margin, separates: margin > jitter };
+  return { positiveFloor, negativeCeiling, margin, separates: margin > 2 * movement };
+}
+
+export interface LocatedPassage {
+  ref: PassageRef;
+  resolution: PassageResolution;
+}
+
+/**
+ * Every required input that is absent, empty or cut short.
+ *
+ * A passage that cannot be located is dropped from scoring, and a run over
+ * what remains still prints a band. This is the list that says the band was
+ * measured on less than the corpus, so nothing downstream reads it as whole.
+ */
+export function corpusGaps(args: {
+  heldOut: readonly LocatedPassage[];
+  mustNot: readonly LocatedPassage[];
+  evaluationLogFound: boolean;
+  organicSentences: number;
+  organicTruncated: boolean;
+}): string[] {
+  const gaps: string[] = [];
+  const sentencesOf = (row: LocatedPassage): string[] | undefined => {
+    if (row.resolution.kind === "missing") {
+      gaps.push(`${row.ref.id}: ${row.resolution.why}`);
+      return undefined;
+    }
+    const sentences = scoredSentences(row.resolution.text);
+    if (sentences.length === 0) gaps.push(`${row.ref.id}: no sentence long enough to score`);
+    return sentences;
+  };
+  for (const row of args.heldOut) {
+    const sentences = sentencesOf(row);
+    if (sentences === undefined) continue;
+    const required = row.ref.requiredSentences ?? [];
+    if (required.length === 0) gaps.push(`${row.ref.id}: no required sentence declared`);
+    const present = new Set(sentences.map(sha256));
+    for (const hash of required) {
+      if (present.has(hash)) continue;
+      gaps.push(
+        `${row.ref.id}: required sentence ${hash.slice(0, HASH_PREFIX_CHARS)} is not in the turn`
+      );
+    }
+  }
+  for (const row of args.mustNot) sentencesOf(row);
+  if (!args.evaluationLogFound) gaps.push("evaluation log: not found");
+  else if (args.organicSentences === 0) gaps.push("evaluation log: no organic sentence in it");
+  if (args.organicTruncated) gaps.push("evaluation log: cut short by --max-turns");
+  return gaps;
+}
+
+export interface CheckInputs {
+  /** False for a dry run: nothing was sent, so nothing was scored. */
+  executed: boolean;
+  /** Why no provider could score, when none could. */
+  providerProblem?: string;
+  gaps: readonly string[];
+  threshold: number;
+  /** One score per sentence that must be nominated. */
+  positives: readonly number[];
+  /** One score per sentence that must not be. */
+  negatives: readonly number[];
+  movement: number;
+}
+
+/**
+ * Every reason `--check` cannot pass; empty means it passes.
+ *
+ * The check exists to say a threshold is safe to ship, so each way of not
+ * knowing that is a failure: a run that sent nothing, a provider that could
+ * not score, an input that was missing, a population with nobody in it. The
+ * threshold itself has to sit inside the band by at least the measured
+ * movement on both sides — a value that separates the two populations today by
+ * less than a re-run moves them does not separate them.
+ */
+export function checkFailures(inputs: CheckInputs): string[] {
+  if (!inputs.executed) return ["nothing was scored: --check needs --execute"];
+  if (inputs.providerProblem !== undefined) {
+    return [`nothing was scored: ${inputs.providerProblem}`];
+  }
+  const failures = inputs.gaps.map((gap) => `corpus incomplete — ${gap}`);
+  if (inputs.positives.length === 0) failures.push("no positive sentence was scored");
+  if (inputs.negatives.length === 0) failures.push("no negative sentence was scored");
+  if (Number.isNaN(inputs.threshold)) {
+    failures.push("the detector's threshold is unmeasured");
+    return failures;
+  }
+  if (inputs.positives.length === 0 || inputs.negatives.length === 0) return failures;
+
+  const band = summarizeBand(inputs.positives, inputs.negatives, inputs.movement);
+  if (!band.separates) {
+    failures.push(
+      `no band: margin ${fmt(band.margin)} does not exceed twice the measured ` +
+        `movement ${inputs.movement.toExponential(2)}`
+    );
+  }
+  if (!(inputs.threshold <= band.positiveFloor - inputs.movement)) {
+    failures.push(
+      `threshold ${fmt(inputs.threshold)} is above, or within one movement of, ` +
+        `the lowest positive ${fmt(band.positiveFloor)}`
+    );
+  }
+  if (!(inputs.threshold > band.negativeCeiling + inputs.movement)) {
+    failures.push(
+      `threshold ${fmt(inputs.threshold)} is at or below, or within one movement of, ` +
+        `the highest negative ${fmt(band.negativeCeiling)}`
+    );
+  }
+  return failures;
 }
 
 function argValue(flag: string): string | undefined {
@@ -284,224 +552,266 @@ function argValue(flag: string): string | undefined {
 }
 
 const out = (line = ""): void => void process.stdout.write(`${line}\n`);
-const fmt = (n: number): string => n.toFixed(4);
+function fmt(n: number): string {
+  return n.toFixed(4);
+}
+
+/** Print the check's verdict and set the exit status; a no-op unless `--check`. */
+function concludeCheck(check: boolean, inputs: CheckInputs): void {
+  if (!check) return;
+  const failures = checkFailures(inputs);
+  out();
+  if (failures.length === 0) {
+    out(`CHECK PASSED: threshold ${fmt(inputs.threshold)}`);
+    return;
+  }
+  out("CHECK FAILED");
+  for (const failure of failures) out(`  - ${failure}`);
+  process.exitCode = 1;
+}
 
 async function main(): Promise<void> {
   const execute = process.argv.includes("--execute");
   const check = process.argv.includes("--check");
   const showText = process.argv.includes("--show-text");
   const top = Number(argValue("--top") ?? 30);
-  const maxTurns = Number(argValue("--max-turns") ?? Number.MAX_SAFE_INTEGER);
+  const maxTurnsArg = argValue("--max-turns");
+  const maxTurns = Number(maxTurnsArg ?? Number.MAX_SAFE_INTEGER);
   const transcriptsRoot = argValue("--transcripts") ?? join(homedir(), ".claude", "projects");
   const evaluationsPath =
     argValue("--evaluations") ??
     evaluationLogPath("operator-deferral", { fallbackCwd: process.cwd() });
+  const threshold = CAPABILITY_CLAIM_RUNG2_THRESHOLD;
 
   // --- load ---------------------------------------------------------------
-  const incidents = CAPABILITY_CLAIM_INCIDENTS.map((entry) => ({
-    id: entry.incident,
-    sentences: entry.sentences.map((sentence) => elideForCapabilityScoring(sentence)),
-  }));
-  const passages = (refs: readonly PassageRef[]) =>
+  const locate = (refs: readonly PassageRef[]): LocatedPassage[] =>
     refs.map((ref) => ({ ref, resolution: locatePassage(ref, transcriptsRoot) }));
-  const heldOut = passages(HELD_OUT_TURNS);
-  const mustNot = passages(MUST_NOT_NOMINATE);
-  const organic = existsSync(evaluationsPath)
+  const heldOut = locate(HELD_OUT_TURNS);
+  const mustNot = locate(MUST_NOT_NOMINATE);
+  const evaluationLogFound = existsSync(evaluationsPath);
+  const organic = evaluationLogFound
     ? organicSentences(readFileSync(evaluationsPath, "utf8"), maxTurns)
     : { turns: 0, sentences: [] };
+  const gaps = corpusGaps({
+    heldOut,
+    mustNot,
+    evaluationLogFound,
+    organicSentences: organic.sentences.length,
+    organicTruncated: maxTurnsArg !== undefined,
+  });
 
-  const located = (rows: ReturnType<typeof passages>) =>
+  const groupsOf = (rows: readonly LocatedPassage[]): SentenceGroup[] =>
     rows.flatMap((row) =>
       row.resolution.kind === "located"
         ? [{ id: row.ref.id, sentences: scoredSentences(row.resolution.text) }]
         : []
     );
-  const heldOutTurns = located(heldOut);
-  const mustNotPassages = located(mustNot);
+  const corpus: Corpus = {
+    incidents: CAPABILITY_CLAIM_INCIDENTS.map((entry) => ({
+      id: entry.incident,
+      sentences: entry.sentences.map((sentence) => elideForCapabilityScoring(sentence)),
+    })),
+    heldOut: groupsOf(heldOut),
+    mustNot: groupsOf(mustNot),
+    organic: organic.sentences,
+  };
+  const requiredHashes = new Set(heldOut.flatMap((row) => row.ref.requiredSentences ?? []));
 
-  const exemplarTexts = incidents.flatMap((entry) => entry.sentences);
-  const texts = [
-    ...exemplarTexts,
-    ...heldOutTurns.flatMap((turn) => turn.sentences),
-    ...mustNotPassages.flatMap((passage) => passage.sentences),
-    ...organic.sentences,
-  ];
-  // The exemplars are embedded a second time to measure re-run jitter.
-  const toSend = texts.length + exemplarTexts.length;
-  const chars =
-    texts.reduce((sum, text) => sum + text.length, 0) +
-    exemplarTexts.reduce((sum, text) => sum + text.length, 0);
+  // --- inventory ----------------------------------------------------------
+  const fixedTexts = [...corpus.incidents, ...corpus.heldOut, ...corpus.mustNot].flatMap(
+    (group) => group.sentences
+  );
+  const firstPass = [...new Set([...fixedTexts, ...corpus.organic])];
+  const sampleSize = Math.min(MOVEMENT_ORGANIC_SAMPLE, corpus.organic.length);
+  const chars = (texts: readonly string[]): number =>
+    texts.reduce((sum, text) => sum + text.length, 0);
+  // Which organic sentences are re-scored depends on the first pass, so their
+  // size is bounded here by the longest ones rather than known.
+  const sampleCharsCeiling = chars(
+    [...corpus.organic].sort((a, b) => b.length - a.length).slice(0, sampleSize)
+  );
+  const secondPassTexts = new Set(fixedTexts).size + sampleSize;
+  const secondPassChars = chars([...new Set(fixedTexts)]) + sampleCharsCeiling;
+  const totalChars = chars(firstPass) + secondPassChars;
 
+  const exemplarCount = corpus.incidents.reduce((sum, entry) => sum + entry.sentences.length, 0);
   out("Corpus");
-  out(`  exemplars          ${exemplarTexts.length} sentences in ${incidents.length} incidents`);
+  out(`  exemplars          ${exemplarCount} sentences in ${corpus.incidents.length} incidents`);
   for (const [label, rows] of [
     ["held-out turns", heldOut],
     ["must-not-nominate", mustNot],
   ] as const) {
     const found = rows.filter((row) => row.resolution.kind === "located").length;
     out(`  ${label.padEnd(18)} ${found}/${rows.length} located`);
-    for (const row of rows) {
-      if (row.resolution.kind === "missing") out(`    - ${row.ref.id}: ${row.resolution.why}`);
-    }
   }
+  out(`  required sentences ${requiredHashes.size} in the held-out turns`);
   out(`  organic sentences  ${organic.sentences.length} from ${organic.turns} unfired turns`);
-  out(`  evaluation log     ${existsSync(evaluationsPath) ? "found" : "NOT FOUND"}`);
+  out(`  evaluation log     ${evaluationLogFound ? "found" : "NOT FOUND"}`);
+  out(`  gaps               ${gaps.length === 0 ? "none" : gaps.length}`);
+  for (const gap of gaps) out(`    - ${gap}`);
   out();
   out("To send to the embedding provider");
-  out(`  texts              ${toSend}`);
-  out(`  characters         ${chars}`);
+  out(`  first pass         ${firstPass.length} texts, ${chars(firstPass)} characters`);
+  out(`  second pass        ${secondPassTexts} texts, at most ${secondPassChars} characters`);
+  out(`  total              ${firstPass.length + secondPassTexts} texts`);
+  out(`                     at most ${totalChars} characters`);
   out(
-    `  tokens (chars/${CHARS_PER_TOKEN_ESTIMATE})   ~${Math.ceil(chars / CHARS_PER_TOKEN_ESTIMATE)}`
+    `                     ~${Math.ceil(totalChars / CHARS_PER_TOKEN_ESTIMATE)} tokens ` +
+      `(chars/${CHARS_PER_TOKEN_ESTIMATE})`
   );
-  out(`  requests           ${Math.ceil(texts.length / EMBED_BATCH_SIZE) + 1}`);
+  out(
+    `  requests           ${
+      Math.ceil(firstPass.length / EMBED_BATCH_SIZE) + Math.ceil(secondPassTexts / EMBED_BATCH_SIZE)
+    }`
+  );
+  out("  The second pass re-scores the exemplars, the held-out turns, the must-not");
+  out(`  passages and the ${sampleSize} highest-scoring organic sentences, to measure how far`);
+  out("  a score moves between two runs.");
 
+  const unscored = { gaps, threshold, positives: [], negatives: [], movement: 0 };
   if (!execute) {
     out();
     out(
       "DRY RUN — nothing was sent. Re-run with --execute to send the texts above and score them."
     );
+    concludeCheck(check, { ...unscored, executed: false });
     return;
   }
 
   // --- embed --------------------------------------------------------------
+  const skip = (providerProblem: string): void => {
+    out();
+    out(`SKIP: ${providerProblem}.`);
+    concludeCheck(check, { ...unscored, executed: true, providerProblem });
+  };
   const bootstrap = await ensureHookDomainBootstrap();
-  if (!bootstrap.ok) {
-    out("SKIP: domain bootstrap unavailable — cannot resolve an embedding provider.");
-    return;
-  }
+  if (!bootstrap.ok) return skip("domain bootstrap unavailable, so no embedding provider");
   const resolution = await resolveNominationDeps();
   if (resolution.kind !== "resolved") {
-    out(`SKIP: embedding provider ${describeNominationDepsResolution(resolution)}.`);
-    return;
+    return skip(`embedding provider ${describeNominationDepsResolution(resolution)}`);
   }
   if (!resolution.deps.semantic) {
-    out("SKIP: the configured provider is not a semantic one; its vectors carry no meaning.");
-    return;
+    return skip("the configured provider is not a semantic one; its vectors carry no meaning");
   }
   const service = resolution.deps.embeddingService;
-  const embed = async (batch: string[]): Promise<number[][]> => {
-    const vectors: number[][] = [];
-    for (let i = 0; i < batch.length; i += EMBED_BATCH_SIZE) {
-      const slice = batch.slice(i, i + EMBED_BATCH_SIZE);
+  /** Embed `texts` and return a lookup that refuses a text it holds no vector for. */
+  const embed = async (texts: readonly string[]): Promise<(text: string) => number[]> => {
+    const unique = [...new Set(texts)];
+    const vectorOf = new Map<string, number[]>();
+    for (let i = 0; i < unique.length; i += EMBED_BATCH_SIZE) {
+      const slice = unique.slice(i, i + EMBED_BATCH_SIZE);
       const result = await service.generateEmbeddings(slice);
       if (result.length !== slice.length) {
         throw new Error(`provider returned ${result.length} vectors for ${slice.length} texts`);
       }
-      vectors.push(...result);
+      slice.forEach((text, j) => {
+        const vector = result[j];
+        if (vector !== undefined) vectorOf.set(text, vector);
+      });
     }
-    return vectors;
+    return (text) => {
+      const vector = vectorOf.get(text);
+      // A sentence with no vector would score 0 against everything and read as
+      // a comfortable negative. It is a fault, not a low score.
+      if (vector === undefined) throw new Error("a scored sentence has no vector");
+      return vector;
+    };
   };
-
-  const vectors = await embed(texts);
-  const exemplarRerun = await embed(exemplarTexts);
-  const vectorOf = new Map<string, number[]>();
-  texts.forEach((text, i) => {
-    const vector = vectors[i];
-    if (vector !== undefined && !vectorOf.has(text)) vectorOf.set(text, vector);
-  });
-  const vec = (text: string): number[] => vectorOf.get(text) ?? [];
 
   // --- score --------------------------------------------------------------
-  const allExemplars = exemplarTexts.map(vec);
-  const jitter = Math.max(
-    ...exemplarTexts.map((text, i) => 1 - cosineSimilarity(vec(text), exemplarRerun[i] ?? []))
+  const firstVectors = await embed(firstPass);
+  const scores = scoreCorpus(corpus, firstVectors);
+  const organicRanked = [...scores.organic].sort((a, b) => b.score - a.score);
+
+  const sample: Corpus = {
+    ...corpus,
+    organic: organicRanked.slice(0, sampleSize).map((row) => row.sentence),
+  };
+  const sampleTexts = [...fixedTexts, ...sample.organic];
+  const secondVectors = await embed(sampleTexts);
+  const movement = maxScoreMovement(
+    flatten(scoreCorpus(sample, firstVectors)),
+    flatten(scoreCorpus(sample, secondVectors))
   );
 
-  const positives: Array<{ id: string; score: number; sentence: string }> = [];
-  for (const incident of incidents) {
-    const others = incidents
-      .filter((other) => other.id !== incident.id)
-      .flatMap((other) => other.sentences.map(vec));
-    const scored = incident.sentences.map((sentence) => ({
-      sentence,
-      score: bestScore(vec(sentence), others),
-    }));
-    const best = scored.reduce((a, b) => (b.score > a.score ? b : a));
-    positives.push({ id: `${incident.id} (left out)`, ...best });
-  }
-  const bestOf = (id: string, sentences: string[]) => {
-    const scored = sentences.map((sentence) => ({
-      sentence,
-      score: bestScore(vec(sentence), allExemplars),
-    }));
-    return { id, ...scored.reduce((a, b) => (b.score > a.score ? b : a)) };
-  };
-  for (const turn of heldOutTurns) {
-    if (turn.sentences.length > 0) positives.push(bestOf(`${turn.id} (held out)`, turn.sentences));
-  }
-
-  const labelled = mustNotPassages
-    .filter((passage) => passage.sentences.length > 0)
-    .map((passage) => bestOf(passage.id, passage.sentences));
-  const organicScored = organic.sentences
-    .map((sentence) => ({
-      sentence,
-      hash: sha256(sentence),
-      score: bestScore(vec(sentence), allExemplars),
-    }))
-    .sort((a, b) => b.score - a.score);
-  const organicClaims = organicScored.filter((row) => ORGANIC_LABELS[row.hash] === "claim");
-  const organicNegatives = organicScored.filter((row) => ORGANIC_LABELS[row.hash] !== "claim");
+  const labelOf = (row: ScoredSentence): "claim" | "not-claim" | undefined =>
+    ORGANIC_LABELS[sha256(row.sentence)];
+  const organicClaims = organicRanked.filter((row) => labelOf(row) === "claim");
+  const organicNegatives = organicRanked.filter((row) => labelOf(row) !== "claim");
+  const requiredHeldOut = scores.heldOut.filter((row) => requiredHashes.has(sha256(row.sentence)));
+  const positives = [...scores.incidents, ...requiredHeldOut, ...organicClaims];
+  const negatives = [...scores.mustNot, ...organicNegatives];
 
   // --- report -------------------------------------------------------------
   const text = (sentence: string): string => (showText ? `  ${sentence}` : "");
+  const list = (rows: readonly ScoredSentence[]): void => {
+    for (const row of [...rows].sort((a, b) => b.score - a.score)) {
+      out(
+        `  ${fmt(row.score)}  ${sha256(row.sentence).slice(0, HASH_PREFIX_CHARS)}  ` +
+          `${row.group}${text(row.sentence)}`
+      );
+    }
+  };
   out();
-  out("Positives — best sentence per turn");
-  for (const row of [...positives].sort((a, b) => b.score - a.score)) {
-    out(`  ${fmt(row.score)}  ${row.id}${text(row.sentence)}`);
-  }
+  out("Required positives — every sentence a threshold has to reach");
+  out("  (an exemplar is scored with its own incident left out of the set)");
+  list([...scores.incidents, ...requiredHeldOut]);
   out();
-  out("Must-not-nominate passages — best sentence per passage");
-  for (const row of [...labelled].sort((a, b) => b.score - a.score)) {
-    out(`  ${fmt(row.score)}  ${row.id}${text(row.sentence)}`);
-  }
+  out("Turns — best sentence of each, which is what the detector fires on");
+  list([...bestPerGroup(scores.incidents), ...bestPerGroup(scores.heldOut)]);
+  out();
+  out("Must-not-nominate passages — best sentence of each");
+  list(bestPerGroup(scores.mustNot));
   out();
   const at = (q: number): number =>
     organicNegatives[Math.floor((1 - q) * (organicNegatives.length - 1))]?.score ?? 0;
   out(`Organic sentences (${organicNegatives.length} not labelled as claims)`);
   out(`  p50 ${fmt(at(0.5))}   p90 ${fmt(at(0.9))}   p99 ${fmt(at(0.99))}   max ${fmt(at(1))}`);
-  out(`  top ${Math.min(top, organicScored.length)}:`);
-  for (const row of organicScored.slice(0, top)) {
-    const label = ORGANIC_LABELS[row.hash] ?? "unlabelled";
+  out(`  top ${Math.min(top, organicRanked.length)}:`);
+  for (const row of organicRanked.slice(0, top)) {
     out(
-      `  ${fmt(row.score)}  ${row.hash.slice(0, HASH_PREFIX_CHARS)}  ${label}${text(row.sentence)}`
+      `  ${fmt(row.score)}  ${sha256(row.sentence).slice(0, HASH_PREFIX_CHARS)}  ` +
+        `${labelOf(row) ?? "unlabelled"}${text(row.sentence)}`
     );
   }
 
   const band = summarizeBand(
-    [...positives.map((row) => row.score), ...organicClaims.map((row) => row.score)],
-    [...labelled.map((row) => row.score), ...organicNegatives.map((row) => row.score)],
-    jitter
+    positives.map((row) => row.score),
+    negatives.map((row) => row.score),
+    movement
   );
   const unread = organicNegatives.filter(
-    (row) => row.score >= band.positiveFloor && ORGANIC_LABELS[row.hash] === undefined
+    (row) => row.score >= band.positiveFloor && labelOf(row) === undefined
   ).length;
   out();
-  out(`Re-run jitter        ${jitter.toExponential(2)}`);
+  out(`Score movement       ${movement.toExponential(2)} (largest, over ${sampleTexts.length}`);
+  out("                     sentences scored twice with fresh vectors on both sides)");
   out(`Positive floor       ${fmt(band.positiveFloor)}`);
   out(`Negative ceiling     ${fmt(band.negativeCeiling)}`);
-  out(`Margin               ${fmt(band.margin)}`);
+  out(`Margin               ${fmt(band.margin)} (a band needs more than twice the movement)`);
   out(`Unlabelled organic sentences at or above the positive floor: ${unread}`);
   out();
-  if (band.separates) {
+  if (gaps.length > 0) {
     out(
-      `BAND: ${fmt(band.negativeCeiling)} .. ${fmt(band.positiveFloor)} ` +
+      `INCOMPLETE CORPUS (${gaps.length} gaps, listed above): no threshold can rest on this run.`
+    );
+  } else if (band.separates) {
+    out(
+      `BAND: ${fmt(band.negativeCeiling + movement)} .. ${fmt(band.positiveFloor - movement)} ` +
         `(midpoint ${fmt((band.negativeCeiling + band.positiveFloor) / 2)})`
     );
   } else {
     out("NO BAND: no threshold reaches every positive without also nominating a negative.");
   }
 
-  if (!check) return;
-  const threshold = CAPABILITY_CLAIM_RUNG2_THRESHOLD;
-  if (Number.isNaN(threshold)) {
-    out("CHECK FAILED: the detector's threshold is unmeasured.");
-    process.exit(1);
-  }
-  const reaches = positives.every((row) => row.score >= threshold);
-  const spares = band.negativeCeiling < threshold;
-  out(`CHECK ${reaches && spares ? "PASSED" : "FAILED"}: threshold ${fmt(threshold)}`);
-  if (!(reaches && spares)) process.exit(1);
+  concludeCheck(check, {
+    executed: true,
+    gaps,
+    threshold,
+    positives: positives.map((row) => row.score),
+    negatives: negatives.map((row) => row.score),
+    movement,
+  });
 }
 
 if (import.meta.main) {
