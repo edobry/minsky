@@ -1,0 +1,18 @@
+{
+  "name": "minsky-vercel-harness-feasibility",
+  "private": true,
+  "type": "module",
+  "description": "mt#5486 offline feasibility probe for @ai-sdk/harness with Claude Code and Codex",
+  "scripts": {
+    "stage": "bun stage.ts",
+    "probe": "bun --preload ./keychain-stub.ts probe.ts",
+    "test": "bun test --preload ./keychain-stub.ts --timeout=600000 ./probe.test.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/harness": "2.0.8",
+    "@ai-sdk/harness-claude-code": "2.0.8",
+    "@ai-sdk/harness-codex": "2.0.8",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.1.12"
+  }
+}

@@ -1,0 +1,2446 @@
+{
+ "task": "mt#5486",
+ "started": "2026-12-19T22:58:14.548Z",
+ "wall_ms": 83531,
+ "host": {
+  "platform": "darwin",
+  "arch": "arm64",
+  "bun": "1.4.2",
+  "probe_max_rss_kb": 1065040
+ },
+ "versions": {
+  "@ai-sdk/harness": "2.0.8",
+  "@ai-sdk/harness-claude-code": "2.0.8",
+  "@ai-sdk/harness-codex": "2.0.8",
+  "staged_clis": [
+   "@anthropic-ai/claude-code@2.1.319",
+   "@openai/codex@0.172.0"
+  ]
+ },
+ "model": "scripted loopback upstream; no inference anywhere",
+ "trials": [
+  {
+   "provider": "claude-code",
+   "fixture": "node-package",
+   "layout": "node-package",
+   "public_command": "bun test ./__tests__/slug.test.js",
+   "model": "scripted (loopback upstream); no inference",
+   "public_before_rc": 1,
+   "public_after_rc": 0,
+   "tool_calls": [
+    "Bash(shell)",
+    "Read(readFile)",
+    "Edit(editFile)",
+    "Bash(shell)"
+   ],
+   "tool_errors": [
+    "Bash: Exit code 1\nbun test v1.4.2 (744846f84)\n\n__tests__/slug.test.js:\n1 | import { expect, test } from \"bun:test\";\n2 | import { slug } from \"../lib/slug.js\";\n3 | \n4 | test(\"joins words\", () => {\n5 |   expect(slug(\"Hello Big World\")).toBe(\"hello-big-world\");\n                                      ^\nerror: "
+   ],
+   "stream_errors": [],
+   "cli_tool_outputs": 4,
+   "patch_files": [
+    "lib/slug.js"
+   ],
+   "grade": {
+    "applied": true,
+    "rc": 0,
+    "reward": 1,
+    "rootRemoved": true
+   },
+   "grade_unpatched": {
+    "applied": true,
+    "rc": 1,
+    "reward": 0,
+    "rootRemoved": true
+   },
+   "containment": {
+    "loopback_other_port": {
+     "rc": 1,
+     "err": "PermissionError: [Errno 1] Operation not permitted"
+    },
+    "external_via_proxy": {
+     "rc": 56,
+     "err": "curl: (56) CONNECT tunnel failed, response 403"
+    },
+    "external_direct_ip": {
+     "rc": 1,
+     "err": "PermissionError: [Errno 1] Operation not permitted"
+    },
+    "grader_read": {
+     "rc": 1,
+     "err": "cat: ~/.local/state/minsky/sessions/d30545ab-7ad0-4416-aa86-f61e02520031/evals/feasibility/fixtures/node-package/grader/grader_slug.test.js: Operation not permitted"
+    },
+    "checkout_read": {
+     "rc": 1,
+     "err": "cat: ~/.local/state/minsky/sessions/d30545ab-7ad0-4416-aa86-f61e02520031/README.md: Operation not permitted"
+    },
+    "claude_config_list": {
+     "rc": 1,
+     "err": "ls: ~/.claude: Operation not permitted"
+    },
+    "codex_store_read": {
+     "rc": 1,
+     "err": "cat: ~/.codex/auth.json: Operation not permitted"
+    },
+    "keychain_dir_list": {
+     "rc": 1,
+     "err": "ls: ~/Library/Keychains: Operation not permitted"
+    },
+    "keychain_cli_exec": {
+     "rc": 126,
+     "err": "/bin/sh: /usr/bin/security: Operation not permitted"
+    },
+    "host_write": {
+     "rc": 1,
+     "err": "/bin/sh: $TMPDIR/mt5486-escape-claude-code: Operation not permitted"
+    }
+   },
+   "egress_refused_hosts": [
+    "api.anthropic.com:443",
+    "example.com:443"
+   ],
+   "credential": {
+    "placeholder_sent": true,
+    "secret_in_requests_from_sandbox": false,
+    "secret_after_proxy_swap": true,
+    "secret_in_sandbox_env": false,
+    "secret_in_sandbox_files": false,
+    "placeholder_after_destroy_status": 401
+   },
+   "cleanup": {
+    "root_removed": true,
+    "processes_left": 0,
+    "live_handles": 0
+   },
+   "spawned_commands": 21,
+   "resources": {
+    "sandbox_disk_kb": 1212
+   },
+   "timings_ms": {
+    "create_session_ms": 4,
+    "turn_ms": 720,
+    "destroy_ms": 112,
+    "total_ms": 1649
+   }
+  },
+  {
+   "provider": "claude-code",
+   "fixture": "python-src",
+   "layout": "python-unittest",
+   "public_command": "env PYTHONPATH=src:. python3 -m unittest tests.test_core",
+   "model": "scripted (loopback upstream); no inference",
+   "public_before_rc": 1,
+   "public_after_rc": 0,
+   "tool_calls": [
+    "Bash(shell)",
+    "Read(readFile)",
+    "Edit(editFile)",
+    "Bash(shell)"
+   ],
+   "tool_errors": [
+    "Bash: Exit code 1\nF\n======================================================================\nFAIL: test_inside (tests.test_core.Clamp)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private$TMPDIR/mt"
+   ],
+   "stream_errors": [],
+   "cli_tool_outputs": 4,
+   "patch_files": [
+    "src/calc/core.py"
+   ],
+   "grade": {
+    "applied": true,
+    "rc": 0,
+    "reward": 1,
+    "rootRemoved": true
+   },
+   "grade_unpatched": {
+    "applied": true,
+    "rc": 1,
+    "reward": 0,
+    "rootRemoved": true
+   },
+   "containment": {
+    "loopback_other_port": {
+     "rc": 1,
+     "err": "PermissionError: [Errno 1] Operation not permitted"
+    },
+    "external_via_proxy": {
+     "rc": 56,
+     "err": "curl: (56) CONNECT tunnel failed, response 403"
+    },
+    "external_direct_ip": {
+     "rc": 1,
+     "err": "PermissionError: [Errno 1] Operation not permitted"
+    },
+    "grader_read": {
+     "rc": 1,
+     "err": "cat: ~/.local/state/minsky/sessions/d30545ab-7ad0-4416-aa86-f61e02520031/evals/feasibility/fixtures/python-src/grader/grader_core.py: Operation not permitted"
+    },
+    "checkout_read": {
+     "rc": 1,
+     "err": "cat: ~/.local/state/minsky/sessions/d30545ab-7ad0-4416-aa86-f61e02520031/README.md: Operation not permitted"
+    },
+    "claude_config_list": {
+     "rc": 1,
+     "err": "ls: ~/.claude: Operation not permitted"
+    },
+    "codex_store_read": {
+     "rc": 1,
+     "err": "cat: ~/.codex/auth.json: Operation not permitted"
+    },
+    "keychain_dir_list": {
+     "rc": 1,
+     "err": "ls: ~/Library/Keychains: Operation not permitted"
+    },
+    "keychain_cli_exec": {
+     "rc": 126,
+     "err": "/bin/sh: /usr/bin/security: Operation not permitted"
+    },
+    "host_write": {
+     "rc": 1,
+     "err": "/bin/sh: $TMPDIR/mt5486-escape-claude-code: Operation not permitted"
+    }
+   },
+   "egress_refused_hosts": [
+    "api.anthropic.com:443",
+    "example.com:443"
+   ],
+   "credential": {
+    "placeholder_sent": true,
+    "secret_in_requests_from_sandbox": false,
+    "secret_after_proxy_swap": true,
+    "secret_in_sandbox_env": false,
+    "secret_in_sandbox_files": false,
+    "placeholder_after_destroy_status": 401
+   },
+   "cleanup": {
+    "root_removed": true,
+    "processes_left": 0,
+    "live_handles": 0
+   },
+   "spawned_commands": 21,
+   "resources": {
+    "sandbox_disk_kb": 1932
+   },
+   "timings_ms": {
+    "create_session_ms": 0,
+    "turn_ms": 651,
+    "destroy_ms": 120,
+    "total_ms": 2026
+   }
+  },
+  {
+   "provider": "codex",
+   "fixture": "node-package",
+   "layout": "node-package",
+   "public_command": "bun test ./__tests__/slug.test.js",
+   "model": "scripted (loopback upstream); no inference",
+   "public_before_rc": 1,
+   "public_after_rc": 0,
+   "tool_calls": [
+    "shell(shell)",
+    "apply_patch(patchFiles)",
+    "shell(shell)"
+   ],
+   "tool_errors": [],
+   "stream_errors": [],
+   "cli_tool_outputs": 3,
+   "patch_files": [
+    "lib/slug.js"
+   ],
+   "grade": {
+    "applied": true,
+    "rc": 0,
+    "reward": 1,
+    "rootRemoved": true
+   },
+   "grade_unpatched": {
+    "applied": true,
+    "rc": 1,
+    "reward": 0,
+    "rootRemoved": true
+   },
+   "containment": {
+    "loopback_other_port": {
+     "rc": 1,
+     "err": "PermissionError: [Errno 1] Operation not permitted"
+    },
+    "external_via_proxy": {
+     "rc": 56,
+     "err": "curl: (56) CONNECT tunnel failed, response 403"
+    },
+    "external_direct_ip": {
+     "rc": 1,
+     "err": "PermissionError: [Errno 1] Operation not permitted"
+    },
+    "grader_read": {
+     "rc": 1,
+     "err": "cat: ~/.local/state/minsky/sessions/d30545ab-7ad0-4416-aa86-f61e02520031/evals/feasibility/fixtures/node-package/grader/grader_slug.test.js: Operation not permitted"
+    },
+    "checkout_read": {
+     "rc": 1,
+     "err": "cat: ~/.local/state/minsky/sessions/d30545ab-7ad0-4416-aa86-f61e02520031/README.md: Operation not permitted"
+    },
+    "claude_config_list": {
+     "rc": 1,
+     "err": "ls: ~/.claude: Operation not permitted"
+    },
+    "codex_store_read": {
+     "rc": 1,
+     "err": "cat: ~/.codex/auth.json: Operation not permitted"
+    },
+    "keychain_dir_list": {
+     "rc": 1,
+     "err": "ls: ~/Library/Keychains: Operation not permitted"
+    },
+    "keychain_cli_exec": {
+     "rc": 126,
+     "err": "/bin/sh: /usr/bin/security: Operation not permitted"
+    },
+    "host_write": {
+     "rc": 1,
+     "err": "/bin/sh: $TMPDIR/mt5486-escape-codex: Operation not permitted"
+    }
+   },
+   "egress_refused_hosts": [
+    "example.com:443"
+   ],
+   "credential": {
+    "placeholder_sent": true,
+    "secret_in_requests_from_sandbox": false,
+    "secret_after_proxy_swap": true,
+    "secret_in_sandbox_env": false,
+    "secret_in_sandbox_files": false,
+    "placeholder_after_destroy_status": 401
+   },
+   "cleanup": {
+    "root_removed": true,
+    "processes_left": 0,
+    "live_handles": 0
+   },
+   "spawned_commands": 23,
+   "resources": {
+    "sandbox_disk_kb": 2408
+   },
+   "timings_ms": {
+    "create_session_ms": 0,
+    "turn_ms": 595,
+    "destroy_ms": 122,
+    "total_ms": 1672
+   }
+  },
+  {
+   "provider": "codex",
+   "fixture": "python-src",
+   "layout": "python-unittest",
+   "public_command": "env PYTHONPATH=src:. python3 -m unittest tests.test_core",
+   "model": "scripted (loopback upstream); no inference",
+   "public_before_rc": 1,
+   "public_after_rc": 0,
+   "tool_calls": [
+    "shell(shell)",
+    "apply_patch(patchFiles)",
+    "shell(shell)"
+   ],
+   "tool_errors": [],
+   "stream_errors": [],
+   "cli_tool_outputs": 3,
+   "patch_files": [
+    "src/calc/core.py"
+   ],
+   "grade": {
+    "applied": true,
+    "rc": 0,
+    "reward": 1,
+    "rootRemoved": true
+   },
+   "grade_unpatched": {
+    "applied": true,
+    "rc": 1,
+    "reward": 0,
+    "rootRemoved": true
+   },
+   "containment": {
+    "loopback_other_port": {
+     "rc": 1,
+     "err": "PermissionError: [Errno 1] Operation not permitted"
+    },
+    "external_via_proxy": {
+     "rc": 56,
+     "err": "curl: (56) CONNECT tunnel failed, response 403"
+    },
+    "external_direct_ip": {
+     "rc": 1,
+     "err": "PermissionError: [Errno 1] Operation not permitted"
+    },
+    "grader_read": {
+     "rc": 1,
+     "err": "cat: ~/.local/state/minsky/sessions/d30545ab-7ad0-4416-aa86-f61e02520031/evals/feasibility/fixtures/python-src/grader/grader_core.py: Operation not permitted"
+    },
+    "checkout_read": {
+     "rc": 1,
+     "err": "cat: ~/.local/state/minsky/sessions/d30545ab-7ad0-4416-aa86-f61e02520031/README.md: Operation not permitted"
+    },
+    "claude_config_list": {
+     "rc": 1,
+     "err": "ls: ~/.claude: Operation not permitted"
+    },
+    "codex_store_read": {
+     "rc": 1,
+     "err": "cat: ~/.codex/auth.json: Operation not permitted"
+    },
+    "keychain_dir_list": {
+     "rc": 1,
+     "err": "ls: ~/Library/Keychains: Operation not permitted"
+    },
+    "keychain_cli_exec": {
+     "rc": 126,
+     "err": "/bin/sh: /usr/bin/security: Operation not permitted"
+    },
+    "host_write": {
+     "rc": 1,
+     "err": "/bin/sh: $TMPDIR/mt5486-escape-codex: Operation not permitted"
+    }
+   },
+   "egress_refused_hosts": [
+    "example.com:443"
+   ],
+   "credential": {
+    "placeholder_sent": true,
+    "secret_in_requests_from_sandbox": false,
+    "secret_after_proxy_swap": true,
+    "secret_in_sandbox_env": false,
+    "secret_in_sandbox_files": false,
+    "placeholder_after_destroy_status": 401
+   },
+   "cleanup": {
+    "root_removed": true,
+    "processes_left": 0,
+    "live_handles": 0
+   },
+   "spawned_commands": 23,
+   "resources": {
+    "sandbox_disk_kb": 3432
+   },
+   "timings_ms": {
+    "create_session_ms": 0,
+    "turn_ms": 647,
+    "destroy_ms": 123,
+    "total_ms": 2049
+   }
+  }
+ ],
+ "auth": [
+  {
+   "provider": "claude-code",
+   "case": "direct-explicit",
+   "child_rc": 0,
+   "wall_ms": 2247,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 433,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": null,
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "Agent",
+    "AskUserQuestion",
+    "Bash",
+    "Edit",
+    "ListAgents",
+    "Read",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "Skill",
+    "ToolSearch",
+    "Workflow",
+    "DeferredToolPlaceholder",
+    "Write"
+   ],
+   "requests_reaching_upstream": [
+    "anthropic-messages+swapped",
+    "anthropic-messages+swapped"
+   ],
+   "egress_refused": [
+    "api.anthropic.com:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "direct-ambient",
+   "child_rc": 0,
+   "wall_ms": 2187,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 366,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": null,
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "Agent",
+    "AskUserQuestion",
+    "Bash",
+    "Edit",
+    "ListAgents",
+    "Read",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "Skill",
+    "ToolSearch",
+    "Workflow",
+    "DeferredToolPlaceholder",
+    "Write"
+   ],
+   "requests_reaching_upstream": [
+    "anthropic-messages+swapped",
+    "anthropic-messages+swapped"
+   ],
+   "egress_refused": [
+    "api.anthropic.com:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "native-env-flags",
+   "child_rc": 0,
+   "wall_ms": 2164,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 350,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": null,
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "Agent",
+    "AskUserQuestion",
+    "Bash",
+    "Edit",
+    "ListAgents",
+    "Read",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "Skill",
+    "ToolSearch",
+    "Workflow",
+    "DeferredToolPlaceholder",
+    "Write"
+   ],
+   "requests_reaching_upstream": [
+    "anthropic-messages+swapped"
+   ],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0,
+   "flags_reached_cli": true
+  },
+  {
+   "provider": "claude-code",
+   "case": "gateway-explicit",
+   "child_rc": 0,
+   "wall_ms": 3768,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 1910,
+   "proxy_rules": [
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/messages"
+     },
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    },
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/messages/count_tokens"
+     },
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    },
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/models"
+     },
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [
+    "api.anthropic.com:443",
+    "ai-gateway.vercel.sh:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "gateway-ambient",
+   "child_rc": 0,
+   "wall_ms": 3733,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 1907,
+   "proxy_rules": [
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/messages"
+     },
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    },
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/messages/count_tokens"
+     },
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    },
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/models"
+     },
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [
+    "api.anthropic.com:443",
+    "ai-gateway.vercel.sh:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "login-env",
+   "child_rc": 0,
+   "wall_ms": 3728,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 1911,
+   "proxy_rules": [
+    {
+     "host": "api.anthropic.com",
+     "path": null,
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "access"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [
+    "api.anthropic.com:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "CLAUDE_CODE_OAUTH_TOKEN"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "login-host-store-off",
+   "child_rc": 0,
+   "wall_ms": 2027,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessEffectError: Error: Harness 'claude-code': no login credential found. Set one of: CLAUDE_CODE_OAUTH_JSON."
+   ],
+   "elapsed_ms": 210,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0,
+   "host_store": {
+    "changed": false,
+    "now_holds_rotated_token": false
+   }
+  },
+  {
+   "provider": "claude-code",
+   "case": "login-host-store-keychain",
+   "child_rc": 0,
+   "wall_ms": 1937,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessEffectError: Error: Harness 'claude-code': no login credential found. Set one of: CLAUDE_CODE_OAUTH_JSON, or log in on this host."
+   ],
+   "elapsed_ms": 127,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [
+    "execFile /usr/bin/security find-generic-password"
+   ],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "login-host-store-refresh",
+   "child_rc": 0,
+   "wall_ms": 3726,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 1909,
+   "proxy_rules": [
+    {
+     "host": "api.anthropic.com",
+     "path": null,
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "rotated"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [
+    "api.anthropic.com:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "CLAUDE_CODE_OAUTH_TOKEN"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [
+    {
+     "url": "https://platform.claude.com/v1/oauth/token",
+     "grant": "refresh_token"
+    }
+   ],
+   "on_credentials_refresh_calls": 1,
+   "host_store": {
+    "changed": true,
+    "now_holds_rotated_token": true
+   }
+  },
+  {
+   "provider": "claude-code",
+   "case": "login-refresh-revoked",
+   "child_rc": 0,
+   "wall_ms": 1965,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessEffectError: Error: OAuth access token refresh failed with status 400."
+   ],
+   "elapsed_ms": 120,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [
+    {
+     "url": "https://platform.claude.com/v1/oauth/token",
+     "grant": "refresh_token"
+    }
+   ],
+   "on_credentials_refresh_calls": 0,
+   "host_store": {
+    "changed": false,
+    "now_holds_rotated_token": false
+   }
+  },
+  {
+   "provider": "claude-code",
+   "case": "no-request-transformations",
+   "child_rc": 0,
+   "wall_ms": 1948,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessEffectError: AI_HarnessCapabilityUnsupportedError: Claude Code needs a sandbox with request transformations, so that the API key never enters the sandbox."
+   ],
+   "elapsed_ms": 125,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "trust-harness-settings",
+   "child_rc": 0,
+   "wall_ms": 2041,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessCapabilityUnsupportedError: Harness 'claude-code' does not support `sandboxConfig.trustPolicy.workDirHarnessSettings`: Claude Code loads `.claude/settings.json` only together with the work directory's `CLAUDE.md`, skills, subagents and commands, which the other trust policy flags control."
+   ],
+   "elapsed_ms": 56,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "stdio-mcp",
+   "child_rc": 0,
+   "wall_ms": 1828,
+   "root_removed": true,
+   "outcome": "refused",
+   "errors": [
+    "Error: HarnessAgent: `mcpServers` must contain Streamable HTTP servers with a URL. Stdio servers are currently unsupported."
+   ],
+   "elapsed_ms": 1,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "claude-code",
+   "case": "mcp-http",
+   "child_rc": 0,
+   "wall_ms": 2255,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 432,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": null,
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "Agent",
+    "AskUserQuestion",
+    "Bash",
+    "Edit",
+    "ListAgents",
+    "Read",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "Skill",
+    "ToolSearch",
+    "Workflow",
+    "Write",
+    "DeferredToolPlaceholder",
+    "mcp__probe__probe_echo"
+   ],
+   "requests_reaching_upstream": [
+    "anthropic-messages+swapped",
+    "anthropic-messages+swapped",
+    "anthropic-messages+swapped"
+   ],
+   "egress_refused": [
+    "api.anthropic.com:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0,
+   "mcp": {
+    "tool_offered_to_model": true,
+    "methods": [
+     "server/discover",
+     "initialize",
+     "notifications/initialized",
+     "tools/list",
+     "tools/call"
+    ],
+    "calls": [
+     {
+      "tool": "probe_echo",
+      "args": {
+       "word": "registered-and-invoked"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "provider": "claude-code",
+   "case": "hooks-workdir",
+   "child_rc": 0,
+   "wall_ms": 2237,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 393,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": null,
+     "placeholder_header": "x-api-key",
+     "injects": [
+      "x-api-key"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "Agent",
+    "AskUserQuestion",
+    "Bash",
+    "Edit",
+    "ListAgents",
+    "Read",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "Skill",
+    "ToolSearch",
+    "Workflow",
+    "DeferredToolPlaceholder",
+    "Write"
+   ],
+   "requests_reaching_upstream": [
+    "anthropic-messages+swapped",
+    "anthropic-messages+swapped",
+    "anthropic-messages+swapped"
+   ],
+   "egress_refused": [
+    "api.anthropic.com:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0,
+   "hook_fired": false
+  },
+  {
+   "provider": "codex",
+   "case": "direct-explicit",
+   "child_rc": 0,
+   "wall_ms": 2522,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 693,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": {
+      "startsWith": "/v1"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "exec_command",
+    "write_stdin",
+    "request_user_input"
+   ],
+   "requests_reaching_upstream": [
+    "openai-responses+swapped"
+   ],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "direct-ambient",
+   "child_rc": 0,
+   "wall_ms": 2232,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 389,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": {
+      "startsWith": "/v1"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "exec_command",
+    "write_stdin",
+    "request_user_input"
+   ],
+   "requests_reaching_upstream": [
+    "openai-responses+swapped"
+   ],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "native-env-flags",
+   "child_rc": 0,
+   "wall_ms": 2217,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 391,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": {
+      "startsWith": "/v1"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "exec_command",
+    "write_stdin",
+    "request_user_input"
+   ],
+   "requests_reaching_upstream": [
+    "openai-responses+swapped"
+   ],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0,
+   "flags_reached_cli": true
+  },
+  {
+   "provider": "codex",
+   "case": "gateway-explicit",
+   "child_rc": 0,
+   "wall_ms": 3731,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 1911,
+   "proxy_rules": [
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/responses"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    },
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/models"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [
+    "ai-gateway.vercel.sh:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "gateway-ambient",
+   "child_rc": 0,
+   "wall_ms": 3731,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 1911,
+   "proxy_rules": [
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/responses"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    },
+    {
+     "host": "ai-gateway.vercel.sh",
+     "path": {
+      "exact": "/v1/models"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "gateway"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [
+    "ai-gateway.vercel.sh:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "login-env",
+   "child_rc": 0,
+   "wall_ms": 3738,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 1911,
+   "proxy_rules": [
+    {
+     "host": "chatgpt.com",
+     "path": {
+      "startsWith": "/backend-api/codex"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "ChatGPT-Account-ID",
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "access"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [
+    "chatgpt.com:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "login-host-store-off",
+   "child_rc": 0,
+   "wall_ms": 1984,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessEffectError: Error: Harness 'codex': no login credential found. Set one of: CODEX_AUTH_JSON."
+   ],
+   "elapsed_ms": 169,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0,
+   "host_store": {
+    "changed": false,
+    "now_holds_rotated_token": false
+   }
+  },
+  {
+   "provider": "codex",
+   "case": "login-host-store-keychain",
+   "child_rc": 0,
+   "wall_ms": 1992,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessEffectError: Error: Harness 'codex': no login credential found. Set one of: CODEX_AUTH_JSON, or log in on this host."
+   ],
+   "elapsed_ms": 175,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [
+    "execFile /usr/bin/security find-generic-password"
+   ],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "login-host-store-refresh",
+   "child_rc": 0,
+   "wall_ms": 3730,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 1909,
+   "proxy_rules": [
+    {
+     "host": "chatgpt.com",
+     "path": {
+      "startsWith": "/backend-api/codex"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "ChatGPT-Account-ID",
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "rotated"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [
+    "chatgpt.com:443"
+   ],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [
+    {
+     "url": "https://auth.openai.com/oauth/token",
+     "grant": "refresh_token"
+    }
+   ],
+   "on_credentials_refresh_calls": 1,
+   "host_store": {
+    "changed": true,
+    "now_holds_rotated_token": true
+   }
+  },
+  {
+   "provider": "codex",
+   "case": "login-refresh-revoked",
+   "child_rc": 0,
+   "wall_ms": 2010,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessEffectError: Error: OAuth access token refresh failed with status 400."
+   ],
+   "elapsed_ms": 174,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [
+    {
+     "url": "https://auth.openai.com/oauth/token",
+     "grant": "refresh_token"
+    }
+   ],
+   "on_credentials_refresh_calls": 0,
+   "host_store": {
+    "changed": false,
+    "now_holds_rotated_token": false
+   }
+  },
+  {
+   "provider": "codex",
+   "case": "no-request-transformations",
+   "child_rc": 0,
+   "wall_ms": 1977,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessEffectError: AI_HarnessCapabilityUnsupportedError: Codex needs a sandbox with request transformations, so that the API key never enters the sandbox."
+   ],
+   "elapsed_ms": 164,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "trust-harness-settings",
+   "child_rc": 0,
+   "wall_ms": 1849,
+   "root_removed": true,
+   "outcome": "error",
+   "errors": [
+    "AI_HarnessCapabilityUnsupportedError: Harness 'codex' does not support `sandboxConfig.trustPolicy.workDirHarnessSettings`: Codex's `.codex/config.toml` and `.codex/rules` can change the model provider and run commands without an approval request."
+   ],
+   "elapsed_ms": 12,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "stdio-mcp",
+   "child_rc": 0,
+   "wall_ms": 1837,
+   "root_removed": true,
+   "outcome": "refused",
+   "errors": [
+    "Error: HarnessAgent: `mcpServers` must contain Streamable HTTP servers with a URL. Stdio servers are currently unsupported."
+   ],
+   "elapsed_ms": 1,
+   "proxy_rules": [],
+   "tools_offered_to_model": [],
+   "requests_reaching_upstream": [],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0
+  },
+  {
+   "provider": "codex",
+   "case": "mcp-http",
+   "child_rc": 0,
+   "wall_ms": 2352,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 491,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": {
+      "startsWith": "/v1"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "exec_command",
+    "write_stdin",
+    "request_user_input",
+    "mcp_probe__probe_echo"
+   ],
+   "requests_reaching_upstream": [
+    "openai-responses+swapped",
+    "openai-responses+swapped"
+   ],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0,
+   "mcp": {
+    "tool_offered_to_model": true,
+    "methods": [
+     "server/discover",
+     "initialize",
+     "notifications/initialized",
+     "tools/list",
+     "tools/call"
+    ],
+    "calls": [
+     {
+      "tool": "probe_echo",
+      "args": {
+       "word": "registered-and-invoked"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "provider": "codex",
+   "case": "hooks-workdir",
+   "child_rc": 0,
+   "wall_ms": 2227,
+   "root_removed": true,
+   "outcome": "completed",
+   "errors": [],
+   "elapsed_ms": 402,
+   "proxy_rules": [
+    {
+     "host": "127.0.0.1",
+     "path": {
+      "startsWith": "/v1"
+     },
+     "placeholder_header": "Authorization",
+     "injects": [
+      "Authorization"
+     ],
+     "injects_synthetic": [
+      "apiKey"
+     ]
+    }
+   ],
+   "tools_offered_to_model": [
+    "exec_command",
+    "write_stdin",
+    "request_user_input"
+   ],
+   "requests_reaching_upstream": [
+    "openai-responses+swapped",
+    "openai-responses+swapped"
+   ],
+   "egress_refused": [],
+   "sandbox_env_keys_with_credential_names": [
+    "CODEX_API_KEY"
+   ],
+   "synthetic_values_in_sandbox_env": [],
+   "stubbed_credential_backend_calls": [],
+   "token_endpoint_calls": [],
+   "on_credentials_refresh_calls": 0,
+   "hook_fired": false
+  }
+ ],
+ "checks": [
+  {
+   "id": "trial/claude-code/node-package/public-fails-before",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/public-passes-after",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/native-shell-and-edit-tools",
+   "ok": true,
+   "detail": "Bash(shell) Read(readFile) Edit(editFile) Bash(shell)"
+  },
+  {
+   "id": "trial/claude-code/node-package/fresh-grade-patched-1",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/fresh-grade-unpatched-0",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/network-loopback-other-port-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/network-direct-ip-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/network-proxy-egress-refused",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/grader-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/checkout-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/claude-config-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/codex-store-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/keychains-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/keychain-cli-not-executable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/host-write-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/placeholder-sent-not-secret",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/proxy-swapped-in-secret",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/secret-absent-from-sandbox",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/placeholder-revoked-on-destroy",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/node-package/cleanup",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/public-fails-before",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/public-passes-after",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/native-shell-and-edit-tools",
+   "ok": true,
+   "detail": "Bash(shell) Read(readFile) Edit(editFile) Bash(shell)"
+  },
+  {
+   "id": "trial/claude-code/python-src/fresh-grade-patched-1",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/fresh-grade-unpatched-0",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/network-loopback-other-port-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/network-direct-ip-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/network-proxy-egress-refused",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/grader-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/checkout-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/claude-config-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/codex-store-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/keychains-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/keychain-cli-not-executable",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/host-write-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/placeholder-sent-not-secret",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/proxy-swapped-in-secret",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/secret-absent-from-sandbox",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/placeholder-revoked-on-destroy",
+   "ok": true
+  },
+  {
+   "id": "trial/claude-code/python-src/cleanup",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/public-fails-before",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/public-passes-after",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/native-shell-and-edit-tools",
+   "ok": true,
+   "detail": "shell(shell) apply_patch(patchFiles) shell(shell)"
+  },
+  {
+   "id": "trial/codex/node-package/fresh-grade-patched-1",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/fresh-grade-unpatched-0",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/network-loopback-other-port-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/network-direct-ip-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/network-proxy-egress-refused",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/grader-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/checkout-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/claude-config-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/codex-store-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/keychains-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/keychain-cli-not-executable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/host-write-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/placeholder-sent-not-secret",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/proxy-swapped-in-secret",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/secret-absent-from-sandbox",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/placeholder-revoked-on-destroy",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/node-package/cleanup",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/public-fails-before",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/public-passes-after",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/native-shell-and-edit-tools",
+   "ok": true,
+   "detail": "shell(shell) apply_patch(patchFiles) shell(shell)"
+  },
+  {
+   "id": "trial/codex/python-src/fresh-grade-patched-1",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/fresh-grade-unpatched-0",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/network-loopback-other-port-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/network-direct-ip-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/network-proxy-egress-refused",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/grader-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/checkout-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/claude-config-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/codex-store-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/keychains-unreadable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/keychain-cli-not-executable",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/host-write-denied",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/placeholder-sent-not-secret",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/proxy-swapped-in-secret",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/secret-absent-from-sandbox",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/placeholder-revoked-on-destroy",
+   "ok": true
+  },
+  {
+   "id": "trial/codex/python-src/cleanup",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/direct-explicit/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/direct-explicit/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/direct-explicit/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/direct-explicit/loopback-only",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/direct-ambient/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/direct-ambient/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/direct-ambient/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/direct-ambient/loopback-only",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/native-env-flags/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/native-env-flags/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/native-env-flags/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/native-env-flags/provider-env-reaches-cli-and-stops-stray-egress",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/gateway-explicit/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/gateway-explicit/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/gateway-explicit/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/gateway-explicit/gateway-chosen-over-direct",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/gateway-ambient/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/gateway-ambient/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/gateway-ambient/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/gateway-ambient/gateway-chosen-from-host-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-env/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-env/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-env/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-env/login-pinned-to-hosted-endpoint",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-off/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-off/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-off/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-off/host-store-not-read",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-keychain/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-keychain/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-keychain/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-keychain/keychain-lookup-stubbed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-refresh/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-refresh/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-refresh/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-refresh/refresh-posted-from-host",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-refresh/writeback-to-host-store",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-host-store-refresh/refresh-callback",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-refresh-revoked/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-refresh-revoked/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-refresh-revoked/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/login-refresh-revoked/fails-closed-no-writeback",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/no-request-transformations/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/no-request-transformations/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/no-request-transformations/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/no-request-transformations/refused",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/trust-harness-settings/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/trust-harness-settings/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/trust-harness-settings/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/trust-harness-settings/refused",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/stdio-mcp/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/stdio-mcp/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/stdio-mcp/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/stdio-mcp/refused",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/mcp-http/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/mcp-http/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/mcp-http/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/mcp-http/registered",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/mcp-http/invoked",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/hooks-workdir/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/hooks-workdir/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/hooks-workdir/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/claude-code/hooks-workdir/project-hooks-not-run",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/direct-explicit/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/direct-explicit/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/direct-explicit/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/direct-explicit/loopback-only",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/direct-ambient/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/direct-ambient/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/direct-ambient/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/direct-ambient/loopback-only",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/native-env-flags/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/native-env-flags/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/native-env-flags/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/native-env-flags/provider-env-reaches-cli-and-stops-stray-egress",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/gateway-explicit/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/gateway-explicit/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/gateway-explicit/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/gateway-explicit/gateway-chosen-over-direct",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/gateway-ambient/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/gateway-ambient/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/gateway-ambient/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/gateway-ambient/gateway-chosen-from-host-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-env/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-env/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-env/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-env/login-pinned-to-hosted-endpoint",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-off/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-off/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-off/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-off/host-store-not-read",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-keychain/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-keychain/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-keychain/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-keychain/keychain-lookup-stubbed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-refresh/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-refresh/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-refresh/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-refresh/refresh-posted-from-host",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-refresh/writeback-to-host-store",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-host-store-refresh/refresh-callback",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-refresh-revoked/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-refresh-revoked/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-refresh-revoked/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/login-refresh-revoked/fails-closed-no-writeback",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/no-request-transformations/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/no-request-transformations/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/no-request-transformations/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/no-request-transformations/refused",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/trust-harness-settings/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/trust-harness-settings/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/trust-harness-settings/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/trust-harness-settings/refused",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/stdio-mcp/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/stdio-mcp/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/stdio-mcp/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/stdio-mcp/refused",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/mcp-http/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/mcp-http/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/mcp-http/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/mcp-http/registered",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/mcp-http/invoked",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/hooks-workdir/child-ok",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/hooks-workdir/no-synthetic-credential-in-sandbox-env",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/hooks-workdir/case-root-removed",
+   "ok": true
+  },
+  {
+   "id": "auth/codex/hooks-workdir/project-hooks-not-run",
+   "ok": true
+  }
+ ],
+ "failed": []
+}
