@@ -8,4 +8,13 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">false</item>
     </style>
+
+    <!-- The "Update available" prompt (mt#5465): an ordinary opaque screen on the
+         Cockpit background, with the same dark system bars. -->
+    <style name="Theme.Cockpit.Update" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cockpit_background</item>
+        <item name="android:statusBarColor">@color/cockpit_background</item>
+        <item name="android:navigationBarColor">@color/cockpit_background</item>
+        <item name="android:colorAccent">@color/update_accent</item>
+    </style>
 </resources>
