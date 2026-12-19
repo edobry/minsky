@@ -16,10 +16,16 @@ evidence a development run needs: the pinned suite and task hashes, a current
 `supported` preflight record, the harness report and, where the task runs
 TypeScript hooks, the development-mode report and the hook controls. Blockers are
 listed per task and nothing launches. `--execute` launches only when every check
-passes, runs the jobs one after another so the provider never exceeds its cap,
-and re-checks the evidence before each job.
+passes, runs the jobs one after another, and re-checks the evidence before each job.
+
+Each job reserves its Docker memory and provider sessions in this Docker daemon's
+ledger before Harbor starts (agent/capacity.py, mt#5469), so it can run beside
+another matrix job, ./dev-pilot or a task preflight when the budget and the
+per-provider cap hold all of them, and waits up to --wait-s or refuses otherwise.
+A reservation is sized under the admission lock and only ever lowers the job's
+planned concurrency; a job's config never changes once Harbor has it.
 """
-import argparse, asyncio, datetime, json, os, subprocess as sp, sys, uuid
+import argparse, asyncio, datetime, json, os, subprocess as sp, sys, time, uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -99,12 +105,14 @@ def trial_memory(tasks, dev):
                for t in tasks)
 
 
-def memory_plan(name, tasks, dev, requested, memory):
-    """(effective concurrency, report, blocker or None) for one job against Docker's memory as observed now."""
+def memory_plan(name, tasks, dev, requested, memory, providers=()):
+    """(effective concurrency, report, blocker or None) for one job against Docker's memory as observed now.
+
+    MEMORY returns a capacity.View (Docker and live reservations) or a bare Snapshot."""
     from agent import capacity
     try:
         demand = trial_memory(tasks, dev)
-        effective, report = capacity.plan(requested, CAP, demand, memory())
+        effective, report = capacity.plan(requested, CAP, demand, memory(), providers=providers)
     except Exception as e:  # Docker down, unreadable task.toml, unknown repository: refuse, never guess
         return 0, {'effective': 0, 'error': str(e)[:300]}, f'{name}: Docker memory could not be assessed: {str(e)[:300]}'
     why = capacity.refusal(report)
@@ -118,8 +126,8 @@ def run(args, **kw):
         return sp.CompletedProcess(args, 127, '', str(e))
 
 
-def preflight(provider, env=os.environ, home=Path.home()):
-    """Refuse API-key auth, paid overage or credits, and a second running job."""
+def preflight(provider, env=os.environ, home=Path.home(), unmanaged=None):
+    """Refuse API-key auth, paid overage or credits, and a Harbor job running outside any reservation."""
     problems = [f'{v} is set; only subscription auth may run' for v in API_KEY_VARS if env.get(v)]
     if provider == 'claude':
         p = run(['claude', 'auth', 'status'])
@@ -144,9 +152,17 @@ def preflight(provider, env=os.environ, home=Path.home()):
         if mode != 'chatgpt':
             problems.append(f'codex auth_mode is {mode!r}, not chatgpt')
         # Paid credits are only visible in a session's rate-limit meter; the client refuses them per trial.
-    running = run(['pgrep', '-f', 'harbor run'])
-    if running.stdout.split():
-        problems.append(f'another Harbor job is running ({len(running.stdout.split())} process(es)); sessions would exceed the cap')
+    # Jobs under a live reservation have counted their sessions (mt#5469); ./screen, ./live, a hand-run job or a
+    # launcher from before mt#5469 has not, so this job's sessions could exceed the cap beside it.
+    from agent import capacity
+    try:
+        others = (unmanaged or capacity.unmanaged_harbor)()
+    except (capacity.CapacityError, OSError, sp.SubprocessError) as e:
+        problems.append(f'running Harbor jobs could not be checked: {str(e)[:200]}')
+    else:
+        if others:
+            problems.append(f'{len(others)} Harbor process(es) run outside any capacity reservation; '
+                            'sessions would exceed the cap')
     return problems
 
 
@@ -255,8 +271,10 @@ def launch_env(frozen, dev):
     return env
 
 
-def harbor(path, job, env):
-    return sp.call(['caffeinate', '-i', 'uv', 'run', '--locked', 'harbor', 'run', '-c', str(path), '--job-name', job], env=env)
+def harbor(path, job, env, pass_fds=()):
+    # PASS_FDS: the job's reservation locks (agent.capacity.inherited_fds), held by Harbor until it exits.
+    return sp.call(['caffeinate', '-i', 'uv', 'run', '--locked', 'harbor', 'run', '-c', str(path), '--job-name', job],
+                   env=env, pass_fds=pass_fds)
 
 
 def finished(job, expected, jobs_dir=None):
@@ -278,7 +296,7 @@ def docker_memory():
 
 
 def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_dir=None, out=None, memory=docker_memory,
-         host_lock=None):
+         ledger=None, sleep=time.sleep):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--provider', choices=sorted(PROVIDERS), required=True)
     ap.add_argument('--models', nargs='+', required=True)
@@ -291,6 +309,8 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
                     help='run without the development container (the original source-only setup)')
     ap.add_argument('--offline-client', action='store_true',
                     help='verification only: agent/offline.py replaces the model client; no model is called')
+    ap.add_argument('--wait-s', type=float, default=0,
+                    help='seconds each job may wait for Docker memory or provider sessions held by other launchers')
     ap.add_argument('--execute', action='store_true', help='launch the jobs (default: dry run)')
     a = ap.parse_args(argv)
     bad = [e for e in a.efforts if e not in EFFORTS[a.provider]]
@@ -314,9 +334,22 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     out.mkdir(parents=True, exist_ok=True)
     jobs, problems = [], []
     groups = split(tasks, compose)
+    from agent import capacity
+    held = {}
+    def ledger_():
+        held.setdefault('ledger', ledger or capacity.Ledger.default())  # reads the Docker daemon id
+        return held['ledger']
+    # The dry run plans beside whatever other launchers have reserved now; --execute re-sizes under the lock.
+    view = lambda: capacity.observe_view(ledger_(), observe=lambda **k: memory())
     for i, (overlays, group) in enumerate(groups):
         name = job if len(groups) == 1 else f'{job}-{i+1}'
-        effective, mem, refused = memory_plan(name, group, dev, a.concurrency, memory)
+        effective, mem, refused = memory_plan(name, group, dev, a.concurrency, view, providers=(a.provider,))
+        if refused and a.execute and a.wait_s > 0 and 'error' not in mem and \
+                mem['docker_total_mib'] - capacity.HEADROOM_MB >= mem['trial_demand_mib']:
+            # Only other launchers' reservations or containers are in the way, and a trial fits this Docker VM:
+            # the job's timed reservation waits for them (--wait-s) and sizes it then, never above this ceiling.
+            effective, refused = min(a.concurrency, CAP), None
+            mem['waits_for_capacity'] = capacity.refusal(mem)
         if refused:
             blockers['global'].append(refused)
         # A refused job still has its trial plan checked, at a placeholder concurrency of 1 that Harbor's schema
@@ -344,8 +377,9 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
         dimensions=dict(tasks=len(tasks), models=a.models, efforts=a.efforts, arms=list(ARMS), repeats=a.repeats),
         planned_trials=planned, harbor_trials=sum(j['harbor_trials'] for j in jobs),
         jobs=[{k: v for k, v in j.items() if k != 'path'} for j in jobs],
-        # The jobs run one after another, so the provider's combined concurrency is the largest single job's.
-        # per_provider is what was requested; each job's n_concurrent_trials is what Docker memory allows (mt#5445).
+        # This matrix's jobs run one after another, so its combined concurrency is the largest single job's; other
+        # launchers' sessions are reserved beside it, under the same per-provider cap (mt#5469). per_provider is
+        # what was requested; each job's n_concurrent_trials is what Docker memory and the cap allow now.
         concurrency=dict(per_provider=a.concurrency, cap=CAP, jobs_run='sequentially',
                          effective={j['job']: j['n_concurrent_trials'] for j in jobs},
                          combined=max(j['n_concurrent_trials'] for j in jobs)),
@@ -359,39 +393,48 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     # and trials in later jobs must match it, so nothing fingerprinted can change between split jobs.
     frozen = out / f'{job}.frozen'
     frozen.mkdir()
-    from agent import capacity
-    # mt#5445: hold this Docker host for every job, so no other launcher plans against the same memory and a
-    # development container outside these trials (a preflight) waits instead of joining mid-job.
     try:
-        with (host_lock or capacity.launch_lock)():
-            return run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription)
-    except capacity.CapacityError as e:
+        return run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription, out, ledger_(),
+                        sleep)
+    except capacity.CapacityError as e:  # the ledger itself could not be located (Docker down)
         print(json.dumps(dict(refused=dict(global_=[str(e)])), indent=2), file=sys.stderr)
         return 1
 
 
-def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription):
-    """Launch each job in turn; refuse a job whose evidence or Docker memory no longer holds."""
+def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription, out, ledger, sleep=time.sleep):
+    """Launch each job in turn under its own reservation; refuse a job whose evidence or capacity no longer holds."""
+    from agent import capacity
     for j in jobs:
+        group = [t for t in tasks if task_name(t) in j['tasks']]
         # Evidence can age past its 24-hour limit while an earlier job runs; check again before each one.
-        again, _ = assess([t for t in tasks if task_name(t) in j['tasks']], a.provider, evidence, dev)
+        again, _ = assess(group, a.provider, evidence, dev)
         again['global'] += subscription(a.provider)
-        # Docker memory can change while an earlier job runs: re-plan, and only ever lower this job's concurrency.
-        effective, mem, refused = memory_plan(j['job'], [t for t in tasks if task_name(t) in j['tasks']], dev,
-                                              j['n_concurrent_trials'], memory)
-        if refused:
-            again['global'].append(refused)
-        elif effective < j['n_concurrent_trials']:
-            cfg = json.loads(j['path'].read_text())
-            cfg['n_concurrent_trials'] = effective
-            for agent in cfg['agents']:
-                agent['n_concurrent'] = effective
-            j['path'].write_text(json.dumps(cfg, indent=2))
-            print(json.dumps(dict(job=j['job'], concurrency_lowered_to=effective, memory=mem)), file=sys.stderr)
         if blocked(again):
             print(json.dumps(dict(job=j['job'], refused=again), indent=2), file=sys.stderr)
             return 1
-        rc = launch(j['path'], j['job'], launch_env(frozen, dev))
+        planned = j['n_concurrent_trials']
+        def size(view, group=group, planned=planned):
+            # Docker memory and other launchers change while an earlier job runs: only ever lower this job.
+            demand = trial_memory(group, dev)
+            n, report = capacity.plan(planned, CAP, demand, view, providers=(a.provider,))
+            return (n * demand if n else None), {a.provider: n}, report
+        try:
+            with capacity.reserve(size, 'matrix', j['job'], job_dir=(jobs_dir or REPO/'jobs')/j['job'], ledger=ledger,
+                                  wait_s=a.wait_s, observe=lambda **k: memory(), sleep=sleep) as res:
+                effective = res.report['effective']
+                if effective < planned:
+                    cfg = json.loads(j['path'].read_text())
+                    cfg['n_concurrent_trials'] = effective
+                    for agent in cfg['agents']:
+                        agent['n_concurrent'] = effective
+                    j['path'].write_text(json.dumps(cfg, indent=2))
+                    print(json.dumps(dict(job=j['job'], concurrency_lowered_to=effective, memory=res.report)),
+                          file=sys.stderr)
+                rc = launch(j['path'], j['job'], launch_env(frozen, dev), pass_fds=capacity.inherited_fds(res))
+            capacity.write_record(out/f"{j['job']}.capacity.json", res, harbor_exit=rc)
+        except capacity.CapacityError as e:
+            print(json.dumps(dict(job=j['job'], refused=dict(global_=[str(e)])), indent=2), file=sys.stderr)
+            return 1
         why = f'harbor exited {rc}' if rc else finished(j['job'], j['planned_trials'], jobs_dir)
         if why:
             print(f"{j['job']}: {why}; later jobs not started", file=sys.stderr)
