@@ -451,12 +451,29 @@ describe("probeGitLogPathHistory (mt#4422)", () => {
 describe("renderGitCount (mt#5440)", () => {
   const SHELL_PAYLOAD = "5;touch INJECTED";
 
-  test("a positive whole number is rendered as its digits", () => {
+  /** What the shell leaves alone: the only characters the text of a number can hold. */
+  const SHELL_INERT = /^[0-9A-Za-z.+-]+$/;
+
+  test("a number is rendered exactly as String() renders it, as before", () => {
     expect(renderGitCount(7, DEFAULT_GIT_LIMIT)).toBe("7");
-    expect(renderGitCount("12", DEFAULT_GIT_LIMIT)).toBe("12");
+    expect(renderGitCount(-3, DEFAULT_GIT_LIMIT)).toBe("-3");
+    expect(renderGitCount(1.5, DEFAULT_GIT_LIMIT)).toBe("1.5");
   });
 
-  test("anything else becomes the fallback, so the result is always digits only", () => {
+  // Review round 2: an explicit zero is a real request for no commits. It must
+  // not be mistaken for an omitted limit and replaced by the default.
+  test("an explicit zero stays zero; only an omitted limit takes the default", () => {
+    expect(renderGitCount(0, DEFAULT_GIT_LIMIT)).toBe("0");
+    expect(renderGitCount("0", DEFAULT_GIT_LIMIT)).toBe("0");
+    expect(renderGitCount(undefined, DEFAULT_GIT_LIMIT)).toBe(String(DEFAULT_GIT_LIMIT));
+  });
+
+  test("a string of digits alone is accepted as that number", () => {
+    expect(renderGitCount("12", DEFAULT_GIT_LIMIT)).toBe("12");
+    expect(renderGitCount("007", DEFAULT_GIT_LIMIT)).toBe("7");
+  });
+
+  test("anything that is not a number or a digit string becomes the fallback", () => {
     const fallback = String(DEFAULT_GIT_LIMIT);
     const notCounts: unknown[] = [
       SHELL_PAYLOAD,
@@ -464,21 +481,41 @@ describe("renderGitCount (mt#5440)", () => {
       "--output=INJECTED",
       "",
       "abc",
-      0,
-      -3,
-      1.5,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
+      "1.5",
+      "-3",
+      "1e3",
       null,
       undefined,
       {},
       ["9"],
+      true,
     ];
 
     for (const value of notCounts) {
-      const rendered = renderGitCount(value, DEFAULT_GIT_LIMIT);
-      expect(rendered).toBe(fallback);
-      expect(rendered).toMatch(/^[0-9]+$/);
+      expect(renderGitCount(value, DEFAULT_GIT_LIMIT)).toBe(fallback);
+    }
+  });
+
+  test("whatever goes in, nothing the shell interprets comes out", () => {
+    const anything: unknown[] = [
+      SHELL_PAYLOAD,
+      "`touch INJECTED`",
+      "a b",
+      "a|b",
+      0,
+      -3,
+      1.5,
+      1e21,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      null,
+      undefined,
+      {},
+    ];
+
+    for (const value of anything) {
+      expect(renderGitCount(value, DEFAULT_GIT_LIMIT)).toMatch(SHELL_INERT);
     }
   });
 
@@ -504,6 +541,23 @@ describe("renderGitCount (mt#5440)", () => {
 
     expect(cmd).toContain(`-n ${DEFAULT_GIT_LIMIT}`);
     expect(cmd).not.toContain("INJECTED");
+  });
+
+  // Review round 2, at the builders: explicit zero versus omitted.
+  test("git.log and git.search: limit 0 asks git for zero commits, an omitted limit for the default", () => {
+    const repo = "/tmp/work";
+
+    expect(buildGitLogArgs({ repo, limit: 0 }).join(" ")).toContain("-n 0");
+    expect(buildGitLogArgs({ repo }).join(" ")).toContain(`-n ${DEFAULT_GIT_LIMIT}`);
+
+    for (const type of ["commits", "diff"] as const) {
+      expect(buildGitSearchArgs({ repo, pattern: "foo", type, limit: 0 }).join(" ")).toContain(
+        "-n 0 "
+      );
+      expect(buildGitSearchArgs({ repo, pattern: "foo", type }).join(" ")).toContain(
+        `-n ${DEFAULT_GIT_LIMIT} `
+      );
+    }
   });
 
   test("a numeric limit is still honored", () => {

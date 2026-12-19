@@ -666,27 +666,34 @@ export function assertNoOptionLikeRevision(
 export const DEFAULT_GIT_LIMIT = 20;
 
 /**
- * Render a count (a commit limit) for the command line as DIGITS ONLY.
+ * Render a count (a commit limit) for the command line so that it cannot carry
+ * caller text into the shell.
  *
  * The parameter schema makes this a number on the normal path. A caller that
  * reaches a builder or `execute` without the schema can pass anything, and
- * `String(value)` would then put caller text into the shell command unquoted.
- * Only a positive whole number, or a string made of digits alone, is accepted.
- * Anything else becomes the fallback, so the result can only ever be a run of
- * digits and needs no quoting.
+ * `String(value)` would then put that text into the shell command unquoted.
+ *
+ * - A NUMBER is rendered exactly as before this function existed, with
+ *   `String(value)`. That is every value the schema accepts, so nothing a
+ *   schema-valid call does has changed: an explicit `0` is still `-n 0` (no
+ *   commits), and a negative or fractional limit still reaches git as written.
+ *   The text of a number holds only digits, `.`, `-`, `+`, `e`, or the words
+ *   `NaN` and `Infinity`, none of which the shell interprets.
+ * - A string made of digits alone is accepted as that number.
+ * - Anything else (other text, `null`, an object) becomes the fallback.
+ *
+ * Only an OMITTED limit is meant to select the default, so callers pass
+ * `undefined` through here too and get the fallback.
  *
  * Pure and exported so that is asserted directly (mt#5440).
  */
 export function renderGitCount(value: unknown, fallback: number): string {
-  let numeric: number | undefined;
-  if (typeof value === "number") {
-    numeric = value;
-  } else if (typeof value === "string" && /^[0-9]+$/.test(value)) {
-    numeric = Number(value);
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string" && /^[0-9]+$/.test(value)) {
+    const numeric = Number(value);
+    if (Number.isSafeInteger(numeric)) return String(numeric);
   }
-  return numeric !== undefined && Number.isSafeInteger(numeric) && numeric > 0
-    ? String(numeric)
-    : String(fallback);
+  return String(fallback);
 }
 
 /**
