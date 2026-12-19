@@ -50,6 +50,7 @@ HEADROOM_MB = 1024
 # Concurrent sessions per provider subscription, across every reservation on this daemon.
 PROVIDER_CAP = 4
 RESERVATION_LABEL = 'minsky.reservation'
+READ_S = 60  # seconds a reservation attempt may spend reading Docker, whatever is left of its wait
 # The task container's limit while its client works. Nothing runs in it then: the adapter's git archive
 # finishes before, and patch application and grading start after, the limit is restored.
 TASK_CEILING_MB = 1024
@@ -578,7 +579,8 @@ def _grant(ledger, size, kind, label, job_dir, observe, deadline, clock, wait_s)
         host.close()
         return None, 'a launcher from before mt#5469 holds this Docker host exclusively and planned its memory alone'
     try:
-        view = View(observe(deadline=deadline, clock=clock), ledger.read())
+        # The read gets its own bound: a one-attempt reservation's wait deadline is already now.
+        view = View(observe(deadline=max(deadline, clock() + READ_S), clock=clock), ledger.read())
         mb, slots, report = size(view)
     except (CapacityError, sp.SubprocessError) as e:  # e.g. a container exited mid-read
         host.close()
@@ -600,7 +602,17 @@ def _grant(ledger, size, kind, label, job_dir, observe, deadline, clock, wait_s)
     ledger.log('acquire', rec)
     res = Reservation(id=rid, kind=kind, label=label, mb=float(mb), slots=dict(slots), report=report, started=started,
                       concurrent=[{k: r.get(k) for k in _BRIEF} for r in view.reservations.values()])
+    res._fds = (handle.fileno(), host.fileno())
     return (res, handle, host), None
+
+
+def inherited_fds(res):
+    """Descriptors to pass to the job a reservation launches (subprocess pass_fds).
+
+    Both locks belong to the open file, so a job that inherits them keeps the reservation, and the shared
+    launch lock, live until the job itself exits, even if the process that reserved dies first. Without
+    them an orphaned Harbor job would run on while the next reader reaped its reservation."""
+    return tuple(getattr(res, '_fds', ()))
 
 
 def _overlapping(ledger, res):
@@ -765,13 +777,15 @@ def unmanaged_harbor(ledger=None, processes=_harbor_processes):
     return sorted(p for p in pids if not managed(p))
 
 
-def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None):
+def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None, processes=_harbor_processes):
     """`python -m agent.capacity hold --task TASK [--requested N] [--wait-s S] -- CMD...` (./dev-pilot).
 
     Reserve Docker memory and both providers' sessions for one development job of TASK, then run CMD under the
     reservation with HARBOR_LAUNCH_LOCKED=1, HARBOR_CAPACITY_N (the concurrency reserved) and HARBOR_JOB_NAME
-    (the job, whose directory the reservation's containers are found by). Exits 1 without running CMD if not
-    even one trial fits."""
+    (the job, whose directory the reservation's containers are found by). CMD inherits the reservation's locks,
+    so the reservation lasts as long as CMD does. Exits 1 without running CMD if not even one trial fits, or if
+    a Harbor job runs outside any reservation (./screen, ./live, a hand run): its sessions are in no ledger,
+    so this job could exceed a provider's cap beside it."""
     import argparse, sys
     ap = argparse.ArgumentParser(prog='python -m agent.capacity hold')
     ap.add_argument('--task', required=True)
@@ -791,6 +805,13 @@ def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None):
                 demand = trial_demand(profiles.task_dev_memory_mb(task), profiles.task_memory_mb(task))
             except Exception as e:  # unknown repository, missing task.toml: refuse, never guess
                 raise CapacityError(f'Cannot size task {task}: {str(e)[:300]}') from e
+        try:
+            others = unmanaged_harbor(ledger, processes=processes)
+        except (OSError, sp.SubprocessError) as e:
+            raise CapacityError(f'Running Harbor jobs could not be checked: {str(e)[:200]}') from e
+        if others:
+            raise CapacityError(f'{len(others)} Harbor process(es) run outside any capacity reservation '
+                                f'(pids {others[:5]}); their provider sessions are not counted')
         job = f"dev-{datetime.datetime.now(datetime.UTC):%Y%m%dT%H%M%SZ}-{os.getpid()}"
         def size(view):
             n, report = plan(a.requested, PROVIDER_CAP, demand, view, providers=DEV_PILOT_PROVIDERS)
@@ -799,7 +820,7 @@ def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None):
                      observe=observe) as res:
             print('Docker memory plan: ' + json.dumps(res.report), file=sys.stderr)
             rc = run(cmd, env={**os.environ, 'HARBOR_LAUNCH_LOCKED': '1', 'HARBOR_CAPACITY_N': str(res.report['effective']),
-                               'HARBOR_JOB_NAME': job}).returncode
+                               'HARBOR_JOB_NAME': job}, pass_fds=inherited_fds(res)).returncode
         write_record(Path(a.jobs_dir)/f'{job}.capacity.json', res)
         return rc
     except CapacityError as e:

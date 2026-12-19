@@ -286,7 +286,10 @@ def run_controls(profile:Profile, run=sp.run, lock=None):
     (ROOT/'jobs').mkdir(exist_ok=True)
     cfg = controls_config(profile, ROOT/'jobs'/f'{job}.yaml')   # holds machine paths; jobs/ is not committed
     with (lock or (lambda: controls_reservation(profile, job)))() as reservation:
-        p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
+        # Harbor inherits the reservation's locks, so an orphaned controls job keeps its memory reserved.
+        fds = capacity.inherited_fds(reservation) if isinstance(reservation, capacity.Reservation) else ()
+        p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200,
+                **({'pass_fds': fds} if fds else {}))
     if isinstance(reservation, capacity.Reservation):   # beside the job, in uncommitted jobs/, never in the record
         capacity.write_record(ROOT/'jobs'/f'{job}.capacity.json', reservation, harbor_exit=p.returncode)
     (ROOT/'jobs'/f'{job}.log').write_bytes(p.stdout)

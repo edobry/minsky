@@ -25,7 +25,7 @@ per-provider cap hold all of them, and waits up to --wait-s or refuses otherwise
 A reservation is sized under the admission lock and only ever lowers the job's
 planned concurrency; a job's config never changes once Harbor has it.
 """
-import argparse, asyncio, datetime, json, os, subprocess as sp, sys, uuid
+import argparse, asyncio, datetime, json, os, subprocess as sp, sys, time, uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -271,8 +271,10 @@ def launch_env(frozen, dev):
     return env
 
 
-def harbor(path, job, env):
-    return sp.call(['caffeinate', '-i', 'uv', 'run', '--locked', 'harbor', 'run', '-c', str(path), '--job-name', job], env=env)
+def harbor(path, job, env, pass_fds=()):
+    # PASS_FDS: the job's reservation locks (agent.capacity.inherited_fds), held by Harbor until it exits.
+    return sp.call(['caffeinate', '-i', 'uv', 'run', '--locked', 'harbor', 'run', '-c', str(path), '--job-name', job],
+                   env=env, pass_fds=pass_fds)
 
 
 def finished(job, expected, jobs_dir=None):
@@ -294,7 +296,7 @@ def docker_memory():
 
 
 def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_dir=None, out=None, memory=docker_memory,
-         ledger=None):
+         ledger=None, sleep=time.sleep):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--provider', choices=sorted(PROVIDERS), required=True)
     ap.add_argument('--models', nargs='+', required=True)
@@ -342,6 +344,12 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     for i, (overlays, group) in enumerate(groups):
         name = job if len(groups) == 1 else f'{job}-{i+1}'
         effective, mem, refused = memory_plan(name, group, dev, a.concurrency, view, providers=(a.provider,))
+        if refused and a.execute and a.wait_s > 0 and 'error' not in mem and \
+                mem['docker_total_mib'] - capacity.HEADROOM_MB >= mem['trial_demand_mib']:
+            # Only other launchers' reservations or containers are in the way, and a trial fits this Docker VM:
+            # the job's timed reservation waits for them (--wait-s) and sizes it then, never above this ceiling.
+            effective, refused = min(a.concurrency, CAP), None
+            mem['waits_for_capacity'] = capacity.refusal(mem)
         if refused:
             blockers['global'].append(refused)
         # A refused job still has its trial plan checked, at a placeholder concurrency of 1 that Harbor's schema
@@ -386,13 +394,14 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     frozen = out / f'{job}.frozen'
     frozen.mkdir()
     try:
-        return run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription, out, ledger_())
+        return run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription, out, ledger_(),
+                        sleep)
     except capacity.CapacityError as e:  # the ledger itself could not be located (Docker down)
         print(json.dumps(dict(refused=dict(global_=[str(e)])), indent=2), file=sys.stderr)
         return 1
 
 
-def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription, out, ledger):
+def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, subscription, out, ledger, sleep=time.sleep):
     """Launch each job in turn under its own reservation; refuse a job whose evidence or capacity no longer holds."""
     from agent import capacity
     for j in jobs:
@@ -411,7 +420,7 @@ def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, su
             return (n * demand if n else None), {a.provider: n}, report
         try:
             with capacity.reserve(size, 'matrix', j['job'], job_dir=(jobs_dir or REPO/'jobs')/j['job'], ledger=ledger,
-                                  wait_s=a.wait_s, observe=lambda **k: memory()) as res:
+                                  wait_s=a.wait_s, observe=lambda **k: memory(), sleep=sleep) as res:
                 effective = res.report['effective']
                 if effective < planned:
                     cfg = json.loads(j['path'].read_text())
@@ -421,7 +430,7 @@ def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, su
                     j['path'].write_text(json.dumps(cfg, indent=2))
                     print(json.dumps(dict(job=j['job'], concurrency_lowered_to=effective, memory=res.report)),
                           file=sys.stderr)
-                rc = launch(j['path'], j['job'], launch_env(frozen, dev))
+                rc = launch(j['path'], j['job'], launch_env(frozen, dev), pass_fds=capacity.inherited_fds(res))
             capacity.write_record(out/f"{j['job']}.capacity.json", res, harbor_exit=rc)
         except capacity.CapacityError as e:
             print(json.dumps(dict(job=j['job'], refused=dict(global_=[str(e)])), indent=2), file=sys.stderr)

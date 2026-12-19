@@ -226,7 +226,11 @@ class LaunchLock(unittest.TestCase):
                  'and e["HARBOR_CAPACITY_N"] == "2" and e["HARBOR_JOB_NAME"].startswith("dev-") else 3)']
         roomy = lambda **k: Snapshot(total=MAC, others=700, reserved=0, containers=0)
         args = ['--task', 't', '--requested', '4', '--jobs-dir', str(jobs), '--', *probe]
-        self.assertEqual(capacity.hold(args, ledger=ledger, observe=roomy, demand=6144), 0)  # 14285 // 6144 = 2
+        idle = lambda: (set(), {})  # no Harbor process on this machine, as far as the test is concerned
+        self.assertEqual(capacity.hold(args, ledger=ledger, observe=roomy, demand=6144, processes=idle), 0)  # 2 fit
+        # R1: a Harbor job outside any reservation holds sessions no ledger counts, so hold refuses beside it.
+        self.assertEqual(capacity.hold(args, ledger=ledger, observe=roomy, demand=6144,
+                                       processes=lambda: ({4242}, {4242: 1})), 1)
         record = json.loads(next(jobs.glob('dev-*.capacity.json')).read_text())
         self.assertEqual((record['mb'], record['slots']), (2 * 6144, {'claude': 2, 'codex': 2}))
         self.assertEqual(list(ledger.reservations.iterdir()), [])  # released
@@ -234,7 +238,7 @@ class LaunchLock(unittest.TestCase):
         ran = jobs/'ran'
         touch = [sys.executable, '-c', f'open({str(ran)!r}, "w")']
         self.assertEqual(capacity.hold(['--task', 't', '--jobs-dir', str(jobs), '--', *touch], ledger=ledger,
-                                       observe=full, demand=6144), 1)
+                                       observe=full, demand=6144, processes=idle), 1)
         self.assertFalse(ran.exists())
 
     def test_locks_are_keyed_to_the_docker_daemon_not_the_checkout(self):
@@ -549,6 +553,51 @@ class Reservations(unittest.TestCase):
         self.assertEqual(list(self.ledger.reservations.glob('*.json')), [])
         self.assertIn('"event": "reaped"', self.ledger.activity.read_text())
         with self.reserve(9000):  # its memory is free again
+            pass
+
+    def test_a_one_attempt_reservation_reads_real_docker_within_its_own_deadline(self):
+        """R1: wait_s=0 must not hand snapshot() a deadline that has already passed."""
+        def docker(args, timeout=60):
+            self.assertGreater(timeout, 0)
+            return {'info': f'{MAC * 1024**2}\n', 'ps': ''}[args[1]]
+        real = functools.partial(capacity.snapshot, run=docker, ceilings={})
+        with self.reserve(6144, observe=real) as res:
+            self.assertEqual(res.report['free_mib'], MAC - HEADROOM_MB)
+        jobs = Path(tempfile.mkdtemp())
+        self.assertEqual(capacity.hold(['--task', 't', '--jobs-dir', str(jobs), '--', sys.executable, '-c', ''],
+                                       ledger=self.ledger, observe=real, demand=6144,
+                                       processes=lambda: (set(), {})), 0)
+
+    def test_a_job_that_outlives_its_owner_keeps_the_reservation(self):
+        """R1: the launched job inherits the locks, so the reservation is reaped only once the job itself exits."""
+        evals = Path(capacity.__file__).resolve().parent.parent
+        code = ('import os, subprocess, sys; from pathlib import Path; from agent import capacity as c\n'
+                'from agent.capacity import Snapshot\n'
+                f'l = c.Ledger(Path({str(self.ledger.root)!r}))\n'
+                'cm = c.reserve(c.fixed(9000), "matrix", "orphaned", ledger=l, observe=lambda **k: Snapshot(16009, 0, 0, 0))\n'
+                'res = cm.__enter__()\n'
+                'child = subprocess.Popen(["sleep", "60"], pass_fds=c.inherited_fds(res), start_new_session=True,\n'
+                '                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n'
+                'print(child.pid, flush=True); os._exit(9)\n')
+        out = subprocess.run([sys.executable, '-c', code], cwd=evals, capture_output=True, text=True, timeout=60)
+        child = int(out.stdout.split()[0])
+        try:
+            live = self.live()
+            self.assertEqual([r['label'] for r in live.values()], ['orphaned'])  # owner dead, job alive
+            with self.assertRaisesRegex(CapacityError, 'No Docker capacity'):
+                with self.reserve(9000):
+                    pass
+            self.assertTrue(capacity.job_running(self.ledger.launch) is False)
+        finally:
+            os.kill(child, 9)
+            for _ in range(100):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(self.live(), {})  # the job is gone: reaped
+        with self.reserve(9000):
             pass
 
     def test_an_unreadable_live_reservation_fails_closed(self):

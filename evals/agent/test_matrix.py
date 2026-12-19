@@ -59,8 +59,8 @@ class Launches:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, path, job, env):
-        self.calls.append(dict(config=json.loads(Path(path).read_text()), job=job, env=env))
+    def __call__(self, path, job, env, **kw):
+        self.calls.append(dict(config=json.loads(Path(path).read_text()), job=job, env=env, pass_fds=kw.get('pass_fds')))
         return 0
 
 
@@ -88,7 +88,7 @@ class Matrix(unittest.TestCase):
         self.jobs = self.fx.tmp/'jobs'
         self.ledger = _capacity.Ledger(self.fx.tmp/'ledger')  # never this machine's lock directory
 
-    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None, memory=None):
+    def main(self, provider, *extra, evidence=None, subscription=ok, launch=None, memory=None, sleep=None):
         out = io.StringIO()
         launch = launch or Launches()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -96,13 +96,13 @@ class Matrix(unittest.TestCase):
             rc = matrix.main(['--provider', provider, *PLAN, '--job-name', name, *extra],
                              evidence=evidence or self.fx.evidence(), launch=launch, subscription=subscription,
                              jobs_dir=self.jobs, out=self.fx.tmp/'matrix', memory=memory or memory_of(ROOMY),
-                             ledger=self.ledger)
+                             ledger=self.ledger, sleep=sleep or (lambda s: self.fail('waited without --wait-s')))
         return rc, json.loads(out.getvalue()), launch
 
     def finish(self, launch, planned):
         """Harbor's record of a finished job, as matrix.finished reads it."""
-        def run(path, job, env):
-            launch(path, job, env)
+        def run(path, job, env, **kw):
+            launch(path, job, env, **kw)
             (self.jobs/job).mkdir(parents=True)
             (self.jobs/job/'result.json').write_text(json.dumps(dict(finished_at=stamp(), n_total_trials=planned)))
             return 0
@@ -202,7 +202,7 @@ class Matrix(unittest.TestCase):
         def harness():
             return ['report is 25h old'] if state['expired'] else []
         fresh.harness = harness
-        def first(path, job, env):
+        def first(path, job, env, **kw):
             self.finish(launch, 24)(path, job, env)
             state['expired'] = True  # the evidence ages out while the first job runs
             return 0
@@ -345,6 +345,32 @@ class Matrix(unittest.TestCase):
             rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
         self.assertEqual(rc, 1)
         self.assertEqual(launch.calls, [])
+
+    def test_wait_s_lets_a_job_start_when_the_host_is_full_at_planning(self):
+        """R1: --execute --wait-s waits for another reservation to release instead of refusing at planning."""
+        launch = Launches()
+        blocker = contextlib.ExitStack()
+        blocker.enter_context(_capacity.reserve(_capacity.fixed(60000), 'matrix', 'other', ledger=self.ledger,
+                                                observe=lambda **k: ROOMY))
+        waited = []
+        def sleep(s):
+            waited.append(s)
+            blocker.close()  # the other job finishes while this one waits
+        rc, out, _ = self.main('claude', '--execute', '--wait-s', '60', launch=self.finish(launch, 24), sleep=sleep)
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual(len(waited), 1)
+        self.assertTrue(all('waits_for_capacity' in j['memory'] for j in out['jobs']))
+        self.assertEqual([c['config']['n_concurrent_trials'] for c in launch.calls], [4, 4])
+        self.assertTrue(all(len(c['pass_fds']) == 2 for c in launch.calls))  # Harbor holds the reservation
+        # Without --wait-s, a full host still refuses before any session.
+        blocker = contextlib.ExitStack()
+        blocker.enter_context(_capacity.reserve(_capacity.fixed(60000), 'matrix', 'other', ledger=self.ledger,
+                                                observe=lambda **k: ROOMY))
+        with blocker:
+            launch = Launches()
+            rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))
+            self.assertEqual(rc, 1)
+            self.assertEqual(launch.calls, [])
 
     def test_provider_sessions_reserved_elsewhere_lower_this_job(self):
         launch = Launches()
