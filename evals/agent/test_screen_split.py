@@ -120,6 +120,20 @@ class Check(Synthetic):
         m['excluded'] = m['excluded'][1:]
         self.assertTrue(any('do not cover the suite' in p for p in ss.check(m, m, self.names())))
 
+    def test_a_consistent_edit_to_the_frozen_manifest_fails_the_digest(self):
+        # Moving a pooled task to the exclusions and re-deriving the splits passes check() on its own; the digest
+        # pin is what rejects it.
+        m = json.loads((EVALS/'pilot/screen/split.json').read_text()) if SUITE else self.build()
+        moved = m['splits']['heldout'].pop()
+        m['excluded'].append(dict(task=moved['task'], reason='edited'))
+        m['splits'] = ss.assign([r for rows in m['splits'].values() for r in rows])
+        self.assertEqual(ss.overlap(m), [])
+        out = self.tmp/'edited.json'
+        out.write_text(json.dumps(m, indent=2) + '\n')
+        self.assertNotEqual(ss.digest(out.read_bytes()), ss.FROZEN_SHA256)
+        if SUITE:
+            self.assertEqual(ss.main(['--check', '--out', str(out)]), 1)
+
     def test_write_never_replaces_a_frozen_manifest(self):
         out = self.tmp/'split.json'
         out.write_text('{}')
@@ -131,6 +145,12 @@ class Check(Synthetic):
 class Committed(unittest.TestCase):
     def test_committed_manifest_matches_the_pinned_suite(self):
         self.assertEqual(ss.main(['--check']), 0)
+
+    def test_committed_manifest_is_the_pre_inference_one(self):
+        self.assertEqual(ss.digest((EVALS/'pilot/screen/split.json').read_bytes()), ss.FROZEN_SHA256)
+        frozen = ss.frozen_bytes()
+        if frozen is not None:
+            self.assertEqual(ss.digest(frozen), ss.FROZEN_SHA256)
 
     def test_committed_manifest_has_no_overlap_and_keeps_controls_out(self):
         m = json.loads((EVALS/'pilot/screen/split.json').read_text())

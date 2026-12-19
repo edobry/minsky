@@ -24,7 +24,7 @@ a task that fails its task preflight is recorded and replaced by the next one. C
 or the order after a result exists would make the held-out rate selection-dependent; `--check` keeps the
 committed manifest honest.
 """
-import argparse, collections, hashlib, json, sys
+import argparse, collections, hashlib, json, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -129,7 +129,8 @@ def assign(rows):
 def check(manifest, current=None, suite_tasks=None):
     """Problems with a committed MANIFEST, judged against what it froze rather than today's profile.
 
-    Eligibility (which tasks are in the pool) was decided by `agent.profile` as of FROZEN_PROFILE_COMMIT.
+    Eligibility (which tasks are in the pool) was decided by `agent.profile` as of FROZEN_COMMIT, and `main`
+    pins the manifest itself to FROZEN_SHA256 before calling this.
     A later change to the profile, such as widening the editable roots, must not rewrite which tasks were
     held out after results exist, so it is reported by `drift` and is not a problem here. What must hold:
     the seed and rule are unchanged, the suite commit is the pinned one, every suite task is either in the
@@ -165,9 +166,28 @@ def drift(manifest, current):
 RULE = dict(min_production_files=MIN_PRODUCTION_FILES, family_depth=FAMILY_DEPTH,
             order='sha256(seed|repository|family) for families, sha256(seed|task) within a split',
             replacement='a task failing task preflight is excluded and the next task in order is taken')
-# The commit whose `agent/profile.py` decided eligibility for the committed manifest. The screen ran from
-# a checkout pinned there; later profile changes are reported as drift, never applied to the frozen split.
-FROZEN_PROFILE_COMMIT = 'fb6d93599'
+# The pre-inference anchor. FROZEN_COMMIT first committed screen/split.json (2026-12-19T15:02Z; the first
+# screen trial started at 17:08Z), and FROZEN_SHA256 is the digest of those exact bytes. `--check` requires the
+# committed manifest to carry that digest, so no edit to the pool, exclusions or order can pass by re-deriving a
+# consistent split. Eligibility was decided by `agent/profile.py` at that commit; later profile changes are
+# reported as drift and never applied.
+FROZEN_COMMIT = '4ab9d08538f9729f49675e2032bfbba291933ec2'
+FROZEN_SHA256 = 'e20f3dd5500ca6e73a477eddaaa49ba1851cc8a2507cc6a8b5357bb9dcbd61db'
+SPLIT_PATH = 'evals/pilot/screen/split.json'
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def frozen_bytes():
+    """The manifest as committed at FROZEN_COMMIT, or None when git history is not available."""
+    try:
+        out = subprocess.run(['git', 'show', f'{FROZEN_COMMIT}:{SPLIT_PATH}'], cwd=EVALS, capture_output=True,
+                             timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout
 
 
 def _suite_commit():
@@ -213,7 +233,12 @@ def main(argv=None):
         if not out.is_file():
             print(f'{out} is missing', file=sys.stderr)
             return 1
-        committed = json.loads(out.read_text())
+        data = out.read_bytes()
+        if digest(data) != FROZEN_SHA256:
+            print(f'{out} is not the manifest frozen at {FROZEN_COMMIT[:9]} (sha256 {digest(data)[:12]}, '
+                  f'expected {FROZEN_SHA256[:12]})', file=sys.stderr)
+            return 1
+        committed = json.loads(data)
         from agent import profile
         suite = Path(profile.SUITE)
         problems = check(committed, manifest, [d.name for d in suite.iterdir() if d.is_dir()])
@@ -222,7 +247,7 @@ def main(argv=None):
             return 1
         added, removed = drift(committed, manifest)
         if added or removed:
-            print(f'note: eligibility frozen at {FROZEN_PROFILE_COMMIT}; under the current profile '
+            print(f'note: eligibility frozen at {FROZEN_COMMIT[:9]}; under the current profile '
                   f'{len(added)} more and {len(removed)} fewer tasks would be eligible (not applied)', file=sys.stderr)
         return 0
     if a.write:

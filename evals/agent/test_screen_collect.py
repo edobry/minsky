@@ -18,16 +18,16 @@ class Collect(unittest.TestCase):
         self.split.write_text(json.dumps(dict(splits=dict(discovery=[dict(task=TASK)], heldout=[dict(task=HELD)]))))
 
     def trial(self, job, name, task=TASK, reward='1', required=9, passed=9, outcome='completed', exc=None,
-              patch='diff', metrics=True, model='gpt-6-luna', usd=0.01):
+              patch='diff', metrics=True, model='gpt-6-luna', usd=0.01, arm='stock', adapter='LunaStock'):
         d = self.tmp/'jobs'/job/name
         (d/'agent').mkdir(parents=True)
         (d/'verifier').mkdir()
-        (d/'config.json').write_text('{}')
+        (d/'config.json').write_text(json.dumps(dict(agent=dict(import_path=f'agent.adapter:{adapter}'))))
         (d/'result.json').write_text(json.dumps(dict(task_name=f'swebench-pro/{task}', exception_info=exc,
                                                      started_at='2026-12-19T10:00:00Z', finished_at='2026-12-19T10:05:00Z')))
         if metrics:
             (d/'agent/session.metrics').write_text(json.dumps(dict(
-                provider='codex', model=model, model_requested=model, models_observed=[model], effort_requested='low',
+                arm=arm, provider='codex', model=model, model_requested=model, models_observed=[model], effort_requested='low',
                 effort_observed='low', outcome=outcome, seconds=100, tokens=1000, input=800, cache_read=600, output=200,
                 usage={}, usd=usd, usd_source='x', subscription_only=True, actual_spend_usd=0)))
         if reward is not None:
@@ -43,7 +43,8 @@ class Collect(unittest.TestCase):
         self.trial('dev-screen-a-1', 'solved')
         self.trial('dev-screen-a-1', 'failed', reward='0', passed=7)
         self.trial('dev-screen-a-2', 'nopatch', reward='0', passed=5, patch=None)
-        self.trial('dev-screen-a-2', 'exception', exc=dict(exception_type='AgentTimeoutError', exception_message='timed out'))
+        self.trial('dev-screen-a-2', 'exception',
+                   exc=dict(exception_type='AgentTimeoutError', exception_message='/Users/someone/private/path: boom'))
         self.trial('dev-screen-a-2', 'invalid', outcome='harness_invalid')
         self.trial('dev-screen-a-2', 'ungraded', reward=None)
         self.trial('dev-screen-a-2', 'heldout', task=HELD, reward='0', passed=1)
@@ -55,7 +56,7 @@ class Collect(unittest.TestCase):
                               exception=('infra', False), invalid=('infra', False), ungraded=('infra', False),
                               heldout=('scored', False)))
         self.assertEqual(rows['nopatch']['reason'], 'no_patch')
-        self.assertIn('AgentTimeoutError', rows['exception']['reason'])
+        self.assertEqual(rows['exception']['reason'], 'harbor exception: AgentTimeoutError')
         self.assertEqual(rows['heldout']['split'], 'heldout')
         s = sc.summarize(list(rows.values()))['split']
         self.assertEqual((s['discovery']['scored'], s['discovery']['solved'], s['discovery']['infra']), (3, 1, 3))
@@ -66,6 +67,39 @@ class Collect(unittest.TestCase):
         row = self.collect('dev-screen-b')['astra']
         self.assertEqual(row['usd_source'], 'screen_collect-astra-list-price')
         self.assertAlmostEqual(row['usd'], (200*8 + 600*0.4 + 200*40)/1e6)
+
+    def test_a_missing_job_is_an_error_not_a_smaller_denominator(self):
+        self.trial('dev-screen-c', 'one')
+        with self.assertRaises(sc.CollectError):
+            self.collect('dev-screen-c', 'dev-screen-absent')
+        out = self.tmp/'out.csv'
+        self.assertEqual(sc.main(['--jobs-dir', str(self.tmp/'jobs'), '--job', 'dev-screen-c', '--job', 'dev-screen-absent',
+                                  '--split-file', str(self.split), '--out', str(out)]), 1)
+        self.assertFalse(out.exists())
+
+    def test_a_job_named_twice_or_by_parent_and_child_is_counted_once(self):
+        self.trial('dev-screen-d-1', 'one')
+        self.trial('dev-screen-d-2', 'two')
+        rows = sc.collect(self.tmp/'jobs', ['dev-screen-d', 'dev-screen-d-1', 'dev-screen-d'], self.split)
+        self.assertEqual(sorted(r['trial'] for r in rows), ['one', 'two'])
+
+    def test_a_paired_matrix_job_is_refused(self):
+        self.trial('dev-matrix-e', 'stock')
+        self.trial('dev-matrix-e', 'treatment', arm='minsky', adapter='LunaMinsky')
+        with self.assertRaisesRegex(sc.CollectError, 'treatment'):
+            self.collect('dev-matrix-e')
+
+    def test_a_trial_on_an_unlisted_task_is_refused(self):
+        self.trial('dev-screen-f', 'stray', task='instance_other__x-2222222222222222222222222222222222222222-vnan')
+        with self.assertRaisesRegex(sc.CollectError, 'not in the frozen split'):
+            self.collect('dev-screen-f')
+
+    def test_summary_counts_tasks_beside_the_pooled_trial_interval(self):
+        self.trial('dev-screen-g', 'a')
+        self.trial('dev-screen-g', 'b', reward='0', passed=1)
+        s = sc.summarize(list(self.collect('dev-screen-g').values()))['split']['discovery']
+        self.assertEqual((s['scored'], s['tasks']), (2, 1))
+        self.assertIn('trial_wilson95', s)
 
     def test_wilson_interval(self):
         self.assertIsNone(sc.wilson(0, 0))

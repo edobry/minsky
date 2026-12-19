@@ -6,7 +6,8 @@
       "solved": 39,
       "infra": 0,
       "rate": 0.812,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.681,
         0.898
       ],
@@ -21,7 +22,8 @@
       "solved": 36,
       "infra": 0,
       "rate": 0.9,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.769,
         0.96
       ],
@@ -38,7 +40,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 0.833,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.436,
         0.97
       ],
@@ -53,7 +56,8 @@
       "solved": 4,
       "infra": 0,
       "rate": 0.667,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.3,
         0.903
       ],
@@ -68,7 +72,8 @@
       "solved": 6,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.61,
         1.0
       ],
@@ -83,7 +88,8 @@
       "solved": 6,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.61,
         1.0
       ],
@@ -98,7 +104,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 0.833,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.436,
         0.97
       ],
@@ -113,7 +120,8 @@
       "solved": 4,
       "infra": 0,
       "rate": 0.667,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.3,
         0.903
       ],
@@ -128,7 +136,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 0.833,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.436,
         0.97
       ],
@@ -143,7 +152,8 @@
       "solved": 4,
       "infra": 0,
       "rate": 0.667,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.3,
         0.903
       ],
@@ -158,7 +168,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.566,
         1.0
       ],
@@ -173,7 +184,8 @@
       "solved": 4,
       "infra": 0,
       "rate": 0.8,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.376,
         0.964
       ],
@@ -188,7 +200,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.566,
         1.0
       ],
@@ -203,7 +216,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.566,
         1.0
       ],
@@ -218,7 +232,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.566,
         1.0
       ],
@@ -233,7 +248,8 @@
       "solved": 2,
       "infra": 0,
       "rate": 0.4,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.118,
         0.769
       ],
@@ -248,7 +264,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.566,
         1.0
       ],
@@ -263,7 +280,8 @@
       "solved": 5,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.566,
         1.0
       ],
@@ -280,7 +298,8 @@
       "solved": 21,
       "infra": 0,
       "rate": 0.875,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.69,
         0.957
       ],
@@ -295,7 +314,8 @@
       "solved": 18,
       "infra": 0,
       "rate": 0.75,
-      "wilson95": [
+      "tasks": 6,
+      "trial_wilson95": [
         0.551,
         0.88
       ],
@@ -310,7 +330,8 @@
       "solved": 19,
       "infra": 0,
       "rate": 0.95,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.764,
         0.991
       ],
@@ -325,7 +346,8 @@
       "solved": 17,
       "infra": 0,
       "rate": 0.85,
-      "wilson95": [
+      "tasks": 5,
+      "trial_wilson95": [
         0.64,
         0.948
       ],
@@ -342,7 +364,8 @@
       "solved": 23,
       "infra": 0,
       "rate": 0.958,
-      "wilson95": [
+      "tasks": 3,
+      "trial_wilson95": [
         0.798,
         0.993
       ],
@@ -357,7 +380,8 @@
       "solved": 16,
       "infra": 0,
       "rate": 0.667,
-      "wilson95": [
+      "tasks": 3,
+      "trial_wilson95": [
         0.467,
         0.82
       ],
@@ -372,7 +396,8 @@
       "solved": 21,
       "infra": 0,
       "rate": 0.875,
-      "wilson95": [
+      "tasks": 3,
+      "trial_wilson95": [
         0.69,
         0.957
       ],
@@ -387,7 +412,8 @@
       "solved": 15,
       "infra": 0,
       "rate": 0.938,
-      "wilson95": [
+      "tasks": 2,
+      "trial_wilson95": [
         0.717,
         0.989
       ],
@@ -404,7 +430,8 @@
       "solved": 7,
       "infra": 0,
       "rate": 0.875,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.529,
         0.978
       ],
@@ -419,7 +446,8 @@
       "solved": 8,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.676,
         1.0
       ],
@@ -434,7 +462,8 @@
       "solved": 8,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.676,
         1.0
       ],
@@ -449,7 +478,8 @@
       "solved": 8,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.676,
         1.0
       ],
@@ -464,7 +494,8 @@
       "solved": 2,
       "infra": 0,
       "rate": 0.25,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.071,
         0.591
       ],
@@ -479,7 +510,8 @@
       "solved": 6,
       "infra": 0,
       "rate": 0.75,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.409,
         0.929
       ],
@@ -494,7 +526,8 @@
       "solved": 7,
       "infra": 0,
       "rate": 0.875,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.529,
         0.978
       ],
@@ -509,7 +542,8 @@
       "solved": 8,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.676,
         1.0
       ],
@@ -524,7 +558,8 @@
       "solved": 6,
       "infra": 0,
       "rate": 0.75,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.409,
         0.929
       ],
@@ -539,7 +574,8 @@
       "solved": 7,
       "infra": 0,
       "rate": 0.875,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.529,
         0.978
       ],
@@ -554,7 +590,8 @@
       "solved": 8,
       "infra": 0,
       "rate": 1.0,
-      "wilson95": [
+      "tasks": 1,
+      "trial_wilson95": [
         0.676,
         1.0
       ],

@@ -99,7 +99,8 @@ def trial_row(trial, job, split_of):
     if not r:
         status, reason = 'infra', 'no result.json'
     elif exc:
-        status, reason = 'infra', f"harbor exception: {(exc.get('exception_type') or '')} {(exc.get('exception_message') or '')[:160]}".strip()
+        # The exception type only: its message can carry paths or command output, so it stays in the job.
+        status, reason = 'infra', f"harbor exception: {exc.get('exception_type') or 'unknown'}"
     elif not m:
         status, reason = 'infra', 'no session.metrics'
     elif m.get('outcome') not in SCORED:
@@ -114,16 +115,51 @@ def trial_row(trial, job, split_of):
     return row
 
 
+class CollectError(Exception):
+    """The requested jobs do not describe a stock screen over the frozen split."""
+
+
+def resolve_jobs(jobs_dir, jobs):
+    """Each requested name's job directories, every directory once. A name matching nothing is an error."""
+    found, missing = {}, []
+    for name in jobs:
+        dirs = [d for d in Path(jobs_dir).iterdir()
+                if d.is_dir() and (d.name == name or re.fullmatch(re.escape(name) + r'-\d+', d.name))]
+        if not dirs:
+            missing.append(name)
+        for d in dirs:
+            found[d.name] = d
+    if missing:
+        raise CollectError(f'no job directory under {jobs_dir} for: {", ".join(missing)}')
+    return [found[k] for k in sorted(found)]
+
+
+def stock_problem(trial, task, split_of):
+    """Why TRIAL cannot count in the stock screen, or None. Reads the recorded arm, not the job name."""
+    m = read_json(trial/'agent/session.metrics') or {}
+    agent = ((read_json(trial/'config.json') or {}).get('agent') or {}).get('import_path') or ''
+    if m and m.get('arm') != 'stock':
+        return f'arm {m.get("arm")!r}'
+    if not agent.endswith('Stock'):
+        return f'agent {agent.rsplit(":", 1)[-1] or "unknown"} is not a stock adapter'
+    if task not in split_of:
+        return 'task is not in the frozen split'
+    return None
+
+
 def collect(jobs_dir, jobs, split_file):
     manifest = read_json(split_file) or {'splits': {}}
     split_of = {t['task']: s for s, rows in manifest['splits'].items() for t in rows}
-    rows = []
-    for name in jobs:
-        dirs = sorted(d for d in Path(jobs_dir).iterdir()
-                      if d.is_dir() and (d.name == name or re.fullmatch(re.escape(name) + r'-\d+', d.name)))
-        for job in dirs:
-            for trial in sorted(p for p in job.iterdir() if (p/'config.json').is_file()):
-                rows.append(trial_row(trial, job.name, split_of))
+    rows, problems = [], []
+    for job in resolve_jobs(jobs_dir, jobs):
+        for trial in sorted(p for p in job.iterdir() if (p/'config.json').is_file()):
+            row = trial_row(trial, job.name, split_of)
+            why = stock_problem(trial, row['task'], split_of)
+            if why:
+                problems.append(f'{job.name}/{trial.name}: {why}')
+            rows.append(row)
+    if problems:
+        raise CollectError('not a stock screen trial:\n  ' + '\n  '.join(problems))
     return rows
 
 
@@ -153,7 +189,9 @@ def summarize(rows):
             solved = sum(r['solved'] for r in scored)
             out[label][k] = dict(trials=len(rs), scored=len(scored), solved=solved, infra=len(rs) - len(scored),
                                  rate=round(solved/len(scored), 3) if scored else None,
-                                 wilson95=wilson(solved, len(scored)),
+                                 tasks=len({r['task'] for r in scored}),
+                                 # Pools repeated trials of the same task as if independent: descriptive only.
+                                 trial_wilson95=wilson(solved, len(scored)),
                                  no_patch=sum(r['reason'] == 'no_patch' for r in scored),
                                  tokens=sum(r['tokens'] or 0 for r in rs),
                                  usd=round(sum(r['usd'] or 0 for r in rs), 4),
@@ -169,7 +207,11 @@ def main(argv=None):
     ap.add_argument('--out', required=True)
     ap.add_argument('--summary')
     a = ap.parse_args(argv)
-    rows = collect(a.jobs_dir, a.job, a.split_file)
+    try:
+        rows = collect(a.jobs_dir, a.job, a.split_file)
+    except CollectError as e:
+        print(e, file=sys.stderr)
+        return 1
     with open(a.out, 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()

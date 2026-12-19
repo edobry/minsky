@@ -1,9 +1,11 @@
 # Stock screen of harder SWE-bench Pro tasks (mt#5456)
 
-**Call: the screen does not reach the 30–70% target with these repositories. Stock models solved 81% of
-discovery trials and 90% of held-out trials. The only configuration in range is the lower tier at low
-effort (Haiku low and Luna low, 14 of 22, 64%). The proposed frozen suite is all 11 supported tasks, run on
-that configuration, with the higher tiers as a ceiling reference.**
+**Call: the screen does not reach the 30–70% target with these repositories. The target applies to each
+provider's comparison cell (one model at one effort), since that is what the three-repeat comparison runs.
+Stock models solved 81% of discovery trials and 90% of held-out trials. Only Luna low is inside the range
+(6 of 11, 55%); Haiku low is just above it (8 of 11, 73%). Pooled, those two lower-tier, low-effort cells
+solved 14 of 22 (64%). The proposed frozen suite is all 11 supported tasks, run on those two cells, with the
+higher tiers as a ceiling reference.**
 
 - Every one of the 88 trials was graded by the independent offline verifier. There were no infrastructure
   errors and no paid spend.
@@ -13,8 +15,10 @@ that configuration, with the higher tiers as a ceiling reference.**
   it at either effort.
 - High effort solved 41 of 44 trials and low effort 34 of 44. Codex's observed effort matched the requested
   effort on every trial. Claude's effort is requested only, because the CLI does not report it.
-- Accepting this means the three-repeat comparison runs on a suite whose stock rate sits inside the target
-  only for the lower-tier, low-effort cells.
+- The two cells were chosen after inspecting every cell on both splits, so their rates are exploratory, not
+  an independent confirmation. On held-out alone, Haiku low solved 4 of 5 and Luna low 2 of 5.
+- Accepting this means the three-repeat comparison runs on a suite where Luna low sits inside the target
+  and Haiku low slightly above it.
 
 Aggregates only. No task text, patches or transcripts are in this directory. `trials.csv` has one row per
 trial and `summary.json` the strata, both written by `pilot/screen_collect.py` over the six jobs below.
@@ -26,7 +30,10 @@ trial and `summary.json` the strata, both written by `pilot/screen_collect.py` o
   only.
 - **Slots:** each split took the first supported tasks per repository in frozen order. A task was supported
   only if its nop control failed and its oracle (reference solution) passed in Harbor's offline task
-  preflight. Rejections were replaced in split order and logged with their reason.
+  preflight. Rejections were replaced in split order. `screen/preflight.csv` lists every task considered,
+  with its split, frozen order, result and a fixed reason code. Together with `split.json` it reconstructs
+  the selection: discovery took 3 NodeBB at orders 1–3 and 3 Element of the first 11; held-out took 3 NodeBB
+  at orders 1–3 and 2 Element of all 11, with 9 rejected.
 - **Matrix:** stock arm only (`matrix.py --arms stock --split ...`), one repeat, efforts low and high, at most
   4 concurrent trials, and one Harbor job per Docker host.
 - **Checks before every launch:** the harness live check, `verify_dev` controls, a dev report for each Element
@@ -48,14 +55,18 @@ and 2 Element. Minsky-arm (treatment) outcomes were not produced and were not us
 
 ### By split
 
-| group | scored | infra | solved | rate | 95% CI | median s | tokens | API-equiv $ |
+| group | scored | infra | solved | rate | trial 95% CI | median s | tokens | API-equiv $ |
 |---|---|---|---|---|---|---|---|---|
 | discovery | 48 | 0 | 39 | 81% | 68%–90% | 96 | 14.39M | 7.72 |
 | heldout | 40 | 0 | 36 | 90% | 77%–96% | 144 | 23.83M | 10.41 |
 
+`trial 95% CI` is a Wilson interval over trials. It treats the 8 trials of each task (four models at two
+efforts) as independent draws, which they are not, so it is descriptive and understates the uncertainty
+about tasks in general. Discovery has 6 tasks and held-out 5; the per-task tables are the honest unit.
+
 ### Discovery, by model and effort
 
-| group | scored | infra | solved | rate | 95% CI | median s | tokens | API-equiv $ |
+| group | scored | infra | solved | rate | trial 95% CI | median s | tokens | API-equiv $ |
 |---|---|---|---|---|---|---|---|---|
 | claude-haiku-5-5 / high | 6 | 0 | 5 | 83% | 44%–97% | 138 | 3.34M | 0.11 |
 | claude-haiku-5-5 / low | 6 | 0 | 4 | 67% | 30%–90% | 47 | 1.55M | 0.06 |
@@ -68,7 +79,7 @@ and 2 Element. Minsky-arm (treatment) outcomes were not produced and were not us
 
 ### Discovery, by task
 
-| group | scored | infra | solved | rate | 95% CI | median s | tokens | API-equiv $ |
+| group | scored | infra | solved | rate | trial 95% CI | median s | tokens | API-equiv $ |
 |---|---|---|---|---|---|---|---|---|
 | NodeBB__NodeBB-04998908ba6721d6 | 8 | 0 | 7 | 88% | 53%–98% | 120 | 2.99M | 1.73 |
 | NodeBB__NodeBB-0f788b8eaa4bba3c | 8 | 0 | 8 | 100% | 68%–100% | 65 | 2.22M | 1.52 |
@@ -79,7 +90,7 @@ and 2 Element. Minsky-arm (treatment) outcomes were not produced and were not us
 
 ### Held-out, by model and effort
 
-| group | scored | infra | solved | rate | 95% CI | median s | tokens | API-equiv $ |
+| group | scored | infra | solved | rate | trial 95% CI | median s | tokens | API-equiv $ |
 |---|---|---|---|---|---|---|---|---|
 | claude-haiku-5-5 / high | 5 | 0 | 5 | 100% | 57%–100% | 144 | 7.59M | 0.45 |
 | claude-haiku-5-5 / low | 5 | 0 | 4 | 80% | 38%–96% | 144 | 2.94M | 0.09 |
@@ -92,7 +103,7 @@ and 2 Element. Minsky-arm (treatment) outcomes were not produced and were not us
 
 ### Held-out, by task
 
-| group | scored | infra | solved | rate | 95% CI | median s | tokens | API-equiv $ |
+| group | scored | infra | solved | rate | trial 95% CI | median s | tokens | API-equiv $ |
 |---|---|---|---|---|---|---|---|---|
 | NodeBB__NodeBB-84dfda59e6a0e8a7 | 8 | 0 | 7 | 88% | 53%–98% | 74 | 3.58M | 2.17 |
 | NodeBB__NodeBB-8ca65b0c78c67c16 | 8 | 0 | 8 | 100% | 68%–100% | 130 | 2.86M | 1.34 |
@@ -128,8 +139,11 @@ weekly 0%: the window reset during H1, and the next reset is 2026-12-26.
   general.
 - **NodeBB floor.** The split's minimum of two production files did not make NodeBB hard enough. It is a
   metadata proxy, not a difficulty measure.
-- **Held-out is small.** It has 5 tasks, 2 of them Element. It confirms that the discovery rate does not drop
-  on unseen tasks; it cannot confirm per-task difficulty.
+- **Held-out is small.** It has 5 tasks, 2 of them Element, and solved 36 of 40 trials. All five held-out
+  tasks were solved by at least 6 of their 8 trials (NodeBB 8ca65b0c 8, 84dfda59 7, f1a80d48 6; Element
+  ca58617c 8, 459df458 7). That is consistent with the discovery rate on five more tasks. It is not a test that
+  the rate holds on unseen tasks in general, and the trial intervals do not account for repeated trials of
+  one task.
 - **Claude effort is unverified.** Low and high differ in tokens and time, which is consistent with the
   setting taking effect, but the CLI does not echo it.
 - **Eligibility is frozen at the pinned profile.** The split was drawn with the editable roots in force at
@@ -146,7 +160,7 @@ weekly 0%: the window reset during H1, and the next reset is 2026-12-26.
 Freeze all 11 supported tasks: discovery NodeBB 0f788b8e, 04998908, f083cd55; discovery Element b007ea81,
 f0359a5c, 494d9de6; held-out NodeBB 8ca65b0c, 84dfda59, f1a80d48; held-out Element ca58617c, 459df458.
 Selection uses no outcome filter, because the pool is too small to filter without fitting to noise. The
-comparison configuration is Haiku low and Luna low (64% stock over 22 trials, inside the target). Opus and
+comparison configuration is Haiku low (73%, 8 of 11) and Luna low (55%, 6 of 11), pooled 64% over 22 trials. Opus and
 Astra at high effort are an optional ceiling reference. Raising difficulty needs a third repository; that is
 a new screen, not this one.
 
