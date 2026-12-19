@@ -201,12 +201,19 @@ install confirmation. On the Android 14 test emulator it appeared for every vers
 off Play Protect's APK upload did not stop it, so expect one tap per update even with automatic
 installs on.
 
+On a physical phone the first install of 0.2.0 drew a stronger warning, which flagged the app as
+harmful and blocked it until the user chose to install anyway. Play Protect does not say why. The
+likely cause is that this version is the first that can download and install APKs
+(`REQUEST_INSTALL_PACKAGES`), a capability Play Protect treats as risky in an app it has never
+seen. To ask Google to review the classification, its Play Protect appeal asks for the package
+name (`dev.minsky.cockpit`) and the APK's SHA-256, which the install page lists.
+
 ### Permissions
 
 The updater adds four permissions:
 
 - `REQUEST_INSTALL_PACKAGES`: lets the app ask Android to install its own update. Android also
-  requires you to turn on **Install unknown apps** for Minsky Cockpit; the prompt opens that
+  requires you to turn on **Install unknown apps** for Minsky; the prompt opens that
   setting the first time. If you would rather not, **Download from the install page instead**
   opens the page in the browser.
 - `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (Android 12+): without it, Android shows its install
@@ -237,6 +244,8 @@ only offer an APK signed with your key), and there is no way to withdraw a relea
 already installed other than publishing a higher version.
 
 ## Launcher icon
+
+The launcher label is **Minsky** (`app_name`): "Minsky Cockpit" was cut off under the icon.
 
 The icon is the Minsky mark from `assets/icon/minsky-icon.svg`, built from repository resources;
 nothing is added at build time.
