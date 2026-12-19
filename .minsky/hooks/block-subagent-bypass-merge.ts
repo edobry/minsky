@@ -36,7 +36,7 @@
 // @see CLAUDE.md §Hook Files §Subagent bypass-merge guard
 // @see block-git-gh-cli.ts — sibling hook (enforces merge_method; complementary, not redundant)
 
-import { readInput, writeOutput } from "./types";
+import { isSubagentContext, readInput, writeOutput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
@@ -50,15 +50,8 @@ const GUARD_NAME = "block-subagent-bypass-merge";
 // Subagent context detection
 // ---------------------------------------------------------------------------
 
-/**
- * Returns true when the hook is running inside a subagent (Agent tool dispatch).
- *
- * The `agent_id` field is set by the Claude Code harness on every subagent
- * invocation. It is null/undefined when the main agent invokes the tool.
- */
-export function isSubagentContext(input: ToolHookInput): boolean {
-  return typeof input.agent_id === "string" && input.agent_id.length > 0;
-}
+// `isSubagentContext` lives in `types.ts`; re-exported because the test imports it from here.
+export { isSubagentContext };
 
 // ---------------------------------------------------------------------------
 // Command parsing — gh api PUT /merge detection

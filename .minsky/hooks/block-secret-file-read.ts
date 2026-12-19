@@ -68,7 +68,7 @@
 // @see .minsky/hooks/check-guessed-session-path.ts — PreToolUse deny template
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1/D2
 
-import { readInput } from "./types";
+import { collectStrings, readInput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -1152,15 +1152,6 @@ export function findSecretDumpingCliReads(command: string): SecretReadHit[] {
     }
   }
   return hits;
-}
-
-/** Collect all string values from a tool_input object (command + any string args). */
-export function collectStrings(toolInput: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  for (const v of Object.values(toolInput)) {
-    if (typeof v === "string") out.push(v);
-  }
-  return out;
 }
 
 /** Scan a tool_input for all distinct secret-read AND secret-script-invocation hits. */
