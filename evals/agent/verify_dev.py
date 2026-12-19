@@ -2,6 +2,7 @@
 from agent.development import *
 from agent.profile import load
 from agent.adapter import prepare
+from agent import harness_preflight as hp
 import sys,tempfile,uuid
 profile=load(sys.argv[1] if len(sys.argv)>1 else Path((ROOT/'task.path').read_text().strip()).name)
 if not profile.hook_typecheck: sys.exit(f'{profile.task}: the installed hooks run TypeScript; this probe does not apply to {profile.language}')
@@ -25,7 +26,8 @@ with tempfile.TemporaryDirectory() as tm, instance(profile) as cid:
             target=d/'src/bench-verify.ts'
             sid=str(uuid.uuid4())
             def hook(kind):
-                path=Path.home()/f'Projects/minsky/.{provider}/hooks/typecheck-on-{kind}.ts'
+                # mt#5457: the hooks of this checkout, the same root hook_pin() hashes and client.ROOT stages from.
+                path=hp.ROOT/f'.{provider}/hooks/typecheck-on-{kind}.ts'
                 event='Stop' if kind=='stop' else 'PostToolUse'
                 arg=[sys.executable,str(ROOT/'agent/instrument.py'),'hook',str(DATA/'hooks.log'),event,str(path)]
                 r=sp.run(arg,cwd=d,input=json.dumps(dict(session_id=sid,cwd=str(d),tool_input=dict(file_path=str(target)))),text=True,capture_output=True,timeout=35)

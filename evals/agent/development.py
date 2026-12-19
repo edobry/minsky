@@ -1,8 +1,12 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, DEV as DATA, ROOT, host, dev_memory_mb  # DATA: verify_dev writes its probe log there
+from agent.profile import Profile, ROOT, host, dev_memory_mb
 from agent import capacity
+
+# The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
+# and pilot/dev/check_grader_types.py import this name, which no module defined, so both failed at import).
+DATA = ROOT/'pilot/dev'
 
 
 def delta(rc, out, known):

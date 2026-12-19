@@ -1,6 +1,6 @@
 """Harbor external agents for the signed-in macOS clients."""
 from pathlib import Path
-import asyncio,contextlib,hashlib,json,os,re,subprocess,sys,tarfile,tempfile
+import asyncio,contextlib,hashlib,json,os,re,signal,subprocess,sys,tarfile,tempfile
 from harbor.agents.base import BaseAgent
 
 def git(d,*args):
@@ -41,12 +41,61 @@ def child_environment(task=None,model=None,effort=None,base=None,trial=None):
     if effort:env['HARBOR_EFFORT']=effort
     return env
 
-async def reap(p,wait_s=10):
-    """Kill client P if it still runs and wait for it, even while this task is being cancelled."""
+# How long a client has to stop on SIGTERM: it kills one process group and writes one JSON file.
+REAP_GRACE_S=20
+async def reap(p,pgid_file=None,grace_s=None,wait_s=10):
+    """Stop client P if it still runs and wait for it, even while this task is being cancelled.
+
+    SIGTERM first: the client turns it into a cancelled outcome, kills the model session's process group and
+    writes its metrics. A client still running after GRACE_S is killed. Then the session's process group,
+    which the client recorded in PGID_FILE, is killed too: it is not the client's group, so killing the
+    client alone left `claude` running for minutes after Harbor cancelled the trial (mt#5458)."""
     if p.returncode is None:
-        p.kill()
+        with contextlib.suppress(ProcessLookupError):p.terminate()
+        with contextlib.suppress(BaseException):
+            await asyncio.wait_for(p.wait(),REAP_GRACE_S if grace_s is None else grace_s)
+    if p.returncode is None:
+        with contextlib.suppress(ProcessLookupError):p.kill()
         with contextlib.suppress(BaseException):
             await asyncio.wait_for(p.wait(),wait_s)
+    kill_recorded_group(pgid_file)
+
+def read_metrics(log):
+    """The client's trial record, or {} when it wrote none (killed outright, or never started)."""
+    metrics=log/'session.metrics'
+    try:return json.loads(metrics.read_text()) if metrics.exists() else {}
+    except ValueError:return {}
+
+def kill_recorded_group(pgid_file):
+    """Kill the process group named in PGID_FILE, if any of it remains. Its leader is the model session."""
+    try:pgid=int(Path(pgid_file).read_text().strip()) if pgid_file else None
+    except (OSError,ValueError):return
+    if pgid and pgid>1:
+        with contextlib.suppress(ProcessLookupError,PermissionError):os.killpg(pgid,signal.SIGKILL)
+
+def trace_usage(level,trace):
+    """Usage from the session trace, for a client that was killed before it wrote metrics."""
+    from agent import accounting as acct
+    ev=acct._parse_lines(trace.read_text().splitlines()) if trace.exists() else []
+    u=acct.claude_usage(ev) if level=='haiku' else acct.codex_usage(ev)
+    usage=u['usage'] or {}
+    tokens=usage['input_tokens']+usage['output_tokens'] if usage else None
+    return dict(usage=u['usage'],usage_source=u['source'],input=usage.get('input_tokens'),
+                cache_read=usage.get('cached_input_tokens'),output=usage.get('output_tokens'),tokens=tokens,
+                usd=u.get('usd'),usd_source='client-reported' if u.get('usd') is not None else acct.UNAVAILABLE)
+
+def unsubmitted(row,level,log,cancelled):
+    """The record of a trial that ended without a submitted patch, keeping whatever usage it spent.
+
+    A cancelled trial is labelled `cancelled` unless the client already reported a harness or infrastructure
+    failure, which stays as reported: those are never relabelled into something milder."""
+    row=dict(row)
+    if 'usage_source' not in row:
+        row.update(trace_usage(level,log/'session.jsonl'),usage_recovered_by='adapter')
+    if cancelled and row.get('outcome') in (None,'completed','turn_cap','timeout'):
+        row['outcome']='cancelled'
+    row.update(delivery='cancelled' if cancelled else 'unsubmitted',patch_submitted=False)
+    return row
 
 
 def trial_name(environment):
@@ -89,37 +138,66 @@ Use only the current disposable source checkout. Work independently and edit pro
                 dev_profile=profiles.load(task)
                 if result.stdout.strip().splitlines()[0]!=dev_profile.revision:raise RuntimeError("Mismatched development checkout")
                 prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
-            base=log/'session' 
-            with (log/'local.log').open('w') as diag:
-                trial=trial_name(environment)
-                child_env=child_environment(task,self.pilot_model,self.pilot_effort,trial=trial)
-                # mt#5445: while the client may run a development container, hold this trial's task container at
-                # capacity.TASK_CEILING_MB, so the pair fits the memory plan; its limit is restored before grading.
-                from agent import capacity
-                # Before the limit is restored, the client is reaped (killed if Harbor cancelled this run) and its
-                # development container removed and verified gone.
-                ceiling=(capacity.task_ceiling(trial,settle=lambda:capacity.clear_development(trial))
-                         if os.getenv('HARBOR_DEV')=='1' and trial else contextlib.nullcontext([]))
-                with ceiling as held:
-                    (log/'task-ceiling.json').write_text(json.dumps(held))
-                    p=await asyncio.create_subprocess_exec(sys.executable,str(self.client),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
-                    try:
-                        await p.communicate(prompt.encode())
-                    finally:
-                        await reap(p)
-            metrics=log/'session.metrics'
-            row=json.loads(metrics.read_text()) if metrics.exists() else {}
+            base=log/'session'
+            revision=result.stdout.strip()
+            def settle(row,cancelled):
+                # Usage is reported to Harbor on every path, so a trial that ends without a patch keeps its cost.
+                row=unsubmitted(row,level,log,cancelled)
+                record_usage(context,row)
+                context.metadata={**row,'source_revision':revision}
+            try:
+                with (log/'local.log').open('w') as diag:
+                    trial=trial_name(environment)
+                    child_env=child_environment(task,self.pilot_model,self.pilot_effort,trial=trial)
+                    # mt#5445: while the client may run a development container, hold this trial's task container at
+                    # capacity.TASK_CEILING_MB, so the pair fits the memory plan; its limit is restored before grading.
+                    from agent import capacity
+                    # Before the limit is restored, the client is reaped (stopped if Harbor cancelled this run) and its
+                    # development container removed and verified gone.
+                    ceiling=(capacity.task_ceiling(trial,settle=lambda:capacity.clear_development(trial))
+                             if os.getenv('HARBOR_DEV')=='1' and trial else contextlib.nullcontext([]))
+                    with ceiling as held:
+                        (log/'task-ceiling.json').write_text(json.dumps(held))
+                        p=await asyncio.create_subprocess_exec(sys.executable,str(self.client),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
+                        try:
+                            await p.communicate(prompt.encode())
+                        finally:
+                            await reap(p,base.with_suffix('.pgid'))
+            except BaseException as e:
+                # mt#5458: Harbor's deadline cancels this task. Nothing is submitted, so the grade it still runs
+                # describes the untouched checkout; record that, and the usage spent, before propagating.
+                try:settle(read_metrics(log),isinstance(e,asyncio.CancelledError))
+                except Exception as s:
+                    # The original failure must still propagate; the settling failure is kept beside it.
+                    context.metadata={'source_revision':revision,'delivery':'unsubmitted','patch_submitted':False,
+                                      'settle_error':f'{type(s).__name__}: {s}'[:300]}
+                raise
+            row=read_metrics(log)
+            if p.returncode:
+                settle(row,False)
+                raise RuntimeError(f"{row.get('outcome','infra_error')}: {row.get('error','see agent/local.log and agent/session.stderr')}")
             record_usage(context,row)
-            context.metadata={**row,'source_revision':result.stdout.strip()}
-            if p.returncode:raise RuntimeError(f"{row.get('outcome','infra_error')}: {row.get('error','see agent/local.log and agent/session.stderr')}")
-            self.validate(arm,row)
+            context.metadata={**row,'source_revision':revision}
+            try:self.validate(arm,row)
+            except ValueError:
+                settle(row,False)
+                raise
             patch=await asyncio.to_thread(make_patch,d)
             (log/'model.patch').write_bytes(patch)
-            context.metadata={**row,'source_revision':result.stdout.strip(),'patch_bytes':len(patch),'patch_sha256':hashlib.sha256(patch).hexdigest()}
+            # An empty patch is a finished session that changed nothing: a scored failure on the unchanged checkout,
+            # like every unchanged control. A non-empty one counts as submitted only once it has replayed.
+            context.metadata={**row,'source_revision':revision,'patch_bytes':len(patch),'patch_sha256':hashlib.sha256(patch).hexdigest(),
+                              'delivery':'replaying' if patch else 'empty','patch_submitted':False}
             if patch:
-                await environment.upload_file(log/'model.patch','/tmp/submission.patch')
-                applied=await environment.exec('cd /app && git apply --check /tmp/submission.patch && git apply /tmp/submission.patch',timeout_sec=60)
-                if applied.return_code:raise RuntimeError('Patch replay failed: '+applied.stderr[:320])
+                try:
+                    await environment.upload_file(log/'model.patch','/tmp/submission.patch')
+                    applied=await environment.exec('cd /app && git apply --check /tmp/submission.patch && git apply /tmp/submission.patch',timeout_sec=60)
+                    if applied.return_code:raise RuntimeError('Patch replay failed: '+applied.stderr[:320])
+                except BaseException as e:
+                    context.metadata={**context.metadata,'patch_submitted':False,
+                                      'delivery':'cancelled' if isinstance(e,asyncio.CancelledError) else 'replay_failed'}
+                    raise
+                context.metadata={**context.metadata,'delivery':'submitted','patch_submitted':True}
 
 class HaikuStock(MacAgent):
     @staticmethod
