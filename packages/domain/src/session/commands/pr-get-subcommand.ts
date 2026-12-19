@@ -17,6 +17,11 @@ import { first } from "@minsky/shared/array-safety";
 import { createTimeoutFetch } from "../../github/octokit-timeout";
 import { fetchPostedReviews, type PostedReview } from "./pr-get-reviews";
 import type { RepositoryBackend } from "../../repository/index";
+import {
+  describeSessionFreeLookupMiss,
+  lookUpTaskPullRequestWithoutSession,
+  type SessionFreePrLookupDeps,
+} from "./task-pull-request-lookup";
 
 /**
  * Shape of the live PR data returned from GitHub Octokit pulls.get / pulls.list responses.
@@ -38,7 +43,95 @@ interface GitHubLivePr {
   commits?: number;
 }
 
-export interface SessionPrGetDependencies {
+/**
+ * True when `resolveSessionRecord` failed for the one reason the session-free
+ * read exists for: the caller named a TASK (not a session) and that task has no
+ * session record (mt#5438). An unknown explicit session id, or a failure of any
+ * other kind, is not this case and keeps propagating.
+ */
+export function isMissingTaskSession(
+  error: unknown,
+  params: { sessionId?: string; task?: string }
+): boolean {
+  return (
+    error instanceof ResourceNotFoundError &&
+    error.resourceType === "task" &&
+    Boolean(params.task) &&
+    !params.sessionId
+  );
+}
+
+/** The constraint params `sessionPrGet` applies to the single PR it found. */
+interface PrConstraintParams {
+  backend?: "github" | "gitlab" | "bitbucket";
+  status?: string;
+  since?: string;
+  until?: string;
+}
+
+/**
+ * Apply the optional backend / status / time-window constraints to one PR.
+ * Shared by the session-backed and the session-free read so the two cannot
+ * drift on what "matching the specified filters" means.
+ *
+ * @throws {ResourceNotFoundError} when the PR does not satisfy a constraint
+ */
+function assertPrMatchesConstraints(
+  pullRequest: { status?: string; updatedAt?: string; backendType?: string },
+  params: PrConstraintParams
+): void {
+  // Use shared utilities for backend/status/time constraints on single PR
+  const {
+    parseStatusFilter,
+    parseBackendFilter,
+    parseTime,
+  } = require("../../../../../src/utils/result-handling/filters");
+  const statusSet = parseStatusFilter(params.status);
+  const backendFilter = parseBackendFilter(params.backend);
+  const sinceTs = parseTime(params.since);
+  const untilTs = parseTime(params.until);
+
+  if (backendFilter && pullRequest.backendType !== backendFilter) {
+    throw new ResourceNotFoundError(NO_PR_MATCHING_FILTERS);
+  }
+
+  if (statusSet) {
+    const st = (pullRequest.status || "").toLowerCase();
+    if (!statusSet.has(st)) {
+      throw new ResourceNotFoundError(NO_PR_MATCHING_FILTERS);
+    }
+  }
+
+  if (sinceTs !== null || untilTs !== null) {
+    if (!pullRequest.updatedAt) {
+      throw new ResourceNotFoundError(NO_PR_MATCHING_FILTERS);
+    }
+    const prTs = Date.parse(pullRequest.updatedAt);
+    if (Number.isNaN(prTs)) {
+      throw new ResourceNotFoundError(NO_PR_MATCHING_FILTERS);
+    }
+    if (sinceTs !== null && prTs < sinceTs) {
+      throw new ResourceNotFoundError(NO_PR_MATCHING_FILTERS);
+    }
+    if (untilTs !== null && prTs > untilTs) {
+      throw new ResourceNotFoundError(NO_PR_MATCHING_FILTERS);
+    }
+  }
+}
+
+const NO_PR_MATCHING_FILTERS = "No PR found matching the specified filters";
+
+/**
+ * Why `reviews: true` reports a fetch error on a session-free result
+ * (mt#5438): the reviews fetch builds its repository backend from a session
+ * record, and there is none. Reported through `reviewsFetchError`, never as an
+ * empty list, per the contract on that field.
+ */
+export const SESSION_FREE_REVIEWS_UNAVAILABLE =
+  "Posted reviews are read through a session record, and this task has none (it is removed " +
+  "when the pull request merges). Read them from the pull request itself, by its number.";
+
+export interface SessionPrGetDependencies extends SessionFreePrLookupDeps {
   sessionDB: SessionProviderInterface;
   /**
    * Test seam for the `reviews: true` fetch path (mt#2829, PR #1970 R1
@@ -83,7 +176,12 @@ export async function sessionPrGet(
   pullRequest: {
     number?: number;
     title: string;
-    sessionId: string;
+    /**
+     * Absent when no session record backs this result (mt#5438): the task's
+     * session was cleaned up and the PR was found through the event record or
+     * its head branch. Never invented.
+     */
+    sessionId?: string;
     taskId?: string;
     branch: string;
     status: string;
@@ -126,7 +224,49 @@ export async function sessionPrGet(
 
   try {
     // Resolve session context using existing resolver
-    const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
+    let resolved: Awaited<ReturnType<typeof resolveSessionRecord>>;
+    try {
+      resolved = await resolveSessionRecord(params, sessionDB);
+    } catch (error) {
+      if (!isMissingTaskSession(error, params) || !params.task) throw error;
+
+      // mt#5438: the task has no session record. After a merge that is the
+      // normal state, and it is exactly when "what is this task's PR, and did
+      // it merge" gets asked. Find the PR without the session.
+      const { taskId, result } = await lookUpTaskPullRequestWithoutSession(
+        { task: params.task, repo: params.repo },
+        deps
+      );
+      if (!result.found) {
+        throw new ResourceNotFoundError(
+          describeSessionFreeLookupMiss(taskId, result.checked),
+          "task",
+          taskId
+        );
+      }
+
+      const found = result.pullRequest;
+      const sessionFreePullRequest = {
+        number: found.number,
+        title: found.title,
+        taskId,
+        branch: found.branch ?? "",
+        status: found.status,
+        url: found.url,
+        createdAt: found.createdAt,
+        updatedAt: found.updatedAt,
+        description: found.description,
+        author: found.author,
+        backendType: "github" as const,
+      };
+      assertPrMatchesConstraints(sessionFreePullRequest, params);
+
+      return {
+        pullRequest: sessionFreePullRequest,
+        ...(params.reviews ? { reviewsFetchError: SESSION_FREE_REVIEWS_UNAVAILABLE } : {}),
+      };
+    }
+    const { resolvedContext, sessionRecord } = resolved;
 
     // Check if session has PR information
     const pr = sessionRecord.pullRequest;
@@ -357,43 +497,7 @@ export async function sessionPrGet(
       backendType: sessionRecord.backendType || undefined,
     };
 
-    // Use shared utilities for backend/status/time constraints on single PR
-    const {
-      parseStatusFilter,
-      parseBackendFilter,
-      parseTime,
-    } = require("../../../../../src/utils/result-handling/filters");
-    const statusSet = parseStatusFilter(params.status);
-    const backendFilter = parseBackendFilter(params.backend);
-    const sinceTs = parseTime(params.since);
-    const untilTs = parseTime(params.until);
-
-    if (backendFilter && pullRequest.backendType !== backendFilter) {
-      throw new ResourceNotFoundError("No PR found matching the specified filters");
-    }
-
-    if (statusSet) {
-      const st = (pullRequest.status || "").toLowerCase();
-      if (!statusSet.has(st)) {
-        throw new ResourceNotFoundError("No PR found matching the specified filters");
-      }
-    }
-
-    if (sinceTs !== null || untilTs !== null) {
-      if (!pullRequest.updatedAt) {
-        throw new ResourceNotFoundError("No PR found matching the specified filters");
-      }
-      const prTs = Date.parse(pullRequest.updatedAt);
-      if (Number.isNaN(prTs)) {
-        throw new ResourceNotFoundError("No PR found matching the specified filters");
-      }
-      if (sinceTs !== null && prTs < sinceTs) {
-        throw new ResourceNotFoundError("No PR found matching the specified filters");
-      }
-      if (untilTs !== null && prTs > untilTs) {
-        throw new ResourceNotFoundError("No PR found matching the specified filters");
-      }
-    }
+    assertPrMatchesConstraints(pullRequest, params);
 
     // mt#2829: in-band read of posted review prose, opt-in via `reviews: true`.
     // Non-fatal on fetch failure to the OVERALL call — the caller still gets

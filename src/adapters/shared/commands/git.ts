@@ -20,7 +20,7 @@ import { SESSION_DESCRIPTION } from "../../../utils/option-descriptions";
 import { CommonParameters, GitParameters, composeParams } from "../common-parameters";
 import { execAsync, safeShellQuote } from "@minsky/shared/exec";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Parameters for the commit command
@@ -289,7 +289,9 @@ export function buildGitLogArgs(params: {
   ref?: string;
 }): string[] {
   const repoPath = params.repo || process.cwd();
-  const limit = params.limit ?? 20;
+  // mt#5440: digits only, so a non-numeric limit that skipped the schema cannot
+  // put caller text into the shell command. See renderGitCount.
+  const limit = renderGitCount(params.limit, DEFAULT_GIT_LIMIT);
   const format = params.format ?? "oneline";
 
   const args: string[] = ["git", "-C", safeShellQuote(repoPath), "log"];
@@ -302,7 +304,7 @@ export function buildGitLogArgs(params: {
   }
 
   // Limit
-  args.push(`-n`, String(limit));
+  args.push(`-n`, limit);
 
   // Optional filters
   if (params.author) {
@@ -595,6 +597,264 @@ const blameCommandParams = composeParams(
     },
   }
 ) satisfies CommandParameterMap;
+
+/**
+ * Revision-like parameters of each read command (mt#5440): the values git parses
+ * in a position where a leading `-` makes them an option.
+ */
+export const GIT_LOG_REVISION_PARAMS = ["ref"] as const;
+export const GIT_SEARCH_REVISION_PARAMS = ["ref"] as const;
+export const GIT_DIFF_REVISION_PARAMS = ["from", "to"] as const;
+export const GIT_BLAME_REVISION_PARAMS = ["ref"] as const;
+
+/**
+ * Find a revision-like parameter whose value git would parse as an OPTION
+ * (mt#5440).
+ *
+ * Shell quoting does not help here: `'--output=x'` reaches git as exactly one
+ * argument, and git still reads it as a flag. `git diff` and `git log` both
+ * accept `--output=<file>`, so an option-shaped "ref" is a file write rather
+ * than a typo. Git's own guidance is to make explicit which arguments are
+ * which (gitcli(7)); for a revision the simplest explicit rule is that it never
+ * starts with `-`. Nothing legitimate is lost: git itself refuses a branch name
+ * that begins with a dash (`git check-ref-format --branch -foo` exits 128).
+ *
+ * Patterns and paths need no such check, because the builders below never put
+ * them where git looks for options: a pattern is always the ARGUMENT of
+ * `-e` / `-S` / `-G`, and a path always follows `--`.
+ *
+ * Pure, so the `validate()` phase and the handlers share one decision.
+ */
+export function findOptionLikeRevision(
+  params: Record<string, unknown>,
+  names: readonly string[]
+): { name: string; value: string } | undefined {
+  for (const name of names) {
+    const value = params[name];
+    if (typeof value === "string" && value.startsWith("-")) {
+      return { name, value };
+    }
+  }
+  return undefined;
+}
+
+/** The message both rejection paths report for an option-shaped revision. */
+export function optionLikeRevisionMessage(hit: { name: string; value: string }): string {
+  return (
+    `Parameter '${hit.name}' must name a revision, and a revision cannot begin with '-': ` +
+    `git would read ${JSON.stringify(hit.value)} as an option.`
+  );
+}
+
+/**
+ * ADR-004 `validate()` phase for the git read commands (mt#5440): reject an
+ * option-shaped revision at the parameter boundary, before `execute()` runs.
+ *
+ * @throws {ValidationError} when a named parameter begins with `-`
+ */
+export function assertNoOptionLikeRevision(
+  params: Record<string, unknown>,
+  names: readonly string[]
+): void {
+  const hit = findOptionLikeRevision(params, names);
+  if (hit) {
+    throw new ValidationError(optionLikeRevisionMessage(hit));
+  }
+}
+
+/** How many commits `git.log` and `git.search` return when no limit is given. */
+export const DEFAULT_GIT_LIMIT = 20;
+
+/**
+ * Render a count (a commit limit) for the command line so that it cannot carry
+ * caller text into the shell.
+ *
+ * The parameter schema makes this a number on the normal path. A caller that
+ * reaches a builder or `execute` without the schema can pass anything, and
+ * `String(value)` would then put that text into the shell command unquoted.
+ *
+ * - A NUMBER is rendered exactly as before this function existed, with
+ *   `String(value)`. That is every value the schema accepts, so nothing a
+ *   schema-valid call does has changed: an explicit `0` is still `-n 0` (no
+ *   commits), and a negative or fractional limit still reaches git as written.
+ *   The text of a number holds only digits, `.`, `-`, `+`, `e`, or the words
+ *   `NaN` and `Infinity`, none of which the shell interprets.
+ * - A string made of digits alone is accepted as that number.
+ * - Anything else (other text, `null`, an object) becomes the fallback.
+ *
+ * Only an OMITTED limit is meant to select the default, so callers pass
+ * `undefined` through here too and get the fallback.
+ *
+ * Pure and exported so that is asserted directly (mt#5440).
+ */
+export function renderGitCount(value: unknown, fallback: number): string {
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string" && /^[0-9]+$/.test(value)) {
+    const numeric = Number(value);
+    if (Number.isSafeInteger(numeric)) return String(numeric);
+  }
+  return String(fallback);
+}
+
+/**
+ * True when a failed `git grep` means "no match", which `git.search` reports as
+ * an empty success instead of an error.
+ *
+ * `git grep` exits 1 when nothing matched, and `execAsync` rejects with that
+ * status as a numeric `code`. Only the `content` search runs `git grep`; the
+ * `commits` and `diff` searches run `git log`, which exits 0 with no output
+ * when nothing matched, so an exit status of 1 there is a real failure.
+ *
+ * This replaces a check for the text "exit code 1" in the error message. The
+ * exec layer never writes that text, so a content search with no match was
+ * reported as a failure.
+ *
+ * Pure and exported so it is asserted without running git (mt#5440).
+ */
+export function isGitGrepNoMatch(
+  error: unknown,
+  searchType: "content" | "commits" | "diff" | undefined
+): boolean {
+  if ((searchType ?? "content") !== "content") return false;
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code: unknown }).code === 1
+  );
+}
+
+/**
+ * The repository a git read command runs in: the caller's `repo`, or the
+ * process working directory. Resolved by the HANDLERS and passed in, so the
+ * argument builders stay pure (same input, same output).
+ */
+function resolveGitRepoPath(repo: unknown): string {
+  return typeof repo === "string" && repo.length > 0 ? repo : process.cwd();
+}
+
+/**
+ * Build the command for `git.search` (mt#5440). Every caller-controlled value
+ * is wrapped with `safeShellQuote` unconditionally, in the same way as
+ * {@link buildGitLogArgs}: the joined string is run through a shell, so an
+ * unquoted pattern, ref, path or repo is interpreted by that shell.
+ *
+ * The pattern is never a bare argument. For `content` it is the argument of
+ * `-e`; for `commits` and `diff` it is attached to `-S` / `-G`. Either way git
+ * cannot read a pattern that begins with `-` as a flag.
+ *
+ * Pure and exported so the quoting is asserted without running git.
+ */
+export function buildGitSearchArgs(params: {
+  /** The repository to search. Required: the builder reads no ambient state. */
+  repo: string;
+  pattern: string;
+  type?: "content" | "commits" | "diff";
+  path?: string;
+  ref?: string;
+  limit?: number;
+  ignoreCase?: boolean;
+}): string[] {
+  const type = params.type ?? "content";
+  const limit = renderGitCount(params.limit, DEFAULT_GIT_LIMIT);
+  const ignoreCase = params.ignoreCase ?? false;
+  const pattern = safeShellQuote(params.pattern);
+
+  const args: string[] = ["git", "-C", safeShellQuote(params.repo)];
+
+  if (type === "content") {
+    args.push("grep");
+    if (ignoreCase) args.push("-i");
+    args.push("-n", "-e", pattern);
+  } else if (type === "commits") {
+    // Pickaxe search: find commits that added/removed the pattern
+    args.push("log", "-n", limit, "--oneline");
+    if (ignoreCase) args.push("-i");
+    args.push(`-S${pattern}`);
+  } else {
+    // type === "diff": search in diffs
+    args.push("log", "-n", limit, "--oneline", "-p");
+    if (ignoreCase) args.push("-i");
+    args.push(`-G${pattern}`);
+  }
+
+  if (params.ref) args.push(safeShellQuote(params.ref));
+  if (params.path) args.push("--", safeShellQuote(params.path));
+
+  return args;
+}
+
+/**
+ * Build the command for `git.diff` (mt#5440). Same quoting contract as
+ * {@link buildGitSearchArgs}. A `from..to` range is quoted as ONE token, so a
+ * metacharacter in either end cannot split it.
+ */
+export function buildGitDiffArgs(params: {
+  /** The repository to diff. Required: the builder reads no ambient state. */
+  repo: string;
+  from?: string;
+  to?: string;
+  path?: string;
+  stat?: boolean;
+  nameOnly?: boolean;
+}): string[] {
+  const args: string[] = ["git", "-C", safeShellQuote(params.repo), "diff"];
+
+  // Output format flags
+  if (params.stat) {
+    args.push("--stat");
+  } else if (params.nameOnly) {
+    args.push("--name-only");
+  }
+
+  // Ref range
+  if (params.from && params.to) {
+    args.push(safeShellQuote(`${params.from}..${params.to}`));
+  } else if (params.from) {
+    args.push(safeShellQuote(params.from));
+  }
+  // No from/to: show unstaged changes (plain `git diff`)
+
+  // Path restriction
+  if (params.path) {
+    args.push("--", safeShellQuote(params.path));
+  }
+
+  return args;
+}
+
+/**
+ * Build the command for `git.blame` (mt#5440). Same quoting contract as
+ * {@link buildGitSearchArgs}.
+ */
+export function buildGitBlameArgs(params: {
+  /** The repository to blame in. Required: the builder reads no ambient state. */
+  repo: string;
+  path: string;
+  ref?: string;
+  startLine?: number;
+  endLine?: number;
+}): string[] {
+  const args: string[] = ["git", "-C", safeShellQuote(params.repo), "blame"];
+
+  // Line range. Number() keeps a non-numeric value that slipped past the schema
+  // from reaching the shell as text: it becomes NaN, which git rejects.
+  if (params.startLine !== undefined && params.endLine !== undefined) {
+    args.push("-L", `${Number(params.startLine)},${Number(params.endLine)}`);
+  } else if (params.startLine !== undefined) {
+    args.push("-L", `${Number(params.startLine)},${Number(params.startLine)}`);
+  }
+
+  // Ref (must come before -- path)
+  if (params.ref) {
+    args.push(safeShellQuote(params.ref));
+  }
+
+  // Always use -- to separate path from ref
+  args.push("--", safeShellQuote(params.path));
+
+  return args;
+}
 
 /**
  * Shared param for opting into confirm-gated index.lock auto-repair. Added
@@ -1167,8 +1427,20 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     name: "log",
     description: "View commit history with optional filtering",
     parameters: logCommandParams,
+    validate: async (params) => {
+      assertNoOptionLikeRevision(params, GIT_LOG_REVISION_PARAMS);
+    },
     execute: async (params, _context) => {
       log.debug("Executing git.log command", { params });
+
+      // mt#5440: `validate` above is the rejection at the parameter boundary.
+      // This repeats the same decision for a caller that reaches `execute`
+      // without the framework's validate phase, where an option-shaped ref
+      // would otherwise go straight to git. It reports; it does not throw.
+      const optionLike = findOptionLikeRevision(params, GIT_LOG_REVISION_PARAMS);
+      if (optionLike) {
+        return { success: false, error: optionLikeRevisionMessage(optionLike) };
+      }
 
       const args = buildGitLogArgs(params);
 
@@ -1209,48 +1481,23 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     name: "search",
     description: "Search repository content, commits, or diffs",
     parameters: searchCommandParams,
+    validate: async (params) => {
+      assertNoOptionLikeRevision(params, GIT_SEARCH_REVISION_PARAMS);
+    },
     execute: async (params, _context) => {
       log.debug("Executing git.search command", { params });
 
-      const repoPath = params.repo || process.cwd();
-      const pattern = params.pattern;
-      const type = params.type ?? "content";
-      const limit = params.limit ?? 20;
-      const ignoreCase = params.ignoreCase ?? false;
+      // mt#5440: see the same check in git.log for why this is repeated here.
+      const optionLike = findOptionLikeRevision(params, GIT_SEARCH_REVISION_PARAMS);
+      if (optionLike) {
+        return { success: false, error: optionLikeRevisionMessage(optionLike) };
+      }
 
       try {
-        let command: string;
-
-        if (type === "content") {
-          const args: string[] = ["git", "-C", repoPath, "grep"];
-          if (ignoreCase) args.push("-i");
-          args.push("-n");
-          args.push(pattern);
-          if (params.ref) args.push(params.ref);
-          if (params.path) args.push("--", params.path);
-          command = args.join(" ");
-        } else if (type === "commits") {
-          // Pickaxe search: find commits that added/removed the pattern
-          const args: string[] = ["git", "-C", repoPath, "log"];
-          args.push(`-n`, String(limit));
-          args.push("--oneline");
-          if (ignoreCase) args.push("-i");
-          args.push(`-S${pattern}`);
-          if (params.ref) args.push(params.ref);
-          if (params.path) args.push("--", params.path);
-          command = args.join(" ");
-        } else {
-          // type === "diff": search in diffs
-          const args: string[] = ["git", "-C", repoPath, "log"];
-          args.push(`-n`, String(limit));
-          args.push("--oneline");
-          args.push("-p");
-          if (ignoreCase) args.push("-i");
-          args.push(`-G${pattern}`);
-          if (params.ref) args.push(params.ref);
-          if (params.path) args.push("--", params.path);
-          command = args.join(" ");
-        }
+        const command = buildGitSearchArgs({
+          ...params,
+          repo: resolveGitRepoPath(params.repo),
+        }).join(" ");
 
         const { stdout } = await execAsync(command);
         return {
@@ -1258,8 +1505,8 @@ export function registerGitCommands(container?: AppContainerInterface): void {
           output: stdout.trim(),
         };
       } catch (error) {
-        // git grep exits with code 1 when no matches found — treat as success with empty output
-        if (error instanceof Error && error.message.includes("exit code 1")) {
+        // git grep exits 1 when nothing matched: an empty success, not an error.
+        if (isGitGrepNoMatch(error, params.type)) {
           return { success: true, output: "" };
         }
         return {
@@ -1277,37 +1524,19 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     name: "diff",
     description: "Show diff between refs, or unstaged changes",
     parameters: diffCommandParams,
+    validate: async (params) => {
+      assertNoOptionLikeRevision(params, GIT_DIFF_REVISION_PARAMS);
+    },
     execute: async (params, _context) => {
       log.debug("Executing git.diff command", { params });
 
-      const repoPath = params.repo || process.cwd();
-      const from = params.from;
-      const to = params.to;
-      const path = params.path;
-      const stat = params.stat ?? false;
-      const nameOnly = params.nameOnly ?? false;
-
-      const args: string[] = ["git", "-C", repoPath, "diff"];
-
-      // Output format flags
-      if (stat) {
-        args.push("--stat");
-      } else if (nameOnly) {
-        args.push("--name-only");
+      // mt#5440: see the same check in git.log for why this is repeated here.
+      const optionLike = findOptionLikeRevision(params, GIT_DIFF_REVISION_PARAMS);
+      if (optionLike) {
+        return { success: false, error: optionLikeRevisionMessage(optionLike) };
       }
 
-      // Ref range
-      if (from && to) {
-        args.push(`${from}..${to}`);
-      } else if (from) {
-        args.push(from);
-      }
-      // No from/to: show unstaged changes (plain `git diff`)
-
-      // Path restriction
-      if (path) {
-        args.push("--", path);
-      }
+      const args = buildGitDiffArgs({ ...params, repo: resolveGitRepoPath(params.repo) });
 
       try {
         const { stdout } = await execAsync(args.join(" "));
@@ -1331,31 +1560,19 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     name: "blame",
     description: "Show what revision and author last modified each line of a file",
     parameters: blameCommandParams,
+    validate: async (params) => {
+      assertNoOptionLikeRevision(params, GIT_BLAME_REVISION_PARAMS);
+    },
     execute: async (params, _context) => {
       log.debug("Executing git.blame command", { params });
 
-      const repoPath = params.repo || process.cwd();
-      const filePath = params.path;
-      const ref = params.ref;
-      const startLine = params.startLine;
-      const endLine = params.endLine;
-
-      const args: string[] = ["git", "-C", repoPath, "blame"];
-
-      // Line range
-      if (startLine !== undefined && endLine !== undefined) {
-        args.push(`-L`, `${startLine},${endLine}`);
-      } else if (startLine !== undefined) {
-        args.push(`-L`, `${startLine},${startLine}`);
+      // mt#5440: see the same check in git.log for why this is repeated here.
+      const optionLike = findOptionLikeRevision(params, GIT_BLAME_REVISION_PARAMS);
+      if (optionLike) {
+        return { success: false, error: optionLikeRevisionMessage(optionLike) };
       }
 
-      // Ref (must come before -- path)
-      if (ref) {
-        args.push(ref);
-      }
-
-      // Always use -- to separate path from ref
-      args.push("--", filePath);
+      const args = buildGitBlameArgs({ ...params, repo: resolveGitRepoPath(params.repo) });
 
       try {
         const { stdout } = await execAsync(args.join(" "));

@@ -110,7 +110,9 @@ MCP tools accept an optional `service` argument. Resolution:
      `railway.serviceId`. This is a platform ground-truth signal (not a
      guess) and naturally no-ops outside a Railway container.
    - If neither resolves, return a typed error (`AmbiguousDeploymentServiceError`)
-     listing every available service name.
+     listing every available service name. `deployment_status` is the one
+     exception: it answers with every declared service instead (see
+     [`deployment_status`](#deployment_status)).
 
 ## Platform adapter interface
 
@@ -267,10 +269,37 @@ unregistered.
 ### `deployment_status`
 
 ```
-deployment_status(service?: string) -> DeploymentRecord
+deployment_status(service?: string, all?: boolean)
+  -> DeploymentRecord
+   | { services: Array<{ service: string; record: DeploymentRecord } | { service: string; error: string }> }
 ```
 
 Read-only snapshot of the latest deployment. Does not block.
+
+The result has two shapes, chosen by the arguments:
+
+- **One record** when `service` is passed, or when it is omitted and
+  [service resolution](#service-resolution) picks exactly one service (the only
+  declared service, the configured default, or a `RAILWAY_SERVICE_ID` match).
+  This is the original behavior and is unchanged.
+- **Every declared service** as `{ services: [...] }` when `all: true` is
+  passed, or when `service` is omitted, several services are declared, and
+  resolution cannot pick one (the case that is `AmbiguousDeploymentServiceError`
+  for the other tools). Each entry names its service and carries either that
+  service's `record` or an `error` string. One service failing to report
+  (missing credentials, a platform error, a broken config) does not fail the
+  call.
+
+Ambiguity is the only resolution failure that becomes a list. Any other one is
+still an error. In particular, in a project that declares no service at all, a
+call with no arguments fails with `NoDeploymentServicesError`, while
+`all: true` returns `{ services: [] }`.
+
+`service` and `all: true` together are rejected.
+
+Only this tool falls back to the list. `deployment_wait-for-latest` and
+`deployment_logs` act on one deployment, so for them an ambiguous target is
+still `AmbiguousDeploymentServiceError`.
 
 ### `deployment_logs`
 
