@@ -256,7 +256,7 @@ class CommandTests(unittest.TestCase):
     def test_prompt_explains_package_level_tests(self):
         p = development.prompt(SimpleNamespace(**{**self.p.__dict__, 'baseline': ''}))
         self.assertIn('a Go syntax check over the Go sources', p)
-        self.assertIn('./dev test core/artwork/artwork_test.go', p)
+        self.assertNotIn('artwork_test.go', p)   # mt#5470: grading-derived test names stay private
         self.assertIn('runs the whole package', p)
         self.assertNotIn('node_modules', p)
 
