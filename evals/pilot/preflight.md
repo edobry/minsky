@@ -8,12 +8,18 @@ uv run --locked python -m agent.task_preflight TASK [TASK ...]
 
 `TASK` is a directory name under `suite/v2/tasks`. To use another checkout of the pinned suite, such as the isolated one `python -m agent.hard51 checkout` makes, set `MINSKY_EVALS_SUITE` to its root (the directory holding `v2/`). Hashing, profile resolution, the container checks and the Harbor controls then all read that checkout. Each run writes `pilot/preflight/TASK.json`. `./dev-pilot TASK` refuses a task unless that record says `supported`. The Harbor controls take the Docker host's launch lock, the same one `pilot/matrix.py --execute` and `./dev-pilot` hold, and never wait for it: if a job holds the host the task is recorded `deferred` (or an existing record is left untouched) and the run can simply be repeated later. Add `--skip-controls` to check the development container without the Harbor controls; the record then says `unverified` and `./dev-pilot` still refuses it.
 
+## What the agent is told
+
+Every arm on every provider gets the same development instructions from `agent/development.py`: the `./dev check`, `./dev lint` and `./dev test <test file>` interface, the synced roots, and a request to run `./dev check` and the tests it judges relevant before finishing. The instructions name no test file. The agent chooses tests from the public checkout and the issue; `./dev test` accepts any existing file under the task's test roots. The grading patch's test selection (the public and hidden tests below) is used only by preflight and the grader.
+
+The instructions carry a protocol id, `development.PROTOCOL` (currently `unguided-1`). The adapter passes it to the client, which records it as `dev_protocol` and includes it in the harness fingerprint, so a frozen run cannot mix protocols. `pilot/summary.ts` adds it to the comparison key. Development trials recorded without it ran the earlier guided instructions, which asked the agent to run the grading-modified test files; they appear as `guided-unrecorded` and never pool or pair with unguided trials. `agent.verify_matrix_launch` fails a trial that recorded another protocol or whose instructions named a grading test.
+
 ## What it resolves per task
 
 The development profile comes from the task's own pinned files, not from constants in the adapter. `agent/profile.py` reads:
 
 - the image from `task.toml`,
-- the public tests: existing test files that the grading patch modifies, so their original versions are visible to the agent,
+- the public tests: existing test files that the grading patch modifies, so their original versions are visible to the agent. They are private preflight controls: the development prompt never names them (see below),
 - the hidden tests: files the grading patch creates, which must not exist in the checkout,
 - the source roots that sync into the container and the editable roots that may appear in a submitted patch,
 - any asset roots: non-code directories a reference fix edits alongside the code. They sync and may appear in a submitted patch like an editable root, but are never a lint, check or test target.

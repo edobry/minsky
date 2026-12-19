@@ -228,9 +228,15 @@ class Bridge:
             self.end.set()
             runner.join(310)
 
+# The development prompt's protocol (mt#5470), recorded on every development trial and in its harness
+# fingerprint. 'unguided-1' names no test file: the agent chooses which tests to run from the public
+# checkout and the issue. Development trials recorded without a protocol ran the earlier guided prompt,
+# which told the agent to run the existing test files the private grading patch modifies.
+PROTOCOL='unguided-1'
+
 def prompt(profile:Profile):
-    """Development instructions given to every arm for this task."""
-    tests=' and '.join('./dev test '+t for t in profile.public_tests)
+    """Development instructions given to every arm for this task. Nothing in them derives from the grading
+    patch: profile.public_tests stays a private preflight control and is never shown to the agent."""
     check={'typescript':'project TypeScript','javascript':'ESLint over the editable sources',
            'python':'a Python syntax check over the editable sources'}[profile.language]
     dep=', ./dev dep node_modules/pkg/package.json' if profile.language in ('typescript','javascript') else ''
@@ -239,5 +245,5 @@ def prompt(profile:Profile):
             f"From the checkout root use ./dev check ({check}; reports diagnostics beyond {n} recorded baseline line(s)), "
             f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>. "
             f"Your {', '.join(synced(profile))} edits sync automatically. Use these commands one at a time, directly, without wrappers or redirects. "
-            f"After editing, run ./dev check and {tests} and review the results before finishing. "
+            "After editing, run ./dev check and the tests you judge relevant, and review the results before finishing. "
             "Allow up to 300 seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")
