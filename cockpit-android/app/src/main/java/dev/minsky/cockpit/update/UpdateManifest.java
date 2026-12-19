@@ -108,8 +108,12 @@ public final class UpdateManifest {
             for (int i = 0; i < certs.length(); i++) {
                 certList.add(hex64(certs.getString(i), "signingCertSha256[" + i + "]"));
             }
-            int minSdk = o.optInt("minSdk", 1);
-            if (minSdk < 1) throw new UpdateRejected("minSdk must be positive");
+            // Required and strict: a missing or non-integer value must not read as "any device".
+            Object rawMinSdk = o.get("minSdk");
+            if (!(rawMinSdk instanceof Integer) || (Integer) rawMinSdk < 1) {
+                throw new UpdateRejected("minSdk must be a positive integer");
+            }
+            int minSdk = (Integer) rawMinSdk;
             return new UpdateManifest(
                     packageName, versionCode, versionName, apkUrl, apkSha256, apkSize, certList, minSdk);
         } catch (JSONException e) {

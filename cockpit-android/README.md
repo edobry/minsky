@@ -5,8 +5,9 @@ conversation or PR in any app on the phone and it opens on that page in the Cock
 
 It is a [Trusted Web Activity](https://developer.chrome.com/docs/android/trusted-web-activity)
 (TWA): Chrome renders the Cockpit's own web UI, with no address bar, once Chrome has confirmed the
-app and the Cockpit belong together. There is no native UI and no copy of the Cockpit inside the
-app.
+app and the Cockpit belong together. The Cockpit itself is always the web UI, and there is no copy
+of it inside the app. The only native screen is the updater's "Update available" prompt (see
+[Updates](#updates)).
 
 ## How a link travels
 

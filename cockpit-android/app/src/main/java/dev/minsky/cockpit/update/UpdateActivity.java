@@ -135,7 +135,7 @@ public final class UpdateActivity extends Activity {
         PendingIntent target = PendingIntent.getActivity(this, 0, status, UpdateInstaller.statusFlags());
         new Thread(() -> {
             try {
-                UpdateInstaller.install(getApplicationContext(), target, false);
+                UpdateInstaller.install(getApplicationContext(), target);
             } catch (UpdateRejected e) {
                 Log.w(TAG, "staged update rejected at install: " + e.getMessage());
                 store.clearStaged();

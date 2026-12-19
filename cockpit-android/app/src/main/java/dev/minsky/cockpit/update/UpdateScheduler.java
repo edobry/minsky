@@ -43,7 +43,8 @@ public final class UpdateScheduler {
 
     static void checkSoon(Context app) {
         JobScheduler js = app.getSystemService(JobScheduler.class);
-        if (js == null) return;
+        // Already queued or running: scheduling again would stop and replace it.
+        if (js == null || js.getPendingJob(SOON_JOB_ID) != null) return;
         js.schedule(new JobInfo.Builder(SOON_JOB_ID, component(app))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setMinimumLatency(0)

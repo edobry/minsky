@@ -68,11 +68,13 @@ function badging(apk: string) {
   const pkg = out.match(/^package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'/m);
   if (!pkg) throw new Error("could not read package from aapt2 badging");
   const sdk = out.match(/^(?:minSdkVersion|sdkVersion):'(\d+)'/m);
+  // The app rejects a manifest without minSdk, so fail here rather than publish one.
+  if (!sdk) throw new Error("could not read minSdkVersion from aapt2 badging");
   return {
     packageName: pkg[1],
     versionCode: Number(pkg[2]),
     versionName: pkg[3],
-    minSdk: sdk ? Number(sdk[1]) : 1,
+    minSdk: Number(sdk[1]),
   };
 }
 
@@ -90,6 +92,14 @@ function colonHex(hex: string): string {
   return (hex.toUpperCase().match(/../g) ?? []).join(":");
 }
 
+/**
+ * The manifest's default `apkUrl`: the APK's file name as ONE relative path segment, so a
+ * name with a space, `#`, `?` or `%` cannot become a broken URL, a fragment or a query.
+ */
+export function defaultApkUrl(apkPath: string): string {
+  return encodeURIComponent(basename(apkPath));
+}
+
 function main(): void {
   const args = parseArgs(process.argv.slice(2));
   const bytes = readFileSync(args.apk);
@@ -99,7 +109,7 @@ function main(): void {
     packageName: info.packageName,
     versionCode: info.versionCode,
     versionName: info.versionName,
-    apkUrl: args.apkUrl ?? basename(args.apk),
+    apkUrl: args.apkUrl ?? defaultApkUrl(args.apk),
     apkSha256: createHash("sha256").update(bytes).digest("hex"),
     apkSize: statSync(args.apk).size,
     signingCertSha256: signerDigests(args.apk).map(colonHex),
@@ -110,4 +120,4 @@ function main(): void {
   else process.stdout.write(json);
 }
 
-main();
+if (import.meta.main) main();

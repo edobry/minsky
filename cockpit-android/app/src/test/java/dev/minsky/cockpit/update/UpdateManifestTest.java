@@ -132,6 +132,20 @@ public class UpdateManifestTest {
     }
 
     @Test
+    public void missingMinSdkIsRejected() throws Exception {
+        JSONObject o = valid();
+        o.remove("minSdk");
+        assertRejected(o, "minSdk");
+    }
+
+    @Test
+    public void malformedMinSdkIsRejected() throws Exception {
+        assertRejected(valid().put("minSdk", "24"), "minSdk must be a positive integer");
+        assertRejected(valid().put("minSdk", 24.5), "minSdk must be a positive integer");
+        assertRejected(valid().put("minSdk", 0), "minSdk must be a positive integer");
+    }
+
+    @Test
     public void notJsonIsRejected() {
         try {
             UpdateManifest.parse("<html>", MANIFEST_URL);

@@ -16,12 +16,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
+import java.io.FileOutputStream;
 
 import dev.minsky.cockpit.BuildConfig;
 
 /**
  * Hands a staged, verified APK to Android's {@link PackageInstaller} (mt#5465).
- * The file is verified once more right before it is streamed into the session.
+ * The staged file is first copied to a private snapshot under {@link UpdateLock},
+ * and that snapshot (which nothing else writes or deletes) is the file verified
+ * and then streamed, so the bytes Android receives are the bytes just checked.
  */
 public final class UpdateInstaller {
     private static final String TAG = UpdateChecker.TAG;
@@ -49,6 +52,19 @@ public final class UpdateInstaller {
         return Uri.parse(URI.create(BuildConfig.UPDATE_MANIFEST_URL).resolve("./").toString());
     }
 
+    /** Re-checked right before commit; false abandons the session and leaves the update staged. */
+    public interface Gate {
+        boolean stillAllowed();
+    }
+
+    private static final Gate ALWAYS = () -> true;
+
+    /** Attended install: the user just tapped Update. */
+    public static boolean install(Context context, PendingIntent statusTarget)
+            throws UpdateRejected, IOException {
+        return install(context, statusTarget, false, ALWAYS);
+    }
+
     /**
      * Re-verifies the staged update and commits an install session.
      *
@@ -57,19 +73,53 @@ public final class UpdateInstaller {
      *                     the result receiver (unattended)
      * @param unattended   ask Android not to show a dialog (Android 12+; honoured
      *                     only when this app installed the current copy)
+     * @param gate         checked again just before commit
+     * @return true if committed; false if the gate closed (session abandoned)
      */
-    public static void install(Context context, PendingIntent statusTarget, boolean unattended)
+    public static boolean install(
+            Context context, PendingIntent statusTarget, boolean unattended, Gate gate)
             throws UpdateRejected, IOException {
         UpdateStore store = new UpdateStore(context);
-        int code = store.stagedVersionCode();
-        if (code == 0) throw new UpdateRejected("no update is staged");
-        UpdateManifest m = UpdateManifest.parse(
-                store.stagedManifestJson(), URI.create(BuildConfig.UPDATE_MANIFEST_URL));
-        UpdatePolicy.checkOffer(
-                m, context.getPackageName(), PackageFacts.installedVersionCode(context),
-                Build.VERSION.SDK_INT);
-        File apk = store.stagedFile(code);
-        PackageFacts.verifyFile(context, m, apk);
+        File apk = new File(snapshotDir(context), "install-" + System.nanoTime() + ".apk");
+        UpdateManifest m;
+        try {
+            synchronized (UpdateLock.STAGED) {
+                int code = store.stagedVersionCode();
+                if (code == 0) throw new UpdateRejected("no update is staged");
+                m = UpdateManifest.parse(
+                        store.stagedManifestJson(), URI.create(BuildConfig.UPDATE_MANIFEST_URL));
+                File staged = store.stagedFile(code);
+                if (!staged.isFile()) throw new UpdateRejected("staged file is missing");
+                copy(staged, apk);
+            }
+            UpdatePolicy.checkOffer(
+                    m, context.getPackageName(), PackageFacts.installedVersionCode(context),
+                    Build.VERSION.SDK_INT);
+            PackageFacts.verifyFile(context, m, apk);
+            return commit(context, m, apk, statusTarget, unattended, gate);
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            apk.delete();
+        }
+    }
+
+    private static void copy(File from, File to) throws IOException {
+        try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        }
+    }
+
+    private static File snapshotDir(Context context) {
+        File dir = new File(context.getNoBackupFilesDir(), "install-snapshots");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        return dir;
+    }
+
+    private static boolean commit(Context context, UpdateManifest m, File apk,
+            PendingIntent statusTarget, boolean unattended, Gate gate) throws IOException {
 
         PackageInstaller pi = context.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
@@ -90,9 +140,15 @@ public final class UpdateInstaller {
                 while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                 session.fsync(out);
             }
+            if (!gate.stillAllowed()) {
+                pi.abandonSession(sessionId);
+                Log.i(TAG, "install of " + m.versionName + " not committed: conditions changed");
+                return false;
+            }
             IntentSender sender = statusTarget.getIntentSender();
             session.commit(sender);
             Log.i(TAG, "install committed for " + m.versionName + (unattended ? " (unattended)" : ""));
+            return true;
         } catch (IOException | RuntimeException e) {
             pi.abandonSession(sessionId);
             throw e;

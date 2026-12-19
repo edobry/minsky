@@ -69,7 +69,21 @@ public final class UpdateStore {
     }
 
     /** Forgets the staged update and deletes every downloaded file. */
+    /** Where an APK is downloaded before it is verified; never touched by {@link #clearStaged}. */
+    public File downloadsDir() {
+        File dir = new File(context.getNoBackupFilesDir(), "downloads");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        return dir;
+    }
+
     public void clearStaged() {
+        synchronized (UpdateLock.STAGED) {
+            clearStagedLocked();
+        }
+    }
+
+    private void clearStagedLocked() {
         prefs.edit()
                 .remove(K_STAGED_CODE)
                 .remove(K_STAGED_NAME)

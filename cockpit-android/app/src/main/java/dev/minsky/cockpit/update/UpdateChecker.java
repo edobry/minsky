@@ -46,7 +46,8 @@ public final class UpdateChecker {
         return !BuildConfig.UPDATE_MANIFEST_URL.isEmpty();
     }
 
-    public Outcome check() {
+    /** Runs one check; stops between steps, and before staging, once {@code cancel} is set. */
+    Outcome check(Cancellation cancel) {
         if (!enabled()) return Outcome.DISABLED;
         long now = System.currentTimeMillis();
         URI manifestUrl = URI.create(BuildConfig.UPDATE_MANIFEST_URL);
@@ -69,24 +70,36 @@ public final class UpdateChecker {
                 throw notNewer;
             }
             File target = store.stagedFile(m.versionCode);
-            if (store.stagedVersionCode() == m.versionCode && m.apkSha256.equals(store.stagedSha256())
-                    && target.isFile()) {
-                PackageFacts.verifyFile(context, m, target);
-                store.recordCheck(now, "update " + m.versionName + " ready");
-                return Outcome.ALREADY_STAGED;
+            synchronized (UpdateLock.STAGED) {
+                if (store.stagedVersionCode() == m.versionCode
+                        && m.apkSha256.equals(store.stagedSha256()) && target.isFile()) {
+                    try {
+                        PackageFacts.verifyFile(context, m, target);
+                    } catch (UpdateRejected | IOException e) {
+                        // Drop it so the next check downloads a clean copy instead of
+                        // failing (and offering this file) forever.
+                        store.clearStaged();
+                        throw e;
+                    }
+                    store.recordCheck(now, "update " + m.versionName + " ready");
+                    return Outcome.ALREADY_STAGED;
+                }
             }
-            store.clearStaged();
-            File tmp = new File(store.updatesDir(), "download.tmp");
-            download(m.apkUrl, tmp, m.apkSize);
+            cancel.throwIfCancelled();
+            File tmp = new File(store.downloadsDir(), "download.tmp");
             try {
+                download(m.apkUrl, tmp, m.apkSize, cancel);
                 PackageFacts.verifyFile(context, m, tmp);
-            } catch (UpdateRejected | IOException e) {
+                cancel.throwIfCancelled();
+                synchronized (UpdateLock.STAGED) {
+                    store.clearStaged();
+                    if (!tmp.renameTo(target)) throw new IOException("could not stage the download");
+                    store.stage(m, json);
+                }
+            } finally {
                 //noinspection ResultOfMethodCallIgnored
-                tmp.delete();
-                throw e;
+                tmp.delete(); // no-op once renamed
             }
-            if (!tmp.renameTo(target)) throw new IOException("could not stage the download");
-            store.stage(m, json);
             store.recordCheck(now, "update " + m.versionName + " ready");
             Log.i(TAG, "staged update " + m.versionName + " (" + m.versionCode + ")");
             return Outcome.STAGED;
@@ -138,7 +151,8 @@ public final class UpdateChecker {
         }
     }
 
-    private static void download(URI uri, File dest, long expectedSize) throws IOException {
+    private static void download(URI uri, File dest, long expectedSize, Cancellation cancel)
+            throws IOException {
         HttpsURLConnection c = open(uri);
         try {
             int code = c.getResponseCode();
@@ -148,6 +162,7 @@ public final class UpdateChecker {
                 byte[] buf = new byte[64 * 1024];
                 int n;
                 while ((n = in.read(buf)) != -1) {
+                    cancel.throwIfCancelled();
                     written += n;
                     // Stop as soon as the server sends more than promised.
                     if (written > expectedSize) throw new IOException("APK larger than the manifest says");
