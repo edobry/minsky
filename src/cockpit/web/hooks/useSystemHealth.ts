@@ -120,7 +120,7 @@ export async function fetchSystemHealth(): Promise<SystemHealthSnapshot> {
   }
 
   let reviewerHealthy: ServiceHealth = "unknown";
-  if (reviewerResult.status === "fulfilled" && reviewerResult.value.state === "ok") {
+  if (reviewerResult.status === "fulfilled" && reviewerResult.value?.state === "ok") {
     const payload = reviewerResult.value.payload as ReviewerBotStatusPayload | undefined;
     if (typeof payload?.health?.ok === "boolean") {
       reviewerHealthy = payload.health.ok ? "healthy" : "unhealthy";

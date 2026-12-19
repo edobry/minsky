@@ -57,6 +57,14 @@ describe("fetchSystemHealth reviewer source", () => {
     expect(snap.header).toBe("nominal");
   });
 
+  test("JSON null body stays unknown without rejecting the snapshot", async () => {
+    stubFetch(null);
+    const snap = await fetchSystemHealth();
+    expect(snap.infra.reviewerBot).toBe("unknown");
+    expect(snap.infra.mcpServer).toBe("healthy");
+    expect(snap.header).toBe("nominal");
+  });
+
   test("degraded widget state stays unknown", async () => {
     stubFetch({ state: "degraded", reason: "x" });
     const snap = await fetchSystemHealth();

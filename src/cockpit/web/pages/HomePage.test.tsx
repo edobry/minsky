@@ -125,24 +125,19 @@ describe("isSubsystemAnomalous", () => {
     }
   });
 
-  test("reviewer: trend flags alone do not expand the card on home (mt#5481)", () => {
-    expect(
-      isSubsystemAnomalous(
-        "reviewer-bot-status",
-        ok({
-          health: { ok: true },
-          anomalies: {
-            a1ServiceUnreachable: false,
-            a2StaleInflight: false,
-            a3FailureRateSpike: false,
-            a4LatencyRegression: true,
-            a5CostTrend: true,
-            a6VerdictDrift: true,
-          },
-          db: { queryFailureCount: 0 },
-        })
-      )
-    ).toBe(false);
+  test("reviewer: trend flags expand the card too, matching the card's banners", () => {
+    for (const flag of ["a4LatencyRegression", "a5CostTrend", "a6VerdictDrift"]) {
+      expect(
+        isSubsystemAnomalous(
+          "reviewer-bot-status",
+          ok({
+            health: { ok: true },
+            anomalies: { a1ServiceUnreachable: false, [flag]: true },
+            db: { queryFailureCount: 0 },
+          })
+        )
+      ).toBe(true);
+    }
   });
 
   test("reviewer: healthy payload (all flags false) is not anomalous", () => {

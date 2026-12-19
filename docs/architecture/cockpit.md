@@ -321,7 +321,9 @@ Widget ID: `reviewer-bot-status`. Backend: `src/cockpit/widgets/reviewer-bot-sta
 
 **Health endpoint override:** set `MINSKY_REVIEWER_HEALTH_URL` to point at a different host. Default: `https://minsky-reviewer-webhook-production.up.railway.app/health` (the Railway public domain for the `minsky-reviewer-webhook` service).
 
-**Polling interval:** 30 s (backend) / 30 s (frontend TanStack Query `refetchInterval`).
+**Polling interval:** 30 s (backend) / 30 s (frontend TanStack Query `refetchInterval`) for the card and the home page's substrate band. The Plant Board reads the same endpoint through its own independent 15 s query (`useSystemHealth`, key `["plant-board","system-health"]`), which does not share the card's TanStack cache; only `health.ok` is used there.
+
+**Where the status surfaces:** the home page's substrate band expands the reviewer card when the health probe fails, any anomaly flag is set (including the trend flags), or `db.queryFailureCount > 0`. The Plant Board's reviewer dot shows healthy/unhealthy from `health.ok`, and an unhealthy reviewer turns the header degraded. The dot stays unknown only when the widget response cannot be read (request failed, degraded widget state, or a malformed body); that is distinct from an unreachable reviewer, which is unhealthy.
 
 ## Ask advancement sweep
 
