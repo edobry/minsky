@@ -66,41 +66,40 @@ import { GENERIC_REMEDY, resolveDeclaredTarget } from "./declared-target";
 export const FALLBACK_REVIEWER_HEALTH_URL =
   "https://minsky-reviewer-webhook-production.up.railway.app/health";
 
-/**
- * The reviewer health URL to probe: MINSKY_REVIEWER_HEALTH_URL when set, else
- * the `healthUrl` declared in services/reviewer/deploy.config.ts (mt#5327 — a
- * local Funnel host since 2026-12-15), else {@link FALLBACK_REVIEWER_HEALTH_URL}.
- */
-export async function resolveReviewerHealthUrl(
-  declared: () => Promise<{ healthUrl: string | null } | null> = async () => {
-    // Lazy, like mcp-server-status.ts: the cockpit should not pay the
-    // deployment-domain import cost at module load.
-    const deployment = await import("@minsky/domain/deployment");
-    return deployment.resolveDeclaredEndpoints("reviewer");
-  }
-): Promise<string> {
-  const override = process.env.MINSKY_REVIEWER_HEALTH_URL;
-  if (override) return override;
-  return (await declared())?.healthUrl ?? FALLBACK_REVIEWER_HEALTH_URL;
+/** What a reviewer probe targets, and what to tell the operator if it fails. */
+export interface ReviewerEndpoint {
+  url: string;
+  remedy: string;
 }
 
 /**
- * Recovery text for the A1 banner. It describes the DECLARED platform, so it is
- * only right when the declared endpoint is what was probed; with a
- * MINSKY_REVIEWER_HEALTH_URL override the probe may be a different service
- * entirely, and "restart the local daemon" would send the operator to the wrong
- * one (mt#5480).
+ * Resolve the reviewer probe URL and its A1 recovery text in ONE step, so the
+ * advice can never describe a different endpoint than the one probed (mt#5480):
+ * MINSKY_REVIEWER_HEALTH_URL when set, else the `healthUrl` declared in
+ * services/reviewer/deploy.config.ts (mt#5327 — a local Funnel host since
+ * 2026-12-15) with the declared platform's remedy, else
+ * {@link FALLBACK_REVIEWER_HEALTH_URL}. The override and the fallback are
+ * endpoints the declaration says nothing about, so both get the generic remedy.
  */
-export async function resolveReviewerRemedy(
-  env: NodeJS.ProcessEnv = process.env,
-  declared: () => Promise<{ remedy: string; healthUrl: string | null }> = () =>
-    resolveDeclaredTarget("reviewer")
-): Promise<string> {
-  if (env.MINSKY_REVIEWER_HEALTH_URL) return GENERIC_REMEDY;
+export async function resolveReviewerEndpoint(
+  declared: () => Promise<{ healthUrl: string | null; remedy?: string } | null> = () =>
+    resolveDeclaredTarget("reviewer"),
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ReviewerEndpoint> {
+  const override = env.MINSKY_REVIEWER_HEALTH_URL;
+  if (override) return { url: override, remedy: GENERIC_REMEDY };
   const target = await declared();
-  // No declared healthUrl means the probe fell back to the Railway constant, so
-  // the declared platform's advice would point at a service that was not probed.
-  return target.healthUrl ? target.remedy : GENERIC_REMEDY;
+  if (target?.healthUrl) {
+    return { url: target.healthUrl, remedy: target.remedy ?? GENERIC_REMEDY };
+  }
+  return { url: FALLBACK_REVIEWER_HEALTH_URL, remedy: GENERIC_REMEDY };
+}
+
+/** The reviewer health URL to probe; see {@link resolveReviewerEndpoint}. */
+export async function resolveReviewerHealthUrl(
+  declared?: () => Promise<{ healthUrl: string | null } | null>
+): Promise<string> {
+  return (await resolveReviewerEndpoint(declared)).url;
 }
 
 /** Probe request timeout. */
@@ -192,6 +191,11 @@ export interface ReviewerHealthProbeResult {
   provider: string | null;
   model: string | null;
   tier2Enabled: boolean | null;
+  /**
+   * Recovery text for the endpoint this probe actually targeted (mt#5480).
+   * Optional so seam-injected probes need not supply it.
+   */
+  remedy?: string;
 }
 
 /**
@@ -428,7 +432,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
       const a1ServiceUnreachable = !health.ok;
       // Only needed for the A1 banner; skip the config read while healthy.
       const remedy = a1ServiceUnreachable
-        ? await (deps.resolveRemedy?.() ?? Promise.resolve(GENERIC_REMEDY)).catch(
+        ? await (deps.resolveRemedy?.() ?? Promise.resolve(health.remedy ?? GENERIC_REMEDY)).catch(
             () => GENERIC_REMEDY
           )
         : null;
@@ -948,8 +952,13 @@ function extractVerdictCounts(rows: Record<string, unknown>[]): VerdictCounts {
  * Parses inflightCount, provider, model, tier2Enabled from the JSON body.
  */
 async function probeReviewerHealth(): Promise<ReviewerHealthProbeResult> {
+  // One resolution feeds both the URL and the remedy (mt#5480).
+  const endpoint = await resolveReviewerEndpoint().catch(() => ({
+    url: FALLBACK_REVIEWER_HEALTH_URL,
+    remedy: GENERIC_REMEDY,
+  }));
   try {
-    const res = await fetch(await resolveReviewerHealthUrl(), {
+    const res = await fetch(endpoint.url, {
       method: "GET",
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
@@ -962,6 +971,7 @@ async function probeReviewerHealth(): Promise<ReviewerHealthProbeResult> {
         provider: null,
         model: null,
         tier2Enabled: null,
+        remedy: endpoint.remedy,
       };
     }
 
@@ -989,6 +999,7 @@ async function probeReviewerHealth(): Promise<ReviewerHealthProbeResult> {
       provider: null,
       model: null,
       tier2Enabled: null,
+      remedy: endpoint.remedy,
     };
   }
 }
@@ -1167,7 +1178,6 @@ const getQueryRows = createEpochKeyedCache(() => buildLiveQueryRows());
 
 export const reviewerBotStatusWidget: WidgetModule = createReviewerBotStatusWidget({
   probeHealth: probeReviewerHealth,
-  resolveRemedy: resolveReviewerRemedy,
   queryRows: async (sql: string, params?: unknown[], onFailure?: () => void) => {
     const queryFn = await getQueryRows();
     // No live connection this cycle: report a real failure (mt#2758) without
