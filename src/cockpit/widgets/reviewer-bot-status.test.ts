@@ -276,6 +276,40 @@ describe("createReviewerBotStatusWidget — A1 service unreachable", () => {
   });
 });
 
+describe("createReviewerBotStatusWidget — A1 remedy follows the declared platform (mt#5480)", () => {
+  async function payloadWith(
+    probeHealth: typeof unreachableProbe,
+    resolveRemedy?: () => Promise<string>
+  ): Promise<ReviewerBotStatusPayload> {
+    const widget = createReviewerBotStatusWidget({
+      probeHealth,
+      resolveRemedy,
+      queryRows: makeQueryRows({}),
+      now: () => FIXED_NOW,
+    });
+    const data = await widget.fetch(fakeCtx());
+    return (data as { state: "ok"; payload: ReviewerBotStatusPayload }).payload;
+  }
+
+  test("carries the declared remedy while A1 fires", async () => {
+    const payload = await payloadWith(unreachableProbe, async () => "Restart it: the tray.");
+    expect(payload.remedy).toBe("Restart it: the tray.");
+  });
+
+  test("falls back to a generic remedy when no resolver is wired or it rejects", async () => {
+    expect((await payloadWith(unreachableProbe)).remedy).not.toContain("Railway");
+    const rejected = await payloadWith(unreachableProbe, async () => {
+      throw new Error("boom");
+    });
+    expect(rejected.remedy).not.toContain("Railway");
+  });
+
+  test("is null while the service is healthy", async () => {
+    const payload = await payloadWith(healthyProbe, async () => "unused");
+    expect(payload.remedy).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 3. Stale in-flight → A2
 // ---------------------------------------------------------------------------

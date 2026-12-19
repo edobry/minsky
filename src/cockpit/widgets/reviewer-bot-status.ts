@@ -52,6 +52,7 @@ import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import { log } from "@minsky/shared/logger";
 import { createEpochKeyedCache, getSharedPersistenceService } from "../shared-persistence";
 import { describeWidgetDegradedReason } from "../db-providers";
+import { GENERIC_REMEDY, resolveDeclaredTarget } from "./declared-target";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -243,6 +244,8 @@ export interface ReviewerDbStats {
 }
 
 export interface ReviewerBotStatusPayload {
+  /** How to recover the service on its declared platform; set while A1 fires (mt#5480). */
+  remedy: string | null;
   /** Core liveness (from /health probe). */
   health: {
     ok: boolean;
@@ -310,6 +313,11 @@ export type QueryRowsFn = (
 
 export interface ReviewerBotStatusDeps {
   probeHealth: ProbeHealthFn;
+  /**
+   * How to recover the service on its declared platform (mt#5480), shown in the
+   * A1 banner. Optional so existing seam-injected callers need not supply it.
+   */
+  resolveRemedy?: () => Promise<string>;
   queryRows: QueryRowsFn;
   now: () => number;
   /** Test seam: override the DB-stats phase deadline (defaults to DB_STATS_TIMEOUT_MS). */
@@ -399,6 +407,12 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
       const health = await deps.probeHealth();
 
       const a1ServiceUnreachable = !health.ok;
+      // Only needed for the A1 banner; skip the config read while healthy.
+      const remedy = a1ServiceUnreachable
+        ? await (deps.resolveRemedy?.() ?? Promise.resolve(GENERIC_REMEDY)).catch(
+            () => GENERIC_REMEDY
+          )
+        : null;
 
       // Project scope (mt#4746) — see the module docblock's "Project scope"
       // section. resolveCockpitProjectScope owns its own db-fetch and never
@@ -480,6 +494,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
         );
 
       const payload: ReviewerBotStatusPayload = {
+        remedy,
         health: {
           ok: health.ok,
           statusCode: health.statusCode,
@@ -1133,6 +1148,7 @@ const getQueryRows = createEpochKeyedCache(() => buildLiveQueryRows());
 
 export const reviewerBotStatusWidget: WidgetModule = createReviewerBotStatusWidget({
   probeHealth: probeReviewerHealth,
+  resolveRemedy: async () => (await resolveDeclaredTarget("reviewer")).remedy,
   queryRows: async (sql: string, params?: unknown[], onFailure?: () => void) => {
     const queryFn = await getQueryRows();
     // No live connection this cycle: report a real failure (mt#2758) without
