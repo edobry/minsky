@@ -20,6 +20,7 @@
 import {
   ShimProcessIdentity,
   injectAgentIdMeta,
+  injectProcessAgentIdMeta,
   resolveConversationAgentId,
   resolveHarnessPid,
   resolveLiveConversationAgentId,
@@ -98,7 +99,7 @@ export interface ShimDeps {
    */
   resolveAgentId?: () => string | null;
   /**
-   * Injected for tests — the id declared when no conversation id resolves
+   * Injected for tests — the process id sent when no conversation id resolves
    * (mt#5446). Defaults to one computed over this process's own signals.
    */
   processIdentity?: ShimProcessIdentity;
@@ -214,7 +215,7 @@ export async function handleLine(
     client: DaemonClient;
     conversationAgentId: string | null;
     /**
-     * The fallback declared when `conversationAgentId` is null (mt#5446). Also
+     * The process id sent when `conversationAgentId` is null (mt#5446). Also
      * fed every inbound message, so it learns the client's name from
      * `initialize`. Optional so a caller can exercise conversation stamping
      * alone; `runShim` always supplies it.
@@ -246,9 +247,13 @@ export async function handleLine(
   ctx.processIdentity?.observe(msg);
 
   let outgoing = msg;
-  const stampedAgentId = ctx.conversationAgentId ?? ctx.processIdentity?.agentId() ?? null;
-  if (stampedAgentId) {
-    const injected = injectAgentIdMeta(msg, stampedAgentId);
+  if (ctx.conversationAgentId) {
+    const injected = injectAgentIdMeta(msg, ctx.conversationAgentId);
+    if (injected) outgoing = injected;
+  } else if (ctx.processIdentity) {
+    // mt#5446: a separate, lower-priority key, so a conversation id the client
+    // itself sent (in any declared form) still wins at the daemon.
+    const injected = injectProcessAgentIdMeta(msg, ctx.processIdentity.agentId());
     if (injected) outgoing = injected;
   }
 

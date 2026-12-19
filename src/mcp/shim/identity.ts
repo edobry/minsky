@@ -49,6 +49,7 @@
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import { parseAgentId, serializeAgentId } from "@minsky/domain/agent-identity/format";
 import {
+  PROCESS_AGENT_ID_META_KEY,
   getDefaultProcessSignals,
   resolveLayer1,
   type ProcessSignals,
@@ -66,7 +67,7 @@ import {
 } from "@minsky/domain/agent-identity/live-conversation";
 import type { JsonRpcMessage } from "./protocol";
 
-export { AGENT_ID_META_KEY, BAGGAGE_META_KEY };
+export { AGENT_ID_META_KEY, BAGGAGE_META_KEY, PROCESS_AGENT_ID_META_KEY };
 
 export { CLAUDE_CODE_SESSION_ID_ENV, resolveHarnessPid, resolveLiveConversationAgentId };
 
@@ -158,25 +159,25 @@ export function injectAgentIdMeta(msg: JsonRpcMessage, agentId: string): JsonRpc
 }
 
 /**
- * The id this shim declares for a `tools/call` when it has no conversation id
+ * The Layer 1 id this shim sends about itself when it has no conversation id
  * to stamp (mt#5446).
  *
- * Without it, such a call reaches the shared daemon with no declared identity
- * and the daemon falls back to ADR-006 Layer 1 over ITS OWN process: every
- * non-declaring caller on the machine then shares one id, and that id changes
- * on every daemon restart. The shim is a process per client, so a Layer 1 id
- * computed HERE — over the shim's pid and start time — is distinct per client
- * and stable for the client's lifetime.
+ * Without it, such a call reaches the shared daemon carrying nothing, and the
+ * daemon's Layer 1 fallback hashes a process that serves every client: all
+ * non-declaring callers then share one id, and it changes on every daemon
+ * restart. The shim is a process per client, so the same hash computed HERE —
+ * over the shim's pid and start time — is distinct per client and stable for
+ * the client's lifetime.
  *
- * The kind comes from the `clientInfo.name` the client sent in `initialize`, so
- * the id says which client it is (e.g. `local-agent-mode-minsky` →
- * `com.anthropic.claude-desktop:proc:<hash>`). Until an `initialize` has been
- * seen the kind is `unknown`, which ADR-006 renders as `unknown:hash:<hash>`.
+ * The kind comes from the `clientInfo.name` the client sent in `initialize`
+ * (e.g. `local-agent-mode-minsky` → `com.anthropic.claude-desktop:proc:<hash>`).
+ * Until an `initialize` has been seen the kind is `unknown`, which ADR-006
+ * renders as `unknown:hash:<hash>`.
  *
- * The id is process-scoped, never conversation-scoped: `injectAgentIdMeta`
- * therefore adds no `gen_ai.conversation.id` baggage for it, and the daemon's
- * wake routing does not treat it as a conversation address
- * (`isConversationGrain`).
+ * It travels under `PROCESS_AGENT_ID_META_KEY`, NOT `io.minsky/agent_id`: the
+ * latter is a declaration that outranks a conversation id the client may have
+ * sent as `baggage`, and a process id must never shadow one. The daemon reads
+ * this key only after every declared key has failed.
  */
 export class ShimProcessIdentity {
   private clientInfoName: string | undefined;
@@ -210,6 +211,33 @@ export class ShimProcessIdentity {
     }
     return this.cachedAgentId;
   }
+}
+
+/**
+ * Add the shim's process id to a `tools/call` request's `_meta` under
+ * `PROCESS_AGENT_ID_META_KEY` (mt#5446). Returns a NEW message, or null when
+ * the message is not a `tools/call`, has no object `params`, or already carries
+ * the key — in which case the caller forwards the original untouched.
+ */
+export function injectProcessAgentIdMeta(
+  msg: JsonRpcMessage,
+  agentId: string
+): JsonRpcMessage | null {
+  if (msg.method !== "tools/call") return null;
+  if (!msg.params || typeof msg.params !== "object" || Array.isArray(msg.params)) return null;
+
+  const params = msg.params as Record<string, unknown>;
+  const existingMeta = params["_meta"];
+  const meta =
+    existingMeta !== null && typeof existingMeta === "object" && !Array.isArray(existingMeta)
+      ? (existingMeta as Record<string, unknown>)
+      : {};
+  if (meta[PROCESS_AGENT_ID_META_KEY] !== undefined) return null;
+
+  return {
+    ...msg,
+    params: { ...params, _meta: { ...meta, [PROCESS_AGENT_ID_META_KEY]: agentId } },
+  };
 }
 
 export { redactAgentId } from "@minsky/domain/agent-identity/format";

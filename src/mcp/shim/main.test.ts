@@ -19,7 +19,12 @@
 
 import { describe, test, expect } from "bun:test";
 import { handleLine, runShim } from "./main";
-import { AGENT_ID_META_KEY, BAGGAGE_META_KEY, ShimProcessIdentity } from "./identity";
+import {
+  AGENT_ID_META_KEY,
+  BAGGAGE_META_KEY,
+  PROCESS_AGENT_ID_META_KEY,
+  ShimProcessIdentity,
+} from "./identity";
 import { MAX_STDOUT_FRAME_BYTES, type ResponseBoundDeps } from "./response-bound";
 import type { DaemonClient } from "./client";
 import type { JsonRpcMessage } from "./protocol";
@@ -537,15 +542,30 @@ describe("handleLine — process identity when no conversation resolves (mt#5446
     return sent;
   }
 
-  test("declares a process-scoped id whose kind follows the client's initialize", async () => {
+  test("sends a process-scoped id whose kind follows the client's initialize", async () => {
     const sent = await run([initializeAs("local-agent-mode-minsky"), toolCall()], {
       conversationAgentId: null,
       processIdentity: new ShimProcessIdentity(SIGNALS_A),
     });
-    const declared = metaOf(sent[1])[AGENT_ID_META_KEY];
-    expect(declared).toMatch(/^com\.anthropic\.claude-desktop:proc:[0-9a-f]{16}$/);
-    // A process id is not a conversation id, so no conversation baggage rides along.
+    const sentId = metaOf(sent[1])[PROCESS_AGENT_ID_META_KEY];
+    expect(sentId).toMatch(/^com\.anthropic\.claude-desktop:proc:[0-9a-f]{16}$/);
+    // Under its own key, never as a declaration, and with no conversation baggage.
+    expect(metaOf(sent[1])[AGENT_ID_META_KEY]).toBeUndefined();
     expect(metaOf(sent[1])[BAGGAGE_META_KEY]).toBeUndefined();
+  });
+
+  test("a conversation id the client sent only as baggage is left to win", async () => {
+    const baggage = "gen_ai.conversation.id=1b2c3d4e-0000-4000-8000-00000000abcd";
+    const sent = await run(
+      [initializeAs("claude-code"), toolCall({ [BAGGAGE_META_KEY]: baggage })],
+      { conversationAgentId: null, processIdentity: new ShimProcessIdentity(SIGNALS_A) }
+    );
+    const meta = metaOf(sent[1]);
+    // The declaration key stays empty, so the daemon's Layer 2 reader reaches the
+    // baggage; the process id rides along only as the lower-priority fallback.
+    expect(meta[AGENT_ID_META_KEY]).toBeUndefined();
+    expect(meta[BAGGAGE_META_KEY]).toBe(baggage);
+    expect(meta[PROCESS_AGENT_ID_META_KEY]).toMatch(/:proc:[0-9a-f]{16}$/);
   });
 
   test("a resolvable conversation id is stamped instead, as before", async () => {
@@ -555,6 +575,7 @@ describe("handleLine — process identity when no conversation resolves (mt#5446
       processIdentity: new ShimProcessIdentity(SIGNALS_A),
     });
     expect(metaOf(sent[1])[AGENT_ID_META_KEY]).toBe(conv);
+    expect(metaOf(sent[1])[PROCESS_AGENT_ID_META_KEY]).toBeUndefined();
   });
 
   test("an id the caller declared itself is preserved", async () => {
@@ -576,9 +597,10 @@ describe("handleLine — process identity when no conversation resolves (mt#5446
       conversationAgentId: null,
       processIdentity: new ShimProcessIdentity(SIGNALS_B),
     });
-    const first = metaOf(sentA[1])[AGENT_ID_META_KEY];
-    expect(metaOf(sentA[2])[AGENT_ID_META_KEY]).toBe(first);
-    expect(metaOf(sentB[1])[AGENT_ID_META_KEY]).not.toBe(first);
+    const first = metaOf(sentA[1])[PROCESS_AGENT_ID_META_KEY];
+    expect(first).toBeDefined();
+    expect(metaOf(sentA[2])[PROCESS_AGENT_ID_META_KEY]).toBe(first);
+    expect(metaOf(sentB[1])[PROCESS_AGENT_ID_META_KEY]).not.toBe(first);
   });
 
   test("before any initialize, the id is the unknown-kind hash form", () => {

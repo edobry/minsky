@@ -17,6 +17,18 @@ import { type ParsedAgentId } from "./format";
 import { normalizeClientInfoNameToKind, KNOWN_KINDS } from "./kinds";
 
 /**
+ * `_meta` key under which a client-side process (the `minsky mcp shim`) sends
+ * the Layer 1 id it computed over ITSELF (mt#5446).
+ *
+ * Deliberately a different key from `io.minsky/agent_id`. A value there is a
+ * DECLARATION and outranks every other source, including a conversation id the
+ * client sent only as `baggage`; a process id must never shadow one. The
+ * resolver reads this key only after every declared key has failed, in place of
+ * the server's own process hash, so the result is still Layer 1.
+ */
+export const PROCESS_AGENT_ID_META_KEY = "io.minsky/process_agent_id";
+
+/**
  * Inputs available from MCP clientInfo (from server.getClientVersion()).
  * Only `name` is required; the rest are optional extensions.
  */

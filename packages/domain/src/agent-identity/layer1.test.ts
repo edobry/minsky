@@ -101,10 +101,17 @@ describe("resolveLayer1", () => {
 });
 
 describe("buildLayer1HashId — connectionKey (mt#5446)", () => {
-  test("without a connectionKey the id is unchanged from the process-signal hash", () => {
-    // Pinned value: the connectionKey branch must not perturb existing ids.
-    const withUndefined = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: undefined });
-    expect(withUndefined).toBe(buildLayer1HashId(BASE_SIGNALS));
+  test("without a connectionKey the id is byte-identical to the pre-change encoding", () => {
+    // Golden value computed by the implementation as it stood before connectionKey
+    // existed, for BASE_SIGNALS. Pinned so a change to the unkeyed encoding fails
+    // here rather than silently re-keying every existing Layer 1 id.
+    const LEGACY_ID = "99ffc2ca7fb12bb8";
+    expect(resolveLayer1({ name: "claude-code" }, BASE_SIGNALS)).toEqual({
+      kind: KNOWN_KINDS.CLAUDE_CODE,
+      scope: "proc",
+      id: LEGACY_ID,
+    });
+    expect(buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: undefined })).toBe(LEGACY_ID);
   });
 
   test("differs between two connections of the same process", () => {

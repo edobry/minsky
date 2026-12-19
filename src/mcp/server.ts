@@ -36,6 +36,7 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
+import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
  * How many distinct Layer 1 agentIds the identity-fallback reporter remembers
@@ -2052,12 +2053,8 @@ export class MinskyMCPServer {
       extras,
       clientInfo: clientInfoName ? { name: clientInfoName } : undefined,
       declaredKeys: buildDeclaredIdentityKeys(this.options.protocolConversationIdKey),
-      // mt#5446: an HTTP server multiplexes many connections, so its own pid and
-      // start time would give every non-declaring caller the same Layer 1 id —
-      // and a new one on every restart. Stdio is one client per process, where
-      // the process signals already name the client.
-      connectionKey:
-        sessionKey !== undefined && sessionKey !== STDIO_SESSION_KEY ? sessionKey : undefined,
+      // mt#5446: see layer1ConnectionKeyFor — per-connection for HTTP, none for stdio.
+      connectionKey: layer1ConnectionKeyFor(sessionKey),
       onFallback: (event) => this.reportIdentityFallback(event),
     });
     return { agentId: resolved.agentId, layer: resolved.layer, parsed: resolved.parsed };

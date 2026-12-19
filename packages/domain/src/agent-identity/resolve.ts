@@ -19,7 +19,7 @@
  * that could distinguish an enforced identity from a declared one.
  */
 
-import { serializeAgentId, type ParsedAgentId } from "./format";
+import { parseAgentId, serializeAgentId, type ParsedAgentId } from "./format";
 import { requestMetaOf, type RequestExtras } from "./layer2";
 import {
   readDeclaredIdentity,
@@ -27,6 +27,7 @@ import {
   type DeclaredIdentityKey,
 } from "./declared";
 import {
+  PROCESS_AGENT_ID_META_KEY,
   getDefaultProcessSignals,
   resolveLayer1,
   type ClientInfo,
@@ -154,11 +155,18 @@ export function resolveAgentIdWithLayer(inputs: ResolveAgentIdInputs): AgentIdRe
   // `layer: 2` — a resolution whose three fields disagree is exactly the
   // silent-misattribution shape this task exists to eliminate, and it would
   // also skip the fallback notification (PR #2877 R1).
+  //
+  // Two sources, in order (mt#5446): the id a client-side process computed over
+  // itself and sent under PROCESS_AGENT_ID_META_KEY, else a hash computed here —
+  // over the connection when the caller supplied a key, over this process
+  // otherwise.
+  const clientProcess = readClientProcessIdentity(inputs.extras);
   const layer1Signals =
     inputs.connectionKey !== undefined
       ? { ...(inputs.signals ?? getDefaultProcessSignals()), connectionKey: inputs.connectionKey }
       : inputs.signals;
-  const parsed = resolveLayer1(inputs.clientInfo, layer1Signals, inputs.layer1Config);
+  const parsed =
+    clientProcess ?? resolveLayer1(inputs.clientInfo, layer1Signals, inputs.layer1Config);
   const agentId = serializeAgentId(parsed) ?? `${parsed.kind}:${parsed.scope}:${parsed.id}`;
 
   inputs.onFallback?.({
@@ -169,7 +177,28 @@ export function resolveAgentIdWithLayer(inputs: ResolveAgentIdInputs): AgentIdRe
     clientName: inputs.clientInfo?.name,
   });
 
-  return { agentId, parsed, layer: 1, keyThatAnswered: null, keysTried };
+  return {
+    agentId,
+    parsed,
+    layer: 1,
+    keyThatAnswered: clientProcess ? PROCESS_AGENT_ID_META_KEY : null,
+    keysTried,
+  };
+}
+
+/**
+ * The process-scoped id a client-side process sent about itself, or null.
+ *
+ * Only the `proc` and `hash` scopes are accepted: anything finer-grained is a
+ * declaration and belongs under `io.minsky/agent_id`, where it is read at
+ * Layer 2. Accepting a `conv` id here would let a value bypass that ordering.
+ */
+function readClientProcessIdentity(extras: RequestExtras | undefined): ParsedAgentId | null {
+  const raw = requestMetaOf(extras)?.[PROCESS_AGENT_ID_META_KEY];
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  const parsed = parseAgentId(raw);
+  if (!parsed || parsed.parent !== undefined) return null;
+  return parsed.scope === "proc" || parsed.scope === "hash" ? parsed : null;
 }
 
 /**

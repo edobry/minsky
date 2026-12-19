@@ -67,7 +67,7 @@
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
-import { readAuthoredSpecText } from "./authored-spec-text";
+import { readAuthoredSpecText, targetTaskId } from "./authored-spec-text";
 import type { SpecTextRead } from "./authored-spec-text";
 import { elideQuotedAndCodeContexts } from "./elision";
 import { normalizeTaskId } from "./evidence-provenance-table";
@@ -514,11 +514,8 @@ export function edgesFromCreatePayload(
   return { deps, parent, dependents: new Set(), children: new Set(), inverseKnown: false };
 }
 
-/** The task id an EDIT-seam call targets — the subject of "this task". */
-export function targetTaskId(toolInput: Record<string, unknown> | undefined): string | null {
-  const raw = toolInput?.["taskId"];
-  return typeof raw === "string" && raw.trim() !== "" ? raw : null;
-}
+// `targetTaskId` lives in `authored-spec-text.ts`; re-exported because the test imports it from here.
+export { targetTaskId };
 
 /** Bound on the edit-seam graph read. Kept well under the registration's `timeoutMs`. */
 export const GRAPH_READ_TIMEOUT_MS = 8_000;

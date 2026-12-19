@@ -13,7 +13,7 @@ import { AGENT_ID_META_KEY } from "./layer2";
 import { BAGGAGE_META_KEY, GEN_AI_CONVERSATION_ID_KEY } from "./baggage";
 import { buildDeclaredIdentityKeys } from "./declared";
 import { KNOWN_KINDS } from "./kinds";
-import type { ProcessSignals } from "./layer1";
+import { PROCESS_AGENT_ID_META_KEY, type ProcessSignals } from "./layer1";
 
 const BASE_SIGNALS: ProcessSignals = {
   hostname: "test-host",
@@ -21,6 +21,8 @@ const BASE_SIGNALS: ProcessSignals = {
   pid: 99999,
   startTimeMs: 1700000000000,
 };
+
+const PROTOCOL_CONVERSATION_KEY = "io.modelcontextprotocol/conversationId";
 
 const VALID_DECLARED_ID =
   "minsky.native-subagent:run:task-mt123@com.anthropic.claude-code:proc:a1b2c3d4";
@@ -184,7 +186,7 @@ describe("resolveAgentIdWithLayer (provenance output, mt#3986)", () => {
     resolveAgentIdWithLayer({
       clientInfo: { name: "claude-code" },
       signals: BASE_SIGNALS,
-      declaredKeys: buildDeclaredIdentityKeys("io.modelcontextprotocol/conversationId"),
+      declaredKeys: buildDeclaredIdentityKeys(PROTOCOL_CONVERSATION_KEY),
       onFallback: (event) => events.push(event),
     });
 
@@ -346,5 +348,65 @@ describe("isConversationGrain (mt#5446)", () => {
     });
     expect(r.layer).toBe(2);
     expect(isConversationGrain(r)).toBe(false);
+  });
+});
+
+describe("client-supplied process id (mt#5446)", () => {
+  const SHIM_PROC = "com.anthropic.claude-desktop:proc:0123456789abcdef";
+  const CONVERSATION = "1b2c3d4e-0000-4000-8000-00000000abcd";
+
+  test("used in place of the server's own hash, and still reported as Layer 1", () => {
+    const events: IdentityFallbackEvent[] = [];
+    const r = resolveAgentIdWithLayer({
+      extras: { _meta: { [PROCESS_AGENT_ID_META_KEY]: SHIM_PROC } },
+      signals: BASE_SIGNALS,
+      onFallback: (e) => events.push(e),
+    });
+    expect(r.layer).toBe(1);
+    expect(r.agentId).toBe(SHIM_PROC);
+    expect(r.keyThatAnswered).toBe(PROCESS_AGENT_ID_META_KEY);
+    expect(events).toHaveLength(1);
+  });
+
+  test("never shadows a conversation id the caller sent only as baggage", () => {
+    const r = resolveAgentIdWithLayer({
+      extras: {
+        _meta: {
+          [PROCESS_AGENT_ID_META_KEY]: SHIM_PROC,
+          [BAGGAGE_META_KEY]: `${GEN_AI_CONVERSATION_ID_KEY}=${CONVERSATION}`,
+        },
+      },
+      clientInfo: { name: "claude-code" },
+    });
+    expect(r.layer).toBe(2);
+    expect(r.parsed.scope).toBe("conv");
+    expect(r.parsed.id).toBe(CONVERSATION);
+  });
+
+  test("never shadows the configured protocol conversation key", () => {
+    const r = resolveAgentIdWithLayer({
+      extras: {
+        _meta: {
+          [PROCESS_AGENT_ID_META_KEY]: SHIM_PROC,
+          [PROTOCOL_CONVERSATION_KEY]: CONVERSATION,
+        },
+      },
+      clientInfo: { name: "claude-code" },
+      declaredKeys: buildDeclaredIdentityKeys(PROTOCOL_CONVERSATION_KEY),
+    });
+    expect(r.layer).toBe(2);
+    expect(r.parsed.id).toBe(CONVERSATION);
+  });
+
+  test("a conversation-scoped value under the process key is ignored", () => {
+    const r = resolveAgentIdWithLayer({
+      extras: {
+        _meta: { [PROCESS_AGENT_ID_META_KEY]: `com.anthropic.claude-code:conv:${CONVERSATION}` },
+      },
+      signals: BASE_SIGNALS,
+    });
+    expect(r.layer).toBe(1);
+    expect(r.parsed.scope).not.toBe("conv");
+    expect(r.keyThatAnswered).toBeNull();
   });
 });

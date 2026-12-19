@@ -61,7 +61,7 @@
 //      non-duplication regression test)
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
-import { readInput } from "./types";
+import { COMMAND_TOOL_NAMES, readInput } from "./types";
 import type { ClaudeHookInput, ToolHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -736,9 +736,6 @@ export const SECURITY_FRAMED_DENIAL_PATTERNS: RegExp[] = [
  */
 export const ESCALATION_TOOL_NAME_PATTERN = /^(AskUserQuestion|mcp__minsky__asks_create)$/;
 
-/** Tools whose `command` input carries a shell command shape worth comparing. */
-export const COMMAND_TOOL_NAMES: readonly string[] = ["Bash", "mcp__minsky__session_exec"];
-
 /**
  * Detect an escalation or deferral resting on a permission denial that was never
  * re-attempted in a different command shape.
@@ -771,7 +768,9 @@ export function detectDenialAnchoredDeferral(turnLines: TranscriptLine[]): Defer
   const toolUses = findIndexedToolUses(turnLines);
   const escalations = toolUses.filter((t) => ESCALATION_TOOL_NAME_PATTERN.test(t.toolName));
   const commandCalls = toolUses.filter(
-    (t) => COMMAND_TOOL_NAMES.includes(t.toolName) && typeof t.input["command"] === "string"
+    (t) =>
+      (COMMAND_TOOL_NAMES as readonly string[]).includes(t.toolName) &&
+      typeof t.input["command"] === "string"
   );
 
   const text = extractAssistantText(turnLines);
@@ -951,7 +950,7 @@ export function detectActPathWorkaround(turnLines: TranscriptLine[]): DeferralMa
   let source = "";
   // Transcript order, so the FIRST reportable kill is the one recorded.
   for (const call of findToolCallsWithResults(turnLines)) {
-    if (!COMMAND_TOOL_NAMES.includes(call.toolName)) continue;
+    if (!(COMMAND_TOOL_NAMES as readonly string[]).includes(call.toolName)) continue;
     if (call.useId !== undefined && deniedIds.has(call.useId)) continue;
     const command = call.input["command"];
     if (typeof command !== "string") continue;
