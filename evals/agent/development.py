@@ -1,7 +1,7 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, ROOT, host, dev_memory_mb
+from agent.profile import Profile, DEV as DATA, ROOT, host, dev_memory_mb  # DATA: verify_dev writes its probe log there
 from agent import capacity
 
 
