@@ -120,10 +120,10 @@ export function findAddedTaskIds(diffText: string): DocTaskIdViolation[] {
  * same file and the same line of the new (index) version. Both inputs diff the
  * same index, so the new-side line numbers are directly comparable.
  */
-export function keepViolationsAddedVsBothParents(
-  vsHead: DocTaskIdViolation[],
-  vsMergeHead: DocTaskIdViolation[]
-): DocTaskIdViolation[] {
+export function keepViolationsAddedVsBothParents<T extends { filePath: string; line: number }>(
+  vsHead: T[],
+  vsMergeHead: ReadonlyArray<{ filePath: string; line: number }>
+): T[] {
   const alsoNew = new Set(vsMergeHead.map((v) => `${v.filePath}:${v.line}`));
   return vsHead.filter((v) => alsoNew.has(`${v.filePath}:${v.line}`));
 }
@@ -138,7 +138,7 @@ const DOC_DIFF_ARGS =
  * name `MERGE_HEAD` as a revision: a branch or tag of that name would resolve
  * too, and an ordinary commit would then be judged as a merge against it.
  */
-async function readMergeHead(projectRoot: string): Promise<string | null> {
+export async function readMergeHead(projectRoot: string): Promise<string | null> {
   const gitPath = await execGitWithTimeout("rev-parse", "rev-parse --git-path MERGE_HEAD", {
     workdir: projectRoot,
     timeout: 15000,
