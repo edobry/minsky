@@ -423,7 +423,7 @@ export function callerOutlivesLocalRestart(interfaceName: string | undefined): b
  *
  * `contains` must be the SAME check the adapter used while waiting (the local
  * adapter's default is `gitCommitContains`, which is what the command passes).
- * That check remembers settled answers, so when the adapter has already shown
+ * That check remembers a positive answer, so when the adapter has already shown
  * that the running commit contains the expected one, this second ask is
  * answered from that result: it runs no git, takes no time beyond the wait's
  * own bound, and cannot report "indeterminate" for a deployment the wait just

@@ -11,8 +11,8 @@ const SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 const GIT_ANCESTRY_TIMEOUT_MS = 10_000;
 const GIT_HEAD_TIMEOUT_MS = 10_000;
-/** Settled containment answers kept per check; the oldest is dropped past this. */
-const MAX_SETTLED_ANSWERS = 512;
+/** Positive containment answers kept per check; the oldest is dropped past this. */
+const MAX_REMEMBERED_ANSWERS = 512;
 
 /** How one `git` invocation ended. `exitCode` is null when it was killed. */
 export interface GitRunResult {
@@ -62,23 +62,28 @@ const runGit: GitRunner = async (args, timeoutMs) => {
  * gets "cannot tell" when that time is up, not an answer that arrives late. A
  * `timeoutMs` at or below zero answers "cannot tell" without running git.
  *
- * A settled answer (true or false) is remembered for the life of the check and
- * returned without running git again. Whether one commit is in another's
- * history is a fact that cannot change, and an abbreviated sha can stop being
- * unique but can never come to name a different commit, so the remembered
- * answer stays true of the commits it was given for. This is what lets one
- * invocation ask twice (the local adapter while it waits, then the command for
- * its identity verdict) and pay for git once: the second ask costs no time and
- * cannot disagree with the first. "Cannot tell" is never remembered, since a
- * fetch or more time can change it.
+ * A POSITIVE answer is remembered for the life of the check and returned
+ * without running git again. That one commit is in another's history, once
+ * shown, cannot stop being so: fetching more history only adds to what git can
+ * see, and an abbreviated sha can stop being unique but can never come to name
+ * a different commit. This is what lets one invocation ask twice (the local
+ * adapter while it waits, then the command for its identity verdict) and pay
+ * for git once: the second ask costs no time and cannot disagree with the
+ * first.
+ *
+ * A NEGATIVE answer is never remembered, and neither is "cannot tell". In a
+ * shallow checkout both commits can be present while the boundary hides the
+ * path between them, so git answers "not contained"; once the checkout is
+ * deepened the same pair is contained. A remembered "no" would then keep a
+ * long-lived process calling a deployed build stale. So "no" is asked again
+ * every time.
  */
 export function createGitCommitContains(run: GitRunner = runGit): CommitContainmentCheck {
-  const settled = new Map<string, boolean>();
+  const shownContained = new Set<string>();
   return async (ancestor, descendant, options) => {
     if (!SHA_PATTERN.test(ancestor) || !SHA_PATTERN.test(descendant)) return null;
     const key = `${ancestor.toLowerCase()}..${descendant.toLowerCase()}`;
-    const remembered = settled.get(key);
-    if (remembered !== undefined) return remembered;
+    if (shownContained.has(key)) return true;
     const requested = options?.timeoutMs;
     if (requested !== undefined && !(requested > 0)) return null;
     const timeoutMs =
@@ -96,15 +101,15 @@ export function createGitCommitContains(run: GitRunner = runGit): CommitContainm
       });
       return null;
     }
-    if (result.exitCode === 0 || result.exitCode === 1) {
-      const contained = result.exitCode === 0;
-      if (settled.size >= MAX_SETTLED_ANSWERS) {
-        const oldest = settled.keys().next();
-        if (!oldest.done) settled.delete(oldest.value);
+    if (result.exitCode === 0) {
+      if (shownContained.size >= MAX_REMEMBERED_ANSWERS) {
+        const oldest = shownContained.values().next();
+        if (!oldest.done) shownContained.delete(oldest.value);
       }
-      settled.set(key, contained);
-      return contained;
+      shownContained.add(key);
+      return true;
     }
+    if (result.exitCode === 1) return false;
     log.debug("deployment: commit containment check failed", {
       ancestor,
       descendant,

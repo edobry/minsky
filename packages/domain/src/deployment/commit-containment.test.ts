@@ -91,7 +91,7 @@ describe("createGitCommitContains", () => {
   });
 });
 
-describe("createGitCommitContains remembers settled answers", () => {
+describe("createGitCommitContains remembers a positive answer, and only that", () => {
   test("a second ask for the same pair runs no git and gives the same answer", async () => {
     const git = runner({ exitCode: 0, stdout: "", stderr: "" });
     const contains = createGitCommitContains(git.run);
@@ -102,12 +102,28 @@ describe("createGitCommitContains remembers settled answers", () => {
     expect(git.calls.length).toBe(1);
   });
 
-  test("a settled 'not contained' is remembered too", async () => {
-    const git = runner({ exitCode: 1, stdout: "", stderr: "" });
-    const contains = createGitCommitContains(git.run);
+  test("'not contained' is asked again every time, and a later 'contained' wins", async () => {
+    // A shallow checkout hides the path between two commits it does hold, so
+    // git says "not contained". After the checkout is deepened, a later
+    // invocation in the same long-lived process must see the new answer.
+    let exitCode = 1;
+    let runs = 0;
+    const contains = createGitCommitContains(async () => {
+      runs += 1;
+      return { exitCode, stdout: "", stderr: "" };
+    });
+
     expect(await contains(A, B)).toBe(false);
     expect(await contains(A, B)).toBe(false);
-    expect(git.calls.length).toBe(1);
+    expect(runs).toBe(2);
+
+    exitCode = 0; // the checkout was deepened
+    expect(await contains(A, B)).toBe(true);
+    expect(runs).toBe(3);
+
+    // Now positive, it is remembered.
+    expect(await contains(A, B)).toBe(true);
+    expect(runs).toBe(3);
   });
 
   test("the answer is per direction: A in B says nothing about B in A", async () => {
