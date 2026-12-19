@@ -8,30 +8,41 @@ later one.
 
 ## Bottom line
 
-Minsky's hook contract mostly holds under Codex. The payload is JSON on stdin; denial works by exit 2,
-a deny JSON, or the legacy `decision: "block"`; and `additionalContext` reaches the model on every event
-tested. Four differences break Minsky hooks that *fire* correctly:
+Minsky's hook contract mostly holds under Codex:
+- The payload is JSON on stdin.
+- Denial works by exit 2, a deny JSON, or the legacy `decision: "block"`.
+- `additionalContext` reaches the model on every event tested.
+
+Four differences break Minsky hooks that *fire* correctly:
 
 1. **A Stop block is silently ignored when the reason is only on stdout.** Exit 2 with
    `{"decision":"block",...}` on stdout and nothing on stderr ends the turn, and Codex reports
    nothing. The reason must go to stderr with exit 2, or as JSON with exit 0.
    `typecheck-on-stop.ts` already writes both; an older compiled copy did not.
 2. **SessionEnd hooks are capped at 3 seconds and killed after that.** Codex logs
-   `clamping SessionEnd hook timeout to 3s` and terminates the process. Minsky registers
-   SessionEnd hooks with 45s, 25s, 25s and 5s budgets (transcript ingest, guard-event ingest,
-   work-package claim release, run-state recording); under Codex they get 3s.
+   `clamping SessionEnd hook timeout to 3s` and terminates the process. Minsky registers four
+   SessionEnd hooks with longer budgets; under Codex each gets 3s:
+   - transcript ingest: 45s
+   - guard-event ingest: 25s
+   - work-package claim release: 25s
+   - run-state recording: 5s
 3. **No `agent_id` on tool events.** Codex reports subagent tool calls under the parent's
    `session_id`. `agent_id` exists only on `SubagentStart`/`SubagentStop`. About 20 Minsky hooks
-   branch on `agent_id` to tell a subagent from the main agent: the subagent merge blocks, the
-   dispatch-intent write gate, and several detectors. Under Codex they treat every call as the main agent's.
+   branch on `agent_id` to tell a subagent from the main agent. Examples:
+   - the subagent merge blocks
+   - the dispatch-intent write gate
+   - several detectors
+
+   Under Codex these hooks treat every call as the main agent's.
 4. **`apply_patch` carries no path field.** File edits arrive as `tool_name: "apply_patch"` with
    only `tool_input.command` (the patch text). Any hook reading `tool_input.file_path` sees
    nothing. `edited-file-paths.ts` parses the patch headers; a hook that does not use it is blind
    to Codex edits.
 
 Claude-only events are not merely inert: **an unknown event name is a configuration error.**
-`hooks.StopFailure` passed through `-c` made `codex exec` exit 1 with `unknown configuration
-field`. (Through a project `hooks.json` this was not measured; see Bounds.)
+`hooks.StopFailure`, `hooks.Notification` and `hooks.MessageDisplay` each made `codex exec` exit 1
+with `unknown configuration field` when passed through `-c` (live, one run each). Through a project
+`hooks.json` this was not measured; see Bounds.
 
 ## Corrections to earlier claims
 
@@ -42,32 +53,41 @@ stale against 0.177.4:
 | --- | --- |
 | `PreToolUse` intercepts Bash only; `apply_patch`, MCP and other tools do not fire it | **False.** The vendor page's tool-coverage table lists PreToolUse and PostToolUse for shell, unified exec, `apply_patch` (matchable as `apply_patch`, `Edit`, `Write`), model-called MCP tools, and other local function tools. Hosted tools (`WebSearch`) and direct MCP-App calls do not fire. `apply_patch` was live-verified under an `Edit\|Write` matcher. |
 | The hook engine is under development and opt-in via `[features].codex_hooks = true` | **False.** "Hooks are enabled by default." The feature key is `hooks`; `codex_hooks` is a deprecated alias. |
-| Codex's event set (`UserPromptSubmit`, `PermissionRequest`, `SubagentStart`, …) diverges from Claude's (`SessionEnd`, `SubagentStop`, `Stop`) | **False.** Codex documents `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, `Interrupt`, `PreModelRequest`, `PostModelRequest`. Every event Minsky registers except `StopFailure` exists. |
+| Codex's event set (`UserPromptSubmit`, `PermissionRequest`, `SubagentStart`, …) diverges from Claude's (`SessionEnd`, `SubagentStop`, `Stop`) | **Mostly false.** Codex documents `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, `Interrupt`, `PreModelRequest`, `PostModelRequest`. Of the events Minsky registers, three have no Codex equivalent and are rejected as config: `StopFailure`, `Notification`, `MessageDisplay`. |
 
 ## Capability table
 
-The rows cover every event and matcher class Minsky's `.claude/settings.json` registers. Key:
-**live** = observed in a Codex run; **doc** = vendor page only, not run; **—** = not applicable.
+The rows cover every event and matcher Minsky's `.claude/settings.json` registers. Matchers that
+only name `mcp__*` tools are grouped into one row per event.
+
+Evidence key:
+- **live**: observed in a Codex run.
+- **doc**: vendor page only, not run.
+- **untested**: neither observed nor documented.
+- **—**: not applicable.
 
 | Minsky event / matcher | Fires under Codex | Deny / block | `additionalContext` reaches model | Payload compatible |
 | --- | --- | --- | --- | --- |
 | `SessionStart` | yes (live) | — | yes (live) | yes: `source`, `model`, `permission_mode` |
 | `UserPromptSubmit` | yes (live) | doc: `decision:"block"` or exit 2 | yes (live) | yes: `prompt` |
-| `PreToolUse` `Bash` | yes (live) | yes (live): exit 2 + stderr, deny JSON, legacy `decision:"block"`; reason shown to model | yes (live) | yes: `tool_input.command` |
-| `PreToolUse` `Edit\|Write` | yes (live), as `tool_name: "apply_patch"` | yes (live), same three shapes | doc | **partial**: no `file_path`; paths only inside the patch text |
-| `PreToolUse` `mcp__*` | doc | doc | doc | doc: arguments object as `tool_input` |
-| `PreToolUse` `Agent` | doc: `spawn_agent` matches `Agent` | doc | doc | unknown: Codex's spawn arguments are not Claude's `subagent_type`/`prompt` |
-| `PreToolUse` `Read`, `Skill` | **no** (live negative control) | — | — | — |
-| `PreToolUse` `AskUserQuestion`, `*` | not measured | — | — | — |
-| `PostToolUse` `Bash` | yes (live) | doc: `decision:"block"` replaces the tool result; cannot undo | yes (live) | **partial**: `tool_response` is a plain string, not an object |
-| `PostToolUse` `Edit\|Write` | yes (live), as `apply_patch` | doc, as above | doc | **partial**: no path field; `tool_response` is a string (`Exit code: 0 … A a.txt`) |
-| `PostToolUse` `mcp__*` | doc | doc | doc | doc: "MCP tools send the MCP call result" |
-| `PermissionRequest` | doc | doc | doc | doc |
+| `PreToolUse` `Bash`, `Bash\|mcp__minsky__session_exec` | yes for the `Bash` branch (live) | yes (live): exit 2 + stderr, deny JSON, legacy `decision:"block"` | yes (live) | yes: `tool_input.command` |
+| `PreToolUse` `Edit\|Write\|NotebookEdit` and the `…\|Edit\|Write` combinations | yes for `Edit\|Write` (live), as `tool_name: "apply_patch"`; `NotebookEdit` untested | yes (live), same three shapes | doc | **partial**: no `file_path`; paths only inside the patch text |
+| `PreToolUse` `mcp__*` (all MCP-only matchers) | doc | doc | doc | doc: arguments object as `tool_input` |
+| `PreToolUse` `Agent` | doc: `spawn_agent` matches `Agent` | doc | doc | untested: Codex's spawn arguments are not Claude's `subagent_type`/`prompt` |
+| `PreToolUse` `Skill`, `AskUserQuestion` | untested: no corresponding call was attempted, and the vendor page names no tool with these names. The `Skill` matcher stayed silent during Bash and `apply_patch` calls (live), which shows only that it does not match those tools | — | — | — |
+| `PreToolUse` `*` | doc: `*` matches every supported occurrence | doc | doc | per tool, as above |
+| `PostToolUse` `Bash` | yes (live) | doc: `decision:"block"` replaces the tool result; cannot undo | yes (live) | **partial**: `tool_response` is the raw output string (see field diff) |
+| `PostToolUse` `Write\|Edit\|…` combinations | yes for `Edit\|Write` (live), as `apply_patch` | doc, as above | doc | **partial**: no path field; `tool_response` is a formatted string (`Exit code: 0 … A a.txt`) |
+| `PostToolUse` `Bash\|Edit\|Write\|Read\|Grep\|Glob\|mcp__.*` | `Bash` and `Edit\|Write` branches yes (live); `mcp__.*` doc; `Read`, `Grep`, `Glob` untested (no such call attempted) | as the rows above | as the rows above | as the rows above |
+| `PostToolUse` `Agent\|Task` | doc for `Agent` (`spawn_agent`); `Task` untested | doc | doc | untested |
+| `PostToolUse` `mcp__*` (all MCP-only matchers) | doc | doc | doc | doc: "MCP tools send the MCP call result" |
+| `PostToolUse` `*` | doc | doc | doc | per tool, as above |
+| `PermissionRequest` `*` | doc | doc | doc | doc |
 | `Stop` | yes (live) | **shape-dependent** (live): JSON with exit 0 → continues; exit 2 + stderr → continues; JSON on stdout + exit 2 + empty stderr → **silently ignored** | — | yes: `stop_hook_active`, `last_assistant_message` |
-| `SubagentStop` | doc | doc (same shapes as Stop) | — | doc: carries `agent_id`, `agent_type` |
+| `SubagentStop` | doc | doc (same shapes as Stop) | — | doc: carries `agent_id`, `agent_type`, `agent_transcript_path` |
 | `PreCompact` / `PostCompact` | doc | — | doc | doc |
 | `SessionEnd` | yes (live) | — | — | yes: `reason` (always `other`). **Timeout clamped to 3s** (live) |
-| `StopFailure` | **not a Codex event**; rejected as config | — | — | — |
+| `StopFailure`, `Notification`, `MessageDisplay` | **no Codex event**; each rejected as config (live) | — | — | — |
 
 ### Exit codes
 
@@ -75,13 +95,22 @@ Measured on PreToolUse (Bash and `apply_patch`) and Stop:
 
 - **exit 0, no output**: success, the call proceeds.
 - **exit 1**: non-blocking. The call ran, and the model saw nothing from the hook.
-- **exit 2**: blocking. The **stderr** text is the reason, shown to the model as
-  `Command blocked by PreToolUse hook: <reason>`. On Stop, the reason becomes the continuation
-  prompt. Without stderr text, Stop does not continue, and nothing reports why.
+- **exit 2**: blocking. The **stderr** text is the reason.
+  - On PreToolUse it is shown to the model as `Command blocked by PreToolUse hook: <reason>`.
+  - On Stop, the reason becomes the continuation prompt. Without stderr text, Stop does not continue, and nothing reports why.
 - **JSON with exit 0**: `hookSpecificOutput.permissionDecision: "deny"` (PreToolUse) and the
-  legacy `decision: "block"` both block. On PreToolUse, `permissionDecision: "ask"`, `continue`,
-  `stopReason` and `suppressOutput` are documented as unsupported: Codex marks the hook failed
-  and **lets the call through**. No Minsky guard emits `ask` today.
+  legacy `decision: "block"` both block.
+  - On PreToolUse, `permissionDecision: "ask"`, `continue`, `stopReason` and `suppressOutput` are documented as unsupported.
+  - For those, Codex marks the hook failed and **lets the call through**. No Minsky guard emits `ask` today.
+
+**Who sees a PreToolUse denial.** There are two audiences, and they were observed separately:
+
+- **Model**: receives `Command blocked by PreToolUse hook: <reason>` as the tool result (live).
+- **Operator, `codex exec`** (live):
+  - The `--json` event stream on stdout contains **no item** for a blocked call; allowed calls appear as `command_execution` / `file_change` items.
+  - The reason appears only on stderr, as a log line: `ERROR codex_core::tools::router: error=Command blocked by PreToolUse hook: <reason>`.
+  - An operator who reads only the JSON stream learns of the denial only if the model mentions it.
+- **Operator, interactive Codex**: untested.
 
 ### Payload field diff
 
@@ -89,21 +118,54 @@ Fields Minsky hooks read, against what the captured Codex payloads carry:
 
 | Field | Minsky readers | Codex |
 | --- | --- | --- |
-| `session_id`, `cwd`, `transcript_path`, `hook_event_name`, `tool_name`, `tool_use_id` | most hooks | present |
-| `tool_input.command` | Bash guards | present (Bash and `apply_patch`) |
-| `tool_input.file_path` / `path` | edit guards, typecheck | **absent** for `apply_patch` |
-| `tool_result` (normalized from `tool_response`) | ~11 PostToolUse hooks | `tool_response` present; a **plain string** for Bash and `apply_patch`, so normalization to an object yields nothing |
-| `agent_id` | ~20 hooks | **absent** on tool events; present only on `SubagentStart`/`SubagentStop` |
-| `stop_hook_active`, `last_assistant_message` | Stop hooks | present |
-| `reason` | SessionEnd hooks | present |
+| `session_id`, `cwd`, `hook_event_name`, `tool_name`, `tool_use_id` | most hooks | present (live) |
+| `transcript_path` | transcript ingest, several detectors | key present (live), but **`null` in every capture**. The runs used `--ephemeral`, which writes no transcript. A non-ephemeral run was not captured. |
+| `tool_input.command` | Bash guards | present (live) for Bash and `apply_patch` |
+| `tool_input.file_path` / `path` | edit guards, typecheck | **absent** for `apply_patch` (live) |
+| `tool_result` (normalized from `tool_response`) | ~11 PostToolUse hooks | see below |
+| `agent_id` | ~20 hooks | **absent** on tool events (live, main-thread captures); doc: present only on `SubagentStart`/`SubagentStop` |
+| `agent_type` | subagent recorders | doc: `SubagentStart`/`SubagentStop` only |
+| `agent_transcript_path` | `record-subagent-invocation.ts`, `record-agent-dispatch.ts`, `agent-dispatch-stamp.ts` (dispatch-to-close join) | doc: on `SubagentStop`, typed `string \| null`. Not observed live. |
+| `stop_hook_active`, `last_assistant_message` | Stop hooks | present (live) |
+| `reason` | SessionEnd hooks | present (live), value `other` |
 | `permission_mode`, `model`, `turn_id`, `tool_target_is_remote` | none | Codex extensions |
+
+**`tool_response` → `tool_result`.** `normalizeToolResult()` in `.minsky/hooks/types.ts` handles a
+string by JSON-parsing it, and populates `tool_result` only if the string decodes to an object.
+Codex's strings are:
+
+- **Bash**: the command's raw output (`"hello\n"` in the capture).
+- **`apply_patch`**: a formatted text block (`"Exit code: 0\nWall time: 0 seconds\nOutput:\n…"`).
+
+So the result depends on what the command printed:
+
+- **Non-JSON output** (the common case): `tool_result` stays unset, and readers of fields like `exitCode` or `filePath` get nothing.
+- **Output that is itself a JSON object**: that object becomes `tool_result`, with the command's own keys rather than Claude's tool-result shape. This is a wrong-shape read, not an empty one. It is inferred from the normalizer's code; no such command was run.
+
+### Captured payloads
+
+The r1 stdin captures, verbatim except:
+- `cwd` is shortened to `<scratch>/proj`.
+- The long `prompt` string is truncated.
+
+Session and turn ids are random per run.
+
+```json
+{"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"SessionStart","model":"gpt-6.2-sol","permission_mode":"default","source":"startup"}
+{"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","turn_id":"01a28b9c-18e3-7111-a206-ea10c6137d03","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"UserPromptSubmit","model":"gpt-6.2-sol","permission_mode":"default","prompt":"Do exactly these steps: 1) run the shell command `echo hello`. 2) Use apply_patch to create a file named a.txt …"}
+{"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","turn_id":"01a28b9c-18e3-7111-a206-ea10c6137d03","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"PreToolUse","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"echo hello"},"tool_use_id":"exec-6373e02e-8f9c-4728-b2dc-b49369442faf"}
+{"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","turn_id":"01a28b9c-18e3-7111-a206-ea10c6137d03","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"PostToolUse","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"echo hello"},"tool_response":"hello\n","tool_use_id":"exec-6373e02e-8f9c-4728-b2dc-b49369442faf"}
+{"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","turn_id":"01a28b9c-18e3-7111-a206-ea10c6137d03","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"PreToolUse","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"},"tool_use_id":"exec-e85e5eeb-3927-4618-ba00-1e1ab33913e1","tool_target_is_remote":false}
+{"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","turn_id":"01a28b9c-18e3-7111-a206-ea10c6137d03","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"PostToolUse","model":"gpt-6.2-sol","permission_mode":"default","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"},"tool_response":"Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nA a.txt\n","tool_use_id":"exec-e85e5eeb-3927-4618-ba00-1e1ab33913e1","tool_target_is_remote":false}
+{"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","turn_id":"01a28b9c-18e3-7111-a206-ea10c6137d03","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"Stop","model":"gpt-6.2-sol","permission_mode":"default","stop_hook_active":false,"last_assistant_message":"DONE ZEPHYR-PostToolUse-Bash"}
+{"session_id":"01a28b9c-16a2-7cb3-bea6-b9cf117c5f17","transcript_path":null,"cwd":"<scratch>/proj","hook_event_name":"SessionEnd","reason":"other"}
+```
 
 ## How Codex loads hooks, which matters for any test
 
-- Project hooks (`.codex/hooks.json`) load only from a **trusted** project layer. Passing
-  `-c projects."<path>".trust_level="trusted"` does not grant it: `codex exec` printed
-  `Untrusted project-local configuration is disabled` and ran no project hooks. `--trust`
-  persists trust into the user config.
+- Project hooks (`.codex/hooks.json`) load only from a **trusted** project layer.
+  - Passing `-c projects."<path>".trust_level="trusted"` does not grant it: `codex exec` printed `Untrusted project-local configuration is disabled` and ran no project hooks.
+  - `--trust` persists trust into the user config.
 - Hooks are trusted per definition hash. `--dangerously-bypass-hook-trust` skips that for one
   invocation.
 - User-layer hooks can be supplied per run as `-c hooks.<Event>=[{matcher="…",hooks=[{type="command",command="…"}]}]`.
@@ -111,11 +173,14 @@ Fields Minsky hooks read, against what the captured Codex payloads carry:
 
 ## Method
 
-Each run used a scratch directory, a probe script registered as the hook command, and
-`codex exec --json --ephemeral --dangerously-bypass-hook-trust --skip-git-repo-check -s
-workspace-write`, with hooks injected through `-c hooks.*` and stdin redirected from
-`/dev/null` (otherwise `codex exec` waits on stdin). The probe writes its stdin to a file, then
-acts according to a mode argument:
+Each run used:
+- a scratch directory;
+- a probe script registered as the hook command;
+- `codex exec --json --ephemeral --dangerously-bypass-hook-trust --skip-git-repo-check -s workspace-write`;
+- hooks injected through `-c hooks.*`;
+- stdin redirected from `/dev/null` (otherwise `codex exec` waits on stdin).
+
+The probe writes its stdin to a file, then acts according to a mode argument:
 
 - **capture**: exit 0, no output. Used for the payload diff and the negative controls.
 - **ctx**: emit `hookSpecificOutput.additionalContext` carrying a unique codeword, and ask the
@@ -123,21 +188,32 @@ acts according to a mode argument:
 - **by-command**: block or allow according to a marker in `tool_input.command`
   (`EXIT2`, `DENYJSON`, `LEGACYBLOCK`, `EXIT1`, none). The prompt asks for one `touch` or
   `apply_patch` per marker. Which files exist afterwards shows which calls ran.
+  The `--json` stdout stream and stderr were kept to record what the operator sees.
 - **Stop shapes**: block once (skipped when `stop_hook_active` is true) with the reason "create
   `stop_continued.txt`", in each output shape. Whether the file exists afterwards shows whether
   the turn continued.
 
-Each blocking test has its own positive and negative case. `Read` and `Skill` matchers were
-registered beside `Bash` and `Edit|Write` in the same run and stayed silent while the others
-fired, so the probe could fail.
+Each blocking test has its own positive and negative case.
+
+**The negative control and its limit.** In run r1 the model made exactly two tool calls: one Bash
+command and one `apply_patch`. Hooks registered on `Read` and `Skill` stayed silent while the
+`Bash` and `Edit|Write` hooks fired, so the probe could fail. That shows those matchers do not
+spuriously match Bash or `apply_patch`. It does not show that a read or skill operation can never
+fire them, because no such call was attempted. The table marks those rows untested.
+
+Each unsupported event (`StopFailure`, `Notification`, `MessageDisplay`) was tested in its own run,
+beside a `SessionStart` capture hook, with the prompt "Reply with the word OK."
 
 ## Bounds
 
-- Only `codex exec` was measured. Interactive Codex was not run.
+- Only `codex exec` was measured. Interactive Codex was not run, so operator-side visibility
+  there is unknown.
+- All runs were `--ephemeral`, so `transcript_path` was always `null`; a persisted session was not
+  captured.
 - No MCP server was configured, so every `mcp__*` row is documentation only.
-- Subagent events and `agent_id` were not exercised live. The absence on tool events is read
-  from the captured main-thread payloads and the vendor page ("Subagent hooks use the parent
-  session id").
+- Subagent events, `agent_id`, `agent_type` and `agent_transcript_path` were not exercised live.
+  The absence of `agent_id` on tool events comes from two sources: the captured main-thread
+  payloads, and the vendor page ("Subagent hooks use the parent session id").
 - `PermissionRequest`, `PreCompact`, `PostCompact`, `SubagentStop`, and PostToolUse blocking were
   not run.
 - Whether a project `hooks.json` naming an unknown event fails or is ignored was not measured,
