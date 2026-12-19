@@ -4,6 +4,7 @@
 
 import { describe, test, expect, beforeEach } from "bun:test";
 import {
+  describeMissingTaskSession,
   resolveSessionContext,
   resolveSessionId,
   resolveSessionIdForCommand,
@@ -16,6 +17,10 @@ import { makeDeferredFailurePlaceholder } from "../composition/container";
 
 /** Shared fixture uuid for the mt#2967 canonical-id-propagation tests below. */
 const CANONICAL_TEST_UUID = "6f9a3b10-1111-4a22-8888-abcdefabcdef";
+
+/** mt#5438 fixtures: a task with no session, and a prefix for sessions on other tasks. */
+const MISSING_TASK_ID = "md#999";
+const UNRELATED_SESSION_PREFIX = "unrelated-session-";
 
 describe("resolveSessionContext", () => {
   let mockSessionProvider: SessionProviderInterface;
@@ -88,6 +93,76 @@ describe("resolveSessionContext", () => {
           allowAutoDetection: false,
         })
       ).rejects.toThrow(ResourceNotFoundError);
+    });
+
+    // mt#5438 (taking over mt#1171): the not-found error used to append the id
+    // of EVERY live session, so its size grew with the session count and one
+    // failed lookup could hand an agent tens of kilobytes about other tasks.
+    test("the not-found error is bounded: it does not grow with the number of sessions", async () => {
+      const messageWith = async (sessionCount: number): Promise<string> => {
+        const provider = new FakeSessionProvider({
+          initialSessions: Array.from({ length: sessionCount }, (_, i) => ({
+            sessionId: `${UNRELATED_SESSION_PREFIX}${i}`,
+            repoName: "test-repo",
+            repoUrl: "https://github.com/test/repo.git",
+            createdAt: "2024-01-01T00:00:00Z",
+            taskId: `md#${1000 + i}`,
+          })),
+        });
+        try {
+          await resolveSessionContext({
+            task: MISSING_TASK_ID,
+            sessionProvider: provider,
+            allowAutoDetection: false,
+          });
+        } catch (error) {
+          return (error as Error).message;
+        }
+        throw new Error("expected resolveSessionContext to throw");
+      };
+
+      const withNone = await messageWith(0);
+      const withMany = await messageWith(500);
+
+      expect(withMany).toBe(withNone);
+      expect(withMany).not.toContain(UNRELATED_SESSION_PREFIX);
+      expect(withMany).not.toContain("Available sessions");
+    });
+
+    test("the not-found error keeps its opening words and says where the PR can be read", async () => {
+      const message = describeMissingTaskSession(MISSING_TASK_ID);
+
+      expect(message).toStartWith(`No session found for task ID "${MISSING_TASK_ID}"`);
+      expect(message).toContain("session_pr_get");
+      expect(message).toContain("session_pr_list");
+    });
+
+    // The CLI error handler prints only the first line of an error message, and
+    // at most 300 characters of it, so everything has to fit there.
+    test("the not-found error is a single line that the CLI prints whole", async () => {
+      const message = describeMissingTaskSession(MISSING_TASK_ID);
+
+      expect(message).not.toContain("\n");
+      expect(message.length).toBeLessThanOrEqual(300);
+    });
+
+    test("the not-found error does not list sessions, so it no longer reads them", async () => {
+      let listed = 0;
+      const provider = new FakeSessionProvider();
+      const originalList = provider.listSessions.bind(provider);
+      provider.listSessions = async (...args: Parameters<typeof originalList>) => {
+        listed += 1;
+        return originalList(...args);
+      };
+
+      await expect(
+        resolveSessionContext({
+          task: MISSING_TASK_ID,
+          sessionProvider: provider,
+          allowAutoDetection: false,
+        })
+      ).rejects.toThrow(ResourceNotFoundError);
+      expect(listed).toBe(0);
     });
   });
 

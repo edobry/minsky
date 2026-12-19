@@ -55,6 +55,28 @@ export interface ResolvedSessionContext {
 }
 
 /**
+ * The error text for "this task has no session record".
+ *
+ * Bounded by construction (mt#5438, taking over mt#1171): it used to append
+ * the ID of every live session, so its size grew with the number of sessions
+ * and a single failed lookup could return tens of kilobytes to an agent that
+ * asked about one task. It now names the most common cause instead and points
+ * at the reads that answer the question without a session.
+ *
+ * The opening words are kept verbatim: callers and tests match on them. The
+ * whole message is one line, because the CLI error handler prints only the
+ * first line of an error message.
+ */
+export function describeMissingTaskSession(taskId: string): string {
+  return (
+    `No session found for task ID "${taskId}". A session is removed once its pull request ` +
+    `merges, so a finished task has none. To read its pull request, use session_pr_get or ` +
+    `session_pr_list with the task ID: both work without a session. session_list shows the ` +
+    `sessions that exist.`
+  );
+}
+
+/**
  * Unified session context resolver
  *
  * This function consolidates all session auto-detection logic into a single,
@@ -145,15 +167,8 @@ export async function resolveSessionContext(
     const sessionRecord = await sessionProvider.getSessionByTaskId(validatedTaskId);
 
     if (!sessionRecord) {
-      // Provide a more helpful error message with available sessions
-      const allSessions = await sessionProvider.listSessions();
-      const sessionIds = allSessions
-        .map((s) => (s.taskId ? `${s.taskId} (${s.sessionId})` : s.sessionId))
-        .join(", ");
-
       throw new ResourceNotFoundError(
-        `No session found for task ID "${validatedTaskId}"\n\n` +
-          `💡 Available sessions: ${sessionIds}`,
+        describeMissingTaskSession(validatedTaskId),
         "task",
         validatedTaskId
       );
@@ -343,7 +358,7 @@ export async function resolveSessionIdForCommand(options: {
 
   if (candidates.length === 0) {
     throw new ResourceNotFoundError(
-      `No session found for task ID "${validatedTaskId}"`,
+      describeMissingTaskSession(validatedTaskId),
       "task",
       validatedTaskId
     );
@@ -363,7 +378,7 @@ export async function resolveSessionIdForCommand(options: {
     // Unreachable: the length === 0 branch above already returned. Narrows
     // the type without a non-null assertion.
     throw new ResourceNotFoundError(
-      `No session found for task ID "${validatedTaskId}"`,
+      describeMissingTaskSession(validatedTaskId),
       "task",
       validatedTaskId
     );
