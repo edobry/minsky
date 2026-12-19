@@ -30,17 +30,30 @@ def record_usage(context,row):
     context.n_output_tokens=row.get('output')
     context.cost_usd=row.get('usd')
 
+def child_environment(task=None,model=None,effort=None,base=None):
+    """The client's environment. HARBOR_DEV_TASK names the task whose development container it gets."""
+    env=dict(os.environ if base is None else base)
+    if env.get('HARBOR_DEV')=='1':env['HARBOR_DEV_TASK']=task
+    if model:env['HARBOR_MODEL']=model
+    if effort:env['HARBOR_EFFORT']=effort
+    return env
+
 class MacAgent(BaseAgent):
+    # The process that drives the session. agent/offline.py substitutes its own for verification runs (mt#5443).
+    client=Path(__file__).with_name('client.py')
     # mt#5428: the matrix planner passes these as agent kwargs; unset keeps the client's pilot defaults.
     def __init__(self,*args,pilot_model=None,pilot_effort=None,**kwargs):
         super().__init__(*args,**kwargs)
         self.pilot_model,self.pilot_effort=pilot_model,pilot_effort
     def version(self):return '1.0'
+    def level_arm(self):return self.name().split('-')
+    def validate(self,arm,row):validate(arm,row)
     async def setup(self,environment):pass
     async def run(self,instruction,environment,context):
         log=self.logs_dir.resolve()
         log.mkdir(exist_ok=True,parents=True)
-        level,arm=self.name().split('-')
+        level,arm=self.level_arm()
+        task=Path(environment.environment_dir).resolve().parent.name
         with tempfile.TemporaryDirectory(prefix='minsky-eval-') as td:
             root=Path(td).resolve()
             d=root/'sessions'/'task'
@@ -56,23 +69,20 @@ class MacAgent(BaseAgent):
 Use only the current disposable source checkout. Work independently and edit production sources only. No network, outside files, git history, commits, installations, delegation, or external state changes. The dependency environment and tests are held by the evaluator. Review the source and your edits, then stop. Do not ask for input."""
             if os.getenv("HARBOR_DEV")=="1":
                 from agent import profile as profiles, development
-                task=Path(environment.environment_dir).resolve().parent.name
                 dev_profile=profiles.load(task)
                 if result.stdout.strip().splitlines()[0]!=dev_profile.revision:raise RuntimeError("Mismatched development checkout")
                 prompt=prompt.replace("The dependency environment and tests are held by the evaluator.", development.prompt(dev_profile))
             base=log/'session' 
             with (log/'local.log').open('w') as diag:
-                child_env=dict(os.environ,HARBOR_DEV_TASK=task) if os.getenv("HARBOR_DEV")=="1" else dict(os.environ)
-                if self.pilot_model:child_env['HARBOR_MODEL']=self.pilot_model
-                if self.pilot_effort:child_env['HARBOR_EFFORT']=self.pilot_effort
-                p=await asyncio.create_subprocess_exec(sys.executable,str(Path(__file__).with_name('client.py')),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
+                child_env=child_environment(task,self.pilot_model,self.pilot_effort)
+                p=await asyncio.create_subprocess_exec(sys.executable,str(self.client),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
                 await p.communicate(prompt.encode())
             metrics=log/'session.metrics'
             row=json.loads(metrics.read_text()) if metrics.exists() else {}
             record_usage(context,row)
             context.metadata={**row,'source_revision':result.stdout.strip()}
             if p.returncode:raise RuntimeError(f"{row.get('outcome','infra_error')}: {row.get('error','see agent/local.log and agent/session.stderr')}")
-            validate(arm,row)
+            self.validate(arm,row)
             patch=await asyncio.to_thread(make_patch,d)
             (log/'model.patch').write_bytes(patch)
             context.metadata={**row,'source_revision':result.stdout.strip(),'patch_bytes':len(patch),'patch_sha256':hashlib.sha256(patch).hexdigest()}
