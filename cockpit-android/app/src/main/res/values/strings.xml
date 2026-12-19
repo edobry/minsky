@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Minsky Cockpit</string>
+    <string name="app_name">Minsky</string>
 
     <!-- Updater prompt (mt#5465). -->
     <string name="update_title">Update available</string>
-    <string name="update_body">Minsky Cockpit %1$s is ready to install. You have %2$s.</string>
+    <string name="update_body">Minsky %1$s is ready to install. You have %2$s.</string>
     <string name="update_auto">Install future updates automatically</string>
     <string name="update_now">Update</string>
     <string name="update_not_now">Not now</string>
     <string name="update_permission_title">Allow updates</string>
-    <string name="update_permission_body">To install updates, Android needs your permission for Minsky Cockpit to install apps. Turn on \"Allow from this source\", then come back.</string>
+    <string name="update_permission_body">To install updates, Android needs your permission for Minsky to install apps. Turn on \"Allow from this source\", then come back.</string>
     <string name="update_open_settings">Open settings</string>
     <string name="update_install_page">Download from the install page instead</string>
     <string name="update_installing_title">Updating</string>
-    <string name="update_installing_body">Installing Minsky Cockpit %1$s…</string>
-    <string name="update_done">Updated. Open Minsky Cockpit again to continue.</string>
+    <string name="update_installing_body">Installing Minsky %1$s…</string>
+    <string name="update_done">Updated. Open Minsky again to continue.</string>
     <string name="update_failed_title">Update not installed</string>
     <string name="update_failed_body">%1$s. The Cockpit still works; you can try again later.</string>
     <string name="update_failed_rejected">The downloaded update did not pass its checks and was deleted</string>
@@ -22,5 +22,5 @@
     <string name="update_continue">Continue to Cockpit</string>
     <string name="update_retry">Try again</string>
     <string name="update_channel">App updates</string>
-    <string name="update_notification_text">Minsky Cockpit %1$s is ready. Tap to install.</string>
+    <string name="update_notification_text">Minsky %1$s is ready. Tap to install.</string>
 </resources>
