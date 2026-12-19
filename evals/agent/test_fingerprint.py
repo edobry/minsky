@@ -1,9 +1,10 @@
-"""mt#5457: frozen-run fingerprints from the real generated Claude and Codex configurations.
+"""mt#5457: frozen-run fingerprints from the real Claude and Codex trial paths.
 
-Harbor writes each trial's event log under its own job directory, outside the disposable task
-checkout, and both clients embed that path in their generated hook and MCP commands. Two trials
-of one unchanged harness must fingerprint identically; any real change must not. Offline: no model,
-no Docker, no network, and no read of any checkout other than the one these files live in."""
+Harbor writes each trial's event log under its own job directory, outside the disposable task checkout,
+and both clients embed that path in their generated hook and MCP commands. Two trials of one unchanged
+harness must fingerprint identically; any real change must not. Every fingerprint here is the one
+client.claude() or client.codex() computes on its way to launching the model, which a double stops.
+Offline: no model, no Docker, no network, and no read of any checkout but a temporary copy of this one."""
 import json, os, shlex, shutil, subprocess, sys, tempfile, unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -11,14 +12,19 @@ from unittest import mock
 from agent import client
 
 CHECKOUT = Path(__file__).resolve().parents[2]
+LEVELS = {'claude': 'haiku', 'codex': 'luna'}
+
+
+class Launched(Exception):
+    """Raised in place of starting the model."""
 
 
 class Trial:
-    """One trial laid out as Harbor lays it out: a temporary task checkout, and the event log
-    under a separate job directory."""
+    """One trial laid out as Harbor lays it out: a temporary task checkout, and the event log under a
+    separate job directory. Names may carry spaces and non-ASCII, as real paths can."""
 
     def __init__(self, stack, job='job-a', trial='trial-1'):
-        self.tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.tmp = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         self.d = self.tmp/'src'/'sessions'/'task'
         self.d.mkdir(parents=True)
         self.base = self.tmp/'jobs'/job/trial/'agent'/'session'
@@ -26,31 +32,32 @@ class Trial:
         self.events = self.base.with_suffix('.events')
 
 
-class FakeCodexHome:
-    """A signed-in Codex home, so setup() runs without the operator's real one."""
+def signed_in(stack):
+    """A signed-in Claude and Codex account, without the operator's real ones."""
+    home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    (home/'.codex').mkdir()
+    (home/'.codex/auth.json').write_text(json.dumps({'auth_mode': 'chatgpt'}))
+    (home/'.codex/hooks.json').write_text('{}')
+    (home/'.claude.json').write_text(json.dumps({'oauthAccount': {'hasExtraUsageEnabled': False}}))
+    stack.enter_context(mock.patch.object(client.Path, 'home', lambda: home))
+    replies = {('claude', 'auth', 'status'): json.dumps(dict(authMethod='claude.ai', subscriptionType='max', apiProvider='firstParty')),
+               ('codex', 'login', 'status'): 'Logged in using ChatGPT',
+               ('claude', '--version'): 'claude 9.9.9', ('codex', '--version'): 'codex 9.9.9'}
+    real = subprocess.run
+    def run(args, *a, **k):
+        for key, out in replies.items():
+            if tuple(args[:len(key)]) == key:
+                return subprocess.CompletedProcess(args, 0, out, '')
+        return real(args, *a, **k)
+    stack.enter_context(mock.patch.object(client.sp, 'run', side_effect=run))
 
-    def __init__(self, stack):
-        home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        (home/'.codex').mkdir()
-        (home/'.codex/auth.json').write_text(json.dumps({'auth_mode': 'chatgpt'}))
-        (home/'.codex/hooks.json').write_text('{}')
-        stack.enter_context(mock.patch.object(client.Path, 'home', lambda: home))
-        ok = subprocess.CompletedProcess([], 0, 'Logged in using ChatGPT', '')
-        stack.enter_context(mock.patch.object(client.sp, 'run', side_effect=self.run(ok)))
 
-    @staticmethod
-    def run(ok):
-        real = subprocess.run
-        def run(args, *a, **k):
-            return ok if args[:3] == ['codex', 'login', 'status'] else real(args, *a, **k)
-        return run
-
-
-def harness_root(stack):
-    """A copy of the files the Minsky arms stage, as a pinned checkout would hold them. Two Codex inputs
-    are untracked: `.agents/skills` is gitignored, and `.codex/hooks.json` is generated per checkout with
-    absolute paths into it. Synthetic ones stand in, in the shape setup() requires."""
-    root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+def harness_root(stack, name='pinned checkout'):
+    """A copy of the files the Minsky arms stage, as a pinned checkout would hold them, at a path with a
+    space. Two Codex inputs are uncommitted: `.agents/skills` is gitignored, and `.codex/hooks.json` is
+    made per checkout with absolute paths into it (mt#5459). Synthetic ones stand in, in the shape
+    setup() requires."""
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()/name
     for rel in sorted(set(client.MINSKY_FILES['haiku']) | set(client.MINSKY_FILES['luna'])):
         src, dst = CHECKOUT/rel, root/rel
         if rel == '.agents/skills':
@@ -68,47 +75,51 @@ def harness_root(stack):
     return root
 
 
-def generated(provider, t, tamper=None):
-    """Build the Minsky arm exactly as client.claude()/client.codex() do and return what they hash.
-    tamper(t) may edit the generated files before they are read, as a changed harness would."""
-    level = 'haiku' if provider == 'claude' else 'luna'
+def run_trial(provider, t, tamper=None):
+    """Run the provider's Minsky arm as client.py's main does, up to the model launch. Returns what
+    freeze() hashed and the fingerprint. TAMPER(generated) edits the configuration on its way into
+    freeze(), as a changed harness would; the events argument is always the provider's own."""
+    level = LEVELS[provider]
     client.LEVEL, client.MODEL, client.arm = level, client.MODELS[level], 'minsky'
+    client.RECORD.clear()
     client.stage(t.d, level)
     env = client.environment(t.d.parent.parent)
-    if provider == 'claude':
-        opts = client.claude_options(t.d, True, t.base)
-        if tamper: opts = tamper(t, opts) or opts
-        return json.dumps(opts)+(t.d/'.claude/settings.json').read_text()
-    client.setup(t.d, True, env, t.events)
-    if tamper: tamper(t, None)
-    return (Path(env['CODEX_HOME'])/'config.toml').read_text()+(t.d/'.codex/hooks.json').read_text()
+    seen, real = {}, client.freeze
+    def freeze(d, generated, *a):
+        seen['generated'] = generated = tamper(generated) if tamper else generated
+        seen['args'] = a
+        return real(d, generated, *a)
+    with mock.patch.object(client, 'freeze', freeze), mock.patch.object(client, 'runproc', side_effect=Launched):
+        try:
+            getattr(client, provider)(t.d, True, env, t.base, 'prompt')
+        except Launched:
+            pass
+        else:
+            raise AssertionError('the model would have started without a fingerprint check')
+    return seen, client.RECORD['harness_fingerprint']['sha256']
 
 
-def fingerprint(provider, t, tamper=None, limits=None, version='v1'):
-    return client.freeze(t.d, generated(provider, t, tamper), version, limits or {'max_turns': 50}, t.events)['sha256']
+def fingerprint(provider, t, tamper=None):
+    return run_trial(provider, t, tamper)[1]
 
 
-def redirect_events(t, opts):
-    """Point one instrumented command at a destination other than this trial's event log."""
-    if opts is not None:
-        path = t.d/'.claude/settings.json'
-        text = path.read_text()
-        assert str(t.events) in text
-        path.write_text(text.replace(str(t.events), '/tmp/elsewhere/session.events', 1))
-        return
-    path = t.d/'.codex/hooks.json'
-    text = path.read_text()
-    assert str(t.events) in text
-    path.write_text(text.replace(str(t.events), '/tmp/elsewhere/session.events', 1))
+def commands(generated):
+    """Every hook command string in the generated configuration."""
+    hooks = generated.get('settings') or generated.get('hooks') or {}
+    return [h['command'] for groups in hooks['hooks'].values() for g in groups for h in g['hooks']]
 
 
-def change_hook(t, opts):
-    """Swap one hook command for another, leaving the destination alone."""
-    path = t.d/('.claude/settings.json' if opts is not None else '.codex/hooks.json')
-    obj = json.loads(path.read_text())
-    groups = next(iter(obj['hooks'].values()))
-    groups[0]['hooks'][0]['command'] += ' --extra'
-    path.write_text(json.dumps(obj))
+def rewrite(generated, old, new, count=1):
+    """Replace OLD with NEW in the first COUNT hook commands that contain it."""
+    out = json.loads(json.dumps(generated))
+    hooks = out.get('settings') or out.get('hooks')
+    for groups in hooks['hooks'].values():
+        for g in groups:
+            for h in g['hooks']:
+                if count and old in h['command']:
+                    h['command'], count = h['command'].replace(old, new), count-1
+    assert count == 0, f'{old} not found'
+    return out
 
 
 class Fingerprints(unittest.TestCase):
@@ -122,60 +133,67 @@ class Fingerprints(unittest.TestCase):
         self.addCleanup(restore)
         # Claude embeds the event log only in its development-mode typecheck hooks; Codex always does.
         client.DEV = True
-        FakeCodexHome(self.stack)
+        signed_in(self.stack)
         self.root = harness_root(self.stack)
         self.stack.enter_context(mock.patch.dict(os.environ))
         os.environ.pop('HARBOR_FROZEN_DIR', None)
 
     def trials(self):
-        return Trial(self.stack, 'job-a', 'trial-1'), Trial(self.stack, 'job-b', 'trial-7')
+        # The second trial's paths carry spaces and non-ASCII, which shell quoting and JSON escaping change.
+        return Trial(self.stack, 'job-a', 'trial-1'), Trial(self.stack, 'jöb b', 'trial 7')
 
     def test_generated_configs_embed_the_trial_event_log(self):
         # The precondition this task exists for: without it, the rest proves nothing.
-        for provider in ('claude', 'codex'):
+        for provider in LEVELS:
             with self.subTest(provider=provider):
-                t = Trial(self.stack)
-                self.assertIn(str(t.events), generated(provider, t))
+                t = Trial(self.stack, 'jöb b', 'trial 7')
+                seen, _ = run_trial(provider, t)
+                self.assertTrue(any(str(t.events) in shlex.split(c) for c in commands(seen['generated'])))
                 self.assertFalse(str(t.events).startswith(str(t.d.parent.parent)))
+                self.assertEqual(seen['args'][-1], t.events, 'the provider passes its own event log to freeze()')
 
     def test_trials_differing_only_in_roots_and_event_logs_match(self):
-        for provider in ('claude', 'codex'):
+        for provider in LEVELS:
             with self.subTest(provider=provider):
                 a, b = self.trials()
                 self.assertEqual(fingerprint(provider, a), fingerprint(provider, b))
 
     def test_real_changes_still_change_the_fingerprint(self):
-        for provider in ('claude', 'codex'):
+        for provider in LEVELS:
             with self.subTest(provider=provider):
-                a, b = self.trials()
-                want = fingerprint(provider, a)
-                cases = dict(redirected_events=dict(tamper=redirect_events), hook=dict(tamper=change_hook),
-                             limits=dict(limits={'max_turns': 51}), version=dict(version='v2'))
-                for name, kw in cases.items():
+                want = fingerprint(provider, Trial(self.stack, 'job-a', 'trial-1'))
+                cases = {
+                    'redirected_events': lambda t: lambda g: rewrite(g, str(t.events), '/tmp/elsewhere/session.events'),
+                    'shared_prefix_destination': lambda t: lambda g: rewrite(g, str(t.events), str(t.events)+'.bak'),
+                    'hook_command': lambda t: lambda g: rewrite(g, '.ts', '.ts --extra'),
+                }
+                for name, make in cases.items():
                     with self.subTest(provider=provider, change=name):
-                        b = Trial(self.stack, 'job-b', f'trial-{name}')
-                        self.assertNotEqual(fingerprint(provider, b, **kw), want)
-                with self.subTest(provider=provider, change='model'):
-                    b = Trial(self.stack, 'job-b', 'trial-model')
-                    text = generated(provider, b)
-                    client.MODEL = 'other-model'
-                    self.assertNotEqual(client.freeze(b.d, text, 'v1', {'max_turns': 50}, b.events)['sha256'], want)
+                        t = Trial(self.stack, 'jöb b', f'trial {name}')
+                        self.assertNotEqual(fingerprint(provider, t, make(t)), want)
+                # run_trial selects MODEL from MODELS, so the model changes through that table.
+                settings = {'model': lambda: mock.patch.dict(client.MODELS, {LEVELS[provider]: 'other-model'}),
+                            'effort': lambda: mock.patch.object(client, 'EFFORT', 'low'),
+                            'limits': lambda: mock.patch.object(client, 'TIMEOUT', 1)}
+                for name, change in settings.items():
+                    with self.subTest(provider=provider, change=name), change():
+                        self.assertNotEqual(fingerprint(provider, Trial(self.stack, 'jöb b', f'trial {name}')), want)
 
     def test_frozen_run_accepts_a_moved_log_and_rejects_a_redirect(self):
         frozen = self.stack.enter_context(tempfile.TemporaryDirectory())
         os.environ['HARBOR_FROZEN_DIR'] = frozen
-        for provider in ('claude', 'codex'):
+        for provider in LEVELS:
             with self.subTest(provider=provider):
                 a, b = self.trials()
                 fingerprint(provider, a)                  # pins
                 fingerprint(provider, b)                  # a moved log is the same harness
                 c = Trial(self.stack, 'job-c', 'trial-3')
                 with self.assertRaises(client.HarnessInvalid):
-                    fingerprint(provider, c, tamper=redirect_events)
+                    fingerprint(provider, c, lambda g: rewrite(g, str(c.events), '/tmp/elsewhere/session.events'))
 
     def test_source_changes_still_change_the_fingerprint(self):
         """The staged Minsky files are part of the fingerprint; editing one must not be masked."""
-        for provider in ('claude', 'codex'):
+        for provider in LEVELS:
             with self.subTest(provider=provider):
                 want = fingerprint(provider, Trial(self.stack, 'job-a', 'trial-1'))
                 hooks = self.root/('.claude/hooks' if provider == 'claude' else '.codex/hooks')
@@ -187,23 +205,48 @@ class Fingerprints(unittest.TestCase):
                 finally:
                     victim.write_text(original)
 
+    def test_hook_commands_name_the_relocated_checkout_as_single_words(self):
+        """The checkout is wherever it was created. Every staged hook command must still name an existing
+        hook in it as one shell word, and SessionStart must still set the activation marker."""
+        for provider in LEVELS:
+            with self.subTest(provider=provider):
+                t = Trial(self.stack, 'job a', 'trial 1')
+                seen, _ = run_trial(provider, t)
+                hook_dir = self.root/f'.{provider}/hooks'
+                for c in commands(seen['generated']):
+                    words = shlex.split(c)
+                    self.assertTrue(any(Path(w).parent == hook_dir and Path(w).is_file() for w in words), c)
+                if provider == 'claude':
+                    start = [c for c in commands(seen['generated']) if '/session-start.ts' in c]
+                    self.assertTrue(start and all(c.endswith('touch "$CLAUDE_PROJECT_DIR/.pilot-started"') for c in start))
+
 
 class Roots(unittest.TestCase):
     def test_root_is_the_checkout_holding_the_runner(self):
         self.assertEqual(client.ROOT, CHECKOUT)
 
+    def test_dev_controls_and_their_pin_read_the_same_checkout(self):
+        """verify_dev.py runs hp.ROOT's typecheck hooks and pins them with hook_pin(hp.ROOT)."""
+        from agent import harness_preflight as hp
+        self.assertEqual(hp.ROOT, client.ROOT)
+        for rel in hp.PINNED_HOOKS:
+            self.assertTrue((hp.ROOT/rel).is_file(), rel)
+        text = (CHECKOUT/'evals/agent/verify_dev.py').read_text()
+        self.assertIn("path=hp.ROOT/f'.{provider}/hooks/typecheck-on-{kind}.ts'", text)
+
     def test_a_relocated_checkout_resolves_its_own_root(self):
-        """Copy the runner into an unrelated tree and import it there. The copy must resolve its
-        own tree, never the operator's main checkout or this one."""
+        """Copy the runner into an unrelated tree whose path has a space, and import it there with HOME
+        elsewhere. The copy must resolve its own tree, never the operator's main checkout or this one."""
         with tempfile.TemporaryDirectory() as tmp:
-            moved = Path(tmp).resolve()/'pinned-checkout'
+            moved = Path(tmp).resolve()/'pinned checkout'
             shutil.copytree(CHECKOUT/'evals/agent', moved/'evals/agent',
                             ignore=shutil.ignore_patterns('__pycache__', 'test_*'))
-            code = 'import sys; sys.path.insert(0, sys.argv[1]); from agent import client; print(client.ROOT)'
+            code = ('import sys; sys.path.insert(0, sys.argv[1]); from agent import client, harness_preflight as hp;'
+                    ' print(client.ROOT); print(hp.ROOT)')
             out = subprocess.run([sys.executable, '-I', '-c', code, str(moved/'evals')], capture_output=True,
                                  text=True, timeout=60, env=dict(os.environ, HOME=tmp))
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(Path(out.stdout.strip()), moved)
+            self.assertEqual([Path(l) for l in out.stdout.split('\n') if l], [moved, moved])
 
     def test_no_runner_file_names_a_home_relative_checkout(self):
         for path in sorted(p for p in (CHECKOUT/'evals/agent').glob('*.py') if not p.name.startswith('test_')):
