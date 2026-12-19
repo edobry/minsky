@@ -6,12 +6,16 @@
  * The versions are read from the installed adapters' own recipes, never typed here, so the staged
  * binaries are exactly what `@ai-sdk/harness-claude-code` and `@ai-sdk/harness-codex` would install.
  * This is the ONLY step that touches the network: it downloads public npm packages to `.stage/`.
- * Install scripts run afterwards under `sandbox-exec` with all networking denied.
+ * Install scripts run afterwards, with Bun rather than node, under the probe's own `sandbox-exec`
+ * profile: no network at all, a disposable HOME, writes confined to the package's staging
+ * directory, the operator's home unreadable apart from that directory and Bun itself, and the
+ * macOS credential CLI (`/usr/bin/security`) not executable.
  *
  * Run: `bun stage.ts` from evals/feasibility/vercel. Idempotent.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { profile } from "./sandbox.ts";
 
 const HERE = import.meta.dir;
 export const STAGE = join(HERE, ".stage");
@@ -52,6 +56,14 @@ function run(argv: string[], cwd: string, env?: Record<string, string>): void {
   if (p.exitCode !== 0) throw new Error(`${argv.join(" ")} exited ${p.exitCode}`);
 }
 
+/** The sandbox profile a staged package's install script runs under (exported for the tests). */
+export function installProfile(dir: string): string {
+  for (const d of [".home", ".tmp"]) mkdirSync(join(dir, d), { recursive: true });
+  const root = realpathSync(dir);
+  const bunRoot = dirname(dirname(realpathSync(process.execPath)));
+  return profile({ root, port: null, readable: [root, bunRoot], privatePaths: [] });
+}
+
 export function stage(): Recipe[] {
   const all = recipes();
   for (const r of all) {
@@ -67,14 +79,16 @@ export function stage(): Recipe[] {
     // Claude Code's postinstall copies the platform binary over its placeholder. Run it offline.
     const pkgDir = join(dir, "node_modules", r.pkg);
     const pj = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
-    if (pj.scripts?.postinstall) {
-      const node = Bun.which("node");
-      if (!node) throw new Error("node is required to run the package's install script");
-      run(
-        ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", "/bin/sh", "-c", pj.scripts.postinstall],
-        pkgDir,
-        { PATH: `${dirname(node)}:/usr/bin:/bin`, HOME: dir }
-      );
+    const post: string | undefined = pj.scripts?.postinstall;
+    if (post) {
+      // The package's script is `node <file>`; run that file with Bun, fully confined.
+      const m = /^node (\S+)$/.exec(post.trim());
+      if (!m) throw new Error(`${r.pkg}: unexpected install script ${post}`);
+      run(["/usr/bin/sandbox-exec", "-p", installProfile(dir), process.execPath, m[1]!], pkgDir, {
+        PATH: "/usr/bin:/bin",
+        HOME: join(dir, ".home"),
+        TMPDIR: join(dir, ".tmp"),
+      });
     }
     writeFileSync(marker, "");
   }

@@ -14,8 +14,9 @@ Findings dated 2026-12-19. The machine was macOS 27.3 on arm64 with Bun 1.4.2. E
 cd evals/feasibility/vercel
 bun install --frozen-lockfile --ignore-scripts      # adapters, pinned in bun.lock (490 MB)
 bun stage.ts                                        # CLIs the adapters' recipes pin (690 MB, the only network step)
+                                                    # install scripts then run with Bun, confined: no network, no home, no credential CLI
 bun run probe --write-summary                       # 206 checks; rewrites summary.json
-bun run test                                        # 10 regression tests, including the whole probe
+bun run test                                        # 13 regression tests, including the whole probe
 ```
 
 Pinned versions:
@@ -27,10 +28,10 @@ The latest run passed 206 of 206 checks in 84 s of wall time. About 45 s of that
 
 | Trial | Native tool calls (canonical kind) | Turn | Total | Sandbox disk |
 | --- | --- | --- | --- | --- |
-| Claude Code, node-package | Bash(shell) → Read(readFile) → Edit(editFile) → Bash(shell) | 720 ms | 1.6 s | 1.2 MB |
-| Claude Code, python-src | same | 651 ms | 2.0 s | 1.9 MB |
-| Codex, node-package | shell → apply_patch(patchFiles) → shell | 595 ms | 1.7 s | 2.4 MB |
-| Codex, python-src | same | 647 ms | 2.0 s | 3.4 MB |
+| Claude Code, node-package | Bash(shell) → Read(readFile) → Edit(editFile) → Bash(shell) | 709 ms | 1.7 s | 1.2 MB |
+| Claude Code, python-src | same | 605 ms | 1.9 s | 1.9 MB |
+| Codex, node-package | shell → apply_patch(patchFiles) → shell | 573 ms | 1.7 s | 2.7 MB |
+| Codex, python-src | same | 621 ms | 2.1 s | 3.4 MB |
 
 The CLIs themselves are not copied per trial. The sandbox's offline `npm` links the staged install, so a turn includes the CLI's startup but no install.
 
@@ -88,10 +89,10 @@ Legend: **M** measured in this probe; **S** simulated (named stand-in above); **
 | Property | Claude Code | Codex | Basis |
 | --- | --- | --- | --- |
 | File and process location | M | M | Every adapter command, the bootstrap and the CLI ran through the sandbox's `run`/`spawn` under its root (21–23 per trial). The repository was at `ROOT/app` (`sandboxConfig.workDir: "."`). The adapter, auth and MCP clients ran on the host. |
-| Containment | M | M | The following were all refused:<br>• loopback to any other port and a direct IP connection (both `EPERM`)<br>• HTTPS through the proxy (`403` on CONNECT)<br>• reads of the grader, the checkout, `~/.claude`, `~/.codex/auth.json` and `~/Library/Keychains`<br>• exec of `/usr/bin/security`<br>• writes outside the root |
+| Containment | M | M | The host-side file API (`readFile`, `writeFile`, `stat`, `listDirectory`) resolves symlinks and refuses any that lead out of the root, including links a sandboxed command created. Deleting a link removes the link, not its target. The following were all refused:<br>• loopback to any other port and a direct IP connection (both `EPERM`)<br>• HTTPS through the proxy (`403` on CONNECT)<br>• reads of the grader, the checkout, `~/.claude`, `~/.codex/auth.json` and `~/Library/Keychains`<br>• exec of `/usr/bin/security`<br>• writes outside the root |
 | Original tool behaviour | M | M | **Claude Code:** its own Bash, Read and Edit ran.<br>**Codex:** its shell turned an `apply_patch` heredoc into a native patch item.<br>The public tests failed before the edit and passed after it, from inside the turn. |
 | Secret exposure | M | M | The CLI sent only an `aisdkhc_…` placeholder, and the proxy swapped in the key. The synthetic key never appeared in the sandbox's environment, its files, or any request leaving the sandbox. After `destroy`, the placeholder buys nothing (401). |
-| Cleanup | M | M | The root was removed, no process was left whose executable is under the root, and no live handles remained. Each auth case's root was still absent 1.5 s after removal. In an earlier run that killed only each command's shell, Codex's app-server outlived it and recreated 27 case roots, so the sandbox now kills each command's whole process group. |
+| Cleanup | M | M | The root was removed, no process was left whose executable is under the root, and no live handles remained. Each auth case's root was still absent 1.5 s after removal. The sandbox gives every command its own process group and kills each group on `destroy`, even if the shell that started it has already exited. In an earlier run that killed only each command's shell, Codex's app-server outlived it and recreated 27 case roots. A regression test confirms that a background child of an exited shell dies on `destroy`. |
 | Fresh grading | M | M | The patch was taken from `git diff` in the sandbox. It was then applied to a pristine copy, with the private grader uploaded only afterwards. Patched copies scored 1 and unpatched copies scored 0. |
 | Stock isolation | M | M | Project hooks placed in the work dir did not run. The sandbox `HOME` is empty. With no `mcpServers` configured, no MCP was offered. |
 | Minsky hooks | U | U | **Claude Code:** runs with `settingSources: []`, and `trustPolicy.workDirHarnessSettings` is refused. Only the adapter's own Pre- and PostToolUse hooks run.<br>**Codex:** started with `features.hooks=false`, and the same trust flag is refused. |
@@ -151,7 +152,7 @@ Results:
 
 ## Remaining custom code and controls before any real trial
 
-1. **A production sandbox provider.** Either a hosted one, or this local design hardened. The proxy must swap credentials by exact host match, and egress must be denied by default. Every process a session started must be killed on `destroy`, its whole process group, which this probe does. Neither adapter stops Codex's app-server when a turn is aborted.
+1. **A production sandbox provider.** Either a hosted one, or this local design hardened. The proxy must swap credentials by exact host match, and egress must be denied by default. Every process a session started must be killed on `destroy`, including its whole process group, which this probe does. Neither adapter stops Codex's app-server when a turn is aborted. A host-side file API must refuse symlinks that lead out of the sandbox. This probe resolves links before each operation, which leaves a race: a sandboxed process could swap a path component for a link between the check and the use. A production provider should do its file operations inside the sandbox instead.
 2. **Always pass an explicit `auth` with `mode: "direct"` or `"login"`.** Never rely on `auto`, and strip `AI_GATEWAY_API_KEY` / `VERCEL_OIDC_TOKEN` from the host environment.
 3. **Keep `readHostUserCredentials` off,** or run the adapter in a process whose Keychain access is denied, as here. Otherwise refresh writes rotated tokens back to the operator's real store.
 4. **For subscription login,** an allow-listed egress path to the vendor host plus a decision on refresh writeback. Neither was tested live.
@@ -161,7 +162,7 @@ Results:
 
 ## Files
 
-- **`stage.ts`:** stages the pinned CLIs and runs their install scripts with network denied.
+- **`stage.ts`:** stages the pinned CLIs. Their install scripts run with Bun under the same profile builder as the probe's sandbox, with no network, a disposable home, writes confined to the staging directory, and `/usr/bin/security` not executable.
 - **`sandbox.ts`, `upstream.ts`, `mcp.ts`, `keychain-stub.ts`:** the stand-ins described above.
 - **`providers.ts`:** the common contract.
 - **`trial.ts`:** fixture trials, fresh grading and containment checks.

@@ -17,9 +17,9 @@
  * the role of the sandbox's egress proxy. This is a SIMULATION of the provider-side proxy; the
  * adapters' calls into it (`addRequestTransformations`) are real.
  */
-import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile, writeFile, unlink, mkdir } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   HarnessV2NetworkPolicy,
   HarnessV2NetworkSandboxSession,
@@ -57,15 +57,16 @@ function nodeDir(): string | undefined {
   return node ? dirname(realpathSync(node)) : undefined;
 }
 
-export function profile(o: { root: string; port: number | "*"; readable: string[]; privatePaths: string[]; listenLoopback?: boolean }): string {
+export function profile(o: { root: string; port: number | "*" | null; readable: string[]; privatePaths: string[]; listenLoopback?: boolean }): string {
   const allowRead = o.readable.map((p) => `(subpath ${sbString(p)})`).join(" ");
   const deny = o.privatePaths.map((p) => `(subpath ${sbString(p)})`).join(" ");
   return [
     "(version 1)",
     "(allow default)",
     "(deny network*)",
-    `(allow network-outbound (remote ip ${sbString(`localhost:${o.port}`)}))`,
-    "(allow network* (local unix-socket))",
+    // port null: no network at all, not even loopback or local sockets.
+    o.port === null ? "" : `(allow network-outbound (remote ip ${sbString(`localhost:${o.port}`)}))`,
+    o.port === null ? "" : "(allow network* (local unix-socket))",
     o.listenLoopback ? '(allow network-bind (local ip "localhost:*"))(allow network-inbound (local ip "localhost:*"))' : "",
     `(deny file-write* (require-not (require-any (subpath ${sbString(o.root)}) (subpath "/dev"))))`,
     `(deny file-read-data (subpath ${sbString(HOME)}))`,
@@ -74,6 +75,33 @@ export function profile(o: { root: string; port: number | "*"; readable: string[
     `(allow file-read-data ${allowRead})`,
     '(deny process-exec (literal "/usr/bin/security"))',
   ].join("");
+}
+
+function isLink(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** SIGKILL every member of a process group; a group that already exited is not an error. */
+export function killGroup(pgid: number): void {
+  try {
+    process.kill(-pgid, "SIGKILL");
+  } catch {
+    // intentional-swallow: ESRCH, the whole group already exited
+  }
+}
+
+/** Whether any member of the process group is still alive (signal 0 probes without signalling). */
+export function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function toWritable(sink: { write(c: Uint8Array): unknown; end(): unknown; flush?(): unknown }): WritableStream<Uint8Array> {
@@ -103,7 +131,11 @@ export class LocalNetworkSandbox implements HarnessV2NetworkSandboxSession {
   /** Provider-owned variables added to every command, under the adapter's own (which win). */
   extraEnv: Record<string, string> = {};
   networkPolicies: HarnessV2NetworkPolicy[] = [];
-  private live = new Set<{ kill(): void }>();
+  /**
+   * Process groups this sandbox started, kept until destroy whether or not their shell has exited:
+   * a background child (Codex's app-server) stays in the group after the shell that started it.
+   */
+  private readonly groups = new Set<number>();
   private readonly o: LocalSandboxOptions;
   private readonly sbProfile: string;
   private readonly binDir: string;
@@ -171,12 +203,30 @@ esac
     };
   }
 
-  /** Resolves a sandbox path and refuses anything outside ROOT: the host-side file API is contained too. */
+  private inside(abs: string): boolean {
+    const rel = relative(this.root, abs);
+    return !(rel.startsWith("..") || isAbsolute(rel));
+  }
+
+  /**
+   * Resolves a sandbox path for the HOST-side file API and refuses anything outside ROOT, after
+   * following symlinks: the file API runs in the unrestricted host process, so a link a sandboxed
+   * command created inside ROOT must not reach a host file. The longest existing prefix is resolved
+   * with realpath and must stay inside ROOT; a final component that is itself a link is resolved too.
+   * Residual: a sandboxed process could swap a component for a link between this check and the use.
+   */
   resolvePath(p: string): string {
     const abs = isAbsolute(p) ? resolve(p) : resolve(this.defaultWorkingDirectory, p);
-    const rel = relative(this.root, abs);
-    if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`Outside the sandbox: ${p}`);
-    return abs;
+    if (!this.inside(abs)) throw new Error(`Outside the sandbox: ${p}`);
+    let existing = abs;
+    const rest: string[] = [];
+    while (!existsSync(existing) && !isLink(existing)) {
+      rest.unshift(existing.slice(dirname(existing).length + 1));
+      existing = dirname(existing);
+    }
+    const real = isLink(existing) && !existsSync(existing) ? null : realpathSync(existing);
+    if (real == null || !this.inside(real)) throw new Error(`Outside the sandbox (via a link): ${p}`);
+    return rest.length ? join(real, ...rest) : real;
   }
 
   private argv(command: string): string[] {
@@ -199,25 +249,15 @@ esac
       stdout: "pipe",
       stderr: "pipe",
     } as { cwd: string; env: Record<string, string>; stdin: "pipe" | "ignore"; stdout: "pipe"; stderr: "pipe" });
-    const handle = {
-      kill: () => {
-        try {
-          process.kill(-proc.pid, "SIGKILL");
-        } catch {
-          // intentional-swallow: the group already exited
-        }
-      },
-    };
-    this.live.add(handle);
-    proc.exited.finally(() => this.live.delete(handle));
-    options.abortSignal?.addEventListener("abort", () => proc.kill("SIGKILL"), { once: true });
+    this.groups.add(proc.pid);
+    options.abortSignal?.addEventListener("abort", () => killGroup(proc.pid), { once: true });
     const base = {
       pid: proc.pid,
       stdout: proc.stdout as ReadableStream<Uint8Array>,
       stderr: proc.stderr as ReadableStream<Uint8Array>,
       wait: async () => ({ exitCode: await proc.exited }),
       kill: async () => {
-        proc.kill("SIGKILL");
+        killGroup(proc.pid);
         await proc.exited;
       },
     };
@@ -268,10 +308,12 @@ esac
   readonly writeFile = async ({ path, content }: { path: string; content: ReadableStream<Uint8Array> }) =>
     this.writeBinaryFile({ path, content: new Uint8Array(await new Response(content).arrayBuffer()) });
   readonly stat = async ({ path }: { path: string }) => {
+    const p = this.resolvePath(path); // a containment refusal propagates; only "missing" becomes null
     try {
-      const s = statSync(this.resolvePath(path));
+      const s = statSync(p);
       return { type: s.isFile() ? ("file" as const) : s.isDirectory() ? ("directory" as const) : ("other" as const), size: s.size };
     } catch {
+      // intentional-swallow: the adapter's contract reports a missing path as null
       return null;
     }
   };
@@ -290,7 +332,9 @@ esac
   };
   readonly deleteFile = async ({ path }: { path: string }) => {
     try {
-      await unlink(this.resolvePath(path));
+      // Remove the entry itself (a link is removed, never its target); only the parent is resolved.
+      const abs = isAbsolute(path) ? resolve(path) : resolve(this.defaultWorkingDirectory, path);
+      await unlink(join(this.resolvePath(dirname(abs)), basename(abs)));
       return true;
     } catch {
       return false;
@@ -313,7 +357,7 @@ esac
     this.transformations.push(...t);
   };
   readonly stop = async () => {
-    for (const h of this.live) h.kill();
+    for (const g of this.groups) killGroup(g);
     await Bun.sleep(100);
   };
   readonly destroy = async () => {
@@ -327,8 +371,8 @@ esac
     return { run, spawn, readFile, readBinaryFile, readTextFile, writeFile, writeBinaryFile, writeTextFile, stat, listDirectory, deleteFile, description };
   };
 
-  /** Live processes this sandbox still owns (for the cleanup check). */
+  /** Process groups this sandbox started that still have a live member (for the cleanup check). */
   liveCount(): number {
-    return this.live.size;
+    return [...this.groups].filter(groupAlive).length;
   }
 }

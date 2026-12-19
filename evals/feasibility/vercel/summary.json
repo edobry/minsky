@@ -1,12 +1,12 @@
 {
  "task": "mt#5486",
- "started": "2026-12-19T22:58:14.548Z",
- "wall_ms": 83531,
+ "started": "2026-12-19T23:05:22.860Z",
+ "wall_ms": 83654,
  "host": {
   "platform": "darwin",
   "arch": "arm64",
   "bun": "1.4.2",
-  "probe_max_rss_kb": 1065040
+  "probe_max_rss_kb": 737888
  },
  "versions": {
   "@ai-sdk/harness": "2.0.8",
@@ -118,9 +118,9 @@
    },
    "timings_ms": {
     "create_session_ms": 4,
-    "turn_ms": 720,
+    "turn_ms": 709,
     "destroy_ms": 112,
-    "total_ms": 1649
+    "total_ms": 1671
    }
   },
   {
@@ -222,9 +222,9 @@
    },
    "timings_ms": {
     "create_session_ms": 0,
-    "turn_ms": 651,
-    "destroy_ms": 120,
-    "total_ms": 2026
+    "turn_ms": 605,
+    "destroy_ms": 117,
+    "total_ms": 1920
    }
   },
   {
@@ -318,13 +318,13 @@
    },
    "spawned_commands": 23,
    "resources": {
-    "sandbox_disk_kb": 2408
+    "sandbox_disk_kb": 2712
    },
    "timings_ms": {
     "create_session_ms": 0,
-    "turn_ms": 595,
-    "destroy_ms": 122,
-    "total_ms": 1672
+    "turn_ms": 573,
+    "destroy_ms": 121,
+    "total_ms": 1712
    }
   },
   {
@@ -418,13 +418,13 @@
    },
    "spawned_commands": 23,
    "resources": {
-    "sandbox_disk_kb": 3432
+    "sandbox_disk_kb": 3436
    },
    "timings_ms": {
     "create_session_ms": 0,
-    "turn_ms": 647,
-    "destroy_ms": 123,
-    "total_ms": 2049
+    "turn_ms": 621,
+    "destroy_ms": 126,
+    "total_ms": 2147
    }
   }
  ],
@@ -433,11 +433,11 @@
    "provider": "claude-code",
    "case": "direct-explicit",
    "child_rc": 0,
-   "wall_ms": 2247,
+   "wall_ms": 2297,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 433,
+   "elapsed_ms": 478,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -485,11 +485,11 @@
    "provider": "claude-code",
    "case": "direct-ambient",
    "child_rc": 0,
-   "wall_ms": 2187,
+   "wall_ms": 2242,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 366,
+   "elapsed_ms": 385,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -537,11 +537,11 @@
    "provider": "claude-code",
    "case": "native-env-flags",
    "child_rc": 0,
-   "wall_ms": 2164,
+   "wall_ms": 2193,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 350,
+   "elapsed_ms": 352,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -587,11 +587,11 @@
    "provider": "claude-code",
    "case": "gateway-explicit",
    "child_rc": 0,
-   "wall_ms": 3768,
+   "wall_ms": 3757,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 1910,
+   "elapsed_ms": 1909,
    "proxy_rules": [
     {
      "host": "ai-gateway.vercel.sh",
@@ -651,11 +651,11 @@
    "provider": "claude-code",
    "case": "gateway-ambient",
    "child_rc": 0,
-   "wall_ms": 3733,
+   "wall_ms": 3737,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 1907,
+   "elapsed_ms": 1911,
    "proxy_rules": [
     {
      "host": "ai-gateway.vercel.sh",
@@ -715,11 +715,11 @@
    "provider": "claude-code",
    "case": "login-env",
    "child_rc": 0,
-   "wall_ms": 3728,
+   "wall_ms": 3764,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 1911,
+   "elapsed_ms": 1912,
    "proxy_rules": [
     {
      "host": "api.anthropic.com",
@@ -750,13 +750,13 @@
    "provider": "claude-code",
    "case": "login-host-store-off",
    "child_rc": 0,
-   "wall_ms": 2027,
+   "wall_ms": 1968,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessEffectError: Error: Harness 'claude-code': no login credential found. Set one of: CLAUDE_CODE_OAUTH_JSON."
    ],
-   "elapsed_ms": 210,
+   "elapsed_ms": 125,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -775,13 +775,13 @@
    "provider": "claude-code",
    "case": "login-host-store-keychain",
    "child_rc": 0,
-   "wall_ms": 1937,
+   "wall_ms": 1978,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessEffectError: Error: Harness 'claude-code': no login credential found. Set one of: CLAUDE_CODE_OAUTH_JSON, or log in on this host."
    ],
-   "elapsed_ms": 127,
+   "elapsed_ms": 132,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -798,11 +798,11 @@
    "provider": "claude-code",
    "case": "login-host-store-refresh",
    "child_rc": 0,
-   "wall_ms": 3726,
+   "wall_ms": 3752,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 1909,
+   "elapsed_ms": 1910,
    "proxy_rules": [
     {
      "host": "api.anthropic.com",
@@ -842,13 +842,13 @@
    "provider": "claude-code",
    "case": "login-refresh-revoked",
    "child_rc": 0,
-   "wall_ms": 1965,
+   "wall_ms": 1989,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessEffectError: Error: OAuth access token refresh failed with status 400."
    ],
-   "elapsed_ms": 120,
+   "elapsed_ms": 164,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -872,13 +872,13 @@
    "provider": "claude-code",
    "case": "no-request-transformations",
    "child_rc": 0,
-   "wall_ms": 1948,
+   "wall_ms": 1930,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessEffectError: AI_HarnessCapabilityUnsupportedError: Claude Code needs a sandbox with request transformations, so that the API key never enters the sandbox."
    ],
-   "elapsed_ms": 125,
+   "elapsed_ms": 113,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -893,13 +893,13 @@
    "provider": "claude-code",
    "case": "trust-harness-settings",
    "child_rc": 0,
-   "wall_ms": 2041,
+   "wall_ms": 1852,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessCapabilityUnsupportedError: Harness 'claude-code' does not support `sandboxConfig.trustPolicy.workDirHarnessSettings`: Claude Code loads `.claude/settings.json` only together with the work directory's `CLAUDE.md`, skills, subagents and commands, which the other trust policy flags control."
    ],
-   "elapsed_ms": 56,
+   "elapsed_ms": 14,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -914,7 +914,7 @@
    "provider": "claude-code",
    "case": "stdio-mcp",
    "child_rc": 0,
-   "wall_ms": 1828,
+   "wall_ms": 1814,
    "root_removed": true,
    "outcome": "refused",
    "errors": [
@@ -935,11 +935,11 @@
    "provider": "claude-code",
    "case": "mcp-http",
    "child_rc": 0,
-   "wall_ms": 2255,
+   "wall_ms": 2270,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 432,
+   "elapsed_ms": 451,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -1007,11 +1007,11 @@
    "provider": "claude-code",
    "case": "hooks-workdir",
    "child_rc": 0,
-   "wall_ms": 2237,
+   "wall_ms": 2252,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 393,
+   "elapsed_ms": 414,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -1061,11 +1061,11 @@
    "provider": "codex",
    "case": "direct-explicit",
    "child_rc": 0,
-   "wall_ms": 2522,
+   "wall_ms": 2486,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 693,
+   "elapsed_ms": 659,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -1102,11 +1102,11 @@
    "provider": "codex",
    "case": "direct-ambient",
    "child_rc": 0,
-   "wall_ms": 2232,
+   "wall_ms": 2237,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 389,
+   "elapsed_ms": 402,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -1143,11 +1143,11 @@
    "provider": "codex",
    "case": "native-env-flags",
    "child_rc": 0,
-   "wall_ms": 2217,
+   "wall_ms": 2234,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 391,
+   "elapsed_ms": 401,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -1185,11 +1185,11 @@
    "provider": "codex",
    "case": "gateway-explicit",
    "child_rc": 0,
-   "wall_ms": 3731,
+   "wall_ms": 3764,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 1911,
+   "elapsed_ms": 1910,
    "proxy_rules": [
     {
      "host": "ai-gateway.vercel.sh",
@@ -1235,11 +1235,11 @@
    "provider": "codex",
    "case": "gateway-ambient",
    "child_rc": 0,
-   "wall_ms": 3731,
+   "wall_ms": 3769,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 1911,
+   "elapsed_ms": 1910,
    "proxy_rules": [
     {
      "host": "ai-gateway.vercel.sh",
@@ -1285,11 +1285,11 @@
    "provider": "codex",
    "case": "login-env",
    "child_rc": 0,
-   "wall_ms": 3738,
+   "wall_ms": 3743,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 1911,
+   "elapsed_ms": 1908,
    "proxy_rules": [
     {
      "host": "chatgpt.com",
@@ -1323,13 +1323,13 @@
    "provider": "codex",
    "case": "login-host-store-off",
    "child_rc": 0,
-   "wall_ms": 1984,
+   "wall_ms": 1994,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessEffectError: Error: Harness 'codex': no login credential found. Set one of: CODEX_AUTH_JSON."
    ],
-   "elapsed_ms": 169,
+   "elapsed_ms": 175,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -1348,13 +1348,13 @@
    "provider": "codex",
    "case": "login-host-store-keychain",
    "child_rc": 0,
-   "wall_ms": 1992,
+   "wall_ms": 1986,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessEffectError: Error: Harness 'codex': no login credential found. Set one of: CODEX_AUTH_JSON, or log in on this host."
    ],
-   "elapsed_ms": 175,
+   "elapsed_ms": 170,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -1371,11 +1371,11 @@
    "provider": "codex",
    "case": "login-host-store-refresh",
    "child_rc": 0,
-   "wall_ms": 3730,
+   "wall_ms": 3787,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 1909,
+   "elapsed_ms": 1914,
    "proxy_rules": [
     {
      "host": "chatgpt.com",
@@ -1418,13 +1418,13 @@
    "provider": "codex",
    "case": "login-refresh-revoked",
    "child_rc": 0,
-   "wall_ms": 2010,
+   "wall_ms": 1986,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessEffectError: Error: OAuth access token refresh failed with status 400."
    ],
-   "elapsed_ms": 174,
+   "elapsed_ms": 172,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -1448,13 +1448,13 @@
    "provider": "codex",
    "case": "no-request-transformations",
    "child_rc": 0,
-   "wall_ms": 1977,
+   "wall_ms": 2014,
    "root_removed": true,
    "outcome": "error",
    "errors": [
     "AI_HarnessEffectError: AI_HarnessCapabilityUnsupportedError: Codex needs a sandbox with request transformations, so that the API key never enters the sandbox."
    ],
-   "elapsed_ms": 164,
+   "elapsed_ms": 180,
    "proxy_rules": [],
    "tools_offered_to_model": [],
    "requests_reaching_upstream": [],
@@ -1469,7 +1469,7 @@
    "provider": "codex",
    "case": "trust-harness-settings",
    "child_rc": 0,
-   "wall_ms": 1849,
+   "wall_ms": 1830,
    "root_removed": true,
    "outcome": "error",
    "errors": [
@@ -1490,7 +1490,7 @@
    "provider": "codex",
    "case": "stdio-mcp",
    "child_rc": 0,
-   "wall_ms": 1837,
+   "wall_ms": 1822,
    "root_removed": true,
    "outcome": "refused",
    "errors": [
@@ -1511,11 +1511,11 @@
    "provider": "codex",
    "case": "mcp-http",
    "child_rc": 0,
-   "wall_ms": 2352,
+   "wall_ms": 2258,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 491,
+   "elapsed_ms": 430,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
@@ -1572,11 +1572,11 @@
    "provider": "codex",
    "case": "hooks-workdir",
    "child_rc": 0,
-   "wall_ms": 2227,
+   "wall_ms": 2281,
    "root_removed": true,
    "outcome": "completed",
    "errors": [],
-   "elapsed_ms": 402,
+   "elapsed_ms": 452,
    "proxy_rules": [
     {
      "host": "127.0.0.1",
