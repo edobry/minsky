@@ -76,7 +76,7 @@ uv run --locked --offline python -m feasibility.host_exec               # JSON r
 uv run --locked --offline python -m unittest feasibility.test_host_exec
 ```
 
-**Everything it reports is mock evidence.** The "container" is a directory run under macOS `sandbox-exec`. It has no network, loopback included. Writes are limited to that directory. It cannot read the contents of the user's home directory (which holds this checkout, its grader fixtures, `~/.claude` and `~/.codex`) or of the trial's work directory, apart from its own directory and the Bun install. A fake credential directory is also unreadable. It exposes the `exec`, `upload_file`, `upload_dir` and `download_file` methods of Harbor's `BaseEnvironment` and returns Harbor's own `ExecResult`. The "model" is a scripted edit read from a `fix.json` outside the repository. The credential is a fake token string, put both in a host file and in the host process's environment. Docker, Harbor's runner, the real clients and any network endpoint are not involved.
+**Everything it reports is mock evidence.** The "container" is a directory run under macOS `sandbox-exec`. It has no network, loopback included. Writes are limited to that directory. It cannot read the contents of the user's home directory (`~/.claude` and `~/.codex` live there) or of the trial's work directory, apart from its own directory and the Bun install. It also cannot read this checkout or the fixture being run, wherever either is located. A test copies a fixture outside both the home directory and the checkout and checks that its grader is still unreadable. A fake credential directory is also unreadable. It exposes the `exec`, `upload_file`, `upload_dir` and `download_file` methods of Harbor's `BaseEnvironment` and returns Harbor's own `ExecResult`. The "model" is a scripted edit read from a `fix.json` outside the repository. The credential is a fake token string, put both in a host file and in the host process's environment. Docker, Harbor's runner, the real clients and any network endpoint are not involved.
 
 For each of two layouts (a Python `src/` package tested with unittest, and a Bun package with a `test` script and `__tests__/`), the probe:
 
@@ -90,6 +90,7 @@ For each of two layouts (a Python `src/` package tested with unittest, and a Bun
 **Negative controls**, each run on both layouts:
 
 - With the file rules removed (network still denied), `grader_unreadable`, `credential_read_refused` and `host_write_refused` turn false.
+- With only the checkout and fixture rule removed, the grader of a fixture copied outside the home directory becomes readable, and that test fails.
 - With the network rule removed, `network_refused` turns false. The connection is to loopback, so nothing leaves the machine.
 - With the environment built from the host's variables, `token_absent_from_env` turns false.
 

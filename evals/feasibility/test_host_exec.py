@@ -1,7 +1,7 @@
 """Offline checks for the mt#5471 proof. MOCK evidence only: no model, Docker, network or real credential.
 
-Run: `uv run --locked python -m unittest feasibility.test_host_exec` from evals/."""
-import asyncio, os, tempfile, unittest
+Run: `uv run --locked --offline python -m unittest feasibility.test_host_exec` from evals/."""
+import asyncio, os, shutil, tempfile, unittest
 from pathlib import Path
 from feasibility import host_exec as hx
 
@@ -47,6 +47,16 @@ class Proof(unittest.TestCase):
     def test_discover_refuses_unknown_layout(self):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(LookupError):hx.discover(Path(td))
+
+    def test_grader_unreadable_outside_home(self):
+        # The fixtures copied to a directory outside both the home directory and this checkout.
+        with tempfile.TemporaryDirectory(prefix='mt5471-fixtures-') as td:
+            moved = Path(td).resolve()/'node-package'
+            shutil.copytree(hx.FIXTURES/'node-package', moved)
+            self.assertFalse(moved.is_relative_to(hx.HOME) or moved.is_relative_to(hx.CHECKOUT))
+            [r] = asyncio.run(hx.main([moved]))
+            self.assertTrue(r['contained']['grader_unreadable'])
+            self.assertEqual(r['grade']['reward'], 1)
 
     def test_host_environment_is_restored(self):
         self.assertNotEqual(os.environ.get('CLAUDE_CODE_OAUTH_TOKEN'), hx.FAKE_TOKEN)

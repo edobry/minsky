@@ -32,18 +32,23 @@ EVIDENCE = 'mock'  # every result this module reports is mock evidence; nothing 
 
 HOME = Path.home().resolve()
 BUN_HOME = HOME/'.bun'
+CHECKOUT = Path(__file__).resolve().parents[2]
 
 
-def profile(root: Path, secret: Path) -> str:
+def profile(root: Path, secret: Path, private: tuple[Path, ...] = ()) -> str:
     """sandbox-exec profile: no network at all (loopback included), writes only under ROOT and /dev, and no reads
-    of the user's home directory (this checkout, its grader fixtures, ~/.claude and ~/.codex all live there) or of
-    the trial's work directory, except ROOT itself and the Bun install. Contents only (file-read-data): Git and
-    Python still stat the parent directories. Later rules win in a sandbox profile."""
+    of the user's home directory (~/.claude and ~/.codex live there) or of the trial's work directory, except ROOT
+    itself and the Bun install. PRIVATE paths (this checkout and the fixture being run, wherever either was put)
+    are denied after those exceptions, so the grader stays unreadable whether or not it sits under the home
+    directory. Contents only (file-read-data): Git and Python still stat the parent directories. Later rules win
+    in a sandbox profile."""
     work = root.parent
+    hidden = ''.join(f' (subpath "{p}")' for p in private)
     return (f'(version 1)(allow default)(deny network*)'
             f'(deny file-write* (require-not (require-any (subpath "{root}") (subpath "/dev"))))'
             f'(deny file-read-data (subpath "{HOME}") (subpath "{work}"))'
             f'(allow file-read-data (subpath "{BUN_HOME}") (subpath "{root}"))'
+            + (f'(deny file-read-data{hidden})' if hidden else '') +
             f'(deny file-read* (subpath "{secret}"))')
 
 
@@ -51,8 +56,8 @@ class FakeEnvironment:
     """The subset of harbor.environments.base.BaseEnvironment an external agent uses: exec, upload_file,
     download_file, upload_dir. Container paths under /app, /tests and /tmp map to ROOT/app, ROOT/tests, ROOT/tmp."""
 
-    def __init__(self, root: Path, secret: Path):
-        self.root, self.secret = root, secret
+    def __init__(self, root: Path, secret: Path, private: tuple[Path, ...] = ()):
+        self.root, self.secret, self.private = root, secret, private
         for d in ('app', 'tests', 'tmp', 'home'):(root/d).mkdir(parents=True, exist_ok=True)
         self.commands: list[str] = []
 
@@ -74,7 +79,7 @@ class FakeEnvironment:
     async def exec(self, command, cwd=None, env=None, timeout_sec=None, user=None) -> ExecResult:
         self.commands.append(command)
         run_env = {**self.env(), **(env or {})}
-        argv = ['/usr/bin/sandbox-exec', '-p', profile(self.root, self.secret), '/bin/sh', '-c', command]
+        argv = ['/usr/bin/sandbox-exec', '-p', profile(self.root, self.secret, self.private), '/bin/sh', '-c', command]
         def go():
             try:
                 p = subprocess.run(argv, cwd=self.path(cwd or '/app'), env=run_env, capture_output=True, text=True,
@@ -98,7 +103,7 @@ class FakeEnvironment:
 
 def build_image(fixture: Path, root: Path, secret: Path) -> FakeEnvironment:
     """A pristine environment: the fixture's repository (never its grader/ directory) as a git checkout at /app."""
-    env = FakeEnvironment(root, secret)
+    env = FakeEnvironment(root, secret, (CHECKOUT, fixture.resolve()))
     shutil.copytree(fixture/'repo', root/'app', dirs_exist_ok=True)
     g = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false']
     subprocess.run([*g, 'init', '-q'], cwd=root/'app', check=True)
