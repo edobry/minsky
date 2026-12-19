@@ -99,6 +99,18 @@ class AnsibleProfileTests(unittest.TestCase):
                     ['dep', 'node_modules/x/package.json'][:1] + ['lib/../../etc/passwd'], ['test', 'test/../lib/a.py']):
             with self.subTest(bad), self.assertRaises(ValueError): development.command(p, bad)
 
+    def test_only_unit_test_modules_are_public_tests(self):
+        p = self.resolve(diff('lib/ansible/a.py', 'lib/ansible/b.py'),
+                         diff('test/units/galaxy/test_api.py', 'test/units/test_top.py', 'test/integration/targets/x/tasks/main.yml',
+                              'test/sanity/ignore.txt', 'test/lib/ansible_test/_internal/x.py', 'test/units/galaxy/conftest.py',
+                              new=['test/units/m/test_new.py']))
+        self.assertEqual(p.public_tests, ['test/units/galaxy/test_api.py', 'test/units/test_top.py'])
+        self.assertEqual(p.hidden_tests, ['test/units/m/test_new.py'])
+
+    def test_no_runnable_public_test_is_unsupported(self):
+        with self.assertRaisesRegex(profiles.Unsupported, 'No public test file'):
+            self.resolve(diff('lib/ansible/a.py', 'lib/ansible/b.py'), diff('test/integration/targets/x/tasks/main.yml', new=['test/units/test_n.py']))
+
     def test_other_trees_stay_rejected(self):
         for path in ('bin/ansible', 'hacking/x.py', 'changelogs/changelog.yaml', 'packaging/x', 'requirements.txt'):
             with self.subTest(path), self.assertRaisesRegex(profiles.Unsupported, 'outside the editable roots'):
@@ -335,7 +347,14 @@ class InventoryTests(unittest.TestCase):
             self.assertTrue((dest/'v2/tasks'/i['fresh']/'task.toml').is_file())
             if tamper: tamper(dest, i)
             records = Path(tmp)/'records'; records.mkdir()
-            (records/(i['fresh']+'.json')).write_text(json.dumps({'status': 'supported'}))
+            (records/(i['fresh']+'.json')).write_text(json.dumps({
+                'status': 'supported', 'revision': 'abc', 'flags': [],
+                'checks': {'negative_control': 'src/x.ts(1,1): error TS2322',
+                           'public_unchanged': {'exit': 0, 'executed': 5, 'failing_files': []},
+                           'public_reference_original': {'exit': 1, 'executed': 5, 'failing_files': ['test/secret-name-test.tsx']},
+                           'public_reference_updated': {'exit': 0, 'executed': 7, 'failing_files': []}},
+                'controls': {'job': 'jobs/x', 'nop': {'reward': '0', 'executed': 7, 'passed': 3},
+                             'oracle': {'reward': '1', 'executed': 7, 'passed': 7}}}))
             return i, hard51.inventory(dest, commit=commit, screen=screen, records=records)
 
     def by(self, inv):
@@ -356,6 +375,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(rows[i['fresh']]['hidden_tests'], 1)
         self.assertEqual(rows[i['css']]['production_roots'], {'res/css': 1, 'src': 1})
         self.assertEqual(sum(inv['categories'].values()), 6)
+        r = rows[i['fresh']]['receipt']
+        self.assertEqual((r['nop'], r['oracle']), ({'reward': '0', 'executed': 7, 'passed': 3}, {'reward': '1', 'executed': 7, 'passed': 7}))
+        self.assertEqual(r['reference_original'], {'exit': 1, 'executed': 5, 'failing_files': 1})
+        self.assertTrue(r['negative_control'])
+        self.assertIsNone(rows[i['css']]['receipt'])
+        self.assertNotIn('secret-name', json.dumps(inv))
+        self.assertNotIn('TS2322', json.dumps(inv))
 
     def test_a_deleted_sparse_file_is_reported_not_dropped(self):
         i, inv = self.run_inventory(tamper=lambda d, i: (d/'v2/tasks'/i['fresh']/'tests/test_patch.patch').unlink())
@@ -400,3 +426,35 @@ class InventoryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ObsoleteSnapshotTests(unittest.TestCase):
+    jest = SimpleNamespace(runner='jest')
+    ok = ('Snapshot Summary\n › 3 snapshots obsolete from 2 test suites.\n\n'
+          'Test Suites: 4 passed, 4 total\nTests:       57 passed, 57 total\n'
+          'Snapshots:   3 obsolete, 13 passed, 13 total\nTime:        20 s\n')
+
+    def test_obsolete_snapshots_alone_are_a_pass(self):
+        self.assertEqual(tp.obsolete_snapshots_only(self.jest, 1, self.ok), 3)
+
+    def test_anything_else_keeps_the_failure(self):
+        cases = {
+            'failed test': self.ok.replace('57 passed, 57 total', '1 failed, 56 passed, 57 total'),
+            'failed suite': self.ok.replace('4 passed, 4 total', '1 failed, 3 passed, 4 total'),
+            'skipped test': self.ok.replace('57 passed, 57 total', '1 skipped, 56 passed, 57 total'),
+            'failed snapshot': self.ok.replace('3 obsolete, 13 passed', '1 failed, 3 obsolete, 12 passed'),
+            'no obsolete': self.ok.replace('3 obsolete, ', ''),
+            'no summary': 'Test Suites: 4 passed, 4 total\n',
+            'two runs': self.ok + self.ok,
+        }
+        for name, out in cases.items():
+            with self.subTest(name): self.assertEqual(tp.obsolete_snapshots_only(self.jest, 1, out), 0)
+        self.assertEqual(tp.obsolete_snapshots_only(self.jest, 0, self.ok), 0)
+        self.assertEqual(tp.obsolete_snapshots_only(self.jest, 137, self.ok), 0)
+        self.assertEqual(tp.obsolete_snapshots_only(SimpleNamespace(runner='mocha'), 1, self.ok), 0)
+
+    def test_run_tests_records_the_count(self):
+        prof = SimpleNamespace(runner='jest', test=['jest'])
+        with mock.patch.object(tp, 'run', return_value=(1, self.ok)):
+            r = tp.run_tests('cid', prof, ['test/a-test.tsx'], 'label')
+        self.assertEqual(r, {'exit': 1, 'executed': 57, 'failing_files': [], 'obsolete_snapshots': 3})

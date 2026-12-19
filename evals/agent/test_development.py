@@ -160,6 +160,43 @@ class ControlTests(unittest.TestCase):
             with self.subTest(reason):
                 with self.assertRaisesRegex(tp.Failed, reason): tp.verify_controls(job)
 
+    def test_graded_set_allows_only_ungraded_skips(self):
+        oracle = [dict(name='a', status='PASSED'), dict(name='b', status='PASSED'), dict(name='s', status='SKIPPED')]
+        nop = [dict(name='a', status='FAILED'), dict(name='b', status='PASSED'), dict(name='s', status='SKIPPED')]
+        job = lambda o: self.job([('nop','0',nop,None),('oracle','1',o,None)])
+        self.assertEqual(tp.verify_controls(job(oracle), frozenset({'a','b'}))['oracle']['skipped_ungraded'], 1)
+        with self.assertRaisesRegex(tp.Failed, 'failed verifier tests'): tp.verify_controls(job(oracle))   # strict without a graded set
+        with self.assertRaisesRegex(tp.Failed, 'skipped a graded test|every graded'): tp.verify_controls(job(oracle), frozenset({'a','s'}))
+        failed = [dict(oracle[0]), dict(name='b', status='FAILED'), oracle[2]]
+        with self.assertRaisesRegex(tp.Failed, 'failed verifier tests'): tp.verify_controls(job(failed), frozenset({'a'}))
+        with self.assertRaisesRegex(tp.Failed, 'every graded'): tp.verify_controls(job(oracle), frozenset({'a','missing'}))
+
+    def test_nop_may_miss_only_graded_tests_the_oracle_ran(self):
+        oracle = [dict(name=n, status='PASSED') for n in ('a', 'b', 'new1', 'new2')]
+        nop = [dict(name='a', status='PASSED'), dict(name='b', status='FAILED')]
+        job = lambda n: self.job([('nop','0',n,None),('oracle','1',oracle,None)])
+        graded = frozenset({'a', 'b', 'new1', 'new2'})
+        self.assertEqual(tp.verify_controls(job(nop), graded)['nop']['uncollected_graded'], 2)
+        cases = {'no graded set': (nop, None),
+                 'extra not graded': (nop, frozenset({'a', 'b', 'new1'})),
+                 'nop-only test': (nop + [dict(name='z', status='FAILED')], graded)}
+        for name, (n, g) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(tp.Failed, 'different test sets'): tp.verify_controls(job(n), g)
+
+    def test_graded_tests_reads_both_lists_in_either_encoding(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d)/'tests').mkdir()
+            (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': json.dumps(['x']), 'pass_to_pass': ['y']}))
+            self.assertEqual(tp.graded_tests(Path(d)), frozenset({'x','y'}))
+            (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': "['x', 'y']", 'pass_to_pass': '[]'}))
+            self.assertEqual(tp.graded_tests(Path(d)), frozenset({'x','y'}))
+            for bad in ("['x'", "{'x': 1}", '[1, 2]', "__import__('os')"):
+                (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': bad}))
+                with self.subTest(bad), self.assertRaisesRegex(tp.Failed, 'Unreadable fail_to_pass'): tp.graded_tests(Path(d))
+            (Path(d)/'tests/config.json').write_text(json.dumps({'selected_test_files_to_run': []}))
+            self.assertIsNone(tp.graded_tests(Path(d)))
+            self.assertIsNone(tp.graded_tests(Path(d)/'absent'))
+
 class RecordTests(unittest.TestCase):
     def test_load_refuses_unapproved_or_stale_records(self):
         from agent import profile as profiles

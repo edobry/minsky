@@ -162,6 +162,12 @@ def repository(task):
     if not m: raise Unsupported(f'Unrecognized task name {task}')
     return m.group(2)
 
+# Which modified grading files the runner can execute as a public test (mt#5461). A repository not listed
+# runs every modified file under its test roots (Jest, Mocha). Ansible's grading patches also modify
+# integration YAML, sanity ignore lists and ansible-test helpers, which pytest cannot run; the upstream
+# verifier selects only unit test modules, so only those are public tests.
+PUBLIC_TEST = {'ansible': re.compile(r'^test/units/(?:[^/]+/)*test_[^/]+\.py$')}
+
 def synced(profile):
     """Roots whose edits the development bridge copies into the container."""
     return [*profile.roots,*profile.assets]
@@ -185,8 +191,10 @@ def resolve(task, suite=None):
     if not production: raise Unsupported('Reference patch is empty')
     noneditable=[p for p in production if not any(p.startswith(r+'/') for r in tool['editable']+tool.get('assets',[]))]
     if noneditable: raise Unsupported('Reference patch edits outside the editable roots: '+', '.join(noneditable))
-    if not modified: raise Unsupported('No public test file: the grading patch modifies no existing test')
-    return Profile(task=task,repository=repo,image=image,public_tests=sorted(modified),hidden_tests=sorted(created),**{k:v for k,v in tool.items()})
+    runnable=PUBLIC_TEST.get(repo)
+    public=[p for p in modified if runnable is None or runnable.match(p)]
+    if not public: raise Unsupported('No public test file: the grading patch modifies no existing runnable test')
+    return Profile(task=task,repository=repo,image=image,public_tests=sorted(public),hidden_tests=sorted(created),**{k:v for k,v in tool.items()})
 
 def record_path(task): return RECORDS/(Path(task).name+'.json')
 

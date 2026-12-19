@@ -10,7 +10,7 @@ and runs Harbor's own nop and oracle agents through the independent verifier.
 The result is written to pilot/preflight/<task>.json. A task is usable by
 ./dev-pilot only if that record says "supported". No model is called.
 """
-import argparse, datetime, hashlib, json, os, re, subprocess as sp, sys
+import argparse, ast, datetime, hashlib, json, os, re, subprocess as sp, sys
 from dataclasses import asdict
 from pathlib import Path
 from agent.profile import Profile, Unsupported, resolve, record_path, host, ROOT, SUITE, RECORDS, DEV
@@ -56,7 +56,27 @@ def run_tests(cid, profile, files, label):
     if not n: raise Failed(f'Empty or unreadable test run ({label}): exit {rc}, {out[-300:]!r}')
     fails = failing_files(profile, out)
     if rc and fails is None: raise Failed(f'Test runner crashed ({label}): exit {rc}')
-    return dict(exit=rc, executed=n, failing_files=fails or [])
+    result = dict(exit=rc, executed=n, failing_files=fails or [])
+    obsolete = obsolete_snapshots_only(profile, rc, out)
+    if obsolete: result['obsolete_snapshots'] = obsolete
+    return result
+
+def obsolete_snapshots_only(profile, rc, out):
+    """Count of obsolete snapshots when they are a Jest run's ONLY reason for a non-zero exit, else 0.
+
+    Under CI Jest fails a run that leaves snapshot entries no test checked. A grading patch that deletes or
+    renames snapshot tests without touching the .snap file produces exactly that, while every test passes;
+    the task's verifier scores per test, so the run is a pass for grading. Anything else in the summary
+    (a failed suite or test, an unmatched or written snapshot) keeps the exit code meaningful."""
+    if profile.runner != 'jest' or rc != 1: return 0
+    suites = re.findall(r'^Test Suites:(.*)$', out, re.M)
+    tests = re.findall(r'^Tests:(.*)$', out, re.M)
+    snaps = re.findall(r'^Snapshots:(.*)$', out, re.M)
+    if len(suites) != 1 or len(tests) != 1 or len(snaps) != 1: return 0
+    if any(re.search(r'\b(failed|skipped)\b', line) for line in (suites[0], tests[0])): return 0
+    if re.search(r'\b(failed|written|updated|removed)\b', snaps[0]): return 0
+    m = re.search(r'(\d+) obsolete', snaps[0])
+    return int(m.group(1)) if m else 0
 
 def check_diagnostics(cid, profile, label):
     rc, out = run(cid, profile.check, timeout=600)
@@ -134,7 +154,7 @@ def container_checks(profile:Profile, expected, result):
     result['obsolete_test_files_runtime'] = runtime_obsolete
     if other: raise Failed('Reference diagnostics outside the replaced tests changed with the test patch: '+'; '.join(other)[:500])
     if remaining: raise Failed('Reference solution fails the project check with the updated tests: '+'; '.join(remaining)[:500])
-    if result['public_reference_updated']['exit']:
+    if result['public_reference_updated']['exit'] and not result['public_reference_updated'].get('obsolete_snapshots'):
         raise Failed('Reference solution fails public tests after the grading patch: '+', '.join(result['public_reference_updated']['failing_files']))
     return result
 
@@ -146,8 +166,29 @@ def controls_config(profile:Profile, path:Path):
     path.write_text(json.dumps(cfg, indent=2)+'\n')   # JSON is valid YAML
     return path
 
-def verify_controls(job:Path):
-    """Independent-verifier controls: nop scores 0, oracle 1, both with real test runs."""
+def graded_tests(task_dir:Path):
+    """The tests the task's verifier grades (fail_to_pass + pass_to_pass), or None if it lists none."""
+    cfg = task_dir/'tests/config.json'
+    if not cfg.is_file(): return None
+    data = json.loads(cfg.read_text())
+    names = []
+    for key in ('fail_to_pass', 'pass_to_pass'):
+        v = data.get(key) or []
+        if isinstance(v, str):   # upstream stores these as JSON or as a Python list literal
+            try: v = json.loads(v)
+            except ValueError:
+                try: v = ast.literal_eval(v)
+                except (ValueError, SyntaxError): raise Failed(f'Unreadable {key} in tests/config.json')
+        if not isinstance(v, list) or not all(isinstance(n, str) for n in v): raise Failed(f'Unreadable {key} in tests/config.json')
+        names += v
+    return frozenset(names) or None
+
+def verify_controls(job:Path, graded=None):
+    """Independent-verifier controls: nop scores 0, oracle 1, both with real test runs.
+
+    Without GRADED every test the oracle's verifier ran must pass. With GRADED (the task's own graded set)
+    the oracle must fail none and pass every graded test; a test skipped in the source and outside the
+    graded set (mt#5461: element-web 772df302 has one, skipped under nop too) is allowed and counted."""
     res = json.loads((job/'result.json').read_text())
     if res.get('finished_at') is None: raise Failed('Harbor controls did not finish')
     stats = res.get('stats', {})
@@ -165,11 +206,26 @@ def verify_controls(job:Path):
         reward = (d/'verifier/reward.txt').read_text().strip()
         names[agent] = sorted(t['name'] for t in verdict)
         seen[agent] = dict(reward=reward, executed=len(verdict), passed=sum(t['status']=='PASSED' for t in verdict))
+        if agent == 'oracle': oracle = {t['name']: t['status'] for t in verdict}
     if sorted(seen) != ['nop','oracle']: raise Failed(f'Expected nop and oracle trials, found {sorted(seen)}')
     if seen['nop']['reward'] != '0': raise Failed('Unchanged checkout scored '+seen['nop']['reward'])
     if seen['oracle']['reward'] != '1': raise Failed('Reference solution scored '+seen['oracle']['reward'])
-    if names['nop'] != names['oracle']: raise Failed('nop and oracle executed different test sets')
-    if seen['oracle']['passed'] != seen['oracle']['executed']: raise Failed('Reference solution failed verifier tests')
+    if names['nop'] != names['oracle']:
+        # A hidden test module that imports what only the fix adds fails to collect under nop, so nop runs a
+        # strict subset. Accept exactly that: nothing nop-only, and every oracle-only test graded (and, below,
+        # passed). Anything else, or no graded set to check against, is a different test set.
+        only_oracle = set(names['oracle']) - set(names['nop'])
+        if graded is None or set(names['nop']) - set(names['oracle']) or not only_oracle <= graded:
+            raise Failed('nop and oracle executed different test sets')
+        seen['nop']['uncollected_graded'] = len(only_oracle)
+    if graded is None:
+        if seen['oracle']['passed'] != seen['oracle']['executed']: raise Failed('Reference solution failed verifier tests')
+        return seen
+    if any(s not in ('PASSED', 'SKIPPED') for s in oracle.values()): raise Failed('Reference solution failed verifier tests')
+    if any(oracle.get(n) != 'PASSED' for n in graded): raise Failed('Reference solution did not pass every graded test')
+    skipped = sorted(n for n, s in oracle.items() if s == 'SKIPPED')
+    if any(n in graded for n in skipped): raise Failed('Reference solution skipped a graded test')
+    seen['oracle']['skipped_ungraded'] = len(skipped)
     return seen
 
 def harbor_env():
@@ -195,7 +251,7 @@ def run_controls(profile:Profile, run=sp.run, lock=None):
     (ROOT/'jobs'/f'{job}.log').write_bytes(p.stdout)
     jobdir = ROOT/'jobs'/job
     if not (jobdir/'result.json').is_file(): raise Failed(f'Harbor produced no result (exit {p.returncode})')
-    return dict(job=str(jobdir.relative_to(ROOT)), **verify_controls(jobdir))
+    return dict(job=str(jobdir.relative_to(ROOT)), **verify_controls(jobdir, graded_tests(profile.path)))
 
 def portable(text):
     """Replace this machine's paths in a record with ones relative to evals/ or ~, so committed records stay portable."""
@@ -220,6 +276,7 @@ def preflight(task, skip_controls=False):
         container_checks(profile, previous, record['checks'])
         if not skip_controls: record['controls'] = run_controls(profile)
         record['flags'] = (['obsolete-test'] if record['checks']['obsolete_test_diagnostics'] or record['checks']['obsolete_test_files_runtime'] else [])
+        if record['checks']['public_reference_updated'].get('obsolete_snapshots'): record['flags'].append('obsolete-snapshot')
         record.update(asdict(profile))
         record['status'] = 'supported' if not skip_controls else 'unverified'
         if skip_controls: record['reasons'] = ['Harbor controls skipped']

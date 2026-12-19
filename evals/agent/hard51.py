@@ -117,8 +117,10 @@ def static(d, task):
     test_mod, test_new = profiles.patch_files((d/'tests/test_patch.patch').read_text())
     gold_mod, gold_new = profiles.patch_files((d/'solution/gold_patch.diff').read_text())
     production = gold_mod + gold_new
+    runnable = profiles.PUBLIC_TEST.get(out['repository'])
+    public = [p for p in test_mod if runnable is None or runnable.match(p)]
     out.update(production_files=len(production), production_roots=roots_of(production),
-               public_tests=len(test_mod), hidden_tests=len(test_new))
+               public_tests=len(public), hidden_tests=len(test_new))
     image = tomllib.loads((d/'task.toml').read_text())['environment']['docker_image']
     out['image_matches_task'] = image.endswith(':'+task)
     codes = []
@@ -130,7 +132,7 @@ def static(d, task):
         if outside_tests: codes.append('test-outside-roots'); out['test_roots_outside'] = roots_of(outside_tests)
         noneditable = [p for p in production if not under(p, editable)]
         if noneditable: codes.append('edit-restriction'); out['edit_roots_outside'] = roots_of(noneditable)
-        if not test_mod: codes.append('no-public-test')
+        if not public: codes.append('no-public-test')
         try:
             profiles.resolve(task, suite=d.parent)
             out['profile'] = 'resolves'
@@ -152,9 +154,23 @@ def exposure(task, screen=frozenset()):
 
 def preflight_state(task, records=profiles.RECORDS):
     p = records/(task+'.json')
-    if not p.is_file(): return None, []
+    if not p.is_file(): return None, [], None
     data = json.loads(p.read_text())
-    return data.get('status'), [r.split(':')[0][:120] for r in data.get('reasons') or []]
+    return data.get('status'), [r.split(':')[0][:120] for r in data.get('reasons') or []], receipt(data)
+
+
+def receipt(data):
+    """Counts and outcomes from a preflight record: what each control ran and scored. No test names or output."""
+    checks, controls = data.get('checks') or {}, data.get('controls') or {}
+    run = lambda r: None if not isinstance(r, dict) else {'exit': r.get('exit'), 'executed': r.get('executed'),
+                                                          'failing_files': len(r.get('failing_files') or [])}
+    return {'revision': data.get('revision'), 'flags': data.get('flags') or [],
+            'negative_control': bool(checks.get('negative_control')),
+            'public_unchanged': run(checks.get('public_unchanged')),
+            'reference_original': run(checks.get('public_reference_original')),
+            'reference_updated': run(checks.get('public_reference_updated')),
+            'nop': {k: (controls.get('nop') or {}).get(k) for k in ('reward', 'executed', 'passed', 'skipped_ungraded', 'uncollected_graded') if k in (controls.get('nop') or {}) or k in ('reward', 'executed', 'passed')} if controls.get('nop') else None,
+            'oracle': {k: (controls.get('oracle') or {}).get(k) for k in ('reward', 'executed', 'passed', 'skipped_ungraded', 'uncollected_graded') if k in (controls.get('oracle') or {}) or k in ('reward', 'executed', 'passed')} if controls.get('oracle') else None}
 
 
 def screen_tasks(path):
@@ -209,7 +225,7 @@ def inventory(suite, commit=SUITE_COMMIT, screen=frozenset(), records=profiles.R
             row['repository'] = profiles.repository(task)
             row['production_files'] = None
         row['exposure'], row['exposure_reason'] = exposure(task, screen)
-        row['preflight'], row['preflight_reasons'] = preflight_state(task, records)
+        row['preflight'], row['preflight_reasons'], row['receipt'] = preflight_state(task, records)
         row['category'] = classify(row)
         rows.append(row)
     by = collections.Counter(r['category'] for r in rows)

@@ -1,0 +1,129 @@
+{
+  "task": "instance_element-hq__element-web-772df3021201d9c73835a626df8dcb6334ad9a3e-vnan",
+  "status": "supported",
+  "reasons": [],
+  "checked_at": "2026-12-19T18:35:32+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 5,
+    "negative_control": "src/preflight-control.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "public_unchanged": {
+      "exit": 1,
+      "executed": 53,
+      "failing_files": [
+        "test/components/views/settings/devices/FilteredDeviceList-test.tsx"
+      ]
+    },
+    "public_reference_original": {
+      "exit": 1,
+      "executed": 53,
+      "failing_files": [
+        "test/components/views/settings/DevicesPanel-test.tsx",
+        "test/components/views/settings/devices/FilteredDeviceList-test.tsx",
+        "test/components/views/settings/devices/SelectableDeviceTile-test.tsx"
+      ]
+    },
+    "public_reference_updated": {
+      "exit": 1,
+      "executed": 57,
+      "failing_files": [],
+      "obsolete_snapshots": 3
+    },
+    "reference_original_diagnostics": "test/components/views/settings/devices/FilteredDeviceList-test.tsx(64,11): error TS2739: Type '{ onFilterChange: Mock<any, any>; onDeviceExpandToggle: Mock<any, any>; onSignOutDevices: Mock<any, any>; saveDeviceName: Mock<any, any>; setPushNotifications: Mock<...>; ... 5 more ...; supportsMSC3881: boolean; }' is missing the following properties from type 'Props': selectedDeviceIds, setSelectedDeviceIds\n",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [
+      "test/components/views/settings/devices/FilteredDeviceList-test.tsx(64,11): error TS2739: Type '{ onFilterChange: Mock<any, any>; onDeviceExpandToggle: Mock<any, any>; onSignOutDevices: Mock<any, any>; saveDeviceName: Mock<any, any>; setPushNotifications: Mock<...>; ... 5 more ...; supportsMSC3881: boolean; }' is missing the following properties from type 'Props': selectedDeviceIds, setSelectedDeviceIds"
+    ],
+    "obsolete_test_files_runtime": [
+      "test/components/views/settings/DevicesPanel-test.tsx",
+      "test/components/views/settings/devices/FilteredDeviceList-test.tsx",
+      "test/components/views/settings/devices/SelectableDeviceTile-test.tsx"
+    ]
+  },
+  "controls": {
+    "job": "jobs/preflight-element-web-768f8160-20261219T183907Z",
+    "oracle": {
+      "reward": "1",
+      "executed": 107,
+      "passed": 106,
+      "skipped_ungraded": 1
+    },
+    "nop": {
+      "reward": "0",
+      "executed": 107,
+      "passed": 99
+    }
+  },
+  "flags": [
+    "obsolete-test",
+    "obsolete-snapshot"
+  ],
+  "repository": "element-web",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_element-hq__element-web-772df3021201d9c73835a626df8dcb6334ad9a3e-vnan",
+  "language": "typescript",
+  "roots": [
+    "src",
+    "test"
+  ],
+  "editable": [
+    "src"
+  ],
+  "public_tests": [
+    "test/components/views/settings/DevicesPanel-test.tsx",
+    "test/components/views/settings/devices/FilteredDeviceList-test.tsx",
+    "test/components/views/settings/devices/SelectableDeviceTile-test.tsx",
+    "test/components/views/settings/tabs/user/SessionManagerTab-test.tsx"
+  ],
+  "hidden_tests": [],
+  "check": [
+    "/opt/bun",
+    "node_modules/typescript/lib/tsc.js",
+    "--noEmit",
+    "--pretty",
+    "false",
+    "--incremental",
+    "--tsBuildInfoFile",
+    "/tmp/dev.tsbuildinfo"
+  ],
+  "lint": [
+    "/opt/bun",
+    "node_modules/eslint/bin/eslint.js"
+  ],
+  "test": [
+    "./node_modules/.bin/jest",
+    "--runInBand",
+    "--silent",
+    "--runTestsByPath"
+  ],
+  "runner": "jest",
+  "mounts": [
+    [
+      "pilot/dev/bun",
+      "/opt/bun"
+    ],
+    [
+      "pilot/dev/arm",
+      "/lib/aarch64-linux-gnu"
+    ],
+    [
+      "pilot/dev/arm/ld-linux-aarch64.so.1",
+      "/lib/ld-linux-aarch64.so.1"
+    ]
+  ],
+  "env": {
+    "CI": "true"
+  },
+  "compose": [],
+  "hook_typecheck": true,
+  "control": [
+    "src/preflight-control.ts",
+    "export const preflightValue: number = 'wrong';\n",
+    "TS2322"
+  ],
+  "revision": "7a33818bd7ec89c21054691afcb6db2fb2631e14",
+  "baseline": "node_modules/matrix-js-sdk/src/http-api.ts(840,26): error TS2339: Property 'abort' does not exist on type 'IRequest'.\nnode_modules/matrix-js-sdk/src/http-api.ts(895,25): error TS2339: Property 'abort' does not exist on type 'IRequest'.\nnode_modules/matrix-js-sdk/src/http-api.ts(896,44): error TS2339: Property 'abort' does not exist on type 'IRequest'.\nsrc/@types/global.d.ts(19,8): error TS6137: Cannot import type declaration files. Consider importing 'css-font-loading-module' instead of '@types/css-font-loading-module'.\nsrc/@types/global.d.ts(20,8): error TS6137: Cannot import type declaration files. Consider importing 'modernizr' instead of '@types/modernizr'.\n",
+  "assets": [
+    "res/css"
+  ]
+}
