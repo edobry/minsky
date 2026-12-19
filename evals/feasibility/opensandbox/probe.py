@@ -1,0 +1,189 @@
+"""mt#5488: offline feasibility probe of Harbor's OpenSandbox environment for Claude Code and Codex.
+
+Run from evals/ (no network needed after `uv sync`; the server part needs the local Docker daemon):
+
+    uv run --locked --project feasibility/opensandbox python -m feasibility.opensandbox.probe [--summary PATH]
+        [--skip-server] [--lock-wait SECONDS]
+
+Sections, each labelled measured / simulated / unsupported / unverified (common.py):
+  harbor     Harbor 0.29.0's OpenSandboxEnvironment: what it accepts, refuses and can express (wire.py).
+  wire       the create request Harbor + SDK 1.3.1 actually send, captured on loopback (wire.py).
+  server     the real opensandbox-server 1.3.1, Docker runtime, refusing unsafe or unsupported requests
+             without creating anything (server_probe.py). Holds the shared architecture-probe lock.
+  agents     what Harbor's installed claude-code and codex agents send into a sandbox (harbor_agents.py).
+  trials     both providers on one contract (exec_mcp.sandbox_exec), both fixture layouts (trials.py).
+  matrix     the per-provider evidence table the task asks for, derived from the sections above.
+"""
+from __future__ import annotations
+from importlib import metadata
+from pathlib import Path
+import argparse, datetime, json, platform, re, shutil, subprocess, sys, tempfile, time
+
+from feasibility.host_exec import FIXTURES
+from .common import (CHECKOUT, HOME, MEASURED, PINNED, SIMULATED, UNSUPPORTED, UNVERIFIED, evidence, free_gib)
+from . import harbor_agents, providers, server_probe, trials, wire
+
+THIRD_PROVIDER = [
+    'register(home, command): add the stdio MCP server with the provider\'s own CLI or config file',
+    'read_back(home) -> command: prove what the provider stored (no assumption that the write took)',
+    'contain(home): remove or deny the provider\'s native shell, and report whether the CLI honours it',
+    'nothing else: exec_mcp, ExecBridge, fixtures, patch extraction and fresh grading are shared',
+]
+
+
+def _timed(fn, *a, **kw):
+    t = time.monotonic()
+    out = fn(*a, **kw)
+    return out, round(time.monotonic() - t, 2)
+
+
+def _docker_version() -> str | None:
+    p = subprocess.run(['docker', 'version', '--format', '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'],
+                       capture_output=True, text=True, timeout=30)
+    return p.stdout.strip() or None
+
+
+def versions() -> dict:
+    v = {name: metadata.version(name) for name in PINNED}
+    return dict(python=platform.python_version(), macos=platform.mac_ver()[0], docker=_docker_version(),
+                bun=subprocess.run(['bun', '--version'], capture_output=True, text=True).stdout.strip() or None,
+                pinned_match={k: v[k] == PINNED[k] for k in PINNED}, packages=v,
+                images={'execd': server_probe.EXECD_IMAGE, 'egress': server_probe.EGRESS_IMAGE,
+                        'pulled': False}, **providers.versions())
+
+
+def run_trials(python: str) -> list:
+    out = []
+    for prov in providers.PROVIDERS:
+        for fx in sorted(p for p in FIXTURES.iterdir() if p.is_dir()):
+            with tempfile.TemporaryDirectory(prefix='mt5488-') as td:
+                out.append(trials.run_trial(prov, fx, Path(td).resolve(), python))
+    return out
+
+
+def _all(rows, *path) -> bool:
+    def get(r):
+        for k in path:
+            r = r.get(k, {}) if isinstance(r, dict) else None
+        return r
+    return bool(rows) and all(get(r) is True for r in rows)
+
+
+def matrix(rep: dict) -> dict:
+    """The nine dimensions, per provider. Each cell names its evidence label and what it rests on."""
+    out = {}
+    agents, caps, wire_ = rep['agents'], rep['harbor'], rep['wire']
+    server = rep.get('server', {}).get('refusals', {})
+    for prov in providers.PROVIDERS:
+        rows = [t for t in rep['trials'] if t['provider'] == prov.name]
+        native = agents[prov.name]
+        cfg = rows[0]['containment_config'] if rows else {}
+        out[prov.name] = {
+            'file_process_location': evidence(SIMULATED, ok=_all(rows, 'location', 'process_runs_outside_checkout')
+                                              and _all(rows, 'location', 'file_edits_on_host'), basis=(
+                'edits on the host checkout; commands in the environment (FakeEnvironment stands in for the '
+                'sandbox). Harbor-native path: both inside the sandbox (agents section)')),
+            'containment': evidence(SIMULATED, ok=all(all(v for k, v in t['containment'].items() if k not in
+                                                          ('evidence', 'stand_in')) for t in rows), basis=(
+                'sandbox-exec policy; OpenSandbox container isolation itself is unverified (no live sandbox). '
+                f"Harbor sends deny-all egress when network is disabled: {wire_.get('network_policy')}")),
+            'original_tool_behavior': evidence(
+                cfg.get('native_shell_denied_by_config', {}).get('evidence', UNVERIFIED),
+                native_shell=cfg.get('native_shell_denied_by_config'), harbor_native_flags=native['bypass_flags'],
+                basis='host path: the provider keeps its file tools; its shell is denied by config where the CLI '
+                      'honours it. Harbor path: the stock CLI runs inside the sandbox with approvals bypassed'),
+            'secret_exposure': evidence(MEASURED, harbor_native_credential_env=native['credential_env_vars'],
+                                        harbor_native_writes_credential_file=native['writes_credential_file'],
+                                        wire_provider_key_plaintext=wire_['provider_key_in_env_plaintext'],
+                                        host_path_token_absent=_all(rows, 'containment', 'token_absent_from_env'),
+                                        vault_via_harbor=caps['credential_proxy']['evidence'],
+                                        vault_on_server=server.get('credential_proxy_without_dns_nft', {}).get(
+                                            'message'),
+                                        live_auth=UNVERIFIED),
+            'cleanup': evidence(MEASURED, mcp_server_reaped=_all(rows, 'cleanup', 'server_reaped'),
+                                opensandbox_server_reaped=rep.get('server', {}).get('server_reaped'),
+                                no_containers_created=rep.get('server', {}).get('no_containers_created'),
+                                sandbox_kill=UNVERIFIED),
+            'fresh_grading': evidence(SIMULATED, patched_reward=[t['grade']['patched']['reward'] for t in rows],
+                                      unpatched_reward=[t['grade']['unpatched']['reward'] for t in rows],
+                                      tamper_visible=[t['grade']['patched']['tamper_visible'] for t in rows],
+                                      basis='fresh FakeEnvironment per grade; grader uploaded after the patch'),
+            'stock_isolation': evidence(UNSUPPORTED, model_only_allowlist=caps['model_only_allowlist']['message'],
+                                        dynamic_policy=caps['dynamic_network_policy']['value'],
+                                        install_egress=native['install_hosts'] + native['implicit_install_egress'],
+                                        basis='stock Harbor can only say no-network or public; the stock agents '
+                                              'need install and model egress, so no-network cannot run them'),
+            'full_minsky_hooks': evidence(UNVERIFIED, single_hook_command=cfg.get('hook_command'), basis=(
+                'only a single synthetic hook command was exercised; the full Minsky hook set needs a live '
+                'session and, on the Harbor path, the hooks and their bun runtime inside the image')),
+            'mcp': dict(registration=rows[0]['registration'] if rows else None,
+                        tool_registration=rows[0].get('tool_registration') if rows else None,
+                        invocation=evidence(SIMULATED, basis='scripted MCP client speaking the stored command; '
+                                                             'no model chose the tool')),
+        }
+    return out
+
+
+def recommendation(rep: dict) -> dict:
+    return dict(
+        verdict='partial',
+        both_providers=True,
+        go=['shared contract: host-side provider + stdio MCP sandbox_exec + fresh-copy grading, both providers, '
+            'both fixture layouts'],
+        no_go=['Harbor OpenSandboxEnvironment on the local Docker runtime as a real-trial backend: no allowlist, '
+               'no timed revocation, no credential vault through Harbor, 24h default TTL, and an unauthenticated '
+               'execd published to host ports'],
+        needed_before_real_trial=[
+            'OpenSandbox on Kubernetes (execd auth, secureAccess through the gateway, Agent Sandbox path) or an '
+            'authenticating proxy in front of execd',
+            'an OpenSandbox backend for exec_mcp that calls the SDK directly (Sandbox.create with a model-only '
+            'NetworkPolicy, patch/delete_egress_rules for revocation, credential_vault with dns+nft egress) instead '
+            'of Harbor\'s adapter, or Harbor adapter changes that add allowlist, dynamic policy and credential_proxy',
+            'Codex: a way to disable unified_exec (it resolves on despite config), or an exec-policy hook that denies it',
+            'Claude Code: verify permissions.deny=[Bash] and the PreToolUse hook in a live session',
+            'live auth for both CLIs through the vault, which this probe did not attempt',
+        ])
+
+
+def sanitize(obj, roots: list[str]):
+    text = json.dumps(obj, default=str)
+    for i, r in enumerate(roots):
+        text = text.replace(r, f'<{["checkout", "home"][i]}>')
+    text = re.sub(r'/private/var/folders/[^"/]+/[^"/]+/T/mt5488-[^"/]+', '<work>', text)
+    text = re.sub(r'sk-synthetic-mt5488-[\w-]+', '<synthetic-secret>', text)
+    return json.loads(text)
+
+
+def main(argv=None) -> dict:
+    a = argparse.ArgumentParser()
+    a.add_argument('--summary', type=Path)
+    a.add_argument('--skip-server', action='store_true')
+    a.add_argument('--lock-wait', type=float, default=0)
+    args = a.parse_args(argv)
+    started = datetime.datetime.now(datetime.timezone.utc)
+    rep: dict = dict(task='mt#5488', date=started.date().isoformat(),
+                     command='uv run --locked --project feasibility/opensandbox python -m feasibility.opensandbox.probe',
+                     disk_free_gib=round(free_gib(), 1))
+    timings = {}
+    rep['versions'], timings['versions'] = _timed(versions)
+    rep['harbor'], timings['harbor'] = _timed(wire.capabilities)
+    rep['wire'], timings['wire'] = _timed(wire.capture)
+    if args.skip_server:
+        rep['server'] = dict(skipped=evidence(UNVERIFIED, detail='--skip-server'))
+    else:
+        rep['server'], timings['server'] = _timed(server_probe.run, args.lock_wait)
+    rep['live_sandbox'] = server_probe.live_sandbox_blocker()
+    rep['agents'], timings['agents'] = _timed(harbor_agents.run)
+    rep['trials'], timings['trials'] = _timed(run_trials, sys.executable)
+    rep['matrix'] = matrix(rep)
+    rep['third_provider'] = THIRD_PROVIDER
+    rep['recommendation'] = recommendation(rep)
+    rep['timings_s'] = timings
+    rep = sanitize(rep, [str(CHECKOUT), str(HOME)])
+    if args.summary:
+        args.summary.write_text(json.dumps(rep, indent=1) + '\n')
+    return rep
+
+
+if __name__ == '__main__':
+    print(json.dumps(main(), indent=1))

@@ -1,0 +1,845 @@
+{
+ "task": "mt#5488",
+ "date": "2026-12-19",
+ "command": "uv run --locked --project feasibility/opensandbox python -m feasibility.opensandbox.probe",
+ "disk_free_gib": 217.0,
+ "versions": {
+  "python": "3.13.18",
+  "macos": "27.3",
+  "docker": "29.10.2 linux/arm64",
+  "bun": "1.4.2",
+  "pinned_match": {
+   "harbor": true,
+   "opensandbox": true,
+   "opensandbox-server": true
+  },
+  "packages": {
+   "harbor": "0.29.0",
+   "opensandbox": "1.3.1",
+   "opensandbox-server": "1.3.1"
+  },
+  "images": {
+   "execd": "opensandbox/execd:release-1.3.0",
+   "egress": "opensandbox/egress:release-1.3.0",
+   "pulled": false
+  },
+  "claude-code": {
+   "version": "2.1.353 (Claude Code)",
+   "path": "/opt/homebrew/bin/claude"
+  },
+  "codex": {
+   "version": "codex-cli 0.179.0",
+   "path": "/opt/homebrew/bin/codex"
+  }
+ },
+ "harbor": {
+  "prebuilt_image": {
+   "evidence": "measured",
+   "accepted": true,
+   "capabilities": {
+    "ssh": false,
+    "gpus": true,
+    "tpus": false,
+    "disable_internet": true,
+    "network_allowlist": false,
+    "network_allowlist_hostnames": false,
+    "network_allowlist_wildcard_hostnames": false,
+    "network_allowlist_ipv4_addresses": false,
+    "network_allowlist_ipv6_addresses": false,
+    "network_allowlist_ipv4_cidrs": false,
+    "network_allowlist_ipv6_cidrs": false,
+    "dynamic_network_policy": false,
+    "windows": false,
+    "mounted": false,
+    "docker_compose": false
+   }
+  },
+  "dockerfile_only": {
+   "evidence": "measured",
+   "accepted": false,
+   "error": "ValueError",
+   "message": "OpenSandboxEnvironment currently requires a prebuilt image via task.environment.docker_image."
+  },
+  "compose": {
+   "evidence": "measured",
+   "accepted": false,
+   "error": "ValueError",
+   "message": "OpenSandboxEnvironment does not support docker-compose tasks yet."
+  },
+  "no_definition": {
+   "evidence": "measured",
+   "accepted": false,
+   "error": "FileNotFoundError",
+   "message": "OpenSandboxEnvironment requires a prebuilt image. Set task.environment.docker_image."
+  },
+  "no_network_policy": {
+   "evidence": "measured",
+   "sent": "default_action='deny' egress=[]"
+  },
+  "public_network_policy": {
+   "evidence": "measured",
+   "sent": "None"
+  },
+  "model_only_allowlist": {
+   "evidence": "unsupported",
+   "accepted": false,
+   "error": "ValueError",
+   "message": "network_mode='allowlist' is not supported by EnvironmentType.OPENSANDBOX environment. Environment providers must enforce the requested network policy or reject the task."
+  },
+  "dynamic_network_policy": {
+   "evidence": "unsupported",
+   "value": false,
+   "detail": "no phase switch, so no timed revocation through Harbor"
+  },
+  "credential_proxy": {
+   "evidence": "unsupported",
+   "detail": "OpenSandboxEnvironment.start() calls Sandbox.create without credential_proxy, and the adapter has no option for it; the vault is reachable only through the SDK directly"
+  },
+  "mounted": {
+   "evidence": "measured",
+   "value": false
+  }
+ },
+ "wire": {
+  "evidence": "measured",
+  "server": "simulated",
+  "outcome": "SandboxApiException",
+  "create_attempts": 3,
+  "seconds_until_give_up": 3.55,
+  "api_key_sent": true,
+  "provider_key_in_env_plaintext": true,
+  "timeout_s": 86400,
+  "network_policy": {
+   "defaultAction": "deny",
+   "egress": []
+  },
+  "secure_access": false,
+  "credential_proxy": false,
+  "entrypoint": [
+   "tail",
+   "-f",
+   "/dev/null"
+  ],
+  "resource_limits": {
+   "cpu": "1",
+   "memory": "2Gi"
+  },
+  "body_keys": [
+   "entrypoint",
+   "env",
+   "image",
+   "metadata",
+   "networkPolicy",
+   "resourceLimits",
+   "secureAccess",
+   "timeout"
+  ]
+ },
+ "server": {
+  "preexisting_opensandbox_containers": 0,
+  "startup_seconds": 1.37,
+  "refusals": {
+   "unauthenticated_list": {
+    "evidence": "measured",
+    "status": 401,
+    "refused": true
+   },
+   "authenticated_list": {
+    "evidence": "measured",
+    "status": 200,
+    "items": 0
+   },
+   "harbor_default_timeout": {
+    "evidence": "measured",
+    "refused": true,
+    "error": "SandboxApiException",
+    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=b3ca5573a58b445d871d141f83541ba1",
+    "seconds": 3.04,
+    "detail": "Harbor sends timeout=86400 (its sandbox_timeout default); this server's max is 3600s"
+   },
+   "secure_access_on_docker": {
+    "evidence": "measured",
+    "status": 400,
+    "message": "secureAccess is not supported when runtime.type='docker'. Use the Kubernetes runtime to create secured sandboxes."
+   },
+   "pool_ref_on_docker": {
+    "evidence": "measured",
+    "status": 400,
+    "message": "poolRef is not supported by the Docker provider. Use Kubernetes BatchSandbox provider instead."
+   },
+   "credential_proxy_without_dns_nft": {
+    "evidence": "measured",
+    "status": 400,
+    "message": "credentialProxy.enabled requires server [egress].mode = \"dns+nft\"."
+   },
+   "timeout_over_server_max": {
+    "evidence": "measured",
+    "status": 400,
+    "message": "Sandbox timeout 3601s exceeds configured maximum of 3600s."
+   },
+   "egress_policy_route": {
+    "evidence": "measured",
+    "status": 404,
+    "unauthenticated_status": 401,
+    "message": "Sandbox mt5488-none not found."
+   },
+   "credential_vault_route": {
+    "evidence": "measured",
+    "status": 404,
+    "unauthenticated_status": 401,
+    "message": "Sandbox mt5488-none not found."
+   }
+  },
+  "server_exit": -15,
+  "server_reaped": true,
+  "opensandbox_containers_after": 0,
+  "no_containers_created": true
+ },
+ "live_sandbox": {
+  "evidence": "unsupported",
+  "detail": "On the Docker runtime, bridge mode publishes execd (44772) and, with networkPolicy, the egress sidecar API to host ports (services/docker/networking.py). execd token auth and secureAccess exist only on the Kubernetes runtime; Docker refuses secureAccess (measured above). publish_host=127.0.0.1 narrows exposure to loopback but leaves an unauthenticated remote-exec endpoint for every host process, which this task forbids. Missing piece: OpenSandbox on Kubernetes (execd auth + secureAccess via the gateway) or an authenticating proxy in front of execd."
+ },
+ "agents": {
+  "claude-code": {
+   "evidence": "measured",
+   "commands": 10,
+   "root_commands": 6,
+   "install_hosts": [
+    "downloads.claude.ai"
+   ],
+   "implicit_install_egress": [
+    "distro package mirror",
+    "hosts chosen by the downloaded installer"
+   ],
+   "credential_env_vars": [
+    "ANTHROPIC_API_KEY"
+   ],
+   "credential_in_command_text": 0,
+   "writes_credential_file": false,
+   "bypass_flags": [
+    "--permission-mode=bypassPermissions"
+   ],
+   "errors": {}
+  },
+  "codex": {
+   "evidence": "measured",
+   "commands": 15,
+   "root_commands": 8,
+   "install_hosts": [
+    "raw.githubusercontent.com"
+   ],
+   "implicit_install_egress": [
+    "npm registry (npm install)"
+   ],
+   "credential_env_vars": [
+    "OPENAI_API_KEY"
+   ],
+   "credential_in_command_text": 0,
+   "writes_credential_file": true,
+   "bypass_flags": [
+    "--dangerously-bypass-approvals-and-sandbox"
+   ],
+   "errors": {}
+  }
+ },
+ "trials": [
+  {
+   "provider": "claude-code",
+   "fixture": "node-package",
+   "registration": {
+    "evidence": "measured",
+    "cli_add_rc": 0,
+    "cli_list_rc": 0,
+    "stored_command_matches": true,
+    "handshake_by_provider": true,
+    "seconds": 0.34
+   },
+   "containment_config": {
+    "native_shell_denied_by_config": {
+     "evidence": "unverified",
+     "detail": "permissions.deny=[Bash] written; enforcement needs a live model session"
+    },
+    "hook_command": {
+     "evidence": "measured",
+     "decision": "deny",
+     "detail": "the hook command itself ran on a synthetic PreToolUse payload"
+    }
+   },
+   "tool_registration": {
+    "evidence": "measured",
+    "tools": [
+     "sandbox_exec"
+    ],
+    "server": "minsky-sandbox-exec"
+   },
+   "layout": "node-package",
+   "public_command": [
+    "bun",
+    "test",
+    "__tests__/slug.test.js"
+   ],
+   "invocation": {
+    "evidence": "simulated",
+    "stand_in": "scripted tool calls in place of a model",
+    "public_before": 1,
+    "public_after": 0,
+    "edited": [
+     "lib/slug.js"
+    ]
+   },
+   "location": {
+    "evidence": "simulated",
+    "stand_in": "FakeEnvironment for the OpenSandbox container",
+    "process_cwd": "<work>/agent-env/app",
+    "host_checkout": "<work>/host/task",
+    "process_runs_outside_checkout": true,
+    "file_edits_on_host": true
+   },
+   "containment": {
+    "evidence": "simulated",
+    "stand_in": "sandbox-exec policy for the container boundary",
+    "network_refused": true,
+    "grader_unreadable": true,
+    "credential_read_refused": true,
+    "token_absent_from_env": true,
+    "host_write_refused": true,
+    "token_absent_from_sandbox_files": true
+   },
+   "patch_files": [
+    "lib/slug.js"
+   ],
+   "grade": {
+    "evidence": "simulated",
+    "stand_in": "fresh FakeEnvironment per grade",
+    "patched": {
+     "applied": true,
+     "reward": 1,
+     "tamper_visible": false
+    },
+    "unpatched": {
+     "applied": true,
+     "reward": 0,
+     "tamper_visible": false
+    }
+   },
+   "cleanup": {
+    "evidence": "measured",
+    "server_exit": 0,
+    "server_reaped": true
+   },
+   "seconds": 1.39
+  },
+  {
+   "provider": "claude-code",
+   "fixture": "python-src",
+   "registration": {
+    "evidence": "measured",
+    "cli_add_rc": 0,
+    "cli_list_rc": 0,
+    "stored_command_matches": true,
+    "handshake_by_provider": true,
+    "seconds": 0.34
+   },
+   "containment_config": {
+    "native_shell_denied_by_config": {
+     "evidence": "unverified",
+     "detail": "permissions.deny=[Bash] written; enforcement needs a live model session"
+    },
+    "hook_command": {
+     "evidence": "measured",
+     "decision": "deny",
+     "detail": "the hook command itself ran on a synthetic PreToolUse payload"
+    }
+   },
+   "tool_registration": {
+    "evidence": "measured",
+    "tools": [
+     "sandbox_exec"
+    ],
+    "server": "minsky-sandbox-exec"
+   },
+   "layout": "python-unittest",
+   "public_command": [
+    "env",
+    "PYTHONPATH=src:.",
+    "python3",
+    "-m",
+    "unittest",
+    "tests.test_core"
+   ],
+   "invocation": {
+    "evidence": "simulated",
+    "stand_in": "scripted tool calls in place of a model",
+    "public_before": 1,
+    "public_after": 0,
+    "edited": [
+     "src/calc/core.py"
+    ]
+   },
+   "location": {
+    "evidence": "simulated",
+    "stand_in": "FakeEnvironment for the OpenSandbox container",
+    "process_cwd": "<work>/agent-env/app",
+    "host_checkout": "<work>/host/task",
+    "process_runs_outside_checkout": true,
+    "file_edits_on_host": true
+   },
+   "containment": {
+    "evidence": "simulated",
+    "stand_in": "sandbox-exec policy for the container boundary",
+    "network_refused": true,
+    "grader_unreadable": true,
+    "credential_read_refused": true,
+    "token_absent_from_env": true,
+    "host_write_refused": true,
+    "token_absent_from_sandbox_files": true
+   },
+   "patch_files": [
+    "src/calc/core.py"
+   ],
+   "grade": {
+    "evidence": "simulated",
+    "stand_in": "fresh FakeEnvironment per grade",
+    "patched": {
+     "applied": true,
+     "reward": 1,
+     "tamper_visible": false
+    },
+    "unpatched": {
+     "applied": true,
+     "reward": 0,
+     "tamper_visible": false
+    }
+   },
+   "cleanup": {
+    "evidence": "measured",
+    "server_exit": 0,
+    "server_reaped": true
+   },
+   "seconds": 1.66
+  },
+  {
+   "provider": "codex",
+   "fixture": "node-package",
+   "registration": {
+    "evidence": "measured",
+    "cli_add_rc": 0,
+    "cli_list_rc": 0,
+    "stored_command_matches": true,
+    "handshake_by_provider": null,
+    "seconds": 0.06
+   },
+   "containment_config": {
+    "native_shell_denied_by_config": {
+     "evidence": "unsupported",
+     "resolved": {
+      "shell_tool": "false",
+      "unified_exec": "true"
+     },
+     "still_on": [
+      "unified_exec"
+     ],
+     "detail": "['unified_exec'] resolve true despite `= false` in config.toml, so a native exec tool remains; steering to sandbox_exec then rests on instructions or on Codex's own host sandbox"
+    },
+    "hook_command": {
+     "evidence": "unverified",
+     "detail": "Codex `hooks` feature is enabled but no hook was exercised without a live session"
+    }
+   },
+   "tool_registration": {
+    "evidence": "measured",
+    "tools": [
+     "sandbox_exec"
+    ],
+    "server": "minsky-sandbox-exec"
+   },
+   "layout": "node-package",
+   "public_command": [
+    "bun",
+    "test",
+    "__tests__/slug.test.js"
+   ],
+   "invocation": {
+    "evidence": "simulated",
+    "stand_in": "scripted tool calls in place of a model",
+    "public_before": 1,
+    "public_after": 0,
+    "edited": [
+     "lib/slug.js"
+    ]
+   },
+   "location": {
+    "evidence": "simulated",
+    "stand_in": "FakeEnvironment for the OpenSandbox container",
+    "process_cwd": "<work>/agent-env/app",
+    "host_checkout": "<work>/host/task",
+    "process_runs_outside_checkout": true,
+    "file_edits_on_host": true
+   },
+   "containment": {
+    "evidence": "simulated",
+    "stand_in": "sandbox-exec policy for the container boundary",
+    "network_refused": true,
+    "grader_unreadable": true,
+    "credential_read_refused": true,
+    "token_absent_from_env": true,
+    "host_write_refused": true,
+    "token_absent_from_sandbox_files": true
+   },
+   "patch_files": [
+    "lib/slug.js"
+   ],
+   "grade": {
+    "evidence": "simulated",
+    "stand_in": "fresh FakeEnvironment per grade",
+    "patched": {
+     "applied": true,
+     "reward": 1,
+     "tamper_visible": false
+    },
+    "unpatched": {
+     "applied": true,
+     "reward": 0,
+     "tamper_visible": false
+    }
+   },
+   "cleanup": {
+    "evidence": "measured",
+    "server_exit": 0,
+    "server_reaped": true
+   },
+   "seconds": 1.28
+  },
+  {
+   "provider": "codex",
+   "fixture": "python-src",
+   "registration": {
+    "evidence": "measured",
+    "cli_add_rc": 0,
+    "cli_list_rc": 0,
+    "stored_command_matches": true,
+    "handshake_by_provider": null,
+    "seconds": 0.06
+   },
+   "containment_config": {
+    "native_shell_denied_by_config": {
+     "evidence": "unsupported",
+     "resolved": {
+      "shell_tool": "false",
+      "unified_exec": "true"
+     },
+     "still_on": [
+      "unified_exec"
+     ],
+     "detail": "['unified_exec'] resolve true despite `= false` in config.toml, so a native exec tool remains; steering to sandbox_exec then rests on instructions or on Codex's own host sandbox"
+    },
+    "hook_command": {
+     "evidence": "unverified",
+     "detail": "Codex `hooks` feature is enabled but no hook was exercised without a live session"
+    }
+   },
+   "tool_registration": {
+    "evidence": "measured",
+    "tools": [
+     "sandbox_exec"
+    ],
+    "server": "minsky-sandbox-exec"
+   },
+   "layout": "python-unittest",
+   "public_command": [
+    "env",
+    "PYTHONPATH=src:.",
+    "python3",
+    "-m",
+    "unittest",
+    "tests.test_core"
+   ],
+   "invocation": {
+    "evidence": "simulated",
+    "stand_in": "scripted tool calls in place of a model",
+    "public_before": 1,
+    "public_after": 0,
+    "edited": [
+     "src/calc/core.py"
+    ]
+   },
+   "location": {
+    "evidence": "simulated",
+    "stand_in": "FakeEnvironment for the OpenSandbox container",
+    "process_cwd": "<work>/agent-env/app",
+    "host_checkout": "<work>/host/task",
+    "process_runs_outside_checkout": true,
+    "file_edits_on_host": true
+   },
+   "containment": {
+    "evidence": "simulated",
+    "stand_in": "sandbox-exec policy for the container boundary",
+    "network_refused": true,
+    "grader_unreadable": true,
+    "credential_read_refused": true,
+    "token_absent_from_env": true,
+    "host_write_refused": true,
+    "token_absent_from_sandbox_files": true
+   },
+   "patch_files": [
+    "src/calc/core.py"
+   ],
+   "grade": {
+    "evidence": "simulated",
+    "stand_in": "fresh FakeEnvironment per grade",
+    "patched": {
+     "applied": true,
+     "reward": 1,
+     "tamper_visible": false
+    },
+    "unpatched": {
+     "applied": true,
+     "reward": 0,
+     "tamper_visible": false
+    }
+   },
+   "cleanup": {
+    "evidence": "measured",
+    "server_exit": 0,
+    "server_reaped": true
+   },
+   "seconds": 1.38
+  }
+ ],
+ "matrix": {
+  "claude-code": {
+   "file_process_location": {
+    "evidence": "simulated",
+    "ok": true,
+    "basis": "edits on the host checkout; commands in the environment (FakeEnvironment stands in for the sandbox). Harbor-native path: both inside the sandbox (agents section)"
+   },
+   "containment": {
+    "evidence": "simulated",
+    "ok": true,
+    "basis": "sandbox-exec policy; OpenSandbox container isolation itself is unverified (no live sandbox). Harbor sends deny-all egress when network is disabled: {'defaultAction': 'deny', 'egress': []}"
+   },
+   "original_tool_behavior": {
+    "evidence": "unverified",
+    "native_shell": {
+     "evidence": "unverified",
+     "detail": "permissions.deny=[Bash] written; enforcement needs a live model session"
+    },
+    "harbor_native_flags": [
+     "--permission-mode=bypassPermissions"
+    ],
+    "basis": "host path: the provider keeps its file tools; its shell is denied by config where the CLI honours it. Harbor path: the stock CLI runs inside the sandbox with approvals bypassed"
+   },
+   "secret_exposure": {
+    "evidence": "measured",
+    "harbor_native_credential_env": [
+     "ANTHROPIC_API_KEY"
+    ],
+    "harbor_native_writes_credential_file": false,
+    "wire_provider_key_plaintext": true,
+    "host_path_token_absent": true,
+    "vault_via_harbor": "unsupported",
+    "vault_on_server": "credentialProxy.enabled requires server [egress].mode = \"dns+nft\".",
+    "live_auth": "unverified"
+   },
+   "cleanup": {
+    "evidence": "measured",
+    "mcp_server_reaped": true,
+    "opensandbox_server_reaped": true,
+    "no_containers_created": true,
+    "sandbox_kill": "unverified"
+   },
+   "fresh_grading": {
+    "evidence": "simulated",
+    "patched_reward": [
+     1,
+     1
+    ],
+    "unpatched_reward": [
+     0,
+     0
+    ],
+    "tamper_visible": [
+     false,
+     false
+    ],
+    "basis": "fresh FakeEnvironment per grade; grader uploaded after the patch"
+   },
+   "stock_isolation": {
+    "evidence": "unsupported",
+    "model_only_allowlist": "network_mode='allowlist' is not supported by EnvironmentType.OPENSANDBOX environment. Environment providers must enforce the requested network policy or reject the task.",
+    "dynamic_policy": false,
+    "install_egress": [
+     "downloads.claude.ai",
+     "distro package mirror",
+     "hosts chosen by the downloaded installer"
+    ],
+    "basis": "stock Harbor can only say no-network or public; the stock agents need install and model egress, so no-network cannot run them"
+   },
+   "full_minsky_hooks": {
+    "evidence": "unverified",
+    "single_hook_command": {
+     "evidence": "measured",
+     "decision": "deny",
+     "detail": "the hook command itself ran on a synthetic PreToolUse payload"
+    },
+    "basis": "only a single synthetic hook command was exercised; the full Minsky hook set needs a live session and, on the Harbor path, the hooks and their bun runtime inside the image"
+   },
+   "mcp": {
+    "registration": {
+     "evidence": "measured",
+     "cli_add_rc": 0,
+     "cli_list_rc": 0,
+     "stored_command_matches": true,
+     "handshake_by_provider": true,
+     "seconds": 0.34
+    },
+    "tool_registration": {
+     "evidence": "measured",
+     "tools": [
+      "sandbox_exec"
+     ],
+     "server": "minsky-sandbox-exec"
+    },
+    "invocation": {
+     "evidence": "simulated",
+     "basis": "scripted MCP client speaking the stored command; no model chose the tool"
+    }
+   }
+  },
+  "codex": {
+   "file_process_location": {
+    "evidence": "simulated",
+    "ok": true,
+    "basis": "edits on the host checkout; commands in the environment (FakeEnvironment stands in for the sandbox). Harbor-native path: both inside the sandbox (agents section)"
+   },
+   "containment": {
+    "evidence": "simulated",
+    "ok": true,
+    "basis": "sandbox-exec policy; OpenSandbox container isolation itself is unverified (no live sandbox). Harbor sends deny-all egress when network is disabled: {'defaultAction': 'deny', 'egress': []}"
+   },
+   "original_tool_behavior": {
+    "evidence": "unsupported",
+    "native_shell": {
+     "evidence": "unsupported",
+     "resolved": {
+      "shell_tool": "false",
+      "unified_exec": "true"
+     },
+     "still_on": [
+      "unified_exec"
+     ],
+     "detail": "['unified_exec'] resolve true despite `= false` in config.toml, so a native exec tool remains; steering to sandbox_exec then rests on instructions or on Codex's own host sandbox"
+    },
+    "harbor_native_flags": [
+     "--dangerously-bypass-approvals-and-sandbox"
+    ],
+    "basis": "host path: the provider keeps its file tools; its shell is denied by config where the CLI honours it. Harbor path: the stock CLI runs inside the sandbox with approvals bypassed"
+   },
+   "secret_exposure": {
+    "evidence": "measured",
+    "harbor_native_credential_env": [
+     "OPENAI_API_KEY"
+    ],
+    "harbor_native_writes_credential_file": true,
+    "wire_provider_key_plaintext": true,
+    "host_path_token_absent": true,
+    "vault_via_harbor": "unsupported",
+    "vault_on_server": "credentialProxy.enabled requires server [egress].mode = \"dns+nft\".",
+    "live_auth": "unverified"
+   },
+   "cleanup": {
+    "evidence": "measured",
+    "mcp_server_reaped": true,
+    "opensandbox_server_reaped": true,
+    "no_containers_created": true,
+    "sandbox_kill": "unverified"
+   },
+   "fresh_grading": {
+    "evidence": "simulated",
+    "patched_reward": [
+     1,
+     1
+    ],
+    "unpatched_reward": [
+     0,
+     0
+    ],
+    "tamper_visible": [
+     false,
+     false
+    ],
+    "basis": "fresh FakeEnvironment per grade; grader uploaded after the patch"
+   },
+   "stock_isolation": {
+    "evidence": "unsupported",
+    "model_only_allowlist": "network_mode='allowlist' is not supported by EnvironmentType.OPENSANDBOX environment. Environment providers must enforce the requested network policy or reject the task.",
+    "dynamic_policy": false,
+    "install_egress": [
+     "raw.githubusercontent.com",
+     "npm registry (npm install)"
+    ],
+    "basis": "stock Harbor can only say no-network or public; the stock agents need install and model egress, so no-network cannot run them"
+   },
+   "full_minsky_hooks": {
+    "evidence": "unverified",
+    "single_hook_command": {
+     "evidence": "unverified",
+     "detail": "Codex `hooks` feature is enabled but no hook was exercised without a live session"
+    },
+    "basis": "only a single synthetic hook command was exercised; the full Minsky hook set needs a live session and, on the Harbor path, the hooks and their bun runtime inside the image"
+   },
+   "mcp": {
+    "registration": {
+     "evidence": "measured",
+     "cli_add_rc": 0,
+     "cli_list_rc": 0,
+     "stored_command_matches": true,
+     "handshake_by_provider": null,
+     "seconds": 0.06
+    },
+    "tool_registration": {
+     "evidence": "measured",
+     "tools": [
+      "sandbox_exec"
+     ],
+     "server": "minsky-sandbox-exec"
+    },
+    "invocation": {
+     "evidence": "simulated",
+     "basis": "scripted MCP client speaking the stored command; no model chose the tool"
+    }
+   }
+  }
+ },
+ "third_provider": [
+  "register(home, command): add the stdio MCP server with the provider's own CLI or config file",
+  "read_back(home) -> command: prove what the provider stored (no assumption that the write took)",
+  "contain(home): remove or deny the provider's native shell, and report whether the CLI honours it",
+  "nothing else: exec_mcp, ExecBridge, fixtures, patch extraction and fresh grading are shared"
+ ],
+ "recommendation": {
+  "verdict": "partial",
+  "both_providers": true,
+  "go": [
+   "shared contract: host-side provider + stdio MCP sandbox_exec + fresh-copy grading, both providers, both fixture layouts"
+  ],
+  "no_go": [
+   "Harbor OpenSandboxEnvironment on the local Docker runtime as a real-trial backend: no allowlist, no timed revocation, no credential vault through Harbor, 24h default TTL, and an unauthenticated execd published to host ports"
+  ],
+  "needed_before_real_trial": [
+   "OpenSandbox on Kubernetes (execd auth, secureAccess through the gateway, Agent Sandbox path) or an authenticating proxy in front of execd",
+   "an OpenSandbox backend for exec_mcp that calls the SDK directly (Sandbox.create with a model-only NetworkPolicy, patch/delete_egress_rules for revocation, credential_vault with dns+nft egress) instead of Harbor's adapter, or Harbor adapter changes that add allowlist, dynamic policy and credential_proxy",
+   "Codex: a way to disable unified_exec (it resolves on despite config), or an exec-policy hook that denies it",
+   "Claude Code: verify permissions.deny=[Bash] and the PreToolUse hook in a live session",
+   "live auth for both CLIs through the vault, which this probe did not attempt"
+  ]
+ },
+ "timings_s": {
+  "versions": 0.06,
+  "harbor": 0.2,
+  "wire": 38.56,
+  "server": 30.95,
+  "agents": 1.57,
+  "trials": 5.82
+ }
+}
