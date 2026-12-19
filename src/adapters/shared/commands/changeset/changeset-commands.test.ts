@@ -15,7 +15,11 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { resolveChangesetRepoUrl, withChangesetLinks } from "./changeset-commands";
+import {
+  changesetLinkScope,
+  resolveChangesetRepoUrl,
+  withChangesetLinks,
+} from "./changeset-commands";
 import type { RepositoryBackendDetectionDeps } from "@minsky/domain/session/repository-backend-detection";
 
 const OTHER_REPO = "https://github.com/other-org/other-repo.git";
@@ -97,27 +101,54 @@ describe("changeset handlers are bound to the repo-aware resolver (mt#2745)", ()
 // mt#5462: JSON results carry a web link per changeset when a base is configured.
 describe("withChangesetLinks", () => {
   const COCKPIT = "http://my-node.tail1234.ts.net:3737";
+  const bases = { cockpitUrl: COCKPIT };
+  const ambient = changesetLinkScope(undefined, AMBIENT_REPO);
 
-  test("each changeset links to the cockpit's changeset page by its id", () => {
+  test("default-project rows link to the cockpit's changeset page by PR number", () => {
     const changesets = [
       { id: "4004", title: "one" },
       { id: "3991", title: "two" },
     ];
-    expect(withChangesetLinks(changesets, { cockpitUrl: COCKPIT })).toEqual([
+    expect(withChangesetLinks(changesets, bases, ambient)).toEqual([
       { id: "4004", title: "one", link: `${COCKPIT}/changeset/4004` },
       { id: "3991", title: "two", link: `${COCKPIT}/changeset/3991` },
     ]);
   });
 
+  // A bare number in a link means the DEFAULT project's PR, so a row read from a
+  // named repository must not link by it: it would open a different PR.
+  test("rows from an explicitly named repository link by the qualified id", () => {
+    const scope = changesetLinkScope(OTHER_REPO, OTHER_REPO);
+    const [changeset] = withChangesetLinks([{ id: "4004" }], bases, scope);
+    expect(changeset?.link).toBe(`${COCKPIT}/changeset/other-org%2Fother-repo%234004`);
+    expect(changeset?.link).not.toBe(`${COCKPIT}/changeset/4004`);
+  });
+
+  test("rows from a named repository that cannot be expressed get no link", () => {
+    const scope = changesetLinkScope("/some/local/path", "/some/local/path");
+    const [changeset] = withChangesetLinks([{ id: "4004" }], bases, scope);
+    expect(changeset && "link" in changeset).toBe(false);
+  });
+
   test("an id that is not a PR number gets no link", () => {
-    const [changeset] = withChangesetLinks([{ id: "not-a-number" }], { cockpitUrl: COCKPIT });
+    const [changeset] = withChangesetLinks([{ id: "not-a-number" }], bases, ambient);
     expect(changeset && "link" in changeset).toBe(false);
   });
 
   test("with no base configured every changeset is the same object, unchanged", () => {
     const changesets = [{ id: "4004", title: "one" }];
-    const result = withChangesetLinks(changesets, {});
+    const result = withChangesetLinks(changesets, {}, ambient);
     expect(result).toEqual(changesets);
     expect(result[0] === changesets[0]).toBe(true);
+  });
+});
+
+describe("changesetLinkScope", () => {
+  test("no repo param is the default project; a repo param is explicit", () => {
+    expect(changesetLinkScope(undefined, AMBIENT_REPO)).toEqual({ kind: "ambient" });
+    expect(changesetLinkScope(OTHER_REPO, OTHER_REPO)).toEqual({
+      kind: "explicit",
+      repoUrl: OTHER_REPO,
+    });
   });
 });

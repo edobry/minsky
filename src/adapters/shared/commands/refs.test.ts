@@ -419,6 +419,30 @@ describe("attachRefLinks", () => {
     }
   });
 
+  // A PR number is unique only per repository; a bare number in a link means the
+  // default project's PR. With a `repo` param the link must name the repository.
+  test("with an explicit repo a changeset row links by the qualified id; other kinds are unaffected", () => {
+    const [changeset, task] = attachRefLinks(
+      [
+        found({ ref: "PR #456", kind: "changeset", id: "456" }),
+        found({ ref: "mt#123", kind: "task", id: "mt#123" }),
+      ],
+      bases,
+      { kind: "explicit", repoUrl: "https://github.com/other-org/other-repo.git" }
+    );
+    expect(changeset?.link).toBe(`${COCKPIT}/changeset/other-org%2Fother-repo%23456`);
+    expect(task?.link).toBe(`${COCKPIT}/tasks/mt%23123`);
+  });
+
+  test("with an explicit repo that did not resolve, a changeset row gets no link", () => {
+    const [changeset] = attachRefLinks(
+      [found({ ref: "PR #456", kind: "changeset", id: "456" })],
+      bases,
+      { kind: "explicit", repoUrl: null }
+    );
+    expect(changeset && "link" in changeset).toBe(false);
+  });
+
   test("a uuid-keyed row with no uuid gets no link instead of a short-id one", () => {
     const [ask] = attachRefLinks([found({ ref: "ask#6448", kind: "ask", id: "ask#6448" })], bases);
     expect(ask && "link" in ask).toBe(false);

@@ -24,7 +24,13 @@ import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { parseShortId, formatShortId } from "@minsky/domain/utils/short-id";
 import { UUID_RE } from "@minsky/shared/constants";
 import { trySqlDatabase } from "./resolve-sql-database";
-import { buildEntityLink, loadEntityLinkBases, type EntityLinkBases } from "../entity-links";
+import {
+  buildEntityLink,
+  changesetLinkId,
+  loadEntityLinkBases,
+  type ChangesetLinkScope,
+  type EntityLinkBases,
+} from "../entity-links";
 
 // ---------------------------------------------------------------------------
 // Ref classification
@@ -223,24 +229,54 @@ const REF_KIND_LINK_TYPE: Partial<Record<RefKind, string>> = {
  * Only `found` rows get one: `absent`, `unavailable` and `unparseable` name nothing
  * that is known to exist, and a link to it would state more than the lookup did.
  *
- * Tasks and changesets link by `id`. The uuid-keyed kinds link by `uuid` ONLY, never
- * by the short id in `id`: ADR-029 makes the UUID the sole link target, so a row with
- * no `uuid` gets no link instead of a short-id one.
+ * Tasks link by `id`. The uuid-keyed kinds link by `uuid` ONLY, never by the short id
+ * in `id`: ADR-029 makes the UUID the sole link target, so a row with no `uuid` gets
+ * no link instead of a short-id one.
+ *
+ * Changesets link by PR number only when the call named no repository. A PR number
+ * is unique only per repository and a bare number in a link means the default
+ * project's PR, so with a `repo` param the link carries the qualified `owner/repo#N`
+ * id, or is omitted when that cannot be derived (`changesetLinkId`).
  *
  * Pure, and exported so the decoration can be asserted without a container.
  */
 export function attachRefLinks(
   results: RefStatusResult[],
-  bases: EntityLinkBases
+  bases: EntityLinkBases,
+  changesetScope: ChangesetLinkScope = { kind: "ambient" }
 ): RefStatusResult[] {
   return results.map((result) => {
     if (result.outcome !== "found") return result;
     const linkType = REF_KIND_LINK_TYPE[result.kind];
     if (!linkType) return result;
-    const targetId = linkType === "task" || linkType === "changeset" ? result.id : result.uuid;
+    const targetId =
+      linkType === "task"
+        ? result.id
+        : linkType === "changeset"
+          ? changesetLinkId(result.id, changesetScope)
+          : result.uuid;
     const link = buildEntityLink(linkType, targetId, bases);
     return link ? { ...result, link } : result;
   });
+}
+
+/**
+ * The changeset link scope for one `refs.status` call. With a `repo` param the scope
+ * is `explicit`, carrying the URL the changeset resolvers used for it; if that URL
+ * cannot be resolved here the scope still says `explicit`, with no URL, so changeset
+ * rows get no link instead of a default-project one.
+ */
+async function resolveChangesetLinkScope(repo: string | undefined): Promise<ChangesetLinkScope> {
+  if (!repo) return { kind: "ambient" };
+  try {
+    const { resolveChangesetRepoUrl } = await import("./changeset/changeset-commands");
+    return { kind: "explicit", repoUrl: await resolveChangesetRepoUrl(repo) };
+  } catch (error) {
+    log.debug("refs.status: repo did not resolve for changeset links", {
+      error: getLoggableErrorSummary(error),
+    });
+    return { kind: "explicit", repoUrl: null };
+  }
 }
 
 /**
@@ -533,7 +569,8 @@ export function registerRefsCommands(container?: AppContainerInterface): void {
       const resolvers = buildProductionResolvers(container, params.repo);
       const results = attachRefLinks(
         await resolveRefs(refs, resolvers),
-        await loadEntityLinkBases()
+        await loadEntityLinkBases(),
+        await resolveChangesetLinkScope(params.repo)
       );
       const found = results.filter((r) => r.found).length;
 

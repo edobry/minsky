@@ -22,7 +22,13 @@ import {
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { CommonParameters, composeParams } from "../../common-parameters";
-import { loadEntityLinkBases, withEntityLink, type EntityLinkBases } from "../../entity-links";
+import {
+  changesetLinkId,
+  loadEntityLinkBases,
+  withEntityLink,
+  type ChangesetLinkScope,
+  type EntityLinkBases,
+} from "../../entity-links";
 
 /**
  * Parameters for changeset list command
@@ -182,20 +188,37 @@ export async function resolveChangesetRepoUrl(
 }
 
 /**
+ * The link scope for a changeset command: `explicit` when the caller named a
+ * repository (`repoUrl` is what `resolveChangesetRepoUrl` returned for it), `ambient`
+ * when the rows came from the default project.
+ */
+export function changesetLinkScope(
+  repoParam: string | undefined,
+  repoUrl: string
+): ChangesetLinkScope {
+  return repoParam ? { kind: "explicit", repoUrl } : { kind: "ambient" };
+}
+
+/**
  * Add a web `link` to each changeset when `mcp.entityLinks` is configured (mt#5462).
  *
- * The link target is the changeset's `id`. The shared codec accepts it only in the
- * forms the cockpit's `/changeset/:id` route resolves (a bare PR number, or
- * `owner/repo#N`); an id in any other shape gets no link. With nothing configured
- * every changeset is returned as the same object, so the result is unchanged.
+ * A PR number is unique only per repository, and a bare number in a link means the
+ * default project's PR. So rows read from an explicitly named repository link by the
+ * qualified `owner/repo#N` id, and get NO link when that id cannot be derived (see
+ * `changesetLinkId`). An id the shared codec does not accept gets no link either.
+ * With nothing configured every changeset is returned as the same object, so the
+ * result is unchanged.
  *
  * Exported for unit tests.
  */
 export function withChangesetLinks<T extends { id: string }>(
   changesets: T[],
-  bases: EntityLinkBases
+  bases: EntityLinkBases,
+  scope: ChangesetLinkScope
 ): Array<T & { link?: string }> {
-  return changesets.map((changeset) => withEntityLink(changeset, "changeset", changeset.id, bases));
+  return changesets.map((changeset) =>
+    withEntityLink(changeset, "changeset", changesetLinkId(changeset.id, scope), bases)
+  );
 }
 
 /**
@@ -241,7 +264,11 @@ async function executeChangesetList(
       return {
         success: true,
         data: {
-          changesets: withChangesetLinks(changesets, await loadEntityLinkBases()),
+          changesets: withChangesetLinks(
+            changesets,
+            await loadEntityLinkBases(),
+            changesetLinkScope(params.repo as string | undefined, repoUrl)
+          ),
           count: changesets.length,
           repository: repoUrl,
           platform: changesets[0]?.platform,
@@ -330,7 +357,11 @@ async function executeChangesetSearch(
         success: true,
         data: {
           query: params.query,
-          changesets: withChangesetLinks(changesets, await loadEntityLinkBases()),
+          changesets: withChangesetLinks(
+            changesets,
+            await loadEntityLinkBases(),
+            changesetLinkScope(params.repo as string | undefined, repoUrl)
+          ),
           count: changesets.length,
           repository: repoUrl,
         },
@@ -403,7 +434,11 @@ async function executeChangesetGet(
     if (params.json || ctx?.format === "json") {
       return {
         success: true,
-        data: withChangesetLinks([changeset], await loadEntityLinkBases())[0],
+        data: withChangesetLinks(
+          [changeset],
+          await loadEntityLinkBases(),
+          changesetLinkScope(params.repo as string | undefined, repoUrl)
+        )[0],
       };
     }
 

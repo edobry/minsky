@@ -53,9 +53,11 @@ export const mcpConfigSchema = z
      * in user config. This section is a plain object: an older checkout drops a
      * key it does not know.
      *
-     * The values are validated where a link is built, not here. A base that is not
-     * an absolute http(s) URL, or that carries userinfo, a query or a fragment,
-     * yields no link; it does not fail configuration load for a cosmetic field.
+     * The values are validated where a link is built, not here. A base that is
+     * empty, is not an absolute http(s) URL, or carries userinfo, a query or a
+     * fragment yields no link; it does not fail configuration load for a cosmetic
+     * field. That is why both are bare `z.string()` with no `.min(1)`: an empty
+     * value must load.
      */
     entityLinks: z
       .object({
@@ -66,13 +68,13 @@ export const mcpConfigSchema = z
          * over `bridgeUrl` when both are set, because the page opens on a device
          * with no `minsky://` handler.
          */
-        cockpitUrl: z.string().min(1).optional(),
+        cockpitUrl: z.string().optional(),
         /**
          * Origin that serves the `/r/<type>/<id>` bridge route
          * (`src/mcp/deeplink-bridge.ts`), e.g. a hosted MCP server. A link is this
          * origin plus that route, which hands off to `minsky://<type>/<id>`.
          */
-        bridgeUrl: z.string().min(1).optional(),
+        bridgeUrl: z.string().optional(),
       })
       .optional(),
   })

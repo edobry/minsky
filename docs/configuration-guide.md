@@ -357,7 +357,11 @@ mcp:
   (below), or the cockpit answers 403 for it. Through such a name the cockpit is read-only: it
   withholds its mutation cookie from off-box hosts.
 - A base must be an absolute `http:` or `https:` URL with no username, password, query or
-  fragment. Anything else yields no link, so a link never carries a credential.
+  fragment. Anything else, an empty value included, yields no link and does not fail
+  configuration load. A link therefore never carries a credential.
+- A changeset read with an explicit `repo` links by the qualified `owner/repo#N` id, because a
+  bare PR number in a link means the default project's PR. When the named repository cannot be
+  expressed that way, those rows carry no link.
 - A running process reads configuration at start. The local MCP daemon picks a new value up the
   next time it restarts.
 

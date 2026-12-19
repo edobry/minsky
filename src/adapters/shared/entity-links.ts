@@ -24,6 +24,11 @@
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
+  formatChangesetId,
+  parseChangesetId,
+  parseGitHubRepoRef,
+} from "@minsky/shared/changeset-id";
+import {
   ROUTABLE_ENTITY_TYPES,
   entityToMinskyUri,
   entityToPath,
@@ -96,6 +101,37 @@ export function buildEntityLink(
   if (bridgeBase) return `${bridgeBase}/r/${type}/${encodeURIComponent(id)}`;
 
   return undefined;
+}
+
+/**
+ * Which repository a changeset row belongs to, as far as its link is concerned.
+ *
+ * `ambient`: the caller named no repository, so the row came from the default project.
+ * `explicit`: the caller named one. `repoUrl` is what it resolved to, or `null` when it
+ * did not resolve.
+ */
+export type ChangesetLinkScope = { kind: "ambient" } | { kind: "explicit"; repoUrl: string | null };
+
+/**
+ * The id a changeset link must carry, or `undefined` when no link can name the row's
+ * repository.
+ *
+ * A PR number is unique only per repository, and the cockpit resolves a BARE number
+ * against the default project (see `parseMinskyUri` in the entity codec). So a bare
+ * number is a correct target only for a row that came from the default project. For a
+ * row read from an explicitly named repository, the link uses the qualified
+ * `owner/repo#N` form, which names its own repository. When that form cannot be
+ * derived (the repository is not a GitHub one this can parse), there is no link: a
+ * bare number there would open a different PR with the same number.
+ *
+ * An id that is already qualified is kept as it is.
+ */
+export function changesetLinkId(id: string, scope: ChangesetLinkScope): string | undefined {
+  const parsed = parseChangesetId(id);
+  if (!parsed) return undefined;
+  if (parsed.repo || scope.kind === "ambient") return parsed.canonical;
+  const repo = parseGitHubRepoRef(scope.repoUrl);
+  return repo ? formatChangesetId(repo, parsed.prNumber) : undefined;
 }
 
 /**

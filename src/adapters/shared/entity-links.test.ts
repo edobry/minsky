@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   buildEntityLink,
+  changesetLinkId,
   normalizeLinkBase,
   withEntityLink,
   type EntityLinkBases,
@@ -153,6 +154,53 @@ describe("buildEntityLink — no link rather than a wrong one", () => {
     expect(url.password).toBe("");
     expect(url.search).toBe("");
     expect(url.hash).toBe("");
+  });
+});
+
+// A PR number is unique only per repository, and a bare number in a link means the
+// default project's PR.
+describe("changesetLinkId", () => {
+  const OTHER_REPO = "https://github.com/other-org/other-repo.git";
+
+  test("a row from the default project links by its bare PR number", () => {
+    expect(changesetLinkId("4004", { kind: "ambient" })).toBe("4004");
+  });
+
+  test("a row from an explicitly named repository links by the qualified id", () => {
+    expect(changesetLinkId("4004", { kind: "explicit", repoUrl: OTHER_REPO })).toBe(
+      "other-org/other-repo#4004"
+    );
+    expect(
+      changesetLinkId("7", { kind: "explicit", repoUrl: "git@github.com:other-org/other-repo.git" })
+    ).toBe("other-org/other-repo#7");
+  });
+
+  test("no id, so no link, when the named repository cannot be expressed", () => {
+    expect(changesetLinkId("4004", { kind: "explicit", repoUrl: null })).toBeUndefined();
+    expect(
+      changesetLinkId("4004", { kind: "explicit", repoUrl: "/Users/me/some/local/checkout" })
+    ).toBeUndefined();
+    expect(
+      changesetLinkId("4004", { kind: "explicit", repoUrl: "https://gitlab.com/a/b.git" })
+    ).toBeUndefined();
+  });
+
+  test("an id that already names its repository is kept, whatever the scope", () => {
+    expect(changesetLinkId("a/b#12", { kind: "ambient" })).toBe("a/b#12");
+    expect(changesetLinkId("a/b#12", { kind: "explicit", repoUrl: OTHER_REPO })).toBe("a/b#12");
+  });
+
+  test("an id that is not a changeset id yields nothing", () => {
+    expect(changesetLinkId("abc", { kind: "ambient" })).toBeUndefined();
+    expect(changesetLinkId("", { kind: "explicit", repoUrl: OTHER_REPO })).toBeUndefined();
+  });
+
+  test("the qualified id builds a link the cockpit route and the bridge both resolve", () => {
+    const id = changesetLinkId("4004", { kind: "explicit", repoUrl: OTHER_REPO });
+    expect(buildEntityLink("changeset", id, cockpitOnly)).toBe(
+      `${COCKPIT}/changeset/other-org%2Fother-repo%234004`
+    );
+    expect(resolveDeeplinkBridge("changeset", id ?? "").status).toBe(200);
   });
 });
 
