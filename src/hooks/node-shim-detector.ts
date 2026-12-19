@@ -20,7 +20,8 @@
  *
  * Exemption for a line whose subject IS one of these commands (a test fixture,
  * a help message naming the banned form): put `node-shim-allow: <reason>` on
- * that line. A reason is required. The marker exempts only the `npm run` /
+ * that line, as a comment (`//` or `#`, outside any string literal). A reason
+ * is required. The marker exempts only the `npm run` /
  * `npx` patterns on its own line, never the shebang. A string-literal
  * predicate was rejected because `execSync("npm run build")` is a string
  * literal too; a commit-wide override was rejected because it would also
@@ -38,7 +39,8 @@ export interface NodeShimViolation {
   message: string;
 }
 
-const ALLOW_RE = /node-shim-allow:\s*\S/;
+/** The marker must OPEN a comment (`//` or `#`); see {@link hasAllowMarker}. */
+const ALLOW_RE = /(?:\/\/|#)\s*node-shim-allow:\s*\S/;
 const NPM_RUN_RE = /npm run /; // node-shim-allow: the pattern this check matches
 const NPX_RE = /\bnpx /; // node-shim-allow: the pattern this check matches
 const NODE_SHEBANG = "#!/usr/bin/env node";
@@ -61,6 +63,39 @@ export function isNodeShimExemptPath(filePath: string): boolean {
   );
 }
 
+/**
+ * Pure: the line with the CONTENTS of its single-line string literals removed
+ * (quotes kept), so text inside a string can never read as code or a comment.
+ * A backslash escapes the next character inside a string.
+ */
+export function stripStringContents(line: string): string {
+  let out = "";
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i] ?? "";
+    if (quote === null) {
+      out += c;
+      if (c === '"' || c === "'" || c === "`") quote = c;
+    } else if (c === "\\") {
+      i += 1;
+    } else if (c === quote) {
+      out += c;
+      quote = null;
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure: whether the line carries the exemption marker as an actual comment —
+ * `// node-shim-allow: <reason>` or `# node-shim-allow: <reason>` outside any
+ * string literal. Marker text inside the command string itself, as in
+ * `execSync("npm run build node-shim-allow: x")`, does not count.
+ */
+export function hasAllowMarker(line: string): boolean {
+  return ALLOW_RE.test(stripStringContents(line));
+}
+
 /** Pure: the violations on one added line of `filePath`. */
 export function scanAddedLine(filePath: string, line: number, text: string): string[] {
   const out: string[] = [];
@@ -68,7 +103,7 @@ export function scanAddedLine(filePath: string, line: number, text: string): str
   if (line === 1 && content === NODE_SHEBANG) {
     out.push(`has '${NODE_SHEBANG}' shebang — use '#!/usr/bin/env bun' instead`);
   }
-  if (isNodeShimExemptPath(filePath) || ALLOW_RE.test(content)) return out;
+  if (isNodeShimExemptPath(filePath) || hasAllowMarker(content)) return out;
   const stripped = content.trimStart();
   if (stripped.startsWith("//") || stripped.startsWith("*") || stripped.startsWith("#")) return out;
   if (NPM_RUN_RE.test(content)) out.push("contains 'npm run' — use 'bun run' instead"); // node-shim-allow: message names the banned form
@@ -111,6 +146,10 @@ export function findAddedNodeShims(diffText: string): NodeShimViolation[] {
           violations.push({ filePath: currentPath, line: newLine, message });
         }
       }
+      newLine += 1;
+    } else if (inHunk && raw.startsWith(" ")) {
+      // A context line: present in both versions. `-U0` emits none by default,
+      // but `diff.interHunkContext` makes git join nearby hunks with context.
       newLine += 1;
     }
   }

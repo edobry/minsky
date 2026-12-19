@@ -7,7 +7,12 @@
  * which is what the blocking assertions exercise.
  */
 import { describe, test, expect } from "bun:test";
-import { findAddedNodeShims, isNodeShimExemptPath, scanAddedLine } from "./node-shim-detector";
+import {
+  findAddedNodeShims,
+  hasAllowMarker,
+  isNodeShimExemptPath,
+  scanAddedLine,
+} from "./node-shim-detector";
 
 const BUILD = 'execSync("npm run build");'; // node-shim-allow: fixture for the pattern under test
 const NPX = "const out = run(`npx tsc --noEmit`);"; // node-shim-allow: fixture for the pattern under test
@@ -69,6 +74,20 @@ describe("findAddedNodeShims", () => {
     expect(findAddedNodeShims(diff).map((v) => v.line)).toEqual([21]);
   });
 
+  test("context lines between joined hunks advance the line number", () => {
+    // `diff.interHunkContext` makes git join nearby `-U0` hunks with context.
+    const diff = [
+      ...A_TS_HEADER,
+      "@@ -2,4 +2,5 @@",
+      "-old();",
+      "+ok();",
+      " keep();",
+      " keep();",
+      `+${NPX}`,
+    ].join("\n");
+    expect(findAddedNodeShims(diff).map((v) => v.line)).toEqual([5]);
+  });
+
   test("a file deleted by the commit is not scanned", () => {
     const diff = [A_TS_HEADER[0], A_TS_HEADER[1], "+++ /dev/null"].join("\n");
     expect(findAddedNodeShims(diff)).toEqual([]);
@@ -81,6 +100,18 @@ describe("scanAddedLine exemptions", () => {
     expect(
       scanAddedLine("evals/p.py", 4, `${NPX}  # node-shim-allow: upstream test command`)
     ).toEqual([]);
+  });
+
+  test("marker text inside the command string does not exempt it", () => {
+    const smuggled = 'execSync("npm run build node-shim-allow: production");'; // node-shim-allow: fixture for the bypass under test
+    expect(scanAddedLine("src/a.ts", 4, smuggled)).toHaveLength(1);
+    const earlierString = `const note = "// node-shim-allow: x"; ${BUILD}`;
+    expect(scanAddedLine("src/a.ts", 4, earlierString)).toHaveLength(1);
+  });
+
+  test("a marker opening a real comment after a string still exempts", () => {
+    expect(hasAllowMarker(`run("a // b"); // node-shim-allow: fixture`)).toBe(true);
+    expect(hasAllowMarker(`run('it\\'s // node-shim-allow: x')`)).toBe(false);
   });
 
   test("a marker without a reason exempts nothing", () => {

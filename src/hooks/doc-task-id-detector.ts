@@ -110,6 +110,10 @@ export function findAddedTaskIds(diffText: string): DocTaskIdViolation[] {
         if (ids) violations.push({ filePath: currentPath, line: newLine, ids });
       }
       newLine += 1;
+    } else if (inHunk && raw.startsWith(" ")) {
+      // A context line: present in both versions. `-U0` emits none by default,
+      // but `diff.interHunkContext` makes git join nearby hunks with context.
+      newLine += 1;
     }
   }
   return violations;

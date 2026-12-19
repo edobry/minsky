@@ -30,8 +30,13 @@ parent and is still caught. The doc task-ID check uses the same rule and shares 
 ## A line whose subject is the command
 
 A test fixture for this check, or a help message naming the banned form, has to contain the literal.
-Put `node-shim-allow: <reason>` on that line, in a comment. A reason is required, and the marker
+Put `// node-shim-allow: <reason>` (or `# node-shim-allow: <reason>`) on that line. The marker must
+open a real comment: text inside a string literal does not count, so
+`execSync("npm run build node-shim-allow: x")` still blocks. A reason is required, and the marker
 exempts only the two command patterns on its own line, never a shebang.
+
+The line counting also handles `diff.interHunkContext`, which makes git join nearby zero-context
+hunks with context lines; the doc task-ID check shares the same fix.
 
 There is no string-literal exemption, because `execSync("npm run build")` is also a string literal
 and is exactly what the check exists to stop. There is no commit-wide override either, because it

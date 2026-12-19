@@ -116,3 +116,37 @@ describe("node-shim check during a merge (mt#4949)", () => {
     expect((await runNodeShimCheck(repo)).success).toBe(false);
   });
 });
+
+describe("joined hunks in a merge (mt#4949 R1)", () => {
+  test("a violation after context lines keeps its line number against both parents", async () => {
+    rmSync(repo, { recursive: true, force: true });
+    repo = mkdtempSync(join(tmpdir(), "mt4949-nodeshim-ctx-"));
+    const lines = ["l1", "l2", "l3", "l4", "l5", "l6"];
+    git("init", "-q", "-b", "main");
+    git("config", "diff.interHunkContext", "5");
+    write("src/a.ts", `${lines.join("\n")}\n`);
+    write("conflict.txt", "base\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    write("src/a.ts", `${["l1", "main2", ...lines.slice(2)].join("\n")}\n`);
+    write("conflict.txt", "main side\n");
+    git("commit", "-q", "-am", "main work");
+    git("checkout", "-q", "-b", "task", "HEAD~1");
+    write("conflict.txt", "task side\n");
+    git("commit", "-q", "-am", "task work");
+    try {
+      git("merge", "-q", "main");
+    } catch {
+      // intentional-swallow: the conflict leaves MERGE_HEAD set.
+    }
+    write("conflict.txt", "resolved\n");
+    write("src/a.ts", `${["l1", "main2", "l3", "l4", NEW_LINE, "l6"].join("\n")}\n`);
+    git("add", "conflict.txt", "src/a.ts");
+    // Precondition: against HEAD git joins the two changes with context lines.
+    expect(git("diff", "--cached", "-U0", "--", "src/a.ts")).toContain(" l3");
+
+    const result = await runNodeShimCheck(repo);
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("1 location(s)");
+  });
+});
