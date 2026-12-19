@@ -25,7 +25,12 @@ import {
   resolvePRNumber,
   findPRNumberForBranch,
 } from "./github-pr-operations";
-import type { ReviewListEntry, PrChangedFile, PostedReviewComment } from "./index";
+import type {
+  ReviewListEntry,
+  PrChangedFile,
+  PostedReviewComment,
+  PullRequestHeadSince,
+} from "./index";
 import { applyReviewStateLabel } from "./review-state-labels";
 
 export { DiffAnchorError, type DiffAnchorFailure } from "./diff-anchor-validator";
@@ -714,6 +719,142 @@ export async function getPullRequestHeadSha(
     if (error instanceof MinskyError) throw error;
     handleOctokitError(error, {
       operation: "get pull request head sha",
+      owner: gh.owner,
+      repo: gh.repo,
+      prNumber,
+    });
+    throw error;
+  }
+}
+
+/**
+ * The fields of a repository-activity entry (`GET /repos/{owner}/{repo}/activity`)
+ * that {@link pickHeadPushedAt} reads.
+ */
+export interface RefActivityEntry {
+  /** The sha the ref pointed at after the activity. */
+  after?: string | null;
+  /** ISO-8601 time of the activity, on GitHub's clock. */
+  timestamp?: string | null;
+  /** `push`, `force_push`, `branch_creation`, `branch_deletion`, ... */
+  activity_type?: string | null;
+}
+
+/**
+ * From a ref's activity entries, return the time `headSha` FIRST became what
+ * the ref points at, or `undefined` when no entry records that.
+ *
+ * The earliest matching entry is used because a commit can be the head more
+ * than once (pushed, replaced, force-pushed back). A review written during the
+ * first of those periods is still a review of that commit.
+ *
+ * Pure, so the selection rule is testable without a GitHub call.
+ */
+export function pickHeadPushedAt(
+  activities: readonly RefActivityEntry[],
+  headSha: string
+): string | undefined {
+  const wanted = headSha.trim().toLowerCase();
+  let earliestMs: number | undefined;
+  let earliest: string | undefined;
+  for (const activity of activities) {
+    if (activity.activity_type === "branch_deletion") continue;
+    if (typeof activity.after !== "string" || activity.after.toLowerCase() !== wanted) continue;
+    if (typeof activity.timestamp !== "string") continue;
+    const ms = Date.parse(activity.timestamp);
+    if (Number.isNaN(ms)) continue;
+    if (earliestMs === undefined || ms < earliestMs) {
+      earliestMs = ms;
+      earliest = activity.timestamp;
+    }
+  }
+  return earliest;
+}
+
+/**
+ * Return when `headSha` became the PR's head.
+ *
+ * GitHub moves a review's `commit_id` to a new head whose diff is unchanged (a
+ * merge of the base branch, an empty commit). Seen on PR #3974: a review
+ * submitted nine hours before its head commit existed is listed under that
+ * commit by the reviews list, the single-review read and the issue timeline
+ * alike. No field read there keeps the original commit, so the only evidence
+ * left is time: a review cannot be submitted before the head it reviews was
+ * pushed. This is the GitHub adapter for
+ * `ReviewOperations.getPullRequestHeadSince`.
+ *
+ * Reads the push time from the head ref's activity list, which is on GitHub's
+ * own clock, the same clock as a review's `submitted_at`. When that list cannot
+ * be read or does not hold the push (it only reaches back so far, and a token
+ * may not be allowed to read it), falls back to the commit's committer date.
+ * That date is a lower bound: it catches a review older than the commit, and
+ * misses one submitted between the commit's creation and its push.
+ *
+ * Auth goes through `gh.getToken()`. Read-only.
+ */
+export async function getPullRequestHeadSince(
+  gh: GitHubContext,
+  prIdentifier: string | number,
+  headSha: string
+): Promise<PullRequestHeadSince> {
+  const prNumber = await resolvePRNumber(prIdentifier, gh, async (branch) => {
+    const token = await gh.getToken();
+    const ok = createOctokit(token);
+    return findPRNumberForBranch(branch, gh, ok);
+  });
+
+  try {
+    const token = await gh.getToken();
+    const octokit = createOctokit(token);
+
+    const { data: pr } = await octokit.rest.pulls.get({
+      owner: gh.owner,
+      repo: gh.repo,
+      pull_number: prNumber,
+    });
+
+    // The head ref lives in the head repository, which differs from the base
+    // repository for a pull request opened from a fork.
+    const headRef = pr.head?.ref;
+    const headOwner = pr.head?.repo?.owner?.login;
+    const headRepo = pr.head?.repo?.name;
+    if (headRef && headOwner && headRepo) {
+      try {
+        const { data: activities } = await octokit.rest.repos.listActivities({
+          owner: headOwner,
+          repo: headRepo,
+          ref: `refs/heads/${headRef}`,
+          per_page: 100,
+        });
+        const pushedAt = pickHeadPushedAt(activities, headSha);
+        if (pushedAt !== undefined) {
+          return { at: pushedAt, source: "push" };
+        }
+      } catch (activityError) {
+        log.debug(
+          `GitHub ref activity unavailable for PR #${prNumber} head ref ${headRef}; ` +
+            `falling back to the head commit's committer date. ` +
+            `${getLoggableErrorSummary(activityError)}`
+        );
+      }
+    }
+
+    const { data: commit } = await octokit.rest.repos.getCommit({
+      owner: gh.owner,
+      repo: gh.repo,
+      ref: headSha,
+    });
+    const committedAt = commit.commit?.committer?.date ?? commit.commit?.author?.date;
+    if (!committedAt) {
+      throw new MinskyError(
+        `GitHub returned no committer date for commit ${headSha} on PR #${prNumber} (${gh.owner}/${gh.repo})`
+      );
+    }
+    return { at: committedAt, source: "commit-date" };
+  } catch (error) {
+    if (error instanceof MinskyError) throw error;
+    handleOctokitError(error, {
+      operation: "get pull request head since",
       owner: gh.owner,
       repo: gh.repo,
       prNumber,

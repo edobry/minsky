@@ -174,6 +174,12 @@ export interface SessionPrWaitForReviewParams {
    * one (mt#2586). Set `false` to accept any review regardless of commit (the
    * pre-mt#2586 behavior). Ignored on backends that don't implement
    * `getPullRequestHeadSha` (the wait falls back to the `since` filter).
+   *
+   * A matching commit SHA is necessary, not sufficient. GitHub moves a
+   * review's `commit_id` to a new head whose diff is unchanged (a merge of the
+   * base branch, an empty commit), so an older review can carry the current
+   * head's sha. Where the backend implements `getPullRequestHeadSince`, a
+   * review submitted before the head became the head is skipped too.
    */
   requireCurrentHead?: boolean;
   /**
@@ -456,6 +462,11 @@ export interface AnnotatedReview extends ReviewListEntry {
    *     post-date the `since` filter; `<relation>` is `<` (predates) or `==`
    *     (exact boundary — excluded since mt#2656 made `since` strictly-after).
    *   - `"reviewer-mismatch: reviewerLogin <login> != filter <filter>"` — reviewer filter excluded it.
+   *   - `"stale-head: review commit_id <sha> != HEAD <sha>"` — the review is listed under another commit.
+   *   - `"predates-head: submittedAt <iso> < <iso>, when <sha> became the PR head ..."` — the review
+   *     is listed under the head commit but was submitted before that commit was the head.
+   *   - `"head-since-unresolved: ..."` — the time the head became the head could not be read, so
+   *     no review was matched on this read.
    *
    * `null` is intentionally not possible here — if a review matched, it would
    * have been returned in the `matched: true` payload instead. This field is
@@ -802,7 +813,8 @@ export async function fetchReviewerCheckRunState(
  *
  * Reason format (mt#2043): each non-null return value is a structured tag
  * (`state-pending`, `missing-submittedAt`, `unparseable-submittedAt`,
- * `since`, `reviewer-mismatch`) followed by the relevant evidence.
+ * `since`, `stale-head`, `predates-head`, `reviewer-mismatch`) followed by the
+ * relevant evidence.
  * Agents can string-match on the tag for programmatic dispatch.
  *
  * `since` comparison is strictly-after (mt#2656): a review whose
@@ -815,7 +827,8 @@ export function explainReviewRejection(
   review: ReviewListEntry,
   since: number,
   reviewer: string | undefined,
-  headSha?: string
+  headSha?: string,
+  headSinceMs?: number
 ): string | null {
   // Exclude PENDING — those are draft reviews the reviewer hasn't submitted
   // yet; they don't count as "a review has been posted" for waiter purposes.
@@ -840,6 +853,19 @@ export function explainReviewRejection(
   // headSha means "no HEAD filter" — the fallback path for backends/opt-outs.
   if (headSha !== undefined && review.commitId !== headSha) {
     return `stale-head: review commit_id ${review.commitId ?? "<none>"} != HEAD ${headSha}`;
+  }
+  // A commit_id equal to HEAD is necessary, not sufficient. GitHub moves a
+  // review's commit_id to a new head whose diff is unchanged (a merge of the
+  // base branch, an empty commit): on PR #3974 an APPROVED review submitted
+  // nine hours before its head commit existed was listed under that commit and
+  // passed the check above. A review cannot be submitted before the head it
+  // reviews was the head, so reject on time. Equal timestamps are admitted:
+  // both values have one-second resolution on GitHub.
+  if (headSha !== undefined && headSinceMs !== undefined && submittedMs < headSinceMs) {
+    return (
+      `predates-head: submittedAt ${review.submittedAt} < ${new Date(headSinceMs).toISOString()}, ` +
+      `when ${headSha} became the PR head; the review is listed under that commit but was written before it`
+    );
   }
   if (reviewer !== undefined) {
     // GitHub logins are case-insensitive at the platform level; the
@@ -905,10 +931,11 @@ export function findMatchingReview(
   reviews: ReviewListEntry[],
   since: number,
   reviewer: string | undefined,
-  headSha?: string
+  headSha?: string,
+  headSinceMs?: number
 ): ReviewListEntry | undefined {
   const candidates = reviews.filter(
-    (review) => explainReviewRejection(review, since, reviewer, headSha) === null
+    (review) => explainReviewRejection(review, since, reviewer, headSha, headSinceMs) === null
   );
   if (candidates.length === 0) return undefined;
 
@@ -946,12 +973,13 @@ export function annotateReviewRejections(
   since: number,
   reviewer: string | undefined,
   headSha?: string,
-  suppressedReason?: string
+  suppressedReason?: string,
+  headSinceMs?: number
 ): AnnotatedReview[] {
   return reviews.map((review) => ({
     ...review,
     rejectionReason:
-      explainReviewRejection(review, since, reviewer, headSha) ??
+      explainReviewRejection(review, since, reviewer, headSha, headSinceMs) ??
       suppressedReason ??
       "matched: review satisfies all filter criteria (annotation defensive fallback)",
   }));
@@ -1122,6 +1150,41 @@ export async function sessionPrWaitForReview(
     const getHeadSha =
       params.requireCurrentHead !== false ? backend.review.getPullRequestHeadSha : undefined;
 
+    // When the current head became the head, in epoch ms. Paired with `headSha`
+    // on every read: GitHub moves a review's commit_id to a new head whose diff
+    // is unchanged, so the sha comparison alone admits an older review.
+    // Resolved once per distinct head sha and cached, since the answer for a
+    // given sha does not change. Undefined when there is no head filter, or the
+    // backend cannot say (then the sha comparison stands alone, as before).
+    let headSinceMs: number | undefined;
+    const getHeadSince = getHeadSha ? backend.review.getPullRequestHeadSince : undefined;
+    const headSinceBySha = new Map<string, number>();
+    const refreshHeadSince = async (budgetMs: number): Promise<void> => {
+      // Cleared first so a failed lookup can never leave the PREVIOUS head's
+      // time paired with the new head's sha.
+      headSinceMs = undefined;
+      if (!getHeadSince || headSha === undefined) return;
+      const cached = headSinceBySha.get(headSha);
+      if (cached !== undefined) {
+        headSinceMs = cached;
+        return;
+      }
+      const resolvedFor = headSha;
+      const headSince = await withDeadline(getHeadSince(prNumber, resolvedFor), budgetMs);
+      const parsed = Date.parse(headSince.at);
+      if (Number.isNaN(parsed)) {
+        throw new MinskyError(
+          `Backend returned an unparseable time for when ${resolvedFor} became the head of PR #${prNumber}: "${headSince.at}"`
+        );
+      }
+      headSinceBySha.set(resolvedFor, parsed);
+      headSinceMs = parsed;
+    };
+    // True when a head-since lookup is expected for the current head and has
+    // not produced a value. No review may be matched in that state.
+    const headSinceUnresolved = (): boolean =>
+      getHeadSince !== undefined && headSha !== undefined && headSinceMs === undefined;
+
     const deadline = start + timeoutMs;
     let pollCount = 0;
     // Track the most recent poll's reviews so the timeout payload can
@@ -1165,9 +1228,12 @@ export async function sessionPrWaitForReview(
           since,
           resolvedReviewer,
           headSha,
-          remoteIsServingExpectedHead()
-            ? undefined
-            : `push-not-landed: matching suppressed while remote head ${headSha ?? "<unresolved>"} != expected ${expectedHeadSha}`
+          !remoteIsServingExpectedHead()
+            ? `push-not-landed: matching suppressed while remote head ${headSha ?? "<unresolved>"} != expected ${expectedHeadSha}`
+            : headSinceUnresolved()
+              ? `head-since-unresolved: could not read when ${headSha} became the PR head, so no review was matched on this read`
+              : undefined,
+          headSinceMs
         ),
         sinceUsed: sinceIso,
         ...(expectedHeadSha !== undefined && kind !== null
@@ -1225,6 +1291,7 @@ export async function sessionPrWaitForReview(
             getHeadSha(prNumber),
             Math.max(0, finalCheckDeadline - now())
           );
+          await refreshHeadSince(Math.max(0, finalCheckDeadline - now()));
         }
         const freshReviews = await withDeadline(
           listReviews(prNumber),
@@ -1237,9 +1304,10 @@ export async function sessionPrWaitForReview(
         // so a push that landed inside the closing gap is picked up here — but
         // if the remote STILL has not reached the expected sha, the same
         // superseded-tree reasoning applies and this must not match either.
-        const finalMatch = remoteIsServingExpectedHead()
-          ? findMatchingReview(freshReviews, since, resolvedReviewer, headSha)
-          : null;
+        const finalMatch =
+          remoteIsServingExpectedHead() && !headSinceUnresolved()
+            ? findMatchingReview(freshReviews, since, resolvedReviewer, headSha, headSinceMs)
+            : null;
         if (finalMatch) {
           return {
             matched: true,
@@ -1319,6 +1387,11 @@ export async function sessionPrWaitForReview(
             );
             return await finalizeTimeout();
           }
+
+          // Resolve when this head became the head (cached per sha), so the
+          // match below can reject a review that GitHub lists under the head
+          // but that was submitted before the head existed.
+          await refreshHeadSince(ioDeadlineMs);
         }
 
         const reviews = await withDeadline(listReviews(prNumber), ioDeadlineMs);
@@ -1328,7 +1401,7 @@ export async function sessionPrWaitForReview(
         // `requireCurrentHead` would happily admit, since that commit IS the
         // current head right now. Poll on rather than return it.
         const match = remoteIsServingExpectedHead()
-          ? findMatchingReview(reviews, since, resolvedReviewer, headSha)
+          ? findMatchingReview(reviews, since, resolvedReviewer, headSha, headSinceMs)
           : null;
         if (match) {
           return {
