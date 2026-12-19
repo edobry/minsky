@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
+  DEFAULT_GIT_LIMIT,
   GIT_DIFF_REVISION_PARAMS,
   GIT_LOG_REVISION_PARAMS,
   assertNoOptionLikeRevision,
@@ -9,7 +10,9 @@ import {
   buildGitPathHistoryProbeArgs,
   buildGitSearchArgs,
   findOptionLikeRevision,
+  isGitGrepNoMatch,
   probeGitLogPathHistory,
+  renderGitCount,
 } from "./git";
 import { ValidationError } from "@minsky/domain/errors/index";
 
@@ -437,5 +440,148 @@ describe("probeGitLogPathHistory (mt#4422)", () => {
     );
 
     expect(verdict).toEqual({ checked: false, reason: "probe-unavailable" });
+  });
+});
+
+/**
+ * mt#5440, review round 1. A commit limit is a number on the normal path, but a
+ * caller that reaches a builder without the parameter schema can pass text, and
+ * `String(limit)` put that text into the shell command unquoted.
+ */
+describe("renderGitCount (mt#5440)", () => {
+  const SHELL_PAYLOAD = "5;touch INJECTED";
+
+  test("a positive whole number is rendered as its digits", () => {
+    expect(renderGitCount(7, DEFAULT_GIT_LIMIT)).toBe("7");
+    expect(renderGitCount("12", DEFAULT_GIT_LIMIT)).toBe("12");
+  });
+
+  test("anything else becomes the fallback, so the result is always digits only", () => {
+    const fallback = String(DEFAULT_GIT_LIMIT);
+    const notCounts: unknown[] = [
+      SHELL_PAYLOAD,
+      "$(touch INJECTED)",
+      "--output=INJECTED",
+      "",
+      "abc",
+      0,
+      -3,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      null,
+      undefined,
+      {},
+      ["9"],
+    ];
+
+    for (const value of notCounts) {
+      const rendered = renderGitCount(value, DEFAULT_GIT_LIMIT);
+      expect(rendered).toBe(fallback);
+      expect(rendered).toMatch(/^[0-9]+$/);
+    }
+  });
+
+  test("git.search commits and diff: a text limit never reaches the command", () => {
+    for (const type of ["commits", "diff"] as const) {
+      const cmd = buildGitSearchArgs({
+        repo: "/tmp/work",
+        pattern: "foo",
+        type,
+        limit: SHELL_PAYLOAD as unknown as number,
+      }).join(" ");
+
+      expect(cmd).toContain(`-n ${DEFAULT_GIT_LIMIT} `);
+      expect(cmd).not.toContain("INJECTED");
+    }
+  });
+
+  test("git.log: a text limit never reaches the command", () => {
+    const cmd = buildGitLogArgs({
+      repo: "/tmp/work",
+      limit: SHELL_PAYLOAD as unknown as number,
+    }).join(" ");
+
+    expect(cmd).toContain(`-n ${DEFAULT_GIT_LIMIT}`);
+    expect(cmd).not.toContain("INJECTED");
+  });
+
+  test("a numeric limit is still honored", () => {
+    expect(
+      buildGitSearchArgs({ repo: "/tmp/work", pattern: "foo", type: "commits", limit: 3 }).join(" ")
+    ).toContain("-n 3 ");
+    expect(buildGitLogArgs({ repo: "/tmp/work", limit: 3 }).join(" ")).toContain("-n 3");
+  });
+});
+
+/**
+ * mt#5440, review round 1. The three builders this task added take the
+ * repository as a required input and read no ambient state: the same input
+ * gives the same output whatever the process working directory is.
+ */
+describe("git builders do not read the working directory (mt#5440)", () => {
+  test("the repository in the command is the one passed in", () => {
+    const commands = [
+      buildGitSearchArgs({ repo: "/tmp/work", pattern: "foo" }).join(" "),
+      buildGitDiffArgs({ repo: "/tmp/work", from: "main" }).join(" "),
+      buildGitBlameArgs({ repo: "/tmp/work", path: "src/a.ts" }).join(" "),
+    ];
+
+    for (const cmd of commands) expect(cmd).toStartWith("git -C '/tmp/work' ");
+  });
+
+  // The type makes `repo` required. A caller that defeats the type gets an
+  // error, where the builders used to substitute the process working directory.
+  test("a missing repo is an error, not a silent fall back to the working directory", () => {
+    const builds = [
+      () => buildGitSearchArgs({ pattern: "foo" } as never),
+      () => buildGitDiffArgs({} as never),
+      () => buildGitBlameArgs({ path: "src/a.ts" } as never),
+    ];
+
+    for (const build of builds) expect(build).toThrow();
+  });
+});
+
+/**
+ * mt#5440, review round 1. `git grep` exits 1 when nothing matched. The handler
+ * used to look for the text "exit code 1" in the error message, which the exec
+ * layer does not write, so a content search with no match came back as a
+ * failure instead of an empty success.
+ */
+describe("isGitGrepNoMatch (mt#5440)", () => {
+  /** An error shaped like the one execAsync rejects with: a numeric `code`. */
+  function execError(code: number | string | null): Error {
+    return Object.assign(new Error("Command failed: git grep"), { code });
+  }
+
+  test("exit status 1 on a content search is a no-match", () => {
+    expect(isGitGrepNoMatch(execError(1), "content")).toBe(true);
+    expect(isGitGrepNoMatch(execError(1), undefined)).toBe(true);
+  });
+
+  test("exit status 1 on a commits or diff search is a real failure", () => {
+    expect(isGitGrepNoMatch(execError(1), "commits")).toBe(false);
+    expect(isGitGrepNoMatch(execError(1), "diff")).toBe(false);
+  });
+
+  test("any other exit status is a real failure", () => {
+    expect(isGitGrepNoMatch(execError(2), "content")).toBe(false);
+    expect(isGitGrepNoMatch(execError(128), "content")).toBe(false);
+    expect(isGitGrepNoMatch(execError(null), "content")).toBe(false);
+  });
+
+  test("a string code is a Node error identifier, not an exit status", () => {
+    expect(isGitGrepNoMatch(execError("1"), "content")).toBe(false);
+    expect(isGitGrepNoMatch(execError("ENOENT"), "content")).toBe(false);
+  });
+
+  test("the old text match is gone: an error that only SAYS exit code 1 is a failure", () => {
+    expect(isGitGrepNoMatch(new Error("exit code 1"), "content")).toBe(false);
+  });
+
+  test("a non-error value is a failure", () => {
+    expect(isGitGrepNoMatch(null, "content")).toBe(false);
+    expect(isGitGrepNoMatch("exit code 1", "content")).toBe(false);
   });
 });

@@ -289,7 +289,9 @@ export function buildGitLogArgs(params: {
   ref?: string;
 }): string[] {
   const repoPath = params.repo || process.cwd();
-  const limit = params.limit ?? 20;
+  // mt#5440: digits only, so a non-numeric limit that skipped the schema cannot
+  // put caller text into the shell command. See renderGitCount.
+  const limit = renderGitCount(params.limit, DEFAULT_GIT_LIMIT);
   const format = params.format ?? "oneline";
 
   const args: string[] = ["git", "-C", safeShellQuote(repoPath), "log"];
@@ -302,7 +304,7 @@ export function buildGitLogArgs(params: {
   }
 
   // Limit
-  args.push(`-n`, String(limit));
+  args.push(`-n`, limit);
 
   // Optional filters
   if (params.author) {
@@ -660,6 +662,70 @@ export function assertNoOptionLikeRevision(
   }
 }
 
+/** How many commits `git.log` and `git.search` return when no limit is given. */
+export const DEFAULT_GIT_LIMIT = 20;
+
+/**
+ * Render a count (a commit limit) for the command line as DIGITS ONLY.
+ *
+ * The parameter schema makes this a number on the normal path. A caller that
+ * reaches a builder or `execute` without the schema can pass anything, and
+ * `String(value)` would then put caller text into the shell command unquoted.
+ * Only a positive whole number, or a string made of digits alone, is accepted.
+ * Anything else becomes the fallback, so the result can only ever be a run of
+ * digits and needs no quoting.
+ *
+ * Pure and exported so that is asserted directly (mt#5440).
+ */
+export function renderGitCount(value: unknown, fallback: number): string {
+  let numeric: number | undefined;
+  if (typeof value === "number") {
+    numeric = value;
+  } else if (typeof value === "string" && /^[0-9]+$/.test(value)) {
+    numeric = Number(value);
+  }
+  return numeric !== undefined && Number.isSafeInteger(numeric) && numeric > 0
+    ? String(numeric)
+    : String(fallback);
+}
+
+/**
+ * True when a failed `git grep` means "no match", which `git.search` reports as
+ * an empty success instead of an error.
+ *
+ * `git grep` exits 1 when nothing matched, and `execAsync` rejects with that
+ * status as a numeric `code`. Only the `content` search runs `git grep`; the
+ * `commits` and `diff` searches run `git log`, which exits 0 with no output
+ * when nothing matched, so an exit status of 1 there is a real failure.
+ *
+ * This replaces a check for the text "exit code 1" in the error message. The
+ * exec layer never writes that text, so a content search with no match was
+ * reported as a failure.
+ *
+ * Pure and exported so it is asserted without running git (mt#5440).
+ */
+export function isGitGrepNoMatch(
+  error: unknown,
+  searchType: "content" | "commits" | "diff" | undefined
+): boolean {
+  if ((searchType ?? "content") !== "content") return false;
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code: unknown }).code === 1
+  );
+}
+
+/**
+ * The repository a git read command runs in: the caller's `repo`, or the
+ * process working directory. Resolved by the HANDLERS and passed in, so the
+ * argument builders stay pure (same input, same output).
+ */
+function resolveGitRepoPath(repo: unknown): string {
+  return typeof repo === "string" && repo.length > 0 ? repo : process.cwd();
+}
+
 /**
  * Build the command for `git.search` (mt#5440). Every caller-controlled value
  * is wrapped with `safeShellQuote` unconditionally, in the same way as
@@ -673,7 +739,8 @@ export function assertNoOptionLikeRevision(
  * Pure and exported so the quoting is asserted without running git.
  */
 export function buildGitSearchArgs(params: {
-  repo?: string;
+  /** The repository to search. Required: the builder reads no ambient state. */
+  repo: string;
   pattern: string;
   type?: "content" | "commits" | "diff";
   path?: string;
@@ -681,13 +748,12 @@ export function buildGitSearchArgs(params: {
   limit?: number;
   ignoreCase?: boolean;
 }): string[] {
-  const repoPath = params.repo || process.cwd();
   const type = params.type ?? "content";
-  const limit = params.limit ?? 20;
+  const limit = renderGitCount(params.limit, DEFAULT_GIT_LIMIT);
   const ignoreCase = params.ignoreCase ?? false;
   const pattern = safeShellQuote(params.pattern);
 
-  const args: string[] = ["git", "-C", safeShellQuote(repoPath)];
+  const args: string[] = ["git", "-C", safeShellQuote(params.repo)];
 
   if (type === "content") {
     args.push("grep");
@@ -695,12 +761,12 @@ export function buildGitSearchArgs(params: {
     args.push("-n", "-e", pattern);
   } else if (type === "commits") {
     // Pickaxe search: find commits that added/removed the pattern
-    args.push("log", "-n", String(limit), "--oneline");
+    args.push("log", "-n", limit, "--oneline");
     if (ignoreCase) args.push("-i");
     args.push(`-S${pattern}`);
   } else {
     // type === "diff": search in diffs
-    args.push("log", "-n", String(limit), "--oneline", "-p");
+    args.push("log", "-n", limit, "--oneline", "-p");
     if (ignoreCase) args.push("-i");
     args.push(`-G${pattern}`);
   }
@@ -717,16 +783,15 @@ export function buildGitSearchArgs(params: {
  * metacharacter in either end cannot split it.
  */
 export function buildGitDiffArgs(params: {
-  repo?: string;
+  /** The repository to diff. Required: the builder reads no ambient state. */
+  repo: string;
   from?: string;
   to?: string;
   path?: string;
   stat?: boolean;
   nameOnly?: boolean;
 }): string[] {
-  const repoPath = params.repo || process.cwd();
-
-  const args: string[] = ["git", "-C", safeShellQuote(repoPath), "diff"];
+  const args: string[] = ["git", "-C", safeShellQuote(params.repo), "diff"];
 
   // Output format flags
   if (params.stat) {
@@ -756,15 +821,14 @@ export function buildGitDiffArgs(params: {
  * {@link buildGitSearchArgs}.
  */
 export function buildGitBlameArgs(params: {
-  repo?: string;
+  /** The repository to blame in. Required: the builder reads no ambient state. */
+  repo: string;
   path: string;
   ref?: string;
   startLine?: number;
   endLine?: number;
 }): string[] {
-  const repoPath = params.repo || process.cwd();
-
-  const args: string[] = ["git", "-C", safeShellQuote(repoPath), "blame"];
+  const args: string[] = ["git", "-C", safeShellQuote(params.repo), "blame"];
 
   // Line range. Number() keeps a non-numeric value that slipped past the schema
   // from reaching the shell as text: it becomes NaN, which git rejects.
@@ -1423,7 +1487,10 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       }
 
       try {
-        const command = buildGitSearchArgs(params).join(" ");
+        const command = buildGitSearchArgs({
+          ...params,
+          repo: resolveGitRepoPath(params.repo),
+        }).join(" ");
 
         const { stdout } = await execAsync(command);
         return {
@@ -1431,8 +1498,8 @@ export function registerGitCommands(container?: AppContainerInterface): void {
           output: stdout.trim(),
         };
       } catch (error) {
-        // git grep exits with code 1 when no matches found — treat as success with empty output
-        if (error instanceof Error && error.message.includes("exit code 1")) {
+        // git grep exits 1 when nothing matched: an empty success, not an error.
+        if (isGitGrepNoMatch(error, params.type)) {
           return { success: true, output: "" };
         }
         return {
@@ -1462,7 +1529,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
         return { success: false, error: optionLikeRevisionMessage(optionLike) };
       }
 
-      const args = buildGitDiffArgs(params);
+      const args = buildGitDiffArgs({ ...params, repo: resolveGitRepoPath(params.repo) });
 
       try {
         const { stdout } = await execAsync(args.join(" "));
@@ -1498,7 +1565,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
         return { success: false, error: optionLikeRevisionMessage(optionLike) };
       }
 
-      const args = buildGitBlameArgs(params);
+      const args = buildGitBlameArgs({ ...params, repo: resolveGitRepoPath(params.repo) });
 
       try {
         const { stdout } = await execAsync(args.join(" "));
