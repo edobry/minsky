@@ -305,6 +305,10 @@ def run(lock_wait_s: float = 0) -> dict:
         sockdir = Path(tempfile.mkdtemp(prefix='mt5488-', dir='/tmp')).resolve()
         proxy = ReadOnlyDocker(sockdir/'docker.sock', upstream)
         try:
+            dv = subprocess.run(['docker', '-H', f'unix://{proxy.path}', 'version', '--format',
+                                 '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'], capture_output=True,
+                                text=True, timeout=30, env={'PATH': os.environ['PATH']})
+            report['docker_version'] = dv.stdout.strip() or None
             before = labelled_containers(proxy.path)
             report['preexisting_opensandbox_containers'] = before
             if before:

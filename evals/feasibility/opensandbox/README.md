@@ -52,7 +52,7 @@ shadow the Homebrew one, so `PATH` entries under `node_modules` are skipped. `uv
 
 ## Timings and resource use
 
-The whole run took 16.6s wall time and peaked at 311 MB resident (2026-12-19). The table breaks that down by section.
+The whole run took 17.1s wall time and peaked at 310 MB resident (2026-12-19). The table breaks that down by section.
 
 | Section | Seconds | Where the time goes |
 | --- | --- | --- |
@@ -230,6 +230,11 @@ things:
   proxy in front of it. The proxy forwards GET and HEAD and answers every other method with 403, so the server
   cannot create, start, stop or remove anything even if a request under test were accepted. The container
   count before and after goes through the same proxy, so both checks see the daemon the server sees.
+- The Docker daemon version is read inside this step, through the proxy; with `--skip-server` Docker is not
+  contacted at all.
+- The probe validates its own trial results (coverage of both providers and both layouts, fail-then-pass,
+  fresh-copy rewards, tamper and canary controls, cleanup, and the Codex feature reading) before writing a
+  recommendation. On any failure the verdict is `withheld` and the command exits 1.
 - It refuses to start if any container already carries `opensandbox.io/id`, because the server's startup
   routine would adopt and expire such containers. It fails the run if the proxy refused any mutation, if the
   count changed, or if the server was not reaped.

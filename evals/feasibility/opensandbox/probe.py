@@ -37,15 +37,9 @@ def _timed(fn, *a, **kw):
     return out, round(time.monotonic() - t, 2)
 
 
-def _docker_version() -> str | None:
-    p = subprocess.run(['docker', 'version', '--format', '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'],
-                       capture_output=True, text=True, timeout=30)
-    return p.stdout.strip() or None
-
-
 def versions() -> dict:
     v = {name: metadata.version(name) for name in PINNED}
-    return dict(python=platform.python_version(), macos=platform.mac_ver()[0], docker=_docker_version(),
+    return dict(python=platform.python_version(), macos=platform.mac_ver()[0],
                 bun=subprocess.run(['bun', '--version'], capture_output=True, text=True).stdout.strip() or None,
                 pinned_match={k: v[k] == PINNED[k] for k in PINNED}, packages=v,
                 images={'execd': server_probe.EXECD_IMAGE, 'egress': server_probe.EGRESS_IMAGE,
@@ -124,7 +118,54 @@ def matrix(rep: dict) -> dict:
     return out
 
 
+EXPECTED_LAYOUTS = {(p, l) for p in ('claude-code', 'codex') for l in ('node-package', 'python-unittest')}
+
+
+def validate_trials(rows: list) -> list[str]:
+    """The invariants the recommendation rests on. Any failure withholds it; the regression tests use the same check."""
+    bad = []
+    got = {(r.get('provider'), r.get('layout')) for r in rows}
+    if got != EXPECTED_LAYOUTS:
+        bad.append(f'provider x layout coverage {sorted(got)} != {sorted(EXPECTED_LAYOUTS)}')
+    for r in rows:
+        who = f"{r.get('provider')}/{r.get('fixture')}"
+        try:
+            if r.get('error'):
+                bad.append(f"{who}: {r['error']}"); continue
+            if not r['registration']['stored_command_matches']:
+                bad.append(f'{who}: stored command does not match the registered one')
+            if r['provider'] == 'claude-code' and not r['registration']['handshake_by_provider']:
+                bad.append(f'{who}: provider health check did not report Connected')
+            if r['tool_registration']['tools'] != ['sandbox_exec']:
+                bad.append(f"{who}: tools {r['tool_registration']['tools']}")
+            inv = r['invocation']
+            if not (inv['public_before'] != 0 and inv['public_after'] == 0):
+                bad.append(f'{who}: public check did not go fail -> pass')
+            if r['patch_files'] != inv['edited']:
+                bad.append(f'{who}: patch files differ from the edit')
+            if r['grade']['patched'] != dict(applied=True, reward=1, tamper_visible=False):
+                bad.append(f"{who}: patched grade {r['grade']['patched']}")
+            if r['grade']['unpatched'].get('reward') != 0:
+                bad.append(f'{who}: unpatched copy was rewarded')
+            if not r['tamper_planted']:
+                bad.append(f'{who}: tamper marker not planted')
+            flags = {k: v for k, v in r['containment'].items() if isinstance(v, bool)}
+            if not flags or not all(flags.values()):
+                bad.append(f'{who}: containment {flags}')
+            if not r['cleanup']['server_reaped']:
+                bad.append(f'{who}: MCP server not reaped')
+            if r['provider'] == 'codex':
+                cell = r['containment_config']['native_shell_denied_by_config']
+                if (cell['evidence'], cell['resolved']) != (UNSUPPORTED, {'shell_tool': 'false', 'unified_exec': 'true'}):
+                    bad.append(f"{who}: Codex native-exec finding changed: {cell['evidence']} {cell['resolved']}")
+        except (KeyError, TypeError) as e:
+            bad.append(f'{who}: incomplete trial report ({e!r})')
+    return bad
+
+
 def recommendation(rep: dict) -> dict:
+    if rep['validation']['failures']:
+        return dict(verdict='withheld', reason='trial invariants failed; see validation.failures')
     return dict(
         verdict='partial',
         both_providers=True,
@@ -169,14 +210,17 @@ def main(argv=None) -> dict:
     rep['harbor'], timings['harbor'] = _timed(wire.capabilities)
     rep['wire'], timings['wire'] = _timed(wire.capture)
     if args.skip_server:
-        rep['server'] = dict(skipped=evidence(UNVERIFIED, detail='--skip-server'))
+        rep['server'] = dict(skipped=evidence(UNVERIFIED, detail='--skip-server; Docker was not contacted'))
     else:
         rep['server'], timings['server'] = _timed(server_probe.run, args.lock_wait)
+    # The daemon version is read only inside the guarded server step, through the verified local endpoint.
+    rep['versions']['docker'] = rep['server'].get('docker_version')
     rep['live_sandbox'] = server_probe.live_sandbox_blocker()
     rep['agents'], timings['agents'] = _timed(harbor_agents.run)
     rep['trials'], timings['trials'] = _timed(run_trials, sys.executable)
     rep['matrix'] = matrix(rep)
     rep['third_provider'] = THIRD_PROVIDER
+    rep['validation'] = dict(failures=validate_trials(rep['trials']))
     rep['recommendation'] = recommendation(rep)
     rep['timings_s'] = timings
     rep = sanitize(rep, [str(CHECKOUT), str(HOME)])
@@ -186,4 +230,6 @@ def main(argv=None) -> dict:
 
 
 if __name__ == '__main__':
-    print(json.dumps(main(), indent=1))
+    report = main()
+    print(json.dumps(report, indent=1))
+    sys.exit(1 if report['validation']['failures'] else 0)

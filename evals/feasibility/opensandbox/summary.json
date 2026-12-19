@@ -2,11 +2,10 @@
  "task": "mt#5488",
  "date": "2026-12-19",
  "command": "uv run --locked --project feasibility/opensandbox python -m feasibility.opensandbox.probe",
- "disk_free_gib": 219.3,
+ "disk_free_gib": 219.5,
  "versions": {
   "python": "3.13.18",
   "macos": "27.3",
-  "docker": "29.10.2 linux/arm64",
   "bun": "1.4.2",
   "pinned_match": {
    "harbor": true,
@@ -32,7 +31,8 @@
    "version": "codex-cli 0.179.0",
    "rc": 0,
    "path": "/opt/homebrew/bin/codex"
-  }
+  },
+  "docker": "29.10.2 linux/arm64"
  },
  "harbor": {
   "prebuilt_image": {
@@ -107,7 +107,7 @@
   "server": "simulated",
   "outcome": "SandboxApiException",
   "create_attempts": 3,
-  "seconds_until_give_up": 3.54,
+  "seconds_until_give_up": 3.55,
   "api_key_sent": true,
   "provider_key_in_env_plaintext": true,
   "timeout_s": 86400,
@@ -143,8 +143,9 @@
    "opensandbox": "1.3.1",
    "opensandbox-server": "1.3.1"
   },
+  "docker_version": "29.10.2 linux/arm64",
   "preexisting_opensandbox_containers": 0,
-  "startup_seconds": 1.09,
+  "startup_seconds": 1.1,
   "refusals": {
    "unauthenticated_list": {
     "evidence": "measured",
@@ -160,8 +161,8 @@
     "evidence": "measured",
     "refused": true,
     "error": "SandboxApiException",
-    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=9ed433d5a8b04558909b261e83261282",
-    "seconds": 3.03,
+    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=a543cd20d6884488b06dcac6335b3df9",
+    "seconds": 3.05,
     "detail": "Harbor sends timeout=86400 (its sandbox_timeout default); this server's max is 3600s"
    },
    "secure_access_on_docker": {
@@ -202,7 +203,7 @@
   "opensandbox_containers_after": 0,
   "docker_calls": {
    "evidence": "measured",
-   "forwarded_reads": 43,
+   "forwarded_reads": 48,
    "refused_mutations": []
   },
   "no_containers_created": true
@@ -264,7 +265,7 @@
     "cli_list_rc": 0,
     "stored_command_matches": true,
     "handshake_by_provider": true,
-    "seconds": 0.3
+    "seconds": 0.34
    },
    "containment_config": {
     "native_shell_denied_by_config": {
@@ -346,7 +347,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.35
+   "seconds": 1.51
   },
   {
    "provider": "claude-code",
@@ -357,7 +358,7 @@
     "cli_list_rc": 0,
     "stored_command_matches": true,
     "handshake_by_provider": true,
-    "seconds": 0.34
+    "seconds": 0.35
    },
    "containment_config": {
     "native_shell_denied_by_config": {
@@ -442,7 +443,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.68
+   "seconds": 1.73
   },
   {
    "provider": "codex",
@@ -541,7 +542,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.25
+   "seconds": 1.18
   },
   {
    "provider": "codex",
@@ -643,7 +644,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.42
+   "seconds": 1.44
   }
  ],
  "matrix": {
@@ -731,7 +732,7 @@
      "cli_list_rc": 0,
      "stored_command_matches": true,
      "handshake_by_provider": true,
-     "seconds": 0.3
+     "seconds": 0.34
     },
     "tool_registration": {
      "evidence": "measured",
@@ -857,6 +858,9 @@
   "contain(home): remove or deny the provider's native shell, and report whether the CLI honours it",
   "nothing else: exec_mcp, ExecBridge, fixtures, patch extraction and fresh grading are shared"
  ],
+ "validation": {
+  "failures": []
+ },
  "recommendation": {
   "verdict": "partial",
   "both_providers": true,
@@ -875,11 +879,11 @@
   ]
  },
  "timings_s": {
-  "versions": 0.08,
-  "harbor": 0.16,
-  "wire": 3.54,
-  "server": 4.94,
-  "agents": 1.29,
-  "trials": 5.82
+  "versions": 0.06,
+  "harbor": 0.19,
+  "wire": 3.56,
+  "server": 5.03,
+  "agents": 1.39,
+  "trials": 5.95
  }
 }

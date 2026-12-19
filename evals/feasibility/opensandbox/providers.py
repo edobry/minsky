@@ -101,9 +101,12 @@ class Codex:
         got = _cli(work, home, [resolve(self.binary), 'features', 'list'])
         table = {line.split()[0]: line.split()[-1] for line in got['out'].splitlines() if len(line.split()) >= 3}
         resolved = {f: table.get(f) for f in self.NATIVE_EXEC_FEATURES}
-        still_on = sorted(f for f, v in resolved.items() if v != 'false')
+        still_on = sorted(f for f, v in resolved.items() if v == 'true')
+        unread = sorted(f for f, v in resolved.items() if v not in ('true', 'false'))
         if got['rc'] != 0:
             status, detail = UNVERIFIED, 'codex features list failed'
+        elif unread:
+            status, detail = UNVERIFIED, f'{unread} missing or unparseable in `codex features list`'
         elif still_on:
             # Measured refusal: the setting is accepted but the CLI resolves the feature on regardless.
             # By hand on codex-cli 0.179.0 the same holds for `-c features.unified_exec=false`, the global

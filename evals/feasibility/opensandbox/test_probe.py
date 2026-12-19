@@ -192,6 +192,26 @@ def _unix_request(path, method):
     return r.status, data
 
 
+class ReportGate(unittest.TestCase):
+    def test_failed_trial_withholds_the_recommendation(self):
+        rows = [dict(provider='codex', fixture='x', layout='python-unittest', error='boom')]
+        failures = probe.validate_trials(rows)
+        self.assertTrue(any('boom' in f for f in failures))
+        self.assertTrue(any('coverage' in f for f in failures))
+        rec = probe.recommendation(dict(validation=dict(failures=failures)))
+        self.assertEqual(rec['verdict'], 'withheld')
+
+    def test_missing_codex_feature_row_is_unverified(self):
+        listing = 'shell_tool  stable  false\n'  # unified_exec row absent
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(providers, '_cli', return_value=dict(rc=0, out=listing)), \
+                mock.patch.object(providers, 'resolve', return_value='/bin/true'):
+            home = Path(td)/'home'; (home/'.codex').mkdir(parents=True)
+            (home/'.codex'/'config.toml').write_text('')
+            cell = providers.Codex().contain(Path(td), home)['native_shell_denied_by_config']
+        self.assertEqual((cell['evidence'], cell['still_on']), ('unverified', []))
+
+
 class ReadOnlyDockerProxy(unittest.TestCase):
     def test_reads_forwarded_mutations_refused(self):
         d = Path(tempfile.mkdtemp(prefix='mt5488t-', dir='/tmp'))
@@ -240,6 +260,9 @@ class CommonContract(unittest.TestCase):
         claude = [r for r in self.rows if r['provider'] == 'claude-code']
         self.assertTrue(all(r['registration']['handshake_by_provider'] for r in claude))
 
+    def test_report_validation_passes(self):
+        self.assertEqual(probe.validate_trials(self.rows), [])
+
     def test_fail_then_pass_and_fresh_grade(self):
         for r in self.rows:
             self.assertEqual((r['invocation']['public_before'] != 0, r['invocation']['public_after']), (True, 0))
@@ -260,7 +283,7 @@ class CommonContract(unittest.TestCase):
         codex = [r for r in self.rows if r['provider'] == 'codex']
         for r in codex:
             cell = r['containment_config']['native_shell_denied_by_config']
-            self.assertEqual(cell['resolved']['shell_tool'], 'false')
+            self.assertEqual(cell['resolved'], {'shell_tool': 'false', 'unified_exec': 'true'})
             # If a future Codex honours unified_exec=false this flips to measured: update the finding.
             self.assertEqual((cell['evidence'], cell['still_on']), ('unsupported', ['unified_exec']))
 
