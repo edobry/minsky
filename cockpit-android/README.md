@@ -130,6 +130,22 @@ When the phone is off the tailnet, the link opens a tab showing the origin that 
 Cockpit has no public address, so there is nothing to fall back to. Reconnect Tailscale and tap
 the link again.
 
+## System bars and splash
+
+The status bar, the navigation (gesture) bar and the launch splash use the Cockpit's dark page
+background, `#020202` (`oklch(0.078 0 0)`, the `.dark` `--background` token in
+`src/cockpit/web/index.css`). It is one resource, `cockpit_background` in
+`app/src/main/res/values/colors.xml`; change it there if the Cockpit's background changes.
+
+The colours are set as `meta-data` on `CockpitLauncherActivity`. Left unset, android-browser-helper
+paints every bar white, which is what version 0.1.0 shipped with. The splash shows the Minsky mark
+(`res/drawable/splash_mark.xml`, the same path as `assets/icon/minsky-icon.svg`) until the
+Cockpit's first paint. The library hands the image to Chrome through a non-exported `FileProvider`
+that shares only `files/twa_splash/`.
+
+These are app resources, so changing them means building a new APK. Raise `versionCode` in
+`app/build.gradle.kts` and sign it with the same key so it installs over the old one.
+
 ## Changing where the Cockpit lives
 
 `minsky://` links name an entity, never a host, so links already in tasks, chats and notes keep
