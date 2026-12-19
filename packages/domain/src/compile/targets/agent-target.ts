@@ -25,7 +25,6 @@ import realFs from "fs/promises";
 import { agentDefinitionSchema } from "../../definitions/schemas";
 import type { AgentDefinition } from "../../definitions/types";
 import { createSkipRecorder } from "./skip-recorder";
-import { GENERATION_BANNER_PATTERNS } from "../../rules/compile/banner-constants";
 import type { DynamicImportFn } from "../shared-seams";
 import type {
   MinskyCompileTarget,
@@ -135,6 +134,12 @@ export interface AgentTargetConfig {
    * contents.
    */
   unsupportedReason?(agent: AgentDefinition): string | null;
+  /**
+   * True when `content` is exactly what this target writes for `agent` — its
+   * own header, at its own position. Consulted only before deleting a withheld
+   * agent's leftover file; without it, nothing is ever deleted.
+   */
+  isOwnOutput?(content: string, agent: AgentDefinition): boolean;
 }
 
 /**
@@ -142,28 +147,39 @@ export interface AgentTargetConfig {
  *
  * Withholding only skips the WRITE, so without this an agent that gains a
  * restriction after its profile was generated keeps the old, unrestricted
- * profile on disk, where the harness still loads it. A file counts as ours only
- * if it carries a generation banner — the same test the generated-file guard
- * uses — so a hand-authored file at that path is left alone. If a generated
- * file cannot be removed, the compile fails naming it rather than reporting a
- * clean run over a live stale profile.
+ * profile on disk, where the harness still loads it.
+ *
+ * Deleting is destructive, so ownership is decided by the target's OWN exact
+ * header (`isOwnOutput`), not by the generated-file guard's loose patterns: one
+ * of those matches ordinary prose like "do not edit this", which a hand-written
+ * prompt can contain. A target that supplies no ownership test never deletes.
+ *
+ * Only a missing file counts as "nothing to retire". Any other read failure is
+ * re-thrown naming the path, because reporting a clean skip over a profile whose
+ * ownership was never checked is the failure this function exists to prevent.
+ * Likewise, a generated file that cannot be removed fails the compile.
  *
  * Returns a suffix for the skip reason describing what happened.
  */
 async function retireWithheldOutput(
   fs: MinskyCompileFsDeps,
   path: string,
-  dryRun: boolean
+  dryRun: boolean,
+  isOwnOutput: ((content: string) => boolean) | undefined
 ): Promise<string> {
   let existing: string;
   try {
     existing = String(await fs.readFile(path, "utf-8"));
-  } catch {
-    // intentional-swallow: no file at the output path means nothing to retire.
-    return "";
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "ENOENT") return "";
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `could not read ${path} to check whether it is a previously generated profile ` +
+        `for a withheld agent: ${reason}`
+    );
   }
-  if (!GENERATION_BANNER_PATTERNS.some(({ re }) => re.test(existing))) {
-    return `; left ${path} in place (no generation banner, so not generated output)`;
+  if (!isOwnOutput?.(existing)) {
+    return `; left ${path} in place (not this target's generated output)`;
   }
   if (dryRun) return `; would remove previously generated ${path}`;
   if (!fs.unlink) {
@@ -281,7 +297,10 @@ export function makeAgentTarget(
           const removal = await retireWithheldOutput(
             fs,
             outputPath(workspacePath, agent.name),
-            options.dryRun === true
+            options.dryRun === true,
+            config.isOwnOutput
+              ? (content) => config.isOwnOutput?.(content, agent) ?? false
+              : undefined
           );
           recordSkip(`${label} withholding "${dirName}": ${unsupported}${removal}`);
           definitionsSkipped.push(dirName);

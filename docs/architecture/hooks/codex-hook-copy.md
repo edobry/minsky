@@ -41,10 +41,13 @@ and `definitionsSkipped`, and the withheld files are not expected outputs, so `c
 not report them missing. Today that withholds `auditor`, `fixture` and `reviewer`.
 
 Withholding also retires a profile left by an earlier compile, so an agent that gains an allowlist
-does not keep its old, unrestricted profile loadable. The file is removed only if it carries a
-generation banner; a hand-authored file at that path is left in place and the skip reason says so.
-A dry run reports the removal without doing it. If a generated profile cannot be removed, the
-compile fails and names the file.
+does not keep its old, unrestricted profile loadable. The file is removed only if its first two
+lines are exactly the header this target writes for that agent: the generation banner, then
+`# Source: .minsky/agents/<name>/agent.ts`. Marker-like wording elsewhere in a hand-written profile
+never qualifies it, and a file that is not this target's output is left in place, which the skip
+reason records. A dry run reports the removal without doing it. A missing file needs no action. Any
+other read failure, or a generated profile that cannot be removed, fails the compile and names the
+file.
 
 ## Escaping in the generated TOML
 

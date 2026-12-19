@@ -195,6 +195,20 @@ export function codexUnsupportedReason(agent: AgentDefinition): string | null {
   return null;
 }
 
+/**
+ * True when `content` opens with exactly the two header lines `buildAgentToml`
+ * writes for `agent`: the shared banner, then this agent's source path. Both
+ * must be the file's first two lines, so marker-like prose elsewhere in a
+ * hand-written profile can never make it look generated.
+ */
+export function isCodexAgentProfile(content: string, agent: AgentDefinition): boolean {
+  const [first, second] = content.split("\n", 2);
+  return (
+    first === COMPILE_GENERATED_BANNER &&
+    second === `# Source: .minsky/agents/${agent.name}/agent.ts`
+  );
+}
+
 /** Build the codex-agents target, injecting a dynamic-import function for tests. */
 function makeCodexAgentsTarget(
   dynamicImport: DynamicImportFn = realDynamicImport
@@ -212,6 +226,7 @@ function makeCodexAgentsTarget(
       sharedOutputDirectory: false,
       buildContent: buildAgentToml,
       unsupportedReason: codexUnsupportedReason,
+      isOwnOutput: isCodexAgentProfile,
     },
     dynamicImport
   );

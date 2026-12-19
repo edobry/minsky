@@ -19,15 +19,10 @@
  * It emits hook SOURCES only. It does not emit `.codex/hooks.json` — the
  * manifest that says which hook runs on which event with which matcher. That is
  * **mt#4431**, split out because it carries a design question this copy does
- * not:
- *
- * Codex's `PreToolUse` intercepts **Bash only**; `apply_patch`, Edit/Write/Read,
- * web fetch and **MCP tool calls do not fire it**. Measured against the
- * hand-made manifest, **12 of its 13 `PreToolUse` matcher entries cannot fire**
- * — including the entire merge-gate chain, which hangs off
- * `mcp__minsky__session_pr_merge`. Emitting that corpus verbatim would produce a
- * manifest that reads as current and enforces almost nothing, which is worse
- * than the fossil because the fossil at least looks stale.
+ * not: which Codex events reach which tools, verified against Codex's own
+ * current documentation before any guard is claimed to run there. (An earlier
+ * version of this comment stated that contract from memory; mt#4497 found it
+ * stale, so it is not restated here.)
  *
  * So a fresh `.codex/hooks/**` is necessary and not sufficient: the scripts are
  * current, and what invokes them is mt#4431's question. Do not read this
