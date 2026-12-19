@@ -99,6 +99,10 @@ def portable(x,events,trial=None,shell=False):
    if x[a:b]==q:out.append(x[last:a]+TRIAL_EVENTS);last=b
   x=''.join(out)+x[last:]
  return x.replace(sq(trial)[1:-1],TRIAL_ROOT) if trial else x
+def dev_protocol():
+ """The development prompt protocol the adapter launched this trial under (mt#5470); None outside
+ development mode. It is part of the fingerprint, so a frozen run never mixes protocols."""
+ return os.getenv('HARBOR_DEV_PROTOCOL') if DEV else None
 def freeze(d,generated,client_version,limits,events=None):
  """Fingerprint the harness just before the model starts; refuse a changed one in a frozen run.
  GENERATED is the parsed configuration the client wrote (a string only in older tests); EVENTS is this
@@ -106,7 +110,7 @@ def freeze(d,generated,client_version,limits,events=None):
  trial=str(d.parent.parent)
  if not isinstance(generated,str):generated=json.dumps(portable(generated,events,trial),sort_keys=True,ensure_ascii=False)
  parts=dict(provider=LEVEL,arm=arm,model=MODEL,effort=EFFORT,client_version=client_version,limits=limits,
-            minsky=minsky_revision(),
+            minsky=minsky_revision(),dev_protocol=dev_protocol(),
             minsky_files=acct.tree_digest(ROOT,MINSKY_FILES[LEVEL]) if arm=='minsky' else None,
             runner=acct.tree_digest(F,[p.name for p in F.glob('*.py')]+['local.sb']),
             generated=acct.digest(generated.replace(trial,TRIAL_ROOT)))
@@ -425,7 +429,7 @@ def metrics(row,error=None):
                   'cancelled' if isinstance(error,Cancelled) else 'infra_error')
   out['error']=f'{type(error).__name__}: {error}'[:400]
  out.update(arm=arm,provider='claude' if LEVEL=='haiku' else 'codex',model_requested=MODEL,effort_requested=EFFORT,
-            auth='claude.ai' if LEVEL=='haiku' else 'chatgpt',
+            auth='claude.ai' if LEVEL=='haiku' else 'chatgpt',dev_protocol=dev_protocol(),
             # Zero actual spend is claimed only when this trial's own meters confirmed subscription-only use.
             actual_spend_usd=0 if out.get('subscription_only') else None)
  out.setdefault('effort_observed',acct.UNVERIFIED)

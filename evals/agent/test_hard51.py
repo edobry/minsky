@@ -122,7 +122,8 @@ class AnsibleProfileTests(unittest.TestCase):
         text = development.prompt(p)
         self.assertNotIn('node_modules', text)
         self.assertIn('Python syntax check', text)
-        self.assertIn('./dev test test/units/test_a.py', text)
+        self.assertNotIn('test/units/test_a.py', text)  # mt#5470: grading-derived, never shown
+        self.assertIn('./dev test <test file>', text)
 
     def test_compile_check_reports_syntax_errors_with_location(self):
         p = self.resolve(diff('lib/ansible/a.py'), diff('test/units/test_a.py'))
