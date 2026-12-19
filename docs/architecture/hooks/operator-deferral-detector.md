@@ -373,6 +373,14 @@ not applied: it reads the few words before a matched PHRASE, and a nomination is
 with no phrase inside it to anchor on. A prohibition-shaped sentence that scores high is a residual
 the threshold measurement has to bound.
 
+**The frame is read from the sentence that was scored.** The scorer reports a sentence's text, not
+its position, and a turn can spell the same sentence twice under different leads. The check reads
+every occurrence inside the scored run: the turn makes the claim if any of them is in the agent's
+own voice, and is a report only if all of them are framed. A sentence the scorer reports that is
+not among the ones it was handed cannot have its frame read, so it is withheld and recorded as
+`segment-not-located` rather than emitted. The shared splitter guarantees a segment survives a
+second split unchanged, which is what makes matching by text sound.
+
 **Degrading adds nothing.** A provider that is unconfigured, non-semantic, times out or throws
 leaves the pattern verdict standing and records `state: "degraded"` with the reason — the turn is
 marked as not scored, never as scored-and-clean.
@@ -403,9 +411,10 @@ incident whose inability claim scores high would otherwise hide a hand-off besid
 low, and a hand-off with no claim near it is a turn this rung is meant to reach. For the held-out
 turn the claim sentences are named by hash; its other sentences are in neither population.
 
-**Scores are taken twice.** The exemplars, the held-out turn, the four passages and the fifty
-highest-scoring organic sentences are embedded a second time, sentence and exemplars both, and
-re-scored. The largest change in any one score is the movement. A band counts only when the gap
+**Scores are taken twice.** The exemplars, the held-out turn, the four passages, every organic
+sentence labelled a claim and the fifty highest-scoring of the rest are embedded a second time,
+sentence and exemplars both, and re-scored. That set holds every sentence that can decide the
+threshold: each positive, and the highest negative. A decider found outside it is reported as a gap. The largest change in any one score is the movement. A band counts only when the gap
 between the lowest positive and the highest negative exceeds twice that, since on a re-run each
 edge can move toward the other.
 

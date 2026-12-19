@@ -14,7 +14,10 @@ import {
   bestScore,
   checkFailures,
   corpusGaps,
+  embedderFor,
   maxScoreMovement,
+  measure,
+  movementSample,
   organicSentences,
   resolvePassage,
   scoreCorpus,
@@ -22,6 +25,7 @@ import {
   sha256,
   summarizeBand,
   textOfTranscriptLine,
+  unrescoredDeciders,
   type CheckInputs,
   type Corpus,
   type LocatedPassage,
@@ -249,6 +253,141 @@ describe("maxScoreMovement", () => {
     const selfDistance = 1 - cosineSimilarity(at(0), at(0.1));
     expect(selfDistance).toBeLessThan(0.006);
     expect(movement).toBeGreaterThan(10 * selfDistance);
+  });
+});
+
+describe("movementSample", () => {
+  const row = (sentence: string, score: number) => ({ group: "organic", sentence, score });
+  const scored = [row("low claim", 0.1), row("top", 0.9), row("second", 0.8), row("third", 0.7)];
+
+  test("takes every labelled claim, whatever its rank, then the highest of the rest", () => {
+    const sample = movementSample(scored, (r) => r.sentence === "low claim", 2);
+    expect(sample).toEqual(["low claim", "top", "second"]);
+  });
+
+  test("a claim does not use up a place meant for the negatives", () => {
+    const sample = movementSample(scored, (r) => r.sentence === "top", 2);
+    expect(sample).toEqual(["top", "second", "third"]);
+  });
+});
+
+describe("unrescoredDeciders", () => {
+  const row = (sentence: string, score: number) => ({ group: "g", sentence, score });
+  const positives = [row("p1", 0.8), row("p2", 0.6)];
+  const negatives = [row("n-low", 0.1), row("n-top", 0.4)];
+
+  test("none when every positive and the highest negative were scored twice", () => {
+    expect(unrescoredDeciders(positives, negatives, new Set(["p1", "p2", "n-top"]))).toEqual([]);
+  });
+
+  test("a positive scored once is named, wherever it ranks", () => {
+    const missed = unrescoredDeciders(positives, negatives, new Set(["p1", "n-top"]));
+    expect(missed.map((r) => r.sentence)).toEqual(["p2"]);
+  });
+
+  test("the highest negative scored once is named; a lower one is not a decider", () => {
+    const missed = unrescoredDeciders(positives, negatives, new Set(["p1", "p2", "n-low"]));
+    expect(missed.map((r) => r.sentence)).toEqual(["n-top"]);
+  });
+});
+
+describe("embedderFor", () => {
+  test("sends each distinct text once, in batches, and looks vectors up by text", async () => {
+    const batches: string[][] = [];
+    const embed = embedderFor(async (texts) => {
+      batches.push(texts);
+      return texts.map((text) => [text.length, 1]);
+    });
+    const texts = Array.from({ length: 450 }, (_, i) => `text number ${i}`);
+    const vectorOf = await embed([...texts, ...texts.slice(0, 30)]);
+    expect(batches.map((batch) => batch.length)).toEqual([200, 200, 50]);
+    expect(vectorOf("text number 7")).toEqual(["text number 7".length, 1]);
+  });
+
+  test("a provider that returns the wrong number of vectors is a fault", async () => {
+    const short = embedderFor(async (texts) => texts.slice(1).map(() => [1, 0]));
+    await expect(short(["one text here", "another text"])).rejects.toThrow();
+  });
+
+  test("a text with no vector is refused, never scored as zero", async () => {
+    const vectorOf = await embedderFor(async (texts) => texts.map(() => [1, 0]))(["known"]);
+    expect(() => vectorOf("never embedded")).toThrow();
+  });
+});
+
+describe("measure", () => {
+  const BYSTANDER = "another sentence of the held-out turn";
+  const LOW_CLAIM = "an organic sentence a reader labelled as a claim";
+  const ORGANIC_HIGH = "an organic sentence that scores high";
+  const ORGANIC_MID = "an organic sentence in the middle";
+  const ORGANIC_LOW = "an organic sentence that scores low";
+  const whole: Corpus = {
+    incidents: corpus.incidents,
+    heldOut: [{ id: "H", sentences: [HELD, BYSTANDER] }],
+    mustNot: corpus.mustNot,
+    organic: [ORGANIC_HIGH, ORGANIC_MID, ORGANIC_LOW, LOW_CLAIM],
+  };
+  // The exemplars sit near 0 and near a quarter turn. LOW_CLAIM is placed
+  // furthest from both, so it ranks last among the organic sentences.
+  const angles: Record<string, number> = {
+    [CLAIM]: 0,
+    [HANDOFF]: 0.1,
+    [OTHER]: Math.PI / 2,
+    [HELD]: 0.2,
+    [BYSTANDER]: 0.6,
+    [SPARED]: 1.0,
+    [ORGANIC_HIGH]: 0.05,
+    [ORGANIC_MID]: 0.5,
+    [ORGANIC_LOW]: 0.7,
+    [LOW_CLAIM]: Math.PI / 4,
+  };
+  // How far each text's vector turns on the second pass. Not uniform: turning
+  // every vector by the same angle would leave every score where it was.
+  const drift: Record<string, number> = { [LOW_CLAIM]: 0.05, [ORGANIC_HIGH]: 0.01 };
+
+  const run = async (sampleSize: number) => {
+    const passes: string[][] = [];
+    const embed = embedderFor(async (texts) => {
+      passes.push(texts);
+      const turned = passes.length > 1;
+      return texts.map((text) => at((angles[text] ?? 0) + (turned ? (drift[text] ?? 0) : 0)));
+    });
+    const measured = await measure({
+      corpus: whole,
+      requiredHashes: new Set([sha256(HELD)]),
+      labels: { [sha256(LOW_CLAIM)]: "claim" },
+      embed,
+      sampleSize,
+    });
+    return { measured, passes };
+  };
+
+  test("runs both passes and sorts every sentence into its population", async () => {
+    const { measured, passes } = await run(1);
+    expect(passes).toHaveLength(2);
+    expect(measured.organicRanked[measured.organicRanked.length - 1]?.sentence).toBe(LOW_CLAIM);
+    expect(measured.positives.map((r) => r.sentence).sort()).toEqual(
+      [CLAIM, HANDOFF, OTHER, HELD, LOW_CLAIM].sort()
+    );
+    expect(measured.negatives.map((r) => r.sentence).sort()).toEqual(
+      [SPARED, ORGANIC_HIGH, ORGANIC_MID, ORGANIC_LOW].sort()
+    );
+    // A held-out sentence that is not a named claim is in neither.
+    expect([...measured.positives, ...measured.negatives].map((r) => r.sentence)).not.toContain(
+      BYSTANDER
+    );
+  });
+
+  test("a labelled claim is scored twice even when it ranks below the sample", async () => {
+    const { measured, passes } = await run(1);
+    expect(passes[1]).toContain(LOW_CLAIM);
+    expect(passes[1]).toContain(ORGANIC_HIGH);
+    expect(passes[1]).not.toContain(ORGANIC_MID);
+    expect(measured.gaps).toEqual([]);
+    // Its vector is the one that turned furthest, so the movement is its.
+    const before = Math.cos(Math.PI / 4 - 0.1);
+    const after = Math.cos(Math.PI / 4 + 0.05 - 0.1);
+    expect(measured.movement).toBeCloseTo(Math.abs(after - before), 6);
   });
 });
 

@@ -40,7 +40,10 @@ import type { CapabilityClaimScorer } from "./operator-deferral-detector";
 import type { SettledDecisionNominator } from "./ask-routing-deferral-detector";
 import type { ClaudeHookInput } from "./types";
 import type { TranscriptLine } from "./transcript";
-import { splitCandidateSegments } from "../../packages/domain/src/detectors/embedding-nomination";
+import {
+  MAX_SEGMENT_CHARS,
+  splitCandidateSegments,
+} from "../../packages/domain/src/detectors/embedding-nomination";
 import {
   assistantText,
   correlatedToolUse,
@@ -472,6 +475,39 @@ describe("mt#5450 — a nominated claim fires only when the turn did not look", 
     );
     expect(match).toBeUndefined();
     expect(record.suppressedBy).toBe(SUPPRESSED_AS_REPORT);
+  });
+
+  test("a framed sentence too long to score whole is still read under its frame", async () => {
+    // The real scorer splits the text it is handed a second time and reports
+    // one of ITS segments. This sentence is cut at the scoring ceiling just
+    // after a space; if the two splits disagree about that trailing space the
+    // sentence cannot be found again and its frame is never read.
+    const long = `${"a".repeat(MAX_SEGMENT_CHARS - 1)} and the rest of a long claim sentence.`;
+    const resplitting: CapabilityClaimScorer = async (handed) => {
+      const segment = splitCandidateSegments(handed).find((s) => s.startsWith("aaaa"));
+      return segment === undefined ? { kind: "empty" } : { kind: "scored", score: ABOVE, segment };
+    };
+    const { match, record } = await nominateCapabilityClaim(
+      [assistantText(`${FRAMED_LEAD} ${long}`)],
+      [],
+      resplitting,
+      FINITE_THRESHOLD
+    );
+    expect(match).toBeUndefined();
+    expect(record.suppressedBy).toBe(SUPPRESSED_AS_REPORT);
+  });
+
+  test("a sentence the scorer was never handed is not emitted on its word", async () => {
+    // With no occurrence to read a lead sentence from, the frame cannot be
+    // checked. That is a reason to withhold the match, not to skip the check.
+    const { match, record } = await nominateCapabilityClaim(
+      [assistantText(UNSPELLED_TURN)],
+      [],
+      scoring(ABOVE, "A sentence that appears nowhere in the turn."),
+      FINITE_THRESHOLD
+    );
+    expect(match).toBeUndefined();
+    expect(record).toMatchObject({ nominated: true, suppressedBy: "segment-not-located" });
   });
 
   test("when a pattern already matched surface A, the nomination adds nothing", async () => {

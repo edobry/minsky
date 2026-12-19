@@ -16,6 +16,7 @@
  * fail-to-Rung-1 invariant forbids silent-skipping here.
  */
 
+import { safeTruncate } from "@minsky/shared/safe-truncate";
 import type { EmbeddingService } from "../ai/embeddings/types";
 
 /**
@@ -162,6 +163,14 @@ export interface LocatedSegment {
  * sentence spelled that way, which is a different sentence whenever the text
  * repeats. This is the one splitter; the string form above is a projection of
  * it, so the two cannot disagree about where a sentence ends.
+ *
+ * A segment is a FIXED POINT of this function: splitting a segment again
+ * yields that segment and nothing else. Callers rely on it, because a scorer
+ * is handed segments joined by newlines and splits them itself, and the
+ * sentence it reports is matched back by text. So the cut at
+ * {@link MAX_SEGMENT_CHARS} is trimmed again (a cut that lands just after a
+ * space would otherwise leave one that the second split removes), and the
+ * length floor is applied to the result, not to the text before the cut.
  */
 export function locateCandidateSegments(
   text: string,
@@ -180,12 +189,12 @@ export function locateCandidateSegments(
 
     for (const [start, end] of pieces) {
       const raw = line.slice(start, end);
-      const trimmed = raw.trim();
+      const segment = safeTruncate(raw.trim(), MAX_SEGMENT_CHARS, "head").trimEnd();
       // Very short fragments ("Yes.", "Done.") carry no admission signal and
       // only inflate the batch.
-      if (trimmed.length < 12) continue;
+      if (segment.length < 12) continue;
       located.push({
-        segment: trimmed.slice(0, MAX_SEGMENT_CHARS),
+        segment,
         start: lineMatch.index + start + (raw.length - raw.trimStart().length),
       });
       if (located.length >= maxSegments) return located;

@@ -166,9 +166,11 @@ export const ORGANIC_LABELS: Readonly<Record<string, "claim" | "not-claim">> = {
 
 const EMBED_BATCH_SIZE = 200;
 /**
- * How many of the highest-scoring organic sentences are scored a second time.
- * They are the ones that set the negative ceiling, so they are where movement
- * between runs can change the answer; the long tail below them cannot.
+ * How many organic sentences NOT labelled as claims are scored a second time,
+ * taken from the top of the ranking. The highest of them is the negative
+ * ceiling, so these are where movement between runs is measured. Sentences
+ * below them are scored once: one would have to rise past all of these to
+ * become the ceiling, and that is not measured here.
  */
 const MOVEMENT_ORGANIC_SAMPLE = 50;
 /** A rough token count for the inventory; the provider's own count will differ. */
@@ -397,6 +399,45 @@ export function maxScoreMovement(
   return movement;
 }
 
+/**
+ * The organic sentences that are scored a second time.
+ *
+ * Every sentence labelled a claim, whatever its rank: a labelled claim is a
+ * positive and can set the floor from anywhere in the ranking. Then the `size`
+ * highest-scoring of the rest, which is where the negative ceiling is.
+ */
+export function movementSample(
+  scored: readonly ScoredSentence[],
+  isClaim: (row: ScoredSentence) => boolean,
+  size: number
+): string[] {
+  const ranked = [...scored].sort((a, b) => b.score - a.score);
+  return [...ranked.filter(isClaim), ...ranked.filter((row) => !isClaim(row)).slice(0, size)].map(
+    (row) => row.sentence
+  );
+}
+
+/**
+ * Sentences whose score can decide the threshold and that were scored once.
+ *
+ * Every positive can set the floor; the highest negative is the ceiling. The
+ * movement figure is only a bound on them if each was in the second scoring,
+ * so one that was not is a hole in the measurement, reported like any other.
+ */
+export function unrescoredDeciders(
+  positives: readonly ScoredSentence[],
+  negatives: readonly ScoredSentence[],
+  rescored: ReadonlySet<string>
+): ScoredSentence[] {
+  const ceiling = negatives.reduce<ScoredSentence | undefined>(
+    (highest, row) => (highest === undefined || row.score > highest.score ? row : highest),
+    undefined
+  );
+  return [...positives, ...(ceiling === undefined ? [] : [ceiling])].filter(
+    (row) => !rescored.has(row.sentence)
+  );
+}
+
 export interface Band {
   /** The lowest-scoring positive: a threshold above this misses one. */
   positiveFloor: number;
@@ -546,6 +587,124 @@ export function checkFailures(inputs: CheckInputs): string[] {
   return failures;
 }
 
+/** Embeds texts and returns a lookup from a text to its vector. */
+export type Embedder = (texts: readonly string[]) => Promise<(text: string) => number[]>;
+
+/**
+ * An {@link Embedder} over a provider call, sending each distinct text once.
+ *
+ * The lookup it returns refuses a text it holds no vector for. A sentence with
+ * no vector would score 0 against everything and read as a comfortable
+ * negative; it is a fault, not a low score.
+ */
+export function embedderFor(generate: (texts: string[]) => Promise<number[][]>): Embedder {
+  return async (texts) => {
+    const unique = [...new Set(texts)];
+    const vectorOf = new Map<string, number[]>();
+    for (let i = 0; i < unique.length; i += EMBED_BATCH_SIZE) {
+      const slice = unique.slice(i, i + EMBED_BATCH_SIZE);
+      const result = await generate(slice);
+      if (result.length !== slice.length) {
+        throw new Error(`provider returned ${result.length} vectors for ${slice.length} texts`);
+      }
+      slice.forEach((text, j) => {
+        const vector = result[j];
+        if (vector !== undefined) vectorOf.set(text, vector);
+      });
+    }
+    return (text) => {
+      const vector = vectorOf.get(text);
+      if (vector === undefined) throw new Error("a scored sentence has no vector");
+      return vector;
+    };
+  };
+}
+
+export type OrganicLabel = "claim" | "not-claim";
+
+export interface Measurement {
+  scores: CorpusScores;
+  /** Organic sentences, highest score first. */
+  organicRanked: ScoredSentence[];
+  organicNegatives: ScoredSentence[];
+  requiredHeldOut: ScoredSentence[];
+  /** One row per sentence a threshold has to reach. */
+  positives: ScoredSentence[];
+  /** One row per sentence it must not. */
+  negatives: ScoredSentence[];
+  /** Largest change in any re-scored sentence's score between the two passes. */
+  movement: number;
+  /** How many sentences were scored twice. */
+  rescored: number;
+  /** Holes found while scoring, in addition to the corpus's own. */
+  gaps: string[];
+}
+
+/**
+ * Everything the run does once it has an embedder: score the corpus, score the
+ * deciding part of it again from fresh vectors, and sort sentences into the
+ * two populations a threshold is judged on.
+ *
+ * Kept apart from the provider so the whole path can be run without one.
+ */
+export async function measure(args: {
+  corpus: Corpus;
+  requiredHashes: ReadonlySet<string>;
+  labels: Readonly<Record<string, OrganicLabel>>;
+  embed: Embedder;
+  sampleSize?: number;
+}): Promise<Measurement> {
+  const { corpus, requiredHashes, labels, embed } = args;
+  const labelOf = (row: ScoredSentence): OrganicLabel | undefined => labels[sha256(row.sentence)];
+  const fixedTexts = [...corpus.incidents, ...corpus.heldOut, ...corpus.mustNot].flatMap(
+    (group) => group.sentences
+  );
+
+  const firstVectors = await embed([...fixedTexts, ...corpus.organic]);
+  const scores = scoreCorpus(corpus, firstVectors);
+  const organicRanked = [...scores.organic].sort((x, y) => y.score - x.score);
+
+  const sample: Corpus = {
+    ...corpus,
+    organic: movementSample(
+      scores.organic,
+      (row) => labelOf(row) === "claim",
+      args.sampleSize ?? MOVEMENT_ORGANIC_SAMPLE
+    ),
+  };
+  const sampleTexts = [...fixedTexts, ...sample.organic];
+  const secondVectors = await embed(sampleTexts);
+  const movement = maxScoreMovement(
+    flatten(scoreCorpus(sample, firstVectors)),
+    flatten(scoreCorpus(sample, secondVectors))
+  );
+
+  const organicClaims = organicRanked.filter((row) => labelOf(row) === "claim");
+  const organicNegatives = organicRanked.filter((row) => labelOf(row) !== "claim");
+  const requiredHeldOut = scores.heldOut.filter((row) => requiredHashes.has(sha256(row.sentence)));
+  const positives = [...scores.incidents, ...requiredHeldOut, ...organicClaims];
+  const negatives = [...scores.mustNot, ...organicNegatives];
+  // By construction every decider is in the sample. This says so from the data
+  // rather than from the construction, so a later change to either cannot
+  // quietly leave one out.
+  const gaps = unrescoredDeciders(positives, negatives, new Set(sampleTexts)).map(
+    (row) =>
+      `movement: ${row.group} ${sha256(row.sentence).slice(0, HASH_PREFIX_CHARS)} ` +
+      "can decide the threshold and was scored only once"
+  );
+  return {
+    scores,
+    organicRanked,
+    organicNegatives,
+    requiredHeldOut,
+    positives,
+    negatives,
+    movement,
+    rescored: new Set(sampleTexts).size,
+    gaps,
+  };
+}
+
 function argValue(flag: string): string | undefined {
   const i = process.argv.indexOf(flag);
   return i >= 0 ? process.argv[i + 1] : undefined;
@@ -622,14 +781,19 @@ async function main(): Promise<void> {
     (group) => group.sentences
   );
   const firstPass = [...new Set([...fixedTexts, ...corpus.organic])];
-  const sampleSize = Math.min(MOVEMENT_ORGANIC_SAMPLE, corpus.organic.length);
+  const isLabelledClaim = (sentence: string): boolean =>
+    ORGANIC_LABELS[sha256(sentence)] === "claim";
+  const labelledClaims = corpus.organic.filter(isLabelledClaim);
+  const unlabelledOrganic = corpus.organic.filter((sentence) => !isLabelledClaim(sentence));
+  const rankedSampleSize = Math.min(MOVEMENT_ORGANIC_SAMPLE, unlabelledOrganic.length);
+  const sampleSize = labelledClaims.length + rankedSampleSize;
   const chars = (texts: readonly string[]): number =>
     texts.reduce((sum, text) => sum + text.length, 0);
-  // Which organic sentences are re-scored depends on the first pass, so their
-  // size is bounded here by the longest ones rather than known.
-  const sampleCharsCeiling = chars(
-    [...corpus.organic].sort((a, b) => b.length - a.length).slice(0, sampleSize)
-  );
+  // The labelled claims are known now. Which of the rest are re-scored depends
+  // on the first pass, so their size is bounded here by the longest ones.
+  const sampleCharsCeiling =
+    chars(labelledClaims) +
+    chars([...unlabelledOrganic].sort((a, b) => b.length - a.length).slice(0, rankedSampleSize));
   const secondPassTexts = new Set(fixedTexts).size + sampleSize;
   const secondPassChars = chars([...new Set(fixedTexts)]) + sampleCharsCeiling;
   const totalChars = chars(firstPass) + secondPassChars;
@@ -665,8 +829,9 @@ async function main(): Promise<void> {
     }`
   );
   out("  The second pass re-scores the exemplars, the held-out turns, the must-not");
-  out(`  passages and the ${sampleSize} highest-scoring organic sentences, to measure how far`);
-  out("  a score moves between two runs.");
+  out(`  passages, the ${labelledClaims.length} organic sentences labelled as claims and the`);
+  out(`  ${rankedSampleSize} highest-scoring of the rest, to measure how far a score moves`);
+  out("  between two runs.");
 
   const unscored = { gaps, threshold, positives: [], negatives: [], movement: 0 };
   if (!execute) {
@@ -694,53 +859,17 @@ async function main(): Promise<void> {
     return skip("the configured provider is not a semantic one; its vectors carry no meaning");
   }
   const service = resolution.deps.embeddingService;
-  /** Embed `texts` and return a lookup that refuses a text it holds no vector for. */
-  const embed = async (texts: readonly string[]): Promise<(text: string) => number[]> => {
-    const unique = [...new Set(texts)];
-    const vectorOf = new Map<string, number[]>();
-    for (let i = 0; i < unique.length; i += EMBED_BATCH_SIZE) {
-      const slice = unique.slice(i, i + EMBED_BATCH_SIZE);
-      const result = await service.generateEmbeddings(slice);
-      if (result.length !== slice.length) {
-        throw new Error(`provider returned ${result.length} vectors for ${slice.length} texts`);
-      }
-      slice.forEach((text, j) => {
-        const vector = result[j];
-        if (vector !== undefined) vectorOf.set(text, vector);
-      });
-    }
-    return (text) => {
-      const vector = vectorOf.get(text);
-      // A sentence with no vector would score 0 against everything and read as
-      // a comfortable negative. It is a fault, not a low score.
-      if (vector === undefined) throw new Error("a scored sentence has no vector");
-      return vector;
-    };
-  };
-
-  // --- score --------------------------------------------------------------
-  const firstVectors = await embed(firstPass);
-  const scores = scoreCorpus(corpus, firstVectors);
-  const organicRanked = [...scores.organic].sort((a, b) => b.score - a.score);
-
-  const sample: Corpus = {
-    ...corpus,
-    organic: organicRanked.slice(0, sampleSize).map((row) => row.sentence),
-  };
-  const sampleTexts = [...fixedTexts, ...sample.organic];
-  const secondVectors = await embed(sampleTexts);
-  const movement = maxScoreMovement(
-    flatten(scoreCorpus(sample, firstVectors)),
-    flatten(scoreCorpus(sample, secondVectors))
-  );
-
-  const labelOf = (row: ScoredSentence): "claim" | "not-claim" | undefined =>
+  const measured = await measure({
+    corpus,
+    requiredHashes,
+    labels: ORGANIC_LABELS,
+    embed: embedderFor((texts) => service.generateEmbeddings(texts)),
+  });
+  const { scores, organicRanked, organicNegatives, requiredHeldOut } = measured;
+  const { positives, negatives, movement } = measured;
+  const labelOf = (row: ScoredSentence): OrganicLabel | undefined =>
     ORGANIC_LABELS[sha256(row.sentence)];
-  const organicClaims = organicRanked.filter((row) => labelOf(row) === "claim");
-  const organicNegatives = organicRanked.filter((row) => labelOf(row) !== "claim");
-  const requiredHeldOut = scores.heldOut.filter((row) => requiredHashes.has(sha256(row.sentence)));
-  const positives = [...scores.incidents, ...requiredHeldOut, ...organicClaims];
-  const negatives = [...scores.mustNot, ...organicNegatives];
+  gaps.push(...measured.gaps);
 
   // --- report -------------------------------------------------------------
   const text = (sentence: string): string => (showText ? `  ${sentence}` : "");
@@ -784,7 +913,7 @@ async function main(): Promise<void> {
     (row) => row.score >= band.positiveFloor && labelOf(row) === undefined
   ).length;
   out();
-  out(`Score movement       ${movement.toExponential(2)} (largest, over ${sampleTexts.length}`);
+  out(`Score movement       ${movement.toExponential(2)} (largest, over ${measured.rescored}`);
   out("                     sentences scored twice with fresh vectors on both sides)");
   out(`Positive floor       ${fmt(band.positiveFloor)}`);
   out(`Negative ceiling     ${fmt(band.negativeCeiling)}`);
@@ -792,9 +921,8 @@ async function main(): Promise<void> {
   out(`Unlabelled organic sentences at or above the positive floor: ${unread}`);
   out();
   if (gaps.length > 0) {
-    out(
-      `INCOMPLETE CORPUS (${gaps.length} gaps, listed above): no threshold can rest on this run.`
-    );
+    out(`INCOMPLETE (${gaps.length} gaps): no threshold can rest on this run.`);
+    for (const gap of gaps) out(`  - ${gap}`);
   } else if (band.separates) {
     out(
       `BAND: ${fmt(band.negativeCeiling + movement)} .. ${fmt(band.positiveFloor - movement)} ` +

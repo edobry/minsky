@@ -111,7 +111,41 @@ describe("locateCandidateSegments", () => {
     "\n\n",
   ];
 
-  test("yields exactly the segments the string form always produced", () => {
+  // A sentence longer than the ceiling whose cut lands just after a space.
+  const CUT_AFTER_A_SPACE = `${"a".repeat(MAX_SEGMENT_CHARS - 1)} and the rest of a long sentence.`;
+  // A sentence whose first `MAX_SEGMENT_CHARS` characters are nearly all blank,
+  // as a long quoted span is once it has been elided.
+  const MOSTLY_BLANK = `abc${" ".repeat(MAX_SEGMENT_CHARS + 50)}and then the sentence resumes.`;
+
+  test("a segment split again is itself, so a scorer and its caller agree on its text", () => {
+    for (const input of [...AWKWARD_INPUTS, CUT_AFTER_A_SPACE, MOSTLY_BLANK]) {
+      const segments = splitCandidateSegments(input, Number.MAX_SAFE_INTEGER);
+      expect(splitCandidateSegments(segments.join("\n"), Number.MAX_SAFE_INTEGER)).toEqual(
+        segments
+      );
+    }
+  });
+
+  test("a cut that lands after a space does not leave the space", () => {
+    const [segment] = splitCandidateSegments(CUT_AFTER_A_SPACE);
+    expect(segment).toBe("a".repeat(MAX_SEGMENT_CHARS - 1));
+  });
+
+  test("a cut never leaves half of a two-unit character", () => {
+    // The emoji occupies units 499 and 500; cutting at 500 would keep only its
+    // first half, which a JSON re-parser downstream rejects.
+    const text = `${"a".repeat(MAX_SEGMENT_CHARS - 1)}\u{1F50D} and more after it.`;
+    const [segment] = splitCandidateSegments(text);
+    expect(segment).toBe("a".repeat(MAX_SEGMENT_CHARS - 1));
+    expect(splitCandidateSegments(segment ?? "")).toEqual([segment ?? ""]);
+  });
+
+  test("the length floor applies to what is left after the cut", () => {
+    // Cut at the ceiling this is "abc" and blanks: three characters of text.
+    expect(splitCandidateSegments(MOSTLY_BLANK)).toEqual([]);
+  });
+
+  test("on text with no cut it yields the segments the string form always produced", () => {
     for (const input of AWKWARD_INPUTS) {
       const located = locateCandidateSegments(input, Number.MAX_SAFE_INTEGER);
       expect(located.map((entry) => entry.segment)).toEqual(referenceSplit(input));

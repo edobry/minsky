@@ -123,11 +123,7 @@ import type { SpecTextRead } from "./authored-spec-text";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { logCalibrationRecord, logEvaluationRecord } from "./dispatcher";
 import { elideQuotedContexts, elideDoubleQuotedSpans } from "./elision";
-import {
-  captureFields,
-  extractMatchContext,
-  MATCH_CONTEXT_MAX_CHARS,
-} from "./judged-input-capture";
+import { captureFields, extractMatchContext } from "./judged-input-capture";
 // Surrogate-pair-safe truncation — the matched text is arbitrary assistant
 // prose / operator-authored option labels, so a raw `.slice(0, N)` can split
 // an emoji. Same cross-tree import the standalone parallel-work guard uses.
@@ -2111,6 +2107,8 @@ export type CapabilityNominationSuppression =
   | "lookup-call"
   | "probe-evidence"
   | "descriptive-frame"
+  /** The scorer reported a sentence that is not among the ones it was handed. */
+  | "segment-not-located"
   | "rung1-matched";
 
 /**
@@ -2223,27 +2221,27 @@ export async function nominateCapabilityClaim(
   // turn makes the claim if ANY of them is in the agent's own voice; it is a
   // report of someone else only when ALL of them are.
   //
-  // No occurrence at all means the scorer handed back text it was not given (a
-  // test double, or a provider-side normalisation). The frame check then has
-  // no lead sentence to read and is skipped rather than given a guess.
+  // No occurrence at all means the scorer reported text it was not handed.
+  // The splitter guarantees a segment survives being split again unchanged, so
+  // this is not expected from the real scorer — but if it happens there is no
+  // lead sentence to read, and a nomination whose frame cannot be checked is
+  // not one to emit. It is recorded under its own reason, never let through.
   const occurrences = closingRun.filter((located) => located.segment === score.segment);
+  if (occurrences.length === 0) return suppress("segment-not-located");
   const inOwnVoice = occurrences.find(
     (located) =>
       !DESCRIPTIVE_FRAME_PATTERNS.some((p) => p.test(sentenceWithLead(scanned, located.start)))
   );
-  if (occurrences.length > 0 && inOwnVoice === undefined) return suppress("descriptive-frame");
+  if (inOwnVoice === undefined) return suppress("descriptive-frame");
 
   return {
     record: nominated,
     match: {
       surface: "capability-deferral-prose",
       matchedPhrase: CAPABILITY_CLAIM_NOMINATED_PHRASE,
-      context:
-        inOwnVoice !== undefined
-          ? extractMatchContext(scanned, inOwnVoice.start, inOwnVoice.segment.length, {
-              leadSentences: 1,
-            })
-          : safeTruncate(score.segment, MATCH_CONTEXT_MAX_CHARS, "head"),
+      context: extractMatchContext(scanned, inOwnVoice.start, inOwnVoice.segment.length, {
+        leadSentences: 1,
+      }),
       rung: 2,
     },
   };
