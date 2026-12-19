@@ -229,7 +229,13 @@ interface SubsystemHealth {
  * - MCP: any anomaly flag set, or health probe not ok (mirrors
  *   McpServerStatus's `overallStatus`).
  * - Reviewer: any per-cycle DB query failure (the mt#2758 convention —
- *   failed-query zeros must never render as healthy).
+ *   failed-query zeros must never render as healthy), a failed health probe,
+ *   or any anomaly flag set — the card's own rule: if it would render an
+ *   anomaly banner, home expands it. The reviewer DB is separate from the
+ *   reviewer process, so queries keep succeeding while the process is down.
+ *   Trend flags (a4-a6) are included: no firing-rate history exists to justify
+ *   excluding them; restrict to outage flags (a1-a3) if they prove noisy
+ *   (measurement and decision tracked in mt#5491).
  * - Embeddings: provider status not "healthy".
  */
 export function isSubsystemAnomalous(id: SubstrateId, data: WidgetData | undefined): boolean {
@@ -251,7 +257,11 @@ export function isSubsystemAnomalous(id: SubstrateId, data: WidgetData | undefin
     }
     case "reviewer-bot-status": {
       const db = payload["db"] as { queryFailureCount?: number } | undefined;
-      return (db?.queryFailureCount ?? 0) > 0;
+      const health = payload["health"] as { ok?: boolean } | undefined;
+      const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
+      if ((db?.queryFailureCount ?? 0) > 0) return true;
+      if (health?.ok === false) return true;
+      return anomalies !== undefined && Object.values(anomalies).some(Boolean);
     }
     case "embeddings-health": {
       const status = payload["status"];

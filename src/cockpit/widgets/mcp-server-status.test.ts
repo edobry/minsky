@@ -1,5 +1,5 @@
 /**
- * Unit tests for the hosted MCP-server status widget (mt#2077).
+ * Unit tests for the MCP-server status widget (mt#2077).
  *
  * Exercises createMcpServerStatusWidget() with injected IO seams so the probe,
  * deployment domain, and history store are all faked — no network, no Railway.
@@ -10,6 +10,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   createMcpServerStatusWidget,
+  FALLBACK_MCP_HEALTH_URL,
   type DeploymentData,
   type McpServerStatusDeps,
   type McpServerStatusPayload,
@@ -17,10 +18,17 @@ import {
   type ProbeResult,
 } from "./mcp-server-status";
 import type { ProbeHistory, ProbeSample } from "../mcp-probe-history";
+import type { DeclaredTarget } from "./declared-target";
 
 const WIDGET_ID = "mcp-server-status";
 const NOW = 1_000_000_000;
 const SECOND = 1000;
+const TEST_URL = "http://127.0.0.1:48765/health";
+const LOCAL_TARGET: DeclaredTarget = {
+  platform: "local",
+  healthUrl: TEST_URL,
+  remedy: "Restart the local daemon: minsky mcp restart --execute.",
+};
 
 function isoAt(offsetMs: number): string {
   return new Date(NOW + offsetMs).toISOString();
@@ -32,6 +40,7 @@ function makeDeps(over: Partial<McpServerStatusDeps> = {}): {
 } {
   const written = { current: { samples: [] as ProbeSample[] } as ProbeHistory };
   const deps: McpServerStatusDeps = {
+    resolveTarget: async () => LOCAL_TARGET,
     probeHealth: async (): Promise<ProbeResult> => ({ ok: true, statusCode: 200 }),
     getDeploymentData: async (): Promise<DeploymentData | null> => null,
     getMetricsData: async (): Promise<MetricsData | null> => null,
@@ -97,7 +106,6 @@ describe("healthy state (acceptance test 1)", () => {
       m1HealthFailing: false,
       m2DeployFailed: false,
       m3RestartLoop: false,
-      m4ResourceNearLimit: false,
     });
   });
 
@@ -127,6 +135,7 @@ describe("M1 — health-check failing (acceptance test 2)", () => {
       probeHealth: async () => ({ ok: false, statusCode: 503 }),
       // Prior failures starting 70s ago; the current probe extends the run.
       readHistory: () => ({
+        url: TEST_URL,
         samples: [
           { at: isoAt(-70 * SECOND), ok: false, statusCode: 503 },
           { at: isoAt(-40 * SECOND), ok: false, statusCode: 503 },
@@ -199,59 +208,40 @@ describe("graceful degradation", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Railway metrics + M3/M4 (mt#2317)
+// Restart counts + M3 (mt#2317, trimmed by mt#5480)
 // ---------------------------------------------------------------------------
 
 function metrics(over: Partial<MetricsData> = {}): MetricsData {
-  return {
-    cpuPercent: 1,
-    memoryPercent: 2,
-    restartCount24h: 0,
-    restartCount1h: 0,
-    ...over,
-  };
+  return { restartCount24h: 0, restartCount1h: 0, ...over };
 }
 
-describe("Railway metrics fields + M3/M4 (mt#2317)", () => {
-  test("M3 fires when the 1h restart count exceeds 3; M4 fires on memory >=80", async () => {
+describe("restart counts + M3", () => {
+  test("M3 fires when the 1h restart count exceeds 3", async () => {
     const { deps } = makeDeps({
-      getMetricsData: async () =>
-        metrics({ cpuPercent: 50, memoryPercent: 90, restartCount24h: 5, restartCount1h: 4 }),
+      getMetricsData: async () => metrics({ restartCount24h: 5, restartCount1h: 4 }),
     });
     const payload = await run(deps);
 
-    expect(payload.metrics).toEqual({
-      cpuPercent: 50,
-      memoryPercent: 90,
-      restartCount24h: 5,
-    });
-    expect(payload.anomalies.m4ResourceNearLimit).toBe(true); // memory 90 >= 80
-    expect(payload.anomalies.m3RestartLoop).toBe(true); // 1h count 4 > 3
+    expect(payload.metrics).toEqual({ restartCount24h: 5 });
+    expect(payload.anomalies.m3RestartLoop).toBe(true);
   });
 
-  test("M4 fires on CPU >=80; M3 stays off when the 1h count is within bound", async () => {
+  test("M3 stays off when the 1h count is within bound, whatever the 24h count", async () => {
     const { deps } = makeDeps({
-      getMetricsData: async () =>
-        metrics({ cpuPercent: 85, memoryPercent: 10, restartCount24h: 6, restartCount1h: 2 }),
+      getMetricsData: async () => metrics({ restartCount24h: 6, restartCount1h: 2 }),
     });
     const payload = await run(deps);
 
-    expect(payload.anomalies.m4ResourceNearLimit).toBe(true); // CPU 85 >= 80
-    // 1h count 2 <= 3 even though the 24h display count is 6.
     expect(payload.anomalies.m3RestartLoop).toBe(false);
     expect(payload.metrics?.restartCount24h).toBe(6);
   });
 
-  test("neither M3 nor M4 fires on low metrics, but the fields still populate", async () => {
-    const { deps } = makeDeps({
-      getMetricsData: async () =>
-        metrics({ cpuPercent: 1, memoryPercent: 2, restartCount24h: 0, restartCount1h: 0 }),
-    });
+  test("payload carries no CPU, memory or M4 fields for any platform", async () => {
+    const { deps } = makeDeps({ getMetricsData: async () => metrics() });
     const payload = await run(deps);
 
-    expect(payload.anomalies.m3RestartLoop).toBe(false);
-    expect(payload.anomalies.m4ResourceNearLimit).toBe(false);
-    expect(payload.metrics).toEqual({ cpuPercent: 1, memoryPercent: 2, restartCount24h: 0 });
+    expect(Object.keys(payload.metrics ?? {})).toEqual(["restartCount24h"]);
+    expect("m4ResourceNearLimit" in payload.anomalies).toBe(false);
   });
 
   test("metrics degrade to null independently — deploy + health still render", async () => {
@@ -259,47 +249,135 @@ describe("Railway metrics fields + M3/M4 (mt#2317)", () => {
       probeHealth: async () => ({ ok: true, statusCode: 200 }),
       getDeploymentData: async () => healthyDeploy(),
       getMetricsData: async () => {
-        throw new Error("railway metrics unreachable");
+        throw new Error("metrics unreachable");
       },
     });
     const payload = await run(deps);
 
     expect(payload.metrics).toBeNull();
     expect(payload.anomalies.m3RestartLoop).toBe(false);
-    expect(payload.anomalies.m4ResourceNearLimit).toBe(false);
-    // Independent degradation: deploy + health are intact.
     expect(payload.deploy?.status).toBe("SUCCESS");
     expect(payload.health.ok).toBe(true);
   });
 
-  test("null percentages do not fire M4 (no datapoints)", async () => {
+  test("null restart counts do not fire M3", async () => {
     const { deps } = makeDeps({
-      getMetricsData: async () =>
-        metrics({
-          cpuPercent: null,
-          memoryPercent: null,
-          restartCount24h: null,
-          restartCount1h: null,
-        }),
+      getMetricsData: async () => metrics({ restartCount24h: null, restartCount1h: null }),
     });
     const payload = await run(deps);
 
-    expect(payload.anomalies.m4ResourceNearLimit).toBe(false);
     expect(payload.anomalies.m3RestartLoop).toBe(false);
-    expect(payload.metrics).toEqual({
-      cpuPercent: null,
-      memoryPercent: null,
-      restartCount24h: null,
+    expect(payload.metrics).toEqual({ restartCount24h: null });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Declared target (mt#5480)
+// ---------------------------------------------------------------------------
+
+describe("declared target (mt#5480)", () => {
+  test("probes the declared health URL and reports a healthy local daemon with no anomaly", async () => {
+    const probed: string[] = [];
+    const { deps } = makeDeps({
+      probeHealth: async (url) => {
+        probed.push(url);
+        return { ok: true, statusCode: 200 };
+      },
+      getDeploymentData: async () => healthyDeploy(),
+    });
+    const payload = await run(deps);
+
+    expect(probed).toEqual([TEST_URL]);
+    expect(payload.health.ok).toBe(true);
+    expect(Object.values(payload.anomalies).some(Boolean)).toBe(false);
+    expect(payload.target).toEqual({
+      platform: "local",
+      healthUrl: TEST_URL,
+      remedy: LOCAL_TARGET.remedy,
     });
   });
 
-  test("non-finite percentages do not trip a false M4", async () => {
+  test("falls back to the loopback URL and generic remedy when the config is unreadable", async () => {
+    const probed: string[] = [];
     const { deps } = makeDeps({
-      getMetricsData: async () =>
-        metrics({ cpuPercent: Number.NaN, memoryPercent: Number.POSITIVE_INFINITY }),
+      resolveTarget: async () => ({
+        platform: null,
+        healthUrl: null,
+        remedy: "Check the service's logs.",
+      }),
+      probeHealth: async (url) => {
+        probed.push(url);
+        return { ok: true, statusCode: 200 };
+      },
     });
     const payload = await run(deps);
 
-    expect(payload.anomalies.m4ResourceNearLimit).toBe(false);
+    expect(probed).toEqual([FALLBACK_MCP_HEALTH_URL]);
+    expect(payload.target.platform).toBeNull();
+    expect(payload.health.ok).toBe(true);
+  });
+
+  test("history written for URL A is not counted when the probe URL is B", async () => {
+    const { deps, written } = makeDeps({
+      resolveTarget: async () => ({ ...LOCAL_TARGET, healthUrl: "http://B.example/health" }),
+      probeHealth: async () => ({ ok: true, statusCode: 200 }),
+      readHistory: () => ({
+        url: "https://A.example/health",
+        samples: [
+          { at: isoAt(-300 * SECOND), ok: false, statusCode: 404 },
+          { at: isoAt(-270 * SECOND), ok: false, statusCode: 404 },
+        ],
+      }),
+    });
+    const payload = await run(deps);
+
+    expect(payload.uptime24hPct).toBe(100);
+    expect(payload.lastDowntimeAt).toBeNull();
+    expect(payload.anomalies.m1HealthFailing).toBe(false);
+    expect(written.current.url).toBe("http://B.example/health");
+    expect(written.current.samples.length).toBe(1);
+  });
+
+  test("history from before the url field existed is treated as another target's", async () => {
+    const { deps } = makeDeps({
+      readHistory: () => ({
+        samples: [{ at: isoAt(-300 * SECOND), ok: false, statusCode: 404 }],
+      }),
+    });
+    const payload = await run(deps);
+
+    expect(payload.uptime24hPct).toBe(100);
+  });
+
+  test("history for the same URL is kept", async () => {
+    const { deps } = makeDeps({
+      probeHealth: async () => ({ ok: true, statusCode: 200 }),
+      readHistory: () => ({
+        url: TEST_URL,
+        samples: [{ at: isoAt(-300 * SECOND), ok: false, statusCode: 503 }],
+      }),
+    });
+    const payload = await run(deps);
+
+    expect(payload.uptime24hPct).toBe(50);
+  });
+
+  test("switching the declared platform to railway swaps URL and remedy with no code change", async () => {
+    const probed: string[] = [];
+    const { deps } = makeDeps({
+      resolveTarget: async () => ({
+        platform: "railway",
+        healthUrl: "https://minsky-mcp-production.up.railway.app/health",
+        remedy: "Check Railway logs.",
+      }),
+      probeHealth: async (url) => {
+        probed.push(url);
+        return { ok: false, statusCode: 404 };
+      },
+    });
+    const payload = await run(deps);
+
+    expect(probed).toEqual(["https://minsky-mcp-production.up.railway.app/health"]);
+    expect(payload.target.remedy).toBe("Check Railway logs.");
   });
 });

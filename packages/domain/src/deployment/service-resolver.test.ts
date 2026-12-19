@@ -12,6 +12,8 @@ import {
   AmbiguousDeploymentServiceError,
   DeploymentConfigNotFoundError,
   inferRunningService,
+  isDeclaredNotDeployed,
+  listDeployableServices,
   listServicesWithDeployConfig,
   NoDeploymentServicesError,
   resolveDeploymentConfig,
@@ -216,5 +218,24 @@ describe("service-resolver", () => {
         expect(service).toBe("beta");
       });
     });
+  });
+});
+
+describe("listDeployableServices (mt#5485)", () => {
+  test("leaves out services declared not-deployed, but not ones that only mention it in a comment", () => {
+    const root = mkdtempSync(join(tmpdir(), "svc-resolver-"));
+    const write = (name: string, body: string) => {
+      mkdirSync(join(root, "services", name), { recursive: true });
+      writeFileSync(join(root, "services", name, "deploy.config.ts"), body);
+    };
+    write("live", 'export default { platform: "local" };\n');
+    write("off", 'export default {\n  platform: "not-deployed",\n  reason: "x",\n};\n');
+    write(
+      "commented",
+      '// platform: "not-deployed" would go here\nexport default { platform: "local" };\n'
+    );
+    expect(listServicesWithDeployConfig(root)).toEqual(["commented", "live", "off"]);
+    expect(listDeployableServices(root)).toEqual(["commented", "live"]);
+    expect(isDeclaredNotDeployed("off", root)).toBe(true);
   });
 });

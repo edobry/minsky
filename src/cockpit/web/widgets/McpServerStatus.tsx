@@ -33,15 +33,18 @@ interface McpServerStatusPayload {
   } | null;
   recentErrors: string[];
   metrics: {
-    cpuPercent: number | null;
-    memoryPercent: number | null;
     restartCount24h: number | null;
   } | null;
+  /** Declared deployment target the probe followed; absent from older servers. */
+  target?: {
+    platform: string | null;
+    healthUrl: string;
+    remedy: string;
+  };
   anomalies: {
     m1HealthFailing: boolean;
     m2DeployFailed: boolean;
     m3RestartLoop: boolean;
-    m4ResourceNearLimit: boolean;
   };
 }
 
@@ -54,9 +57,9 @@ function overallStatus(payload: McpServerStatusPayload): OverallStatus {
   return "healthy";
 }
 
-/** Format a 0..100 percentage, or an em-dash when the datapoint is absent or non-finite. */
-function formatPercent(pct: number | null): string {
-  return pct === null || !Number.isFinite(pct) ? "—" : `${pct.toFixed(1)}%`;
+/** Remedy sentence for an anomaly, from the declared platform; generic when the payload lacks it. */
+function remedyText(payload: McpServerStatusPayload): string {
+  return payload.target?.remedy ?? "Check the service's logs.";
 }
 
 function statusDotColor(status: OverallStatus): string {
@@ -166,7 +169,7 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
           message={
             <>
               M1 — Health check failing for {formatDuration(payload.health.consecutiveFailureMs)}.
-              Hosted MCP is down; check Railway.
+              MCP server is down. {remedyText(payload)}
             </>
           }
         />
@@ -184,18 +187,6 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
             <>
               M3 — Restart loop: more than 3 restarts in the last hour. Read deployment logs and
               identify the crash cause.
-            </>
-          }
-        />
-      )}
-      {payload.anomalies.m4ResourceNearLimit && (
-        <AnomalyBanner
-          variant="warning"
-          message={
-            <>
-              M4 — Resource near limit (CPU {formatPercent(payload.metrics?.cpuPercent ?? null)},
-              memory {formatPercent(payload.metrics?.memoryPercent ?? null)}). Consider upgrading
-              the Railway plan.
             </>
           }
         />
@@ -264,13 +255,9 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
           )}
         </Row>
 
-        <Row label="CPU">{payload.metrics ? formatPercent(payload.metrics.cpuPercent) : "—"}</Row>
-
-        <Row label="Memory">
-          {payload.metrics ? formatPercent(payload.metrics.memoryPercent) : "—"}
-        </Row>
-
-        <Row label="Restarts (24h)">{payload.metrics?.restartCount24h ?? "—"}</Row>
+        {payload.metrics?.restartCount24h != null && (
+          <Row label="Restarts (24h)">{payload.metrics.restartCount24h}</Row>
+        )}
       </dl>
     </>
   );

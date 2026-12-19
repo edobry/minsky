@@ -87,6 +87,8 @@ interface HealthBody {
   status?: unknown;
   commit?: unknown;
   startedAt?: unknown;
+  /** Epoch milliseconds; what the cockpit reports in place of `startedAt`. */
+  processStartedAtMs?: unknown;
   schema?: unknown;
   pid?: unknown;
 }
@@ -124,6 +126,22 @@ type ReportedSchema =
   | { state: "current" }
   | { state: "behind"; pendingTags: string[] }
   | { state: "unknown"; reason: string };
+
+/**
+ * When the instance started, as an ISO string, or null when it reports none.
+ * `startedAt` (ISO) is the field the MCP daemon and reviewer report; the
+ * cockpit reports `processStartedAtMs` (epoch ms) instead (mt#5485).
+ */
+function readReportedStart(body: HealthBody): string | null {
+  if (typeof body.startedAt === "string" && !Number.isNaN(Date.parse(body.startedAt))) {
+    return body.startedAt;
+  }
+  const ms = body.processStartedAtMs;
+  if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
+    return new Date(ms).toISOString();
+  }
+  return null;
+}
 
 /** Null when the body carries no recognisable `schema` (an instance that does not report one). */
 function readReportedSchema(raw: unknown): ReportedSchema | null {
@@ -713,10 +731,7 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     }
     const body = (response.body ?? {}) as HealthBody;
     const commit = typeof body.commit === "string" && body.commit !== "" ? body.commit : null;
-    const startedAt =
-      typeof body.startedAt === "string" && !Number.isNaN(Date.parse(body.startedAt))
-        ? body.startedAt
-        : null;
+    const startedAt = readReportedStart(body);
     // With no reported start, createdAt is the observation time and the id is
     // `local:unknown`; the wait above refuses to treat that as a fresh start.
     return {
