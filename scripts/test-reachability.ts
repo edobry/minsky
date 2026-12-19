@@ -149,6 +149,16 @@ export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
       "PERMANENT BY DESIGN. Runs only when `needs.check-secrets.outputs.has_supabase_url == " +
       "'true'` — it needs a real Supabase branch database, so it cannot be PR-gated.",
   },
+  {
+    prefix: "evals/feasibility/vercel/probe.test.ts",
+    reason:
+      "PERMANENT BY DESIGN. Outside every `ROOTS` entry in scripts/run-tests-main.ts, so no " +
+      "PR-gating suite walks it. An offline feasibility experiment, not product code: it needs a " +
+      "macOS host (`sandbox-exec`), ~690 MB of CLI packages staged locally by its own " +
+      "`bun stage.ts`, and a self-contained dependency tree under evals/feasibility/vercel/ " +
+      "that the repo install never populates. It is run by hand with `bun run test` in that " +
+      "directory, and evals/ is likewise excluded from lint, format and typecheck coverage.",
+  },
 ];
 
 // ── Functional core (pure — unit-tested without reading the repo) ─────────────
