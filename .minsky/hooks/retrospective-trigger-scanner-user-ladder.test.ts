@@ -76,18 +76,31 @@ function assistantLine(text: string): TranscriptLine {
   return { type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } };
 }
 
-function ctxFor(currentPrompt: string, assistantText = ASSISTANT_TEXT): DispatchContext {
+function ctxWithLines(transcriptLines: TranscriptLine[]): DispatchContext {
   return {
     event: HOOK_EVENT_NAME,
     hostCapSec: 15,
     budgets: { overallBudgetMs: 9000, fetchTimeoutMs: 4950, gitTimeoutMs: 1530 },
     transcriptCandidates: ["/mock/transcript.jsonl"],
-    transcriptLines: [
-      userLine("an earlier prompt"),
-      assistantLine(assistantText),
-      userLine(currentPrompt),
-    ],
+    transcriptLines,
   };
+}
+
+/** The transcript already holds the firing prompt: nothing follows it. */
+function ctxFor(currentPrompt: string, assistantText = ASSISTANT_TEXT): DispatchContext {
+  return ctxWithLines([
+    userLine("an earlier prompt"),
+    assistantLine(assistantText),
+    userLine(currentPrompt),
+  ]);
+}
+
+/**
+ * The usual shape at prompt-submit time: the transcript ends with the turn
+ * that just completed, and the firing prompt has not been written to it yet.
+ */
+function ctxBeforePromptLands(previousPrompt: string): DispatchContext {
+  return ctxWithLines([userLine(previousPrompt), assistantLine(ASSISTANT_TEXT)]);
 }
 
 const CLEAN_ASSISTANT: NominatedDetection = {
@@ -376,5 +389,87 @@ describe("run(): the two ladders overlap in time", () => {
 
     expect(userStartedBeforeAssistantFinished).toBe(true);
     expect(outcome?.additionalContext).toContain(USER_SIGNAL_HEADER);
+  });
+});
+
+describe("run(): which prompt is judged", () => {
+  const MATCH_FAMILIES = "match_families";
+
+  test("the submitted prompt is judged when the transcript does not hold it yet", async () => {
+    const h = harness(CONFIRMED, { injects: true });
+    const outcome = await run(
+      { ...HOOK_INPUT, prompt: UNLISTED_CORRECTION },
+      ctxBeforePromptLands(PLAIN_PROMPT),
+      h.deps
+    );
+
+    expect(h.userCalls.map((c) => c.text)).toEqual([UNLISTED_CORRECTION]);
+    expect(outcome?.additionalContext).toContain(UNLISTED_CORRECTION);
+  });
+
+  test("a correction in the PREVIOUS prompt is not read as the submitted one", async () => {
+    const h = harness(EVALUATED_CLEAN);
+    const outcome = await run(
+      { ...HOOK_INPUT, prompt: PLAIN_PROMPT },
+      ctxBeforePromptLands(LISTED_CORRECTION),
+      h.deps
+    );
+
+    // Rung 1 matched nothing in the submitted prompt, so the stages were asked
+    // about it — and about it alone.
+    expect(h.userCalls.map((c) => c.text)).toEqual([PLAIN_PROMPT]);
+    expect(outcome).toBeNull();
+    expect(h.evaluations[0]?.[MATCH_FAMILIES]).toEqual([]);
+  });
+
+  test("the submitted prompt is judged once when the transcript already holds it", async () => {
+    const h = harness(EVALUATED_CLEAN);
+    await run({ ...HOOK_INPUT, prompt: UNLISTED_CORRECTION }, ctxFor(UNLISTED_CORRECTION), h.deps);
+
+    expect(h.userCalls.map((c) => c.text)).toEqual([UNLISTED_CORRECTION]);
+  });
+
+  test("a conversation's first prompt is judged with no transcript lines at all", async () => {
+    const h = harness(CONFIRMED, { injects: false });
+    const outcome = await run(
+      { ...HOOK_INPUT, prompt: UNLISTED_CORRECTION },
+      ctxWithLines([]),
+      h.deps
+    );
+
+    expect(h.userCalls.map((c) => c.text)).toEqual([UNLISTED_CORRECTION]);
+    expect(h.evaluations).toHaveLength(1);
+    expect(h.evaluations[0]?.["user_confirmed"]).toBe(true);
+    expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  test("a listed correction in the submitted prompt fires Rung 1 before the transcript holds it", async () => {
+    const h = harness(EVALUATED_CLEAN);
+    const outcome = await run(
+      { ...HOOK_INPUT, prompt: LISTED_CORRECTION },
+      ctxBeforePromptLands(PLAIN_PROMPT),
+      h.deps
+    );
+
+    expect(outcome?.additionalContext).toContain(USER_SIGNAL_HEADER);
+    expect(h.userCalls).toHaveLength(0);
+  });
+
+  test("with no prompt on the event and none landed, the previous prompt is not judged", async () => {
+    const h = harness(CONFIRMED, { injects: true });
+    const outcome = await run(HOOK_INPUT, ctxBeforePromptLands(LISTED_CORRECTION), h.deps);
+
+    expect(h.userCalls).toHaveLength(0);
+    expect(outcome).toBeNull();
+    expect(h.evaluations[0]?.[MATCH_FAMILIES]).toEqual([]);
+  });
+
+  test("no prompt and no transcript is nothing to evaluate", async () => {
+    const h = harness(CONFIRMED, { injects: true });
+    const outcome = await run(HOOK_INPUT, ctxWithLines([]), h.deps);
+
+    expect(outcome).toBeNull();
+    expect(h.userCalls).toHaveLength(0);
+    expect(h.evaluations).toHaveLength(0);
   });
 });

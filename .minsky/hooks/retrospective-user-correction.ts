@@ -24,7 +24,8 @@
 
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import { elideQuotedAndCodeContexts } from "./elision";
-import { extractMatchContext, hashJudgedText } from "./judged-input-capture";
+import { captureArtifact, extractMatchContext, hashJudgedText } from "./judged-input-capture";
+import { extractLastUserMessage, resolveCompletedTurn, type TranscriptLine } from "./transcript";
 import {
   nominate,
   type DegradedReason,
@@ -33,6 +34,7 @@ import {
 } from "../../packages/domain/src/detectors/embedding-nomination";
 import { resolveNominationDeps } from "../../packages/domain/src/detectors/embedding-nomination-factory";
 import {
+  MAX_TURN_CHARS,
   confirmNominations,
   type ConfirmDegradedReason,
   type ConfirmDeps,
@@ -194,6 +196,32 @@ export function principalAuthoredText(userText: string): string {
   return text;
 }
 
+/**
+ * The prompt that fired a `UserPromptSubmit` hook.
+ *
+ * Taken from the event, which carries it. The transcript is the wrong place to
+ * look: it is written asynchronously and usually does not hold the firing
+ * prompt yet, so its last user message is the PREVIOUS prompt — the one that
+ * opened the turn that just completed. Judging that would attach a verdict to
+ * the wrong prompt, one turn late, and would see nothing at all on the first
+ * prompt of a conversation.
+ *
+ * With no prompt on the event, the transcript's last user message is used only
+ * when the transcript itself shows the firing prompt landed (nothing follows
+ * it). Otherwise there is nothing to judge, and "" says so.
+ */
+export function firingUserPrompt(
+  input: { prompt?: unknown },
+  lines: readonly TranscriptLine[]
+): string {
+  const fromEvent = typeof input.prompt === "string" ? input.prompt.trim() : "";
+  if (fromEvent.length > 0) return fromEvent;
+  const transcriptLines = [...lines];
+  return resolveCompletedTurn(transcriptLines).firingPromptLanded
+    ? extractLastUserMessage(transcriptLines)
+    : "";
+}
+
 /** What the two stages did with one user prompt. */
 export interface UserCorrectionLadderResult {
   /** True when Rung 2 found a segment close to the exemplar set. */
@@ -212,6 +240,16 @@ export interface UserCorrectionLadderResult {
    */
   judgedTextHash?: string;
   judgedTextLength?: number;
+  /**
+   * The judged text itself, on a NOMINATED prompt only: what the confirm stage
+   * was shown, cut at the same length it is cut for that stage and passed
+   * through the transcript credential scrubber. The nominated sentence alone
+   * cannot be hand-classified when the sentences around it are what make it a
+   * correction or not, and the hash above cannot be read back.
+   */
+  judgedExcerpt?: string;
+  /** True when the judged text was longer than the stored excerpt. */
+  judgedExcerptTruncated?: boolean;
   /** Set when Rung 2 could not run. */
   degradedReason?: DegradedReason;
   degradedDetail?: string;
@@ -326,12 +364,15 @@ export async function detectUserCorrectionByMeaning(
   if (best === undefined) return { ...NOT_NOMINATED, ...judged };
 
   const segmentIndex = elided.indexOf(best.segment);
+  const judgedCapture = captureArtifact(elided, MAX_TURN_CHARS);
   const nominated: UserCorrectionLadderResult = {
     nominated: true,
     confirmed: false,
     segment: best.segment,
     score: best.score,
     ...judged,
+    judgedExcerpt: scrubText(judgedCapture.excerpt).text,
+    judgedExcerptTruncated: judgedCapture.truncated,
     ...(segmentIndex >= 0
       ? { context: extractMatchContext(elided, segmentIndex, best.segment.length) }
       : {}),
@@ -421,6 +462,12 @@ export function userCorrectionRecordFields(
     user_nomination_enforcing: injects,
     ...(result.score !== undefined ? { user_nomination_score: result.score } : {}),
     ...(result.context !== undefined ? { user_nomination_context: result.context } : {}),
+    ...(result.judgedExcerpt !== undefined
+      ? {
+          user_judged_text_excerpt: result.judgedExcerpt,
+          user_judged_text_truncated: result.judgedExcerptTruncated === true,
+        }
+      : {}),
     ...(result.judgedTextHash !== undefined
       ? {
           user_judged_text_hash: result.judgedTextHash,

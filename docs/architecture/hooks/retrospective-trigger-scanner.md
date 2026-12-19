@@ -205,6 +205,14 @@ hand-kept list of observed shapes, not a parser; the confirm stage is the backst
 does not know. Rung 1 does not apply this filter and reads the whole recorded message, as it
 always has.
 
+**Which prompt is judged.** The one on the hook event (`prompt`), for Rung 1 and the stages
+alike. The transcript is not a source for it: it is written asynchronously and usually does not
+hold the submitted prompt when the hook fires, so its last user message is the previous prompt.
+Reading that judged the wrong prompt one turn late, and judged nothing on a conversation's first
+prompt. With no prompt on the event, the transcript's last user message is used only when the
+transcript itself shows the submitted prompt landed (nothing follows it); otherwise nothing is
+judged.
+
 **Timing.** The user-prompt stages start before the assistant-turn scan and are joined after it,
 so the two ladders' budgets overlap instead of adding up inside the guard's 10s timeout.
 
@@ -212,7 +220,11 @@ so the two ladders' budgets overlap instead of adding up inside the guard's 10s 
 `user_`-prefixed fields: `user_nominated`, `user_confirmed`, `user_nomination_enforcing`,
 `user_nomination_score`, `user_nomination_context`, `user_judged_text_hash` /
 `user_judged_text_length`, `user_rung3`, and `user_nomination_degraded` (with `_detail`) when the
-nomination stage could not run. Absent fields mean the stages did not run — Rung 1 matched, or the
+nomination stage could not run. A NOMINATED prompt also carries `user_judged_text_excerpt` and
+`user_judged_text_truncated`: the text the confirm stage was shown, cut where that stage cuts it
+(6,000 characters) and passed through the transcript credential scrubber. The nominated sentence
+alone cannot be hand-classified when the sentences around it decide whether it is a correction.
+A prompt that was not nominated stores no text. Absent fields mean the stages did not run — Rung 1 matched, or the
 nomination kill switch is set — and `user_nominated: false` means they ran and found nothing. A
 nomination, confirmed or not, and a degraded stage each write a calibration record even though
 nothing injects. `user_judged_text_hash` is over the filtered-then-elided prompt, not the raw
@@ -231,7 +243,9 @@ call on 19 of 319 prompts (6%), carrying a 2,735-character system prompt and the
 labeled prompts, each also put to the confirm stage directly because the negatives score below the
 floor and would otherwise never reach it. `--user-prompts` runs the stages over real prompts and
 prints every nomination for hand-classification. Both call the live providers, and the second
-sends the operator's own prompts to them, as the hook does.
+sends the operator's own prompts to them, as the hook does. The replay reads prompts from
+transcripts, where a prompt is recorded together with whatever the harness attached to it; the
+live hook reads the event's prompt, which carries less of that.
 
 Not handled yet: the legacy CLI `main()` entry point runs only Rung 1 on this surface; confirmed
 nominations do not inject; and a dead provider on these stages is written to the evaluation

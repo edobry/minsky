@@ -52,7 +52,7 @@ export const CONFIRM_PROVIDER = "anthropic";
 const MAX_TOKENS = 600;
 
 /** Cap on turn text sent to the model; admissions live in prose, not in bulk. */
-const MAX_TURN_CHARS = 6000;
+export const MAX_TURN_CHARS = 6000;
 
 export type ConfirmDegradedReason =
   | "provider-unconfigured"

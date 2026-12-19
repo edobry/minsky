@@ -38,7 +38,6 @@ import {
   resolveParentTranscriptLinesForPath,
   resolveCompletedTurnWithAnchor,
   extractAssistantText,
-  extractLastUserMessage,
   findRealPromptIndices,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
@@ -95,6 +94,7 @@ import {
   USER_CORRECTION_CONFIRMED_INJECTS,
   USER_CORRECTION_FAMILY,
   detectUserCorrectionByMeaning,
+  firingUserPrompt,
   reportedPhrase,
   startUserCorrectionLadder,
   userCorrectionLadderNeedsRecord,
@@ -1395,9 +1395,11 @@ export async function run(
     };
   }
 
-  if (!input.transcript_path) return null;
   const lines = ctx.transcriptLines;
-  if (lines.length === 0) return null;
+  // The firing prompt comes from the event, so a conversation's first prompt
+  // is judged even though no transcript exists for it yet.
+  const firingPrompt = firingUserPrompt(input, lines);
+  if (firingPrompt.length === 0 && (!input.transcript_path || lines.length === 0)) return null;
 
   // mt#3036: widened `/retrospective` invocation look-back (K=5 turns), so
   // multi-turn advisor retrospectives don't false-fire on the output turn's
@@ -1436,7 +1438,7 @@ export async function run(
   let userRung1: TriggerMatch[] = [];
   let userLadderPending: Promise<UserCorrectionLadderResult> | undefined;
   try {
-    userText = extractLastUserMessage(lines);
+    userText = firingPrompt;
     if (userText) {
       userRung1 = detectUserCorrection(userText);
       // Rung 1 stays authoritative: the meaning stages run only where it
@@ -1601,7 +1603,7 @@ export async function run(
     try {
       const fullText =
         firstMatch.family === "user-correction" || firstMatch.family === "method-redirect"
-          ? extractLastUserMessage(lines)
+          ? firingUserPrompt(input, lines)
           : extractAssistantText(runTurnLines);
       const captured = captureInjectedInput(fullText, firstMatch.matchedPhrase);
       transcriptExcerpt = captured.excerpt;
@@ -1752,7 +1754,7 @@ export async function main(): Promise<void> {
 
   // Surface 2: scan current user prompt for correction + method-redirect signals
   try {
-    const userText = extractLastUserMessage(lines);
+    const userText = firingUserPrompt(input, lines);
     if (userText) {
       const correctionMatches = detectUserCorrection(userText);
       allMatches.push(...correctionMatches);
@@ -1776,7 +1778,7 @@ export async function main(): Promise<void> {
     try {
       const fullText =
         firstMatch.family === "user-correction" || firstMatch.family === "method-redirect"
-          ? extractLastUserMessage(lines)
+          ? firingUserPrompt(input, lines)
           : extractAssistantText(mainTurnLines);
       const captured = captureInjectedInput(fullText, firstMatch.matchedPhrase);
       transcriptExcerpt = captured.excerpt;

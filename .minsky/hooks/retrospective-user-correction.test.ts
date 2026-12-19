@@ -10,13 +10,15 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { NominationDeps } from "../../packages/domain/src/detectors/embedding-nomination";
-import type { ConfirmDeps } from "../../packages/domain/src/detectors/llm-confirm";
+import { MAX_TURN_CHARS, type ConfirmDeps } from "../../packages/domain/src/detectors/llm-confirm";
+import type { TranscriptLine } from "./transcript";
 import {
   REPORTED_SEGMENT_MAX_CHARS,
   USER_CORRECTION_CONFIRM_PROFILE,
   USER_CORRECTION_EXEMPLARS,
   USER_CORRECTION_FAMILY,
   detectUserCorrectionByMeaning,
+  firingUserPrompt,
   principalAuthoredText,
   reportedPhrase,
   startUserCorrectionLadder,
@@ -428,5 +430,100 @@ describe("startUserCorrectionLadder", () => {
       options
     );
     expect(result).toMatchObject({ confirmed: false, degradedReason: "provider-error" });
+  });
+});
+
+describe("the judged text on a nominated prompt", () => {
+  // The nominated sentence reads as a correction on its own; the sentence
+  // before it is what says it is not one. Only a record holding both can be
+  // hand-classified.
+  const SURROUNDING = "I am asking for the design notes, not complaining about anything.";
+  const IN_CONTEXT = `${SURROUNDING} ${CORRECTION}`;
+
+  test("a nominated result carries the text the confirm stage was shown, not just the sentence", async () => {
+    const result = await detectUserCorrectionByMeaning(IN_CONTEXT, nominationDeps().deps);
+
+    expect(result.nominated).toBe(true);
+    expect(result.segment).toBe(CORRECTION);
+    expect(result.context).not.toContain("design notes");
+    expect(result.judgedExcerpt).toContain("design notes");
+    expect(result.judgedExcerpt).toContain(CLOSE_MARKER);
+    expect(result.judgedExcerptTruncated).toBe(false);
+  });
+
+  test("the excerpt reaches the record beside the hash", async () => {
+    const result = await detectUserCorrectionByMeaning(IN_CONTEXT, nominationDeps().deps);
+    const fields = userCorrectionRecordFields(result, false);
+
+    expect(String(fields["user_judged_text_excerpt"])).toContain("design notes");
+    expect(fields["user_judged_text_truncated"]).toBe(false);
+    expect(fields["user_judged_text_hash"]).toBe(result.judgedTextHash);
+  });
+
+  test("a prompt longer than the confirm stage is shown is cut at the same length and marked", async () => {
+    const long = `${CORRECTION} ${"Further detail follows here. ".repeat(400)}`;
+    const result = await detectUserCorrectionByMeaning(long, nominationDeps().deps);
+
+    expect(result.nominated).toBe(true);
+    expect(result.judgedExcerptTruncated).toBe(true);
+    expect((result.judgedExcerpt ?? "").length).toBeLessThanOrEqual(MAX_TURN_CHARS);
+    expect(result.judgedTextLength).toBeGreaterThan(MAX_TURN_CHARS);
+  });
+
+  test("a credential the principal typed does not reach the record", async () => {
+    const credential = "hunter2-not-a-real-password";
+    const withCredential = `${CORRECTION} The database is at postgresql://svc:${credential}@db.internal:5432/app for reference.`;
+    const result = await detectUserCorrectionByMeaning(withCredential, nominationDeps().deps);
+
+    expect(result.nominated).toBe(true);
+    expect(result.judgedExcerpt).toContain(CLOSE_MARKER);
+    expect(result.judgedExcerpt).not.toContain(credential);
+  });
+
+  test("a prompt that was not nominated stores no excerpt", async () => {
+    const result = await detectUserCorrectionByMeaning(UNRELATED, nominationDeps().deps);
+    expect(result.nominated).toBe(false);
+    expect(result.judgedExcerpt).toBeUndefined();
+    expect(userCorrectionRecordFields(result, false)["user_judged_text_excerpt"]).toBeUndefined();
+  });
+});
+
+describe("firingUserPrompt", () => {
+  const PREVIOUS = "an earlier prompt";
+  const FIRING = "the prompt being submitted";
+
+  function user(text: string): TranscriptLine {
+    return { type: "user", message: { role: "user", content: text } };
+  }
+  function assistant(text: string): TranscriptLine {
+    return { type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } };
+  }
+
+  test("the event's prompt wins when the transcript does not hold it yet", () => {
+    expect(firingUserPrompt({ prompt: FIRING }, [user(PREVIOUS), assistant("done")])).toBe(FIRING);
+  });
+
+  test("the event's prompt is used when the transcript already holds it", () => {
+    const lines = [user(PREVIOUS), assistant("done"), user(FIRING)];
+    expect(firingUserPrompt({ prompt: FIRING }, lines)).toBe(FIRING);
+  });
+
+  test("a first prompt needs no transcript at all", () => {
+    expect(firingUserPrompt({ prompt: FIRING }, [])).toBe(FIRING);
+  });
+
+  test("with no prompt on the event, a landed prompt is read from the transcript", () => {
+    const lines = [user(PREVIOUS), assistant("done"), user(FIRING)];
+    expect(firingUserPrompt({}, lines)).toBe(FIRING);
+  });
+
+  test("with no prompt on the event and none landed, the previous prompt is NOT returned", () => {
+    expect(firingUserPrompt({}, [user(PREVIOUS), assistant("done")])).toBe("");
+  });
+
+  test("a blank or non-string event prompt counts as absent", () => {
+    const lines = [user(PREVIOUS), assistant("done")];
+    expect(firingUserPrompt({ prompt: "   " }, lines)).toBe("");
+    expect(firingUserPrompt({ prompt: 42 }, lines)).toBe("");
   });
 });
