@@ -42,7 +42,7 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 import { extractAssistantText, extractFinalTurn } from "./transcript";
 import { elideQuotedAndCodeContexts } from "./elision";
 import {
-  detectTriggerPhrasesWithNomination,
+  detectTriggerPhrasesForHook,
   hasRetrospectiveSkillInvocation,
   nominationDegradedFields,
   OVERRIDE_ENV_VAR,
@@ -176,7 +176,7 @@ export async function run(
   // nomination by construction. mt#3341's absorbed constraint 4 flagged that
   // inheritance is automatic ONLY for a prose-matcher change — Rung 2 is not
   // one, so the wiring is explicit here.
-  const detected = await detectTriggerPhrasesWithNomination(text);
+  const detected = await detectTriggerPhrasesForHook(text);
   const matches = detected.matches;
   if (matches.length === 0) {
     // Record a degraded Rung 2 (ADR-024: never silent-skip) AND a log-only

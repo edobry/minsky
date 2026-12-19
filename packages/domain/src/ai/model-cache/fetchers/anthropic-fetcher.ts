@@ -9,6 +9,7 @@
 import { ModelFetcher, CachedProviderModel, ModelFetchConfig, ModelFetchError } from "../types";
 import { AICapability } from "../../types";
 import { log } from "@minsky/shared/logger";
+import { normalizeAnthropicBaseURL } from "../../normalize-anthropic-base-url";
 
 /**
  * One entry of Anthropic's `GET /v1/models` response.
@@ -46,7 +47,7 @@ export class AnthropicModelFetcher implements ModelFetcher {
     try {
       log.debug("Fetching Anthropic models from /v1/models API");
 
-      const baseURL = config.baseURL || this.defaultBaseURL;
+      const baseURL = normalizeAnthropicBaseURL(config.baseURL) || this.defaultBaseURL;
       const url = `${baseURL}/models`;
 
       const controller = new AbortController();
@@ -125,7 +126,7 @@ export class AnthropicModelFetcher implements ModelFetcher {
    */
   async validateConnection(config: ModelFetchConfig): Promise<boolean> {
     try {
-      const baseURL = config.baseURL || this.defaultBaseURL;
+      const baseURL = normalizeAnthropicBaseURL(config.baseURL) || this.defaultBaseURL;
       const url = `${baseURL}/models`;
 
       const controller = new AbortController();
@@ -242,7 +243,7 @@ export class AnthropicModelFetcher implements ModelFetcher {
     config: ModelFetchConfig
   ): Promise<boolean> {
     try {
-      const baseURL = config.baseURL || this.defaultBaseURL;
+      const baseURL = normalizeAnthropicBaseURL(config.baseURL) || this.defaultBaseURL;
       const url = `${baseURL}/messages`;
 
       const controller = new AbortController();
