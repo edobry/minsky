@@ -1,6 +1,6 @@
 """mt#5432: the harness runs from any checkout, and a run on a fresh checkout cannot
 overwrite the archived pilot tables."""
-import hashlib, json, os, shutil, subprocess, tempfile, unittest
+import contextlib, hashlib, json, os, shutil, subprocess, tempfile, unittest
 from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
@@ -44,7 +44,7 @@ class PreflightEnvironmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict('os.environ', {}, clear=True), \
              mock.patch.object(tp, 'ROOT', Path(tmp)), mock.patch.object(tp, 'controls_config', lambda p, path: path):
             with self.assertRaises(tp.Failed):
-                tp.run_controls(SimpleNamespace(repository='NodeBB', task='t'), run=run)
+                tp.run_controls(SimpleNamespace(repository='NodeBB', task='t'), run=run, lock=contextlib.nullcontext)
         self.assertEqual(seen[0]['MINSKY_EVALS_ROOT'], tmp)
 
 class MachinePathTests(unittest.TestCase):

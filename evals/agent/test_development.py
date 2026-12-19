@@ -160,6 +160,43 @@ class ControlTests(unittest.TestCase):
             with self.subTest(reason):
                 with self.assertRaisesRegex(tp.Failed, reason): tp.verify_controls(job)
 
+    def test_any_reference_skip_is_rejected_and_only_a_benign_one_is_diagnosed(self):
+        oracle = [dict(name='a', status='PASSED'), dict(name='b', status='PASSED'), dict(name='s', status='SKIPPED')]
+        nop = [dict(name='a', status='FAILED'), dict(name='b', status='PASSED'), dict(name='s', status='SKIPPED')]
+        job = lambda o, n=nop: self.job([('nop','0',n,None),('oracle','1',o,None)])
+        with self.assertRaisesRegex(tp.Failed, r'failed verifier tests \(only cause: 1 test\(s\) skipped on both trials, outside the graded set\)'):
+            tp.verify_controls(job(oracle), frozenset({'a','b'}))
+        for graded, n in ((None, nop), (frozenset({'a','s'}), nop),
+                          (frozenset({'a'}), [dict(name='a', status='FAILED'), dict(name='b', status='PASSED'), dict(name='s', status='PASSED')])):
+            with self.subTest(graded=graded), self.assertRaises(tp.Failed) as e: tp.verify_controls(job(oracle, n), graded)
+            self.assertEqual(str(e.exception), 'Reference solution failed verifier tests')
+        failed = [dict(oracle[0]), dict(name='b', status='FAILED'), oracle[2]]
+        with self.assertRaisesRegex(tp.Failed, r'failed verifier tests$'): tp.verify_controls(job(failed), frozenset({'a'}))
+        passing = [dict(name='a', status='PASSED'), dict(name='b', status='PASSED')]
+        nop2 = [dict(name='a', status='FAILED'), dict(name='b', status='PASSED')]
+        self.assertEqual(tp.verify_controls(job(passing, nop2), frozenset({'a','b'}))['oracle']['passed'], 2)
+        with self.assertRaisesRegex(tp.Failed, 'every graded'): tp.verify_controls(job(passing, nop2), frozenset({'a','missing'}))
+
+    def test_a_strict_subset_under_nop_is_still_a_different_test_set(self):
+        oracle = [dict(name=n, status='PASSED') for n in ('a', 'b', 'new1')]
+        nop = [dict(name='a', status='PASSED'), dict(name='b', status='FAILED')]
+        job = self.job([('nop','0',nop,None),('oracle','1',oracle,None)])
+        with self.assertRaisesRegex(tp.Failed, 'different test sets'): tp.verify_controls(job, frozenset({'a','b','new1'}))
+
+    def test_graded_tests_reads_both_lists_in_either_encoding(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d)/'tests').mkdir()
+            (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': json.dumps(['x']), 'pass_to_pass': ['y']}))
+            self.assertEqual(tp.graded_tests(Path(d)), frozenset({'x','y'}))
+            (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': "['x', 'y']", 'pass_to_pass': '[]'}))
+            self.assertEqual(tp.graded_tests(Path(d)), frozenset({'x','y'}))
+            for bad in ("['x'", "{'x': 1}", '[1, 2]', "__import__('os')"):
+                (Path(d)/'tests/config.json').write_text(json.dumps({'fail_to_pass': bad}))
+                with self.subTest(bad), self.assertRaisesRegex(tp.Failed, 'Unreadable fail_to_pass'): tp.graded_tests(Path(d))
+            (Path(d)/'tests/config.json').write_text(json.dumps({'selected_test_files_to_run': []}))
+            self.assertIsNone(tp.graded_tests(Path(d)))
+            self.assertIsNone(tp.graded_tests(Path(d)/'absent'))
+
 class RecordTests(unittest.TestCase):
     def test_load_refuses_unapproved_or_stale_records(self):
         from agent import profile as profiles
@@ -193,6 +230,7 @@ class PreflightRecordTests(unittest.TestCase):
              mock.patch.object(tp, 'RECORDS', Path(d)), \
              mock.patch('agent.profile.RECORDS', Path(d)), \
              mock.patch.object(tp.sp, 'run', return_value=types.SimpleNamespace(returncode=0)), \
+             mock.patch.object(tp, 'verify_hashes', return_value=4), \
              mock.patch.object(tp, 'container_checks', side_effect=failure):
             rec = tp.preflight(NODEBB, skip_controls=True)
             saved = json.loads((Path(d)/(NODEBB+'.json')).read_text())
