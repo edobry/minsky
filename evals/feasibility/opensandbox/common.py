@@ -22,6 +22,9 @@ MIN_FREE_GIB = 12
 
 # Pinned versions this probe was written against. probe.py reports the installed ones.
 PINNED = {'harbor': '0.29.0', 'opensandbox': '1.3.1', 'opensandbox-server': '1.3.1'}
+# The provider CLIs the findings were measured on. A different version may resolve features differently, so the
+# probe withholds its recommendation unless the resolved CLIs report exactly these.
+PROVIDER_PINS = {'claude-code': '2.1.353', 'codex': '0.179.0'}
 EXECD_IMAGE = 'opensandbox/execd:release-1.3.0'
 EGRESS_IMAGE = 'opensandbox/egress:release-1.3.0'
 

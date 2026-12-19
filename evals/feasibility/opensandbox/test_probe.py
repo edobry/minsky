@@ -201,6 +201,26 @@ class ReportGate(unittest.TestCase):
         rec = probe.recommendation(dict(validation=dict(failures=failures)))
         self.assertEqual(rec['verdict'], 'withheld')
 
+    def test_registration_failure_through_the_full_report_path(self):
+        """An error row (as run_trial returns on a read-back mismatch) yields a written, withheld report."""
+        good_versions = dict(pinned_match={k: True for k in common.PINNED}, packages=dict(common.PINNED),
+                             **{n: dict(version=f'{v} (x)') for n, v in common.PROVIDER_PINS.items()})
+        rows = [dict(provider=p, fixture=f, layout=l, error='provider did not store the registered command')
+                for p, (f, l) in [('codex', ('python-src', 'python-unittest'))]]
+        rep = probe.finalize(dict(versions=good_versions, trials=rows))
+        self.assertEqual(rep['recommendation']['verdict'], 'withheld')
+        self.assertIn('skipped', rep['matrix'])
+        json.dumps(rep)
+
+    def test_provider_version_mismatch_withholds(self):
+        v = dict(pinned_match={k: True for k in common.PINNED}, packages=dict(common.PINNED),
+                 **{'claude-code': dict(version='2.1.353 (Claude Code)'), 'codex': dict(version='codex-cli 0.152.1')})
+        failures = probe.validate_versions(v)
+        self.assertEqual(len(failures), 1)
+        self.assertIn('codex', failures[0])
+        v['codex'] = dict(version='codex-cli 0.179.0')
+        self.assertEqual(probe.validate_versions(v), [])
+
     def test_missing_codex_feature_row_is_unverified(self):
         listing = 'shell_tool  stable  false\n'  # unified_exec row absent
         with tempfile.TemporaryDirectory() as td, \
@@ -262,6 +282,7 @@ class CommonContract(unittest.TestCase):
 
     def test_report_validation_passes(self):
         self.assertEqual(probe.validate_trials(self.rows), [])
+        self.assertEqual(probe.validate_versions(probe.versions()), [])
 
     def test_fail_then_pass_and_fresh_grade(self):
         for r in self.rows:

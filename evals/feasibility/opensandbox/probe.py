@@ -20,7 +20,8 @@ from pathlib import Path
 import argparse, datetime, json, platform, re, shutil, subprocess, sys, tempfile, time
 
 from feasibility.host_exec import FIXTURES
-from .common import (CHECKOUT, HOME, MEASURED, PINNED, SIMULATED, UNSUPPORTED, UNVERIFIED, evidence, free_gib)
+from .common import (CHECKOUT, HOME, MEASURED, PINNED, PROVIDER_PINS, SIMULATED, UNSUPPORTED, UNVERIFIED, evidence,
+                     free_gib)
 from . import harbor_agents, providers, server_probe, trials, wire
 
 THIRD_PROVIDER = [
@@ -163,6 +164,32 @@ def validate_trials(rows: list) -> list[str]:
     return bad
 
 
+def validate_versions(v: dict) -> list[str]:
+    bad = [f'{k} {v.get("packages", {}).get(k)} is not the pinned {PINNED[k]}' for k, ok in
+           v.get('pinned_match', {}).items() if not ok]
+    if set(v.get('pinned_match', {})) != set(PINNED):
+        bad.append('package versions were not recorded')
+    for name, want in PROVIDER_PINS.items():
+        got = (v.get(name) or {}).get('version')
+        found = re.findall(r'\d+\.\d+\.\d+', got or '')
+        if found[:1] != [want]:
+            bad.append(f'{name} CLI version {got!r} is not the pinned {want}')
+    return bad
+
+
+def finalize(rep: dict) -> dict:
+    """Validate first; only a fully valid run gets an evidence matrix and a recommendation."""
+    rep['validation'] = dict(failures=validate_versions(rep.get('versions', {})) +
+                             validate_trials(rep.get('trials', [])))
+    if rep['validation']['failures']:
+        rep['matrix'] = dict(skipped='validation failed; see validation.failures')
+    else:
+        rep['matrix'] = matrix(rep)
+    rep['third_provider'] = THIRD_PROVIDER
+    rep['recommendation'] = recommendation(rep)
+    return rep
+
+
 def recommendation(rep: dict) -> dict:
     if rep['validation']['failures']:
         return dict(verdict='withheld', reason='trial invariants failed; see validation.failures')
@@ -201,6 +228,8 @@ def main(argv=None) -> dict:
     a.add_argument('--skip-server', action='store_true')
     a.add_argument('--lock-wait', type=float, default=0)
     args = a.parse_args(argv)
+    if args.summary and args.summary.exists():
+        args.summary.unlink()  # a run that fails part-way must not leave an earlier run's summary in place
     started = datetime.datetime.now(datetime.timezone.utc)
     rep: dict = dict(task='mt#5488', date=started.date().isoformat(),
                      command='uv run --locked --project feasibility/opensandbox python -m feasibility.opensandbox.probe',
@@ -218,10 +247,7 @@ def main(argv=None) -> dict:
     rep['live_sandbox'] = server_probe.live_sandbox_blocker()
     rep['agents'], timings['agents'] = _timed(harbor_agents.run)
     rep['trials'], timings['trials'] = _timed(run_trials, sys.executable)
-    rep['matrix'] = matrix(rep)
-    rep['third_provider'] = THIRD_PROVIDER
-    rep['validation'] = dict(failures=validate_trials(rep['trials']))
-    rep['recommendation'] = recommendation(rep)
+    finalize(rep)
     rep['timings_s'] = timings
     rep = sanitize(rep, [str(CHECKOUT), str(HOME)])
     if args.summary:

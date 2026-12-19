@@ -10,7 +10,7 @@ CLI or config file, plus `contain(home)` if it can restrict its native shell. Ev
 """
 from __future__ import annotations
 from pathlib import Path
-import json, os, select, shutil, subprocess, tempfile, time
+import functools, json, os, select, shutil, subprocess, tempfile, time
 
 from .common import MEASURED, SIMULATED, UNSUPPORTED, UNVERIFIED, cli_profile, clean_env, evidence
 
@@ -26,9 +26,12 @@ def _cli(work: Path, home: Path, argv: list, cwd: Path | None = None) -> dict:
     return dict(rc=p.returncode, out=p.stdout + p.stderr, seconds=round(time.monotonic() - t, 2))
 
 
+@functools.cache
 def resolve(binary: str) -> str | None:
     """The signed-in Mac CLI, not a repo-local copy: PATH entries under node_modules are skipped, so running the
-    probe from a checkout with node_modules/.bin on PATH cannot silently swap in a different version."""
+    probe from a checkout with node_modules/.bin on PATH cannot silently swap in a different version. Resolved
+    once per process, so the version check and every trial use the same binary; the version itself is checked
+    against PROVIDER_PINS before a recommendation is issued."""
     path = os.pathsep.join(p for p in os.environ.get('PATH', '').split(os.pathsep) if 'node_modules' not in p)
     return shutil.which(binary, path=path)
 

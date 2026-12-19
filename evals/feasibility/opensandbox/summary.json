@@ -145,7 +145,7 @@
   },
   "docker_version": "29.10.2 linux/arm64",
   "preexisting_opensandbox_containers": 0,
-  "startup_seconds": 1.1,
+  "startup_seconds": 1.07,
   "refusals": {
    "unauthenticated_list": {
     "evidence": "measured",
@@ -161,8 +161,8 @@
     "evidence": "measured",
     "refused": true,
     "error": "SandboxApiException",
-    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=a543cd20d6884488b06dcac6335b3df9",
-    "seconds": 3.05,
+    "message": "Create sandbox failed: Sandbox timeout 86400s exceeds configured maximum of 3600s. | [SANDBOX::INVALID_PARAMETER] Sandbox timeout 86400s exceeds configured maximum of 3600s. | request_id=174b44b4870b445bb8b626e2b90b3045",
+    "seconds": 3.07,
     "detail": "Harbor sends timeout=86400 (its sandbox_timeout default); this server's max is 3600s"
    },
    "secure_access_on_docker": {
@@ -265,7 +265,7 @@
     "cli_list_rc": 0,
     "stored_command_matches": true,
     "handshake_by_provider": true,
-    "seconds": 0.34
+    "seconds": 0.36
    },
    "containment_config": {
     "native_shell_denied_by_config": {
@@ -347,7 +347,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.51
+   "seconds": 1.52
   },
   {
    "provider": "claude-code",
@@ -443,7 +443,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.73
+   "seconds": 1.75
   },
   {
    "provider": "codex",
@@ -454,7 +454,7 @@
     "cli_list_rc": 0,
     "stored_command_matches": true,
     "handshake_by_provider": null,
-    "seconds": 0.06
+    "seconds": 0.07
    },
    "containment_config": {
     "native_shell_denied_by_config": {
@@ -542,7 +542,7 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.18
+   "seconds": 1.27
   },
   {
    "provider": "codex",
@@ -644,9 +644,12 @@
     "server_exit": 0,
     "server_reaped": true
    },
-   "seconds": 1.44
+   "seconds": 1.46
   }
  ],
+ "validation": {
+  "failures": []
+ },
  "matrix": {
   "claude-code": {
    "file_process_location": {
@@ -732,7 +735,7 @@
      "cli_list_rc": 0,
      "stored_command_matches": true,
      "handshake_by_provider": true,
-     "seconds": 0.34
+     "seconds": 0.36
     },
     "tool_registration": {
      "evidence": "measured",
@@ -836,7 +839,7 @@
      "cli_list_rc": 0,
      "stored_command_matches": true,
      "handshake_by_provider": null,
-     "seconds": 0.06
+     "seconds": 0.07
     },
     "tool_registration": {
      "evidence": "measured",
@@ -858,9 +861,6 @@
   "contain(home): remove or deny the provider's native shell, and report whether the CLI honours it",
   "nothing else: exec_mcp, ExecBridge, fixtures, patch extraction and fresh grading are shared"
  ],
- "validation": {
-  "failures": []
- },
  "recommendation": {
   "verdict": "partial",
   "both_providers": true,
@@ -880,10 +880,10 @@
  },
  "timings_s": {
   "versions": 0.06,
-  "harbor": 0.19,
-  "wire": 3.56,
-  "server": 5.03,
-  "agents": 1.39,
-  "trials": 5.95
+  "harbor": 0.2,
+  "wire": 3.55,
+  "server": 5.01,
+  "agents": 1.37,
+  "trials": 6.1
  }
 }
