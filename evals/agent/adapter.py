@@ -39,10 +39,14 @@ def record_usage(context,row):
 
 def child_environment(task=None,model=None,effort=None,base=None,trial=None):
     """The client's environment. HARBOR_DEV_TASK names the task whose development container it gets;
-    HARBOR_DEV_TRIAL names the trial's compose project, so that container is charged with its grader (mt#5445)."""
+    HARBOR_DEV_TRIAL names the trial's compose project, so that container is charged with its grader (mt#5445);
+    HARBOR_DEV_PROTOCOL names the development prompt protocol the client records and fingerprints (mt#5470)."""
     env=dict(os.environ if base is None else base)
+    env.pop('HARBOR_DEV_PROTOCOL',None)  # only this checkout's prompt decides the protocol (mt#5470)
     if env.get('HARBOR_DEV')=='1':
+        from agent.development import PROTOCOL
         env['HARBOR_DEV_TASK']=task
+        env['HARBOR_DEV_PROTOCOL']=PROTOCOL
         if trial:env['HARBOR_DEV_TRIAL']=trial
     if model:env['HARBOR_MODEL']=model
     if effort:env['HARBOR_EFFORT']=effort

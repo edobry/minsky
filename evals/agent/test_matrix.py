@@ -331,6 +331,21 @@ class ClientEnvironment(unittest.TestCase):
     def test_source_only_client_gets_no_development_task(self):
         self.assertNotIn('HARBOR_DEV_TASK', adapter.child_environment(ELEMENT, base=dict(PATH='/bin')))
 
+    def test_development_protocol_comes_from_this_checkout_only(self):
+        from agent.development import PROTOCOL
+        env = adapter.child_environment(ELEMENT, base=dict(HARBOR_DEV='1', HARBOR_DEV_PROTOCOL='stale', PATH='/bin'))
+        self.assertEqual(env['HARBOR_DEV_PROTOCOL'], PROTOCOL)
+        self.assertNotIn('HARBOR_DEV_PROTOCOL', adapter.child_environment(ELEMENT, base=dict(HARBOR_DEV_PROTOCOL='x', PATH='/bin')))
+
+    def test_offline_client_reports_grading_tests_in_the_harness_instructions(self):
+        from types import SimpleNamespace
+        from agent import offline
+        p = SimpleNamespace(public_tests=['test/a-test.js'], hidden_tests=['test/b-test.js'])
+        issue = 'Fix the bug test/a-test.js exposes.\n\n'
+        self.assertEqual(offline.grading_tests_in_prompt(p, issue + offline.HARNESS_INSTRUCTIONS + ' Run ./dev check.'), [])
+        self.assertEqual(offline.grading_tests_in_prompt(p, issue + offline.HARNESS_INSTRUCTIONS + ' Run ./dev test test/b-test.js.'),
+                         ['test/b-test.js'])
+
     def test_offline_agent_names_its_provider_and_checks_its_own_outcome(self):
         from agent import offline
         a = offline.OfflineLunaMinsky(logs_dir=Path(tempfile.mkdtemp()))
@@ -347,14 +362,17 @@ if __name__ == '__main__':
 
 class OfflineVerification(unittest.TestCase):
     """agent/verify_matrix_launch.inspect over trial records shaped like Harbor's."""
-    def trial(self, root, name='t1', dev_rc=0, bridge_rc=0, reward=0.0, model='offline', log=None, tests=3, oom_kill=0, docker=True):
+    def trial(self, root, name='t1', dev_rc=0, bridge_rc=0, reward=0.0, model='offline', log=None, tests=3, oom_kill=0, docker=True,
+              protocol=None, leaked=None):
         from agent import verify_matrix_launch as v
         d = root/name
         (d/'agent').mkdir(parents=True); (d/'verifier').mkdir()
         (d/'result.json').write_text(json.dumps(dict(task_name=f'swebench-pro/{NODEBB}', verifier_result=dict(rewards=dict(reward=reward)))))
         (d/'agent/session.metrics').write_text(json.dumps(dict(arm='stock', environment=dict(
-            harbor_dev='1', task=NODEBB, model=model, effort=v.EFFORT, frozen_dir=True, development_prompt=True),
-            dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]))))
+            harbor_dev='1', task=NODEBB, model=model, effort=v.EFFORT, frozen_dir=True, development_prompt=True,
+            dev_protocol=protocol if protocol is not None else v.PROTOCOL),
+            dev_command=dict(rc=dev_rc, bridged=[dict(via='cli', args=['check'], rc=bridge_rc)]),
+            grading_tests_in_prompt=leaked or [])))
         (d/'verifier/output.json').write_text(json.dumps(dict(tests=[{}]*tests)))
         if docker:
             mem = {} if oom_kill is None else dict(oom_kill=oom_kill, peak_bytes=3 << 30, limit_bytes=5 << 30)
@@ -370,6 +388,7 @@ class OfflineVerification(unittest.TestCase):
 
     def test_failed_check_wrong_settings_or_bogus_grading_fail(self):
         cases = (dict(dev_rc=1), dict(bridge_rc=2), dict(model='haiku'), dict(reward=1.0), dict(tests=0),
+                 dict(protocol=''), dict(protocol='guided'), dict(leaked=['test/groups.js']),  # mt#5470
                  dict(oom_kill=1), dict(docker=False), dict(oom_kill=None),  # unreadable counters are not zero kills
                  dict(log='Required tests: 9\nRequired tests that passed: 9\nRESULT: PASSED\n'), dict(log=''))
         for case in cases:

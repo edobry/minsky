@@ -11,6 +11,9 @@ const usdOf = (meta: any) => meta?.usd == null ? "" : Number(meta.usd).toFixed(7
 const usdSource = (meta: any) => meta?.usd_source ?? (meta?.usd == null ? "unavailable"
   : meta.auth === "claude.ai" ? "client-reported" : "list-price-cited");
 const observedModels = (meta: any): string => (meta?.models_observed ?? meta?.confirmed_models?.map((m: string[]) => m[0]) ?? []).join("+");
+// Development prompt protocol. A development trial recorded without one ran the earlier guided prompt,
+// which named the grading-modified test files; it never pools or pairs with an unguided trial.
+const devProtocol = (meta: any) => meta?.dev_protocol ?? (Bun.env.HARBOR_DEV ? "guided-unrecorded" : "none");
 // Pairing key: two arms are comparable only when everything but the arm matches.
 const comparisonKey = (task: string, meta: any) => {
   const parts = meta.harness_fingerprint?.parts;
@@ -18,7 +21,8 @@ const comparisonKey = (task: string, meta: any) => {
     .filter(([k]) => !["tools", "delegation"].includes(k))) : "unrecorded";
   return JSON.stringify([task, meta.provider ?? (meta.auth === "claude.ai" ? "claude" : "codex"),
     observedModels(meta) || meta.model, meta.effort_requested ?? "high", meta.effort_observed ?? UNVERIFIED,
-    meta.client_version ?? "unrecorded", parts?.minsky?.head ?? "unrecorded", parts?.runner ?? "unrecorded", limits]);
+    meta.client_version ?? "unrecorded", parts?.minsky?.head ?? "unrecorded", parts?.runner ?? "unrecorded", limits,
+    devProtocol(meta)]);
 };
 class IncomparableArms extends Error {}
 function compareArms(rows: Record<string, string | number>[]) {
@@ -90,7 +94,7 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
     model_fallback: meta.model_fallback == null ? "unrecorded" : String(meta.model_fallback),
     effort_requested: meta.effort_requested ?? "high", effort_observed: meta.effort_observed ?? UNVERIFIED,
     client_version: meta.client_version ?? "unrecorded", harness_sha256: meta.harness_fingerprint?.sha256 ?? "unrecorded",
-    comparison_key: comparisonKey(task, meta),
+    comparison_key: comparisonKey(task, meta), dev_protocol: devProtocol(meta),
     solved: t.verifier_result.rewards.reward,
     passed, tests: required, executed: tests.length, client_seconds: meta.seconds, verifier_seconds: interval(t.verifier),
     trial_seconds: interval(t), tokens: meta.tokens, input: meta.input, cached: meta.cache_read, output: meta.output,
