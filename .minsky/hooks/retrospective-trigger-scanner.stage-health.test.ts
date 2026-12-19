@@ -8,6 +8,7 @@ import {
   CONFIRM_HEALTH_GUARD,
   NOMINATION_HEALTH_GUARD,
   NOMINATION_EXEMPLARS,
+  detectTriggerPhrasesForHook,
   detectTriggerPhrasesWithNomination,
   planStageHealth,
   recordStageHealth,
@@ -140,6 +141,36 @@ describe("planStageHealth (SC3)", () => {
 
   test("a kill-switch or meta-discussion return (no capture) proves nothing", () => {
     expect(planStageHealth(base)).toEqual({ skips: [], clean: [] });
+  });
+});
+
+describe("recording is an act of the hook entry point, not of detection", () => {
+  const failing: NominatedDetection = {
+    ...base,
+    capture,
+    rung3: { attempted: true, degraded: true, degradedReason: "provider-error" },
+  };
+
+  test("detectTriggerPhrasesForHook records the stage health it observed", async () => {
+    const fs = memFs();
+    const opts = { health: { fs, logPath: "/h.jsonl" }, fire: { fs, logPath: "/f.jsonl" } };
+    const result = await detectTriggerPhrasesForHook("anything", opts, async () => failing);
+
+    expect(result).toBe(failing);
+    const events = readGuardHealthEvents({ fs, logPath: "/h.jsonl" });
+    expect(events.map((e) => e.guardName)).toEqual([CONFIRM_HEALTH_GUARD]);
+    expect(readFireLogEntries({ fs, logPath: "/f.jsonl" }).map((e) => e.guardName)).toEqual([
+      NOMINATION_HEALTH_GUARD,
+    ]);
+  });
+
+  test("the pure detection function takes no recording path at all", () => {
+    // A caller that only detects (the corpus replay script) must be unable to
+    // reach the operator's logs. A replay over a real corpus cannot be run
+    // hermetically (it reaches live providers), so this pins the function's own
+    // source: no recording call in the pure path, one in the hook entry point.
+    expect(detectTriggerPhrasesWithNomination.toString()).not.toContain("recordStageHealth");
+    expect(detectTriggerPhrasesForHook.toString()).toContain("recordStageHealth");
   });
 });
 

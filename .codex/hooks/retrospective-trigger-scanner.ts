@@ -679,10 +679,24 @@ export async function detectTriggerPhrasesWithNomination(
   deps?: NominationDeps | null,
   confirmDeps?: ConfirmDeps | null
 ): Promise<NominatedDetection> {
-  const detected = await detectWithNominationStages(text, deps, confirmDeps);
-  // Live path only: a caller that injected deps is a test harness, and must not
-  // write the operator's health logs.
-  if (deps === undefined && confirmDeps === undefined) recordStageHealth(detected);
+  return detectWithNominationStages(text, deps, confirmDeps);
+}
+
+/**
+ * The hook entry point (mt#5448): detect, then record stage health. Both live
+ * hooks go through this, so a hook cannot forget the recording. Deliberately a
+ * separate function rather than an inference from "no deps were injected":
+ * the corpus replay script also passes no deps, and must not write the
+ * operator's guard-health or fire logs. `detectTriggerPhrasesWithNomination`
+ * stays free of side effects.
+ */
+export async function detectTriggerPhrasesForHook(
+  text: string,
+  recordOptions?: Parameters<typeof recordStageHealth>[1],
+  detect: (text: string) => Promise<NominatedDetection> = detectTriggerPhrasesWithNomination
+): Promise<NominatedDetection> {
+  const detected = await detect(text);
+  recordStageHealth(detected, recordOptions);
   return detected;
 }
 
@@ -1412,7 +1426,7 @@ export async function run(
         // and is recorded on the calibration line rather than silently
         // dropped.
         assistantScanned = true;
-        const detected = await detectTriggerPhrasesWithNomination(runAssistantText);
+        const detected = await detectTriggerPhrasesForHook(runAssistantText);
         nominationDegradedReason = detected.degradedReason;
         nominationDegradedDetail = detected.degradedDetail;
         nominatedFamilies = detected.nominatedFamilies;
