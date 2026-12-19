@@ -14,7 +14,8 @@ import argparse, datetime, hashlib, json, os, re, subprocess as sp, sys
 from dataclasses import asdict
 from pathlib import Path
 from agent.profile import Profile, Unsupported, resolve, record_path, host, ROOT, SUITE, RECORDS, DEV
-from agent.development import instance, delta, executed_tests
+from agent.development import instance, delta, executed_tests, pytest_counts
+from agent import capacity
 
 SUITE_COMMIT = '66f92766bba642462d4bbe5479e83f91f9211862'
 
@@ -39,6 +40,9 @@ def failing_files(profile:Profile, out):
         if start < 0: return None
         data, _ = json.JSONDecoder().raw_decode(out[start:])
         return sorted({str(Path(f['file']).relative_to('/app')) if f.get('file','').startswith('/app/') else f.get('file','?') for f in data.get('failures', [])})
+    if profile.runner == 'pytest':
+        if not pytest_counts(out): return None
+        return sorted(set(re.findall(r'^(?:FAILED|ERROR) ([^\s:]+)', out, re.M)))
     raise ValueError(profile.runner)
 
 def run(cid, cmd, timeout=900, stdin=None):
@@ -175,13 +179,19 @@ def harbor_env():
     env.update(DO_NOT_TRACK='1', HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(ROOT))
     return env
 
-def run_controls(profile:Profile, run=sp.run):
-    """`run` launches Harbor; tests pass a recorder to observe the environment it gets."""
+def run_controls(profile:Profile, run=sp.run, lock=None):
+    """`run` launches Harbor; tests pass a recorder to observe the environment it gets.
+
+    The Harbor job holds this Docker daemon's launch lock (mt#5461), the same lock pilot/matrix.py and
+    ./dev-pilot take, so a preflight's nop and oracle containers never share the host with a running
+    screen or matrix job. If another job holds it, this raises capacity.CapacityError at once instead of
+    waiting: preflight records the task as deferred and the caller retries once the host is free."""
     stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
     job = f'preflight-{profile.repository}-{hashlib.sha256(profile.task.encode()).hexdigest()[:8]}-{stamp}'
     (ROOT/'jobs').mkdir(exist_ok=True)
     cfg = controls_config(profile, ROOT/'jobs'/f'{job}.yaml')   # holds machine paths; jobs/ is not committed
-    p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
+    with (lock or capacity.launch_lock)():
+        p = run(['uv','run','--locked','harbor','run','-c',str(cfg),'--job-name',job], cwd=ROOT, env=harbor_env(), stdout=sp.PIPE, stderr=sp.STDOUT, timeout=7200)
     (ROOT/'jobs'/f'{job}.log').write_bytes(p.stdout)
     jobdir = ROOT/'jobs'/job
     if not (jobdir/'result.json').is_file(): raise Failed(f'Harbor produced no result (exit {p.returncode})')
@@ -213,6 +223,12 @@ def preflight(task, skip_controls=False):
         record.update(asdict(profile))
         record['status'] = 'supported' if not skip_controls else 'unverified'
         if skip_controls: record['reasons'] = ['Harbor controls skipped']
+    except capacity.CapacityError as exc:
+        # The host was busy (another Harbor job, or no memory for the development container). That says
+        # nothing about the task, so an existing record is left as it was and a new one says deferred.
+        record['status'] = 'deferred'
+        record['reasons'] = [f'Docker host busy, retry later: {exc}'[:500]]
+        if record_path(task).is_file(): return json.loads(portable(json.dumps(record)))
     except (Unsupported, Failed, RuntimeError, sp.SubprocessError) as exc:
         record['reasons'] = [str(exc) if isinstance(exc,(Unsupported,Failed)) else f'{type(exc).__name__}: {exc}']
         if 'profile' in locals(): record.update({k:v for k,v in asdict(profile).items() if k not in record})

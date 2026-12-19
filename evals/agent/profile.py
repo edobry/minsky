@@ -22,6 +22,16 @@ def host(path):
     """Absolute path on this machine for a ROOT-relative path."""
     return str(ROOT/path)
 
+# Python syntax check over the editable sources (mt#5461). The ansible images carry no pyflakes, pylint or
+# mypy, so the project-wide check is a compile of every module: it reports syntax errors with file and line,
+# writes no bytecode, and exits 1 if any module fails.
+PY_COMPILE = ("import pathlib,sys\n"
+              "bad=0\n"
+              "for p in sorted(pathlib.Path('lib').rglob('*.py')):\n"
+              "    try: compile(p.read_bytes(),str(p),'exec')\n"
+              "    except (SyntaxError,ValueError) as e: bad=1; print(f'{p}:{getattr(e,\"lineno\",0)}: {type(e).__name__}: {getattr(e,\"msg\",e)}')\n"
+              "sys.exit(bad)\n")
+
 # Repository toolchains. A task is supported only if its repository is listed.
 # 'check' is the project-wide static check run before and after each change:
 # the TypeScript compiler where the project has one, ESLint over the editable
@@ -31,6 +41,10 @@ TOOLCHAINS = {
         language='typescript',
         roots=['src','test'],
         editable=['src'],
+        # Production stylesheets (mt#5461): synced to the development container and accepted in a
+        # reference patch, but not lint or test targets. Only res/css: res/img, res/themes and the
+        # rest of res/ stay out of the synced set.
+        assets=['res/css'],
         check=['/opt/bun','node_modules/typescript/lib/tsc.js','--noEmit','--pretty','false','--incremental','--tsBuildInfoFile','/tmp/dev.tsbuildinfo'],
         lint=['/opt/bun','node_modules/eslint/bin/eslint.js'],
         test=['./node_modules/.bin/jest','--runInBand','--silent','--runTestsByPath'],
@@ -55,6 +69,23 @@ TOOLCHAINS = {
         hook_typecheck=False,
         control=['src/preflight-control.js',"'use strict';\n\nmodule.exports = preflightUndefined;\n",'no-undef'],
     ),
+    'ansible': dict(
+        language='python',
+        roots=['lib','test'],
+        editable=['lib'],
+        # Changelog fragments (YAML release notes) accompany most ansible fixes; synced and replayed like
+        # any production file, never linted or tested.
+        assets=['changelogs/fragments'],
+        check=['python','-c',PY_COMPILE],
+        lint=['python','-m','py_compile'],
+        test=['python','-m','pytest','-p','no:cacheprovider','-rfE','-q','--tb=short'],
+        runner='pytest',
+        mounts=[],
+        env={'CI':'true','PYTHONPATH':'/app/lib:/app/test/lib','PYTHONDONTWRITEBYTECODE':'1'},
+        compose=[],
+        hook_typecheck=False,
+        control=['lib/ansible/preflight_control.py','def preflight_control(:\n','SyntaxError'],
+    ),
 }
 
 # Memory limit (MiB) of each task's development container, the same for every arm (mt#5445).
@@ -63,7 +94,9 @@ TOOLCHAINS = {
 # runs at 3 GiB was OOM-killed (exit 137, oom_kill 1); 4 GiB passed while reclaiming at its
 # limit. 5 GiB covers the measured peak. NodeBB's ESLint check keeps the original 3 GiB.
 # Kept out of the preflight record so existing records and development reports stay valid.
-DEV_MEMORY_MB = {'element-web': 5120, 'NodeBB': 3072}
+# ansible (mt#5461): pytest over single unit-test files and a compile pass; 3 GiB like NodeBB, and the
+# trial's demand stays at the task container's 4 GiB either way.
+DEV_MEMORY_MB = {'element-web': 5120, 'NodeBB': 3072, 'ansible': 3072}
 
 def dev_memory_mb(profile):
     """Development container memory limit for PROFILE's repository, in MiB."""
@@ -106,6 +139,9 @@ class Profile:
     baseline: str = ''
     status: str = 'unresolved'
     reasons: list = field(default_factory=list)
+    # Non-code production roots (mt#5461): synced and editable, never lint or test targets. A preflight
+    # record made before this field existed has no 'assets' key and loads with none, as it was checked.
+    assets: list = field(default_factory=list)
 
     @property
     def path(self): return SUITE/self.task
@@ -126,10 +162,14 @@ def repository(task):
     if not m: raise Unsupported(f'Unrecognized task name {task}')
     return m.group(2)
 
-def resolve(task):
-    """Static profile from the task directory. Raises Unsupported with a reason."""
+def synced(profile):
+    """Roots whose edits the development bridge copies into the container."""
+    return [*profile.roots,*profile.assets]
+
+def resolve(task, suite=None):
+    """Static profile from the task directory under SUITE (or SUITE). Raises Unsupported with a reason."""
     task=Path(task).name
-    d=SUITE/task
+    d=Path(suite or SUITE)/task
     if not (d/'task.toml').is_file(): raise Unsupported(f'No task directory for {task}')
     repo=repository(task)
     tool=TOOLCHAINS.get(repo)
@@ -143,7 +183,7 @@ def resolve(task):
     if outside: raise Unsupported('Grading test patch touches paths outside the synced roots: '+', '.join(outside))
     production=gold_modified+gold_created
     if not production: raise Unsupported('Reference patch is empty')
-    noneditable=[p for p in production if not any(p.startswith(r+'/') for r in tool['editable'])]
+    noneditable=[p for p in production if not any(p.startswith(r+'/') for r in tool['editable']+tool.get('assets',[]))]
     if noneditable: raise Unsupported('Reference patch edits outside the editable roots: '+', '.join(noneditable))
     if not modified: raise Unsupported('No public test file: the grading patch modifies no existing test')
     return Profile(task=task,repository=repo,image=image,public_tests=sorted(modified),hidden_tests=sorted(created),**{k:v for k,v in tool.items()})
@@ -158,7 +198,9 @@ def load(task):
     if data.get('status')!='supported': raise Unsupported(f'Preflight did not approve {data.get("task")}: '+'; '.join(data.get('reasons') or ['no reason recorded']))
     profile=Profile(**{k:v for k,v in data.items() if k in Profile.__dataclass_fields__})
     fresh=resolve(task)
-    for k in ('image','public_tests','hidden_tests','check','lint','test','roots','editable','mounts','compose','env'):
+    keys=['image','public_tests','hidden_tests','check','lint','test','roots','editable','mounts','compose','env']
+    if 'assets' in data: keys.append('assets')   # older records predate assets and keep none
+    for k in keys:
         if json.loads(json.dumps(getattr(fresh,k)))!=getattr(profile,k): raise Unsupported(f'Preflight record is stale for {k}; rerun ./preflight')
     if not re.fullmatch(r'[0-9a-f]{40}',profile.revision): raise Unsupported('Preflight record lacks a source revision')
     return profile
