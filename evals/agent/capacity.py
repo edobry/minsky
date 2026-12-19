@@ -9,14 +9,19 @@ therefore the larger of the two limits, not their sum.
 Every running container that has a memory limit is charged at that limit for as long as it
 runs, whatever it uses now: an idle grader or a development container between checks can grow
 to its limit at any moment. The two containers of one trial are paired by the development
-container's TRIAL_LABEL, which holds Harbor's compose project name. Every charge is a limit the
-kernel enforces: while both containers run, the trial is charged both limits; otherwise the one
-that runs. Both limits at their task values would double a trial's cost, so the adapter lowers the
-task container's limit to TASK_CEILING_MB (task_ceiling) for exactly the span its client may run a
-development container, and restores it before grading. A trial therefore costs
-max(development + TASK_CEILING_MB, task). If the ceiling is not applied, both full limits are
-charged, and admission waits or refuses rather than overcommit. Containers without a limit are
-charged what they use now.
+container's TRIAL_LABEL, which holds Harbor's compose project name. A memory-limited container is
+charged its limit, which the kernel enforces: while both containers run, the trial is charged both.
+Both limits at their task values would double a trial's cost, so the adapter lowers the task
+container's limit to TASK_CEILING_MB (task_ceiling) for exactly the span its client may run a
+development container. The original limit is recorded first (ceiling_dir), and a ceilinged
+container is charged max(development + ceiling, original limit): its later restore never exceeds
+what was reserved. A trial therefore costs max(development + TASK_CEILING_MB, task). Before the
+limit is restored, the client is reaped and its development container removed and verified gone;
+if that cannot be verified, the limit stays lowered and the trial is failed ungraded. If the ceiling
+is not applied, both full limits are charged, and admission waits or refuses rather than overcommit.
+
+Containers without a limit are charged what they use now, a sample, not a bound: HEADROOM_MB
+absorbs their growth. A snapshot missing any running container's sample is refused, not zeroed.
 
 Harbor creates task containers itself, outside this module's admission lock. So one Harbor job
 runs per Docker daemon at a time (launch_lock, taken by pilot/matrix.py and ./dev-pilot), and a
@@ -41,6 +46,13 @@ _INSPECT = ('{{.Id}}\t{{.HostConfig.Memory}}\t{{index .Config.Labels "minsky.har
 
 class CapacityError(RuntimeError):
     """Docker cannot hold the requested containers. The message names the numbers."""
+
+
+class MemoryLimitExceededError(CapacityError):
+    """A trial's development container outlived its client, so its task container keeps the ceiling.
+
+    Named for Harbor's error policy (harbor/models/trial/error_policy.py), which does not grade a trial that
+    raises it: grading under the ceiling could be killed or slowed and would score the wrong thing."""
 
 
 def _run(args, timeout=60):
@@ -71,7 +83,7 @@ class Snapshot:
     others: float          # current use of running containers that have no memory limit
     reserved: float        # limits of running memory-limited containers, one trial's pair counted once
     containers: int
-    trials: dict = field(default_factory=dict)  # pairing key -> {'development': MiB, 'task': MiB} limits
+    trials: dict = field(default_factory=dict)  # pairing key -> {'development', 'task', 'task_full'} MiB limits
 
     @property
     def free(self):
@@ -87,15 +99,27 @@ class Snapshot:
 
 
 def charge(t):
-    """One trial's reservation: the limits of its running containers, which the kernel enforces."""
-    return t['development'] + t['task']
+    """One trial's reservation: its running limits, and at least the limit a ceilinged task container gets back."""
+    return max(t['development'] + t['task'], t.get('task_full', t['task']))
 
 
-def snapshot(run=_run, deadline=None, clock=time.monotonic):
+def read_ceilings(directory):
+    """Original limits, in MiB, of task containers held at the ceiling: container id -> MiB."""
+    out = {}
+    for f in (directory.iterdir() if directory.is_dir() else ()):
+        try:
+            out[f.name] = int(f.read_text()) / 1024**2
+        except (OSError, ValueError) as e:
+            raise CapacityError(f'Unreadable ceiling record {f}: {e}') from e
+    return out
+
+
+def snapshot(run=_run, deadline=None, clock=time.monotonic, ceilings=None):
     """Read the Docker VM's memory and every running container's charge. Raises CapacityError if Docker cannot answer.
 
     DEADLINE (a CLOCK value) bounds the whole read: each docker call gets only the time left. RUN replaces
-    the docker CLI call in tests."""
+    the docker CLI call in tests. CEILINGS maps a ceilinged container's id to its original limit in MiB;
+    by default it is read from this daemon's ceiling records."""
     def _run_(args):
         left = 60 if deadline is None else deadline - clock()
         if left <= 0:
@@ -105,6 +129,7 @@ def snapshot(run=_run, deadline=None, clock=time.monotonic):
     ids = _run_(['docker', 'ps', '-q', '--no-trunc']).split()
     if not ids:
         return Snapshot(total=total, others=0.0, reserved=0.0, containers=0)
+    held = ceilings if ceilings is not None else read_ceilings(ceiling_dir(run=lambda args, timeout=None: _run_(args)))
     usage = {}
     for row in filter(None, _run_(['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{.ID}}\t{{.MemUsage}}']).splitlines()):
         cid, use = row.split('\t', 1)
@@ -117,11 +142,16 @@ def snapshot(run=_run, deadline=None, clock=time.monotonic):
         if role == 'development':
             if not limit:
                 raise CapacityError(f'Running development container {cid[:12]} has no memory limit')
-            trials.setdefault(trial or cid, dict(development=0.0, task=0.0))['development'] += limit
+            trials.setdefault(trial or cid, dict(development=0.0, task=0.0, task_full=0.0))['development'] += limit
         elif limit:
-            trials.setdefault(project or cid, dict(development=0.0, task=0.0))['task'] += max(limit, usage.get(cid, 0.0))
+            t = trials.setdefault(project or cid, dict(development=0.0, task=0.0, task_full=0.0))
+            now = max(limit, usage.get(cid, 0.0))
+            t['task'] += now
+            t['task_full'] += max(now, held.get(cid, 0.0))
+        elif cid not in usage:
+            raise CapacityError(f'No memory sample for running container {cid[:12]}: Docker changed during the read')
         else:
-            others += usage.get(cid, 0.0)
+            others += usage[cid]
     reserved = sum(charge(t) for t in trials.values())
     return Snapshot(total=total, others=others, reserved=reserved, containers=len(ids), trials=trials)
 
@@ -132,12 +162,15 @@ def trial_demand(dev_mb, task_mb):
 
 
 @contextlib.contextmanager
-def task_ceiling(project, mb=TASK_CEILING_MB, run=_run, fill=0.75):
+def task_ceiling(project, mb=TASK_CEILING_MB, run=_run, fill=0.75, records=None, settle=None):
     """Hold PROJECT's memory-limited task containers at MB for the block, then restore and verify their limits.
 
-    A container already using more than FILL of MB keeps its limit (lowering it would make the kernel reclaim
-    or kill), so its trial is charged in full. Raises CapacityError if a limit cannot be restored: the
-    trial must not be graded under the ceiling."""
+    Each original limit is recorded in RECORDS (default: this daemon's ceiling_dir) before it is lowered and
+    removed only after a verified restore, so snapshot() charges the restorable limit throughout. SETTLE runs
+    before any restore, on every exit: it must confirm the trial's development container is gone. If it
+    fails, the limits stay lowered and MemoryLimitExceededError fails the trial ungraded. A container already
+    using more than FILL of MB keeps its limit (lowering it would make the kernel reclaim or kill), so its
+    trial is charged in full. Raises CapacityError if a limit cannot be restored."""
     ids = run(['docker', 'ps', '-q', '--no-trunc', '--filter', f'label=com.docker.compose.project={project}'], timeout=30).split()
     rows = run(['docker', 'inspect', '--format', '{{.Id}}\t{{.HostConfig.Memory}}\t{{.HostConfig.MemorySwap}}', *ids],
                timeout=30).splitlines() if ids else []
@@ -157,11 +190,19 @@ def task_ceiling(project, mb=TASK_CEILING_MB, run=_run, fill=0.75):
             if use.get(cid, 0.0) > fill * mb:
                 report.append(dict(container=cid[:12], kept_mib=limit // 1048576, use_mib=round(use.get(cid, 0.0))))
                 continue
-            run(['docker', 'update', f'--memory={mb}m', cid], timeout=30)
+            records = records or ceiling_dir(run=run)
+            records.mkdir(parents=True, exist_ok=True)
+            (records/cid).write_text(str(limit))
             lowered[cid] = (limit, swap)
+            run(['docker', 'update', f'--memory={mb}m', cid], timeout=30)
             report.append(dict(container=cid[:12], ceiling_mib=mb, limit_mib=limit // 1048576))
         yield report
     finally:
+        if settle:
+            try:
+                settle()
+            except Exception as e:
+                raise MemoryLimitExceededError(f'Task container kept at {mb} MiB, not graded: {e}') from e
         failed = []
         for cid, (limit, swap) in lowered.items():
             try:
@@ -169,6 +210,8 @@ def task_ceiling(project, mb=TASK_CEILING_MB, run=_run, fill=0.75):
                 now = int(run(['docker', 'inspect', '--format', '{{.HostConfig.Memory}}', cid], timeout=30).strip())
                 if now != limit:
                     failed.append(f'{cid[:12]} is at {now} bytes, not {limit}')
+                else:
+                    (records/cid).unlink(missing_ok=True)
             except (CapacityError, sp.SubprocessError, ValueError) as e:
                 failed.append(f'{cid[:12]}: {str(e)[:200]}')
         if failed:
@@ -241,6 +284,28 @@ def lock_dir(run=_run):
         raise CapacityError(f'Unreadable Docker daemon id {daemon!r}')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
     return state/'minsky-evals'/'docker'/daemon.replace(':', '-')
+
+
+def ceiling_dir(run=_run):
+    """Records of task containers held at the ceiling on this daemon, read by every checkout's snapshot()."""
+    return lock_dir(run=run)/'ceilings'
+
+
+def clear_development(trial, run=_run, sleep=time.sleep, gap=3):
+    """Remove TRIAL's development containers and confirm none run. Raises CapacityError if one survives.
+
+    Two passes GAP seconds apart: a client killed mid `docker run` may leave the daemon finishing the start."""
+    def running():
+        return run(['docker', 'ps', '-q', '--no-trunc', '--filter', f'label={LABEL}',
+                    '--filter', f'label={TRIAL_LABEL}={trial}'], timeout=30).split()
+    for _ in range(2):
+        ids = running()
+        if ids:
+            run(['docker', 'rm', '-f', *ids], timeout=60)
+        sleep(gap)
+    left = running()
+    if left:
+        raise CapacityError(f"Development container {', '.join(i[:12] for i in left)} still running for trial {trial}")
 
 
 def admission_lock_path():

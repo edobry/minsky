@@ -41,6 +41,14 @@ def child_environment(task=None,model=None,effort=None,base=None,trial=None):
     if effort:env['HARBOR_EFFORT']=effort
     return env
 
+async def reap(p,wait_s=10):
+    """Kill client P if it still runs and wait for it, even while this task is being cancelled."""
+    if p.returncode is None:
+        p.kill()
+        with contextlib.suppress(BaseException):
+            await asyncio.wait_for(p.wait(),wait_s)
+
+
 def trial_name(environment):
     """The compose project Harbor runs this trial's task container under, or None outside Docker."""
     sid=getattr(environment,'session_id',None)
@@ -88,11 +96,17 @@ Use only the current disposable source checkout. Work independently and edit pro
                 # mt#5445: while the client may run a development container, hold this trial's task container at
                 # capacity.TASK_CEILING_MB, so the pair fits the memory plan; its limit is restored before grading.
                 from agent import capacity
-                ceiling=capacity.task_ceiling(trial) if os.getenv('HARBOR_DEV')=='1' and trial else contextlib.nullcontext([])
+                # Before the limit is restored, the client is reaped (killed if Harbor cancelled this run) and its
+                # development container removed and verified gone.
+                ceiling=(capacity.task_ceiling(trial,settle=lambda:capacity.clear_development(trial))
+                         if os.getenv('HARBOR_DEV')=='1' and trial else contextlib.nullcontext([]))
                 with ceiling as held:
                     (log/'task-ceiling.json').write_text(json.dumps(held))
                     p=await asyncio.create_subprocess_exec(sys.executable,str(self.client),level,arm,str(base),cwd=d,stdin=asyncio.subprocess.PIPE,stdout=diag,stderr=diag,env=child_env)
-                    await p.communicate(prompt.encode())
+                    try:
+                        await p.communicate(prompt.encode())
+                    finally:
+                        await reap(p)
             metrics=log/'session.metrics'
             row=json.loads(metrics.read_text()) if metrics.exists() else {}
             record_usage(context,row)
