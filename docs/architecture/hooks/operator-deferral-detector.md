@@ -437,6 +437,12 @@ similarity of one sentence against the exemplars). It says a threshold on that s
 job. It does not say which change would: more exemplars, a different unit than the sentence, or a
 rung that judges rather than measures similarity are each untested.
 
+**The production scorer agrees with the script.** The measurement script calls the embedding
+service directly. The detector's own scorer (`createCapabilityClaimScorer`, behind the opt-in flag)
+was called once on the held-out turn, live, on the same day. It handed the provider that turn's 17
+closing sentences and the 8 exemplars, returned `state: "ran"` with a top score of 0.4307, and
+nominated nothing. The script's figure for that turn's best sentence is 0.4306.
+
 **The populations are sentences, not turns.** The detector fires on a turn's best sentence, and
 the script prints that figure, but a threshold is held to every claim sentence on its own. An
 incident whose inability claim scores high would otherwise hide a hand-off beside it that scores
