@@ -233,8 +233,10 @@ floor and would otherwise never reach it. `--user-prompts` runs the stages over 
 prints every nomination for hand-classification. Both call the live providers, and the second
 sends the operator's own prompts to them, as the hook does.
 
-Not handled yet: the legacy CLI `main()` entry point runs only Rung 1 on this surface, and
-confirmed nominations do not inject.
+Not handled yet: the legacy CLI `main()` entry point runs only Rung 1 on this surface; confirmed
+nominations do not inject; and a dead provider on these stages is written to the evaluation
+record but not to guard-health, which hears about the same providers only through the
+assistant-turn stages.
 
 ### Evaluation stream
 
