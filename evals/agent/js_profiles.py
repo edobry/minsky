@@ -25,8 +25,6 @@ ws=''
 for f in "$@"; do
   case "$f" in
     packages/components/*) w=packages/components ;;
-    applications/mail/*) w=applications/mail ;;
-    applications/drive/*) w=applications/drive ;;
     *) echo "No Jest workspace for $f" >&2; exit 2 ;;
   esac
   if [ -n "$ws" ] && [ "$ws" != "$w" ]; then echo "Run test files from one workspace at a time" >&2; exit 2; fi
@@ -35,7 +33,7 @@ done
 [ -n "$ws" ] || { echo "Specify a test file" >&2; exit 2; }
 rel=''
 for f in "$@"; do rel="$rel ${f#$ws/}"; done
-cd "/app/$ws" && exec /app/node_modules/.bin/jest --runInBand --ci --silent --coverage=false --runTestsByPath $rel
+cd "/app/$ws" && exec /app/node_modules/.bin/jest --runInBand --ci --silent --coverage=false --reporters=default --runTestsByPath $rel
 '''
 
 # test/TestBuilder.js's node build, run on the requested suites only: rebuild the packages (the grading patch can
@@ -113,9 +111,11 @@ TUTANOTA_MOUNTS = [['pilot/dev/tutanota-native','/opt/minsky-native'],['pilot/de
 TOOLCHAINS = {
     'webclients': dict(
         language='typescript',
-        # Only the workspaces HARD-51 tasks touch, and only the source half of the two applications.
-        roots=['packages/components','packages/shared','packages/testing','applications/mail/src','applications/drive/src'],
-        editable=['packages/components','packages/shared/lib','packages/testing','applications/mail/src','applications/drive/src'],
+        # What the check and the test command cover: tsc -p packages/components type-checks that project and the
+        # @proton/shared sources it imports (983 files, measured), and Jest runs from the components workspace.
+        # The mail and drive applications are separate projects with their own Jest configs, so they stay out.
+        roots=['packages/components','packages/shared'],
+        editable=['packages/components','packages/shared/lib'],
         check=['/opt/bun','node_modules/typescript/lib/tsc.js','-p','packages/components','--noEmit','--pretty','false','--incremental','--tsBuildInfoFile','/tmp/dev.tsbuildinfo'],
         lint=['/opt/bun','node_modules/eslint/bin/eslint.js'],
         test=['sh','-c',WEBCLIENTS_TEST,'jest'],
@@ -148,12 +148,14 @@ TOOLCHAINS = {
 # Modified grading files that count as public tests. WebClients: co-located Jest files in the workspaces the
 # test command runs (not the Karma specs). Tutanota: the otest suites under test/tests (not the runner package).
 PUBLIC_TEST = {
-    'webclients': re.compile(r'^(?:packages/components|applications/(?:mail|drive)/src)/(?:[^/]+/)*[^/]+\.test\.tsx?$'),
+    'webclients': re.compile(r'^packages/components/(?:[^/]+/)*[^/]+\.test\.tsx?$'),
     'tutanota': re.compile(r'^test/tests/(?:[^/]+/)*[^/]+Test\.ts$'),
 }
 
-# Development container memory (MiB). Placeholders until measured in the pinned images; see evals/hard51/README.md.
-DEV_MEMORY_MB = {'webclients': 5120, 'tutanota': 5120}
+# Development container memory (MiB), measured in the pinned images with --cpus 2 (evals/hard51/README.md):
+# WebClients peaked at 2.4 GB over a cold Jest run, a warm one and two type checks; tutanota's six public suites
+# and its type check passed their preflight under 5120.
+DEV_MEMORY_MB = {'webclients': 4096, 'tutanota': 5120}
 
 RUNNERS = {'otest'}
 

@@ -110,9 +110,11 @@ class ResolveTests(unittest.TestCase):
         with self.assertRaisesRegex(P.Unsupported, 'outside the synced roots'): P.resolve(TUTA, suite=self.root)
 
     def test_inventory_codes(self):
-        d = task_dir(self.root, WC, ['applications/drive/src/app/useLink.test.ts'], ['applications/drive/src/app/useLink.ts'])
+        d = task_dir(self.root, WC, ['packages/components/a/useLink.test.ts'], ['packages/components/a/useLink.ts'])
         st = H.static(d, WC)
         self.assertEqual((st['codes'], st['production_files'], st['public_tests']), ([], 1, 1))
+        d = task_dir(self.root, WC.replace('0123', '4567'), ['applications/drive/src/a.test.ts'], ['applications/drive/src/a.ts'])
+        self.assertIn('test-outside-roots', H.static(d, d.name)['codes'])
 
     def test_memory_limits_cover_every_profile(self):
         for repo in P.TOOLCHAINS: self.assertIn(repo, P.DEV_MEMORY_MB)
@@ -134,7 +136,8 @@ class CommandTests(unittest.TestCase):
     def test_colocated_test_runs(self):
         f = 'packages/components/containers/x/Modal.test.tsx'
         self.assertEqual(command(self.wc, ['test', f]), [*self.wc.test, f])
-        self.assertEqual(command(self.wc, ['test', 'applications/mail/src/app/a.test.tsx'])[-1], 'applications/mail/src/app/a.test.tsx')
+        for outside in ['applications/mail/src/app/a.test.tsx', 'applications/drive/src/a.test.ts']:
+            with self.assertRaises(ValueError, msg=outside): command(self.wc, ['test', outside])
 
     def test_rejects_non_tests_unsafe_and_karma_paths(self):
         for bad in ['packages/components/containers/x/Modal.tsx', 'packages/shared/test/keys/a.spec.ts',
@@ -168,9 +171,9 @@ class WebclientsWrapperTests(unittest.TestCase):
     def run_wrapper(self, *files):
         return sp.run(['sh', '-c', js.WEBCLIENTS_TEST, 'jest', *files], capture_output=True, text=True, timeout=20)
 
-    def test_mixed_workspaces_rejected(self):
+    def test_other_workspaces_rejected(self):
         p = self.run_wrapper('packages/components/a.test.tsx', 'applications/mail/src/b.test.tsx')
-        self.assertEqual(p.returncode, 2); self.assertIn('one workspace', p.stderr)
+        self.assertEqual(p.returncode, 2); self.assertIn('No Jest workspace', p.stderr)
 
     def test_unknown_workspace_rejected(self):
         p = self.run_wrapper('packages/shared/test/a.spec.ts')
