@@ -110,6 +110,43 @@ describe("nominate — scoring", () => {
     expect(result.nominations).toEqual([]);
   });
 
+  // mt#5450. A NaN threshold is how a detector says "unmeasured — nominate
+  // nothing" (`PERMISSION_SETTLED_RUNG2_THRESHOLD`). Until this task the filter
+  // was `score < threshold`, which is false for NaN, so the IDENTICAL pair and
+  // the ORTHOGONAL pair were both nominated. Both are asserted: the orthogonal
+  // case is the one that proves the threshold was not being applied at all.
+  test("a NaN threshold nominates nothing, at either end of the score range", async () => {
+    const identical = await nominate(
+      ADMISSION,
+      SETS,
+      deps(fakeService({ [ADMISSION]: [1, 0], [EXEMPLAR]: [1, 0] })),
+      { threshold: Number.NaN }
+    );
+    const orthogonal = await nominate(
+      ADMISSION,
+      SETS,
+      deps(fakeService({ [ADMISSION]: [0, 1], [EXEMPLAR]: [1, 0] })),
+      { threshold: Number.NaN }
+    );
+
+    expect(identical).toEqual({ nominations: [], degraded: false });
+    expect(orthogonal).toEqual({ nominations: [], degraded: false });
+  });
+
+  test("a threshold below the cosine range reports the best score for every scored text", async () => {
+    // The measuring form: a caller that wants the raw top score rather than a
+    // filtered verdict passes a threshold no cosine can fall under.
+    const result = await nominate(
+      ADMISSION,
+      SETS,
+      deps(fakeService({ [ADMISSION]: [0, 1], [EXEMPLAR]: [1, 0] })),
+      { threshold: -1 }
+    );
+
+    expect(result.nominations).toHaveLength(1);
+    expect(result.nominations[0]?.score).toBeCloseTo(0, 10);
+  });
+
   test("returns a non-degraded empty result when there is nothing to score", async () => {
     const result = await nominate("Ok.", SETS, deps(fakeService({})));
     expect(result).toEqual({ nominations: [], degraded: false });

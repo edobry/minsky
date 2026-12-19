@@ -275,7 +275,15 @@ export async function nominate(
         const segmentVector = segmentVectors[s];
         if (segmentVector === undefined) continue;
         const score = cosineSimilarity(segmentVector, exemplarVector);
-        if (score < threshold) continue;
+        // `!(score >= threshold)`, not `score < threshold` (mt#5450). The two
+        // agree for every finite pair and disagree on NaN: `score < NaN` is
+        // false, so the old form NOMINATED EVERYTHING against a NaN threshold —
+        // and NaN is what a detector uses to mean "unmeasured, nominate
+        // nothing" (`PERMISSION_SETTLED_RUNG2_THRESHOLD`). On a suppressor that
+        // inverted the fail-safe into silencing every match. A NaN score, which
+        // a provider returning NaN components would produce, is rejected by the
+        // same comparison.
+        if (!(score >= threshold)) continue;
         if (best === undefined || score > best.score) {
           best = {
             family: set.family,
