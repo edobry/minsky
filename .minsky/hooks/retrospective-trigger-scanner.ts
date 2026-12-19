@@ -78,6 +78,10 @@ import {
 import { resolveConfirmDeps } from "../../packages/domain/src/detectors/llm-confirm-factory";
 import { scrubText } from "../../packages/domain/src/transcripts/credential-scrubber";
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
+import { recordGuardCheckSkip } from "./guard-health";
+import type { GuardHealthRecordOptions } from "./guard-health";
+import { recordFireLogEntry } from "./fire-log";
+import type { FireLogRecordOptions } from "./fire-log";
 import { flagKey, readFlagged, turnKeyFor } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
@@ -644,6 +648,8 @@ export interface NominatedDetection {
     attempted: boolean;
     degraded?: boolean;
     degradedReason?: ConfirmDegradedReason;
+    /** Credential-scrubbed provider error text behind `degradedReason` (mt#5448). */
+    degradedDetail?: string;
     latencyMs?: number;
   };
   /**
@@ -666,6 +672,129 @@ export interface NominatedDetection {
  * Never throws: every Rung-2 failure degrades to the Rung-1 result.
  */
 export async function detectTriggerPhrasesWithNomination(
+  text: string,
+  deps?: NominationDeps | null,
+  confirmDeps?: ConfirmDeps | null
+): Promise<NominatedDetection> {
+  return detectWithNominationStages(text, deps, confirmDeps);
+}
+
+/**
+ * The hook entry point (mt#5448): detect, then record stage health. Both live
+ * hooks go through this, so a hook cannot forget the recording. Deliberately a
+ * separate function rather than an inference from "no deps were injected":
+ * the corpus replay script also passes no deps, and must not write the
+ * operator's guard-health or fire logs. `detectTriggerPhrasesWithNomination`
+ * stays free of side effects.
+ */
+export async function detectTriggerPhrasesForHook(
+  text: string,
+  recordOptions?: Parameters<typeof recordStageHealth>[1],
+  detect: (text: string) => Promise<NominatedDetection> = detectTriggerPhrasesWithNomination
+): Promise<NominatedDetection> {
+  const detected = await detect(text);
+  recordStageHealth(detected, recordOptions);
+  return detected;
+}
+
+/** guard-health names for the two learned stages (mt#5448). */
+export const NOMINATION_HEALTH_GUARD = "retrospective-trigger-nomination";
+export const CONFIRM_HEALTH_GUARD = "retrospective-trigger-confirm";
+
+/**
+ * Degraded reasons that mean the provider was reached for (or could not be
+ * reached) and failed — a dead dependency. `timeout` counts: a provider that
+ * does not answer is failing the stage. Excluded on purpose:
+ * - `provider-unconfigured`: the healthy no-key state (mt#5051 / mt#5113 own it).
+ * - `schema-mismatch`, `provider-shape-mismatch`, `non-semantic-provider`: the
+ *   provider ANSWERED; the fault is the model/config pairing, not a dead
+ *   dependency, and is diagnosable from the evaluation record.
+ */
+const DEAD_DEPENDENCY_REASONS: ReadonlySet<string> = new Set([
+  "provider-error",
+  "provider-unavailable",
+  "bootstrap-failed",
+  "timeout",
+]);
+
+export interface StageHealthPlan {
+  skips: { guardName: string; reason: string }[];
+  clean: string[];
+}
+
+/**
+ * Pure: which stages of one detection should count as a dead-dependency skip,
+ * and which as evidence of a clean run (so a recovered provider clears the
+ * streak at once instead of waiting out the 24h age-out).
+ */
+export function planStageHealth(detected: NominatedDetection): StageHealthPlan {
+  const plan: StageHealthPlan = { skips: [], clean: [] };
+
+  const nomReason = detected.degradedReason;
+  if (nomReason !== undefined) {
+    if (DEAD_DEPENDENCY_REASONS.has(nomReason)) {
+      const detail = detected.degradedDetail ? `: ${scrubText(detected.degradedDetail).text}` : "";
+      plan.skips.push({ guardName: NOMINATION_HEALTH_GUARD, reason: `${nomReason}${detail}` });
+    }
+  } else if (detected.capture !== undefined) {
+    // Reached the nominate call and it did not degrade. A kill-switch or
+    // meta-discussion return carries no capture and proves nothing.
+    plan.clean.push(NOMINATION_HEALTH_GUARD);
+  }
+
+  const r3 = detected.rung3;
+  if (r3?.attempted) {
+    if (r3.degraded !== true) {
+      plan.clean.push(CONFIRM_HEALTH_GUARD);
+    } else if (r3.degradedReason !== undefined && DEAD_DEPENDENCY_REASONS.has(r3.degradedReason)) {
+      const detail = r3.degradedDetail ? `: ${scrubText(r3.degradedDetail).text}` : "";
+      plan.skips.push({ guardName: CONFIRM_HEALTH_GUARD, reason: `${r3.degradedReason}${detail}` });
+    }
+  }
+  return plan;
+}
+
+/**
+ * Record the plan through the existing guard-health tracker (skips, `infra`)
+ * and the fire-log (clean runs, which is what guard-health's recovery join
+ * reads). Never throws and never changes what the scanner injects.
+ */
+export function recordStageHealth(
+  detected: NominatedDetection,
+  options?: { health?: GuardHealthRecordOptions; fire?: FireLogRecordOptions }
+): void {
+  try {
+    const plan = planStageHealth(detected);
+    for (const skip of plan.skips) {
+      recordGuardCheckSkip(
+        {
+          guardName: skip.guardName,
+          event: "RetrospectiveTriggerScan",
+          reason: skip.reason,
+          causeClass: "infra",
+        },
+        options?.health
+      );
+    }
+    for (const guardName of plan.clean) {
+      recordFireLogEntry(
+        {
+          guardName,
+          event: "RetrospectiveTriggerScan",
+          decision: "allow",
+          guardOutcome: "decided",
+          durationMs: detected.rung3?.latencyMs ?? 0,
+        },
+        options?.fire
+      );
+    }
+  } catch {
+    // intentional-swallow: health recording is observational; it must never
+    // reach into the scanner's injection path (ADR-024).
+  }
+}
+
+async function detectWithNominationStages(
   text: string,
   deps?: NominationDeps | null,
   confirmDeps?: ConfirmDeps | null
@@ -837,7 +966,13 @@ export async function detectTriggerPhrasesWithNomination(
       rung3 = {
         attempted: true,
         ...(confirmResult.degraded
-          ? { degraded: true, degradedReason: confirmResult.degradedReason }
+          ? {
+              degraded: true,
+              degradedReason: confirmResult.degradedReason,
+              ...(confirmResult.degradedDetail !== undefined
+                ? { degradedDetail: scrubText(confirmResult.degradedDetail).text }
+                : {}),
+            }
           : {}),
         ...(confirmResult.latencyMs !== undefined ? { latencyMs: confirmResult.latencyMs } : {}),
       };
@@ -1288,7 +1423,7 @@ export async function run(
         // and is recorded on the calibration line rather than silently
         // dropped.
         assistantScanned = true;
-        const detected = await detectTriggerPhrasesWithNomination(runAssistantText);
+        const detected = await detectTriggerPhrasesForHook(runAssistantText);
         nominationDegradedReason = detected.degradedReason;
         nominationDegradedDetail = detected.degradedDetail;
         nominatedFamilies = detected.nominatedFamilies;

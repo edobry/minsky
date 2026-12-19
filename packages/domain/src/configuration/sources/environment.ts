@@ -40,6 +40,9 @@ export const environmentMappings = {
   OPENAI_BASE_URL: "ai.providers.openai.baseUrl",
 
   ANTHROPIC_API_KEY: "ai.providers.anthropic.apiKey",
+  // The harness sets this version-less (no /v1); the AI SDK expects /v1 included.
+  // Mapped as-is on purpose (a proxy override must survive); normalized at use by
+  // normalizeAnthropicBaseURL (packages/domain/src/ai/normalize-anthropic-base-url.ts).
   ANTHROPIC_BASE_URL: "ai.providers.anthropic.baseUrl",
 
   GOOGLE_API_KEY: "ai.providers.google.apiKey",
