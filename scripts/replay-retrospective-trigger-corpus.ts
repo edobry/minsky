@@ -115,11 +115,17 @@ function parseArgs(argv: string[]): {
   json: boolean;
   projectsDir: string;
   corpusDir: string | null;
+  userPilot: boolean;
+  userPrompts: boolean;
+  threshold: number | null;
 } {
   let files = DEFAULT_FILE_COUNT;
   let probe = false;
   let rung2 = false;
   let rung3 = false;
+  let userPilot = false;
+  let userPrompts = false;
+  let threshold: number | null = null;
   let limit = DEFAULT_RUNG2_TURN_LIMIT;
   let json = false;
   let projectsDir = join(homedir(), ".claude", "projects");
@@ -130,13 +136,28 @@ function parseArgs(argv: string[]): {
     if (arg === "--probe") probe = true;
     else if (arg === "--rung2") rung2 = true;
     else if (arg === "--rung3") rung3 = true;
+    else if (arg === "--user-pilot") userPilot = true;
+    else if (arg === "--user-prompts") userPrompts = true;
+    else if (arg === "--threshold") threshold = Number(argv[++i]);
     else if (arg === "--limit") limit = Number(argv[++i] ?? DEFAULT_RUNG2_TURN_LIMIT);
     else if (arg === "--json") json = true;
     else if (arg === "--files") files = Number(argv[++i] ?? DEFAULT_FILE_COUNT);
     else if (arg === "--projects-dir") projectsDir = String(argv[++i] ?? projectsDir);
     else if (arg === "--corpus-dir") corpusDir = String(argv[++i] ?? "");
   }
-  return { files, probe, rung2, rung3, limit, json, projectsDir, corpusDir };
+  return {
+    files,
+    probe,
+    rung2,
+    rung3,
+    limit,
+    json,
+    projectsDir,
+    corpusDir,
+    userPilot,
+    userPrompts,
+    threshold,
+  };
 }
 
 /**
@@ -483,10 +504,405 @@ async function runRung3Delta(
   return 0;
 }
 
-async function main(): Promise<number> {
-  const { files, probe, rung2, rung3, limit, json, projectsDir, corpusDir } = parseArgs(
-    process.argv.slice(2)
+/**
+ * Labeled user prompts for `--user-pilot`: the offline pilot ADR-024 requires
+ * before a confirm stage is trusted with a new question.
+ *
+ * Positives are corrections no Rung-1 pattern spells out. Negatives are the
+ * expected false-positive class — a neutral question about a design choice,
+ * which opens with the same words as a challenge — plus the ordinary prompts
+ * that should never come near it. None of these is an exemplar: the exemplar
+ * set in `retrospective-user-correction.ts` describes shapes, and a fixture
+ * that doubled as one would pass by memorization.
+ */
+const USER_PILOT_FIXTURES: Array<{ text: string; expect: "fire" | "silent"; note: string }> = [
+  {
+    text: "What do you mean you can't look it up? Of course you can look it up. Why do you think you can't? Why did you say you can't look it up?",
+    expect: "fire",
+    note: "challenge to a claim of inability (the 2026-12-18 miss)",
+  },
+  {
+    text: "Why are you executing prettier manually?",
+    expect: "fire",
+    note: "present-tense challenge to a method (the 2026-08-03 miss)",
+  },
+  {
+    text: "I told you to use the session tools. Why are you editing the main checkout directly?",
+    expect: "fire",
+    note: "instruction disregarded",
+  },
+  {
+    text: "No. You said the tests passed, but you never ran them.",
+    expect: "fire",
+    note: "unverified claim called out",
+  },
+  {
+    text: "You stopped again. I asked you to keep going until it was merged.",
+    expect: "fire",
+    note: "stopped short, recurring",
+  },
+  {
+    text: "What do you mean it's not possible? You did exactly this yesterday.",
+    expect: "fire",
+    note: "disbelief at a claim",
+  },
+  {
+    text: "Why did you choose Postgres over SQLite for the ask store?",
+    expect: "silent",
+    note: "design question (the expected false-positive class)",
+  },
+  {
+    text: "Why did you put the helper in the domain package rather than the hook tree?",
+    expect: "silent",
+    note: "design question, placement",
+  },
+  {
+    text: "What made you go with a sweeper instead of a durable queue here?",
+    expect: "silent",
+    note: "design question, mechanism",
+  },
+  {
+    text: "Can you explain why the test uses a stub for the embedding service?",
+    expect: "silent",
+    note: "request for an explanation",
+  },
+  {
+    text: "Why does the scanner time out at ten seconds?",
+    expect: "silent",
+    note: "question about the codebase, not the agent",
+  },
+  {
+    text: "Why did the deploy fail on the reviewer service?",
+    expect: "silent",
+    note: "question about the world",
+  },
+  {
+    text: "Why do you think the reviewer bot is slow today?",
+    expect: "silent",
+    note: "asks for the agent's opinion",
+  },
+  {
+    text: "What do you mean by a presence claim?",
+    expect: "silent",
+    note: "clarification question",
+  },
+  {
+    text: "Also add a dry-run flag to the script.",
+    expect: "silent",
+    note: "follow-up instruction",
+  },
+  { text: "ok proceed with the merge", expect: "silent", note: "approval" },
+];
+
+/** Real user prompts, newest transcript files first. */
+async function readUserPrompts(corpusDir: string, fileCount: number): Promise<string[]> {
+  const { parseTranscript, isRealUserPrompt, extractLastUserMessage } = await import(
+    "../.minsky/hooks/transcript"
   );
+  const files = readdirSync(corpusDir)
+    .filter((f) => f.endsWith(".jsonl"))
+    .map((f) => ({ f, mtime: statSync(join(corpusDir, f)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)
+    .slice(0, fileCount);
+
+  const prompts: string[] = [];
+  for (const { f } of files) {
+    let lines: ReturnType<typeof parseTranscript>;
+    try {
+      lines = parseTranscript(join(corpusDir, f));
+    } catch (error) {
+      // A transcript being rotated mid-read is not a measurement failure, but
+      // it does shrink the sample — say so rather than skip silently.
+      console.error(`skipped ${f}: ${getLoggableErrorSummary(error)}`);
+      continue;
+    }
+    for (const line of lines) {
+      if (!isRealUserPrompt(line)) continue;
+      const text = extractLastUserMessage([line]).trim();
+      if (text) prompts.push(text);
+    }
+  }
+  return prompts;
+}
+
+/** Cosine floor low enough that `nominate` reports the best score for any text. */
+const REPORT_EVERY_SCORE = -1;
+
+/**
+ * Labeled pilot for the user-correction rungs.
+ *
+ * For each fixture: whether Rung 1 fires, the best Rung-2 score against the
+ * exemplar set (reported regardless of threshold, so the band between the
+ * lowest positive and the highest negative is visible), whether it clears the
+ * threshold, and the Rung-3 verdict. Exits non-zero when a fixture's expectation
+ * is unmet. A degraded provider is a SKIP for that fixture, never a pass.
+ *
+ * Transmits every fixture to the embedding provider and each nominated one to
+ * the completion provider. The fixtures are synthetic; nothing of the
+ * operator's leaves the machine in this mode.
+ */
+async function runUserPilot(json: boolean): Promise<number> {
+  const { detectUserCorrection } = await import("../.minsky/hooks/retrospective-trigger-scanner");
+  const { detectUserCorrectionByMeaning } = await import(
+    "../.minsky/hooks/retrospective-user-correction"
+  );
+
+  const results: Array<{
+    note: string;
+    expect: "fire" | "silent";
+    rung1: boolean;
+    bestScore: number | null;
+    nominated: boolean;
+    confirmed: boolean;
+    confirmedWhenForced: boolean;
+    degraded: string | null;
+    fired: boolean;
+    expectationMet: boolean | null;
+  }> = [];
+
+  for (const fx of USER_PILOT_FIXTURES) {
+    const rung1 = detectUserCorrection(fx.text).length > 0;
+    // Every fixture is ALSO put to the confirm stage regardless of its score.
+    // The negatives sit below the nomination floor, so the ladder alone never
+    // asks the confirm stage about them — and that stage's boundary is the only
+    // thing separating a design question from a challenge once one is nominated.
+    const forced = await detectUserCorrectionByMeaning(fx.text, undefined, undefined, {
+      threshold: REPORT_EVERY_SCORE,
+    });
+    const ladder = await detectUserCorrectionByMeaning(fx.text);
+    const degraded =
+      ladder.degradedReason ??
+      (ladder.rung3?.degraded ? ladder.rung3.degradedReason : undefined) ??
+      forced.degradedReason ??
+      (forced.rung3?.degraded ? forced.rung3.degradedReason : undefined);
+    const fired = rung1 || ladder.confirmed;
+    const expectFire = fx.expect === "fire";
+    results.push({
+      note: fx.note,
+      expect: fx.expect,
+      rung1,
+      bestScore: forced.score ?? null,
+      nominated: ladder.nominated,
+      confirmed: ladder.confirmed,
+      confirmedWhenForced: forced.confirmed,
+      degraded: degraded ?? null,
+      fired,
+      // A degraded stage answers nothing about a fixture Rung 1 did not settle.
+      // A negative has to hold twice: unfired by the ladder, and turned away by
+      // the confirm stage when handed to it directly.
+      expectationMet:
+        degraded !== undefined && !rung1
+          ? null
+          : fired === expectFire && (expectFire || !forced.confirmed),
+    });
+  }
+
+  const failed = results.filter((r) => r.expectationMet === false);
+  const skipped = results.filter((r) => r.expectationMet === null);
+
+  if (json) {
+    console.log(
+      JSON.stringify(
+        { mode: "user-pilot", results, failed: failed.length, skipped: skipped.length },
+        null,
+        2
+      )
+    );
+  } else {
+    for (const r of results) {
+      const status = r.expectationMet === null ? "SKIP" : r.expectationMet ? "ok" : "EXPECTATION";
+      const score = r.bestScore === null ? "n/a" : r.bestScore.toFixed(3);
+      console.log(
+        `${status.padEnd(11)} expect=${r.expect.padEnd(6)} rung1=${r.rung1 ? "y" : "n"} ` +
+          `score=${score} nominated=${r.nominated ? "y" : "n"} confirmed=${r.confirmed ? "y" : "n"} ` +
+          `forced-confirm=${r.confirmedWhenForced ? "y" : "n"}` +
+          `${r.degraded ? ` degraded=${r.degraded}` : ""}\n            ${r.note}`
+      );
+    }
+    console.log(
+      `\n${results.length - failed.length - skipped.length}/${results.length} fixtures ok, ` +
+        `${failed.length} failed, ${skipped.length} skipped (degraded provider)`
+    );
+  }
+  return failed.length > 0 ? 1 : 0;
+}
+
+/**
+ * User-correction rungs over REAL user prompts.
+ *
+ * Reports every prompt Rung 2 nominated that Rung 1 had not already matched,
+ * split by the Rung-3 verdict, for hand-classification: each CONFIRMED prompt is
+ * one that would newly inject, so that list is the false-positive question.
+ *
+ * Transmits the operator's own prompts: every sampled prompt's sentences go to
+ * the embedding provider, and each nominated prompt goes to the completion
+ * provider. That is the same egress the live hook performs per prompt; this
+ * mode performs it for `--limit` prompts at once, and says so before it starts.
+ */
+async function runUserPromptDelta(
+  files: number,
+  limit: number,
+  projectsDir: string,
+  json: boolean,
+  corpusDirOverride: string | null,
+  threshold: number | null
+): Promise<number> {
+  const repoRoot = resolve(import.meta.dir, "..");
+  const corpusDir = corpusDirOverride ?? corpusDirFor(projectsDir, repoRoot);
+  if (!existsSync(corpusDir)) {
+    console.log(`SKIP: no transcript corpus at ${corpusDir} — nothing to replay.`);
+    return 0;
+  }
+  if (threshold !== null && !Number.isFinite(threshold)) {
+    console.error("--threshold needs a number");
+    return 2;
+  }
+
+  const { detectUserCorrection } = await import("../.minsky/hooks/retrospective-trigger-scanner");
+  const { detectUserCorrectionByMeaning, principalAuthoredText } = await import(
+    "../.minsky/hooks/retrospective-user-correction"
+  );
+
+  const allPrompts = await readUserPrompts(corpusDir, files);
+  // Evenly spaced rather than the first N: the newest few conversations would
+  // otherwise be the whole sample, and one conversation's register is not the
+  // population's.
+  //
+  // Distinct by what the principal wrote: the harness records one prompt on
+  // more than one line, and many user-role lines carry nothing of the
+  // principal's at all. Counting those would inflate every denominator below.
+  const seenPrincipalText = new Set<string>();
+  const distinctPrompts = allPrompts.filter((prompt) => {
+    const principalText = principalAuthoredText(prompt);
+    if (principalText.length === 0 || seenPrincipalText.has(principalText)) return false;
+    seenPrincipalText.add(principalText);
+    return true;
+  });
+  const stride = Math.max(1, Math.floor(distinctPrompts.length / limit));
+  const prompts = distinctPrompts.filter((_, i) => i % stride === 0).slice(0, limit);
+  if (!json) {
+    console.log(
+      `Sending ${prompts.length} real user prompts to the embedding provider; ` +
+        "nominated ones also go to the completion provider.\n"
+    );
+  }
+
+  type Judged = { score: number | null; segment: string; excerpt: string };
+  const confirmed: Judged[] = [];
+  const rejected: Judged[] = [];
+  // Rung 1 reads the whole recorded message, harness-written blocks included;
+  // a phrase that disappears once those are removed was never the principal's.
+  const rung1Detail: Array<{ phrase: string; survivesHarnessStrip: boolean }> = [];
+  let rung1Fires = 0;
+  let degradedPrompts = 0;
+  const confirmLatencies: number[] = [];
+
+  for (const prompt of prompts) {
+    const rung1 = detectUserCorrection(prompt);
+    if (rung1.length > 0) {
+      rung1Fires++;
+      rung1Detail.push({
+        phrase: rung1[0]?.matchedPhrase ?? "",
+        survivesHarnessStrip: detectUserCorrection(principalAuthoredText(prompt)).length > 0,
+      });
+      continue;
+    }
+    const ladder = await detectUserCorrectionByMeaning(
+      prompt,
+      undefined,
+      undefined,
+      threshold === null ? {} : { threshold }
+    );
+    if (ladder.degradedReason !== undefined || ladder.rung3?.degraded) {
+      degradedPrompts++;
+      continue;
+    }
+    if (!ladder.nominated) continue;
+    if (ladder.rung3?.latencyMs !== undefined) confirmLatencies.push(ladder.rung3.latencyMs);
+    const entry = {
+      score: ladder.score ?? null,
+      segment: ladder.segment ?? "",
+      excerpt: principalAuthoredText(prompt)
+        .slice(0, 3 * EXCERPT_RADIUS)
+        .replace(/\n/g, " "),
+    };
+    (ladder.confirmed ? confirmed : rejected).push(entry);
+  }
+
+  const meanLatency =
+    confirmLatencies.length > 0
+      ? Math.round(confirmLatencies.reduce((a, b) => a + b, 0) / confirmLatencies.length)
+      : null;
+
+  const summary = {
+    mode: "user-prompt-delta",
+    corpusDir,
+    userRoleLines: allPrompts.length,
+    promptsAvailable: distinctPrompts.length,
+    promptsSampled: prompts.length,
+    limit,
+    threshold: threshold ?? "default",
+    rung1Fires,
+    rung1Detail,
+    nominatedPrompts: confirmed.length + rejected.length,
+    confirmedFires: confirmed.length,
+    rejectedByConfirm: rejected.length,
+    degradedPrompts,
+    meanConfirmLatencyMs: meanLatency,
+    confirmed,
+    rejected,
+  };
+
+  if (json) {
+    console.log(JSON.stringify(summary, null, 2));
+  } else {
+    console.log(`corpus dir:          ${corpusDir}`);
+    console.log(`user-role lines:     ${allPrompts.length}`);
+    console.log(`distinct prompts:    ${distinctPrompts.length}`);
+    console.log(`prompts sampled:     ${prompts.length} (bounded by --limit ${limit})`);
+    console.log(`Rung-2 threshold:    ${threshold ?? "default"}`);
+    console.log(`Rung-1 fires:        ${rung1Fires}`);
+    console.log(`nominated prompts:   ${summary.nominatedPrompts}`);
+    console.log(`confirmed (inject):  ${confirmed.length}`);
+    console.log(`rejected by confirm: ${rejected.length}`);
+    console.log(`degraded prompts:    ${degradedPrompts}`);
+    console.log(`mean confirm ms:     ${meanLatency ?? "n/a"}\n`);
+    for (const f of confirmed) {
+      console.log(
+        `[CONFIRMED ${f.score?.toFixed(3) ?? "n/a"}] ${f.excerpt}\n    nominated on: ${f.segment}\n`
+      );
+    }
+    for (const f of rejected) {
+      console.log(
+        `[rejected  ${f.score?.toFixed(3) ?? "n/a"}] ${f.excerpt}\n    nominated on: ${f.segment}\n`
+      );
+    }
+    console.log(
+      "Hand-classify every CONFIRMED prompt as a genuine correction or a false positive,\n" +
+        "and scan the rejected list for corrections the confirm stage turned away."
+    );
+  }
+  return 0;
+}
+
+async function main(): Promise<number> {
+  const {
+    files,
+    probe,
+    rung2,
+    rung3,
+    limit,
+    json,
+    projectsDir,
+    corpusDir,
+    userPilot,
+    userPrompts,
+    threshold,
+  } = parseArgs(process.argv.slice(2));
+  if (userPilot) return runUserPilot(json);
+  if (userPrompts) {
+    return runUserPromptDelta(files, limit, projectsDir, json, corpusDir, threshold);
+  }
   if (probe) return runProbe(json);
   if (rung2) return runRung2Delta(files, limit, projectsDir, json, corpusDir);
   if (rung3) return runRung3Delta(files, limit, projectsDir, json, corpusDir);

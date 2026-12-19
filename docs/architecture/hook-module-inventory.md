@@ -61,11 +61,11 @@ larger than a subtraction from 60 suggests.
 | Bucket         | Count   |
 | -------------- | ------- |
 | already-domain | 13      |
-| movable        | 90      |
+| movable        | 91      |
 | immovable      | 86      |
-| **total**      | **189** |
+| **total**      | **190** |
 
-Of the 90 movable, **18** land in ADR-026 tier 1 (they reach persistence, so the
+Of the 91 movable, **19** land in ADR-026 tier 1 (they reach persistence, so the
 `ensureHookDomainBootstrap` requirement attaches); the other 72 are tier 2 —
 leaf functions with an explicit required `deps` parameter, no container, no import-time side effect.
 The first extraction wave should avoid tier 1; that is the tier-2 column below.
@@ -149,7 +149,7 @@ the extraction waves target — `flakiness-control-detector.ts` calls itself "th
 | `tasks-status-set-guard.ts`            | standalone-hook  | `validateStatusTransition (tasks/status-transitions)`                | decides-only (derived: no fs write, no spawn) | plant |
 | `warn-bare-prohibition-dispatch.ts`    | standalone-hook  | `analyzeNegativeConstraints (validation/negative-constraint)`        | side-effecting (derived: writes fs / spawns)  | plant |
 
-## movable (90)
+## movable (91)
 
 Decision is inline in the hook module. `Extraction unit` names the function a wave lifts; where no
 `detect*`/`scan*`/`decide*` export exists the cell says so rather than guessing, and that module
@@ -235,7 +235,7 @@ bootstrap requirement.
 | `wall-of-text-detector.ts`                      | dispatcher-guard | measureWallOfText, findOpeningPromptIndex                                                       | side-effecting (recorder)                                     | plant | preference |
 | `warn-main-workspace-mutation.ts`               | standalone-hook  | parseModifiedTracked, decideMutation, buildAdvisory                                             | side-effecting (injector+recorder)                            | plant | advisory   |
 
-### ADR-026 tier 1 — reaches persistence (18)
+### ADR-026 tier 1 — reaches persistence (19)
 
 These call `ensureHookDomainBootstrap`. Per the extraction effort's direction decision, a guard here must go through
 that bootstrap and its acceptance evidence must show the guard **decided**, not merely ran.
@@ -253,6 +253,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `record-agent-dispatch.ts`                 | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (mutator+recorder)             | plant | invariant  |
 | `record-subagent-invocation.ts`            | standalone-hook  | decideRecordingAction, classifyAndRecord                          | side-effecting (derived: writes fs / spawns)  | plant | —          |
 | `retrospective-trigger-scanner.ts`         | dispatcher-guard | detectTriggerPhrases, detectTriggerPhrasesWithNomination          | side-effecting (injector+recorder)            | plant | preference |
+| `retrospective-user-correction.ts`         | library          | detectUserCorrectionByMeaning, principalAuthoredText              | decides-only (derived: no fs write, no spawn) | plant | preference |
 | `stale-signal-sweep.ts`                    | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (recorder)                     | plant | advisory   |
 | `stamp-pr-author-link.ts`                  | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | decides-only (derived: no fs write, no spawn) | plant | —          |
 | `stamp-session-creator-link.ts`            | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (derived: writes fs / spawns)  | plant | —          |
@@ -404,7 +405,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `unrendered-result-fields.ts`                  | immovable |
 | `verify-subagent-model.ts`                     | movable   |
 
-## Real domain importers (36)
+## Real domain importers (37)
 
 | Module                                        | Bucket         | Persistence |
 | --------------------------------------------- | -------------- | ----------- |
@@ -435,6 +436,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `record-subagent-invocation.ts`               | movable        | yes         |
 | `require-deploy-verification-before-merge.ts` | movable        | no          |
 | `retrospective-trigger-scanner.ts`            | movable        | yes         |
+| `retrospective-user-correction.ts`            | movable        | yes         |
 | `secret-request-in-chat-detector.ts`          | already-domain | —           |
 | `session-end-common.ts`                       | immovable      | —           |
 | `spec-criterion-claim-detector.ts`            | already-domain | —           |

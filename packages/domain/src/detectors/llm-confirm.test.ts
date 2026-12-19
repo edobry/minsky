@@ -7,10 +7,12 @@
  */
 import { describe, test, expect } from "bun:test";
 import {
+  ADMISSION_CONFIRM_PROFILE,
   confirmNominations,
   __TEST_ONLY,
   type ConfirmCandidate,
   type ConfirmDeps,
+  type ConfirmProfile,
 } from "./llm-confirm";
 
 const R1_CANDIDATE: ConfirmCandidate = {
@@ -148,5 +150,119 @@ describe("confirmNominations", () => {
     const prompt = __TEST_ONLY.buildUserPrompt("text", CANDIDATES);
     expect(prompt).toContain("R1: nominated on the segment");
     expect(prompt).toContain("R3: nominated on the segment");
+  });
+});
+
+describe("confirmNominations with a profile", () => {
+  const CORRECTION_PROFILE: ConfirmProfile = {
+    systemPrompt: "Decide whether the user is correcting the agent.",
+    verdictKey: "isGenuineCorrection",
+    candidatesHeader: "Candidate family nominated for this message:",
+    textLabel: "User message:",
+  };
+  const CORRECTION_CANDIDATE: ConfirmCandidate = {
+    family: "user-correction",
+    segment: "Why are you doing that by hand?",
+  };
+
+  type CapturedCall = { system: string; user: string; schemaAccepts: (v: unknown) => boolean };
+
+  function capturingDeps(payload: unknown): { deps: ConfirmDeps; calls: CapturedCall[] } {
+    const calls: CapturedCall[] = [];
+    return {
+      calls,
+      deps: {
+        completionService: {
+          generateObject: async (params) => {
+            calls.push({
+              system: params.messages[0]?.content ?? "",
+              user: params.messages[1]?.content ?? "",
+              schemaAccepts: (v) => params.schema.safeParse(v).success,
+            });
+            return payload;
+          },
+        },
+      },
+    };
+  }
+
+  test("the profile's verdict key decides confirmation", async () => {
+    const { deps } = capturingDeps({
+      verdicts: [
+        { family: "user-correction", isGenuineCorrection: true, rationale: "disputes it" },
+      ],
+    });
+    const result = await confirmNominations("user text", [CORRECTION_CANDIDATE], deps, {
+      profile: CORRECTION_PROFILE,
+    });
+    expect(result.degraded).toBe(false);
+    expect(result.confirmations).toEqual([
+      {
+        family: "user-correction",
+        segment: CORRECTION_CANDIDATE.segment,
+        rationale: "disputes it",
+      },
+    ]);
+  });
+
+  test("a false verdict under the profile's key confirms nothing", async () => {
+    const { deps } = capturingDeps({
+      verdicts: [
+        { family: "user-correction", isGenuineCorrection: false, rationale: "a question" },
+      ],
+    });
+    const result = await confirmNominations("user text", [CORRECTION_CANDIDATE], deps, {
+      profile: CORRECTION_PROFILE,
+    });
+    expect(result.degraded).toBe(false);
+    expect(result.confirmations).toEqual([]);
+  });
+
+  test("a verdict filled under ANOTHER profile's key is a schema mismatch, not a confirmation", async () => {
+    // The admission key answering the correction question would be an answer
+    // to a question that was not asked.
+    const { deps } = capturingDeps({
+      verdicts: [{ family: "user-correction", isGenuineAdmission: true, rationale: "wrong key" }],
+    });
+    const result = await confirmNominations("user text", [CORRECTION_CANDIDATE], deps, {
+      profile: CORRECTION_PROFILE,
+    });
+    expect(result.degraded).toBe(true);
+    expect(result.degradedReason).toBe("schema-mismatch");
+    expect(result.confirmations).toEqual([]);
+  });
+
+  test("the profile's system prompt, headings and schema are what the provider receives", async () => {
+    const { deps, calls } = capturingDeps({ verdicts: [] });
+    await confirmNominations("the judged message", [CORRECTION_CANDIDATE], deps, {
+      profile: CORRECTION_PROFILE,
+    });
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    expect(call?.system).toBe(CORRECTION_PROFILE.systemPrompt);
+    expect(call?.user).toContain(CORRECTION_PROFILE.candidatesHeader);
+    expect(call?.user).toContain(CORRECTION_PROFILE.textLabel);
+    expect(call?.user).toContain("the judged message");
+    expect(
+      call?.schemaAccepts({
+        verdicts: [{ family: "user-correction", isGenuineCorrection: true, rationale: "r" }],
+      })
+    ).toBe(true);
+    expect(
+      call?.schemaAccepts({
+        verdicts: [{ family: "user-correction", isGenuineAdmission: true, rationale: "r" }],
+      })
+    ).toBe(false);
+  });
+
+  test("omitting the profile sends the admission question unchanged", async () => {
+    const { deps, calls } = capturingDeps({ verdicts: [] });
+    await confirmNominations("turn text", [R1_CANDIDATE], deps);
+    const call = calls[0];
+    expect(call?.system).toBe(__TEST_ONLY.SYSTEM_PROMPT);
+    expect(call?.system).toBe(ADMISSION_CONFIRM_PROFILE.systemPrompt);
+    expect(call?.user).toBe(__TEST_ONLY.buildUserPrompt("turn text", [R1_CANDIDATE]));
+    expect(call?.user).toContain("Candidate families nominated for this turn:");
+    expect(call?.user).toContain("Turn text:");
   });
 });
