@@ -304,6 +304,111 @@ const CALLSITE_CHECK_UNAVAILABLE_EVENT = "adoption_sweeper.callsite_check_unavai
 const DRY_RUN_PROPOSED_FILING_EVENT = "adoption_sweeper.dry_run_proposed_filing";
 const POSITIVE_CONTROL_SOURCE = "positive_control";
 
+describe("adoptionSweeperTick follow-up lookup", () => {
+  const taskId = "mt#5544";
+  const signalName = "firstExport";
+  const title = `${taskId} adoption: ${signalName}`;
+  const unavailable = "adoption_sweeper.follow_up_lookup_unavailable";
+  const failure = /follow-up lookup unavailable for 1 signal/;
+
+  function fixture() {
+    const tasks: Array<{ id: string; title: string; status: string }> = [];
+    const events: Parameters<typeof collectingEmitEvent>[0] = [];
+    let failNextLookup = false;
+    let signals = [signalName];
+    const container = makeFakeContainer({
+      getWorkspacePath: () => REPO_ROOT,
+      async listTasks(opts?: { status?: string }) {
+        if (opts?.status === "DONE") return [{ id: taskId, status: "DONE" }];
+        if (failNextLookup) {
+          failNextLookup = false;
+          throw new Error("private backend detail");
+        }
+        return tasks;
+      },
+      getTaskSpecContent: () => ({
+        content: signals.map((name) => `export function ${name}() {}`).join("\n"),
+      }),
+      createTaskFromTitleAndSpec(name: string, _spec: string, opts: { status: string }) {
+        const task = { id: `mt#${tasks.length + 1}`, title: name, status: opts.status };
+        tasks.push(task);
+        return task;
+      },
+    });
+    return {
+      tasks,
+      events,
+      run({ failLookup = false, execute = true, secondSignal = false } = {}) {
+        failNextLookup = failLookup;
+        signals = secondSignal ? [signalName, "secondExport"] : [signalName];
+        return adoptionSweeperTick(container, {
+          executeOverride: execute,
+          hasLocalRepoOverride: false,
+          fetchRepoSourceSnapshotFn: async () => ({
+            status: "ok",
+            snapshot: {
+              files: new Map([
+                ["src/canary.ts", `function ${ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME}() {}`],
+              ]),
+            },
+          }),
+          emitEvent: collectingEmitEvent(events),
+        });
+      },
+    };
+  }
+
+  test("failed replay lookup preserves the committed TODO and reports only signal context", async () => {
+    // mt#5544: the first create committed, but replay cannot see whether it did.
+    const { tasks, events, run } = fixture();
+    await run();
+    const committed = [{ id: "mt#1", title, status: "TODO" }];
+    expect(tasks).toEqual(committed);
+
+    const result = await run({ failLookup: true }).catch((error: unknown) => error);
+    expect(tasks).toEqual(committed);
+    expect(result).toBeInstanceOf(Error);
+    expect(result).toMatchObject({ message: expect.stringMatching(failure) });
+    expect(events).toEqual([
+      {
+        level: "error",
+        event: unavailable,
+        payload: { event: unavailable, taskId, signalKind: "function", signalName },
+      },
+    ]);
+  });
+
+  test("files a genuine miss and skips a visible exact match ignoring case", async () => {
+    const { tasks, run } = fixture();
+    tasks.push({ id: "mt#9", title: `${title} extra`, status: "TODO" });
+    await run();
+    expect(tasks.map((task) => task.title)).toEqual([`${title} extra`, title]);
+    tasks[1] = { id: "mt#2", title: title.toUpperCase(), status: "TODO" };
+    await run();
+    expect(tasks).toHaveLength(2);
+  });
+
+  test("files the second signal before rejecting for the first lookup", async () => {
+    const { tasks, run } = fixture();
+    await expect(run({ failLookup: true, secondSignal: true })).rejects.toThrow(failure);
+    expect(tasks.map((task) => task.title)).toEqual([`${taskId} adoption: secondExport`]);
+  });
+
+  test("dry-run proposes a confirmed miss without writing", async () => {
+    const { tasks, events, run } = fixture();
+    await run({ execute: false });
+    expect(tasks).toHaveLength(0);
+    expect(events.map((entry) => entry.event)).toEqual([DRY_RUN_PROPOSED_FILING_EVENT]);
+  });
+
+  test("dry-run rejects an unavailable lookup without proposing or writing", async () => {
+    const { tasks, events, run } = fixture();
+    await expect(run({ execute: false, failLookup: true })).rejects.toThrow(failure);
+    expect(tasks).toHaveLength(0);
+    expect(events.map((entry) => entry.event)).toEqual([unavailable]);
+  });
+});
+
 describe("adoptionSweeperTick", () => {
   test("local git-grep command failure hard-skips: distinct log event, no task creation, tick rejects", async () => {
     const createTaskSpy = mock(() => ({ id: "mt#unused", title: "unused", status: "TODO" }));
