@@ -23,7 +23,7 @@
  *                       `codex-path` to PATH, set CODEX_MANAGED_BY_NPM=1, exec). For images with no node
  *                       (Ansible); counted as per-benchmark setup wherever it is used.
  *
- * Run: `bun stage.ts` from evals/feasibility/vercel_harbor. Idempotent.
+ * Run under lease.py (it starts one container for the arm64 loader copy); probe.ts also calls it. Idempotent.
  */
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -101,8 +101,14 @@ const STAGERS: Record<Variant, (dir: string, r: Recipe) => void> = {
     rmSync(join(nm, "claude-code-linux-arm64"), { recursive: true, force: true });
     const loaderDir = join(nm, "musl-loader");
     mkdirSync(loaderDir, { recursive: true });
+    // Docker only under lease.py (probe lock + capacity reservation), with the same VM free-space floor as the probe.
+    const reservation = process.env.MT5496_RESERVATION;
+    if (!reservation) throw new Error("staging claude-code-arm64 runs a container: run it under lease.py (see README)");
+    const df = Bun.spawnSync(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--label", "minsky.probe=mt5496-vercel-harbor", "--label", `${process.env.MT5496_RESERVATION_LABEL ?? "minsky.reservation"}=${reservation}`, "--entrypoint", "sh", MUSL_SOURCE_IMAGE, "-c", "df -k / | tail -1"]);
+    const freeGib = Number(df.stdout.toString().trim().split(/\s+/)[3]) / 1048576;
+    if (!(freeGib >= 8)) throw new Error(`Docker VM has ${freeGib.toFixed(1)} GiB free; refusing (need 8)`);
     const docker = Bun.spawnSync(
-      ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--label", "minsky.probe=mt5496-vercel-harbor", "--mount", `type=bind,source=${loaderDir},target=/out`, "--entrypoint", "sh", MUSL_SOURCE_IMAGE, "-c", "cp -L /lib/ld-musl-aarch64.so.1 /out/ && cp -L /lib/ld-musl-aarch64.so.1 /out/libc.musl-aarch64.so.1"],
+      ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--label", "minsky.probe=mt5496-vercel-harbor", "--label", `${process.env.MT5496_RESERVATION_LABEL ?? "minsky.reservation"}=${reservation}`, "--mount", `type=bind,source=${loaderDir},target=/out`, "--entrypoint", "sh", MUSL_SOURCE_IMAGE, "-c", "cp -L /lib/ld-musl-aarch64.so.1 /out/ && cp -L /lib/ld-musl-aarch64.so.1 /out/libc.musl-aarch64.so.1"],
       { stdout: "inherit", stderr: "inherit" }
     );
     if (docker.exitCode !== 0) throw new Error(`copying the musl loader from cached ${MUSL_SOURCE_IMAGE} failed`);

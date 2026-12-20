@@ -9,6 +9,7 @@ for dir in /opt/mt5496/stage/*; do
   [ -f "$dir/package.json" ] || continue
   have=$(sed -n 's/.*"\(@[^"]*\)": *"\([^"]*\)".*/\1@\2/p' "$dir/package.json" | head -1)
   if [ "$have" = "$want" ]; then
+    [ -d "$dir/node_modules" ] || { echo "offline npm (mt#5496): $want is staged without node_modules" >&2; exit 1; }
     ln -sfn "$dir/node_modules" node_modules
     exit 0
   fi

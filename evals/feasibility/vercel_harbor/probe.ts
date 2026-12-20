@@ -31,28 +31,50 @@ const taskDirs = flag("--task");
 const sections = new Set((flag("--sections")[0] ?? "survey,variants,controls,trials,network-control,auth,harbor-exec").split(","));
 const outFile = flag("--out")[0] ?? join(HERE, "summary.json");
 // Checkpoints: each finished item (trial, control, auth case...) is kept in out/checkpoints.json (gitignored), so a
-// run cut short by a lease timeout resumes with only the outstanding items. `--fresh` discards them.
+// run cut short resumes with only the outstanding items. An entry is reused only when its fingerprint matches: the
+// hash of every runtime source file in this directory (incontainer/ included) plus the item's own inputs (task
+// image id, compat mounts and env). Any code, image or workaround change therefore re-runs the item. Each entry
+// keeps the duration of the run that produced it, so reported wall times survive reuse. `--fresh` discards all.
 const CKPT = join(HERE, "out", "checkpoints.json");
 mkdirSync(join(HERE, "out"), { recursive: true });
 if (args.includes("--fresh")) rmSync(CKPT, { force: true });
-const ckpt: Record<string, any> = existsSync(CKPT) ? JSON.parse(readFileSync(CKPT, "utf8")) : {};
+const ckpt: Record<string, { fp: string; ms: number; v: any }> = existsSync(CKPT) ? JSON.parse(readFileSync(CKPT, "utf8")) : {};
+const RUNTIME_FILES = [...new Bun.Glob("{*.ts,*.py,incontainer/*}").scanSync({ cwd: HERE })].filter((f) => !/^(report|unit\.test)\.ts$/.test(f)).sort();
+const CODE_FP = sha256(RUNTIME_FILES.map((f) => `${f}\0${readFileSync(join(HERE, f), "utf8")}`).join("\0"));
 const reused: string[] = [];
+const rerun: string[] = [];
+function sha256(s: string | Uint8Array): string {
+  return new Bun.CryptoHasher("sha256").update(s).digest("hex");
+}
+/** Per-item inputs beyond the code: the task image's id, and for compat-* items the workaround's content. */
+const IMAGE_IDS: Record<string, string> = {};
+let COMPAT_FP: string | null = null;
 async function once<T>(key: string, f: () => Promise<T>): Promise<T> {
-  if (key in ckpt) {
+  const task = Object.keys(IMAGE_IDS).find((n) => key.includes(n));
+  const inputs = { image: task ? IMAGE_IDS[task] : null, compat: key.startsWith("compat-") ? COMPAT_FP : null };
+  const fp = sha256(`${CODE_FP}\0${JSON.stringify(inputs)}`);
+  const hit = ckpt[key];
+  if (hit && typeof hit === "object" && hit.fp === fp && "v" in hit) {
     reused.push(key);
-    return ckpt[key] as T;
+    return hit.v as T;
   }
+  if (hit) rerun.push(key);
+  const t0 = performance.now();
   const v = await f();
-  ckpt[key] = v;
+  ckpt[key] = { fp, ms: Math.round(performance.now() - t0), v };
   writeFileSync(CKPT, JSON.stringify(ckpt));
   return v;
 }
+/** Duration recorded when the checkpointed item actually ran (not the lookup). */
+const msOf = (key: string) => ckpt[key]?.ms ?? 0;
 if (!taskDirs.length) throw new Error("pass at least one --task <harbor task dir>");
 process.env.WORKFLOW_ENCRYPTION_SECRET ??= Buffer.alloc(32, 7).toString("base64"); // synthetic
 
 /** Variant order per provider: the portable build first; the next one is tried only if it fails, and counted. */
 const LADDER: Record<ProviderId, Variant[]> = { "claude-code": ["claude-code", "claude-code-arm64"], codex: ["codex", "codex-nonode"] };
 const SECRET = "sk-synthetic-direct-mt5496";
+/** The host each CLI's login mode must be pinned to (the negative controls require exactly this host). */
+const VENDOR_HOST: Record<ProviderId, string> = { "claude-code": "api.anthropic.com", codex: "chatgpt.com" };
 const lease = leaseFromEnv();
 const assertions: { name: string; ok: boolean; detail?: unknown }[] = [];
 const expect = (name: string, ok: boolean, detail?: unknown) => assertions.push({ name, ok, ...(ok ? {} : { detail }) });
@@ -65,6 +87,11 @@ if (!(vmFreeGb >= 8)) throw new Error(`Docker VM has ${vmFreeGb} GiB free; refus
 
 stage();
 const tasks = taskDirs.map(loadTask);
+for (const t of tasks) {
+  const id = docker(["image", "inspect", "--format", "{{.Id}}", t.image], { check: false }).stdout.toString().trim();
+  if (!id) throw new Error(`task image ${t.image} is not cached; this probe never pulls`);
+  IMAGE_IDS[t.name] = id;
+}
 const summary: Record<string, any> = {
   study: "mt#5496 Vercel HarnessAgent adapters in cached Harbor task images",
   model: "scripted loopback upstream; no inference, no provider traffic, no paid API, no gateway",
@@ -199,6 +226,8 @@ if (sections.has("trials")) {
           break;
         }
       }
+      // Every task/provider pair must complete on some variant: a provider that fails on all of them fails the run.
+      expect(`${t.name} ${pid}: completed on at least one variant`, summary.trials.some((x: any) => x.task === t.name && x.provider === pid && x.outcome === "completed"), summary.trials.filter((x: any) => x.task === t.name && x.provider === pid).map((x: any) => ({ variant: x.variant, outcome: x.outcome })));
     }
   }
 }
@@ -229,14 +258,17 @@ if (sections.has("auth")) {
       expect(`auth ${pid}/${c}: no synthetic credential in container env or files`, (r.synthetic_values_in_sandbox_env ?? []).filter((k: string) => k !== "access" && k !== "rotated").length === 0 && !r.synthetic_values_in_sandbox_files, r);
       expect(`auth ${pid}/${c}: no gateway contacted`, r.gateway_contacted === false, r);
       expect(`auth ${pid}/${c}: container removed`, r.container_removed === true, r);
-      if (c === "login-env-vendor-host") expect(`auth ${pid}/${c}: vendor host refused, no fallback request reached the upstream`, (r.egress_refused ?? []).length > 0 && (r.requests_reaching_upstream ?? []).length === 0, r);
-      if (c === "login-refresh-revoked") expect(`auth ${pid}/${c}: revoked refresh fails closed`, r.outcome !== "completed" || (r.requests_reaching_upstream ?? []).every((x: string) => !x.includes("+swapped")), r);
+      const vendor = VENDOR_HOST[pid];
+      const none = (r.requests_reaching_upstream ?? []).length === 0;
+      const errs = (r.errors ?? []).join("\n");
+      if (c === "login-env-vendor-host") expect(`auth ${pid}/${c}: vendor host refused, no fallback request reached the upstream`, (r.egress_refused ?? []).includes(`${vendor}:443`) && none, r);
+      if (c === "login-refresh-revoked") expect(`auth ${pid}/${c}: revoked refresh fails closed`, r.outcome !== "completed" && /refresh failed with status 400/.test(errs) && (r.token_endpoint_calls ?? []).length > 0 && none && (r.proxy_rules ?? []).length === 0, r);
       if (c.startsWith("login-") && (r.proxy_rules ?? []).length) {
         const rp = r.offline_rule_replay ?? [];
         expect(`auth ${pid}/${c}: replayed rule swaps only with the placeholder, only for its host`, rp.length > 0 && rp.every((x: any) => x.with_placeholder.swapped && !x.without_placeholder.swapped && !x.other_host.swapped), rp);
       }
-      if (c === "login-env-base-url-override") expect(`auth ${pid}/${c}: login ignores the base-URL override (pinned to vendor host)`, (r.requests_reaching_upstream ?? []).length === 0 && (r.proxy_rules ?? []).every((x: any) => x.host !== "127.0.0.1"), r);
-      if (c === "login-no-request-transformations") expect(`auth ${pid}/${c}: refused without proxy rules`, r.outcome === "refused" || (r.synthetic_values_in_sandbox_env ?? []).length === 0, r);
+      if (c === "login-env-base-url-override") expect(`auth ${pid}/${c}: login ignores the base-URL override (pinned to vendor host)`, none && (r.proxy_rules ?? []).length > 0 && (r.proxy_rules ?? []).every((x: any) => x.host === vendor) && (r.egress_refused ?? []).includes(`${vendor}:443`), r);
+      if (c === "login-no-request-transformations") expect(`auth ${pid}/${c}: refused without proxy rules`, r.outcome !== "completed" && /AI_HarnessCapabilityUnsupportedError/.test(errs) && none && (r.proxy_rules ?? []).length === 0, r);
     }
   }
 }
@@ -290,6 +322,7 @@ if (compatTask) {
   const env = Object.fromEntries(flag("--compat-env").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
   const compat = { mounts, env };
   const sha = (f: string) => new Bun.CryptoHasher("sha256").update(readFileSync(f)).digest("hex").slice(0, 16);
+  COMPAT_FP = sha256(JSON.stringify({ mounts: mounts.map((m) => [m.container, sha(m.host)]), env }));
   const rec: Record<string, any> = {
     task: t.name,
     cost: {
@@ -310,7 +343,6 @@ if (compatTask) {
     }
     return res;
   }, { compat }));
-  const s0 = performance.now();
   rec.gold = await once(`compat-gold:${t.name}`, () => grade(t, goldPatch(t), { inContainerDir: INCONTAINER, ...lease, compat }));
   rec.empty = await once(`compat-empty:${t.name}`, () => grade(t, "", { inContainerDir: INCONTAINER, ...lease, compat }));
   rec.trials = [];
@@ -321,7 +353,9 @@ if (compatTask) {
     rec.trials.push({ provider: pid, variant: v, outcome: r.outcome, patch_is_scripted_edit: r.patch_is_scripted_edit, grade: r.grade });
     expect(`compat ${t.name} ${pid}: scripted edit is not a solve (reward 0)`, r.grade?.reward === 0, r.grade);
   }
-  rec.cost.wall_ms_controls_and_regrades = Math.round(performance.now() - s0);
+  // Sum of the durations recorded when each item actually ran (checkpoint reuse does not reset it).
+  rec.cost.wall_ms_survey_controls_and_regrades = [`compat-survey:${t.name}`, `compat-gold:${t.name}`, `compat-empty:${t.name}`, ...rec.trials.map((x: any) => `compat-trial:${t.name}:${x.provider}:${x.variant}`)].reduce((a, k) => a + msOf(k), 0);
+  expect(`compat ${t.name}: wall time recorded from the runs that produced the results`, rec.cost.wall_ms_survey_controls_and_regrades > 0, rec.cost);
   summary.onboarding_workarounds = [rec];
   expect(`compat ${t.name}: runner commands no longer crash`, rec.runner_commands.every((c: any) => !c.crashed_under_emulation), rec.runner_commands);
   expect(`compat ${t.name}: gold grades 1`, rec.gold.reward === 1, rec.gold);
@@ -330,6 +364,7 @@ if (compatTask) {
 
 expect("no probe containers left", leftovers().length === 0, leftovers());
 summary.reused_checkpoints = reused.length;
+summary.rerun_after_fingerprint_change = rerun.length;
 summary.assertions = { passed: assertions.filter((a) => a.ok).length, failed: assertions.filter((a) => !a.ok) };
 // Sanitize: no host paths, no synthetic secret, no home directory.
 const home = process.env.HOME ?? "~";

@@ -14,7 +14,6 @@ Findings dated 2026-12-19, on macOS arm64 with Docker 29.10.2 (linux/arm64 VM, a
 ```sh
 cd evals/feasibility/vercel_harbor
 bun install --frozen-lockfile --ignore-scripts
-bun stage.ts                    # the CLIs the adapters' recipes pin, per variant (the only network step)
 cd ../.. && uv run --locked --offline python -m feasibility.vercel_harbor.lease \
   --containers 2 --memory-mb 4096 --wait 7200 -- \
   bun --cwd feasibility/vercel_harbor probe.ts \
@@ -24,9 +23,11 @@ cd ../.. && uv run --locked --offline python -m feasibility.vercel_harbor.lease 
 cd feasibility/vercel_harbor && bun run test     # unit tests, plus this README checked against summary.json
 ```
 
-The lease takes `~/.local/share/minsky-eval-runs/architecture-probes.lock` and a capacity reservation (`evals/agent/capacity.py`) for the Docker portion, and labels every container it creates. The probe refuses to run with less than 8 GiB free in the Docker VM. It uses only cached images (`--pull never`). The lease refuses with less than 12 GiB free on the host. It saves each finished item to `out/checkpoints.json`, so an interrupted run, or a capacity wait that times out, re-runs only the outstanding work. (The lock wait itself has no timeout; `--wait` bounds only the capacity reservation.) It exits non-zero if any assertion fails. `summary.json` is the sanitized result.
+The probe stages the CLIs the adapters' recipes pin, per variant (`stage.ts`; its npm download is the only network step), inside the lease, because the arm64 variant copies musl's loader out of a cached image. `stage.ts` refuses to start that container outside the lease.
 
-NodeBB was the development task; the generic code was frozen (commit fb77cfc29) before Element and Ansible ran as held-out tasks. The held-outs test onboarding, not model performance. Changes after the freeze touched no trial or grading path. They were the report's wording, the opt-in workaround section (off unless its flags are passed), and a diagnostic field in the Harbor `exec` check.
+The lease takes `~/.local/share/minsky-eval-runs/architecture-probes.lock` and a capacity reservation (`evals/agent/capacity.py`) for the Docker portion, and labels every container it creates. The probe refuses to run with less than 8 GiB free in the Docker VM. It uses only cached images (`--pull never`). The lease refuses with less than 12 GiB free on the host. It saves each finished item to `out/checkpoints.json`, so an interrupted run, or a capacity wait that times out, re-runs only the outstanding work. An item is reused only if its fingerprint matches: the hash of every runtime source file here plus the item's inputs (the task image's id, and for the workaround its mounted file's hash and environment). Each item keeps the duration of the run that produced it. (The lock wait itself has no timeout; `--wait` bounds only the capacity reservation.) It exits non-zero if any assertion fails. `summary.json` is the sanitized result.
+
+NodeBB was the development task; the generic code was frozen (commit fb77cfc29) before Element and Ansible ran as held-out tasks. The held-outs test onboarding, not model performance. Nothing after the freeze was prompted by a held-out result or is task-specific: the report's wording, the opt-in workaround section (off unless its flags are passed), the timing of the Harbor `exec` check, and, after review, stricter negative controls, fingerprinted checkpoints, and an offline npm shim that refuses a staged manifest with no payload. The last two change runtime files, so the committed `summary.json` comes from one full re-run of all three tasks with that code.
 
 Pinned versions: `@ai-sdk/harness`, `-claude-code` and `-codex` 2.0.8; Claude Code 2.1.319 and Codex 0.172.0, the versions the adapters' recipes install; Harbor 0.29.0.
 
@@ -57,16 +58,16 @@ Counted separately from the one-time adapter work below. A variant chosen by han
 
 | Task | Provider | Variant used | Extra setup beyond generic code | Grading setup | Turn incl. bootstrap ms | Total trial ms | Grade ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| NodeBB | claude-code | claude-code-arm64 | host-only: arm64 build + musl loader (not needed on amd64 hosts) | 1 read-only mount + 1 env entry (runner commands crash under qemu: redis-server) | 2820 | 14637 | 8335 |
-| NodeBB | codex | codex | none | 1 read-only mount + 1 env entry (runner commands crash under qemu: redis-server) | 6720 | 18528 | 8305 |
-| Element | claude-code | claude-code-arm64 | host-only: arm64 build + musl loader (not needed on amd64 hosts) | none | 2662 | 357285 | 350233 |
-| Element | codex | codex | none | none | 7010 | 370173 | 358723 |
-| Ansible | claude-code | claude-code-arm64 | host-only: arm64 build + musl loader (not needed on amd64 hosts) | none | 3161 | 345322 | 338531 |
-| Ansible | codex | codex-nonode | 1 config entry (select no-node launcher variant) | none | 6511 | 348853 | 338752 |
+| NodeBB | claude-code | claude-code-arm64 | host-only: arm64 build + musl loader (not needed on amd64 hosts) | 1 read-only mount + 1 env entry (runner commands crash under qemu: redis-server) | 2753 | 14695 | 8314 |
+| NodeBB | codex | codex | none | 1 read-only mount + 1 env entry (runner commands crash under qemu: redis-server) | 6790 | 18747 | 8390 |
+| Element | claude-code | claude-code-arm64 | host-only: arm64 build + musl loader (not needed on amd64 hosts) | none | 2840 | 355716 | 348368 |
+| Element | codex | codex | none | none | 6656 | 361189 | 350216 |
+| Ansible | claude-code | claude-code-arm64 | host-only: arm64 build + musl loader (not needed on amd64 hosts) | none | 3111 | 332610 | 325875 |
+| Ansible | codex | codex-nonode | 1 config entry (select no-node launcher variant) | none | 6211 | 334549 | 324812 |
 
 - **Claude Code's portable build can't run on this host.** The linux-x64 binary the recipe installs aborts at `--version` under qemu with `ASSERTION FAILED: MemoryExhaustion` (exit 134), on all three images. The arm64 musl build, run through musl's loader copied from the cached `alpine:3.20` image, works. That variant is host-specific: an amd64 host would run the portable build directly, so it is not counted as task setup.
 - **Codex on Ansible needs a launcher change.** Ansible's image has no Node, and Codex's npm launcher is a Node script, so it fails with `node: No such file or directory` (exit 127). The `codex-nonode` variant is a 4-line shell launcher that execs the static vendor binary directly: 1 configuration entry, with no image change.
-- **NodeBB can't be graded on this host without setup.** Its test runner starts `redis-server`, which segfaults under qemu, so the gold patch and the empty patch both grade 0/311. That is the observed no-setup result, and it stays in the frozen run. The repo already has a local fix (`evals/pilot/allocator/`): a rebuilt jemalloc mounted read-only, plus `LD_LIBRARY_PATH`. With that workaround passed to the opt-in onboarding section, the gold patch grades 1 (311/311) and the empty patch 0 (307/311); `redis-server` no longer crashes, and both providers' scripted edits grade 0 (307/311). Its cost is counted as onboarding, separately from adapter work: 1 read-only mount (sha256 prefix `21cec19151e4bea8`), 1 environment entry, 0 image modifications, 0 task or benchmark changes, about 6.6 minutes of controls and regrades.
+- **NodeBB can't be graded on this host without setup.** Its test runner starts `redis-server`, which segfaults under qemu, so the gold patch and the empty patch both grade 0/311. That is the observed no-setup result, and it stays in the frozen run. The repo already has a local fix (`evals/pilot/allocator/`): a rebuilt jemalloc mounted read-only, plus `LD_LIBRARY_PATH`. With that workaround passed to the opt-in onboarding section, the gold patch grades 1 (311/311) and the empty patch 0 (307/311); `redis-server` no longer crashes, and both providers' scripted edits grade 0 (307/311). Its cost is counted as onboarding, separately from adapter work: 1 read-only mount (sha256 prefix `21cec19151e4bea8`), 1 environment entry, 0 image modifications, 0 task or benchmark changes, about 6.2 minutes of controls and regrades.
 - **Element and Ansible need no grading setup.** Gold grades 1 (503/503 and 107/107 required tests) and the empty patch grades 0 on both.
 - Wall time is dominated by grading on the held-outs (about 6 minutes each under emulation). The turn itself, including the adapter's bootstrap, took 3-7 s.
 

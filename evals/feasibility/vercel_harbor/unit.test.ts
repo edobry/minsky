@@ -5,7 +5,7 @@
  * the recipe versions) and check the committed report against the committed summary.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeFrame, FrameDecoder } from "./relay.ts";
@@ -56,7 +56,18 @@ describe("offline npm shim", () => {
       mkdirSync(ok);
       writeFileSync(join(ok, "package.json"), JSON.stringify({ dependencies: { "@openai/codex": "0.172.0" } }));
       expect(run(ok, ["install", "--no-audit"], stageRoot).exitCode).toBe(0);
-      expect(readFileSync(join(ok, "node_modules", "..", "package.json"), "utf8")).toContain("codex");
+      // The success control checks the link itself: it must resolve to the staged payload.
+      expect(realpathSync(join(ok, "node_modules"))).toBe(realpathSync(join(stageRoot, "codex", "node_modules")));
+      // Negative control: a staged manifest with no payload is refused, not linked.
+      mkdirSync(join(stageRoot, "empty"));
+      writeFileSync(join(stageRoot, "empty", "package.json"), JSON.stringify({ private: true, dependencies: { "@openai/codex": "0.173.0" } }));
+      const hollow = join(root, "hollow");
+      mkdirSync(hollow);
+      writeFileSync(join(hollow, "package.json"), JSON.stringify({ dependencies: { "@openai/codex": "0.173.0" } }));
+      const h = run(hollow, ["install"], stageRoot);
+      expect(h.exitCode).toBe(1);
+      expect(h.stderr.toString()).toContain("without node_modules");
+      expect(existsSync(join(hollow, "node_modules"))).toBe(false);
       const bad = join(root, "bad");
       mkdirSync(bad);
       writeFileSync(join(bad, "package.json"), JSON.stringify({ dependencies: { "@openai/codex": "0.999.0" } }));
