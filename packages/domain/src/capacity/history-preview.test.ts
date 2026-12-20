@@ -1,0 +1,385 @@
+/**
+ * Tests for the dry-run historical capacity import preview (mt#5512).
+ *
+ * The preview must count, dedupe and exclude without persisting anything or
+ * exposing identities, paths or transcript content; keep Claude cost as a
+ * separate consumption series; and give the same report on every run.
+ */
+import { describe, expect, test } from "bun:test";
+import {
+  GAP_THRESHOLD_MS,
+  createCodexHistoryPreview,
+  previewClaudeCost,
+  splitLines,
+  type ClaudeCostRejection,
+  type CodexOrigin,
+  type LineEvent,
+} from "./history-preview";
+import { DAY, HOUR, WEEK_MINUTES } from "./fixtures";
+
+const ACCOUNT_A = "raw-account-alpha-7f3";
+const ACCOUNT_B = "raw-account-bravo-9c1";
+const SECRET_TEXT = "transcript body that must never be echoed";
+const RESET_SECONDS = 1_798_321_752;
+
+function meta(account: string | null, scoped = true): string {
+  const payload: Record<string, unknown> = { account_scoped: scoped, cwd: "/private/path" };
+  if (account !== null) payload.creator_account_id = account;
+  return JSON.stringify({ type: "session_meta", timestamp: "2026-12-01T00:00:00Z", payload });
+}
+
+function tokenCount(timestamp: string, usedPercent: number, rateLimits?: unknown): string {
+  // `null` is a real input here (a censored trace), so only `undefined` selects the default.
+  const limits =
+    rateLimits !== undefined
+      ? rateLimits
+      : {
+          limit_id: "codex",
+          primary: {
+            used_percent: usedPercent,
+            window_minutes: WEEK_MINUTES,
+            resets_at: RESET_SECONDS,
+          },
+        };
+  return JSON.stringify({
+    type: "event_msg",
+    timestamp,
+    payload: { type: "token_count", info: { total: 9 }, rate_limits: limits },
+  });
+}
+
+const message = JSON.stringify({
+  type: "response_item",
+  payload: { content: `${SECRET_TEXT} token_count` },
+});
+
+async function* chunksOf(text: string, size = 7): AsyncGenerator<Uint8Array> {
+  const bytes = new TextEncoder().encode(text);
+  for (let i = 0; i < bytes.length; i += size) yield bytes.slice(i, i + size);
+}
+
+async function collect(events: AsyncIterable<LineEvent>): Promise<LineEvent[]> {
+  const out: LineEvent[] = [];
+  for await (const event of events) out.push(event);
+  return out;
+}
+
+type FileSpec = readonly [CodexOrigin, readonly string[], boolean?];
+
+async function preview(files: readonly FileSpec[], maxDistinctEvents?: number, maxLine = 4096) {
+  const history = createCodexHistoryPreview(maxDistinctEvents);
+  for (const [origin, lines, unterminated] of files) {
+    const text = lines.join("\n") + (unterminated ? "" : "\n");
+    await history.addFile(origin, splitLines(chunksOf(text), maxLine));
+  }
+  return history.report();
+}
+
+const T1 = "2026-12-10T10:00:00.000Z";
+const T2 = "2026-12-10T11:00:00.000Z";
+const T3 = "2026-12-10T12:00:00.000Z";
+
+const CONFLICTING = "conflicting-identity";
+const UNSUPPORTED: ClaudeCostRejection = "unsupported-format";
+const MALFORMED: ClaudeCostRejection = "malformed-report";
+
+describe("splitLines", () => {
+  test("splits across chunk boundaries, strips CR and marks the unterminated tail", async () => {
+    const events = await collect(splitLines(chunksOf("ab\r\ncd\nef", 1), 100));
+    expect(events).toEqual([
+      { kind: "line", text: "ab", terminated: true },
+      { kind: "line", text: "cd", terminated: true },
+      { kind: "line", text: "ef", terminated: false },
+    ]);
+  });
+
+  test("discards an oversized line without buffering it", async () => {
+    const events = await collect(splitLines(chunksOf(`${"x".repeat(50)}\nok\n`, 3), 10));
+    expect(events).toEqual([{ kind: "oversized" }, { kind: "line", text: "ok", terminated: true }]);
+  });
+});
+
+describe("Codex history preview", () => {
+  test("counts an event duplicated across active and archived logs once", async () => {
+    const lines = [meta(ACCOUNT_A), tokenCount(T1, 12), message];
+    const report = await preview([
+      ["active", lines],
+      ["archived", lines],
+    ]);
+    expect(report.files).toEqual({
+      active: 1,
+      archived: 1,
+      verified: 2,
+      "missing-identity": 0,
+      "unverified-identity": 0,
+      [CONFLICTING]: 0,
+    });
+    expect(report.acceptedEvents).toBe(1);
+    expect(report.duplicates).toEqual({ total: 1, acrossActiveAndArchived: 1 });
+    expect(report.records.ignored).toBe(2);
+  });
+
+  test("keeps distinct observations at an equal percent and preserves timestamps", async () => {
+    const report = await preview([
+      ["active", [meta(ACCOUNT_A), tokenCount(T1, 40), tokenCount(T2, 40), tokenCount(T3, 41)]],
+    ]);
+    expect(report.acceptedEvents).toBe(3);
+    expect(report.duplicates.total).toBe(0);
+    expect(report.series).toEqual([
+      {
+        account: "account-1",
+        source: "codex-session-log",
+        limitId: "codex",
+        scope: "none",
+        durationMinutes: WEEK_MINUTES,
+        observations: 3,
+        firstObservedAt: T1,
+        lastObservedAt: T3,
+        distinctResetAts: 1,
+        receivedAt: "unavailable",
+      },
+    ]);
+    expect(report.receiptTime).toBe("unavailable");
+  });
+
+  test("quarantines missing and unverified identities", async () => {
+    const report = await preview([
+      ["active", [tokenCount(T1, 5), tokenCount(T2, 6)]],
+      ["active", [meta(null), tokenCount(T1, 5)]],
+      ["archived", [meta(ACCOUNT_A, false), tokenCount(T3, 7)]],
+    ]);
+    expect(report.quarantined).toEqual({
+      "missing-identity": 3,
+      "unverified-identity": 1,
+      [CONFLICTING]: 0,
+    });
+    expect(report.acceptedEvents).toBe(0);
+    expect(report.series).toEqual([]);
+  });
+
+  test("excludes conflicting accounts within a file and across files", async () => {
+    const report = await preview([
+      ["active", [meta(ACCOUNT_A), tokenCount(T1, 5), meta(ACCOUNT_B)]],
+      ["active", [meta(ACCOUNT_A), tokenCount(T2, 9)]],
+      ["archived", [meta(ACCOUNT_B), tokenCount(T2, 9), tokenCount(T3, 10)]],
+    ]);
+    expect(report.files[CONFLICTING]).toBe(1);
+    expect(report.quarantined[CONFLICTING]).toBe(1);
+    expect(report.conflictingAccountEvents).toBe(1);
+    expect(report.acceptedEvents).toBe(1);
+    expect(report.distinctAccounts).toBe(2);
+    expect(report.series.map((s) => [s.account, s.observations])).toEqual([["account-2", 1]]);
+  });
+
+  test("counts censored traces and corrupt records by reason", async () => {
+    const report = await preview([
+      [
+        "active",
+        [
+          meta(ACCOUNT_A),
+          "{not json token_count",
+          tokenCount(T1, 5, null),
+          tokenCount("2026-02-30T00:00:00Z", 5),
+          tokenCount(T2, 5, {
+            limit_id: "codex",
+            primary: { used_percent: 140, window_minutes: 5 },
+          }),
+          tokenCount(T3, 5).slice(0, 40),
+        ],
+        true,
+      ],
+    ]);
+    expect(report.records).toEqual({
+      read: 6,
+      ignored: 0,
+      oversized: 0,
+      corrupt: 1,
+      truncated: 1,
+    });
+    expect(report.refused).toEqual({
+      "no-rate-limits": 1,
+      "invalid-timestamp": 1,
+      "invalid-units": 1,
+    });
+    expect(report.acceptedEvents).toBe(0);
+  });
+
+  test("gives the same report on repeat and in any file order", async () => {
+    const files: FileSpec[] = [
+      ["active", [meta(ACCOUNT_B), tokenCount(T1, 5), tokenCount(T2, 6)]],
+      ["archived", [meta(ACCOUNT_A), tokenCount(T1, 30), tokenCount(T1, 30)]],
+      ["active", [tokenCount(T3, 1)]],
+    ];
+    const first = await preview(files);
+    expect(await preview(files)).toEqual(first);
+    expect(await preview([...files].reverse())).toEqual(first);
+  });
+
+  test("skips unrelated and oversized records without parsing them", async () => {
+    const big = JSON.stringify({ type: "response_item", payload: { text: "y".repeat(500) } });
+    const report = await preview(
+      [["active", [meta(ACCOUNT_A), '{"type":"turn_context"}', big, tokenCount(T1, 5)]]],
+      undefined,
+      400
+    );
+    expect(report.records).toEqual({
+      read: 4,
+      ignored: 1,
+      oversized: 1,
+      corrupt: 0,
+      truncated: 0,
+    });
+    expect(report.acceptedEvents).toBe(1);
+  });
+
+  test("excludes new events past the distinct-event bound and says so", async () => {
+    const report = await preview(
+      [["active", [meta(ACCOUNT_A), tokenCount(T1, 5), tokenCount(T2, 6), tokenCount(T1, 5)]]],
+      1
+    );
+    expect(report.excludedOverLimit).toBe(1);
+    expect(report.acceptedEvents).toBe(1);
+    expect(report.duplicates.total).toBe(1);
+  });
+
+  test("excludes an unknown limit_id under a fixed category and never echoes it", async () => {
+    const leaky = `codex ${ACCOUNT_A} ${SECRET_TEXT}`;
+    const slot = { used_percent: 5, window_minutes: WEEK_MINUTES, resets_at: RESET_SECONDS };
+    const report = await preview([
+      [
+        "active",
+        [
+          meta(ACCOUNT_B),
+          tokenCount(T1, 5, { limit_id: leaky, primary: slot }),
+          tokenCount(T2, 5, { limit_id: "Codex", primary: slot }),
+          tokenCount(T3, 5),
+        ],
+      ],
+    ]);
+    expect(report.unknownLimitIds).toBe(2);
+    expect(report.acceptedEvents).toBe(1);
+    expect(report.series.map((s) => s.limitId)).toEqual(["codex"]);
+    const text = JSON.stringify(report);
+    for (const secret of [ACCOUNT_A, ACCOUNT_B, SECRET_TEXT, "Codex"]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  // 2M observations: 300k did not overflow `Math.min(...values)` in Bun, 2M did.
+  const LARGE_SERIES_TIMEOUT_MS = 60_000;
+  test(
+    "reports a very large series without overflowing the call stack",
+    async () => {
+      const count = 2_000_000;
+      const base = Date.parse(T1);
+      const account = ACCOUNT_A;
+      async function* lines(): AsyncGenerator<LineEvent> {
+        yield { kind: "line", text: meta(account), terminated: true };
+        for (let i = 0; i < count; i += 1) {
+          const at = new Date(base + i * 1_000).toISOString();
+          yield { kind: "line", text: tokenCount(at, 5), terminated: true };
+        }
+      }
+      const history = createCodexHistoryPreview();
+      await history.addFile("active", lines());
+      const report = history.report();
+      expect(report.series.map((s) => [s.observations, s.firstObservedAt])).toEqual([[count, T1]]);
+      expect(report.series[0]?.lastObservedAt).toBe(
+        new Date(base + (count - 1) * 1_000).toISOString()
+      );
+    },
+    LARGE_SERIES_TIMEOUT_MS
+  );
+
+  test("never exposes raw identities, paths or transcript content", async () => {
+    const report = await preview([
+      ["active", [meta(ACCOUNT_A), message, tokenCount(T1, 5)]],
+      ["archived", [meta(ACCOUNT_B), tokenCount(T1, 5)]],
+    ]);
+    const text = JSON.stringify(report);
+    for (const secret of [ACCOUNT_A, ACCOUNT_B, SECRET_TEXT, "/private/path"]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+});
+
+function claudeReport(header: unknown, format: unknown = 1): string {
+  const encoded = Buffer.from(JSON.stringify(header)).toString("base64");
+  return JSON.stringify({ format, header: encoded });
+}
+
+const BASE = Date.UTC(2026, 11, 1);
+
+function slice(offsetMs: number, tokens: number, cost: number, complete = true) {
+  return {
+    timestampUnixMs: BASE + offsetMs,
+    totalTokens: tokens,
+    costUSD: cost,
+    costIsComplete: complete,
+    tokensAreComplete: true,
+  };
+}
+
+const header = (quotaSlices: unknown[]) => ({
+  version: 1,
+  reportSemanticsVersion: 14,
+  quotaSlices,
+});
+
+describe("Claude cost preview", () => {
+  test("summarizes slices as consumption, keeping incomplete totals labelled", () => {
+    const result = previewClaudeCost(
+      claudeReport(
+        header([
+          slice(2 * DAY, 300, 0.75, false),
+          slice(0, 100, 0.25),
+          slice(HOUR, 200, 0.5),
+          slice(HOUR, 200, 0.5),
+          { timestampUnixMs: "soon", totalTokens: 1 },
+        ])
+      )
+    );
+    expect(result).toEqual({
+      kind: "preview",
+      report: {
+        series: "consumption",
+        account: "unattributed",
+        limitsInferred: false,
+        slices: 3,
+        duplicates: 1,
+        malformedSlices: 1,
+        incompleteCostSlices: 1,
+        incompleteTokenSlices: 0,
+        totalTokens: 600,
+        costUSD: 1.5,
+        totalsComplete: false,
+        firstAt: new Date(BASE).toISOString(),
+        lastAt: new Date(BASE + 2 * DAY).toISOString(),
+        gaps: { thresholdMs: GAP_THRESHOLD_MS, count: 1, largestMs: 2 * DAY - HOUR },
+      },
+    });
+  });
+
+  test("stays separate from measured quota: no percent, limit or reset field", () => {
+    const result = previewClaudeCost(claudeReport(header([slice(0, 100, 0.25)])));
+    if (result.kind !== "preview") throw new Error(result.reason);
+    expect(result.report.totalsComplete).toBe(true);
+    const keys = Object.keys(result.report).join(" ");
+    expect(keys).not.toMatch(/percent|reset|limitId|duration/i);
+  });
+
+  test("rejects unknown formats and malformed reports", () => {
+    const cases: Array<[string, ClaudeCostRejection]> = [
+      [claudeReport(header([]), 2), UNSUPPORTED],
+      [claudeReport({ ...header([]), version: 2 }), UNSUPPORTED],
+      [claudeReport({ ...header([]), reportSemanticsVersion: 15 }), UNSUPPORTED],
+      [claudeReport({ version: 1, reportSemanticsVersion: 14 }), MALFORMED],
+      [JSON.stringify({ format: 1, header: "not*base64" }), MALFORMED],
+      [JSON.stringify({ format: 1, header: btoa("{oops") }), MALFORMED],
+      ["{oops", MALFORMED],
+    ];
+    for (const [text, reason] of cases) {
+      expect(previewClaudeCost(text)).toEqual({ kind: "rejected", reason });
+    }
+  });
+});
