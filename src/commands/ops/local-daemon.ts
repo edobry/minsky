@@ -221,19 +221,29 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   const loops = (): OpsLoopHealth[] => host?.health() ?? [];
   const serve: NonNullable<OpsLocalDaemonOptions["serve"]> =
     options.serve ?? ((settings) => Bun.serve(settings));
-  const server = serve({
-    port: options.port,
-    hostname: OPS_LOCAL_DAEMON_HOST,
-    fetch(req) {
-      const url = new URL(req.url);
-      if (req.method === "GET" && url.pathname === "/health") {
-        return Response.json(
-          buildOpsDaemonHealthBody(loops(), identity, staleness?.isPending() ?? false, now())
-        );
-      }
-      return new Response("Not Found", { status: 404 });
-    },
-  });
+  let server!: ReturnType<typeof serve>;
+  const listen = () => {
+    server = serve({
+      port: options.port,
+      hostname: OPS_LOCAL_DAEMON_HOST,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === "GET" && url.pathname === "/health") {
+          if ((options.env ?? process.env).OPS_REQUIRED_STATE_SHA256 !== undefined) {
+            try {
+              options.stateStore?.load();
+            } catch {
+              return Response.json({ status: "required_state_unavailable" }, { status: 503 });
+            }
+          }
+          return Response.json(
+            buildOpsDaemonHealthBody(loops(), identity, staleness?.isPending() ?? false, now())
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+  };
 
   const work = new OpsWork();
   const shutdown = createOpsShutdown({
@@ -283,6 +293,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   // already accepted when its interval was cancelled.
   const schedule = options.schedule ?? createIntervalSweeper;
   const loopHost = createOpsLoopHost({
+    beforeScheduling: listen,
     definitions: options.definitions,
     buildContainer: async () => options.container,
     schedule: (sweep) =>
