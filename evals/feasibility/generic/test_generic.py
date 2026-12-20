@@ -29,6 +29,15 @@ class LocalEnv(_Sandboxed):
         out, err = await asyncio.wait_for(p.communicate(), timeout=timeout_sec or 120)
         return SimpleNamespace(stdout=out.decode(errors='replace'), stderr=err.decode(errors='replace'),
                                return_code=p.returncode)
+
+    async def _sandboxed(self, command: str, stdin: bytes | None = None) -> bytes:
+        """Transfers keep the containment check (in `contained`) but run without sandbox-exec here."""
+        p = await asyncio.create_subprocess_exec('/bin/sh', '-c', command, cwd=self.cwd, env=self.environ(),
+                                                 stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+        out, err = await asyncio.wait_for(p.communicate(stdin), timeout=120)
+        if p.returncode:
+            raise OSError(err.decode(errors='replace'))
+        return out
 from feasibility.generic import probe as P
 from feasibility.generic.probe import corrupt
 from feasibility.generic.summary import verdicts, scrub, _cli_cell, false_passes
@@ -254,6 +263,31 @@ class WorkspaceEdges(unittest.TestCase):
 
 @unittest.skipUnless(HAS_SANDBOX, 'needs macOS sandbox-exec')
 class FixtureSandbox(unittest.TestCase):
+    def test_fixture_transfers_stay_inside_the_fixture(self):
+        base = Path(tempfile.mkdtemp(dir='/private/tmp'))
+        fixture, outside = base/'fixture', base/'outside'
+        fixture.mkdir(); outside.mkdir()
+        secret = outside/'secret.txt'; secret.write_text('host data')
+        (fixture/'link-out').symlink_to(secret)
+        (fixture/'dir-out').symlink_to(outside)
+        (fixture/'ok.txt').write_text('fixture data')
+        env = SandboxedEnv(fixture)
+        got = base/'got.txt'
+        run(env.download_file('ok.txt', got))
+        self.assertEqual(got.read_text(), 'fixture data')
+        src = base/'src.txt'; src.write_text('new')
+        run(env.upload_file(src, 'sub/new.txt'))
+        self.assertEqual((fixture/'sub'/'new.txt').read_text(), 'new')
+        for bad in ('link-out', str(secret), '../outside/secret.txt'):
+            with self.assertRaises(PermissionError, msg=bad):
+                run(env.download_file(bad, base/'leak.txt'))
+        for bad in ('link-out', 'dir-out/planted.txt', str(outside/'planted.txt')):
+            with self.assertRaises(PermissionError, msg=bad):
+                run(env.upload_file(src, bad))
+        self.assertEqual(secret.read_text(), 'host data')  # never overwritten through the link
+        self.assertFalse((outside/'planted.txt').exists())
+        self.assertFalse((base/'leak.txt').exists())
+
     def test_fixture_shell_has_no_network_and_no_host_environment(self):
         import socket
         srv = socket.socket()

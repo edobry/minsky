@@ -232,7 +232,9 @@ confirmed failing against the pre-fix code where marked "control".
 - **The hook probe's stand-in environment.** Every command now runs under its own `sandbox-exec` profile, with no
   network (loopback included), no reads of the real Claude or Codex homes, and an empty environment with no host
   git configuration. That includes the fixture's own `git init`, `add` and `commit`, and each setup step must
-  succeed. Previously the setup and every command used the host shell with the inherited environment. The recorder
+  succeed. File transfers run inside the same sandbox, and the fixture-side path, with symlinks followed, must
+  stay inside the fixture or the runner's scratch directory. Previously the setup and every command used the host
+  shell with the inherited environment. The recorder
   log now sits inside the CLI's writable root. Each arm must complete the full route: the bridge sequence with both
   commands exiting 0, one successful result per task operation, and nothing in the host workdir. The probe exits 1
   unless every control holds, including the positive control that a Minsky hook was dispatched on the remote write

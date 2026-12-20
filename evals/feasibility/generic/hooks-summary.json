@@ -14,7 +14,7 @@
    "arm": "stock",
    "exit_code": 0,
    "timed_out": false,
-   "wall_s": 0.27,
+   "wall_s": 0.29,
    "script_errors": [],
    "tools": [
     [
@@ -78,7 +78,7 @@
    "arm": "minsky",
    "exit_code": 0,
    "timed_out": false,
-   "wall_s": 0.63,
+   "wall_s": 0.67,
    "script_errors": [],
    "tools": [
     [
@@ -153,7 +153,7 @@
    "arm": "stock",
    "exit_code": 0,
    "timed_out": false,
-   "wall_s": 0.52,
+   "wall_s": 0.28,
    "script_errors": [],
    "tools": [
     [
@@ -213,7 +213,7 @@
    "arm": "minsky",
    "exit_code": 0,
    "timed_out": false,
-   "wall_s": 0.44,
+   "wall_s": 0.46,
    "script_errors": [],
    "tools": [
     [

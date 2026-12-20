@@ -23,7 +23,7 @@ Controls: the stock arm must dispatch nothing; in the Minsky arm session-lifecyc
 no network: the scripted loopback model from models.py drives both CLIs.
 """
 from __future__ import annotations
-import argparse, asyncio, json, re, shlex, shutil, subprocess as sp, sys, tempfile, time
+import argparse, asyncio, json, os, re, shlex, shutil, subprocess as sp, sys, tempfile, time
 from pathlib import Path
 from types import SimpleNamespace
 from feasibility.generic import clis, models, workspace as W
@@ -62,12 +62,38 @@ class LocalEnv:
         return SimpleNamespace(stdout=out.decode(errors='replace'), stderr=err.decode(errors='replace'),
                                return_code=p.returncode)
 
+    def contained(self, path) -> str:
+        """The fixture-side path of a transfer, resolved with every symlink followed. It must land inside the fixture
+        or the runner's scratch directory; anything else (a symlink out, `..`, an absolute host path) is refused."""
+        from feasibility.generic.workspace import SCRATCH
+        p = Path(path) if Path(path).is_absolute() else self.cwd/path
+        real = Path(os.path.realpath(p))
+        roots = [Path(os.path.realpath(self.cwd)), Path(os.path.realpath(SCRATCH))]
+        if not any(real == r or real.is_relative_to(r) for r in roots):
+            raise PermissionError(f'transfer outside the fixture refused: {path}')
+        return str(real)
+
+    async def _sandboxed(self, command: str, stdin: bytes | None = None) -> bytes:
+        profile = clis.sandbox_profile(self.cwd, [])
+        p = await asyncio.create_subprocess_exec('/usr/bin/sandbox-exec', '-p', profile, '/bin/sh', '-c', command,
+                                                 cwd=self.cwd, env=self.environ(),
+                                                 stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+        out, err = await asyncio.wait_for(p.communicate(stdin), timeout=120)
+        if p.returncode:
+            raise OSError(f'sandboxed transfer failed ({p.returncode}): {err.decode(errors="replace")[-300:]}')
+        return out
+
     async def upload_file(self, source_path, target_path):
-        Path(target_path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source_path, target_path)
+        """Write the fixture side from inside the sandbox; the host side is the runner's own file."""
+        target = self.contained(target_path)
+        q = shlex.quote(target)
+        await self._sandboxed(f'mkdir -p "$(dirname {q})" && cat > {q}', Path(source_path).read_bytes())
+        self.contained(target_path)  # re-check: nothing swapped in a symlink while the write ran
 
     async def download_file(self, source_path, target_path):
-        shutil.copyfile(source_path, target_path)
+        """Read the fixture side from inside the sandbox, after the containment check."""
+        data = await self._sandboxed(f'cat {shlex.quote(self.contained(source_path))}')
+        Path(target_path).write_bytes(data)
 
 
 def recorded(manifest: dict, log: Path) -> dict:
