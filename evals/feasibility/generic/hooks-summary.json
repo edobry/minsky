@@ -1,0 +1,223 @@
+{
+ "date": "2026-12-19",
+ "versions": {
+  "claude": "2.1.353 (Claude Code)",
+  "codex": "codex-cli 0.179.0"
+ },
+ "manifests": {
+  "claude": ".claude/settings.json",
+  "codex": "evals/agent/codex-hooks.json"
+ },
+ "arms": [
+  {
+   "provider": "claude",
+   "arm": "stock",
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 0.26,
+   "script_errors": [],
+   "tools": [
+    [
+     "ToolSearch",
+     false
+    ],
+    [
+     "mcp__task__task_exec",
+     false
+    ],
+    [
+     "mcp__task__task_write_file",
+     false
+    ],
+    [
+     "mcp__task__task_read_file",
+     false
+    ],
+    [
+     "mcp__task__task_exec",
+     false
+    ]
+   ],
+   "bridge_ops": [
+    "exec",
+    "write",
+    "read",
+    "exec"
+   ],
+   "remote_file_written": true,
+   "host_work_files": [],
+   "hook_events_dispatched": [],
+   "dispatch_count": 0,
+   "tool_name_seen_by_hooks": null,
+   "scripts_dispatched_on_remote_write": [],
+   "edit_hook_on_remote_write": false,
+   "edit_hook_matcher_predicts": null,
+   "cli_stream_hook_events": 0,
+   "stderr_tail": null
+  },
+  {
+   "provider": "claude",
+   "arm": "minsky",
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 0.63,
+   "script_errors": [],
+   "tools": [
+    [
+     "ToolSearch",
+     false
+    ],
+    [
+     "mcp__task__task_exec",
+     false
+    ],
+    [
+     "mcp__task__task_write_file",
+     false
+    ],
+    [
+     "mcp__task__task_read_file",
+     false
+    ],
+    [
+     "mcp__task__task_exec",
+     false
+    ]
+   ],
+   "bridge_ops": [
+    "exec",
+    "write",
+    "read",
+    "exec"
+   ],
+   "remote_file_written": true,
+   "host_work_files": [],
+   "hook_events_dispatched": [
+    "MessageDisplay",
+    "PostToolUse",
+    "PreToolUse",
+    "SessionEnd",
+    "SessionStart",
+    "Stop",
+    "UserPromptSubmit"
+   ],
+   "dispatch_count": 25,
+   "tool_name_seen_by_hooks": "mcp__task__task_write_file",
+   "scripts_dispatched_on_remote_write": [
+    "record-conversation-run-state.ts",
+    "two-strikes-record.ts"
+   ],
+   "edit_hook_on_remote_write": false,
+   "edit_hook_matcher_predicts": false,
+   "cli_stream_hook_events": 42,
+   "stderr_tail": null
+  },
+  {
+   "provider": "codex",
+   "arm": "stock",
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 0.45,
+   "script_errors": [],
+   "tools": [
+    [
+     "task/task_exec",
+     false
+    ],
+    [
+     "task/task_write_file",
+     false
+    ],
+    [
+     "task/task_read_file",
+     false
+    ],
+    [
+     "task/task_exec",
+     false
+    ]
+   ],
+   "bridge_ops": [
+    "exec",
+    "write",
+    "read",
+    "exec"
+   ],
+   "remote_file_written": true,
+   "host_work_files": [],
+   "hook_events_dispatched": [],
+   "dispatch_count": 0,
+   "tool_name_seen_by_hooks": null,
+   "scripts_dispatched_on_remote_write": [],
+   "edit_hook_on_remote_write": false,
+   "edit_hook_matcher_predicts": null,
+   "cli_stream_hook_events": 0,
+   "stderr_tail": null
+  },
+  {
+   "provider": "codex",
+   "arm": "minsky",
+   "exit_code": 0,
+   "timed_out": false,
+   "wall_s": 0.41,
+   "script_errors": [],
+   "tools": [
+    [
+     "task/task_exec",
+     false
+    ],
+    [
+     "task/task_write_file",
+     false
+    ],
+    [
+     "task/task_read_file",
+     false
+    ],
+    [
+     "task/task_exec",
+     false
+    ]
+   ],
+   "bridge_ops": [
+    "exec",
+    "write",
+    "read",
+    "exec"
+   ],
+   "remote_file_written": true,
+   "host_work_files": [],
+   "hook_events_dispatched": [
+    "PostToolUse",
+    "SessionEnd",
+    "SessionStart",
+    "Stop"
+   ],
+   "dispatch_count": 7,
+   "tool_name_seen_by_hooks": "mcp__task__task_write_file",
+   "scripts_dispatched_on_remote_write": [
+    "two-strikes-record.ts"
+   ],
+   "edit_hook_on_remote_write": false,
+   "edit_hook_matcher_predicts": false,
+   "cli_stream_hook_events": 0,
+   "stderr_tail": null
+  }
+ ],
+ "verdict": {
+  "claude": {
+   "both_arms_completed_remote_edit": true,
+   "stock_dispatched_nothing": true,
+   "minsky_lifecycle_hooks_fired": true,
+   "minsky_any_hook_on_remote_write": true,
+   "minsky_edit_hook_on_remote_write": false
+  },
+  "codex": {
+   "both_arms_completed_remote_edit": true,
+   "stock_dispatched_nothing": true,
+   "minsky_lifecycle_hooks_fired": true,
+   "minsky_any_hook_on_remote_write": true,
+   "minsky_edit_hook_on_remote_write": false
+  }
+ }
+}

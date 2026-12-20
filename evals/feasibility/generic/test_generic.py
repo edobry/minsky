@@ -181,6 +181,27 @@ class Verdicts(unittest.TestCase):
         self.assertFalse(verdicts(dict(nop=0.0, oracle=None, replay={}))['controls_ok'])
 
 
+class HookManifests(unittest.TestCase):
+    """The matcher facts the hook probe's verdict rests on, checked against the manifests this checkout ships."""
+
+    def test_edit_hook_does_not_select_the_remote_write_tool(self):
+        from feasibility.generic.hooks_probe import MANIFEST, EDIT_HOOK, matching
+        for provider, path in MANIFEST.items():
+            m = json.loads(path.read_text())
+            self.assertIn(EDIT_HOOK, matching(m, 'PostToolUse', 'Write' if provider == 'claude' else 'apply_patch'))
+            self.assertNotIn(EDIT_HOOK, matching(m, 'PostToolUse', 'mcp__task__task_write_file'))
+
+    def test_recorder_swap_keeps_events_and_matchers(self):
+        from feasibility.generic.hooks_probe import MANIFEST, recorded
+        m = json.loads(MANIFEST['claude'].read_text())
+        r = recorded(m, Path('/tmp/x.jsonl'))
+        self.assertEqual(list(r['hooks']), list(m['hooks']))
+        for ev, groups in m['hooks'].items():
+            self.assertEqual([g.get('matcher') for g in groups], [g.get('matcher') for g in r['hooks'][ev]])
+            for g in r['hooks'][ev]:
+                self.assertTrue(all('hook_recorder.py' in h['command'] for h in g['hooks']))
+
+
 CAN_RUN_CLIS = shutil.which('sandbox-exec') or Path('/usr/bin/sandbox-exec').exists()
 
 

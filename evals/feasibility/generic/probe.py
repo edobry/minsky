@@ -13,14 +13,14 @@ For every task the runner does the SAME three Harbor jobs, with no per-task inpu
              exceed nop; the corrupt patch must not apply and must not score.
 
 Any false pass fails the probe. Docker work is serialized under ~/.local/share/minsky-eval-runs/architecture-probes.lock
-and one capacity reservation (agent/capacity.py) per job. Images are used from the local cache; a missing image is
+one task at a time (the lock is released between tasks), and one capacity reservation (agent/capacity.py) per job. Images are used from the local cache; a missing image is
 pulled only under hard51-tools.lock, which is always taken after architecture-probes.lock.
 """
 from __future__ import annotations
 import argparse, contextlib, fcntl, json, os, shutil, subprocess as sp, sys, time, tomllib
 from pathlib import Path
 from agent import capacity
-from feasibility.generic import clis
+from feasibility.generic import clis, upstream
 
 EVALS = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -41,6 +41,7 @@ TASKS = {
     'element-1077729a': (SUITE/'instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan', 'held-out'),
     'ansible-d33bedc4': (MT5461/'instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59', 'held-out'),
     'webclients-715dbd4e': (SUITE/'instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116', 'unseen-repo'),
+    'no-git-fixture': (HERE/'fixtures/no-git-task', 'toolchain-less-fixture'),
 }
 ROUTES = ('oracle', 'claude', 'codex')
 
@@ -201,9 +202,11 @@ def versions() -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', type=Path, default=RUNS/f'mt5494-{time.strftime("%Y%m%dT%H%M%S")}')
-    ap.add_argument('--task', action='append', choices=sorted(TASKS))
+    ap.add_argument('--task', action='append', choices=sorted(TASKS))  # with --upstream only, no suite tasks run
     ap.add_argument('--extra-task', action='append', default=[], type=Path,
                     help='any other Harbor task directory, labelled second-benchmark')
+    ap.add_argument('--upstream', action='append', default=[], choices=sorted(upstream.PINS),
+                    help='a pinned upstream task from a second benchmark (feasibility/generic/upstream.py)')
     ap.add_argument('--suite', type=Path, default=SUITE, help='SWE-bench Pro v2 tasks directory (read-only)')
     ap.add_argument('--mt5461', type=Path, default=MT5461, help='tasks directory holding the Ansible task')
     ap.add_argument('--extra-compose', type=Path, action='append', default=[],
@@ -222,7 +225,9 @@ def main(argv=None) -> int:
     if free < MIN_FREE_GIB:
         raise SystemExit(f'only {free:.1f} GiB free; this probe keeps at least {MIN_FREE_GIB} GiB')
     known = tasks(a.suite.resolve(), a.mt5461.resolve())
-    chosen = [(k, *known[k]) for k in (a.task or known)]
+    chosen = [(k, *known[k]) for k in (a.task or ([] if a.upstream else known))]
+    for key in a.upstream:  # second benchmark: pinned public task, fetched and digest-checked, never committed
+        chosen.append((key, upstream.fetch(key), 'second-benchmark'))
     chosen += [(p.name[:40], p.resolve(), 'second-benchmark') for p in a.extra_task]
     SETUP.update(extra_compose=[p.resolve() for p in a.extra_compose],
                  compose_root=a.compose_root.resolve() if a.compose_root else None)
@@ -230,10 +235,15 @@ def main(argv=None) -> int:
                         setup=dict(extra_compose=[p.name for p in SETUP['extra_compose']],
                                    compose_root_overridden=bool(SETUP['compose_root'])))
     t0 = time.monotonic()
-    with flock(PROBE_LOCK):
-        for key, path, role in chosen:
-            report['tasks'].append(run_task(key, path, role, out))
-            (out/'report.json').write_text(json.dumps(report, indent=1, default=str))
+    for key, path, role in chosen:
+        # One task per lock hold: architecture-probes.lock is released between tasks so other studies interleave.
+        t_wait = time.monotonic()
+        with flock(PROBE_LOCK):
+            waited = round(time.monotonic()-t_wait, 1)
+            rec = run_task(key, path, role, out)
+        rec['lock_wait_s'] = waited
+        report['tasks'].append(rec)
+        (out/'report.json').write_text(json.dumps(report, indent=1, default=str))
     report['wall_s'] = round(time.monotonic()-t0, 1)
     report['containers_left'] = leftovers()
     (out/'report.json').write_text(json.dumps(report, indent=1, default=str))

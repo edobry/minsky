@@ -75,6 +75,9 @@ class GenericAgent(BaseAgent):
             rec['workspace'] = ws.as_dict()
             if ws.mode == 'no-git':
                 raise RuntimeError('blocked: the task image has no git, so the generic tree diff cannot run')
+            if ws.mode == 'snapshot' and ws.root.rstrip('/') == '':
+                raise RuntimeError('blocked: no repository and the working directory is /, so there is no bounded '
+                                   'tree to snapshot; the task must declare a workdir')
             t0 = time.monotonic()
             base = await W.tree(environment, ws)
             rec['baseline_s'] = round(time.monotonic() - t0, 1)
