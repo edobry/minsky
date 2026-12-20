@@ -16,6 +16,11 @@
  *   summed, because a scoped allowance draws from its parent rather than adding
  *   to it.
  *
+ * Evidence counts only once both observed and received by `assessedAt`. Fresh
+ * sources that disagree on whether the workload fits make fit unknown; when
+ * they agree, the most-used source sets coverage and all of them span the
+ * forecast range.
+ *
  * Fit is definite only when every applicable allowance has fresh evidence, a
  * usable demand and a confirmed model scope; otherwise it is `unknown`, the
  * forecast is declined, and the limiting allowance is only a `conditional`
@@ -72,6 +77,8 @@ export interface AdviceRequest {
 export type Applicability = "applies" | "uncertain";
 
 export type GapReason =
+  | "future-evidence"
+  | "conflicting-evidence"
   | "stale-evidence"
   | "unknown-freshness"
   | "unknown-usage"
@@ -175,6 +182,8 @@ export type AdviceResult =
   | { readonly kind: "refused"; readonly reason: "unauthorized" | "unknown-account" };
 
 const EVIDENCE_GAPS: readonly FitUnknownReason[] = [
+  "future-evidence",
+  "conflicting-evidence",
   "stale-evidence",
   "unknown-freshness",
   "unknown-usage",
@@ -209,23 +218,51 @@ function paceOf(headroom: number | null, timeToResetMs: number | null): Pace {
   return { kind: "known", percentPointsPerHour: headroom / (timeToResetMs / HOUR_MS) };
 }
 
-function evidenceGap(view: AllowanceView): GapReason | null {
+/** Whether a reading had been both observed and received by the assessment time. */
+function availableAt(obs: Observation, assessedAt: number): boolean {
+  return (obs.observedAt === null || obs.observedAt <= assessedAt) && obs.receivedAt <= assessedAt;
+}
+
+function evidenceGap(
+  view: AllowanceView,
+  current: Observation | null,
+  assessedAt: number
+): GapReason | null {
+  if (current !== null && !availableAt(current, assessedAt)) return "future-evidence";
   if (view.freshness === "stale") return "stale-evidence";
   if (view.freshness === "unknown") return "unknown-freshness";
   if (view.usedPercent === null) return "unknown-usage";
   return null;
 }
 
+/** A constraint plus the used percentages of every fresh, available source behind it. */
+interface Assessed {
+  readonly constraint: Constraint;
+  readonly freshUsed: readonly number[];
+}
+
+const fitsWithin = (used: number, demand: number) =>
+  coverageOf(demand, Math.max(0, FULL_PERCENT - used)) <= FULL_COVERAGE;
+
 function toConstraint(
   view: AllowanceView,
   applicability: Applicability,
   current: Observation | null,
+  readings: readonly Observation[],
   request: AdviceRequest
-): Constraint {
+): Assessed {
   const headroom = view.usedPercent === null ? null : Math.max(0, FULL_PERCENT - view.usedPercent);
   const timeToResetMs = view.resetAt === null ? null : view.resetAt - request.assessedAt;
   const demand = demandFor(view.key, request.demand);
-  return {
+  const freshUsed = readings.flatMap((obs) =>
+    obs.usedPercent !== null && isFreshAt(obs, request) ? [obs.usedPercent] : []
+  );
+  const evidence = evidenceGap(view, current, request.assessedAt);
+  const verdicts = new Set(
+    demand.value === null ? [] : freshUsed.map((used) => fitsWithin(used, demand.value))
+  );
+  const conflict = evidence === null && verdicts.size > 1 ? "conflicting-evidence" : null;
+  const constraint: Constraint = {
     key: view.key,
     epoch: view.epoch,
     applicability,
@@ -245,11 +282,12 @@ function toConstraint(
     sustainablePace: paceOf(headroom, timeToResetMs),
     demandPercentPoints: demand.value,
     gaps: [
-      evidenceGap(view),
+      evidence ?? conflict,
       demand.gap,
       applicability === "uncertain" ? "unknown-model-scope" : null,
     ].filter((gap): gap is GapReason => gap !== null),
   };
+  return { constraint, freshUsed };
 }
 
 function coverageOf(demand: number, headroom: number): number {
@@ -263,19 +301,21 @@ function bandOf(coverage: number): RiskBand {
   return coverage <= FULL_COVERAGE ? "high" : "over";
 }
 
+const CANDIDATE_GAPS: readonly GapReason[] = ["unknown-model-scope", "conflicting-evidence"];
+
 /**
- * The tightest constraint with fresh evidence and a usable demand. An allowance
- * whose model scope is uncertain can still be the candidate; it is never confirmed.
+ * The tightest constraint with fresh evidence and a usable demand, measured
+ * against its most-used fresh source. An allowance whose model scope is
+ * uncertain, or whose sources disagree on fit, can still be the candidate; it is
+ * never confirmed.
  */
-function limitingOf(
-  constraints: readonly Constraint[],
-  definite: boolean
-): LimitingAllowance | null {
+function limitingOf(assessed: readonly Assessed[], definite: boolean): LimitingAllowance | null {
   let limiting: LimitingAllowance | null = null;
-  for (const c of constraints) {
-    const comparable = c.gaps.every((gap) => gap === "unknown-model-scope");
-    if (!comparable || c.demandPercentPoints === null || c.headroomPercent === null) continue;
-    const coverage = coverageOf(c.demandPercentPoints, c.headroomPercent);
+  for (const { constraint: c, freshUsed } of assessed) {
+    const comparable = c.gaps.every((gap) => CANDIDATE_GAPS.includes(gap));
+    if (!comparable || c.demandPercentPoints === null || c.usedPercent === null) continue;
+    const mostUsed = Math.max(c.usedPercent, ...freshUsed);
+    const coverage = coverageOf(c.demandPercentPoints, Math.max(0, FULL_PERCENT - mostUsed));
     if (limiting === null || coverage > limiting.coverage) {
       const status = definite ? "confirmed" : "conditional";
       limiting = { key: c.key, epoch: c.epoch, coverage, riskBand: bandOf(coverage), status };
@@ -297,6 +337,7 @@ function fitOf(reasons: readonly FitUnknownReason[], limiting: LimitingAllowance
 function isFreshAt(obs: Observation, request: AdviceRequest): boolean {
   const horizon = ownValue(request.horizons, obs.source);
   if (obs.observedAt === null || horizon === undefined || !Number.isFinite(horizon)) return false;
+  if (!availableAt(obs, request.assessedAt)) return false;
   const expiresAt = Math.min(obs.observedAt + horizon, obs.resetAt ?? Infinity);
   return horizon >= 0 && request.assessedAt < expiresAt;
 }
@@ -306,13 +347,7 @@ function isFreshAt(obs: Observation, request: AdviceRequest): boolean {
  * source with a fresh reading in the current epoch. Disagreeing sources widen
  * the range; nothing is extrapolated from past consumption.
  */
-function forecastOf(
-  fit: Fit,
-  limiting: LimitingAllowance | null,
-  readings: readonly Observation[],
-  demand: number,
-  request: AdviceRequest
-): Forecast {
+function forecastOf(fit: Fit, limiting: Assessed | undefined): Forecast {
   if (fit.kind === "unknown") {
     const reasons = fit.reasons;
     if (reasons.includes("no-constraints"))
@@ -328,10 +363,9 @@ function forecastOf(
       return { kind: "unavailable", reason: "unknown-demand" };
     return { kind: "unavailable", reason: "unknown-model-scope" };
   }
-  const used = readings.flatMap((obs) =>
-    obs.usedPercent !== null && isFreshAt(obs, request) ? [obs.usedPercent + demand] : []
-  );
-  if (limiting === null || used.length === 0) {
+  const demand = limiting?.constraint.demandPercentPoints ?? 0;
+  const used = limiting?.freshUsed.map((value) => value + demand) ?? [];
+  if (used.length === 0) {
     return { kind: "unavailable", reason: "insufficient-evidence" };
   }
   return { kind: "range", lowPercent: Math.min(...used), highPercent: Math.max(...used) };
@@ -361,6 +395,8 @@ function labelOf(key: AllowanceKey): string {
 }
 
 const GAP_TEXT: Readonly<Record<GapReason, string>> = {
+  "future-evidence": "evidence observed or received after the assessment time",
+  "conflicting-evidence": "fresh sources disagree on fit",
   "stale-evidence": "stale evidence",
   "unknown-freshness": "unknown freshness",
   "unknown-usage": "unknown usage",
@@ -436,39 +472,30 @@ export function adviseCapacity(state: CapacityState, request: AdviceRequest): Ad
 
   const allowanceOf = (key: AllowanceKey) => ownValue(record.allowances, allowanceKeyOf(key));
 
-  const constraints: Constraint[] = [];
+  const assessed: Assessed[] = [];
   for (const view of lookup.allowances) {
     const applicability = applicabilityOf(view.key.scope, request.model);
     if (applicability === null) continue;
     const allowance = allowanceOf(view.key);
+    const readings = Object.values(allowance?.latestBySource ?? {});
     const dated =
       view.source === null ? undefined : ownValue(allowance?.latestBySource ?? {}, view.source);
     const current = dated ?? allowance?.undated ?? null;
-    constraints.push(toConstraint(view, applicability, current, request));
+    assessed.push(toConstraint(view, applicability, current, readings, request));
   }
+  const constraints = assessed.map((a) => a.constraint);
 
   const reasons = gapReasonsOf(constraints);
-  const limiting = limitingOf(constraints, reasons.length === 0);
+  const limiting = limitingOf(assessed, reasons.length === 0);
   const fit = fitOf(reasons, limiting);
-  const limitingRecord = limiting === null ? undefined : allowanceOf(limiting.key);
-  const limitingDemand = constraints.find((c) => c.key === limiting?.key)?.demandPercentPoints ?? 0;
+  const limitingAssessed = assessed.find((a) => a.constraint.key === limiting?.key);
 
   return {
     kind: "advice",
     account: request.account,
     assessedAt: request.assessedAt,
     observed: { constraints },
-    scenario: {
-      fit,
-      limiting,
-      forecast: forecastOf(
-        fit,
-        limiting,
-        Object.values(limitingRecord?.latestBySource ?? {}),
-        limitingDemand,
-        request
-      ),
-    },
+    scenario: { fit, limiting, forecast: forecastOf(fit, limitingAssessed) },
     confidence: confidenceOf(constraints, limiting, fit),
     action: actionOf(constraints, fit, limiting),
     fingerprint: fingerprintOf(fit, limiting),

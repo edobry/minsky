@@ -49,6 +49,8 @@ const UNKNOWN_MODEL: ModelContext = { kind: "unknown" };
 const AT = T0 + 30 * SECOND;
 const REFRESH: ActionKind = "refresh-evidence";
 const SCOPE_GAP: GapReason = "unknown-model-scope";
+const CONFLICT_GAP: GapReason = "conflicting-evidence";
+const INSUFFICIENT = "insufficient-evidence" as const;
 
 const weeklyDemand = (percentPoints: number | null): DemandEntry => ({
   limitId: "claude",
@@ -362,6 +364,88 @@ describe("adviseCapacity — unknown scope or demand never yields a definite ans
   });
 });
 
+describe("adviseCapacity — multi-source and not-yet-available evidence", () => {
+  const CLI_HORIZONS = { ...HORIZONS, "claude-cli": 90 * SECOND };
+  const cliWeekly = (usedPercent: number, observedAt: number) => ({
+    ...claudeReading({ limit: "weekly", usedPercent, observedAt }),
+    source: "claude-cli",
+  });
+  const weeklyOnly = (state: CapacityState, assessedAt: number, demand = 20) =>
+    advised(state, request({ demand: [weeklyDemand(demand)], horizons: CLI_HORIZONS, assessedAt }));
+
+  test("fresh sources that disagree on fit leave fit unknown and the limit conditional", () => {
+    const frame = claudeFrame(
+      [
+        claudeReading({ limit: "weekly", usedPercent: 90, observedAt: T0 }),
+        cliWeekly(40, T0 + SECOND),
+      ],
+      T0 + 2 * SECOND
+    );
+    const result = weeklyOnly(applyFrame(emptyCapacityState(), frame).state, AT);
+    expect(result.scenario.fit).toEqual({ kind: "unknown", reasons: [CONFLICT_GAP] });
+    expect(result.scenario.limiting?.status).toBe("conditional");
+    expect(result.scenario.forecast).toEqual({
+      kind: "unavailable",
+      reason: INSUFFICIENT,
+    });
+    expect(result.action.kind).toBe(REFRESH);
+    expect(result.fingerprint).toBe(JSON.stringify(["unknown", CONFLICT_GAP]));
+  });
+
+  test("fresh sources that agree on fit keep a confirmed limit and the spanning range", () => {
+    const frame = claudeFrame(
+      [
+        claudeReading({ limit: "weekly", usedPercent: 50, observedAt: T0 }),
+        cliWeekly(40, T0 + SECOND),
+      ],
+      T0 + 2 * SECOND
+    );
+    const result = weeklyOnly(applyFrame(emptyCapacityState(), frame).state, AT);
+    expect(result.scenario.fit).toEqual({ kind: "fits" });
+    expect(result.scenario.limiting?.status).toBe("confirmed");
+    expect(result.scenario.limiting?.coverage).toBeCloseTo(20 / 50);
+    expect(result.scenario.forecast).toEqual({ kind: "range", lowPercent: 60, highPercent: 70 });
+  });
+
+  test("evidence observed after the assessment time is not used", () => {
+    const result = advised(claudeState(), request({ assessedAt: T0 - 10 * SECOND }));
+    expect(result.scenario.fit).toEqual({ kind: "unknown", reasons: ["future-evidence"] });
+    expect(result.scenario.limiting).toBeNull();
+    expect(result.scenario.forecast).toEqual({
+      kind: "unavailable",
+      reason: INSUFFICIENT,
+    });
+    expect(result.action.kind).toBe(REFRESH);
+  });
+
+  test("evidence observed before but received after the assessment time is not used", () => {
+    const delayed = claudeFrame(
+      [claudeReading({ limit: "weekly", usedPercent: 40, observedAt: T0 })],
+      T0 + 20 * SECOND
+    );
+    const result = weeklyOnly(applyFrame(emptyCapacityState(), delayed).state, T0 + 10 * SECOND);
+    expect(result.scenario.fit).toEqual({ kind: "unknown", reasons: ["future-evidence"] });
+    expect(result.scenario.limiting).toBeNull();
+  });
+
+  test("a source not yet received is ignored until its receipt time", () => {
+    const state = applyFrames(emptyCapacityState(), [
+      claudeFrame(
+        [claudeReading({ limit: "weekly", usedPercent: 40, observedAt: T0 })],
+        T0 + SECOND
+      ),
+      claudeFrame([cliWeekly(95, T0 - 5 * SECOND)], T0 + 40 * SECOND),
+    ]);
+    const before = weeklyOnly(state, T0 + 20 * SECOND);
+    expect(before.scenario.fit).toEqual({ kind: "fits" });
+    expect(before.scenario.limiting?.status).toBe("confirmed");
+    expect(before.scenario.forecast).toEqual({ kind: "range", lowPercent: 60, highPercent: 60 });
+
+    const after = weeklyOnly(state, T0 + 50 * SECOND);
+    expect(after.scenario.fit).toEqual({ kind: "unknown", reasons: [CONFLICT_GAP] });
+  });
+});
+
 describe("adviseCapacity — evidence over time", () => {
   test("time passing ages the evidence and declines the projection", () => {
     const later = T0 + 5 * MINUTE;
@@ -498,7 +582,7 @@ describe("adviseCapacity — boundaries", () => {
     expect(result.scenario.fit).toEqual({ kind: "unknown", reasons: ["unknown-usage"] });
     expect(result.scenario.forecast).toEqual({
       kind: "unavailable",
-      reason: "insufficient-evidence",
+      reason: INSUFFICIENT,
     });
   });
 
