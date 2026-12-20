@@ -32,6 +32,7 @@ done
 printf '#!/bin/sh\necho 2.1.353\n' >"$root/claude"
 prepare 6
 echo 'PASS supported, missing, failed, timed out and unsupported Claude probes'
+repo=$PWD
 cd "$root"
 port=$((49152 + RANDOM % 15000))
 initdb -D db -A trust -U sampler >/dev/null
@@ -168,6 +169,30 @@ test "$(query -c "select count(*) from $table")" = 0
 CAPACITY_INTERVAL_SECONDS=1 run sample.js
 test "$(query -c "select count(*) from $table where provider='openai'")" = 1
 echo 'PASS discovery across 2048 entries and midnight'
+
+# Real Ops loop host and source children. Never bind a port or touch real settings.
+query -c "truncate $table" >/dev/null
+mkdir -p .config/minsky
+cat >.config/minsky/config.yaml <<YAML
+persistence:
+  backend: postgres
+  postgres:
+    connectionString: postgres://sampler@127.0.0.1:$port/postgres
+YAML
+(
+  cd "$repo"
+  env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" CLAUDE_BIN="$root/claude" \
+    bash scripts/prepare-capacity-sampler.sh --ops
+)
+test "$(stat -f %Lp "$state/ops.json")" = 600
+env -i PATH="$PATH" HOME="$root" bun --no-env-file "$repo/scripts/smoke-capacity-ops.ts"
+# Simulate a daemon exit with a parked cursor. The orphan must release
+# its writer lock promptly, before the idle watchdog.
+sqlite3 -cmd '.timeout 5000' "$state/sampler-lock.sqlite" 'begin exclusive; rollback;'
+test "$(query -c "select count(*) from $table where provider='openai'")" = 1
+test "$(latest claude)" = unchanged
+test "$(stat -f %Lp "$state/calibration.json")" = 600
+echo 'PASS Ops host page continuation, exclusion, calibration and one-shot recovery'
 
 # Hold the Codex write past the watchdog. Claude's completed refusal must survive.
 query -c "begin; lock table $table in access exclusive mode; select pg_sleep(35); rollback;" >/dev/null 2>&1 &

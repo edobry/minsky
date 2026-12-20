@@ -79,6 +79,11 @@ a standalone 80% rule might have during warmup or gaps.
 
 ## Run privately on macOS
 
+For automatic hourly runs alongside the minute sampler, use
+[tray-managed Ops](conductor-history.md#tray-managed-sampling-and-calibration-on-macos).
+Use the independent LaunchAgent instructions below only when tray-managed
+Conductor is disabled.
+
 Use the sampler's existing Minsky configuration with an explicit Postgres
 backend and a loopback connection string (localhost or 127.0.0.1 without
 query options). The LaunchAgent needs that configuration in the user's home.

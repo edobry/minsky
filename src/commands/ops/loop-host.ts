@@ -131,6 +131,8 @@ export interface HostedLoopDefinition {
   name: string;
   envPrefix: string;
   defaultIntervalMs: number;
+  /** Already opted in locally. Ignore env overrides and avoid early starts after restart. */
+  fixedSchedule?: boolean;
   /**
    * The env var that moves this loop from logging its plan to writing. Null or
    * absent for a loop with no dry-run mode: whenever it runs, it writes.
@@ -247,9 +249,10 @@ export function resolveLoopMode(
 
 /** Whether a loop is switched on, and at what cadence. */
 export function resolveLoopSettings(
-  definition: Pick<HostedLoopDefinition, "envPrefix" | "defaultIntervalMs">,
+  definition: Pick<HostedLoopDefinition, "envPrefix" | "defaultIntervalMs" | "fixedSchedule">,
   env: Record<string, string | undefined>
 ): { enabled: boolean; intervalMs: number } {
+  if (definition.fixedSchedule) return { enabled: true, intervalMs: definition.defaultIntervalMs };
   const raw = env[`${definition.envPrefix}_ENABLED`];
   const enabled =
     raw === undefined || raw === ""
@@ -659,7 +662,10 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     if (stateStore.tryLockState && !stateStore.tryLockState()) return null;
     try {
       adoptRecordedState(slot);
-      const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
+      // Allow only timer jitter for fixed schedules, not a full minute on restart.
+      const leadMs = slot.definition.fixedSchedule
+        ? 1000
+        : Math.min(health.intervalMs, dueCheckIntervalMs);
       const recorded = recordOf(slot);
       const probe = startProbe();
       // Another live process is mid-tick: wait for it, even past the interval.

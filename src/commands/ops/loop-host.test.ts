@@ -1044,3 +1044,25 @@ describe("the state lock", () => {
     expect(daemon.ticks).toEqual([]);
   });
 });
+
+test("a fixed schedule does not fire early on a rapid daemon restart", async () => {
+  const h = harness();
+  const first = h.options.definitions[0];
+  if (!first) throw new Error("Expected a loop in the harness");
+  const definition = {
+    ...first,
+    fixedSchedule: true,
+    defaultIntervalMs: DUE_CHECK_INTERVAL_MS,
+  };
+  const options = { ...h.options, definitions: [definition] };
+  const host = createOpsLoopHost(options);
+  await host.attempt(definition.name);
+  host.stop();
+  h.clock.nowMs += 5_000;
+  const next = createOpsLoopHost(options);
+  await next.attempt(definition.name);
+  expect(h.ticks).toEqual([definition.name]);
+  h.clock.nowMs += DUE_CHECK_INTERVAL_MS - 5_000;
+  await next.attempt(definition.name);
+  expect(h.ticks).toEqual([definition.name, definition.name]);
+});

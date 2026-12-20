@@ -61,6 +61,10 @@ const safeErrors = [
 // Keep library diagnostics private even if configuration loading fails.
 if (process.argv[2] === "--evaluate") {
   try {
+    if (process.env.CAPACITY_OPS === "1") {
+      const { holdOpsLock } = await import("./capacity-ops-lock");
+      holdOpsLock("calibration");
+    }
     const { log, setProcessRole } = await import("@minsky/shared/logger");
     setProcessRole("one-shot-command");
     log._internal.programLogger.silent = true;
