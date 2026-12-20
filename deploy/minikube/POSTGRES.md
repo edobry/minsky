@@ -55,11 +55,15 @@ labctl create secret generic db-env --from-file=POSTGRES_PASSWORD="$dir/admin" \
 start_disk() {
   create_kind "$1" PersistentVolumeClaim
   create_kind "$1" StatefulSet
-  labctl rollout status statefulset/postgres --timeout=180s
+  labctl --request-timeout=50s wait --for=create pod/postgres-0 --timeout=40s
+  labctl --request-timeout=130s wait --for=condition=Ready pod/postgres-0 --timeout=120s
   labctl get pvc "pg-$1" -o custom-columns=UID:.metadata.uid,PV:.spec.volumeName
 }
 start_disk primary
 ```
+
+With OnDelete, wait for the pod itself. After replacement, verify the old UID
+is gone before waiting for readiness.
 
 Check policy enforcement before introducing probes. Inspect the actual key mode
 (root:999 0640), writable data child owned by 999, mounted claim and server version.
@@ -85,7 +89,10 @@ For a temporary Mac check, choose an unused high port and run
 In a separate clean shell use libpq with PGHOST=localhost, PGHOSTADDR=127.0.0.1,
 PGPORT set to that port, PGDATABASE=trialdb, PGUSER=trial, PGSSLMODE=verify-full,
 PGSSLROOTCERT pointing to ca.crt and a private 0600 PGPASSFILE for localhost.
-Check identity and SSL again. Close the forward and verify the listener is gone.
+Use one fresh forward per check. Verify identity and SSL with a query. A stale
+listener survived pod replacement in rehearsal, and one client disconnect
+terminated another session sharing a forward. Close each forward and verify
+the listener is gone.
 API forwarding depends on RBAC, can bypass pod policy and breaks on replacement.
 Host clients need their own tested route, trust and reconnection behavior.
 
@@ -96,6 +103,8 @@ Insert distinct synthetic rows and record ordered contents, sequence and nearest
 neighbor. Stop clients and forwards, confirm no client sessions remain. Replace
 postgres-0 gracefully, wait for a new ready pod UID and verify the same PVC UID,
 PV and query results. Keep all writers stopped during each dump and transition.
+Require a fresh target with matching roles, schema grants and vector version.
+Before restoring, confirm the fixture table is absent and check the dump hash.
 
 ```bash
 save_fixture() {
@@ -108,15 +117,21 @@ switch_disk() {
   labctl wait --for=delete pod/postgres-0 --timeout=180s
   labctl delete statefulset postgres --wait=true
   start_disk "$1"
-  labctl exec -i postgres-0 -- pg_restore -U postgres -d trialdb \
+  labctl exec -i postgres-0 -- pg_restore -n public -U postgres -d trialdb \
     --single-transaction --exit-on-error <"$dir/$2.dump"
 }
 save_fixture before
 switch_disk restore before
 ```
 
-Verify a distinct PVC and PV, original rows, vector result, sequence and trial
-ownership. As trial insert a new row using the next identity. Record the new
+Keep the public filter on both dump and restore. The archive includes
+`CREATE SCHEMA public`, which fails on an initialized target without the restore
+filter. Restoring objects within public relies on bootstrap for the schema,
+its permissions and pgvector. Schema comments and grants are outside the filter.
+
+Verify a distinct PVC and PV, original rows, vector result, sequence, HNSW index
+if created, trial table ownership and CREATE and USAGE on public.
+As trial insert a new row using the next identity. Record the new
 baseline, quiesce again and repeat the session check before continuing.
 
 ```bash
