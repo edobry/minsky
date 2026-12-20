@@ -3,7 +3,7 @@
 `inventory.json` classifies every task in the SWE-bench Pro V2 HARD-51 list at suite commit
 `66f92766bba642462d4bbe5479e83f91f9211862`: whether this harness can run it offline today and, if not,
 the first reason it cannot. `before.json` is the same inventory under the toolchains that existed before
-this change (no asset roots, no ansible profile), so the two files together are the coverage diff.
+the HARD-51 work (no asset roots, no ansible, WebClients or tutanota profile), so the two files together are the coverage diff.
 
 Both files hold only task ids, repository names, counts and directory prefixes two levels deep. They
 contain no task statements, patch hunks, test names, test output or file names from the reference or
@@ -90,12 +90,13 @@ Measured on December 19, 2026 with the parallel screening run's frozen split exc
 | | before | after |
 | --- | ---: | ---: |
 | `supported` (fresh, offline controls pass) | 0 | 4 |
-| `preflight-rejected` | 0 | 2 |
+| `preflight-rejected` | 0 | 4 |
 | `control` | 1 | 1 |
 | `prior-exposure` | 3 | 3 |
-| `edit-restriction` | 1 | 0 |
+| `edit-restriction` | 1 | 2 |
+| `test-outside-roots` | 0 | 2 |
 | `no-public-test` | 0 | 3 |
-| `no-toolchain` | 46 | 38 |
+| `no-toolchain` | 46 | 32 |
 
 The four supported tasks are ansible d33bedc4, d62496fe, de5858f4 and e9e60012, made possible by the
 new ansible profile. In each one, the unchanged checkout scored 0 and the reference 1 under the task's own
@@ -125,11 +126,51 @@ Blocked:
   touches is new and therefore hidden, so the agent would have no test to run. Next step: none within
   this harness's rules. Exposing a hidden test is not an option.
 
-The remaining 38 are in repositories with no profile: openlibrary 8, flipt 7, teleport 6,
-webclients 5, qutebrowser 4, vuls 4, navidrome 3, tutanota 1. Supporting another repository means a
+JavaScript and TypeScript (`agent/js_profiles.py`): the WebClients (5) and tutanota (1) rows now have
+profiles. Neither adds a supported task on this host. Each row with a public test passes every development
+check offline, and each fails only in the task's own verifier, for reasons that come from running amd64 images
+under emulation:
+
+- **webclients 715dbd4e** (`preflight-rejected`): the type check (`tsc -p packages/components`, 983 files)
+  is clean at baseline and surfaces the deliberate TS2322 error; the public Jest file passes 3 of 3 on the
+  unchanged checkout and 5 of 5 with the reference and updated tests. In Harbor the reference scored 0: the
+  verifier's cold run took 533 s with coverage on, the first graded test exceeded Jest's 5 s default timeout,
+  and two later tests failed after it. The same tests pass in the development container. Next step: a host
+  that runs the image natively, or an explicit decision to accept a timing-dependent oracle; re-running until
+  it passes is not one.
+- **tutanota f373ac38** (`preflight-rejected`): type check and control as above; the six public suites run
+  257 tests on the unchanged checkout and 262 with the reference, all passing. In Harbor both trials executed
+  no tests: the verifier's own esbuild, an amd64 Go binary, crashes in the Go runtime (`fatal error:
+  lfstack.push`) under emulation before any test runs. Next step: a native amd64 host; the verifier is the
+  suite's and is not edited here.
+- **webclients 08bb0991, 5f0745dd** (`edit-restriction`): the reference edits `applications/storybook` and
+  `packages/testing`, outside the editable roots. Neither has a public test either.
+- **webclients c5a2089c, e65cc5f3** (`test-outside-roots`): their tests are in `applications/drive` and
+  `applications/mail`, separate projects that the profile's type check and Jest command do not cover.
+  c5a2089c also edits a single file, and e65cc5f3's only graded test is new.
+
+The remaining 32 are in repositories with no profile: openlibrary 8, flipt 7, teleport 6,
+qutebrowser 4, vuls 4, navidrome 3. Supporting another repository means a
 profile for its toolchain, checked against its image as the ansible one was. The next candidates are
 the two Go repositories with the most multi-file tasks that have public tests (flipt and vuls) and
 openlibrary, which uses pytest like ansible.
+
+## Offline inputs for tutanota
+
+The tutanota test command mounts two inputs from `pilot/dev/` (not committed, like the Bun binary):
+
+- `pilot/dev/esbuild-arm64`: `@esbuild/linux-arm64` 0.17.15, the version in the image, from the npm
+  registry (`bin/esbuild` of the tarball whose sha512 integrity the registry lists; the binary's sha256 is
+  `a4b8293dd4d8f6695521db082ae66f2405c74772098514ed0be742bb2ca98dd1`). The image's own amd64 esbuild
+  crashes under emulation.
+- `pilot/dev/tutanota-native/`: `better-sqlite3-7.5.0-linux.node` (sha256 `9ad60a22044271ee6c4dfe77ca0cdea03f39de345788fcb2ce70899d33f34bfa`) and
+  `keytar-7.7.0-linux.node` (sha256 `d179a81d26c2416a10de1b56ba773c644aa3b11f8f56fdfa88a9313a3b6853ca`), built inside the pinned image by its own test build
+  with the network off and `npm_config_nodedir` pointing at the Node v18.20.8 headers from nodejs.org (the
+  tarball's sha256 `10ef9e563840b5be0f291a114afb726523178ee5f51d23bf532d28f22c23bce9` matches the release's `SHASUMS256.txt`). The test command copies
+  them into the gitignored `test/native-cache/node/`, where the build looks before compiling.
+
+It builds only the requested suites: the full suite takes minutes under emulation and holds clock- and
+timing-dependent tests unrelated to any one task (two failed in otherwise clean runs).
 
 ## Limits
 
@@ -137,5 +178,7 @@ openlibrary, which uses pytest like ansible.
   historical artifact, and it reads no preflight records.
 - A `supported` row means the offline controls passed on this host (arm64 Mac, amd64 images under
   emulation). It says nothing about how hard the task is for a model.
+- WebClients' first Jest run in a fresh development container took 290 to 307 s, at the 300 s limit on a
+  development command; later runs take about 32 s. An agent's first test call can therefore time out.
 - The ansible check is a syntax compile of `lib`, not a linter: the images carry no pyflakes, pylint
   or mypy, and the development container has no network to install one.
