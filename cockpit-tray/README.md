@@ -472,11 +472,18 @@ Limits of the record:
   (an `info` line notes the signal). Daemons the tray spawned are recorded with `cause: "shutdown"`.
 - A `takeover` spawn has no matching `daemon.exit`: the daemon that went away was adopted, so the
   tray never held its process.
-- A daemon ended from outside the tray (`kill`, `minsky cockpit restart`, `minsky mcp restart`) is
-  recorded with `cause: "unprompted"`, the same as a daemon that restarts itself onto new code: the
-  tray cannot tell who sent the signal. Its class follows its exit code. The daemons handle SIGTERM
-  and exit 0, so such an exit is `clean-stop`, counted as a restart and not as a crash. A daemon
-  that ends without running its handler (SIGKILL, exit code 137) is `crash`.
+- The tray cannot tell who ended a daemon from outside it (`kill`, `minsky cockpit restart`,
+  `minsky mcp restart`). What it records depends on whether it spawned the daemon:
+  - **A daemon the tray spawned** gets a `daemon.exit` with `cause: "unprompted"`, the same as a
+    daemon that restarts itself onto new code. Its class follows its exit code. The daemons handle
+    SIGTERM and exit 0, which is `exitClass: "clean-stop"`: counted as a restart, not as a crash. An
+    exit with a non-zero code or none is `exitClass: "crash"` (or `conflict` when another process
+    holds the port). SIGKILL is one such case: it leaves no exit code, or 137 when a wrapper
+    reports it.
+  - **A daemon the tray adopted** gets no `daemon.exit`, because the tray holds no process for it.
+    When it comes back as a new process the tray writes `daemon.external-restart`, which counts as
+    a restart and never as a crash; when nothing comes back the tray spawns one with
+    `cause: "takeover"`.
 - Nothing is recorded while the tray is not running. A `tray.start` record marks where each run
   begins.
 
