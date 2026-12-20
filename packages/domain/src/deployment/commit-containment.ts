@@ -170,6 +170,11 @@ export function createGitRunnerIn(directory: string, run: GitRunner = runGit): G
  * Build a reader for the files that differ between two commits, as
  * repository-relative paths.
  *
+ * Rename detection is off so a moved file reports both its old and its new
+ * path: a file moved out of a service's deploy surface is a removal from it.
+ * Output is NUL-delimited because git otherwise quotes a path with unusual
+ * characters, and a quoted path matches no surface pattern.
+ *
  * Answers null whenever git cannot say (an unknown commit, no repository,
  * killed at the timeout, not startable) and never throws, for the same reason
  * as {@link createCheckoutHeadReader}. An empty list is a real answer: the two
@@ -183,11 +188,11 @@ export function createChangedFilesReader(
     if (timeoutMs !== undefined && !(timeoutMs > 0)) return null;
     try {
       const result = await run(
-        ["diff", "--name-only", from, to],
+        ["diff", "--name-only", "--no-renames", "-z", from, to, "--"],
         Math.min(GIT_DIFF_TIMEOUT_MS, timeoutMs ?? GIT_DIFF_TIMEOUT_MS)
       );
       if (result.exitCode !== 0) return null;
-      return result.stdout === "" ? [] : result.stdout.split("\n").filter((line) => line !== "");
+      return result.stdout.split("\0").filter((path) => path.trim() !== "");
     } catch (error) {
       log.debug("deployment: changed files between two commits could not be read", {
         error: error instanceof Error ? error.name : "unknown",

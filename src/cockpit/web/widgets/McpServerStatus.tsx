@@ -76,6 +76,20 @@ function remedyText(payload: McpServerStatusPayload): string {
 }
 
 /**
+ * True when the Version row would repeat the Running commit row: the deploy
+ * record names the commit the process reports, or there is no deploy record
+ * beside a reported commit. A deploy of a different commit (a build that has
+ * not replaced the old process, or failed to) keeps its row.
+ */
+function deployRepeatsRunningCommit(payload: McpServerStatusPayload): boolean {
+  const running = payload.runtime?.runningCommit;
+  if (!running) return false;
+  const deployed = payload.deploy?.commitHash;
+  if (!deployed) return true;
+  return running.startsWith(deployed) || deployed.startsWith(running);
+}
+
+/**
  * True when the deploy record is the running process described a second time:
  * a successful "deploy" stamped with the process's own start time.
  */
@@ -254,7 +268,7 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
             something the running process has not already said above: a
             platform that deploys builds reports its own, while a service run
             from a checkout reports the same commit and start time twice. */}
-        {!payload.runtime?.runningCommit && (
+        {!deployRepeatsRunningCommit(payload) && (
           <Row label="Version">
             {payload.deploy ? (
               <span title={payload.deploy.commitMessage ?? undefined}>

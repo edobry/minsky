@@ -165,6 +165,24 @@ describe("McpServerStatus runtime rows (mt#5483)", () => {
     expect(screen.getByText("abcdef1")).toBeTruthy();
   });
 
+  test("a deploy of a different commit from the running one keeps its Version row", async () => {
+    renderCard(
+      payload({
+        runtime,
+        deploy: {
+          commitHash: "abcdef1234567890",
+          commitMessage: "next build",
+          lastDeployAt: "2026-12-19T23:40:00.000Z",
+          status: "FAILED",
+        },
+      })
+    );
+    await waitFor(() => expect(screen.getByText("Running commit")).toBeTruthy());
+    expect(screen.getByText(RUNNING.slice(0, 7))).toBeTruthy();
+    expect(screen.getByText("Version")).toBeTruthy();
+    expect(screen.getByText("abcdef1")).toBeTruthy();
+  });
+
   test("an overdue restart shows the M5 banner with the start command", async () => {
     renderCard(
       payload({

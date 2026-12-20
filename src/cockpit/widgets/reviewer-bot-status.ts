@@ -273,12 +273,15 @@ export interface ReviewerDbStats {
   /** ISO timestamp of the last received webhook event, or null. */
   lastWebhookReceivedAt: string | null;
   /**
-   * When the newest review in the last 24h was recorded (`review_timing`), or
-   * null when there is none (mt#5483). A review is recorded whatever started
-   * it (a webhook, the sweeper, boot recovery), so it is the widget's evidence
-   * that a PR was pushed, independent of whether GitHub's delivery arrived.
+   * When the most recently started review of the last 24h began: its
+   * `review_timing` row's write time less its wall-clock duration, or null
+   * when there is none. A row is written when a review ends, whatever started
+   * it (a webhook, the sweeper, boot recovery), so the start is the widget's
+   * evidence that a PR was pushed, independent of whether GitHub's delivery
+   * arrived. The write time alone would count a long review against the
+   * webhook that started it.
    */
-  lastReviewRecordedAt: string | null;
+  lastReviewStartedAt: string | null;
   /** Median total tokens (input+output) per model-invoking review, last 24h (mt#2288). */
   medianTokens24h: number | null;
   /** Median total tokens per model-invoking review, last 7d. */
@@ -369,20 +372,23 @@ export interface ReviewerBotStatusPayload {
 }
 
 /**
- * A9: whether a review was recorded later than any webhook could account for.
+ * A9: whether a review STARTED later than the newest webhook plausibly accounts for.
  *
- * A webhook-started review is recorded while its in-flight marker is still
- * fresh, so one recorded more than the stale-in-flight TTL after the newest
- * webhook was started by something else (the sweeper, which runs at that same
+ * A heuristic, not an attribution. A webhook starts its review at once, so a
+ * review that began more than the stale-in-flight TTL after the newest webhook
+ * was probably started by something else (the sweeper, which runs at that same
  * interval, or boot recovery): a PR was pushed and no delivery arrived for it.
- * No webhook on record at all, with a review recorded, is the same finding.
+ * A review held in the queue that long after its own webhook reads the same,
+ * which is why the card words this as a suspicion and points at GitHub's
+ * delivery history. No webhook on record at all, with a review on record, is
+ * the same finding.
  */
-export function reviewRecordedWithoutWebhook(
-  lastReviewRecordedAt: string | null,
+export function reviewStartedWithoutWebhook(
+  lastReviewStartedAt: string | null,
   lastWebhookReceivedAt: string | null
 ): boolean {
-  if (lastReviewRecordedAt === null) return false;
-  const reviewMs = Date.parse(lastReviewRecordedAt);
+  if (lastReviewStartedAt === null) return false;
+  const reviewMs = Date.parse(lastReviewStartedAt);
   if (Number.isNaN(reviewMs)) return false;
   if (lastWebhookReceivedAt === null) return true;
   const webhookMs = Date.parse(lastWebhookReceivedAt);
@@ -694,7 +700,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
         health.ok &&
         db !== null &&
         db.queryFailureCount === 0 &&
-        reviewRecordedWithoutWebhook(db.lastReviewRecordedAt, db.lastWebhookReceivedAt);
+        reviewStartedWithoutWebhook(db.lastReviewStartedAt, db.lastWebhookReceivedAt);
 
       const payload: ReviewerBotStatusPayload = {
         remedy,
@@ -904,7 +910,7 @@ async function fetchDbStats(
       `SELECT
          AVG(total_wall_clock_ms)::integer AS avg_ms,
          PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY total_wall_clock_ms)::integer AS p95_ms,
-         MAX(created_at) AS last_review_at
+         MAX(created_at - total_wall_clock_ms * INTERVAL '1 millisecond') AS last_review_started_at
        FROM review_timing
        WHERE created_at >= $1${repoScopeClause(repoScope, "pr_owner", "pr_repo")}`,
       [window24hIso, ...repoScopeParams(repoScope)]
@@ -1050,8 +1056,8 @@ async function fetchDbStats(
   const latencyRow = latencyRows[0];
   const avgLatencyMs = latencyRow?.["avg_ms"] != null ? Number(latencyRow["avg_ms"]) : null;
   const p95LatencyMs = latencyRow?.["p95_ms"] != null ? Number(latencyRow["p95_ms"]) : null;
-  const lastReviewAt = latencyRow?.["last_review_at"];
-  const lastReviewRecordedAt =
+  const lastReviewAt = latencyRow?.["last_review_started_at"];
+  const lastReviewStartedAt =
     lastReviewAt == null
       ? null
       : lastReviewAt instanceof Date
@@ -1104,7 +1110,7 @@ async function fetchDbStats(
     staleInflightCount,
     rateLimitHitCount24h,
     lastWebhookReceivedAt,
-    lastReviewRecordedAt,
+    lastReviewStartedAt,
     medianTokens24h,
     medianTokens7d,
     medianCostUsd24h,

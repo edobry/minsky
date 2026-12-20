@@ -159,6 +159,52 @@ describe("behind the checkout", () => {
     expect(again.anomalies.restartOverdue).toBe(false);
   });
 
+  test("a slow earlier read that finishes last does not put back a clock a later read cleared", async () => {
+    // The first read's comparison is held open; the second, asked for while
+    // the first is still out, sees the restarted service as current.
+    let releaseFirst: (reading: StalenessReading) => void = () => {};
+    const firstComparison = new Promise<StalenessReading>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let asked = 0;
+    const { runtime, clock } = reader({
+      checkStaleness: async () => {
+        asked += 1;
+        if (asked === 1) return firstComparison;
+        return asked === 2 ? CURRENT : BEHIND;
+      },
+    });
+
+    const first = runtime.read(ONE_ENDPOINT);
+    clock.now = START + POLL_MS;
+    const second = runtime.read(ONE_ENDPOINT);
+    releaseFirst(BEHIND);
+    const [firstReading, secondReading] = await Promise.all([first, second]);
+
+    // Applied in the order asked: behind, then current.
+    expect(firstReading.payload.checkout?.state).toBe("behind");
+    expect(secondReading.payload.checkout?.state).toBe("current");
+
+    // A later lapse counts from when IT was first seen, not from before the recovery.
+    clock.now = START + 10 * POLL_MS;
+    const third = await runtime.read(ONE_ENDPOINT);
+    expect(third.payload.checkout?.behindForMs).toBe(0);
+    expect(third.payload.anomalies.restartOverdue).toBe(false);
+  });
+
+  test("a read that fails does not block the reads queued behind it", async () => {
+    let calls = 0;
+    const { runtime } = reader({
+      now: () => {
+        calls += 1;
+        if (calls === 1) throw new Error("clock unavailable");
+        return START;
+      },
+    });
+    await expect(runtime.read(ONE_ENDPOINT)).rejects.toThrow("clock unavailable");
+    expect((await runtime.read(ONE_ENDPOINT)).payload.reachability.process.ok).toBe(true);
+  });
+
   test("a service that declares no restart bound shows behind and never the anomaly", async () => {
     const { runtime, clock } = reader({ checkStaleness: async () => BEHIND });
     const target = { ...ONE_ENDPOINT, restartExpectedWithinSeconds: null };
@@ -234,6 +280,31 @@ describe("schema state", () => {
     });
     expect((await runtime.read(ONE_ENDPOINT)).payload.anomalies.schemaNotCurrent).toBe(false);
     clock.now = START + POLL_MS;
+    expect((await runtime.read(ONE_ENDPOINT)).payload.anomalies.schemaNotCurrent).toBe(true);
+  });
+
+  test("a replacement process gets its own grace period", async () => {
+    const unknownFrom = (startedAt: string): EndpointProbe => ({
+      ok: true,
+      statusCode: 200,
+      body: {
+        ...HEALTHY_BODY,
+        startedAt,
+        schema: { state: "unknown", reason: "first read pending" },
+      },
+    });
+    let current = unknownFrom("2026-12-19T23:26:03.419Z");
+    const { runtime, clock } = reader({ probe: async () => current });
+
+    expect((await runtime.read(ONE_ENDPOINT)).payload.anomalies.schemaNotCurrent).toBe(false);
+
+    // The instance restarted between polls; its first answer is unknown too.
+    current = unknownFrom("2026-12-19T23:26:40.000Z");
+    clock.now = START + POLL_MS;
+    expect((await runtime.read(ONE_ENDPOINT)).payload.anomalies.schemaNotCurrent).toBe(false);
+
+    // Still unknown a poll later, from the same instance: now it counts.
+    clock.now = START + 2 * POLL_MS;
     expect((await runtime.read(ONE_ENDPOINT)).payload.anomalies.schemaNotCurrent).toBe(true);
   });
 });

@@ -8,7 +8,7 @@ import type { WidgetContext } from "../types";
 import {
   createReviewerBotStatusWidget,
   resolveReviewerEndpoint,
-  reviewRecordedWithoutWebhook,
+  reviewStartedWithoutWebhook,
   type ReviewerBotStatusPayload,
   type ReviewerEndpoint,
 } from "./reviewer-bot-status";
@@ -51,8 +51,8 @@ function isoAgo(minutes: number): string {
 /** A DB with no rows except the two timestamps the webhook comparison reads. */
 function queryRows(times: { lastReviewAt?: string | null; lastWebhookAt?: string | null } = {}) {
   return async (sql: string): Promise<Record<string, unknown>[]> => {
-    if (sql.includes("last_review_at")) {
-      return [{ avg_ms: null, p95_ms: null, last_review_at: times.lastReviewAt ?? null }];
+    if (sql.includes("last_review_started_at")) {
+      return [{ avg_ms: null, p95_ms: null, last_review_started_at: times.lastReviewAt ?? null }];
     }
     if (sql.includes("ORDER BY received_at DESC LIMIT 1") && !sql.includes("failed_at_%")) {
       return times.lastWebhookAt ? [{ received_at: times.lastWebhookAt }] : [];
@@ -209,19 +209,19 @@ describe("resolveReviewerEndpoint: probe targets (mt#5483)", () => {
 
 describe("webhooks arriving (mt#5483)", () => {
   test("a review recorded within the in-flight TTL of the last webhook was started by it", () => {
-    expect(reviewRecordedWithoutWebhook(isoAgo(1), isoAgo(4))).toBe(false);
-    expect(reviewRecordedWithoutWebhook(isoAgo(20), isoAgo(1))).toBe(false);
+    expect(reviewStartedWithoutWebhook(isoAgo(1), isoAgo(4))).toBe(false);
+    expect(reviewStartedWithoutWebhook(isoAgo(20), isoAgo(1))).toBe(false);
   });
 
   test("a review recorded more than the in-flight TTL after the last webhook was not", () => {
-    expect(reviewRecordedWithoutWebhook(isoAgo(1), isoAgo(12))).toBe(true);
-    expect(reviewRecordedWithoutWebhook(isoAgo(1), null)).toBe(true);
+    expect(reviewStartedWithoutWebhook(isoAgo(1), isoAgo(12))).toBe(true);
+    expect(reviewStartedWithoutWebhook(isoAgo(1), null)).toBe(true);
   });
 
   test("no review on record, or an unreadable timestamp, is not a finding", () => {
-    expect(reviewRecordedWithoutWebhook(null, isoAgo(600))).toBe(false);
-    expect(reviewRecordedWithoutWebhook("not a date", isoAgo(600))).toBe(false);
-    expect(reviewRecordedWithoutWebhook(isoAgo(1), "not a date")).toBe(false);
+    expect(reviewStartedWithoutWebhook(null, isoAgo(600))).toBe(false);
+    expect(reviewStartedWithoutWebhook("not a date", isoAgo(600))).toBe(false);
+    expect(reviewStartedWithoutWebhook(isoAgo(1), "not a date")).toBe(false);
   });
 
   test("A9 fires when the public URL answers and reviews outrun the last webhook", async () => {
@@ -229,8 +229,26 @@ describe("webhooks arriving (mt#5483)", () => {
       rows: queryRows({ lastReviewAt: isoAgo(2), lastWebhookAt: isoAgo(90) }),
     });
     expect(payload.health.ok).toBe(true);
-    expect(payload.db?.lastReviewRecordedAt).toBe(isoAgo(2));
+    expect(payload.db?.lastReviewStartedAt).toBe(isoAgo(2));
     expect(payload.anomalies.a9WebhooksNotArriving).toBe(true);
+  });
+
+  test("a long review is timed from its start, so it is not counted against the webhook that started it", async () => {
+    // Delivery 12 minutes ago, review started with it and wrote its timing row
+    // 11 minutes later: the row is newer than the TTL allows, the start is not.
+    const reviewStartedAt = isoAgo(12);
+    const sqlSeen: string[] = [];
+    const rows = queryRows({ lastReviewAt: reviewStartedAt, lastWebhookAt: isoAgo(12) });
+    const payload = await fetchPayload({
+      rows: async (sql: string) => {
+        sqlSeen.push(sql);
+        return rows(sql);
+      },
+    });
+    expect(payload.anomalies.a9WebhooksNotArriving).toBe(false);
+    // The start is derived in SQL from the row's write time and its duration.
+    const startQuery = sqlSeen.find((sql) => sql.includes("last_review_started_at")) ?? "";
+    expect(startQuery).toContain("created_at - total_wall_clock_ms * INTERVAL '1 millisecond'");
   });
 
   test("A9 stays quiet while webhooks keep pace, and on a quiet day with no reviews", async () => {

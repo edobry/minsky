@@ -11,7 +11,6 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReviewerBotStatus } from "./ReviewerBotStatus";
 
-const originalFetch = globalThis.fetch;
 const PROCESS_URL = "http://127.0.0.1:3000/health";
 const PUBLIC_URL = "https://linkslate.example.ts.net/health";
 const REMEDY = "Restart the local daemon: the tray menu's Reviewer daemon → Restart.";
@@ -65,13 +64,10 @@ function payload(over: Record<string, unknown> = {}) {
   };
 }
 
+/** Renders the card over a query cache already holding `p`, so no request is made. */
 function renderCard(p: unknown) {
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ state: "ok", payload: p }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    })) as unknown as typeof fetch;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["widget", "reviewer-bot-status"], { state: "ok", payload: p });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -83,7 +79,69 @@ function renderCard(p: unknown) {
 
 afterEach(() => {
   cleanup();
-  globalThis.fetch = originalFetch;
+});
+
+/** DB stats with nothing notable except the two timestamps A9 compares. */
+function dbStats(over: Record<string, unknown> = {}) {
+  const noVerdicts = { approve: 0, requestChanges: 0, comment: 0 };
+  return {
+    reviewCount24h: 3,
+    failureCount24h: 0,
+    lastError: null,
+    recentTaskIds: [],
+    avgLatencyMs: null,
+    p95LatencyMs: null,
+    staleInflightCount: 0,
+    rateLimitHitCount24h: 0,
+    lastWebhookReceivedAt: null,
+    lastReviewStartedAt: null,
+    medianTokens24h: null,
+    medianTokens7d: null,
+    medianCostUsd24h: null,
+    medianCostUsd7d: null,
+    cacheHitRatio24h: null,
+    verdictCounts24h: noVerdicts,
+    verdictCounts7d: noVerdicts,
+    queryFailureCount: 0,
+    queryTotalCount: 15,
+    ...over,
+  };
+}
+
+describe("ReviewerBotStatus webhooks (mt#5483)", () => {
+  const A9 = { ...QUIET_ANOMALIES, a9WebhooksNotArriving: true };
+
+  test("A9 with a webhook on record: the row and the banner both say when it last arrived", async () => {
+    renderCard(
+      payload({
+        db: dbStats({
+          lastWebhookReceivedAt: new Date(Date.now() - 90 * 60_000).toISOString(),
+          lastReviewStartedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+        }),
+        anomalies: A9,
+      })
+    );
+    await waitFor(() => expect(screen.getByText(/A9/)).toBeTruthy());
+    const banner = screen.getByText(/A9/).textContent ?? "";
+    expect(banner).toContain("may not be arriving");
+    expect(banner).toContain("the last webhook arrived");
+    expect(banner).toContain("recent deliveries");
+    expect(screen.getByText(/· not arriving/)).toBeTruthy();
+  });
+
+  test("A9 with no webhook ever recorded: the row warns instead of showing a dash", async () => {
+    renderCard(
+      payload({
+        db: dbStats({ lastReviewStartedAt: new Date(Date.now() - 2 * 60_000).toISOString() }),
+        anomalies: A9,
+      })
+    );
+    await waitFor(() => expect(screen.getByText(/A9/)).toBeTruthy());
+    const banner = screen.getByText(/A9/).textContent ?? "";
+    expect(banner).toContain("no webhook is on record");
+    expect(banner).not.toContain("the last webhook arrived");
+    expect(screen.getByText("none on record · not arriving")).toBeTruthy();
+  });
 });
 
 describe("ReviewerBotStatus reachability (mt#5483)", () => {

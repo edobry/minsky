@@ -31,8 +31,8 @@ interface ReviewerDbStats {
   staleInflightCount: number;
   rateLimitHitCount24h: number;
   lastWebhookReceivedAt: string | null;
-  /** Newest review recorded in the last 24h; absent from older servers. */
-  lastReviewRecordedAt?: string | null;
+  /** When the most recently started review of the last 24h began; absent from older servers. */
+  lastReviewStartedAt?: string | null;
   medianTokens24h: number | null;
   medianTokens7d: number | null;
   medianCostUsd24h: number | null;
@@ -230,7 +230,11 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
       />
       {anomalies.a9WebhooksNotArriving && db && (
         <AnomalyBanner
-          message={`A9 — GitHub's webhooks are not arriving: the reviewer answers, but a review was recorded ${formatTimestampAgo(db.lastReviewRecordedAt ?? null)} and the last webhook arrived ${formatTimestampAgo(db.lastWebhookReceivedAt)}. Check the GitHub App's webhook URL and its recent deliveries.`}
+          message={`A9 — GitHub's webhooks may not be arriving: the reviewer answers and a review started ${formatTimestampAgo(db.lastReviewStartedAt ?? null)}, but ${
+            db.lastWebhookReceivedAt
+              ? `the last webhook arrived ${formatTimestampAgo(db.lastWebhookReceivedAt)}`
+              : "no webhook is on record"
+          }. A review held in the queue reads the same, so confirm in the GitHub App's recent deliveries and check its webhook URL.`}
         />
       )}
       {anomalies.a2StaleInflight && db && (
@@ -406,6 +410,8 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
               {formatTimestampAgo(db.lastWebhookReceivedAt)}
               {anomalies.a9WebhooksNotArriving ? " · not arriving" : ""}
             </span>
+          ) : anomalies.a9WebhooksNotArriving ? (
+            <span className="text-destructive">none on record · not arriving</span>
           ) : (
             <span className="text-muted-foreground">—</span>
           )}

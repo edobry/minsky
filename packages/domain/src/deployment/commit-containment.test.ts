@@ -198,9 +198,17 @@ describe("createCheckoutHeadReader", () => {
 
 describe("createChangedFilesReader (mt#5483)", () => {
   test("lists the files git names, and an identical pair is an empty list, not a failure", async () => {
-    const changed = runner({ exitCode: 0, stdout: "src/a.ts\ndocs/b.md", stderr: "" });
-    expect(await createChangedFilesReader(changed.run)(A, B)).toEqual(["src/a.ts", "docs/b.md"]);
-    expect(changed.calls[0]?.args).toEqual(["diff", "--name-only", A, B]);
+    const changed = runner({ exitCode: 0, stdout: "src/a.ts\0docs/b c.md\0", stderr: "" });
+    expect(await createChangedFilesReader(changed.run)(A, B)).toEqual(["src/a.ts", "docs/b c.md"]);
+    expect(changed.calls[0]?.args).toEqual([
+      "diff",
+      "--name-only",
+      "--no-renames",
+      "-z",
+      A,
+      B,
+      "--",
+    ]);
     expect(
       await createChangedFilesReader(runner({ exitCode: 0, stdout: "", stderr: "" }).run)(A, B)
     ).toEqual([]);

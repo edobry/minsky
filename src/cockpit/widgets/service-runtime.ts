@@ -119,104 +119,125 @@ async function probeNeverRejecting(probe: ProbeEndpointFn, url: string): Promise
  * the service was first seen behind, and when its schema was first seen
  * `unknown`. Both are this cockpit's own observations, so a cockpit restart
  * starts them again; that delays an anomaly by one bound and never invents one.
+ *
+ * Reads run one at a time, in the order they were asked for. Two fetches can
+ * overlap (the card's poll and a second consumer of the same widget), and a
+ * slow earlier read finishing after a later one would otherwise put back a
+ * "behind since" the later read had already cleared.
  */
 export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
   read(target: ServiceRuntimeTarget): Promise<ServiceRuntimeReading>;
 } {
   let behindSinceMs: number | null = null;
   let schemaUnknownSinceMs: number | null = null;
+  /** The instance (`startedAt`) whose schema the unknown-since clock is timing. */
+  let schemaUnknownInstance: string | null = null;
+  let previousRead: Promise<unknown> = Promise.resolve();
 
   return {
-    async read(target) {
-      const now = deps.now();
-      const [processProbe, publicProbe] = await Promise.all([
-        probeNeverRejecting(deps.probe, target.processHealthUrl),
-        target.publicHealthUrl === null
-          ? Promise.resolve(null)
-          : probeNeverRejecting(deps.probe, target.publicHealthUrl),
-      ]);
-
-      // A cockpit on another machine reaches only the public URL; its body is
-      // the same service's, so it still supplies the self-reported facts.
-      const body = processProbe.ok ? processProbe.body : publicProbe?.ok ? publicProbe.body : null;
-      const answered = processProbe.ok || publicProbe?.ok === true;
-      const reported = readReportedRuntime(body);
-
-      let staleness: StalenessReading = {
-        state: "unknown",
-        reason: "no checkout comparison is wired",
-        head: null,
-      };
-      if (answered && deps.checkStaleness !== undefined) {
-        try {
-          staleness = await deps.checkStaleness(reported.commit);
-        } catch {
-          // intentional-swallow: a comparison that could not run is "unknown", which renders as no row.
-          staleness = { state: "unknown", reason: "the comparison could not run", head: null };
-        }
-      }
-
-      if (staleness.state === "behind") {
-        behindSinceMs ??= now;
-      } else {
-        behindSinceMs = null;
-      }
-      const behindForMs = behindSinceMs === null ? null : now - behindSinceMs;
-      const boundSeconds = target.restartExpectedWithinSeconds;
-      const restartOverdue =
-        behindForMs !== null &&
-        boundSeconds !== null &&
-        behindForMs > boundSeconds * 1000 + deps.pollIntervalMs;
-
-      const schema = reported.schema;
-      if (schema?.state === "unknown") {
-        schemaUnknownSinceMs ??= now;
-      } else {
-        schemaUnknownSinceMs = null;
-      }
-      const schemaNotCurrent =
-        schema?.state === "behind" ||
-        (schemaUnknownSinceMs !== null && now - schemaUnknownSinceMs >= deps.pollIntervalMs);
-
-      const payload: ServiceRuntimePayload = {
-        reachability: {
-          process: {
-            url: target.processHealthUrl,
-            ok: processProbe.ok,
-            statusCode: processProbe.statusCode,
-          },
-          public:
-            publicProbe === null || target.publicHealthUrl === null
-              ? null
-              : {
-                  url: target.publicHealthUrl,
-                  ok: publicProbe.ok,
-                  statusCode: publicProbe.statusCode,
-                },
-        },
-        runningCommit: reported.commit,
-        startedAt: reported.startedAt,
-        checkout:
-          staleness.state === "unknown" || staleness.head === null
-            ? null
-            : {
-                state: staleness.state,
-                head: staleness.head,
-                behindForMs,
-                restartExpectedWithinSeconds: boundSeconds,
-                restartCommand: target.restartCommand,
-              },
-        schema,
-        anomalies: {
-          publicUnreachable: processProbe.ok && publicProbe !== null && !publicProbe.ok,
-          restartOverdue,
-          schemaNotCurrent,
-        },
-      };
-
-      return { payload, process: processProbe, body };
+    read(target) {
+      const result = previousRead.then(() => observe(target));
+      // A failed read must not stop the ones queued behind it.
+      previousRead = result.catch(() => undefined);
+      return result;
     },
   };
+
+  async function observe(target: ServiceRuntimeTarget): Promise<ServiceRuntimeReading> {
+    const now = deps.now();
+    const [processProbe, publicProbe] = await Promise.all([
+      probeNeverRejecting(deps.probe, target.processHealthUrl),
+      target.publicHealthUrl === null
+        ? Promise.resolve(null)
+        : probeNeverRejecting(deps.probe, target.publicHealthUrl),
+    ]);
+
+    // A cockpit on another machine reaches only the public URL; its body is
+    // the same service's, so it still supplies the self-reported facts.
+    const body = processProbe.ok ? processProbe.body : publicProbe?.ok ? publicProbe.body : null;
+    const answered = processProbe.ok || publicProbe?.ok === true;
+    const reported = readReportedRuntime(body);
+
+    let staleness: StalenessReading = {
+      state: "unknown",
+      reason: "no checkout comparison is wired",
+      head: null,
+    };
+    if (answered && deps.checkStaleness !== undefined) {
+      try {
+        staleness = await deps.checkStaleness(reported.commit);
+      } catch {
+        // intentional-swallow: a comparison that could not run is "unknown", which renders as no row.
+        staleness = { state: "unknown", reason: "the comparison could not run", head: null };
+      }
+    }
+
+    if (staleness.state === "behind") {
+      behindSinceMs ??= now;
+    } else {
+      behindSinceMs = null;
+    }
+    const behindForMs = behindSinceMs === null ? null : now - behindSinceMs;
+    const boundSeconds = target.restartExpectedWithinSeconds;
+    const restartOverdue =
+      behindForMs !== null &&
+      boundSeconds !== null &&
+      behindForMs > boundSeconds * 1000 + deps.pollIntervalMs;
+
+    const schema = reported.schema;
+    if (schema?.state === "unknown") {
+      // A replacement process gets its own grace period: it has not had a
+      // poll to read its ledger either.
+      if (schemaUnknownSinceMs === null || schemaUnknownInstance !== reported.startedAt) {
+        schemaUnknownSinceMs = now;
+        schemaUnknownInstance = reported.startedAt;
+      }
+    } else {
+      schemaUnknownSinceMs = null;
+      schemaUnknownInstance = null;
+    }
+    const schemaNotCurrent =
+      schema?.state === "behind" ||
+      (schemaUnknownSinceMs !== null && now - schemaUnknownSinceMs >= deps.pollIntervalMs);
+
+    const payload: ServiceRuntimePayload = {
+      reachability: {
+        process: {
+          url: target.processHealthUrl,
+          ok: processProbe.ok,
+          statusCode: processProbe.statusCode,
+        },
+        public:
+          publicProbe === null || target.publicHealthUrl === null
+            ? null
+            : {
+                url: target.publicHealthUrl,
+                ok: publicProbe.ok,
+                statusCode: publicProbe.statusCode,
+              },
+      },
+      runningCommit: reported.commit,
+      startedAt: reported.startedAt,
+      checkout:
+        staleness.state === "unknown" || staleness.head === null
+          ? null
+          : {
+              state: staleness.state,
+              head: staleness.head,
+              behindForMs,
+              restartExpectedWithinSeconds: boundSeconds,
+              restartCommand: target.restartCommand,
+            },
+      schema,
+      anomalies: {
+        publicUnreachable: processProbe.ok && publicProbe !== null && !publicProbe.ok,
+        restartOverdue,
+        schemaNotCurrent,
+      },
+    };
+
+    return { payload, process: processProbe, body };
+  }
 }
 
 // ---------------------------------------------------------------------------

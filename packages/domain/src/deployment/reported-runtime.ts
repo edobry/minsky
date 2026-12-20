@@ -53,7 +53,9 @@ function readReportedStart(body: Record<string, unknown>): string | null {
   if (typeof iso === "string" && !Number.isNaN(Date.parse(iso))) return iso;
   const ms = body["processStartedAtMs"];
   if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
-    return new Date(ms).toISOString();
+    // A finite number can still lie outside the range a Date can hold.
+    const started = new Date(ms);
+    return Number.isNaN(started.getTime()) ? null : started.toISOString();
   }
   return null;
 }
