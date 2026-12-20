@@ -18,6 +18,7 @@ import {
   LOCAL_DEFAULT_ENABLED_PREFIXES,
   OPS_TICK_TIMEOUT_MS,
   parsePersistedState,
+  resolveLoopMode,
   resolveLoopSettings,
   withoutInterruptedStart,
   classifyRecordedStart,
@@ -81,6 +82,7 @@ function harness(
     name,
     envPrefix,
     defaultIntervalMs,
+    executeFlag: `${envPrefix}_EXECUTE`,
     tick: async () => {
       ticks.push(name);
       clock.nowMs += overrides.tickDurationMs ?? 0;
@@ -147,6 +149,29 @@ describe("resolveLoopSettings", () => {
     expect(() => resolveLoopSettings(lifecycle, { PACKAGE_LIFECYCLE_INTERVAL_MS: "soon" })).toThrow(
       "PACKAGE_LIFECYCLE_INTERVAL_MS must be a positive integer"
     );
+  });
+});
+
+describe("resolveLoopMode", () => {
+  const lifecycle = { executeFlag: "PACKAGE_LIFECYCLE_EXECUTE" };
+
+  test("a loop with an execute flag is dry-run until the flag is exactly true or 1", () => {
+    expect(resolveLoopMode(lifecycle, {})).toBe("dry-run");
+    expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: "true" })).toBe("execute");
+    expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: "1" })).toBe("execute");
+    // The ticks read the flag strictly; a value they would ignore is still dry-run.
+    for (const ignored of ["TRUE", "yes", "0", "false", ""]) {
+      expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: ignored })).toBe("dry-run");
+    }
+  });
+
+  test("another loop's flag does not change this loop's mode", () => {
+    expect(resolveLoopMode(lifecycle, { REMAINDER_EXPIRY_EXECUTE: "true" })).toBe("dry-run");
+  });
+
+  test("a loop with no dry-run mode is always execute", () => {
+    expect(resolveLoopMode({ executeFlag: null }, {})).toBe("execute");
+    expect(resolveLoopMode({}, {})).toBe("execute");
   });
 });
 
@@ -290,6 +315,17 @@ describe("parsePersistedState", () => {
 });
 
 describe("createOpsLoopHost", () => {
+  test("each loop's mode follows its own execute flag in the host's environment", () => {
+    const h = harness({ env: { PACKAGE_LIFECYCLE_EXECUTE: "true" } });
+    const host = createOpsLoopHost(h.options);
+
+    expect(host.health().map((loop) => [loop.name, loop.mode])).toEqual([
+      [ADOPTION, "dry-run"],
+      [REMAINDER, "dry-run"],
+      [LIFECYCLE, "execute"],
+    ]);
+  });
+
   test("schedules the enabled loops at the due-check cadence and lists every loop", () => {
     const h = harness();
     const host = createOpsLoopHost(h.options);
@@ -303,6 +339,7 @@ describe("createOpsLoopHost", () => {
       {
         name: ADOPTION,
         enabled: true,
+        mode: "dry-run",
         scheduled: true,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
@@ -310,10 +347,12 @@ describe("createOpsLoopHost", () => {
         lastRunAt: null,
         lastErrorAt: null,
         errorCount: 0,
+        dueAt: new Date(START_MS).toISOString(),
       },
       {
         name: REMAINDER,
         enabled: false,
+        mode: "dry-run",
         scheduled: false,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
@@ -321,10 +360,12 @@ describe("createOpsLoopHost", () => {
         lastRunAt: null,
         lastErrorAt: null,
         errorCount: 0,
+        dueAt: null,
       },
       {
         name: LIFECYCLE,
         enabled: true,
+        mode: "dry-run",
         scheduled: true,
         isRunning: false,
         intervalMs: FIFTEEN_MINUTES_MS,
@@ -332,6 +373,7 @@ describe("createOpsLoopHost", () => {
         lastRunAt: null,
         lastErrorAt: null,
         errorCount: 0,
+        dueAt: new Date(START_MS).toISOString(),
       },
     ]);
   });
@@ -595,6 +637,104 @@ describe("createOpsLoopHost", () => {
     h.clock.nowMs = START_MS - 3_600_000 + ONE_DAY_MS;
     await host.attempt(ADOPTION);
     expect(h.ticks).toEqual([ADOPTION]);
+  });
+
+  describe("the due time in the health", () => {
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const dueAtOf = (host: ReturnType<typeof createOpsLoopHost>, name: string) =>
+      host.health().find((entry) => entry.name === name)?.dueAt;
+
+    test("a loop never attempted is due from when the host started, and a disabled loop has none", () => {
+      const h = harness();
+      const host = createOpsLoopHost(h.options);
+      h.clock.nowMs = START_MS + 3_600_000;
+      expect(dueAtOf(host, LIFECYCLE)).toBe(iso(START_MS));
+      expect(dueAtOf(host, REMAINDER)).toBeNull();
+    });
+
+    test("after a run, it is one interval after that run's start", async () => {
+      const h = harness({ tickDurationMs: 4_000 });
+      const host = createOpsLoopHost(h.options);
+      await host.attempt(LIFECYCLE);
+      expect(dueAtOf(host, LIFECYCLE)).toBe(iso(START_MS + FIFTEEN_MINUTES_MS));
+    });
+
+    test("there is none while a tick is unsettled", async () => {
+      const h = harness({ hanging: [LIFECYCLE] });
+      const host = createOpsLoopHost(h.options);
+      void host.attempt(LIFECYCLE, new AbortController().signal);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(host.health().find((entry) => entry.name === LIFECYCLE)?.isRunning).toBe(true);
+      expect(dueAtOf(host, LIFECYCLE)).toBeNull();
+    });
+
+    test("there is none while another live process is mid-tick", () => {
+      const saved = {
+        state: {
+          [ADOPTION]: {
+            lastStartedAt: iso(START_MS - 60_000),
+            startedByPid: DEAD_PID,
+            lastRunAt: null,
+            lastErrorAt: null,
+          },
+        },
+      };
+      const h = harness({ saved, alivePids: [OWN_PID, DEAD_PID] });
+      expect(dueAtOf(createOpsLoopHost(h.options), ADOPTION)).toBeNull();
+    });
+
+    test("a start left by a process that died mid-tick is not counted: the loop is due at once", () => {
+      // The earlier daemon started the daily tick a minute ago and was killed.
+      const saved = {
+        state: {
+          [ADOPTION]: {
+            lastStartedAt: iso(START_MS - 60_000),
+            startedByPid: DEAD_PID,
+            lastRunAt: null,
+            lastErrorAt: null,
+          },
+        },
+      };
+      const h = harness({ saved });
+      const host = createOpsLoopHost(h.options);
+      // Not "one day after the interrupted start", which would hide a loop
+      // that never starts again for a whole interval.
+      expect(host.health().find((entry) => entry.name === ADOPTION)?.lastStartedAt).toBe(
+        iso(START_MS - 60_000)
+      );
+      expect(dueAtOf(host, ADOPTION)).toBe(iso(START_MS));
+    });
+
+    test("an interrupted start after an earlier run is due one interval after that run", () => {
+      const saved = {
+        state: {
+          [ADOPTION]: {
+            lastStartedAt: iso(START_MS - 60_000),
+            startedByPid: DEAD_PID,
+            lastRunAt: iso(START_MS - 3_600_000),
+            lastErrorAt: null,
+          },
+        },
+      };
+      const h = harness({ saved });
+      expect(dueAtOf(createOpsLoopHost(h.options), ADOPTION)).toBe(
+        iso(START_MS - 3_600_000 + ONE_DAY_MS)
+      );
+    });
+
+    test("it is the time the scheduler starts the loop by", async () => {
+      const h = harness();
+      const host = createOpsLoopHost(h.options);
+      await host.attempt(LIFECYCLE);
+      const dueMs = Date.parse(dueAtOf(host, LIFECYCLE) ?? "");
+      h.clock.nowMs = dueMs - DUE_CHECK_INTERVAL_MS - 1;
+      await host.attempt(LIFECYCLE);
+      expect(h.ticks).toEqual([LIFECYCLE]);
+      h.clock.nowMs = dueMs;
+      await host.attempt(LIFECYCLE);
+      expect(h.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
+    });
   });
 
   test("two hosts sharing one state record do not both run a due loop", async () => {

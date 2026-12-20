@@ -81,6 +81,54 @@ const EMBEDDINGS_PAYLOAD = {
   },
 };
 
+const DAEMON_COMMIT = "47c5bd158b7f5d3150a082aa4aebbe5b1511a904";
+
+/** The shape both daemon cards read; the ops one adds `loops`. */
+const DAEMON_PAYLOAD = {
+  health: { ok: true, statusCode: 200, lastProbeAt: NOW, downForMs: 0 },
+  target: { platform: "local", healthUrl: "http://127.0.0.1:1/health", remedy: "Restart it." },
+  runtime: {
+    reachability: {
+      process: { url: "http://127.0.0.1:1/health", ok: true, statusCode: 200 },
+      public: null,
+    },
+    runningCommit: DAEMON_COMMIT,
+    startedAt: NOW,
+    checkout: null,
+    schema: null,
+    anomalies: { publicUnreachable: false, restartOverdue: false, schemaNotCurrent: false },
+  },
+  restarts: { count24h: 2, unknownReason: null, loopBasis: "crashes", lastCrash: null },
+  anomalies: {
+    daemonDown: false,
+    restartLoop: false,
+    restartOverdue: false,
+    schemaNotCurrent: false,
+    publicUnreachable: false,
+  },
+};
+
+const OPS_PAYLOAD = {
+  ...DAEMON_PAYLOAD,
+  loops: [
+    {
+      name: "package-lifecycle",
+      enabled: true,
+      mode: "dry-run",
+      isRunning: false,
+      intervalMs: 900_000,
+      lastStartedAt: NOW,
+      lastRunAt: NOW,
+      lastErrorAt: null,
+      errorCount: 0,
+      erroring: false,
+      overdue: false,
+      overdueByMs: null,
+    },
+  ],
+  anomalies: { ...DAEMON_PAYLOAD.anomalies, loopErroring: false, loopOverdue: false },
+};
+
 function stubHealthy() {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -92,6 +140,8 @@ function stubHealthy() {
     if (url.includes("/api/widget/mcp-server-status/data")) return json(MCP_PAYLOAD);
     if (url.includes("/api/widget/reviewer-bot-status/data")) return json(REVIEWER_PAYLOAD);
     if (url.includes("/api/widget/embeddings-health/data")) return json(EMBEDDINGS_PAYLOAD);
+    if (url.includes("/api/widget/ops-daemon-status/data")) return json(OPS_PAYLOAD);
+    if (url.includes("/api/widget/cockpit-daemon-status/data")) return json(DAEMON_PAYLOAD);
     throw new Error(`Unexpected fetch in test: ${url}`);
   }) as unknown as typeof fetch;
   stubProjectsRoute();
@@ -123,6 +173,8 @@ describe("ServicesPage", () => {
     expect(SERVICES.map((s) => s.id)).toEqual([
       "mcp-server-status",
       "reviewer-bot-status",
+      "ops-daemon-status",
+      "cockpit-daemon-status",
       "embeddings-health",
     ]);
     const section = (id: string) => container.querySelector(`#${id}`) as HTMLElement;
@@ -134,6 +186,18 @@ describe("ServicesPage", () => {
     await waitFor(() => expect(section("reviewer-bot-status").textContent).toContain("gpt-test"));
     expect(section("reviewer-bot-status").textContent).toContain("Healthy");
     expect(section("reviewer-bot-status").textContent).toContain("132");
+    // Ops daemon: a loop row, which only renders from a settled payload.
+    await waitFor(() =>
+      expect(section("ops-daemon-status").textContent).toContain("package-lifecycle")
+    );
+    expect(section("ops-daemon-status").textContent).toContain("Healthy");
+    expect(section("ops-daemon-status").textContent).toContain("dry-run");
+    // Cockpit daemon: the commit it runs, and no loops of its own.
+    await waitFor(() =>
+      expect(section("cockpit-daemon-status").textContent).toContain(DAEMON_COMMIT.slice(0, 7))
+    );
+    expect(section("cockpit-daemon-status").textContent).toContain("Healthy");
+    expect(section("cockpit-daemon-status").textContent).not.toContain("Loops");
     // Embeddings: coverage rows.
     await waitFor(() => expect(section("embeddings-health").textContent).toContain("10/10"));
     expect(section("embeddings-health").textContent).toContain("Healthy");

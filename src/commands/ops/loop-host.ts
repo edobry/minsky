@@ -71,6 +71,7 @@ import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
 import { isProcessAlive } from "../../cockpit/port-recovery";
+import { isExecuteFlagValue } from "./env";
 import {
   ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
   type IntervalSweeperOptions,
@@ -130,13 +131,23 @@ export interface HostedLoopDefinition {
   name: string;
   envPrefix: string;
   defaultIntervalMs: number;
+  /**
+   * The env var that moves this loop from logging its plan to writing. Null or
+   * absent for a loop with no dry-run mode: whenever it runs, it writes.
+   */
+  executeFlag?: string | null;
   tick: (container: AppContainerInterface) => Promise<void>;
 }
 
-/** One loop as the health body reports it. Same fields as `ops start`'s `/health`. */
+/** Whether a loop's tick writes (`execute`) or only logs what it would do (`dry-run`). */
+export type OpsLoopMode = "dry-run" | "execute";
+
+/** One loop as the health body reports it: the fields of `ops start`'s `/health`, plus `mode`. */
 export interface OpsLoopHealth {
   name: string;
   enabled: boolean;
+  /** What a tick of this loop does when it runs, read once from the daemon's environment. */
+  mode: OpsLoopMode;
   /** True while the scheduler holds a timer for this loop. */
   scheduled: boolean;
   /** True while a tick's work is unsettled, including one that was abandoned. */
@@ -150,6 +161,15 @@ export interface OpsLoopHealth {
   lastErrorAt: string | null;
   /** Failed ticks since this daemon process started. */
   errorCount: number;
+  /**
+   * When the scheduler's own rule makes this loop due, worked out when the
+   * health is read: one interval after the attempt it counts (a start left by
+   * a process that died mid-tick is not counted), or when this process
+   * started for a loop never attempted. A time in the past means the loop is
+   * due and has not started. Null for a disabled loop and while a tick is
+   * unsettled, here or in another live process.
+   */
+  dueAt: string | null;
 }
 
 export interface PersistedLoopState {
@@ -212,6 +232,19 @@ export interface OpsLoopHost {
   stop(): void;
 }
 
+/**
+ * What a tick of `definition` does in this environment. The flag is read with
+ * the rule the ticks themselves use (`envFlag` in `./env.ts`), so the health
+ * body cannot report a mode the tick would not run in.
+ */
+export function resolveLoopMode(
+  definition: Pick<HostedLoopDefinition, "executeFlag">,
+  env: Record<string, string | undefined>
+): OpsLoopMode {
+  if (!definition.executeFlag) return "execute";
+  return isExecuteFlagValue(env[definition.executeFlag]) ? "execute" : "dry-run";
+}
+
 /** Whether a loop is switched on, and at what cadence. */
 export function resolveLoopSettings(
   definition: Pick<HostedLoopDefinition, "envPrefix" | "defaultIntervalMs">,
@@ -245,17 +278,24 @@ export function isLoopDue(
   nowMs: number,
   leadMs = 0
 ): boolean {
+  const dueAtMs = loopDueAtMs(state, intervalMs);
+  if (dueAtMs === null) return true;
+  return nowMs >= dueAtMs || nowMs + leadMs > dueAtMs;
+}
+
+/**
+ * When `isLoopDue` turns true for this record with no lead: one interval after
+ * the previous start, or after the last ended attempt for a record with no
+ * start. Null for a loop never attempted, which is due at once.
+ */
+export function loopDueAtMs(state: PersistedLoopState, intervalMs: number): number | null {
   const parse = (iso: string | null) => (iso === null ? Number.NaN : Date.parse(iso));
   const startedMs = parse(state.lastStartedAt);
+  if (Number.isFinite(startedMs)) return startedMs + intervalMs;
   const endedMs = [parse(state.lastRunAt), parse(state.lastErrorAt)].filter((ms) =>
     Number.isFinite(ms)
   );
-  let anchorMs: number;
-  if (Number.isFinite(startedMs)) anchorMs = startedMs;
-  else if (endedMs.length > 0) anchorMs = Math.max(...endedMs);
-  else return true;
-  const dueAtMs = anchorMs + intervalMs;
-  return nowMs >= dueAtMs || nowMs + leadMs > dueAtMs;
+  return endedMs.length > 0 ? Math.max(...endedMs) + intervalMs : null;
 }
 
 /** What a recorded start says about the attempt it belongs to. */
@@ -502,6 +542,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const persistedAtStart = stateStore.load();
+  /** A loop never attempted is due at once, which for this host means from here. */
+  const hostStartedMs = now();
   const slots = new Map<string, LoopSlot>();
 
   /** Take over whatever another process recorded for this loop since we last looked. */
@@ -576,6 +618,34 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     });
   };
 
+  const recordOf = (slot: LoopSlot): PersistedLoopState => ({
+    lastStartedAt: slot.health.lastStartedAt,
+    startedByPid: slot.startedByPid,
+    lastRunAt: slot.health.lastRunAt,
+    lastErrorAt: slot.health.lastErrorAt,
+  });
+
+  const startProbe = (): StartProbe => ({
+    nowMs: now(),
+    releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
+    isProcessAlive: processAlive,
+  });
+
+  /**
+   * The loop's due time as `claimStart` would work it out from what this
+   * process holds, for the health body. It reads nothing from disk, so a start
+   * another process recorded since the last check shows up one check later.
+   */
+  const dueAtOf = (slot: LoopSlot): string | null => {
+    const { health } = slot;
+    if (!health.enabled || health.isRunning) return null;
+    const recorded = recordOf(slot);
+    const probe = startProbe();
+    if (classifyRecordedStart(recorded, probe) === "running") return null;
+    const counted = withoutInterruptedStart(recorded, probe);
+    return new Date(loopDueAtMs(counted, health.intervalMs) ?? hostStartedMs).toISOString();
+  };
+
   /**
    * Decide whether the loop is due and, if it is, record the start. Returns the
    * new tick, or null when there is nothing to start. Synchronous on purpose:
@@ -590,17 +660,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     try {
       adoptRecordedState(slot);
       const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
-      const recorded: PersistedLoopState = {
-        lastStartedAt: health.lastStartedAt,
-        startedByPid: slot.startedByPid,
-        lastRunAt: health.lastRunAt,
-        lastErrorAt: health.lastErrorAt,
-      };
-      const probe: StartProbe = {
-        nowMs: now(),
-        releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
-        isProcessAlive: processAlive,
-      };
+      const recorded = recordOf(slot);
+      const probe = startProbe();
       // Another live process is mid-tick: wait for it, even past the interval.
       if (classifyRecordedStart(recorded, probe) === "running") return null;
       // A start left behind by a process that died mid-tick does not count.
@@ -750,6 +811,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       health: {
         name: definition.name,
         enabled,
+        mode: resolveLoopMode(definition, env),
         scheduled: false,
         isRunning: false,
         intervalMs,
@@ -757,6 +819,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         lastRunAt: prior?.lastRunAt ?? null,
         lastErrorAt: prior?.lastErrorAt ?? null,
         errorCount: 0,
+        dueAt: null,
       },
       startedByPid: prior?.startedByPid ?? null,
       inFlight: null,
@@ -792,7 +855,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
 
   return {
     attempt,
-    health: () => [...slots.values()].map((slot) => ({ ...slot.health })),
+    health: () => [...slots.values()].map((slot) => ({ ...slot.health, dueAt: dueAtOf(slot) })),
     stop: () => {
       for (const slot of slots.values()) {
         slot.stop?.();
