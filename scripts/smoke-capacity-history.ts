@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 /** Run against a fresh disposable cluster's Unix socket, never the configured DB. */
+import { importHistory } from "../packages/domain/src/capacity/history-import";
+import { createCodexHistoryPreview } from "../packages/domain/src/capacity/history-preview";
 import { Database } from "bun:sqlite";
 import { SqliteSnapshotStore } from "../packages/domain/src/capacity/sqlite-snapshot-store";
 import { adviseCapacity } from "../packages/domain/src/capacity/advice";
@@ -64,6 +66,37 @@ try {
   assert.equal(await store.appendQuota([{ ...row, ...live }, other]), 0);
   await assert.rejects(store.appendQuota([{ ...conflict, receivedAt: 150 }]), conflictError);
   await assert.rejects(store.appendQuota([{ ...conflict, observedAt: 500 }]), conflictError);
+  const history = createCodexHistoryPreview();
+  async function* source(session: string | null, count: number) {
+    yield {
+      kind: "line" as const,
+      terminated: true,
+      text: JSON.stringify({
+        type: "session_meta",
+        payload: { id: session, creator_account_id: conflict.accountRef, account_scoped: true },
+      }),
+    };
+    for (let i = 0; i < count; i++)
+      yield {
+        kind: "line" as const,
+        terminated: true,
+        text: JSON.stringify({
+          type: "event_msg",
+          timestamp: new Date(Date.UTC(2026, 11, 1) + i).toISOString(),
+          payload: {
+            type: "token_count",
+            rate_limits: { limit_id: "codex", primary: { window_minutes: 300, used_percent: 10 } },
+          },
+        }),
+      };
+  }
+  await history.addFile("active", source(other.sessionRef, 1000));
+  await history.addFile("archived", source(row.sessionRef, 1));
+  assert.equal(history.report().acceptedEvents, 1001);
+  assert.equal([...history.quotaRows()].at(-1)?.sessionRef, row.sessionRef);
+  await assert.rejects(importHistory(history, [], store), conflictError);
+  assert.equal((await db.select().from(quotaHistory)).length, 2);
+  console.log("PASS late pre-bound session conflict leaves the first 1,000 quota rows uncommitted");
   const readings = await db.select().from(quotaHistory);
   assert.equal(readings.length, 2);
   for (const reading of readings) {

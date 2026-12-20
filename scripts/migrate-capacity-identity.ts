@@ -7,6 +7,8 @@ import {
   collectJsonlFiles,
   MAX_HISTORY_LINE_CHARS,
 } from "../packages/domain/src/capacity/history-preview";
+import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
+import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 import { MAX_META_LINE_CHARS } from "../packages/domain/src/capacity/collector";
 import {
   configuredUrl,
@@ -42,7 +44,8 @@ async function run() {
     for (const maxBytes of [MAX_META_LINE_CHARS, 3 * MAX_HISTORY_LINE_CHARS + 4]) {
       const { text, coversFile } = await nodeLocalFs.read(path, { from: "start", maxBytes });
       if (!coversFile && !text.includes("\n")) continue;
-      const header = text.split("\n", 1)[0] ?? "";
+      // Buffer.toString retains the BOM. Match splitLines' TextDecoder before the length check.
+      const header = (text.split("\n", 1)[0] ?? "").replace(/^\uFEFF/, "");
       if (header.length <= MAX_HISTORY_LINE_CHARS)
         sessionEvidence([header.replace(/\r$/, "")], key, proofs);
       break;
@@ -56,7 +59,11 @@ async function run() {
     connection: { statement_timeout: 60000 },
   });
   try {
-    return await migrateIdentity(drizzle(db), proofs, key, !!values.apply);
+    return await migrateIdentity(drizzle(db), proofs, key, !!values.apply, () =>
+      createClaudeConfigReader({ configPath: resolveClaudeJsonPath(), fs: nodeLocalFs }).read(
+        AbortSignal.timeout(15000)
+      )
+    );
   } finally {
     await db.end({ timeout: 5 });
   }

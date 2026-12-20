@@ -713,7 +713,10 @@ describe("one-shot history sampling", () => {
       });
       const outcome = await persistSample(
         { kind: "ready", rows },
-        { appendQuota: async (observations) => observations.length }
+        {
+          appendQuota: async (observations) =>
+            typeof observations === "function" ? [...observations()].length : observations.length,
+        }
       );
       expect(outcome).toBe("accepted");
       expect(JSON.stringify(outcome)).not.toContain(SESSION_ID);

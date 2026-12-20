@@ -6,7 +6,7 @@ import {
   capacitySubscriptions,
   quotaHistory,
 } from "../storage/schemas/capacity-history-schema";
-import { MAX_HISTORY_LINE_CHARS } from "./history-preview";
+import { MAX_HISTORY_LINE_CHARS, historicalCodexIdentity } from "./history-preview";
 import { deriveSessionRef, prepareQuota } from "./history-store";
 import { bindSessions } from "./postgres-history-store";
 
@@ -25,6 +25,7 @@ function verify(provider: Provider, nativeId: unknown, key: Uint8Array) {
   const account = { provider, accountRef: deriveAccountRef(provider, nativeId, key) };
   return {
     ...account,
+    matches: (registered: string) => nativeId.toLowerCase() === registered,
     enroll: (tx: Transaction, apply: boolean) => bind(tx, account, nativeId, apply),
   };
 }
@@ -100,41 +101,49 @@ export async function reconcileSubscriptions(
   );
 }
 
-type Evidence = Map<string, { session: string; account: string }>;
+interface Evidence {
+  // HMACs preserve the exact spelling used by the old client. UUID ownership
+  // is canonical so differently cased session IDs cannot hide a conflict.
+  sessions: Map<string, { id: string; aliases: Set<string> }>;
+  owners: Map<string, string>;
+  accounts: Map<string, VerifiedAccount>;
+}
 export function sessionEvidence(
   lines: Iterable<string>,
   key: Uint8Array,
-  proofs: Evidence = new Map()
+  proofs: Evidence = { sessions: new Map(), owners: new Map(), accounts: new Map() }
 ) {
   for (const line of lines) {
-    let id: string, account: string;
+    if (line.length > MAX_HISTORY_LINE_CHARS) continue;
+    let header: unknown;
     try {
-      const value: unknown = JSON.parse(line)?.payload?.id;
-      if (typeof value !== "string" || !UUID_SHAPE.test(value)) continue;
-      id = value;
-      account = deriveAccountRef(
-        "openai",
-        codexIdentityFromMeta(line, id, MAX_HISTORY_LINE_CHARS),
-        key
-      );
+      header = JSON.parse(line);
     } catch {
-      // intentional-swallow: unrelated, unscoped or malformed metadata cannot prove a binding.
+      // intentional-swallow: a malformed header cannot establish ownership.
       continue;
     }
+    const { accountId: native, sessionId: id } = historicalCodexIdentity(header);
+    if (!native) continue;
+    const account = verify("openai", native, key);
+    proofs.accounts.set(account.accountRef, account);
+    if (!id) continue;
+    const session = id.toLowerCase();
+    const owner = proofs.owners.get(session);
+    if (owner && !account.matches(owner)) throw new Error("ambiguous-session");
+    proofs.owners.set(session, native.toLowerCase());
     const ref = deriveSessionRef(id, key);
-    const prior = proofs.get(ref);
-    if (prior && (prior.account !== account || prior.session !== id))
-      throw new Error("ambiguous-session");
-    proofs.set(ref, { session: id, account });
+    const proof = proofs.sessions.get(ref) ?? { id: session, aliases: new Set<string>() };
+    proof.aliases.add(account.accountRef);
+    proofs.sessions.set(ref, proof);
   }
   return proofs;
 }
 
 export function recoverSession(proofs: Evidence, ref: string | null, account: string) {
   if (ref === null) return null;
-  const match = proofs.get(ref);
-  if (!match || match.account !== account) throw new Error("unverified-session");
-  return match.session.toLowerCase();
+  const match = proofs.sessions.get(ref);
+  if (!match?.aliases.has(account)) throw new Error("unverified-session");
+  return match.id;
 }
 
 /** Hold a consistent ownership snapshot. Verify every old field binding before publishing any change. */
@@ -142,7 +151,8 @@ export async function migrateIdentity(
   db: PostgresJsDatabase,
   proofs: Evidence,
   key: Uint8Array,
-  apply: boolean
+  apply: boolean,
+  readClaude?: () => Promise<ClaudeConfigSubset>
 ) {
   return db.transaction(
     async (tx) => {
@@ -170,6 +180,7 @@ export async function migrateIdentity(
       >();
       const events = new Set<string>();
       const updates: { id: string; owner: string; session: string | null; event: string }[] = [];
+      let claude: VerifiedAccount | undefined;
       for (const row of rows) {
         const {
           provider,
@@ -187,10 +198,28 @@ export async function migrateIdentity(
           !owner ||
           !account ||
           !accountRef ||
-          (provider !== "openai" && provider !== "anthropic") ||
-          deriveAccountRef(provider, account, key) !== accountRef
+          (provider !== "openai" && provider !== "anthropic")
         )
           throw new Error("unverified-account");
+        if (deriveAccountRef(provider, account, key) !== accountRef) {
+          // PostgreSQL normalizes UUID case. Only the trusted source can
+          // establish a noncanonical spelling. Never guess case variants.
+          if (provider === "anthropic" && readClaude && !claude) {
+            try {
+              claude = verifyClaudeAccount(await readClaude(), key);
+            } catch {
+              throw new Error("unverified-account");
+            }
+          }
+          const proof = provider === "openai" ? proofs.accounts.get(accountRef) : claude;
+          if (
+            !proof ||
+            proof.provider !== provider ||
+            proof.accountRef !== accountRef ||
+            !proof.matches(account)
+          )
+            throw new Error("unverified-account");
+        }
         const session = recoverSession(proofs, sessionRef, accountRef);
         if (session) {
           const previous = sessions.get(session);

@@ -218,7 +218,9 @@ interface Identity {
 
 const MISSING: Identity = { status: "missing-identity", accountId: null, sessionId: null };
 
-function identityOf(meta: unknown): Identity {
+/** Return verified UUIDs in the original spelling so legacy evidence remains checkable. */
+export function historicalCodexIdentity(meta: unknown): Identity {
+  if (field(meta, "type") !== "session_meta") return MISSING;
   const payload = field(meta, "payload");
   const accountId = field(payload, "creator_account_id");
   if (field(payload, "account_scoped") !== true) {
@@ -229,8 +231,8 @@ function identityOf(meta: unknown): Identity {
   if (sessionId != null && !isIdentity(sessionId)) return MISSING;
   return {
     status: "verified",
-    accountId: accountId.toLowerCase(),
-    sessionId: sessionId?.toLowerCase() ?? null,
+    accountId,
+    sessionId: sessionId ?? null,
   };
 }
 
@@ -265,10 +267,9 @@ function fingerprint(observations: readonly Observation[]): string {
 }
 
 /**
- * One distinct event, keyed by provenance: a session's reading, or, when the
- * log states no session id, an account's reading. Copies attributed to
- * different accounts share the key, so they merge here and are flagged as
- * conflicting rather than being ranked — and possibly capped — apart.
+ * Track distinct attributions separately. Identical copies from the same
+ * account and session merge. The owner map quarantines every disputed
+ * session even when the competing claim is outside the retained event cap.
  */
 interface EventUnit {
   readonly session: string | null;
@@ -380,8 +381,8 @@ export interface CodexHistoryReport {
   /** Repeat occurrences of accepted events. */
   readonly duplicates: { readonly total: number; readonly acrossActiveAndArchived: number };
   /**
-   * Session-and-reading events attributed to more than one account; every copy
-   * is excluded. Copies share one capped unit, so the cap cannot split them.
+   * Distinct owner and event pairs held for a disputed session. Same-owner
+   * copies merge, while the session owner map includes claims beyond the cap.
    */
   readonly conflictingAccountEvents: number;
   /** Occurrences outside the earliest `maxDistinctEvents` distinct events. */
@@ -513,7 +514,12 @@ export function createCodexHistoryPreview(
       }
       const record = parsed.value;
       if (field(record, "type") === "session_meta") {
-        const seen = identityOf(record);
+        const raw = historicalCodexIdentity(record);
+        const seen = {
+          status: raw.status,
+          accountId: raw.accountId?.toLowerCase() ?? null,
+          sessionId: raw.sessionId?.toLowerCase() ?? null,
+        };
         if (first) identity = seen;
         else if (
           seen.status !== identity?.status ||
@@ -567,9 +573,7 @@ export function createCodexHistoryPreview(
       const print = fingerprint(observations);
       local.add({
         session,
-        key: JSON.stringify(
-          session !== null ? ["session", session, print] : ["account", accountId, print]
-        ),
+        key: JSON.stringify([session, accountId, print]),
         at: observations[0]?.observedAt ?? MAX_DATE_MS,
         account: accountId,
         observations,
@@ -597,15 +601,15 @@ export function createCodexHistoryPreview(
   }
 
   // All file identities have been checked before import can commit its first batch.
-  function acceptedUnits() {
-    return [...events.held.values()].filter(
-      (unit) => unit.session === null || owners.get(unit.session) === unit.account
-    );
+  function* acceptedUnits() {
+    for (const unit of events.held.values()) {
+      if (unit.session === null || owners.get(unit.session) === unit.account) yield unit;
+    }
   }
 
   function report(): CodexHistoryReport {
     const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
-    const accepted = acceptedUnits();
+    const accepted = [...acceptedUnits()];
     let duplicates = 0;
     let acrossOrigins = 0;
     for (const unit of accepted) {

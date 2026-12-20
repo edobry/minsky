@@ -27,8 +27,12 @@ export async function importHistory(
   consumption: readonly ClaudeConsumption[],
   store: CapacityHistoryStore
 ) {
-  const rows = history ? history.quotaRows() : [];
-  const quota = await appendBatches(rows, (batch) => store.appendQuota(batch));
+  // Finish validation before opening a transaction. Keep the quota import
+  // atomic across batches even when a later session already has an owner.
+  let accepted = 0;
+  if (history) for (const _ of history.quotaRows()) accepted++;
+  const inserted = history && accepted ? await store.appendQuota(() => history.quotaRows()) : 0;
+  const quota = { accepted, inserted, duplicates: accepted - inserted };
   return {
     quota,
     consumption: await appendBatches(consumption, (batch) => store.appendConsumption(batch)),

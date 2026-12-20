@@ -339,7 +339,7 @@ describe("Codex history preview", () => {
     ]);
     expect(report.files[CONFLICTING]).toBe(1);
     expect(report.quarantined[CONFLICTING]).toBe(1);
-    expect(report.conflictingAccountEvents).toBe(2);
+    expect(report.conflictingAccountEvents).toBe(3);
     expect(report.acceptedEvents).toBe(0);
     expect(report.distinctAccounts).toBe(2);
     expect(report.series).toEqual([]);
@@ -550,7 +550,7 @@ describe("Codex history preview", () => {
     expect(await preview([...files].reverse(), 1)).toEqual(forward);
     expect(forward.conflictingAccountEvents).toBe(1);
     expect(forward.acceptedEvents).toBe(0);
-    expect(forward.excludedOverLimit).toBe(1);
+    expect(forward.excludedOverLimit).toBe(2);
     expect(forward.series).toEqual([]);
   });
 
@@ -741,7 +741,8 @@ describe("importHistory", () => {
     await add(history, meta(null), event);
     const rows: QuotaObservation[] = [];
     const result = await importHistory(history, [], {
-      appendQuota: async (batch) => rows.push(...prepareQuota(batch)),
+      appendQuota: async (batch) =>
+        rows.push(...prepareQuota(typeof batch === "function" ? [...batch()] : batch)),
       appendConsumption: async () => {
         throw new Error("unexpected consumption");
       },
@@ -880,5 +881,20 @@ describe("native session ownership", () => {
       quarantined: { "conflicting-identity": 2 },
     });
     expect([...history.quotaRows()]).toEqual([]);
+  });
+});
+
+test("counts each disputed owner claim once across duplicate archives", async () => {
+  const first = [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5)];
+  const second = [meta(ACCOUNT_B, true, SESSION_1), tokenCount(T1, 5)];
+  const report = await preview([
+    ["active", first],
+    ["archived", first],
+    ["archived", second],
+  ]);
+  expect(report).toMatchObject({
+    acceptedEvents: 0,
+    conflictingAccountEvents: 2,
+    excludedOverLimit: 0,
   });
 });

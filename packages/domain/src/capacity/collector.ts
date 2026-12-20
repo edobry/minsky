@@ -152,14 +152,10 @@ const ownField = (value: unknown, key: string): unknown =>
     : undefined;
 
 /** Verifies the selected session's own metadata; returns the raw account id. */
-export function codexIdentityFromMeta(
-  line: string,
-  sessionId: string,
-  maxChars = MAX_META_LINE_CHARS
-): string {
+export function codexIdentityFromMeta(line: string, sessionId: string): string {
   let meta: unknown;
   try {
-    if (line.length > maxChars) throw new Stop("identity-missing");
+    if (line.length > MAX_META_LINE_CHARS) throw new Stop("identity-missing");
     meta = JSON.parse(line);
   } catch {
     throw new Stop("identity-missing");

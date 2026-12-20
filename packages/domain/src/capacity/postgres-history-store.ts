@@ -12,6 +12,7 @@ import {
   prepareQuota,
   prepareConsumption,
   type CapacityHistoryStore,
+  type QuotaObservation,
 } from "./history-store";
 import type { AccountRef } from "./types";
 
@@ -19,8 +20,16 @@ type Writer = Pick<PostgresJsDatabase, "select" | "insert">;
 
 // Bound statement size and memory even for multi-million-event imports.
 const BATCH_SIZE = 1000;
-function* batches<T>(rows: readonly T[]) {
-  for (let i = 0; i < rows.length; i += BATCH_SIZE) yield rows.slice(i, i + BATCH_SIZE);
+function* batches<T>(rows: Iterable<T>) {
+  let batch: T[] = [];
+  for (const row of rows) {
+    batch.push(row);
+    if (batch.length === BATCH_SIZE) {
+      yield batch;
+      batch = [];
+    }
+  }
+  if (batch.length) yield batch;
 }
 
 /** Separate statements at READ COMMITTED see the winner of concurrent first enrollment. */
@@ -65,7 +74,8 @@ export async function bindSessions(
         capacitySessions.nativeSessionId,
         rows.map((r) => r.nativeSessionId)
       )
-    );
+    )
+    .for("key share");
   const owners = new Map(existing.map((r) => [r.provider + r.nativeSessionId, r.subscriptionId]));
   if (rows.some((r) => owners.get(r.provider + r.nativeSessionId) !== r.subscriptionId))
     throw new Error(ATTRIBUTION_CONFLICT);
@@ -86,21 +96,47 @@ export function createPostgresHistoryStore(db: PostgresJsDatabase): CapacityHist
         )
           throw new Error("identity-migration-required");
         const subscriptions = new Map<string, string>();
-        let inserted = 0;
-        for (const batch of batches(rows)) {
-          const values: (typeof quotaHistory.$inferInsert)[] = [];
+        const owners = new Map<string, string>();
+        // Resolve and bind owners inside this transaction before inserting facts.
+        // An import replays its in-memory preview, never the original files.
+        // Unique session ownership and the composite FK also fence concurrent writers.
+        const read = typeof rows === "function" ? rows : () => rows;
+        const ownerKey = ({ provider, accountRef }: AccountRef) => provider + accountRef;
+        for (const batch of batches<QuotaObservation>(read())) {
           const sessions: (typeof capacitySessions.$inferInsert)[] = [];
-          for (const { accountRef, sessionRef, id, ...fact } of prepareQuota(batch)) {
-            const { provider } = fact;
-            const key = provider + accountRef;
-            const subscriptionId =
-              subscriptions.get(key) ?? (await defaultSubscription(tx, { provider, accountRef }));
+          for (const row of prepareQuota(batch)) {
+            const key = ownerKey(row);
+            const subscriptionId = subscriptions.get(key) ?? (await defaultSubscription(tx, row));
             subscriptions.set(key, subscriptionId);
-            if (sessionRef)
-              sessions.push({ provider, nativeSessionId: sessionRef, subscriptionId });
-            values.push({ ...fact, id, eventKey: id, subscriptionId, nativeSessionId: sessionRef });
+            if (row.sessionRef) {
+              const session = row.provider + row.sessionRef;
+              const prior = owners.get(session);
+              if (prior && prior !== subscriptionId) throw new Error(ATTRIBUTION_CONFLICT);
+              if (!prior)
+                sessions.push({
+                  provider: row.provider,
+                  nativeSessionId: row.sessionRef,
+                  subscriptionId,
+                });
+              owners.set(session, subscriptionId);
+            }
           }
           await bindSessions(tx, sessions);
+        }
+        let inserted = 0;
+        for (const batch of batches<QuotaObservation>(read())) {
+          const values: (typeof quotaHistory.$inferInsert)[] = [];
+          for (const { accountRef, sessionRef, id, ...fact } of prepareQuota(batch)) {
+            const subscriptionId = subscriptions.get(
+              ownerKey({ provider: fact.provider, accountRef })
+            );
+            if (
+              !subscriptionId ||
+              (sessionRef && owners.get(fact.provider + sessionRef) !== subscriptionId)
+            )
+              throw new Error(ATTRIBUTION_CONFLICT);
+            values.push({ ...fact, id, eventKey: id, subscriptionId, nativeSessionId: sessionRef });
+          }
           // The event key unifies legacy PKs and native facts. Ownership is
           // checked above even on conflict, before any receipt can be enriched.
           const added = await tx

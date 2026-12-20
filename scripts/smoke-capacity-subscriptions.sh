@@ -14,7 +14,7 @@ migrations="$repo/packages/domain/src/storage/migrations/pg"
 query -f "$migrations/0122_capacity_history.sql" >/dev/null
 
 id=019b3a1c-0000-7000-8000-00000000abcd
-account=abcddcba-0000-4000-8000-00000000ffff
+account=aBcDDcba-0000-4000-8000-00000000FfFF
 state=.local/state/minsky/conductor
 dir=.codex/sessions/$(date +%Y/%m/%d)
 mkdir -p "$state" "$dir"
@@ -45,10 +45,10 @@ owners() { query -c 'select provider, subscription_id from capacity_resolved_quo
 # Fixed pre-0124 aliases for the above UUIDs under the synthetic 32-byte zero key.
 query >/dev/null <<SQL
 insert into capacity_quota_history values
-('old-a','openai','oa_96ce8301992a819953d0b60cbc89b551',
+('old-a','openai','oa_cb0383999532a9df0c185a141cff1a0b',
  'ad52d875f908ce6d74132e27905debe732c0be985dbcd409f7a664c34af3c123',
  'codex-session-log','codex','none',300,7,${now}000,${now}000,${reset}000,null,null),
-('old-b','anthropic','an_1321750a547ca4ae3988f07a954b8fbd',null,
+('old-b','anthropic','an_f8f4348e0aceb4473ae4bc36e54a1e80',null,
  'claude-usage','claude','all',300,6,${now}000,${now}000,${reset}000,null,null);
 SQL
 before=$(facts)
@@ -93,9 +93,22 @@ reject_stale_writer() {
 reject_stale_writer
 migrate() { run "$repo/scripts/migrate-capacity-identity.ts" "$@" --codex-active "$dir"; }
 if replay >out 2>&1; then exit 1; fi
+sed "s/$account/22222222-1111-4111-8111-111111111111/" "$file" >"$dir/ambiguous.jsonl"
+if migrate --apply >error 2>&1; then exit 1; fi
+grep -qx ambiguous-session error
+test "$(facts)" = "$before"
+test "$(query -c 'select count(subscription_id) from capacity_quota_history')" = 0
+test "$(query -c 'select count(*) from capacity_sessions')" = 0
+test "$(query -c "select convalidated from pg_constraint where conname='capacity_history_identity'")" = f
+rm "$dir/ambiguous.jsonl"
+echo 'PASS ambiguous session refused before any fact, binding or constraint change'
 mv "$file" away
 if migrate --apply >error 2>&1; then exit 1; fi
+grep -qx unverified-account error
+sed "s/$id/aaaaaaaa-0000-4444-8333-000000000002/" away >"$dir/wrong-session.jsonl"
+if migrate --apply >error 2>&1; then exit 1; fi
 grep -qx unverified-session error
+rm "$dir/wrong-session.jsonl"
 mv away "$file"
 head -c 32 /dev/urandom > "$key"
 if enroll --apply >wrong 2>&1; then exit 1; fi
@@ -103,6 +116,12 @@ grep -qx no-matching-history wrong
 if migrate --apply >error 2>&1; then exit 1; fi
 grep -qx unverified-account error
 head -c 32 /dev/zero > "$key"
+mv .claude.json saved-claude
+if migrate --apply >error 2>&1; then exit 1; fi
+grep -qx unverified-account error
+mv saved-claude .claude.json
+mv "$file" original
+{ printf '\357\273\277'; cat original; } >"$file"
 migrate --dry-run >plan
 grep -q '"changes":2' plan
 test "$(query -c 'select count(subscription_id) from capacity_quota_history')" = 0
@@ -114,8 +133,10 @@ test "$(owners)" = "$stable"
 test "$(facts)" = "$before"
 reject_stale_writer
 test "$(query -c "select convalidated from pg_constraint where conname='capacity_history_identity'")" = t
+echo 'PASS BOM header and mixed-case legacy accounts verified against canonical UUID owners'
 rm "$key"
 replay
+mv original "$file"
 sample
 test "$(owners)" = "$stable"
 test "$(facts)" = "$before"
@@ -130,5 +151,5 @@ run "$repo/scripts/capacity-cache-smoke.ts" --store-dir "$root/cache" --codex-se
 grep -q '"sameAccountAcrossRuns": true' cached
 test ! -e "$root/cache/account-ref.key"
 test ! -e "$key"
-if grep -Eq "$id|$account|never-print|oa_|an_|postgres:" preview first second again plan result cached calibration "$state/calibration.json"; then exit 1; fi
+if grep -Eiq "$id|$account|never-print|oa_|an_|postgres:" preview first second again plan result cached calibration "$state/calibration.json"; then exit 1; fi
 echo 'PASS missing proof, wrong key, atomic backfill, stable owners, keyless replay, new samples and private cache and calibration output'

@@ -60,10 +60,12 @@ window observations and `writes.consumption` counts slices. Each shows
 Codex event can contain several windows. Source copies already excluded by
 the preview do not count toward writes.
 
-Each batch of up to 1,000 rows commits independently. If the command exits
-with `import-failed`, check local configuration, migration and
-database availability. Earlier batches may have committed. Rerun the same
-inputs to resume safely.
+The importer checks every session owner before inserting any quota facts.
+All quota batches share one transaction with up to 1,000 rows per statement.
+A conflicting owner in the last batch rolls back every new binding and observation.
+Claude consumption follows separately, committing each batch independently.
+For `import-failed`, check configuration, migration, ownership and connectivity.
+Rerun the same inputs to resume safely.
 
 ## Native subscription identity
 
@@ -97,7 +99,11 @@ and backups as private. Keep SQL parameter logging off.
 4. Use the original account key and trusted local active and archived logs.
    Specify the available paths explicitly. The migrator reads the first line
    of each file, bounded to the same 4 Mi characters as import. It verifies keyed account and session
-   references against the evidence. Missing or conflicting proof aborts
+   references against the evidence. A leading UTF-8 BOM is ignored as in import.
+   PostgreSQL stores lowercase UUIDs. If an alias used different casing, the
+   original spelling must be proven by a matching account-scoped Codex header
+   or the local signed-in Claude account and matching cache. Only an exact
+   alias match for the registered UUID is accepted. Missing or conflicting proof aborts
    the transaction. It never infers a session from timing or silently merges
    colliding events.
 
@@ -184,7 +190,7 @@ ids, paths and transcript text are never printed.
 
 - `duplicates`: repeat occurrences of an accepted reading from the same session
   and account, for example an archived copy of an active log.
-- `conflictingAccountEvents`: events belonging to a session with multiple
+- `conflictingAccountEvents`: distinct owner and event pairs for a session with multiple
   account owners. Import excludes the entire session before writing the first
   batch, even when timestamps and observations never overlap. Equal readings from independent sessions
   are kept as separate observations. A log with no session id cannot be matched
@@ -407,7 +413,13 @@ within the preceding two minutes. Future, stale, undated and unverifiable
 readings yield no new evidence. The original observation time remains intact,
 the earliest actual receipt wins and the reset epoch remains null.
 
-### Upgrade or roll back
+### Same-schema upgrades and rollback only
+
+Use this recipe only after verifying both installed and replacement bundles
+support the current database schema. During the 0124 cutover, keep jobs
+stopped on failure. Never bootstrap a pre-0124 bundle against migrated
+history. Recover a compatible bundle or restore the matching database backup
+using the [cutover procedure](#one-time-cutover-from-0122-or-0123).
 
 For an existing loaded sampler, run the definitions below from the new checkout.
 Keep the same trusted executable paths and interval overrides. The upgrade
@@ -452,15 +464,17 @@ upgrade_capacity_sampler() {
     publish_capacity_sampler; then
     return 0
   fi
-  echo 'Upgrade failed. Restoring saved sampler pair.' >&2
-  restore_capacity_sampler || echo 'Recovery incomplete. Keep the backup.' >&2
+  echo 'Upgrade failed. Verify schema compatibility before manual recovery.' >&2
+  if test -e "$plist"; then
+    mv "$plist" "$backup/failed.plist" || return 1
+  fi
   return 1
 }
 ```
 
 Run the upgrade and save the printed backup path. The old plist leaves
 `LaunchAgents` before preparation can replace `sample.js`. A failed preparation,
-argument check, installation or bootstrap triggers restoration of the saved pair.
+argument check, installation or bootstrap leaves the job stopped for manual recovery.
 
 ```bash
 upgrade_capacity_sampler
@@ -475,12 +489,12 @@ directory. Keep the saved files until verification succeeds.
   plist failed after unload, the original bundle is still in place. Restart
   the intact pair with `launchctl bootstrap "$domain" "$plist"` if unloaded.
 - After an interruption, incomplete recovery or unwanted upgrade, correct any
-  disk or permission problem and run `restore_capacity_sampler` with the saved
+  disk or permission problem, reconfirm the saved bundle supports the current
+  schema and run `restore_capacity_sampler` with the saved
   pair. It unloads a registered replacement, withdraws any installed plist and
   restores both files before bootstrap. If only bootstrap fails, the restored
   pair is ready for login. Check the job and retry bootstrap if unloaded.
-- If the upgrade failed but automatic restoration succeeded, verify the original
-  job before retrying. A nonzero upgrade exit still reports the failed upgrade.
+- Verify the restored job before retrying the upgrade.
 
 Disable without deleting history using
 

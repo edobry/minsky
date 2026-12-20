@@ -10,9 +10,12 @@ export type QuotaObservation = Omit<CachedReading, "epoch" | "receivedAt"> & {
   readonly sessionRef: string | null;
 };
 
+/** Re-read the bounded in-memory preview for preflight and insertion without copying all facts. */
+export type QuotaInput = readonly QuotaObservation[] | (() => Iterable<QuotaObservation>);
+
 export interface CapacityHistoryStore {
   /** Atomic per call. Return newly inserted rows, excluding retries and enrichment. */
-  appendQuota(rows: readonly QuotaObservation[]): Promise<number>;
+  appendQuota(rows: QuotaInput): Promise<number>;
   appendConsumption(rows: readonly ClaudeConsumption[]): Promise<number>;
 }
 
