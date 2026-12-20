@@ -259,3 +259,32 @@ test("an accepted renewal disarms the recovery marker only after publication", a
   expect(await source.getAccessToken()).toBe("valid");
   expect(actions).toEqual(["arm", "request", "publish", "disarm"]);
 });
+
+test("an unreadable success keeps the owner fenced instead of revoking a possibly spent token", async () => {
+  let armed = false;
+  const actions: string[] = [];
+  const source = createSubscriptionTokenSource(
+    {
+      read: () => grant,
+      exclusivePlan: true,
+      write: () => {
+        actions.push("publish");
+      },
+      beginRenewal: () => {
+        armed = true;
+      },
+      finishRenewal: () => {
+        armed = false;
+      },
+      quarantine: () => {
+        actions.push("revoke-old");
+      },
+    },
+    async () => new Response('{"refresh_token":"cut-off'),
+    () => 1000
+  );
+  await expect(source.forceRefresh()).rejects.toThrow(/renewal/);
+  expect(armed).toBe(true);
+  expect(actions).toEqual([]);
+  await expect(source.getAccessToken()).rejects.toThrow(/offline recovery/);
+});

@@ -133,7 +133,7 @@ export function createSubscriptionTokenSource(
     // The exclusive store creates a durable intent before spending the handle.
     // A throw at any later boundary leaves this source and its successors fenced.
     if (store.exclusivePlan) {
-      recoveryRequired = true;
+      recoveryRequired = !!store.beginRenewal || !!store.quarantine;
       store.beginRenewal?.();
     }
     const response = await fetchImpl(OPENAI_SUBSCRIPTION_TOKEN_URL, {
@@ -174,11 +174,24 @@ export function createSubscriptionTokenSource(
     try {
       tokens = (await response.json()) as TokenEndpointResponse;
     } catch {
-      if (store.exclusivePlan) quarantine(undefined);
+      // The provider may already have rotated. No trustworthy handle is known.
+      // Leave the intent and in-memory fence armed for offline disconnection.
       throw Error("Invalid renewal response");
     }
     if (store.exclusivePlan && !validRenewal(tokens)) {
-      quarantine(tokens?.refresh_token);
+      // Only a decoded token response can establish omission of a replacement.
+      // Never clear a durable marker on an ambiguous handle.
+      if (
+        tokens &&
+        typeof tokens === "object" &&
+        !Array.isArray(tokens) &&
+        ((typeof tokens.refresh_token === "string" && tokens.refresh_token.trim()) ||
+          (tokens.refresh_token === undefined &&
+            typeof tokens.scope === "string" &&
+            tokens.scope.trim()))
+      ) {
+        quarantine(tokens.refresh_token);
+      }
       throw Error("Invalid plan renewal");
     }
     // Persist before returning: the old refresh token is already spent.
