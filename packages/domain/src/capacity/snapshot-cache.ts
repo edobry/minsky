@@ -196,7 +196,7 @@ export function supersedes(next: CachedReading, prior: CachedReading): boolean {
   return next.observedAt > prior.observedAt;
 }
 
-function keyRefusal(
+export function keyRefusal(
   provider: Provider,
   source: string,
   limitId: string,
