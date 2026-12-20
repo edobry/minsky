@@ -31,11 +31,21 @@ export class ReviewDrain {
     return this.remaining;
   }
 
-  follow<T>(promise: Promise<T>): Promise<T> {
+  // Preserve an integer review count while keeping the tray busy through
+  // authenticated admission and terminal writes that outlast the model call.
+  get busyCount(): number {
+    return this.active || (this.remaining ? 1 : 0);
+  }
+
+  reserve(): () => void {
     this.remaining++;
-    const done = () => {
+    return () => {
       if (--this.remaining === 0) this.onIdle?.();
     };
+  }
+
+  follow<T>(promise: Promise<T>): Promise<T> {
+    const done = this.reserve();
     promise.then(done, done);
     return promise;
   }

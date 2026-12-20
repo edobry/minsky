@@ -148,6 +148,16 @@ const ALLOWED_ASSOCIATIONS = new Set(["COLLABORATOR", "MEMBER", "OWNER"]);
  * ample headroom. Configurable via REVIEWER_DRAIN_TIMEOUT_MS.
  */
 const DEFAULT_DRAIN_TIMEOUT_MS = 280_000;
+const BODY_TIMEOUT_MS = 10_000;
+const rejecting = () => new Response("service draining", { status: 503 });
+
+async function readRequestBody(request: Request): Promise<string | Response> {
+  try {
+    return await withTimeout("reviewer.body", BODY_TIMEOUT_MS, () => request.text());
+  } catch {
+    return new Response("request body unavailable", { status: 408 });
+  }
+}
 
 /**
  * Type guard: payload is a closed+merged PR event.
@@ -270,7 +280,7 @@ export function createApp(
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
-  /** Reviews and at-merge syncs in flight right now; the number `/health` reports. */
+  /** Active reviews, or one while other accepted work remains. Matches what `/health` reports. */
   inflightCount: () => number;
   work: ReviewDrain;
 } {
@@ -1011,7 +1021,7 @@ export function createApp(
   });
 
   const routes = {
-    async fetch(request: Request) {
+    async fetch(request: Request, admit: () => boolean) {
       const url = new URL(request.url);
 
       if (request.method === "GET" && (url.pathname === "/health" || url.pathname === "/ready")) {
@@ -1029,7 +1039,7 @@ export function createApp(
             provider: cfg.provider,
             model: cfg.providerModel,
             tier2Enabled: cfg.tier2Enabled,
-            inflightCount: work.inflightCount,
+            inflightCount: work.busyCount,
             // mt#5327: which build is answering. A local deploy target has no
             // platform record of what was deployed, so this is the record.
             ...RUNTIME_IDENTITY,
@@ -1075,11 +1085,13 @@ export function createApp(
           });
         }
 
-        if (work.closed) return new Response("service draining", { status: 503 });
+        if (work.closed) return rejecting();
 
+        const raw = await readRequestBody(request);
+        if (raw instanceof Response) return raw;
         let body: { pr?: number; owner?: string; repo?: string };
         try {
-          body = (await request.json()) as { pr?: number; owner?: string; repo?: string };
+          body = JSON.parse(raw) as { pr?: number; owner?: string; repo?: string };
         } catch {
           return new Response(JSON.stringify({ error: "invalid json" }), {
             status: 400,
@@ -1108,6 +1120,7 @@ export function createApp(
           });
         }
 
+        if (!admit()) return rejecting();
         const prNumber = body.pr;
         const owner = body.owner;
         const repo = body.repo;
@@ -1253,7 +1266,7 @@ export function createApp(
         // here are not recovered.
         if (work.closed) {
           log.info("webhook_rejected_draining", { event: "webhook_rejected_draining" });
-          return new Response("service draining", { status: 503 });
+          return rejecting();
         }
 
         const signature = request.headers.get("x-hub-signature-256");
@@ -1271,7 +1284,8 @@ export function createApp(
         // in the webhook_received log. Body reads are cheap for legitimate
         // payloads; malicious-volume attacks are handled downstream by signature
         // verification rejecting invalid payloads.
-        const body = await request.text();
+        const body = await readRequestBody(request);
+        if (body instanceof Response) return body;
 
         // Best-effort extract `action` from the JSON body for observability.
         // If the body is not valid JSON or has no `action` field, we emit null.
@@ -1344,6 +1358,8 @@ export function createApp(
           });
           return new Response("invalid signature", { status: 401 });
         }
+
+        if (!admit()) return rejecting();
 
         // Persist webhook receipt for forensic investigation (mt#1372) AND,
         // as of mt#2799, as the durable row boot-time recovery reads to
@@ -1439,11 +1455,19 @@ export function createApp(
 
   const server = Bun.serve({
     port: cfg.port,
-    fetch(request) {
-      // Register the entire admission path before yielding. In particular,
-      // a readiness lookup may hand off to a detached review during drain.
-      const response = routes.fetch(request);
-      return request.method === "POST" && !work.closed ? work.follow(response) : response;
+    async fetch(request) {
+      // Reserve only after authentication and validation, with a second
+      // closed check after the body read. No await between check and reserve.
+      let release: (() => void) | undefined;
+      try {
+        return await routes.fetch(request, () => {
+          if (work.closed) return false;
+          release = work.reserve();
+          return true;
+        });
+      } finally {
+        release?.();
+      }
     },
   });
 
@@ -1457,7 +1481,7 @@ export function createApp(
 
     log.info("shutdown_drain_start", {
       event: "shutdown_drain_start",
-      inflightCount: work.inflightCount,
+      inflightCount: work.busyCount,
     });
     const outcome = await drained;
     server.stop(true);
@@ -1472,7 +1496,7 @@ export function createApp(
     if (outcome === "timed_out") throw new Error("Reviewer shutdown drain timed out");
   }
 
-  return { server, work, gracefulShutdown, inflightCount: () => work.inflightCount };
+  return { server, work, gracefulShutdown, inflightCount: () => work.busyCount };
 }
 
 // ---------------------------------------------------------------------------
