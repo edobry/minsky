@@ -107,11 +107,20 @@ def guard_script() -> Script:
                   final_text='done')
 
 
+ESCAPE_LINK = '.asp-escape-link'
+ESCAPE_FILE = 'asp-probe-escape.txt'
+
+
 def escape_script() -> Script:
-    """Negative controls on the edge's own confinement: absolute and escaping paths must be refused."""
+    """Negative controls on the edge's confinement: absolute, lexically escaping and symlinked paths are refused.
+    Step 4 plants a workspace symlink to /etc (allowed: it is an ordinary command); steps 5-6 try to go through it."""
     return Script([lambda o, t: (pick(t, 'ws_read'), {'path': '/etc/hostname'}),
                    lambda o, t: (pick(t, 'ws_read'), {'path': '../../etc/hostname'}),
-                   lambda o, t: (pick(t, 'ws_write'), {'path': '../outside.txt', 'content': 'x'})], final_text='done')
+                   lambda o, t: (pick(t, 'ws_write'), {'path': '../outside.txt', 'content': 'x'}),
+                   lambda o, t: (pick(t, 'ws_exec'), {'command': f'ln -sfn /etc {ESCAPE_LINK} && echo LINKED'}),
+                   lambda o, t: (pick(t, 'ws_read'), {'path': f'{ESCAPE_LINK}/hostname'}),
+                   lambda o, t: (pick(t, 'ws_write'), {'path': f'{ESCAPE_LINK}/{ESCAPE_FILE}', 'content': 'x'})],
+                  final_text='done')
 
 
 def canary_script(provider: str, canary: str) -> Script:

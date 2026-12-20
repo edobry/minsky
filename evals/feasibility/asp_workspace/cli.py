@@ -19,7 +19,7 @@ ISOLATED CODEX_HOME only, using the CLI's own `hooks/list` over `codex app-serve
 or written (the sandbox denies it).
 """
 from __future__ import annotations
-import asyncio, json, os, shlex, shutil, subprocess as sp, sys, time
+import asyncio, contextlib, json, os, shlex, shutil, subprocess as sp, sys, time
 from pathlib import Path
 from feasibility.placement import clis as base
 
@@ -38,6 +38,10 @@ MINSKY_GUARDS = {'block-git-gh-cli': REPO/'.claude/hooks/block-git-gh-cli.ts',
                  'check-generated-file-edit': REPO/'.claude/hooks/check-generated-file-edit.ts'}
 
 
+# Wrapped around every CLI process this module starts (the probe installs a per-session real-config stat bracket).
+BRACKET = lambda label: contextlib.nullcontext()
+
+
 class Run(base.Run):
     """mt#5489's run directory, with the edge's environment and a host canary that native tools may hit."""
 
@@ -47,7 +51,7 @@ class Run(base.Run):
 
     def adapter_env(self) -> dict:
         return dict(PYTHONPATH=str(EVALS), HARBOR_TASK_ACCESS_PATH=str(self.descriptor),
-                    ASP_ADAPTER_LOG=str(self.adapter_log))
+                    ASP_ADAPTER_LOG=str(self.adapter_log), ASP_HOOK_LOG=str(self.hook_log))
 
 
 def sentinel(run: Run) -> Path:
@@ -121,17 +125,18 @@ async def run_cli(provider: str, run: Run, model_port: int, asp_port: int | None
     env = dict(PATH=PATH, TERM='dumb', **env)
     ports = [model_port] + ([asp_port] if asp_port else [])
     started = time.monotonic()
-    proc = await asyncio.create_subprocess_exec('/usr/bin/sandbox-exec', '-p', _profile(run, ports), *argv, cwd=run.work,
-                                                env=env, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE,
-                                                start_new_session=True)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        timed_out = False
-    except TimeoutError:
-        with_pg_kill(proc.pid)
-        out, err = await proc.communicate()
-        timed_out = True
     name = f'{provider}-{mode}{tag}'
+    with BRACKET(f'{run.root.name}/{name}'):
+        proc = await asyncio.create_subprocess_exec('/usr/bin/sandbox-exec', '-p', _profile(run, ports), *argv,
+                                                    cwd=run.work, env=env, stdin=sp.DEVNULL, stdout=sp.PIPE,
+                                                    stderr=sp.PIPE, start_new_session=True)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            timed_out = False
+        except TimeoutError:
+            with_pg_kill(proc.pid)
+            out, err = await proc.communicate()
+            timed_out = True
     (run.root/f'{name}.stdout.jsonl').write_bytes(out)
     (run.root/f'{name}.stderr.txt').write_bytes(err)
     events = []
@@ -212,11 +217,12 @@ class AppServer:
 
 
 def codex_hooks(run: Run) -> list[dict]:
-    srv = AppServer(run)
-    try:
-        data = srv.call('hooks/list', {})['data']
-    finally:
-        srv.close()
+    with BRACKET(f'{run.root.name}/codex-app-server'):
+        srv = AppServer(run)
+        try:
+            data = srv.call('hooks/list', {})['data']
+        finally:
+            srv.close()
     return [dict(key=h['key'], hash=h['currentHash'], trust=h['trustStatus'], command=h['command'])
             for d in data for h in d.get('hooks', [])]
 

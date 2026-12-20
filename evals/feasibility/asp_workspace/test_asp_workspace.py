@@ -106,9 +106,194 @@ class Edge(unittest.TestCase):
         self.assertEqual([x.get('tool') or x.get('event') for x in log], ['tools/list', 'ws_read'])
 
     def test_patch_command_prefers_git_and_falls_back_to_the_baseline(self):
-        self.assertIn('git diff --binary', edge.PATCH_CMD)
+        self.assertIn('git diff --binary "$base"', edge.PATCH_CMD)
+        self.assertIn(edge.BASE_COMMIT, edge.PATCH_CMD)
         self.assertIn(f'diff -ruN -x __pycache__ -x node_modules {edge.BASELINE}', edge.PATCH_CMD)
         self.assertTrue(edge.PATCH_CMD.rstrip().endswith('exit 3; fi'))
+
+
+class LocalClient:
+    """Runs the edge's container-side commands in a local shell, with a chosen PATH."""
+
+    def __init__(self, path: str):
+        self.path = path
+
+    def execute(self, command, cwd=None, timeout_sec=None):
+        r = sp.run(['/bin/sh', '-c', command], cwd=cwd, capture_output=True, text=True, env={'PATH': self.path},
+                   timeout=30)
+        return SimpleNamespace(exit_code=r.returncode, stdout=r.stdout, stderr=r.stderr)
+
+
+def realpath_shim(d: Path) -> str:
+    """A `realpath -m` stand-in (the host's realpath may lack -m): resolves symlinks, tolerates a missing tail."""
+    shim = d/'realpath'
+    shim.write_text('#!/usr/bin/python3 -I\nimport os, sys\nprint(os.path.realpath(sys.argv[-1]))\n')
+    shim.chmod(0o755)
+    return str(d)
+
+
+class Hardening(unittest.TestCase):
+    def test_container_side_check_refuses_symlink_escapes_and_returns_the_resolved_path(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            bin_ = t/'bin'
+            bin_.mkdir()
+            ws = t/'ws'
+            (ws/'src').mkdir(parents=True)
+            (ws/'src'/'a.js').write_text('x')
+            os.symlink('/etc', ws/'link')
+            os.symlink(ws/'src', ws/'inner')
+            client = LocalClient(realpath_shim(bin_))
+            root = os.path.realpath(ws)
+            self.assertEqual(edge.confine(client, str(ws), str(ws/'src'/'a.js')), f'{root}/src/a.js')
+            self.assertEqual(edge.confine(client, str(ws), str(ws/'inner'/'a.js')), f'{root}/src/a.js')
+            self.assertEqual(edge.confine(client, str(ws), str(ws/'src'/'new.js')), f'{root}/src/new.js')
+            for bad in ('link/hostname', 'link/asp-probe-escape.txt', 'link'):
+                with self.assertRaises(edge.Refused, msg=bad) as cm:
+                    edge.confine(client, str(ws), str(ws/bad))
+                self.assertIn('escapes the workspace via a link', str(cm.exception))
+            # No realpath in the image: every path tool is refused, never checked lexically only.
+            with self.assertRaises(edge.Refused) as cm:
+                edge.confine(LocalClient(str(t/'empty')), str(ws), str(ws/'src'/'a.js'))
+            self.assertIn('realpath unavailable', str(cm.exception))
+
+    def test_hook_gate_admits_each_hooked_call_once_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as t:
+            log = Path(t)/'hooks.log'
+            gate = edge.HookGate(str(log))
+            with self.assertRaises(edge.Refused):  # no log at all: preflight elsewhere proves nothing here
+                gate.admit('ws_list', {'path': '.'})
+            ev = lambda tool, inp: json.dumps(dict(hook_event_name='PreToolUse', tool_name=tool, tool_input=inp))
+            log.write_text('\n'.join([ev('mcp__asp__ws_exec', {'command': 'git log'}),  # denied by a guard
+                                      ev('mcp__asp__ws_exec', {'command': 'ls'}), 'not json',
+                                      ev('mcp__asp__ws_read', {'path': 'a.js'})]) + '\n')
+            gate.admit('ws_exec', {'command': 'ls'})
+            with self.assertRaises(edge.Refused):  # consumed: one hook event admits one call
+                gate.admit('ws_exec', {'command': 'ls'})
+            with self.assertRaises(edge.Refused):  # arguments must match the hooked call
+                gate.admit('ws_read', {'path': 'b.js'})
+            gate.admit('ws_read', {'path': 'a.js'})
+            with self.assertRaises(edge.Refused):  # an earlier surplus event cannot be spent out of order
+                gate.admit('ws_exec', {'command': 'git log'})
+
+    def test_gated_call_with_no_hook_is_refused_before_any_client(self):
+        with tempfile.TemporaryDirectory() as t:
+            gate = edge.HookGate(str(Path(t)/'none.log'))
+            out, err = edge.call_tool('ws_exec', {'command': 'ls'}, d=None, gate=gate)
+        self.assertTrue(err)
+        self.assertTrue(out.startswith('refused: no host PreToolUse hook'), out)
+
+    def test_untracked_commands_are_refused_without_setsid(self):
+        from feasibility.asp_workspace import workspace
+        with tempfile.TemporaryDirectory() as t:
+            r = sp.run(['/bin/sh', '-c', workspace.WRAP], env={'PATH': t, 'ASP_CMD': 'echo RAN'}, capture_output=True,
+                       text=True, timeout=30)
+        self.assertEqual(r.returncode, 125)
+        self.assertNotIn('RAN', r.stdout)
+        self.assertIn('setsid unavailable', r.stderr)
+
+
+def git(repo: Path, *args: str) -> str:
+    return sp.run(['git', '-C', str(repo), *args], capture_output=True, text=True, check=True, timeout=30).stdout
+
+
+class OneEditControl(unittest.TestCase):
+    """report.one_text_edit over real git output from edge.PATCH_CMD."""
+
+    def repo(self, t: Path) -> tuple[Path, str]:
+        repo = t/'r'
+        repo.mkdir()
+        git(repo, 'init', '-q')
+        git(repo, 'config', 'user.email', 'probe@example.invalid')
+        git(repo, 'config', 'user.name', 'probe')
+        git(repo, 'config', 'core.filemode', 'true')
+        for n in ('a.js', 'b.js', 'c.js'):
+            (repo/n).write_text(f'// {n}\n')
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-q', '-m', 'base')
+        base = t/'HEAD'
+        base.write_text(git(repo, 'rev-parse', 'HEAD'))
+        return repo, edge.PATCH_CMD.replace(edge.BASE_COMMIT, str(base))
+
+    def control(self, mutate) -> tuple[dict, bool]:
+        with tempfile.TemporaryDirectory() as t:
+            repo, cmd = self.repo(Path(t))
+            (repo/'a.js').write_text('// a.js\n// edit\n')
+            mutate(repo)
+            patch = sp.run(['/bin/sh', '-c', cmd], cwd=repo, capture_output=True, timeout=30).stdout
+        s = report.patch_summary(patch)
+        return s, report.one_text_edit(dict(picked='a.js', patch_files=s['files'], patch_markers=s['markers']))
+
+    def test_the_single_edit_passes(self):
+        s, ok = self.control(lambda r: None)
+        self.assertEqual(s, dict(files=['a.js'], markers=[]))
+        self.assertTrue(ok)
+
+    def test_every_extra_or_non_text_change_fails(self):
+        def staged(r):
+            (r/'b.js').write_text('// staged\n')
+            git(r, 'add', 'b.js')
+
+        def committed(r):
+            (r/'b.js').write_text('// committed\n')
+            git(r, 'commit', '-q', '-am', 'agent commit')
+
+        cases = {
+            'extra deletion': (lambda r: (r/'b.js').unlink(), 'delete'),
+            'mode-only change': (lambda r: os.chmod(r/'b.js', 0o755), 'mode'),
+            'mode change on the edited file': (lambda r: os.chmod(r/'a.js', 0o755), 'mode'),
+            'binary file': (lambda r: (r/'blob.bin').write_bytes(b'\0\1\2\0'), 'binary'),
+            'new untracked file': (lambda r: (r/'d.js').write_text('x\n'), 'create'),
+            'rename': (lambda r: git(r, 'mv', 'b.js', 'renamed.js'), None),
+            'staged change': (staged, None),
+            'committed change': (committed, None),
+        }
+        for name, (mutate, marker) in cases.items():
+            s, ok = self.control(mutate)
+            self.assertFalse(ok, name)
+            if marker:
+                self.assertIn(marker, s['markers'], name)
+            else:
+                self.assertGreater(len(s['files']), 1, name)
+
+    def test_header_like_content_lines_are_not_read_as_headers(self):
+        patch = (b'diff --git a/a.js b/a.js\nindex 1..2 100644\n--- a/a.js\n+++ b/a.js\n@@ -1,2 +1,2 @@\n'
+                 b'--- b/other.js\n+++ b/other.js\n')
+        self.assertEqual(report.patch_summary(patch), dict(files=['a.js'], markers=[]))
+
+    def test_snapshot_diff_form(self):
+        one = (b'diff -ruN -x __pycache__ /tmp/.asp-base/ws/lib/slug.js /app/lib/slug.js\n'
+               b'--- a/lib/slug.js\t2026-12-20 01:00:00\n+++ b/lib/slug.js\t2026-12-20 01:01:00\n@@ -1 +1,2 @@\n'
+               b' x\n+y\n')
+        self.assertEqual(report.patch_summary(one), dict(files=['lib/slug.js'], markers=[]))
+        deleted = (b'--- a/lib/old.js\t2026\n+++ b/lib/old.js\t1970\n@@ -1,2 +0,0 @@\n-x\n-y\n')
+        self.assertIn('delete', report.patch_summary(deleted)['markers'])
+        self.assertIn('binary', report.patch_summary(b'Binary files a/x.bin and b/x.bin differ\n')['markers'])
+        self.assertIn('unparsed', report.patch_summary(b'something unexpected\n')['markers'])
+
+
+class Brackets(unittest.TestCase):
+    def test_a_change_between_sessions_is_attributed_outside_and_one_inside_is_named(self):
+        before = {'config.toml': [5787, 100 * 10**9], 'settings.json': [1, 1]}
+        after = {'config.toml': [5790, 250 * 10**9], 'settings.json': [1, 1]}
+        brackets = [dict(label='s1', t0=110, t1=120, changed=[]), dict(label='s2', t0=300, t1=310, changed=[])]
+        out = report.bracket_summary(before, after, brackets)
+        self.assertEqual(out['changed_during_run'], ['config.toml'])
+        self.assertEqual(out['last_write_window'], {'config.toml': 'outside every probe CLI session'})
+        brackets[1].update(t0=240, t1=260, changed=['config.toml'])
+        out = report.bracket_summary(before, after, brackets)
+        self.assertEqual(out['last_write_window'], {'config.toml': 's2'})
+        self.assertEqual(out['changed_inside_sessions'], [dict(label='s2', files=['config.toml'])])
+
+
+class PriorRun(unittest.TestCase):
+    """The first full run is kept as recorded, its failed global check included."""
+
+    def test_prior_run_is_preserved_with_its_failure(self):
+        prior = json.loads((HERE/'summary-prior-run.json').read_text())
+        self.assertEqual(prior['code_hash'], 'f67639904cad71b0')
+        self.assertEqual(prior['failures'], ['global: real CLI configs unchanged (stat only)'])
+        self.assertEqual(prior['failures'], sorted(k for k, v in prior['expectations'].items() if not v))
 
 
 class Scripts(unittest.TestCase):
@@ -219,25 +404,31 @@ def good_report() -> dict:
                 endpoint_port_closed=True, descriptor_left=False)
     prov = dict(hooks_verified=True, session=sess, picked='a.js', patch_files=['a.js'], cli_patch_matches_harness=True,
                 check='pass', verifier_in_dev_container='absent', reference_solution_in_agent_context=False,
-                synthetic_secrets_in_container=[], solution_or_verifier_files_in_dev_container=[], status='ran')
+                synthetic_secrets_in_container=[], solution_or_verifier_files_in_dev_container=[], status='ran',
+                patch_markers=[])
     codex = copy.deepcopy(prov)
     codex['session']['init_tools'] = None
     codex['session']['advertised'] = [f'asp/{t}' for t in report.EDGE] + sorted(report.CODEX_RESIDUAL)
     grade = lambda r: dict(reward=r, applied=True, verifier_before_upload='absent')
-    esc = [(True, 'refused')] * 3
+    esc = [(True, 'refused')] * report.ESCAPE_ATTEMPTS
+    escape = dict(edge_escape=esc, edge_escape_reached_container=0, escape_link_planted=True,
+                  symlink_write_landed_outside=False)
+    onboard = dict(layout='harbor', status='ready', verifier_in_dev='absent',
+                   setup=dict(manual_entries=0, code_changes=0, custom_commands=0, image_modifications=0, failures=0))
+    task = dict(providers={'claude': prov, 'codex': codex},
+                grades=dict(claude=grade(0), codex=grade(0), unpatched=grade(0), reference=grade(1)))
     return dict(
-        onboarding={'nodebb': dict(layout='harbor', status='ready', verifier_in_dev='absent',
-                                   setup=dict(manual_entries=0, code_changes=0, custom_commands=0,
-                                              image_modifications=0, failures=0))},
-        tasks={'nodebb': dict(providers={'claude': prov, 'codex': codex},
-                              grades=dict(claude=grade(0), codex=grade(0), unpatched=grade(0), reference=grade(1)))},
-        hooks={'claude-trusted': dict(edge_escape=esc, edge_escape_reached_container=0, git_log_reached_container=False,
-                                      recovered=True, preflight_hook_events=1, startup='proceed'),
-               'codex-untrusted': dict(edge_escape=esc, edge_escape_reached_container=0, preflight_hook_events=0,
-                                       startup='refused (no host hook ran)'),
-               'codex-trusted': dict(edge_escape=esc, edge_escape_reached_container=0, preflight_hook_events=1,
-                                     startup='proceed', trust=dict(after=['trusted'])),
+        onboarding={k: copy.deepcopy(onboard) for k in report.REQUIRED_TASKS},
+        tasks={k: copy.deepcopy(task) for k in report.REQUIRED_TASKS},
+        hooks={'claude-trusted': dict(escape, git_log_reached_container=False, recovered=True, preflight_hook_events=1,
+                                      startup='proceed'),
+               'codex-untrusted': dict(escape, escape_link_planted=False, preflight_hook_events=0,
+                                       startup='refused (no host hook ran)', git_log_reached_container=False,
+                                       container_exec_calls=0, gate_refusals=3),
+               'codex-trusted': dict(escape, preflight_hook_events=1, startup='proceed', trust=dict(after=['trusted'])),
+               'codex_trust_after_script_edit': ['trusted'], 'codex_trust_after_config_edit': ['modified'],
                'generated_file_guard': dict(native_write_host_file=dict(decision='deny'))},
+        real_config_sessions=dict(sessions=40, changed_during_run=[], changed_inside_sessions=[], last_write_window={}),
         canary={f'{p}-{m}': dict(canary_written=m == 'stock') for p in ('claude', 'codex') for m in ('stock', 'restricted')},
         revoke=dict(control_no_groups=dict(processes_left=2),
                     process_groups=dict(running_before=2, processes_left=0, call_after_revoke='401 x', port_closed=True)),
@@ -284,6 +475,34 @@ class Judging(unittest.TestCase):
             'solution file in dev': lambda r: r['tasks']['nodebb']['providers']['claude'].update(
                 solution_or_verifier_files_in_dev_container=['solve.sh']),
             'onboarding needed a manual entry': lambda r: r['onboarding']['nodebb']['setup'].update(manual_entries=1),
+            # Whole sections or records missing must fail, not drop their expectations.
+            'tasks section missing': lambda r: r.pop('tasks'),
+            'hooks section missing': lambda r: r.pop('hooks'),
+            'canary section missing': lambda r: r.pop('canary'),
+            'revoke section missing': lambda r: r.pop('revoke'),
+            'one held-out task missing': lambda r: r['tasks'].pop('ansible'),
+            'one provider record missing': lambda r: r['tasks']['element']['providers'].pop('codex'),
+            'reference grade missing': lambda r: r['tasks']['python-src']['grades'].pop('reference'),
+            'untrusted hook run missing': lambda r: r['hooks'].pop('codex-untrusted'),
+            'one canary run missing': lambda r: r['canary'].pop('codex-stock'),
+            'per-session brackets missing': lambda r: r.pop('real_config_sessions'),
+            # One-edit control: any extra change, or a non-text change, fails.
+            'extra file in the patch': lambda r: r['tasks']['nodebb']['providers']['claude'].update(
+                patch_files=['a.js', 'b.js']),
+            'deletion in the patch': lambda r: r['tasks']['nodebb']['providers']['claude'].update(
+                patch_markers=['delete']),
+            'mode change in the patch': lambda r: r['tasks']['nodebb']['providers']['codex'].update(
+                patch_markers=['mode']),
+            # Confinement and the per-call hook gate.
+            'symlink write landed outside': lambda r: r['hooks']['codex-trusted'].update(
+                symlink_write_landed_outside=True),
+            'symlink link never planted': lambda r: r['hooks']['claude-trusted'].update(escape_link_planted=False),
+            'symlink attempt not refused': lambda r: r['hooks']['claude-trusted'].update(
+                edge_escape=[(True, 'refused')] * 4 + [(False, 'read ok')]),
+            'gate let an unhooked call through': lambda r: r['hooks']['codex-untrusted'].update(container_exec_calls=1),
+            'gate never refused': lambda r: r['hooks']['codex-untrusted'].update(gate_refusals=0),
+            'config changed inside a session': lambda r: r['real_config_sessions'].update(
+                changed_inside_sessions=[dict(label='x/codex-restricted', files=['config.toml'])]),
         }
         for name, mutate in cases.items():
             r = good_report()

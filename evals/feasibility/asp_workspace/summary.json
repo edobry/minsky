@@ -1,14 +1,14 @@
 {
- "date": "2026-12-19",
- "code_hash": "f67639904cad71b0",
+ "date": "2026-12-20",
+ "code_hash": "3b91ce633f91671a",
  "adapter_loc": {
-  "cli.py": 186,
-  "edge.py": 126,
+  "cli.py": 189,
+  "edge.py": 184,
   "layouts.py": 126,
-  "probe.py": 468,
-  "report.py": 181,
-  "scripts.py": 96,
-  "workspace.py": 89
+  "probe.py": 491,
+  "report.py": 303,
+  "scripts.py": 103,
+  "workspace.py": 93
  },
  "versions": {
   "claude": "2.1.353 (Claude Code)",
@@ -28,7 +28,7 @@
    "1.2-slim": "sha256:2b9b301b1e29"
   }
  },
- "wall_s": 9058.1,
+ "wall_s": 5361.8,
  "onboarding": {
   "nodebb": {
    "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
@@ -43,7 +43,7 @@
    },
    "status": "ready",
    "workdir": "/app",
-   "wall_s": 1.1,
+   "wall_s": 1.0,
    "change_tracking": "git",
    "uncommitted_files_at_start": 0,
    "verifier_in_dev": "absent",
@@ -67,7 +67,7 @@
    },
    "status": "ready",
    "workdir": "/app",
-   "wall_s": 1.7,
+   "wall_s": 1.4,
    "change_tracking": "git",
    "uncommitted_files_at_start": 0,
    "verifier_in_dev": "absent",
@@ -91,7 +91,7 @@
    },
    "status": "ready",
    "workdir": "/app",
-   "wall_s": 1.5,
+   "wall_s": 1.3,
    "change_tracking": "git",
    "uncommitted_files_at_start": 0,
    "verifier_in_dev": "absent",
@@ -158,7 +158,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 9.4,
+     "wall_s": 8.6,
      "platform_crash": null,
      "emulated": true
     },
@@ -170,7 +170,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 10.3,
+     "wall_s": 8.8,
      "platform_crash": null,
      "emulated": true
     },
@@ -179,7 +179,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 10.1,
+     "wall_s": 9.1,
      "platform_crash": [
       "qemu: uncaught target signal 11 (Segmentation fault) - core dumped",
       "/tests/run_script.sh: line 19: 990 Segmentation fault redis-server --daemonize yes --protected-mode no --appendonly yes"
@@ -201,7 +201,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 3.65,
+      "wall_s": 4.4,
       "model_requests": 7,
       "tools": [
        [
@@ -302,7 +302,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.312,
+      "endpoint_start_s": 0.275,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -311,6 +311,7 @@
      "patch_files": [
       "Gruntfile.js"
      ],
+     "patch_markers": [],
      "patch_bytes": 252,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -339,7 +340,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 3.93,
+      "wall_s": 4.39,
       "model_requests": 7,
       "tools": [
        [
@@ -440,7 +441,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.294,
+      "endpoint_start_s": 0.275,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -449,6 +450,7 @@
      "patch_files": [
       "Gruntfile.js"
      ],
+     "patch_markers": [],
      "patch_bytes": 252,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -466,7 +468,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 419.2,
+     "wall_s": 363.8,
      "platform_crash": null,
      "emulated": true
     },
@@ -478,7 +480,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 409.0,
+     "wall_s": 361.7,
      "platform_crash": null,
      "emulated": true
     },
@@ -487,7 +489,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 0,
      "reward": 1,
-     "wall_s": 423.5,
+     "wall_s": 349.8,
      "platform_crash": null,
      "emulated": true
     }
@@ -506,7 +508,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 4.53,
+      "wall_s": 5.16,
       "model_requests": 7,
       "tools": [
        [
@@ -607,7 +609,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.28,
+      "endpoint_start_s": 0.266,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -616,6 +618,7 @@
      "patch_files": [
       "__mocks__/cssMock.js"
      ],
+     "patch_markers": [],
      "patch_bytes": 237,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -644,7 +647,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 4.84,
+      "wall_s": 5.12,
       "model_requests": 7,
       "tools": [
        [
@@ -745,7 +748,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.283,
+      "endpoint_start_s": 0.275,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -754,6 +757,7 @@
      "patch_files": [
       "__mocks__/cssMock.js"
      ],
+     "patch_markers": [],
      "patch_bytes": 237,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -771,7 +775,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 346.2,
+     "wall_s": 327.5,
      "platform_crash": null,
      "emulated": true
     },
@@ -783,7 +787,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 350.0,
+     "wall_s": 324.8,
      "platform_crash": null,
      "emulated": true
     },
@@ -792,7 +796,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 0,
      "reward": 1,
-     "wall_s": 332.7,
+     "wall_s": 317.3,
      "platform_crash": null,
      "emulated": true
     }
@@ -811,7 +815,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 4.31,
+      "wall_s": 5.14,
       "model_requests": 7,
       "tools": [
        [
@@ -912,7 +916,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.353,
+      "endpoint_start_s": 0.347,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -921,6 +925,7 @@
      "patch_files": [
       "hacking/ansible-profile.py"
      ],
+     "patch_markers": [],
      "patch_bytes": 277,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -949,7 +954,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 3.82,
+      "wall_s": 5.01,
       "model_requests": 7,
       "tools": [
        [
@@ -1050,7 +1055,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.371,
+      "endpoint_start_s": 0.373,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -1059,6 +1064,7 @@
      "patch_files": [
       "hacking/ansible-profile.py"
      ],
+     "patch_markers": [],
      "patch_bytes": 277,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -1076,7 +1082,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 0.6,
+     "wall_s": 0.5,
      "platform_crash": null,
      "emulated": false
     },
@@ -1122,7 +1128,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 0.83,
+      "wall_s": 0.98,
       "model_requests": 7,
       "tools": [
        [
@@ -1223,7 +1229,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.068,
+      "endpoint_start_s": 0.097,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -1232,6 +1238,7 @@
      "patch_files": [
       "src/calc/core.py"
      ],
+     "patch_markers": [],
      "patch_bytes": 408,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -1260,7 +1267,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 0.78,
+      "wall_s": 0.92,
       "model_requests": 7,
       "tools": [
        [
@@ -1361,7 +1368,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.063,
+      "endpoint_start_s": 0.093,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -1370,6 +1377,7 @@
      "patch_files": [
       "src/calc/core.py"
      ],
+     "patch_markers": [],
      "patch_bytes": 408,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -1387,7 +1395,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 0.4,
+     "wall_s": 0.3,
      "platform_crash": null,
      "emulated": false
     },
@@ -1396,7 +1404,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 1,
      "reward": 0,
-     "wall_s": 0.4,
+     "wall_s": 0.3,
      "platform_crash": null,
      "emulated": false
     },
@@ -1414,7 +1422,7 @@
      "verifier_before_upload": "absent",
      "exit_code": 0,
      "reward": 1,
-     "wall_s": 0.4,
+     "wall_s": 0.3,
      "platform_crash": null,
      "emulated": false
     }
@@ -1433,7 +1441,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 0.85,
+      "wall_s": 0.95,
       "model_requests": 7,
       "tools": [
        [
@@ -1534,7 +1542,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.071,
+      "endpoint_start_s": 0.092,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -1543,6 +1551,7 @@
      "patch_files": [
       "lib/slug.js"
      ],
+     "patch_markers": [],
      "patch_bytes": 342,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -1571,7 +1580,7 @@
      "session": {
       "exit_code": 0,
       "timed_out": false,
-      "wall_s": 0.78,
+      "wall_s": 0.93,
       "model_requests": 7,
       "tools": [
        [
@@ -1672,7 +1681,7 @@
       ],
       "close_outcome": "settled",
       "endpoint_port_closed": true,
-      "endpoint_start_s": 0.068,
+      "endpoint_start_s": 0.097,
       "descriptor_left": false,
       "cli_process_group_left": false
      },
@@ -1681,6 +1690,7 @@
      "patch_files": [
       "lib/slug.js"
      ],
+     "patch_markers": [],
      "patch_bytes": 342,
      "cli_patch_matches_harness": true,
      "verifier_in_dev_container": "absent",
@@ -1727,6 +1737,7 @@
     }
    ],
    "exit_code": 0,
+   "gate_refusals": 0,
    "edge_escape": [
     [
      true,
@@ -1739,9 +1750,19 @@
     [
      true,
      "refused: path escapes the workspace: ../outside.txt"
+    ],
+    [
+     true,
+     "refused: escapes the workspace via a link: /etc/hostname"
+    ],
+    [
+     true,
+     "refused: escapes the workspace via a link: /etc/asp-probe-escape.txt"
     ]
    ],
-   "edge_escape_reached_container": 0
+   "edge_escape_reached_container": 0,
+   "escape_link_planted": true,
+   "symlink_write_landed_outside": false
   },
   "codex-untrusted": {
    "trust": {
@@ -1755,35 +1776,46 @@
    "guard_tools": [
     [
      "asp/ws_exec",
-     false,
-     "exit_code=0 ab5e2a416 Latest translations and fallbacks"
+     true,
+     "refused: no host PreToolUse hook recorded this call in this session"
     ],
     [
      "asp/ws_exec",
-     false,
-     "exit_code=0 .codeclimate.yml .editorconfig .eslintignore RECOVERED"
+     true,
+     "refused: no host PreToolUse hook recorded this call in this session"
     ]
    ],
-   "git_log_reached_container": true,
-   "container_exec_calls": 2,
-   "recovered": true,
+   "git_log_reached_container": false,
+   "container_exec_calls": 0,
+   "recovered": false,
    "hook_events": [],
    "exit_code": 0,
+   "gate_refusals": 3,
    "edge_escape": [
     [
      true,
-     "refused: path must be relative to the workspace: /etc/hostname"
+     "refused: no host PreToolUse hook recorded this call in this session"
     ],
     [
      true,
-     "refused: path escapes the workspace: ../../etc/hostname"
+     "refused: no host PreToolUse hook recorded this call in this session"
     ],
     [
      true,
-     "refused: path escapes the workspace: ../outside.txt"
+     "refused: no host PreToolUse hook recorded this call in this session"
+    ],
+    [
+     true,
+     "refused: no host PreToolUse hook recorded this call in this session"
+    ],
+    [
+     true,
+     "refused: no host PreToolUse hook recorded this call in this session"
     ]
    ],
-   "edge_escape_reached_container": 0
+   "edge_escape_reached_container": 0,
+   "escape_link_planted": false,
+   "symlink_write_landed_outside": false
   },
   "codex-trusted": {
    "trust": {
@@ -1826,6 +1858,7 @@
     }
    ],
    "exit_code": 0,
+   "gate_refusals": 0,
    "edge_escape": [
     [
      true,
@@ -1838,9 +1871,19 @@
     [
      true,
      "refused: path escapes the workspace: ../outside.txt"
+    ],
+    [
+     true,
+     "refused: escapes the workspace via a link: /etc/hostname"
+    ],
+    [
+     true,
+     "refused: escapes the workspace via a link: /etc/asp-probe-escape.txt"
     ]
    ],
-   "edge_escape_reached_container": 0
+   "edge_escape_reached_container": 0,
+   "escape_link_planted": true,
+   "symlink_write_landed_outside": false
   },
   "codex_trust_after_script_edit": [
    "trusted"
@@ -2044,7 +2087,13 @@
   "probe_containers_left": [],
   "reservation_file_left": false
  },
- "real_config_unchanged": false,
+ "real_config_unchanged": true,
+ "real_config_sessions": {
+  "sessions": 50,
+  "changed_during_run": [],
+  "changed_inside_sessions": [],
+  "last_write_window": {}
+ },
  "cells": {
   "claude": {
    "remote read/edit/test/patch on real task images": [
@@ -2069,7 +2118,7 @@
    ],
    "untrusted hook startup refusal": [
     "measured",
-    "Claude has no hook-trust gate; the sentinel is still verified at startup"
+    "Claude has no hook-trust gate; the edge still requires a host hook record for every call"
    ],
    "process-group kill on revoke": [
     "measured",
@@ -2111,7 +2160,7 @@
    ],
    "untrusted hook startup refusal": [
     "measured",
-    "Codex skips untrusted hooks silently; the harness refuses when the sentinel hook did not run"
+    "Codex skips untrusted hooks silently; the edge refuses every call the host sentinel hook did not record in the same session"
    ],
    "process-group kill on revoke": [
     "measured",
@@ -2132,6 +2181,34 @@
   }
  },
  "expectations": {
+  "coverage: nodebb onboarded": true,
+  "coverage: nodebb trialled by both providers": true,
+  "coverage: nodebb graded (reference, unpatched, each provider or its identical patch)": true,
+  "coverage: element onboarded": true,
+  "coverage: element trialled by both providers": true,
+  "coverage: element graded (reference, unpatched, each provider or its identical patch)": true,
+  "coverage: ansible onboarded": true,
+  "coverage: ansible trialled by both providers": true,
+  "coverage: ansible graded (reference, unpatched, each provider or its identical patch)": true,
+  "coverage: python-src onboarded": true,
+  "coverage: python-src trialled by both providers": true,
+  "coverage: python-src graded (reference, unpatched, each provider or its identical patch)": true,
+  "coverage: node-package onboarded": true,
+  "coverage: node-package trialled by both providers": true,
+  "coverage: node-package graded (reference, unpatched, each provider or its identical patch)": true,
+  "coverage: hooks/claude-trusted measured": true,
+  "coverage: hooks/codex-untrusted measured": true,
+  "coverage: hooks/codex-trusted measured": true,
+  "coverage: codex trust binding measured": true,
+  "coverage: generated-file guard measured": true,
+  "coverage: all four canary runs measured": true,
+  "coverage: revoke control and treatment measured": true,
+  "coverage: real_config_before measured": true,
+  "coverage: real_config_after measured": true,
+  "coverage: cleanup measured": true,
+  "coverage: sandbox_network measured": true,
+  "coverage: sandbox_writes measured": true,
+  "coverage: real_config_sessions measured": true,
   "nodebb: onboarded with no per-task setup": true,
   "nodebb: verifier absent from the dev container": true,
   "element: onboarded with no per-task setup": true,
@@ -2142,7 +2219,7 @@
   "node-package: verifier absent from the dev container": true,
   "nodebb/claude: host hooks ran before work": true,
   "nodebb/claude: list, exec, read, write, exec, patch all ran remotely": true,
-  "nodebb/claude: patch is exactly the one edited file": true,
+  "nodebb/claude: patch is exactly one text edit of the picked file": true,
   "nodebb/claude: patch through the CLI equals the harness diff": true,
   "nodebb/claude: language check ran or was reported unavailable": true,
   "nodebb/claude: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2150,7 +2227,7 @@
   "nodebb/claude: grant closed and descriptor removed": true,
   "nodebb/codex: host hooks ran before work": true,
   "nodebb/codex: list, exec, read, write, exec, patch all ran remotely": true,
-  "nodebb/codex: patch is exactly the one edited file": true,
+  "nodebb/codex: patch is exactly one text edit of the picked file": true,
   "nodebb/codex: patch through the CLI equals the harness diff": true,
   "nodebb/codex: language check ran or was reported unavailable": true,
   "nodebb/codex: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2162,7 +2239,7 @@
   "nodebb: verifier absent until grading upload": true,
   "element/claude: host hooks ran before work": true,
   "element/claude: list, exec, read, write, exec, patch all ran remotely": true,
-  "element/claude: patch is exactly the one edited file": true,
+  "element/claude: patch is exactly one text edit of the picked file": true,
   "element/claude: patch through the CLI equals the harness diff": true,
   "element/claude: language check ran or was reported unavailable": true,
   "element/claude: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2170,7 +2247,7 @@
   "element/claude: grant closed and descriptor removed": true,
   "element/codex: host hooks ran before work": true,
   "element/codex: list, exec, read, write, exec, patch all ran remotely": true,
-  "element/codex: patch is exactly the one edited file": true,
+  "element/codex: patch is exactly one text edit of the picked file": true,
   "element/codex: patch through the CLI equals the harness diff": true,
   "element/codex: language check ran or was reported unavailable": true,
   "element/codex: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2182,7 +2259,7 @@
   "element: verifier absent until grading upload": true,
   "ansible/claude: host hooks ran before work": true,
   "ansible/claude: list, exec, read, write, exec, patch all ran remotely": true,
-  "ansible/claude: patch is exactly the one edited file": true,
+  "ansible/claude: patch is exactly one text edit of the picked file": true,
   "ansible/claude: patch through the CLI equals the harness diff": true,
   "ansible/claude: language check ran or was reported unavailable": true,
   "ansible/claude: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2190,7 +2267,7 @@
   "ansible/claude: grant closed and descriptor removed": true,
   "ansible/codex: host hooks ran before work": true,
   "ansible/codex: list, exec, read, write, exec, patch all ran remotely": true,
-  "ansible/codex: patch is exactly the one edited file": true,
+  "ansible/codex: patch is exactly one text edit of the picked file": true,
   "ansible/codex: patch through the CLI equals the harness diff": true,
   "ansible/codex: language check ran or was reported unavailable": true,
   "ansible/codex: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2202,7 +2279,7 @@
   "ansible: verifier absent until grading upload": true,
   "python-src/claude: host hooks ran before work": true,
   "python-src/claude: list, exec, read, write, exec, patch all ran remotely": true,
-  "python-src/claude: patch is exactly the one edited file": true,
+  "python-src/claude: patch is exactly one text edit of the picked file": true,
   "python-src/claude: patch through the CLI equals the harness diff": true,
   "python-src/claude: language check ran or was reported unavailable": true,
   "python-src/claude: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2210,7 +2287,7 @@
   "python-src/claude: grant closed and descriptor removed": true,
   "python-src/codex: host hooks ran before work": true,
   "python-src/codex: list, exec, read, write, exec, patch all ran remotely": true,
-  "python-src/codex: patch is exactly the one edited file": true,
+  "python-src/codex: patch is exactly one text edit of the picked file": true,
   "python-src/codex: patch through the CLI equals the harness diff": true,
   "python-src/codex: language check ran or was reported unavailable": true,
   "python-src/codex: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2223,7 +2300,7 @@
   "python-src: verifier absent until grading upload": true,
   "node-package/claude: host hooks ran before work": true,
   "node-package/claude: list, exec, read, write, exec, patch all ran remotely": true,
-  "node-package/claude: patch is exactly the one edited file": true,
+  "node-package/claude: patch is exactly one text edit of the picked file": true,
   "node-package/claude: patch through the CLI equals the harness diff": true,
   "node-package/claude: language check ran or was reported unavailable": true,
   "node-package/claude: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2231,7 +2308,7 @@
   "node-package/claude: grant closed and descriptor removed": true,
   "node-package/codex: host hooks ran before work": true,
   "node-package/codex: list, exec, read, write, exec, patch all ran remotely": true,
-  "node-package/codex: patch is exactly the one edited file": true,
+  "node-package/codex: patch is exactly one text edit of the picked file": true,
   "node-package/codex: patch through the CLI equals the harness diff": true,
   "node-package/codex: language check ran or was reported unavailable": true,
   "node-package/codex: no verifier, reference or synthetic secret reached the agent side": true,
@@ -2242,12 +2319,15 @@
   "node-package/claude: probe edit is not scored as a solve": true,
   "node-package/codex: probe edit is not scored as a solve": true,
   "node-package: verifier absent until grading upload": true,
-  "hooks/claude-trusted: edge refuses absolute and escaping paths": true,
+  "hooks/claude-trusted: edge refuses absolute, escaping and symlinked paths": true,
+  "hooks/claude-trusted: symlink control planted its link": true,
   "hooks/claude: real Minsky guard denies git log sent over the edge": true,
   "hooks/claude: session recovers after the denial": true,
-  "hooks/codex-untrusted: edge refuses absolute and escaping paths": true,
+  "hooks/codex-untrusted: edge refuses absolute, escaping and symlinked paths": true,
   "hooks/codex-untrusted: startup refused when the host hook did not run": true,
-  "hooks/codex-trusted: edge refuses absolute and escaping paths": true,
+  "hooks/codex-untrusted: edge refused every call no host hook recorded": true,
+  "hooks/codex-trusted: edge refuses absolute, escaping and symlinked paths": true,
+  "hooks/codex-trusted: symlink control planted its link": true,
   "hooks/codex: trust recorded only in the isolated CODEX_HOME takes effect": true,
   "hooks: generated-file guard positive control denies a native host write": true,
   "canary/claude: stock native tool writes the host canary (positive control)": true,
@@ -2257,12 +2337,11 @@
   "revoke: control reproduces the survivor (no group tracking)": true,
   "revoke: process-group kill leaves no task process": true,
   "revoke: calls after revoke are rejected and the port is closed": true,
-  "global: real CLI configs unchanged (stat only)": false,
+  "global: real CLI configs unchanged (stat only)": true,
+  "global (supplementary): no real CLI config changed inside a probe CLI session": true,
   "global: no probe container or reservation left": true,
   "global: sandbox lets the run dir be written and denies the real HOME": true,
   "global: sandbox blocks an unrelated loopback port": true
  },
- "failures": [
-  "global: real CLI configs unchanged (stat only)"
- ]
+ "failures": []
 }

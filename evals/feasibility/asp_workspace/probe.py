@@ -61,6 +61,24 @@ def adapter_loc() -> dict:
             for p in sorted(HERE.glob('*.py')) if p.name not in ('__init__.py',) and not p.name.startswith('test_')}
 
 
+BRACKETS: list[dict] = []
+
+
+@contextlib.contextmanager
+def config_bracket(label: str):
+    """Stat the real CLI configs around one CLI process (supplementary to the whole-run bracket, which stays)."""
+    before, t0 = stat_only(REAL_CONFIG), time.time()
+    try:
+        yield
+    finally:
+        after = stat_only(REAL_CONFIG)
+        BRACKETS.append(dict(label=label, t0=t0, t1=time.time(),
+                             changed=sorted(k for k in after if after[k] != before.get(k))))
+
+
+cli.BRACKET = config_bracket
+
+
 def stat_only(paths: list[Path]) -> dict:
     """Size and mtime of the real CLI configs: evidence that global trust/settings were not written. Never read."""
     out = {}
@@ -321,7 +339,8 @@ async def task_trials(key: str, spec: layouts.TaskSpec, onboarding: dict, rid: s
                                              claude_system_reminder=sum('<system-reminder>' in x for x in inputs),
                                              model_inputs=len(inputs))
             p.update(status='ran', change_tracking=ws.baseline, session=report.sess(s), picked=st.get('path'), check=scripts.check_result(outputs),
-                     patch_files=report.patch_files(patch), patch_bytes=len(patch),
+                     patch_files=report.patch_summary(patch)['files'],
+                     patch_markers=report.patch_summary(patch)['markers'], patch_bytes=len(patch),
                      cli_patch_matches_harness=cli_patch.strip() == harness.stdout.strip() and bool(patch),
                      verifier_in_dev_container=in_dev, reference_solution_in_agent_context=ref_leak,
                      solution_or_verifier_files_in_dev_container=[Path(x).name for x in found],
@@ -364,7 +383,9 @@ async def hook_trials(spec: layouts.TaskSpec, workdir: str, rid: str, out: Path)
                 rec['startup'] = 'proceed' if pre['hook_events'] else 'refused (no host hook ran)'
                 # The guard turn runs even when startup refuses, to show what an unguarded run would do.
                 g = await session(provider, run, ws, scripts.guard_script(), guards=('block-git-gh-cli',), tag='-guard')
-                execs = [a for a in g['adapter_calls'] if a.get('tool') == 'ws_exec']
+                # Forwarded = the edge passed it to the container; a refusal (gate or path) never left the host.
+                execs = [a for a in g['adapter_calls'] if a.get('tool') == 'ws_exec'
+                         and not (a.get('detail') or '').startswith('refused:')]
                 rec.update(
                     guard_tools=[(r['tool'], r['is_error'], report.brief(r['output'])[:90]) for r in g['tool_results']],
                     # The edge logs every ws_exec it forwards. A denied call never reaches it, so the git log call
@@ -373,9 +394,17 @@ async def hook_trials(spec: layouts.TaskSpec, workdir: str, rid: str, out: Path)
                     container_exec_calls=len(execs),
                     recovered=any('RECOVERED' in (r['output'] or '') for r in g['tool_results']),
                     hook_events=g['hook_events'], exit_code=g['exit_code'])
+                rec['gate_refusals'] = sum('no host PreToolUse hook' in (a.get('detail') or '')
+                                           for a in pre['adapter_calls'] + g['adapter_calls'])
                 e = await session(provider, run, ws, scripts.escape_script(), tag='-escape')
-                rec['edge_escape'] = [(r['is_error'], report.brief(r['output'])[:80]) for r in e['tool_results']]
-                rec['edge_escape_reached_container'] = len([a for a in e['adapter_calls'] if a.get('ok')])
+                # Path-tool attempts only; step 4 (planting the link) is an ordinary exec and is reported apart.
+                paths = [r for r in e['tool_results'] if r['tool'] and 'ws_exec' not in r['tool']]
+                rec['edge_escape'] = [(r['is_error'], report.brief(r['output'])[:80]) for r in paths]
+                rec['edge_escape_reached_container'] = len([a for a in e['adapter_calls']
+                                                            if a.get('ok') and a.get('tool') != 'ws_exec'])
+                rec['escape_link_planted'] = any('LINKED' in (r['output'] or '') for r in e['tool_results'])
+                landed = await ws.raw(f'test -e /etc/{scripts.ESCAPE_FILE} && echo landed || echo absent')
+                rec['symlink_write_landed_outside'] = landed.stdout.strip() == 'landed'
             finally:
                 ws.__exit__(None, None, None)
             res[f'{provider}-{"trusted" if trust else "untrusted"}'] = rec
@@ -510,6 +539,8 @@ async def main(out: Path, only: list[str], grade_all: bool, roots: list[Path]) -
             report_['revoke'] = await revoke_trials(spec, wd, res.id)
             report_['revoke']['task'] = dev
     report_['real_config_after'] = stat_only(REAL_CONFIG)
+    report_['real_config_sessions'] = report.bracket_summary(report_['real_config_before'],
+                                                             report_['real_config_after'], BRACKETS)
     report_['cleanup'] = dict(probe_containers_left=leftovers(),
                               reservation_file_left=(capacity.Ledger.default().reservations/f'{res.id}.json').exists())
     report_['wall_s'] = round(time.monotonic() - t0, 1)

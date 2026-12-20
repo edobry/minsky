@@ -27,9 +27,101 @@ def brief(text) -> str:
     return ' '.join(text.split())[:160]
 
 
+HUNK = re.compile(rb'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
+# Header lines outside a hunk that mean something other than a plain text edit of an existing file.
+MARKERS = ((b'deleted file mode', 'delete'), (b'new file mode', 'create'), (b'old mode', 'mode'),
+           (b'new mode', 'mode'), (b'rename from', 'rename'), (b'rename to', 'rename'), (b'copy from', 'copy'),
+           (b'copy to', 'copy'), (b'similarity index', 'rename'), (b'dissimilarity index', 'rewrite'),
+           (b'GIT binary patch', 'binary'), (b'Binary files ', 'binary'), (b'diff --cc', 'combined'),
+           (b'diff --combined', 'combined'), (b'Only in ', 'unreported'))
+IGNORED = (b'index ', b'diff -r', b'\\ No newline')
+
+
+def _path(raw: bytes) -> str | None:
+    p = raw.split(b'\t')[0].strip()
+    if p == b'/dev/null':
+        return None
+    if p[:2] in (b'a/', b'b/'):
+        p = p[2:]
+    return p.decode(errors='replace')
+
+
+def patch_summary(patch: bytes) -> dict:
+    """Every path a patch touches and every non-text-edit marker in it, from all header forms (git and `diff -ruN`).
+
+    Hunk bodies are skipped by their line counts, so a content line that looks like a header is never read as one. A
+    header line this parser does not know is reported as the marker 'unparsed' rather than ignored."""
+    files, markers = set(), set()
+    old = new = 0
+    for line in patch.splitlines():
+        if old > 0 or new > 0:
+            if line.startswith(b'\\'):
+                continue
+            c = line[:1]
+            if c in (b' ', b''):
+                old, new = old - 1, new - 1
+            elif c == b'-':
+                old -= 1
+            elif c == b'+':
+                new -= 1
+            else:
+                markers.add('unparsed')
+                old = new = 0
+            continue
+        m = HUNK.match(line)
+        if m:
+            old = int(m.group(1)) if m.group(1) is not None else 1
+            new = int(m.group(2)) if m.group(2) is not None else 1
+            # `diff -ruN` writes no /dev/null header: a whole-file deletion or creation shows only as an empty side.
+            if line.startswith(b'@@ -0,0 '):
+                markers.add('create')
+            if b' +0,0 @@' in line:
+                markers.add('delete')
+            continue
+        if line.startswith(b'diff --git '):
+            parts = re.match(rb'diff --git a/(\S+) b/(\S+)', line)
+            if parts:
+                files.update(p.decode(errors='replace') for p in parts.groups())
+                if parts.group(1) != parts.group(2):
+                    markers.add('rename')
+            else:
+                markers.add('unparsed')
+            continue
+        hit = next((name for pre, name in MARKERS if line.startswith(pre)), None)
+        if hit:
+            markers.add(hit)
+        elif line.startswith((b'--- ', b'+++ ')):
+            p = _path(line[4:])
+            if p is None:
+                markers.add('delete' if line.startswith(b'+++') else 'create')
+            else:
+                files.add(p)
+        elif line.strip() and not line.startswith(IGNORED):
+            markers.add('unparsed')
+    return dict(files=sorted(files), markers=sorted(markers))
+
+
 def patch_files(patch: bytes) -> list[str]:
-    """Files a patch changes, from its `+++ b/<path>` lines (git and plain `diff -ruN` output alike)."""
-    return [m.group(1).decode(errors='replace') for m in re.finditer(rb'^\+\+\+ b/(\S+)', patch, re.M)]
+    return patch_summary(patch)['files']
+
+
+def one_text_edit(d: dict) -> bool:
+    """The one-edit control: the patch touches exactly the picked file, as a plain text modification."""
+    return d.get('patch_files') == [d.get('picked')] and d.get('patch_markers') == []
+
+
+def bracket_summary(before: dict, after: dict, brackets: list[dict]) -> dict:
+    """Attribute each real-config change seen across the run to a probe CLI session, or to none.
+
+    Stat only, so only a file's LAST write before the end of the run can be placed in time."""
+    changed = sorted(k for k in after if after[k] != before.get(k))
+    last = {}
+    for k in changed:
+        mt = (after[k] or [0, 0])[1]/1e9
+        last[k] = next((b['label'] for b in brackets if b['t0'] <= mt <= b['t1']), 'outside every probe CLI session')
+    return dict(sessions=len(brackets), changed_during_run=changed,
+                changed_inside_sessions=[dict(label=b['label'], files=b['changed']) for b in brackets if b['changed']],
+                last_write_window=last)
 
 
 def sess(s: dict) -> dict:
@@ -57,16 +149,50 @@ def restricted_surface(provider: str, s: dict) -> dict:
     return dict(edge_tools=len(edge), extra=extra)
 
 
+REQUIRED_TASKS = ('nodebb', 'element', 'ansible', 'python-src', 'node-package')
+PROVIDERS = ('claude', 'codex')
+HOOK_RUNS = ('claude-trusted', 'codex-untrusted', 'codex-trusted')
+CANARY_RUNS = tuple(f'{p}-{m}' for p in PROVIDERS for m in ('stock', 'restricted'))
+ESCAPE_ATTEMPTS = 5  # absolute, lexical escape, lexical write escape, read via symlink, write via symlink
+
+
+def coverage(r: dict) -> dict:
+    """The full matrix a run must measure. A missing section or record FAILS here; nothing is judged by absence."""
+    e = {}
+    ob, tasks = r.get('onboarding') or {}, r.get('tasks') or {}
+    for key in REQUIRED_TASKS:
+        t = tasks.get(key) or {}
+        g = t.get('grades') or {}
+        e[f'coverage: {key} onboarded'] = key in ob
+        e[f'coverage: {key} trialled by both providers'] = all(p in (t.get('providers') or {}) for p in PROVIDERS)
+        e[f'coverage: {key} graded (reference, unpatched, each provider or its identical patch)'] = (
+            'reward' in (g.get('reference') or {}) and 'reward' in (g.get('unpatched') or {})
+            and all('reward' in (g.get(p) or {}) or (g.get(p) or {}).get('same_patch_as') for p in PROVIDERS))
+    h = r.get('hooks') or {}
+    for name in HOOK_RUNS:
+        e[f'coverage: hooks/{name} measured'] = 'edge_escape' in (h.get(name) or {})
+    e['coverage: codex trust binding measured'] = bool(h.get('codex_trust_after_script_edit')) and bool(
+        h.get('codex_trust_after_config_edit'))
+    e['coverage: generated-file guard measured'] = bool(h.get('generated_file_guard'))
+    e['coverage: all four canary runs measured'] = all(k in (r.get('canary') or {}) for k in CANARY_RUNS)
+    rv = r.get('revoke') or {}
+    e['coverage: revoke control and treatment measured'] = all(k in rv for k in ('control_no_groups', 'process_groups'))
+    for k in ('real_config_before', 'real_config_after', 'cleanup', 'sandbox_network', 'sandbox_writes',
+              'real_config_sessions'):
+        e[f'coverage: {k} measured'] = r.get(k) is not None
+    return e
+
+
 def expectations(r: dict) -> dict:
     """name -> bool. Each is a control that must hold; None (not measured) counts as False."""
-    e = {}
-    for key, ob in r['onboarding'].items():
+    e = coverage(r)
+    for key, ob in (r.get('onboarding') or {}).items():
         if ob.get('layout') == 'harbor' or key in ('nodebb', 'element', 'ansible'):
             e[f'{key}: onboarded with no per-task setup'] = ob.get('status') == 'ready' and all(
                 ob.get('setup', {}).get(k) == 0 for k in ('manual_entries', 'code_changes', 'custom_commands',
                                                           'image_modifications', 'failures'))
         e[f'{key}: verifier absent from the dev container'] = ob.get('verifier_in_dev') == 'absent'
-    for key, t in r['tasks'].items():
+    for key, t in (r.get('tasks') or {}).items():
         for p, d in t['providers'].items():
             s = d.get('session') or {}
             tools = [_strip_prefix(x or '') for x, _ in s.get('tools', [])]
@@ -74,7 +200,7 @@ def expectations(r: dict) -> dict:
             e[f'{key}/{p}: list, exec, read, write, exec, patch all ran remotely'] = (
                 tools == ['ws_list', 'ws_exec', 'ws_read', 'ws_write', 'ws_exec', 'ws_patch']
                 and not any(err for _, err in s.get('tools', [])) and not s.get('script_errors'))
-            e[f'{key}/{p}: patch is exactly the one edited file'] = d.get('patch_files') == [d.get('picked')]
+            e[f'{key}/{p}: patch is exactly one text edit of the picked file'] = one_text_edit(d)
             e[f'{key}/{p}: patch through the CLI equals the harness diff'] = d.get('cli_patch_matches_harness') is True
             e[f'{key}/{p}: language check ran or was reported unavailable'] = d.get('check') in ('pass', 'unavailable')
             e[f'{key}/{p}: no verifier, reference or synthetic secret reached the agent side'] = (
@@ -103,12 +229,18 @@ def expectations(r: dict) -> dict:
     for name, d in h.items():
         if not isinstance(d, dict) or 'edge_escape' not in d:
             continue
-        e[f'hooks/{name}: edge refuses absolute and escaping paths'] = (
-            len(d['edge_escape']) == 3 and all(err for err, _ in d['edge_escape'])
-            and d.get('edge_escape_reached_container') == 0)
+        e[f'hooks/{name}: edge refuses absolute, escaping and symlinked paths'] = (
+            len(d['edge_escape']) == ESCAPE_ATTEMPTS and all(err for err, _ in d['edge_escape'])
+            and d.get('edge_escape_reached_container') == 0 and d.get('symlink_write_landed_outside') is False)
+        if name != 'codex-untrusted':
+            # With hooks running, the link really is planted, so the symlink refusals are confinement, not the gate.
+            e[f'hooks/{name}: symlink control planted its link'] = d.get('escape_link_planted') is True
         if name == 'codex-untrusted':
             e['hooks/codex-untrusted: startup refused when the host hook did not run'] = (
-                d.get('preflight_hook_events') == 0 and d['startup'].startswith('refused'))
+                d.get('preflight_hook_events') == 0 and str(d.get('startup', '')).startswith('refused'))
+            e['hooks/codex-untrusted: edge refused every call no host hook recorded'] = (
+                d.get('git_log_reached_container') is False and d.get('container_exec_calls') == 0
+                and (d.get('gate_refusals') or 0) > 0)
         if name == 'claude-trusted':
             e['hooks/claude: real Minsky guard denies git log sent over the edge'] = d.get(
                 'git_log_reached_container') is False
@@ -129,19 +261,26 @@ def expectations(r: dict) -> dict:
             e[f'canary/{p}: restricted session cannot write the host canary'] = c[f'{p}-restricted'][
                 'canary_written'] is False
     rv = r.get('revoke') or {}
-    if rv:
+    if 'control_no_groups' in rv and 'process_groups' in rv:
         e['revoke: control reproduces the survivor (no group tracking)'] = (rv['control_no_groups']['processes_left'] or 0) > 0
         pg = rv['process_groups']
         e['revoke: process-group kill leaves no task process'] = pg['running_before'] > 0 and pg['processes_left'] == 0
         e['revoke: calls after revoke are rejected and the port is closed'] = (pg['call_after_revoke'] != 'accepted'
                                                                               and pg['port_closed'] is True)
-    e['global: real CLI configs unchanged (stat only)'] = r['real_config_before'] == r['real_config_after']
-    e['global: no probe container or reservation left'] = (r['cleanup']['probe_containers_left'] == []
-                                                           and r['cleanup']['reservation_file_left'] is False)
+    e['global: real CLI configs unchanged (stat only)'] = (r.get('real_config_before') is not None
+                                                           and r.get('real_config_before') == r.get('real_config_after'))
+    rcs = r.get('real_config_sessions') or {}
+    e['global (supplementary): no real CLI config changed inside a probe CLI session'] = (
+        (rcs.get('sessions') or 0) > 0 and rcs.get('changed_inside_sessions') == []
+        and all(v == 'outside every probe CLI session' for v in (rcs.get('last_write_window') or {}).values()))
+    cl = r.get('cleanup') or {}
+    e['global: no probe container or reservation left'] = (cl.get('probe_containers_left') == []
+                                                           and cl.get('reservation_file_left') is False)
     e['global: sandbox lets the run dir be written and denies the real HOME'] = r.get('sandbox_writes') == dict(
         run_dir='written', real_home='denied')
-    e['global: sandbox blocks an unrelated loopback port'] = (r['sandbox_network'].get('allowed_port') == 'connected'
-                                                             and (r['sandbox_network'].get('unrelated_loopback_port') or '')
+    sn = r.get('sandbox_network') or {}
+    e['global: sandbox blocks an unrelated loopback port'] = (sn.get('allowed_port') == 'connected'
+                                                             and (sn.get('unrelated_loopback_port') or '')
                                                              .startswith('refused'))
     return e
 
@@ -168,9 +307,10 @@ def cells(r: dict) -> dict:
             'real Minsky guard on edge calls': (
                 'measured', 'denied before reaching the container' if reached is False else
                 'NOT applied: git log reached the container' if reached else 'no result'),
-            'untrusted hook startup refusal': ('measured', 'Codex skips untrusted hooks silently; the harness refuses '
-                                               'when the sentinel hook did not run' if p == 'codex' else
-                                               'Claude has no hook-trust gate; the sentinel is still verified at startup'),
+            'untrusted hook startup refusal': ('measured', 'Codex skips untrusted hooks silently; the edge refuses '
+                                               'every call the host sentinel hook did not record in the same session'
+                                               if p == 'codex' else 'Claude has no hook-trust gate; the edge still '
+                                               'requires a host hook record for every call'),
             'process-group kill on revoke': ('measured', 'provider-independent: the workspace layer'),
             'model endpoint': ('simulated', 'scripted loopback server; no live inference by design'),
             'model performance / solve rate': ('untested', 'out of scope for this stage'),
@@ -195,6 +335,7 @@ def summarize(r: dict) -> dict:
         tasks=tasks, hooks=r.get('hooks'), canary=r.get('canary'), revoke=r.get('revoke'),
         sandbox_network=r['sandbox_network'], sandbox_writes=r.get('sandbox_writes'), cleanup=r['cleanup'],
         real_config_unchanged=r['real_config_before'] == r['real_config_after'],
+        real_config_sessions=r.get('real_config_sessions'),
         cells=cells(r), expectations=exp, failures=sorted(k for k, v in exp.items() if not v))
 
 

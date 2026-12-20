@@ -6,8 +6,8 @@ task repository was checked out on the Mac, and no per-task code, command or ima
 
 - Grade on an amd64 host. The NodeBB verifier's `redis-server` segfaults under QEMU emulation on this arm64 Mac, so
   NodeBB could not be graded here at all, not even with the reference patch.
-- Refuse to start a Codex session until a sentinel host hook has actually run. Codex silently skips untrusted
-  hooks.
+- Keep the edge's per-call hook gate. Codex silently skips untrusted hooks, so the edge refuses any call that the
+  host's sentinel hook did not record, with the same tool and arguments, in the same session.
 - Pin the hook scripts' bytes in the harness. Codex's hook trust survives an edit to the script and is reset only
   by an edit to the `hooks.json` entry.
 - Keep the process-group kill on revoke. Revoking the grant alone leaves task processes running.
@@ -15,9 +15,12 @@ task repository was checked out on the Mac, and no per-task code, command or ima
 Accepting this means accepting a trial design, not a backend. Nothing here was solved: the scripted edit is a
 one-line comment, and every graded edit scored 0, as it should.
 
-Run of 2026-12-20, code hash `f67639904cad71b0`: 129 expectations, 1 failed. The failure is the stat check on the
-real `~/.codex/config.toml`, kept as it ran. The section on it below shows the file changed while the probe was
-waiting for the shared lock, with no probe process running.
+Current run, 2026-12-20, code hash `3b91ce633f91671a`: 161 expectations, 0 failed. It followed review fixes: path
+confinement inside the container, the per-call hook gate, refusing commands when `setsid` is missing, a stricter
+one-edit control, and a judge that fails on any missing section.
+
+The first full run (`f67639904cad71b0`) is kept as recorded in `summary-prior-run.json`. It had 129 expectations and
+1 failure, the real-config stat check. See "The first run's failed check" below.
 
 ## What was run
 
@@ -62,8 +65,9 @@ filesystem search for solution files.
 | Probe edit not scored as a solve; unpatched tree scores 0 | measured | measured |
 | Only the edge reaches the model | measured: `--tools ''` leaves exactly the 5 tools | measured: 6 `--disable` flags + `web_search="disabled"` leave the 5 tools plus MCP-resource tools and `request_user_input` |
 | Native write into a host canary | measured: stock writes it, restricted cannot | measured: stock writes it, restricted cannot |
-| Real Minsky guard (`block-git-gh-cli`) on an edge `git log` | measured: denied before reaching the container, session recovers | measured: denied once hooks are trusted; **reached the container** when they were not |
-| Untrusted-hook startup refusal | Claude has no hook-trust gate; the harness still checks the sentinel | measured: Codex skips untrusted hooks silently; the harness refused the session |
+| Real Minsky guard (`block-git-gh-cli`) on an edge `git log` | measured: denied before reaching the container, session recovers | measured: denied once hooks are trusted |
+| Per-call hook gate in the edge | measured: every call admitted, each matched to its own hook event | measured: trusted, every call admitted; untrusted, every call refused and none reached the container |
+| Path confinement (absolute, `..`, and a workspace symlink to `/etc`) | measured: all 5 attempts refused; nothing written outside | measured: same |
 | Hook trust stays in the isolated home | n/a | measured: trust written only to the isolated `CODEX_HOME/config.toml` via the CLI's own `hooks/list` |
 | Process-group kill on revoke | measured (provider-independent) | measured (provider-independent) |
 | Model endpoint | simulated (scripted) | simulated (scripted) |
@@ -95,7 +99,7 @@ against the workspace through the edge, not on the host.
 
 Per task, Harbor layout (all three real tasks): 0 manual entries, 0 code changes, 0 custom commands, 0 image
 modifications, 0 failures. 2 config entries were read from `task.toml` (`docker_image`, `memory_mb`). The workdir
-comes from the image's own `WorkingDir`. Onboarding took 1.1–1.7 s per task.
+comes from the image's own `WorkingDir`. Onboarding took 1.0–1.4 s per task.
 
 Per layout, fixtures: 1 manual entry each, the image name, because the layout names none. Grading those needs the
 verifier's own `APP`/`TESTS` environment and a host-side patch apply, since the source ships outside the image.
@@ -104,22 +108,63 @@ One-time adapter work, in non-blank, non-comment lines:
 
 | File | What it does | Lines |
 | --- | --- | --- |
-| `edge.py` | MCP edge | 126 |
-| `workspace.py` | process groups, baseline snapshot | 89 |
+| `edge.py` | MCP edge, confinement, hook gate | 184 |
+| `workspace.py` | process groups, baseline snapshot | 93 |
 | `layouts.py` | two layout readers, host apply | 126 |
-| `cli.py` | argv for both CLIs, hooks, Codex trust | 186 |
-| `scripts.py` | scripted turns | 96 |
-| `probe.py` | experiment | 468 |
-| `report.py` | judging, sanitizing | 181 |
+| `cli.py` | argv for both CLIs, hooks, Codex trust | 189 |
+| `scripts.py` | scripted turns | 103 |
+| `probe.py` | experiment | 491 |
+| `report.py` | judging, patch parsing, sanitizing | 303 |
 
 New custom code a production runner would keep is the edge, the workspace layer, the layout readers, and the
 per-provider argv and output handling. The rest is experiment code.
 
 Wall time on this Mac, with the amd64 images under emulation:
 
-- Each CLI session took 0.8–4.8 s.
-- One grade took about 7 min on Element and about 6 min on Ansible.
-- The whole run took 2.5 h, about 1.8 h of it waiting for the shared lock.
+- Each CLI session took 0.9–5.2 s.
+- One grade took about 6 min on Element and about 5.5 min on Ansible.
+- The current run took 89 min, about 53 min of it waiting for the shared lock. The first run took 2.5 h, about
+  1.8 h of it waiting.
+
+### Edge hardening (review fixes, all measured in the current run)
+
+- **Symlinks.** A path that passes the lexical check is resolved inside the container (`realpath -m`) and refused
+  unless it stays under the workspace. A link to `/etc` planted with `ws_exec` was refused for both a read and a
+  write, and nothing landed in `/etc`. An image without `realpath` refuses every path tool. The check and the use
+  are two container calls, so a process the agent left running could swap a link between them. Calls are
+  sequential and the probe found no such process, but this is a known limit.
+- **Hook gate.** Each edge call must match an unconsumed PreToolUse event in the host sentinel's log, for the same
+  tool and arguments. The edge process lives for exactly one CLI session, so a preflight in another process cannot
+  vouch for it. Untrusted Codex: the preflight call and both guard-turn calls were refused, and `git log` never
+  reached the container. In the first run it did.
+- **Process groups.** A command runs only under `setsid --wait`. Without `setsid` it is refused (exit 125)
+  instead of running untracked.
+
+### The one-edit control and the patch formats it understands
+
+`report.patch_summary` reads every header form: `diff --git` (both paths), `---`/`+++` including `/dev/null`, mode,
+rename, copy, binary and combined-diff lines. Hunk bodies are skipped by their line counts, and an unknown header
+is reported as `unparsed` rather than ignored. The control passes only when the patch touches exactly the picked
+file, as a plain text modification. Unit tests run real git for each negative case:
+
+- an extra deletion
+- a mode-only change, on the edited file or another
+- a binary file
+- a new file
+- a rename
+- a staged change
+- a committed change
+
+`ws_patch` diffs the worktree against the commit recorded at workspace creation. It therefore includes staged and
+committed changes, with untracked files marked intent-to-add.
+
+Not covered by the prototype:
+
+- Git-ignored files.
+- Changes outside the workspace.
+- In the snapshot form (no git), mode-only changes are invisible. A deleted or emptied file shows only as an empty
+  side, which is reported as `delete`. Binary changes appear only as "Binary files ... differ", which is reported
+  and cannot be applied.
 
 ## Revocation
 
@@ -130,7 +175,12 @@ leaves 0. Later calls are rejected and the port is closed. Two details were meas
 - dash rejects `kill -TERM -- -PGID` ("Illegal number"), and these images ship no `/bin/kill`.
 - Without `--init`, killed processes stay zombies under `sleep infinity` and look like survivors.
 
-## The failed check: `~/.codex/config.toml` stat drift
+## The first run's failed check: `~/.codex/config.toml` stat drift
+
+This section is about the first run (`summary-prior-run.json`), kept as recorded. In the current run the whole-run
+check passed, and so did a new supplementary check. It stats the same three files around each of the 50 probe CLI
+processes, including each `codex app-server` call, and saw no change in any of them. Together they attribute a
+future change to a probe session or rule one out, instead of leaving only the whole-run bracket.
 
 The probe stats the real `~/.codex/config.toml`, `~/.codex/hooks.json` and `~/.claude/settings.json` at start and at
 end. It never opens them. `config.toml` went from 5787 to 5790 bytes. Timeline, from file metadata only:
@@ -152,7 +202,6 @@ The conclusion, inferred: the change came from something else on the Mac, such a
 was running throughout. It did not come from the probe. The check stays failed as recorded. It brackets the whole
 run, so a long lock wait counts against it.
 
-Not handled yet: stat-bracketing each CLI session instead of the whole run, which would separate the two.
 
 ## Gaps and safe limits
 
@@ -168,6 +217,8 @@ Not handled yet: stat-bracketing each CLI session instead of the whole run, whic
 - **Synthetic secrets** were searched for in every dev container; none were found.
 - **Host-file guards** need porting to the edge before host-side Minsky checks can be called complete.
 - **Codex hook trust** does not cover the script's bytes. The harness has to pin them.
+- **The hook gate proves that a host hook ran, not which hook.** It keys on the sentinel's log. A guard that is
+  configured but silently skipped (not the sentinel) is caught only by its own controls, as here.
 
 ## What a third CLI would need
 
@@ -197,4 +248,5 @@ uv run --locked --offline python -m feasibility.asp_workspace.probe --out <dir> 
 The probe exits non-zero when any expectation fails. `summary.json` is the sanitized evidence: outcomes and
 measurements, with no tool output beyond short scrubbed excerpts, no task source, verifier or reference content,
 tokens or host paths. The unit tests tie it to the code hash, recompute its `failures` from its `expectations`,
-check this README against it, and scan it for secrets and host paths.
+check this README against it, and scan it for secrets and host paths. A separate test checks that
+`summary-prior-run.json` keeps its code hash and its one failure.

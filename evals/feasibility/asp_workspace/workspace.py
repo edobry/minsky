@@ -4,8 +4,9 @@ Extends `placement.docker_env.TaskContainer` (the three operations the vendored 
 
 * the task's own image and workdir, and a memory limit sized per container instead of one constant;
 * process-group tracking: each command runs under `setsid --wait` and records its group id in
-  `/tmp/.asp-pg/`; `kill_groups()` signals every recorded group, then counts what is left. mt#5489 measured
-  that cancelling the client alone leaves the command running in the container;
+  `/tmp/.asp-pg/`; `kill_groups()` signals every recorded group, then counts what is left. Cancelling the
+  client alone leaves the command running in the container. An image without `setsid` refuses every tracked
+  command (exit 125) instead of running it untracked;
 * `--pull never` always: a missing image is reported, never fetched (fetching needs hard51-tools.lock).
 
 Containers carry no network, no mounts, no capabilities and `no-new-privileges`, and are removed on exit.
@@ -15,7 +16,9 @@ import asyncio, contextlib, shutil, subprocess as sp, uuid
 from harbor.environments.base import ExecResult
 from agent import capacity
 from feasibility.placement.docker_env import TaskContainer, TaskEnvConfig, probe_lock, _docker
-from feasibility.asp_workspace.edge import BASELINE
+from feasibility.asp_workspace.edge import BASELINE, BASE_COMMIT
+
+BASE_DIR = BASE_COMMIT.rsplit('/', 1)[0]
 
 PROBE_LABEL = 'minsky.probe=mt5497-asp-workspace'
 MIN_FREE_GIB = 12
@@ -24,7 +27,8 @@ PG_DIR = '/tmp/.asp-pg'
 # arrives through the environment, so no quoting of user text into this wrapper is needed.
 WRAP = ('mkdir -p ' + PG_DIR + ' 2>/dev/null; if command -v setsid >/dev/null 2>&1; then '
         'exec setsid --wait sh -c \'echo $$ > ' + PG_DIR + '/$$; eval "$ASP_CMD"; rc=$?; rm -f ' + PG_DIR + '/$$; '
-        'exit $rc\'; else eval "$ASP_CMD"; fi')
+        'exit $rc\'; else echo "setsid unavailable: refusing a command that revocation could not track" >&2; '
+        'exit 125; fi')
 
 
 @contextlib.contextmanager
@@ -62,7 +66,8 @@ class Workspace(TaskContainer):
     async def ensure_baseline(self) -> str:
         """'git' when the workspace is a git checkout; otherwise snapshot it so ws_patch can diff against it."""
         wd = self.task_env_config.workdir
-        r = await self.raw(f'cd {wd} && if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo git; else '
+        r = await self.raw(f'cd {wd} && if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then mkdir -p {BASE_DIR} && '
+                           f'git rev-parse HEAD > {BASE_COMMIT} && echo git; else '
                            f'rm -rf {BASELINE} && mkdir -p {BASELINE.rsplit("/", 1)[0]} && cp -a {wd} {BASELINE} '
                            f'&& echo snapshot; fi')
         return r.stdout.strip() or f'failed: {r.stderr.strip()[:120]}'
