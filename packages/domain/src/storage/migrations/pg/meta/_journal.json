@@ -862,6 +862,13 @@
       "when": 1797744421962,
       "tag": "0122_capacity_history",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1797784880573,
+      "tag": "0123_capacity_subscriptions",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,8 @@
+import { z } from "zod";
 import { calibrateQuota } from "./calibration";
 import { quotaSchema, type QuotaObservation } from "./history-store";
+
+const resolvedQuotaSchema = quotaSchema.safeExtend({ subscriptionId: z.uuid().nullish() });
 
 export const MAX_ROWS = 2_500_000;
 const YEAR_MS = 365 * 86_400_000;
@@ -18,10 +21,13 @@ export async function buildCalibrationReport(
   for await (const batch of batches) {
     if (rows.length + batch.length > MAX_ROWS) throw new Error("row-limit");
     for (const raw of batch) {
-      const parsed = quotaSchema.safeParse(raw);
+      const parsed = resolvedQuotaSchema.safeParse(raw);
       if (!parsed.success || parsed.data.observedAt < fromMs || parsed.data.observedAt > cutoffMs)
         throw new Error("invalid-observation");
-      rows.push(parsed.data);
+      const { subscriptionId, ...observation } = parsed.data;
+      // A transient grouping key only. Keep the persisted event and alias untouched.
+      if (subscriptionId) observation.accountRef = `subscription:${subscriptionId}`;
+      rows.push(observation);
     }
   }
   const { report } = calibrateQuota(rows, cutoffMs);

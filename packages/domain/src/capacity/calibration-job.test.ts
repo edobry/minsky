@@ -48,3 +48,37 @@ describe("hourly calibration", () => {
     await expect(buildCalibrationReport(overflow(), cutoff)).rejects.toThrow("row-limit");
   });
 });
+
+describe("subscription history", () => {
+  const subscriptionId = "11111111-2222-4444-8222-111111111111";
+  const second = { ...row, accountRef: `oa_${"c".repeat(32)}` };
+  const first = { ...row, observedAt: cutoff - 600000 };
+  test("joins aliases only when both resolve to the same subscription", async () => {
+    const bound = { ...first, subscriptionId };
+    const report = await buildCalibrationReport(
+      input(bound, { ...second, subscriptionId }),
+      cutoff
+    );
+    expect(report.groups[0]).toMatchObject({ pending: 1, distinctWindows: 1 });
+    expect(JSON.stringify(report)).not.toContain(subscriptionId);
+    for (const other of [null, "55555555-2222-4444-8333-111111111111"]) {
+      const isolated = await buildCalibrationReport(
+        input(bound, { ...second, subscriptionId: other }),
+        cutoff
+      );
+      expect(isolated.groups[0]).toMatchObject({ pending: 0, distinctWindows: 2 });
+    }
+    const legacy = await buildCalibrationReport(input(first, second), cutoff);
+    expect(legacy.groups[0]).toMatchObject({ pending: 0, distinctWindows: 2 });
+  });
+  test("rejects malformed subscription and alias data before grouping", async () => {
+    for (const bad of [
+      { ...row, subscriptionId: "invalid" },
+      { ...row, subscriptionId, accountRef: "invalid" },
+    ]) {
+      await expect(buildCalibrationReport(input(bad), cutoff)).rejects.toThrow(
+        "invalid-observation"
+      );
+    }
+  });
+});

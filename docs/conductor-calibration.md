@@ -27,7 +27,12 @@ and must never be summed.
 
 Supply validated quota observations and an inclusive cutoff in Unix milliseconds.
 Consumption and cost are outside the input. Replay independently per provider,
-account, limit, scope and duration. The receipt replay uses only actual receipts
+account, limit, scope and duration. With migration 0123, the hourly evaluator
+uses the [enrolled subscription](conductor-history.md#enrolling-subscriptions-in-local-postgres)
+as the account grouping key. Unresolved aliases each keep their own stream.
+Enrollment can therefore change replay results for a fixed cutoff. Retain
+the mapping alongside the history when reproducing an evaluation.
+The receipt replay uses only actual receipts
 through cutoff, rejecting negative lag and lag over two minutes (the sampler
 limit). The observed replay uses observation time alone, even when receipt is
 missing or later. It describes what was measured, never what was known live.
