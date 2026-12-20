@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "module": "preserve",
+    "target": "esnext",
+    "types": ["bun"]
+  },
+  "include": ["*.ts"]
+}
