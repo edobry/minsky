@@ -4,7 +4,7 @@ import { ACCOUNT_REF_KEY_BYTES, keyRefusal, type CachedReading } from "./snapsho
 
 /** No synthetic receipt or epoch for a historical reading. */
 export type QuotaObservation = Omit<CachedReading, "epoch" | "receivedAt"> & {
-  readonly epoch: number | null;
+  readonly epoch: null;
   readonly receivedAt: number | null;
   readonly sessionRef: string | null;
 };
@@ -42,7 +42,9 @@ const quotaSchema = z
     resetAt: instant.nullable(),
     receivedAt: instant.nullable(),
     share: z.number().positive().max(1).nullable(),
-    epoch: z.int().nonnegative().nullable(),
+    // Neither supported source reports confirmed resets. A scheduled reset
+    // or an epoch inherited from the live cache is not confirmation.
+    epoch: z.null(),
   })
   .refine(
     (r) =>
@@ -80,8 +82,8 @@ export function prepareConsumption(rows: readonly ClaudeConsumption[]) {
   return [...unique.values()];
 }
 
-/** Only receipt and epoch can enrich an otherwise identical measurement.
- * Mirror PostgreSQL LEAST/GREATEST null semantics across batches. */
+/** Only receipt can enrich an otherwise identical measurement.
+ * Mirror PostgreSQL LEAST null semantics across batches. */
 export function prepareQuota(rows: readonly QuotaObservation[]) {
   const unique = new Map<string, QuotaObservation & { id: string }>();
   for (const row of rows) {
@@ -104,7 +106,6 @@ export function prepareQuota(rows: readonly QuotaObservation[]) {
     const prior = unique.get(id);
     if (prior?.receivedAt != null)
       r.receivedAt = Math.min(prior.receivedAt, r.receivedAt ?? prior.receivedAt);
-    if (prior?.epoch != null) r.epoch = Math.max(prior.epoch, r.epoch ?? prior.epoch);
     unique.set(id, { ...r, id });
   }
   return [...unique.values()];

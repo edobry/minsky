@@ -28,13 +28,13 @@ const quota: QuotaObservation = {
 const cost = { at: 100, tokens: 0, cost: 0.0000001, costComplete: false, tokensComplete: true };
 
 describe("quota history", () => {
-  test("retains earliest real receipt and evidenced epoch regardless of order", () => {
-    const later = { ...quota, receivedAt: 300, epoch: 1 };
+  test("retains earliest real receipt regardless of order", () => {
+    const later = { ...quota, receivedAt: 300, epoch: null };
     const earlier = { ...quota, receivedAt: 200 };
     const rows = [quota, later, earlier];
     const result = prepareQuota(rows);
     expect(result).toHaveLength(1);
-    expect(result[0]).toMatchObject({ ...quota, receivedAt: 200, epoch: 1 });
+    expect(result[0]).toMatchObject({ ...quota, receivedAt: 200, epoch: null });
     expect(prepareQuota(rows.reverse())).toEqual(result);
   });
   test("separates independent sessions and changes in measurement", () => {
@@ -55,6 +55,7 @@ describe("quota history", () => {
     for (const patch of [
       { prompt: "secret" },
       { accountRef: "secret" },
+      { accountRef: null },
       { sessionRef: "secret" },
       { provider: "anthropic" },
       { scope: "all" },
@@ -67,6 +68,8 @@ describe("quota history", () => {
       { receivedAt: Infinity },
       { resetAt: -1 },
       { epoch: -1 },
+      { epoch: 1, resetAt: 90 },
+      { epoch: 0 },
     ]) {
       expect(() => prepareQuota([{ ...quota, ...patch } as QuotaObservation])).toThrow(
         /^Invalid quota history$/
@@ -89,6 +92,7 @@ describe("consumption history", () => {
   test("rejects attribution, quota or invalid totals", () => {
     for (const patch of [
       { accountRef: "secret" },
+      { accountRef: null },
       { usedPercent: 10 },
       { tokens: -1 },
       { cost: NaN },

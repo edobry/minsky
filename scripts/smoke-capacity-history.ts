@@ -1,11 +1,15 @@
 #!/usr/bin/env bun
 /** Run against a fresh disposable cluster's Unix socket, never the configured DB. */
+import { Database } from "bun:sqlite";
+import { SqliteSnapshotStore } from "../packages/domain/src/capacity/sqlite-snapshot-store";
+import { adviseCapacity } from "../packages/domain/src/capacity/advice";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { createPostgresHistoryStore } from "../packages/domain/src/capacity/postgres-history-store";
 import {
   deriveAccountRef,
+  toCapacityState,
   ACCOUNT_REF_KEY_BYTES,
 } from "../packages/domain/src/capacity/snapshot-cache";
 import {
@@ -51,7 +55,7 @@ try {
     share: null,
   };
   const other = { ...row, accountRef: deriveAccountRef("openai", "other", key) };
-  const live = { receivedAt: 200, epoch: 1 };
+  const live = { receivedAt: 200, epoch: null };
   assert.equal(await store.appendQuota([row, { ...other, ...live }]), 2);
   assert.equal(await store.appendQuota([{ ...row, ...live }, other]), 0);
   const readings = await db.select().from(quotaHistory);
@@ -73,6 +77,43 @@ try {
     share: 0.5,
   };
   assert.equal(await store.appendQuota([claude, { ...claude, scope: "model:fable" }]), 2);
+  const sqlite = new Database(":memory:");
+  try {
+    const cache = new SqliteSnapshotStore(sqlite);
+    const now = 300;
+    const account = { provider: row.provider, accountRef: row.accountRef };
+    const seed = { ...row, resetAt: 10_000, receivedAt: 200, epoch: 0 };
+    cache.write(account, [seed], now);
+    const assess = () =>
+      adviseCapacity(toCapacityState(cache.read(account, now)), {
+        account,
+        authorizedAccounts: [account],
+        model: { kind: "unknown" },
+        demand: [
+          {
+            limitId: row.limitId,
+            scope: row.scope,
+            durationMinutes: row.durationMinutes,
+            percentPoints: 10,
+          },
+        ],
+        horizons: { [row.source]: 90_000 },
+        assessedAt: now,
+      });
+    const before = assess();
+    assert(before.kind === "advice");
+    assert.equal(before.action.kind, "proceed");
+    const exhausted = { ...row, resetAt: seed.resetAt, observedAt: 250, usedPercent: 100 };
+    assert.equal(await store.appendQuota([exhausted]), 1);
+    assert.deepEqual(assess(), before);
+    // Positive control: the same measurement in SQLite changes the advice.
+    cache.write(account, [{ ...exhausted, receivedAt: now, epoch: 0 }], now);
+    const after = assess();
+    assert(after.kind === "advice");
+    assert.equal(after.action.kind, "wait-for-reset");
+  } finally {
+    sqlite.close();
+  }
   const slice = { at: 100, tokens: 1, cost: 0.0000001, costComplete: false, tokensComplete: true };
   assert.equal(await store.appendConsumption([slice, slice]), 1);
   assert.equal(await store.appendConsumption([slice]), 0);
@@ -84,7 +125,7 @@ try {
   assert.equal((await db.select().from(claudeConsumption)).length, 1);
   assert.equal(await store.appendConsumption(bulk), 2999);
   console.log(
-    "Migration, overlap, independent series, partial consumption, rollback and retry passed"
+    "Migration, overlap, independent series, live advice isolation, partial consumption, rollback and retry passed"
   );
 } finally {
   await client.end();

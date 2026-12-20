@@ -27,19 +27,16 @@ export function createPostgresHistoryStore(db: PostgresJsDatabase): CapacityHist
           // Count inserts without relying on internal Postgres tuple metadata.
           // Historical retries without evidence require no second statement.
           const ids = new Set(added.map((r) => r.id));
-          const enrich = values.filter(
-            (r) => !ids.has(r.id) && (r.receivedAt !== null || r.epoch !== null)
-          );
+          const enrich = values.filter((r) => !ids.has(r.id) && r.receivedAt !== null);
           if (!enrich.length) continue;
           const receivedAt = sql`least(${quotaHistory.receivedAt}, excluded.received_at_ms)`;
-          const epoch = sql`greatest(${quotaHistory.epoch}, excluded.epoch)`;
           await tx
             .insert(quotaHistory)
             .values(enrich)
             .onConflictDoUpdate({
               target: quotaHistory.id,
-              set: { receivedAt, epoch },
-              setWhere: sql`${quotaHistory.receivedAt} is distinct from ${receivedAt} or ${quotaHistory.epoch} is distinct from ${epoch}`,
+              set: { receivedAt },
+              setWhere: sql`${quotaHistory.receivedAt} is distinct from ${receivedAt}`,
             });
         }
         return inserted;

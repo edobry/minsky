@@ -8,7 +8,7 @@ containing the migration so Drizzle records it in the existing journal.
 
 - `capacity_quota_history` records dated, account-bound Codex session and Claude
   usage readings. Times are Unix milliseconds. Missing receipt, reset, epoch,
-  share or utilization stays null. Supply an epoch only with reset evidence.
+  share or utilization stays null. Current sources do not confirm resets, so the writer rejects non-null epochs.
 - `capacity_claude_consumption` records Claude cost memo slices. Cost is the
   original USD number, including sub-microdollar differences. The two completeness
   flags refer to cost and tokens separately. No account or quota is inferred.
@@ -21,7 +21,7 @@ Independent sessionless readings with identical values cannot be distinguished.
 
 Each append is one transaction, even across batches. Retry a failed call with
 the same data. The return value counts inserts. A matching quota measurement
-retains the earliest known receipt and greatest evidenced epoch. Changes in
+retains the earliest known receipt. Changes in
 measurement, reset or share are separate observations. Consumption identity
 includes both completeness flags. Neither history table feeds the SQLite
 snapshot cache or capacity advice.
@@ -48,5 +48,5 @@ pg_ctl -D "$scratch/data" stop
 ```
 
 The script applies the generated SQL in a temporary schema and checks both
-overlap orders, separate series, partial consumption, rollback and retry.
+overlap orders, separate series, live advice isolation, partial consumption, rollback and retry.
 Remove the disposable directory after shutdown.
