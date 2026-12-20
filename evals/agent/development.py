@@ -1,8 +1,12 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, under
-from agent import capacity, golang
+from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, under, colocated_test, PUBLIC_TEST
+from agent import capacity, golang, js_profiles
+
+# Deadline for one development command, as the agent sees it: invoke() kills the command after this long, the prompt
+# states it, and agent/dev's client gives up 25 s later. task_preflight rejects a task whose public test run needs more.
+COMMAND_SECONDS=300
 
 # The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
 # and pilot/dev/check_grader_types.py import this name, which no module defined, so both failed at import).
@@ -51,10 +55,20 @@ def command(profile:Profile, args):
             raise ValueError('Expected check, test <path/x_test.go> or lint <path/x.go>')
         golang.check_files(op,files,profile.roots,profile.editable)
         return [*(profile.test if op=='test' else profile.lint),*files]
-    bases={'test':[r+'/' for r in profile.roots if r not in profile.editable] or ['test/'],
+    # Tests that live beside the code (mt#5467) are accepted by the repository's runnable-test pattern. Such a
+    # repository has no separate test root, and it gets no generic test/ fallback either.
+    colocated=PUBLIC_TEST.get(getattr(profile,'repository',None)) is not None
+    test_roots=[r+'/' for r in profile.roots if r not in profile.editable] or ([] if colocated else ['test/'])
+    bases={'test':test_roots,
            'lint':[r+'/' for r in profile.editable],
            'dep':['node_modules/']}.get(op)
-    if not bases or not all(any(p.startswith(b) for b in bases) and '..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
+    located=(lambda p:colocated_test(profile,p)) if op=='test' else (lambda p:False)
+    # JavaScript and TypeScript repositories (mt#5468) take a test file only if their public-test pattern matches it
+    # under a synced root, with no test-root fallback: WebClients' Karma specs and tutanota's non-suite files under
+    # test/ are not runnable by their test commands.
+    js_test=op=='test' and getattr(profile,'repository',None) in js_profiles.PUBLIC_TEST
+    placed=(lambda p:js_profiles.test_file(profile.repository,p,profile.roots)) if js_test else (lambda p:any(p.startswith(b) for b in bases) or located(p))
+    if bases is None or not (bases or op=='test' and colocated) or not all(placed(p) and '..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
         raise ValueError('Expected check, test <test file>, lint <source file> or dep node_modules/...')
     if op=='test':return [*profile.test,*files]
     if op=='lint':return [*profile.lint,*files]
@@ -69,10 +83,14 @@ def executed_tests(profile:Profile, out):
         m=re.search(r'"stats"\s*:\s*\{[^}]*"tests"\s*:\s*(\d+)',out)
         return int(m.group(1)) if m else None
     if profile.runner=='pytest':
+        # Only tests whose body ran count (mt#5467): a collection error or a skip runs no test code, so a
+        # run that only errors or skips reports 0 and the preflight rejects it as empty.
         counts=pytest_counts(out)
-        return sum(counts.values()) if counts else None
+        return sum(counts.get(k,0) for k in ('passed','failed','xfailed','xpassed')) if counts else None
     if profile.runner=='gotest':
         return golang.executed(out)
+    if profile.runner in js_profiles.RUNNERS:
+        return js_profiles.executed_tests(profile.runner,out)
     raise ValueError(profile.runner)
 
 def pytest_counts(out):
@@ -141,11 +159,16 @@ class Bridge:
         with self.log.open('a') as f:
             print(json.dumps(dict(task=self.profile.task,via=via,args=args,files=files,seconds=round(time.monotonic()-start,3),raw_rc=p.returncode,rc=rc,raw=p.stdout[:9000],memory=memory,crash=crash)),file=f)
 
-    def sync(self):
+    def changes(self):
+        """Paths under the synced roots that differ from HEAD or are untracked: what sync() sends next."""
         sync_roots=synced(self.profile)
         def git(*args):
             return set(filter(None,sp.check_output(['git','-c','core.fsmonitor=false',*args,'--',*sync_roots],cwd=self.d).decode().split('\0')))
-        changed=git('diff','--no-renames','--name-only','-z','HEAD')|git('ls-files','-oz','--exclude-standard')
+        return git('diff','--no-renames','--name-only','-z','HEAD')|git('ls-files','-oz','--exclude-standard')
+
+    def sync(self):
+        sync_roots=synced(self.profile)
+        changed=self.changes()
         paths=changed|self.previous
         if paths:
             buf=io.BytesIO()
@@ -185,7 +208,7 @@ class Bridge:
             failed=sp.CompletedProcess(['sync'],1,f'{type(e).__name__}: {e}'[:500])
             self.record(via,args,[],start,failed,1,memory,crash)
             raise RuntimeError(crash)
-        p=self.run(['docker','exec',self.cid,*cmd],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',timeout=300)
+        p=self.run(['docker','exec',self.cid,*cmd],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',timeout=COMMAND_SECONDS)
         rc,out=p.returncode,p.stdout
         # mt#5445: read the exit status and the cgroup's OOM counters while the container still exists,
         # before any comparison, so a killed checker is reported as one even when it printed nothing.
@@ -258,4 +281,4 @@ def prompt(profile:Profile):
             f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>.{go}"
             f"Your {', '.join(synced(profile))} edits sync automatically. Use these commands one at a time, directly, without wrappers or redirects. "
             "After editing, run ./dev check and the tests you judge relevant, and review the results before finishing. "
-            "Allow up to 300 seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")
+            f"Allow up to {COMMAND_SECONDS} seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")

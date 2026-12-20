@@ -49,6 +49,11 @@ import type { WidgetModule } from "../types";
 
 const serverStartTime = Date.now();
 
+/** Epoch ms at which this daemon process started; `/api/health`'s `processStartedAtMs`. */
+export function getProcessStartedAtMs(): number {
+  return serverStartTime;
+}
+
 /**
  * Hard cap on a single widget's fetch when serving /api/widget/:id/data
  * (mt#2765). Generous relative to any healthy widget (slowest observed ~3s)
@@ -79,7 +84,7 @@ let consecutiveDegradedCount = 0;
 // separately (rebuilt by mt#2297's watcher without a restart) and carries its own
 // `__BUILD_COMMIT__`; `RailFooter` renders and labels both.
 let gitCommit: string | undefined;
-function getGitCommit(): string {
+export function getGitCommit(): string {
   if (gitCommit === undefined) {
     try {
       gitCommit = String(

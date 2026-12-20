@@ -89,6 +89,7 @@ import { mountContextInspectorRoutes } from "./routes/context-inspector";
 import { mountSessionFilmRoutes } from "./routes/session-film";
 import { mountEmbeddingsRoutes } from "./routes/embeddings";
 import { mountSweepRoutes } from "./routes/sweeps";
+import { mountOpsRoutes } from "./routes/ops";
 import { mountFollowUpRoutes } from "./routes/follow-ups";
 import { mountDrivenSessionRoutes } from "./routes/driven-sessions";
 import { mountEntityThreadRoutes } from "./routes/entity-threads";
@@ -668,6 +669,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountConversationPresenceRoutes(app, opts.overrideConversationPresence ?? {});
   mountEmbeddingsRoutes(app);
   mountSweepRoutes(app); // mt#2894 — GET /api/sweeps (per-sweep liveness registry)
+  mountOpsRoutes(app); // mt#5490 — GET /api/ops/health (the minsky-ops loops this daemon hosts)
   mountFollowUpRoutes(app); // mt#2322 — GET/POST /api/follow-ups (scheduled-follow-up primitive)
   mountMemoryRoutes(app); // mt#4766 — PATCH/POST/DELETE /api/memories/* (curation write path)
 

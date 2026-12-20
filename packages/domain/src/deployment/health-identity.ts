@@ -32,13 +32,14 @@
  * Canonical `service` values. One per deployed Minsky application that serves
  * a health endpoint.
  *
- * `minsky-ops` is deliberately absent: `services/minsky-ops/` contains only a
- * `deploy.config.ts` and no application source, so it has no health endpoint to
- * identify (verified 2026-07-26).
+ * `minsky-ops` has no source under `services/minsky-ops/`; its health body is
+ * served by `minsky ops start` (`/health`) and, on a developer machine, by the
+ * cockpit daemon that hosts its loops (`/api/ops/health`). Both carry this value.
  */
 export const SERVICE_IDENTITIES = {
   cockpit: "minsky-cockpit",
   mcp: "minsky-mcp",
+  ops: "minsky-ops",
   reviewer: "minsky-reviewer",
   site: "minsky-site",
 } as const;
@@ -54,9 +55,8 @@ export type ServiceIdentity = (typeof SERVICE_IDENTITIES)[keyof typeof SERVICE_I
  * `scripts/post-deploy-health-monitor.ts` — need this translation rather than
  * assuming the directory name is the identity.
  *
- * Returns null for a directory with no identifiable health endpoint (today:
- * `minsky-ops`, which has only a `deploy.config.ts`). A null means "do not
- * assert identity for this service", never "this service failed".
+ * Returns null for a directory with no identifiable health endpoint. A null
+ * means "do not assert identity for this service", never "this service failed".
  */
 export function identityForServiceDir(dir: string): ServiceIdentity | null {
   switch (dir) {
@@ -64,6 +64,8 @@ export function identityForServiceDir(dir: string): ServiceIdentity | null {
       return SERVICE_IDENTITIES.cockpit;
     case "minsky-mcp":
       return SERVICE_IDENTITIES.mcp;
+    case "minsky-ops":
+      return SERVICE_IDENTITIES.ops;
     case "reviewer":
       return SERVICE_IDENTITIES.reviewer;
     case "site":

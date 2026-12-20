@@ -9,9 +9,10 @@
 export function parsePositiveIntEnvWithPrefix(
   errorPrefix: string,
   name: string,
-  fallback: number
+  fallback: number,
+  env: Record<string, string | undefined> = process.env
 ): number {
-  const raw = process.env[name];
+  const raw = env[name];
   if (raw === undefined || raw === "") return fallback;
   // Strict integer parse: no leading whitespace, optional + sign, digits.
   if (!/^\+?\d+$/.test(raw)) {

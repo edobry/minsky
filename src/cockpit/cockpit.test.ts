@@ -22,6 +22,7 @@ import type { AgentRow } from "./widgets/agents";
 import { createTaskGraphWidget } from "./widgets/task-graph";
 import type { GraphNode, GraphEdge, TaskGraphDeps } from "./widgets/task-graph";
 import { createMcpServerStatusWidget } from "./widgets/mcp-server-status";
+import { UNREADABLE_TARGET } from "./widgets/declared-target";
 import { createWorkstreamsWidget } from "./widgets/workstreams";
 import type { WorkstreamCard, WorkstreamsDeps } from "./widgets/workstreams";
 import type {
@@ -205,7 +206,7 @@ describe("Cockpit server", () => {
     // above stays live for them.
     const overrideRegistry = {
       "mcp-server-status": createMcpServerStatusWidget({
-        resolveTarget: async () => ({ platform: null, healthUrl: null, remedy: "-" }),
+        resolveTarget: async () => UNREADABLE_TARGET,
         probeHealth: async () => ({ ok: true, statusCode: 200 }),
         getDeploymentData: async () => null,
         getMetricsData: async () => null,

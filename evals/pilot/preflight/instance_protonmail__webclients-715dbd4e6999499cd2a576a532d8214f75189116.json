@@ -1,0 +1,103 @@
+{
+  "task": "instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116",
+  "status": "rejected",
+  "reasons": [
+    "Reference solution scored 0"
+  ],
+  "checked_at": "2026-12-19T23:53:16+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 0,
+    "negative_control": "packages/components/preflight-control.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "public_unchanged": {
+      "exit": 0,
+      "executed": 3,
+      "failing_files": []
+    },
+    "public_reference_original": {
+      "exit": 1,
+      "executed": 3,
+      "failing_files": [
+        "containers/contacts/email/ContactEmailSettingsModal.test.tsx"
+      ]
+    },
+    "public_reference_updated": {
+      "exit": 0,
+      "executed": 5,
+      "failing_files": []
+    },
+    "reference_original_diagnostics": "",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [],
+    "obsolete_test_files_runtime": [
+      "containers/contacts/email/ContactEmailSettingsModal.test.tsx"
+    ]
+  },
+  "repository": "webclients",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116",
+  "language": "typescript",
+  "roots": [
+    "packages/components",
+    "packages/shared"
+  ],
+  "editable": [
+    "packages/components",
+    "packages/shared/lib"
+  ],
+  "public_tests": [
+    "packages/components/containers/contacts/email/ContactEmailSettingsModal.test.tsx"
+  ],
+  "hidden_tests": [],
+  "check": [
+    "/opt/bun",
+    "node_modules/typescript/lib/tsc.js",
+    "-p",
+    "packages/components",
+    "--noEmit",
+    "--pretty",
+    "false",
+    "--incremental",
+    "--tsBuildInfoFile",
+    "/tmp/dev.tsbuildinfo"
+  ],
+  "lint": [
+    "/opt/bun",
+    "node_modules/eslint/bin/eslint.js"
+  ],
+  "test": [
+    "sh",
+    "-c",
+    "\nset -u\nws=''\nfor f in \"$@\"; do\n  case \"$f\" in\n    packages/components/*) w=packages/components ;;\n    *) echo \"No Jest workspace for $f\" >&2; exit 2 ;;\n  esac\n  if [ -n \"$ws\" ] && [ \"$ws\" != \"$w\" ]; then echo \"Run test files from one workspace at a time\" >&2; exit 2; fi\n  ws=$w\ndone\n[ -n \"$ws\" ] || { echo \"Specify a test file\" >&2; exit 2; }\nrel=''\nfor f in \"$@\"; do rel=\"$rel ${f#$ws/}\"; done\ncd \"/app/$ws\" && exec /app/node_modules/.bin/jest --runInBand --ci --silent --coverage=false --reporters=default --runTestsByPath $rel\n",
+    "jest"
+  ],
+  "runner": "jest",
+  "mounts": [
+    [
+      "pilot/dev/bun",
+      "/opt/bun"
+    ],
+    [
+      "pilot/dev/arm",
+      "/lib/aarch64-linux-gnu"
+    ],
+    [
+      "pilot/dev/arm/ld-linux-aarch64.so.1",
+      "/lib/ld-linux-aarch64.so.1"
+    ]
+  ],
+  "env": {
+    "CI": "true",
+    "NODE_ENV": "test"
+  },
+  "compose": [],
+  "hook_typecheck": true,
+  "control": [
+    "packages/components/preflight-control.ts",
+    "export const preflightValue: number = 'wrong';\n",
+    "TS2322"
+  ],
+  "revision": "aba05b2f451b2f8765207846b11dc67190cb9930",
+  "baseline": "",
+  "assets": []
+}

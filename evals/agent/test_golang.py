@@ -4,10 +4,9 @@ The parser and command tests use real `go test -v` and `gofmt` output: when a Go
 it on a throwaway module, offline (GOPROXY=off) and with no Docker. The output captured below is the same
 toolchain's output and keeps the parser tests running on hosts without Go.
 """
-import io, os, shutil, subprocess as sp, tarfile, tempfile, unittest
+import os, shutil, subprocess as sp, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 from agent import golang, profile as profiles, development, task_preflight as tp
 from agent.adapter import make_patch, prepare
 
@@ -107,10 +106,9 @@ class ParserTests(unittest.TestCase):
     def test_preflight_rejects_zero_executed_tests_and_unreadable_failures(self):
         prof = SimpleNamespace(test=['go-test'], runner='gotest', public_tests=PUBLIC)
         for out in (BUILD_FAILED, NO_TESTS):
-            with self.subTest(out[:20]), mock.patch.object(tp, 'run', return_value=(1, out)):
-                with self.assertRaisesRegex(tp.Failed, 'Empty or unreadable test run'): tp.run_tests('cid', prof, PUBLIC, 'x')
-        with mock.patch.object(tp, 'run', return_value=(1, MIXED)):
-            r = tp.run_tests('cid', prof, PUBLIC, 'x')
+            with self.subTest(out[:20]), self.assertRaisesRegex(tp.Failed, 'Empty or unreadable test run'):
+                tp.classify_tests(prof, 1, out, 'x')
+        r = tp.classify_tests(prof, 1, MIXED, 'x')
         self.assertEqual(r, dict(exit=1, executed=6, failing_files=['internal/bad/bad_test.go', 'internal/broken/broken_test.go']))
 
 
@@ -281,14 +279,8 @@ class SyncAndSubmissionTests(unittest.TestCase):
             git(d, 'init', '-q'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'base')
             for p in ('go.mod', 'go.sum', 'go.mod.bak', 'Makefile', 'internal/a.go', 'internal/a_test.go', 'ui/x.ts'):
                 (d/p).write_text('changed\n')
-            seen, real = [], sp.run
-            def run(argv, **kw):
-                if argv[0] == 'git': return real(argv, **kw)
-                if kw.get('input') is not None:
-                    with tarfile.open(fileobj=io.BytesIO(kw['input'])) as t: seen.extend(t.getnames())
-                return SimpleNamespace(returncode=0)
             b = development.Bridge('cid', d, d/'log', SimpleNamespace(roots=tool['roots'], assets=tool['assets'], task=FLIPT))
-            with mock.patch.object(development.sp, 'run', side_effect=run): b.sync()
+            seen = b.changes()
             self.assertEqual(sorted(seen), ['go.mod', 'go.sum', 'internal/a.go', 'internal/a_test.go'])
 
     def test_submission_keeps_module_files_and_fixtures_and_drops_go_tests(self):
