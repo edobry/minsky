@@ -30,6 +30,14 @@ import {
   type RiskBand,
 } from "./advice";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
+import {
+  analyzeResets,
+  resetDemandSchema,
+  resetEvidenceSchema,
+  type ResetAssessment,
+  type ResetDemand,
+  type ResetEvidence,
+} from "./reset-offers";
 import { toCapacityState } from "./snapshot-cache";
 import type {
   AllowanceKey,
@@ -62,6 +70,10 @@ export interface AssessmentInput {
   readonly model?: string;
   /** Percentage points per allowance, keyed `<scope>/<durationMinutes>`; `null` = unknown. */
   readonly estimates?: Readonly<Record<string, number | null>>;
+  /** Operator-supplied reset-offer evidence (mt#5579); validated here, never live. */
+  readonly resetEvidence?: unknown;
+  /** Work to compare under no reset, reset first and work first. */
+  readonly resetDemand?: unknown;
 }
 
 export interface AssessmentDeps {
@@ -131,6 +143,8 @@ export type ProviderAssessment =
       };
       readonly confidence: Confidence;
       readonly action: { readonly kind: ActionKind; readonly explanation: string };
+      /** Present for a scoped model or when evidence or demand was supplied. */
+      readonly resets?: ResetAssessment;
     }
   | {
       readonly kind: "unknown";
@@ -268,6 +282,19 @@ export async function assessProviderCapacity(
   const demand = demandOf(input);
   if (model === null || demand === null) return unknown("invalid-request");
 
+  let resetEvidence: ResetEvidence | undefined;
+  let resetDemand: ResetDemand | undefined;
+  if (input.resetEvidence !== undefined) {
+    const parsed = resetEvidenceSchema.safeParse(input.resetEvidence);
+    if (!parsed.success) return unknown("invalid-request");
+    resetEvidence = parsed.data;
+  }
+  if (input.resetDemand !== undefined) {
+    const parsed = resetDemandSchema.safeParse(input.resetDemand);
+    if (!parsed.success) return unknown("invalid-request");
+    resetDemand = parsed.data;
+  }
+
   const request = await requestOf(provider, deps.caller, deps);
   if (request === "conflict") return unknown("identity-conflict");
   if (request === null) return unknown("identity-unavailable");
@@ -302,6 +329,28 @@ export async function assessProviderCapacity(
   if (advice.kind === "refused") return unknown("unknown-account");
 
   const { limiting } = advice.scenario;
+  const scopedModel = model.kind === "known" ? model.scope.replace(/^model:/, "") : null;
+  const wantsResets =
+    provider === "anthropic" &&
+    (scopedModel !== null || resetEvidence !== undefined || resetDemand !== undefined);
+  const resets = wantsResets
+    ? analyzeResets({
+        now: assessedAt,
+        model: scopedModel,
+        observations: advice.observed.constraints.map((c) => ({
+          scope: c.key.scope,
+          durationMinutes: c.key.durationMinutes,
+          freshness: c.freshness,
+          availability: c.availability,
+          usedPercent: c.usedPercent,
+          headroomPercent: c.headroomPercent,
+          share: c.share,
+          resetAt: c.resetAt,
+        })),
+        evidence: resetEvidence,
+        ...(resetDemand === undefined ? {} : { demand: resetDemand }),
+      })
+    : undefined;
   return {
     kind: "assessment",
     provider,
@@ -347,5 +396,6 @@ export async function assessProviderCapacity(
     },
     confidence: advice.confidence,
     action: advice.action,
+    ...(resets === undefined ? {} : { resets }),
   };
 }

@@ -22,6 +22,7 @@ import {
   parseClaudeVersion,
   type CallerTrust,
 } from "@minsky/domain/capacity/provider-assessment";
+import { resetDemandSchema, resetEvidenceSchema } from "@minsky/domain/capacity/reset-offers";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 
 export const CAPACITY_ASSESS_COMMAND_ID = "capacity.assess";
@@ -183,6 +184,22 @@ const capacityAssessParams = {
       "null states the demand is unknown; omitted allowances count as missing demand.",
     required: false,
   },
+  resetEvidence: {
+    schema: resetEvidenceSchema,
+    description:
+      "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope " +
+      '("model:fable"), weeklyResetAt, usedPercentAtRecording, offers (null = unknown, [] = ' +
+      "known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live; " +
+      "no supported automatic inventory source is verified.",
+    required: false,
+  },
+  resetDemand: {
+    schema: resetDemandSchema,
+    description:
+      "Work to compare under no reset, reset first and work first: scopedPoints, sharedPoints " +
+      "and optional durationMinutes until completion. Needs a scoped model.",
+    required: false,
+  },
 } as const;
 
 export function registerCapacityCommands(
@@ -207,6 +224,8 @@ export function registerCapacityCommands(
           provider: params.provider,
           ...(params.model === undefined ? {} : { model: params.model }),
           ...(params.estimates === undefined ? {} : { estimates: params.estimates }),
+          ...(params.resetEvidence === undefined ? {} : { resetEvidence: params.resetEvidence }),
+          ...(params.resetDemand === undefined ? {} : { resetDemand: params.resetDemand }),
         },
         { caller, claudeVersion: deps.claudeVersion, collect: deps.collect, now: deps.now }
       );
