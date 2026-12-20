@@ -83,15 +83,36 @@ export function enrollmentHandler(flow: Enrollment) {
   };
 }
 
-async function enroll(save: Enrollment["save"], beforeExchange: () => void): Promise<Result> {
+// Protect the first signal through the response flush, including failures.
+// Once a callback is claimed, aborting the window only closes admission.
+export async function withEnrollmentSignals<T>(
+  signals: {
+    once(name: string, listener: () => void): unknown;
+    off(name: string, listener: () => void): unknown;
+  },
+  run: (window: AbortController) => Promise<T>
+): Promise<T> {
+  const window = new AbortController();
+  const close = () => window.abort();
+  signals.once("SIGTERM", close);
+  signals.once("SIGINT", close);
+  try {
+    return await run(window);
+  } finally {
+    signals.off("SIGTERM", close);
+    signals.off("SIGINT", close);
+  }
+}
+
+async function enroll(
+  window: AbortController,
+  save: Enrollment["save"],
+  beforeExchange: () => void
+): Promise<Result> {
   const expectedSubject = process.env.REVIEWER_EXPECTED_SUBJECT;
   if (!expectedSubject?.trim()) throw Error("Expected subject required");
   const attempt = createAuthorization();
   const done = Promise.withResolvers<{ status: Result; failure?: EnrollmentFailure }>();
-  const window = new AbortController();
-  const close = () => window.abort();
-  process.once("SIGTERM", close);
-  process.once("SIGINT", close);
   const handler = enrollmentHandler({
     signal: window.signal,
     ...attempt,
@@ -111,14 +132,12 @@ async function enroll(save: Enrollment["save"], beforeExchange: () => void): Pro
     fetch: handler,
     error: () => new Response(null, { status: 500, headers: HEADERS }),
   });
-  const timer = setTimeout(close, WINDOW_MS);
+  const timer = setTimeout(() => window.abort(), WINDOW_MS);
   log.info("Reviewer enrollment ready on loopback");
   const { status, failure } = await done.promise;
   if (failure)
     log.error("Reviewer enrollment failed", { stage: failure.stage, cleanup: failure.cleanup });
   clearTimeout(timer);
-  process.off("SIGTERM", close);
-  process.off("SIGINT", close);
   await stopEnrollmentServer(server);
   return status;
 }
@@ -177,7 +196,9 @@ async function main(command: string | undefined) {
   const prior = store.read();
   if (command === "enroll") {
     if (prior) throw Error("Existing enrollment");
-    const result = await enroll(publish, beginEnrollment);
+    const result = await withEnrollmentSignals(process, (window) =>
+      enroll(window, publish, beginEnrollment)
+    );
     if (result === "revoked")
       log.error(
         "Remote revocation confirmed after enrollment failure. Check offline storage before retrying."

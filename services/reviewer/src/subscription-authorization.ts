@@ -205,8 +205,12 @@ interface RawTokens {
 }
 
 async function readTokens(response: Response): Promise<RawTokens> {
+  // Successful headers alone do not establish delivery of the token body.
+  const text = await response.text().catch(() => {
+    throw new SubscriptionAuthorizationError("token_transport");
+  });
   try {
-    const body: unknown = await response.json();
+    const body: unknown = JSON.parse(text);
     if (body && typeof body === "object" && !Array.isArray(body)) return body as RawTokens;
   } catch {
     // intentional-swallow: a body that is not JSON is reported as a malformed response below.

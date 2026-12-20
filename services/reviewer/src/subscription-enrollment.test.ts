@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { requireGrant, recoverPending, publishEnrollment } from "./subscription-owner";
 import {
   createFileTokenStore,
@@ -13,6 +14,7 @@ import {
   revokeStoredGrant,
   enrollmentHandler,
   stopEnrollmentServer,
+  withEnrollmentSignals,
 } from "./subscription-enrollment";
 
 const origin = "http://127.0.0.1:1455";
@@ -502,3 +504,27 @@ test("an accepted exchange overlapping cancellation is not shut down until it se
   expect(events).toEqual(["enrolled"]);
   expect(f.calls[0]).toBe("stop:false");
 });
+
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  test(`keeps the first ${signal} handler until a failure response has drained`, async () => {
+    const signals = new EventEmitter();
+    const drain = Promise.withResolvers<void>();
+    const f = shutdownFixture(drain.promise);
+    const flushing = Promise.withResolvers<void>();
+    const result = withEnrollmentSignals(signals, async (window) => {
+      const failed = fixture("exchange", window.signal);
+      expect((await failed.send(callback)).status).toBe(400);
+      const stopping = stopEnrollmentServer(f.server, f.clock);
+      flushing.resolve();
+      await stopping;
+      return failed.events;
+    });
+    await flushing.promise;
+    expect(signals.emit(signal)).toBe(true);
+    expect(f.calls).toEqual(["stop:false", "set:2000"]);
+    drain.resolve();
+    expect(await result).toEqual(["exchange", "failed"]);
+    expect(signals.listenerCount("SIGTERM")).toBe(0);
+    expect(signals.listenerCount("SIGINT")).toBe(0);
+  });
+}

@@ -431,6 +431,7 @@ describe("redacted enrollment diagnostics", () => {
 
   for (const [name, stage, cleanup] of [
     ["lost", "token_transport", "not_attempted"],
+    ["interrupted-body", "token_transport", "not_attempted"],
     ["denied", "token_http", "not_attempted"],
     ["bad-json", "token_response", "not_attempted"],
     ["expiry", "token_expiry", "confirmed"],
@@ -459,7 +460,17 @@ describe("redacted enrollment diagnostics", () => {
         "bad-json": new Response(ACCESS),
       };
       const http = fakeHttp([
-        responses[name] ?? json(body),
+        name === "interrupted-body"
+          ? new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('{"refresh_token":"'));
+                  controller.error(new Error(REFRESH));
+                },
+              }),
+              { status: 200 }
+            )
+          : (responses[name] ?? json(body)),
         name === "failed-cleanup"
           ? new Response(REFRESH, { status: 202 })
           : new Response(null, { status: 200 }),
