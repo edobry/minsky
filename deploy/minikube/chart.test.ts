@@ -207,7 +207,7 @@ test("Ops preserves due state on the private non-default path and enables only t
     "--port",
     "48767",
     "--state-file",
-    "/state/loops.json",
+    "/state/ops/loops.json",
   ]);
   expect(c.ports).toBeUndefined();
   expect(p.terminationGracePeriodSeconds).toBe(120);
@@ -215,7 +215,7 @@ test("Ops preserves due state on the private non-default path and enables only t
     ...common,
     [dbUrl]: ref("ops", dbUrl),
     OPS_DRAIN_TIMEOUT_MS: "90000",
-    MINSKY_OPS_EXCLUSIVE_STATE: "true",
+    OPS_EXCLUSIVE_STATE: "true",
     ADOPTION_SWEEPER_EXECUTE: "false",
     PACKAGE_LIFECYCLE_ENABLED: "true",
     PACKAGE_LIFECYCLE_EXECUTE: "false",

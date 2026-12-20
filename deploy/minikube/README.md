@@ -26,7 +26,7 @@ rev=$(git rev-parse HEAD)
 echo "$rev"
 git -C ../.. grep -q '"/ready"' "$rev" -- services/reviewer/src/server.ts
 git -C ../.. grep -q OPS_DRAIN_TIMEOUT_MS "$rev" -- src/commands/ops ':!*.test.ts'
-git -C ../.. grep -q MINSKY_OPS_EXCLUSIVE_STATE "$rev" -- src/commands/ops ':!*.test.ts'
+git -C ../.. grep -qw OPS_EXCLUSIVE_STATE "$rev" -- src/commands/ops ':!*.test.ts'
 bun install --frozen-lockfile --ignore-scripts
 bun run test
 bun run typecheck
@@ -90,6 +90,14 @@ for role in pg reviewer ops; do
   expected=$(docker image inspect "$image" --format '{{.Id}}')
   actual=$(minikube ssh --profile minsky-lab -- "sudo crictl inspecti $image" | jq -er '.status.id')
   test "$expected" = "$actual"
+  printf '%s\n' "$expected" > "$labdir/$role.id"
+  if [ "$role" != pg ]; then
+    alias="docker.io/library/lab-$role:baseline"
+    docker tag "$expected" "$alias"
+    minikube image load --profile minsky-lab "$alias"
+    retained=$(minikube ssh --profile minsky-lab -- "sudo crictl inspecti $alias" | jq -er '.status.id')
+    test "$retained" = "$expected"
+  fi
 done
 ```
 
@@ -106,7 +114,7 @@ stage() {
 }
 stage Namespace minsky-lab
 labuid=$(k get namespace minsky-lab -o jsonpath='{.metadata.uid}')
-echo "$labuid"
+echo "$labuid" | tee "$labdir/namespace.uid"
 stage NetworkPolicy
 stage ServiceAccount lab
 stage Service reviewer
@@ -216,9 +224,13 @@ for(const [key,status] of [["0".repeat(64),401],[sig,200]]){
   enabled and scheduled, dry-run at 900000 ms. Confirm a planned closure in logs and
   unchanged READY/DONE rows with `lab exec deployment/db -- psql -X -c 'SELECT id,status FROM tasks'`.
   HTTP success alone can hide tick failures. No hosted timer or Conductor enrollment.
-- Ops uses `--local-daemon --state-file /state/loops.json`, distinct from the default
-  ops-loops.json. Every contender needs `MINSKY_OPS_EXCLUSIVE_STATE=true`, UID 10001 and
-  the same writable ops-state directory, including adjacent loops.json.owner.sqlite.
+- Ops uses `--local-daemon --state-file /state/ops/loops.json`, distinct from the default
+  ops-loops.json. Every contender needs `OPS_EXCLUSIVE_STATE=true`, UID 10001 and
+  the same writable ops-state PVC mounted at /state. The volume root can be world-writable.
+  Require the app to create /state/ops as UID 10001 without world write access. Check
+  /state/ops/loops.json.owner.sqlite beside the state file. Never delete or replace that
+  lock file. No privileged init. Moving an old schedule requires a verified offline state
+  transfer with all writers stopped before switching paths. Never reset a live schedule.
   Never mount a file via subPath. A second writer must fail startup. One replica,
   Recreate and RWO alone cannot fence stale writers. Quiesce all legacy writers before
   enabling this protocol or reverting. PID reuse previously stranded interrupted work.
@@ -231,20 +243,72 @@ for(const [key,status] of [["0".repeat(64),401],[sig,200]]){
   300 s pod grace. Keep cleanup margin when tuning. Check clean and interrupted outcomes
   separately. Grace cannot establish safe retries or exactly-once effects.
 
-On failure stop forwarding, verify the recorded profile and namespace UID and scale the
-apps to zero. Wait for termination. Preserve claims and sanitized evidence. For a previous
-compatible image, quiesce writers first, pin the original local image ID and restore only
-one Deployment at a time. Do not re-enable older writers against an exclusive state file.
-If uncertain, leave the workloads stopped. Durable tray opt-out, wake recovery and real
-delivery remain unverified.
+## Stop, restore and dispose
+
+Stop any forwards. Keep the private shell, profile, image records and namespace UID.
+After an error, Bash may have exited. Re-establish the original **private** environment
+and functions using the recorded directory and UID before cleanup. Do not rerun setup
+or infer ownership from the name alone. Never fall back to the default context.
 
 ```bash
-test -n "$labuid" && test "$(k get namespace minsky-lab -o jsonpath='{.metadata.uid}')" = "$labuid" || exit 1
-lab scale deployment/ops deployment/reviewer --replicas=0
-lab wait --for=delete pod -l 'app in (ops,reviewer)' --timeout=360s
+verify_lab() {
+  test -n "$labuid" && test "$KUBECONFIG" = "$labdir/config" &&
+    test "$MINIKUBE_HOME" = "$labdir/home" &&
+    test "$(k get namespace minsky-lab -o jsonpath='{.metadata.uid}')" = "$labuid"
+}
+stop_apps() {
+  verify_lab || return 1
+  local app found remaining failed=0
+  for app in ops reviewer; do
+    if found=$(lab get "deployment/$app" --ignore-not-found -o name); then
+      if [ -n "$found" ]; then
+        lab scale "$found" --replicas=0 || failed=1
+      fi
+    else
+      failed=1
+    fi
+  done
+  remaining=$(lab get pods -l 'app in (ops,reviewer)' -o name) || return 1
+  if [ -n "$remaining" ]; then
+    lab wait --for=delete pod -l 'app in (ops,reviewer)' --timeout=360s || failed=1
+  fi
+  remaining=$(lab get pods -l 'app in (ops,reviewer)' -o name) || return 1
+  test -z "$remaining" && test "$failed" = 0 || return 1
+  lab get deployments -l 'app in (ops,reviewer)' -o json |
+    jq -e 'all(.items[]; .spec.replicas==0)'
+}
+stop_apps || exit 1
 ```
 
-For disposal only, verify ownership again. `k delete namespace minsky-lab --wait=true`
-destroys all three claims. Then use `minikube delete --profile minsky-lab` in the original
-private environment. Confirm removal, remove only the recorded run directory and owned
-tags after verifying IDs, exit the shell and release the profile lock.
+This also handles a missing Deployment during partial setup. Stop on uncertainty.
+Preserve claims and sanitized evidence. Restore only after this baseline passed the
+checks above and a **later** change failed. With no verified compatible baseline, leave
+both apps stopped. Never revert to a nonparticipating writer. A missing Deployment needs
+a fresh rehearsal. Do not recreate it over uncertain state.
+
+```bash
+restore_app() {
+  local app=$1 alias expected actual
+  case "$app" in reviewer|ops) ;; *) return 1 ;; esac
+  verify_lab || return 1
+  alias="docker.io/library/lab-$app:baseline"
+  expected=$(cat "$labdir/$app.id") || return 1
+  actual=$(minikube ssh --profile minsky-lab -- "sudo crictl inspecti $alias" |
+    jq -er '.status.id') || return 1
+  test -n "$expected" && test "$actual" = "$expected" || return 1
+  test "$(lab get "deployment/$app" -o jsonpath='{.spec.replicas}')" = 0 || return 1
+  lab set image "deployment/$app" "$app=$alias" || return 1
+  lab scale "deployment/$app" --current-replicas=0 --replicas=1 || return 1
+  lab rollout status "deployment/$app" --timeout=360s
+}
+restore_app reviewer || { stop_apps; exit 1; }
+# Recheck identity and the signed ping before restoring the other app.
+restore_app ops || { stop_apps; exit 1; }
+```
+
+Repeat the health, state and shadow checks. For disposal only, run `stop_apps` again
+and confirm cluster ownership. `k delete namespace minsky-lab --wait=true` destroys all
+three claims. Then use `minikube delete --profile minsky-lab` in the original private
+environment. Confirm removal, remove only the recorded run directory and owned tags
+(including baseline aliases) after verifying IDs, exit the shell and release the lock.
+Durable tray opt-out, wake recovery and real delivery remain unverified.

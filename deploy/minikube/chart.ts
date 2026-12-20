@@ -118,7 +118,7 @@ function application(app: "reviewer" | "ops") {
       }
     : {
         OPS_DRAIN_TIMEOUT_MS: "90000",
-        MINSKY_OPS_EXCLUSIVE_STATE: "true",
+        OPS_EXCLUSIVE_STATE: "true",
         ADOPTION_SWEEPER_EXECUTE: "false",
         TOIL_MINER_ENABLED: "false",
         REMAINDER_EXPIRY_ENABLED: "false",
@@ -138,7 +138,7 @@ function application(app: "reviewer" | "ops") {
         "--port",
         String(opsPort),
         "--state-file",
-        `${state}/loops.json`,
+        `${state}/ops/loops.json`,
       ];
   return {
     workingDir: "/app",
