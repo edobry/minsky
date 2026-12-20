@@ -25,6 +25,7 @@ import { lstat, opendir } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import {
   FileBudgetExceeded,
+  TraversalLimitExceeded,
   collectJsonlFiles,
   createCodexHistoryPreview,
   type EntryKind,
@@ -128,7 +129,10 @@ async function main(): Promise<number> {
     return 0;
   } catch (error) {
     // intentional-swallow: fs errors quote paths, so only a fixed code is printed.
-    const fixedCode = error instanceof InputError || error instanceof FileBudgetExceeded;
+    const fixedCode =
+      error instanceof InputError ||
+      error instanceof FileBudgetExceeded ||
+      error instanceof TraversalLimitExceeded;
     const reason = fixedCode ? error.message : "read-failed";
     console.log(JSON.stringify({ ok: false, reason }));
     return 2;

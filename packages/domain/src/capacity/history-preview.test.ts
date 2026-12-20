@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   FileBudgetExceeded,
+  TraversalLimitExceeded,
   GAP_THRESHOLD_MS,
   collectJsonlFiles,
   createCodexHistoryPreview,
@@ -186,6 +187,60 @@ describe("collectJsonlFiles", () => {
       FileBudgetExceeded
     );
     expect(state.pulled).toBe(4);
+  });
+
+  test("stops listing a stream of nonmatching entries at the traversal limit", async () => {
+    let pulled = 0;
+    const tree: FileTree = {
+      kind: async () => "directory",
+      // Finite only so an unbounded walk fails this test instead of hanging it.
+      async *entries() {
+        while (pulled < 1_000) {
+          pulled += 1;
+          yield { name: `note-${pulled}.txt`, kind: "file" };
+        }
+      },
+    };
+    const budget = { remaining: 10, entriesRemaining: 5 };
+    await expect(collectJsonlFiles(["/notes"], budget, tree)).rejects.toBeInstanceOf(
+      TraversalLimitExceeded
+    );
+    expect(pulled).toBe(5);
+    expect(budget.remaining).toBe(10);
+  });
+
+  test("charges directories, links and revisited roots to one shared traversal limit", async () => {
+    const { tree } = fakeTree({ a: { b: { c: {} }, "x.jsonl": "link" } });
+    // One pass over /a costs 4: the root, b, c and the link.
+    const budget = { remaining: 10, entriesRemaining: 6 };
+    expect(await collectJsonlFiles(["/a"], budget, tree)).toEqual([]);
+    expect(budget.entriesRemaining).toBe(2);
+    await expect(collectJsonlFiles(["/a"], budget, tree)).rejects.toBeInstanceOf(
+      TraversalLimitExceeded
+    );
+  });
+
+  test("closes each directory before opening the next, at any depth", async () => {
+    let open = 0;
+    let maxOpen = 0;
+    const depth = 6;
+    const tree: FileTree = {
+      kind: async () => "directory",
+      async *entries(dir) {
+        open += 1;
+        maxOpen = Math.max(maxOpen, open);
+        try {
+          const level = dir.split("/").length - 1;
+          if (level < depth) yield { name: `d${level}`, kind: "directory" };
+          yield { name: `f${level}.jsonl`, kind: "file" };
+        } finally {
+          open -= 1;
+        }
+      },
+    };
+    const files = await collectJsonlFiles(["/r"], { remaining: 100 }, tree);
+    expect(files).toHaveLength(depth);
+    expect(maxOpen).toBe(1);
   });
 });
 

@@ -29,12 +29,17 @@ The Claude file must be a regular file.
 | Bound                              | Value                          | When exceeded                                          |
 | ---------------------------------- | ------------------------------ | ------------------------------------------------------ |
 | Codex files, both origins together | 100,000                        | exit 2, `too-many-files`                               |
+| Entries examined, both origins     | 1,000,000                      | exit 2, `too-many-entries`                             |
 | One Codex log line                 | 4 Mi characters                | line counted as `oversized`, not parsed                |
 | Distinct Codex events              | 2,000,000                      | earliest kept; the rest counted in `excludedOverLimit` |
 | Claude file                        | 64 MiB, enforced while reading | exit 2, `claude-file-too-large`                        |
 
-Directories are listed one entry at a time, and each file is counted against the
-shared limit before it is kept, so listing stops at the first file over it.
+Directories are listed one entry at a time. Every root and every entry examined
+counts toward the entries limit, whether it matches, is skipped, is a
+directory, or is revisited because two roots overlap. Each `*.jsonl` file also
+counts toward the file limit before it is kept. Listing stops at the first entry
+over either limit. Only one directory is open at a time: each is read to its
+end before the next is opened.
 
 The kept events are the earliest by event time, with a fixed tie-break, so the
 same inputs give the same report whatever the file order. Copies of one

@@ -130,6 +130,15 @@ export interface FileTree {
   entries(dir: string): AsyncIterable<{ readonly name: string; readonly kind: EntryKind }>;
 }
 
+/** Entries examined while walking, whatever their kind, before the walk is refused. */
+export const MAX_TRAVERSAL_ENTRIES = 1_000_000;
+
+export class TraversalLimitExceeded extends Error {
+  constructor() {
+    super("too-many-entries");
+  }
+}
+
 export class FileBudgetExceeded extends Error {
   constructor() {
     super("too-many-files");
@@ -137,34 +146,56 @@ export class FileBudgetExceeded extends Error {
 }
 
 /**
+ * Shared by every call it is passed to. `remaining` bounds matching files kept;
+ * `entriesRemaining` bounds traversal work — every root and every directory
+ * entry examined, matching or not — and defaults to `MAX_TRAVERSAL_ENTRIES`.
+ */
+export interface TraversalBudget {
+  remaining: number;
+  entriesRemaining?: number;
+}
+
+/**
  * Collects `*.jsonl` files under the given roots (a root that is itself a file
- * is taken as given), in sorted order. Each file is charged to `budget` before
- * it is retained, and the budget is shared by every call that is passed it, so
- * listing stops at the first file over the limit.
+ * is taken as given), in sorted order. Each root and each directory entry is
+ * charged to `budget.entriesRemaining` as it is examined, and each matching
+ * file to `budget.remaining` before it is kept; listing stops at the first
+ * charge over either limit. Directories are walked from a worklist rather than
+ * recursively, and each is read to its end — closing it — before the next is
+ * opened, so one directory is open at a time at any depth.
  */
 export async function collectJsonlFiles(
   roots: readonly string[],
-  budget: { remaining: number },
+  budget: TraversalBudget,
   tree: FileTree
 ): Promise<string[]> {
   const found = new Set<string>();
+  const charge = () => {
+    const left = budget.entriesRemaining ?? MAX_TRAVERSAL_ENTRIES;
+    if (left <= 0) throw new TraversalLimitExceeded();
+    budget.entriesRemaining = left - 1;
+  };
   const take = (path: string) => {
     if (found.has(path)) return;
     if (budget.remaining <= 0) throw new FileBudgetExceeded();
     budget.remaining -= 1;
     found.add(path);
   };
-  const walk = async (dir: string): Promise<void> => {
-    for await (const entry of tree.entries(dir)) {
-      const path = join(dir, entry.name);
-      if (entry.kind === "directory") await walk(path);
-      else if (entry.kind === "file" && entry.name.endsWith(".jsonl")) take(path);
-    }
-  };
+  // Every queued directory was charged once, so the worklist is bounded by the limit.
+  const worklist: string[] = [];
   for (const root of roots) {
+    charge();
     const kind = await tree.kind(root);
     if (kind === "file") take(root);
-    else if (kind === "directory") await walk(root);
+    else if (kind === "directory") worklist.push(root);
+    for (let dir = worklist.pop(); dir !== undefined; dir = worklist.pop()) {
+      for await (const entry of tree.entries(dir)) {
+        charge();
+        const path = join(dir, entry.name);
+        if (entry.kind === "directory") worklist.push(path);
+        else if (entry.kind === "file" && entry.name.endsWith(".jsonl")) take(path);
+      }
+    }
   }
   return [...found].sort();
 }
