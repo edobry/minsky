@@ -84,10 +84,11 @@ over either limit. Only one directory is open at a time: each is read to its
 end before the next is opened.
 
 The kept events are the earliest by event time, with a fixed tie-break, so the
-same inputs give the same report whatever the file order. Copies of one
-session's reading are kept or dropped together, so the event limit never hides
-a conflict between them. Past the limit, coverage is truncated to the earliest
-events; `excludedOverLimit` says how many occurrences were left out.
+same inputs give the same report whatever the file order. Exact copies of a
+session event are kept or dropped together. Events that share a disputed
+window but differ in other windows can fall on opposite sides of the cap.
+A partial preview can therefore miss a conflict. `excludedOverLimit` counts
+the omitted occurrences. Any nonzero count blocks import.
 
 ## Exit status
 

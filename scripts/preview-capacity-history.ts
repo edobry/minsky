@@ -134,7 +134,8 @@ async function main(): Promise<number> {
       try {
         // This one-shot process emits only its own JSON. The shared configuration
         // loader can log raw paths on both success and failure.
-        const { log } = await import("@minsky/shared/logger");
+        const { log, setProcessRole } = await import("@minsky/shared/logger");
+        setProcessRole("one-shot-command");
         log._internal.programLogger.silent = true;
         log._internal.agentLogger.silent = true;
         const { withLocalHistoryStore } = await import(
