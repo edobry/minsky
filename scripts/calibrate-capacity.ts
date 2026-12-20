@@ -20,7 +20,7 @@ async function evaluate(cutoffMs: number) {
     max: 1,
     connect_timeout: 5,
     onnotice: () => {},
-    connection: { default_transaction_read_only: "on", statement_timeout: 30000 },
+    connection: { default_transaction_read_only: true, statement_timeout: 30000 },
   });
   try {
     const batches =
