@@ -241,11 +241,6 @@ export const ROUTE_ALLOWLIST: AllowlistEntry[] = [
       "belongs to a project other than the one currently selected.",
   },
   {
-    id: "ops",
-    reason:
-      "not project-attributable: daemon-wide health of the minsky-ops loops this process hosts.",
-  },
-  {
     id: "projects",
     reason:
       "not project-attributable: GET /api/projects IS the project selector's own " +

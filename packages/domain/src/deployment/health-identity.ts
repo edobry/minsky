@@ -33,8 +33,8 @@
  * a health endpoint.
  *
  * `minsky-ops` has no source under `services/minsky-ops/`; its health body is
- * served by `minsky ops start` (`/health`) and, on a developer machine, by the
- * cockpit daemon that hosts its loops (`/api/ops/health`). Both carry this value.
+ * served by `minsky ops start` (`/health`), on Railway and by the ops daemon on
+ * a developer machine. Both carry this value.
  */
 export const SERVICE_IDENTITIES = {
   cockpit: "minsky-cockpit",

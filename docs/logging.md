@@ -37,10 +37,8 @@ hand-sets `MINSKY_LOG_MODE: "STRUCTURED"` on `minsky-ops` alone. That applies to
 service. On the operator's machine the `minsky-ops` loops run in the ops daemon
 (`ops start --local-daemon`), which turns on `ENABLE_AGENT_LOGS` for itself, so their log lines
 (`ops_loop.*`, `ops_daemon.*`, `ops_staleness_exit.*` and each loop's own events) go to the
-tray's capture file `~/.local/state/minsky/logs/ops-daemon-stdout.log`. When no ops daemon is
-running the cockpit daemon hosts the loops, and the same lines go to its file log,
-`~/.local/state/minsky/logs/cockpit-daemon.log`. Each `ops_loop.*` line carries `host`
-(`ops-daemon` or `cockpit`).
+tray's capture file `~/.local/state/minsky/logs/ops-daemon-stdout.log`. Each `ops_loop.*` line
+carries `host: "ops-daemon"`.
 
 Auto-detection is not done because `STRUCTURED` writes to **stdout**, which two consumers already
 own: a piped CLI payload, and the MCP stdio transport's JSON-RPC stream. Flipping the mode by TTY

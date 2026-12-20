@@ -1,61 +1,42 @@
 #!/usr/bin/env bun
 /**
- * Verify the minsky-ops loops that the cockpit daemon hosts on this machine.
+ * Verify the minsky-ops loops on this machine.
  *
- * Three modes:
+ * Two modes:
  *
  *   bun scripts/verify-ops-loops-local.ts
- *     Reads the health URL `services/minsky-ops/deploy.config.ts` declares and
- *     checks that the body carries `service: "minsky-ops"`, lists every loop in
- *     the loop table, shows the locally enabled loops as enabled and scheduled,
- *     and shows each enabled loop's last finished attempt inside its interval
- *     (plus a minute of scheduler slack). A loop that has not finished an
- *     attempt yet fails the check: run it again once the daemon has been up for
- *     a minute.
+ *     Reads the health URL `services/minsky-ops/deploy.config.ts` declares (the
+ *     ops daemon's `/health`) and checks that the body carries
+ *     `service: "minsky-ops"`, lists every loop in the loop table, shows the
+ *     locally enabled loops as enabled and scheduled, and shows each enabled
+ *     loop's last finished attempt inside its interval (plus a minute of
+ *     scheduler slack). A loop that has not finished an attempt yet fails the
+ *     check: run it again once the daemon has been up for a minute.
  *
  *   bun scripts/verify-ops-loops-local.ts --tick-once <loop>
  *     Runs one tick of <loop> in THIS process, through the same host code and
- *     the same container the daemon uses, without the daemon. Nothing is
- *     written to the daemon's state file. Refuses to run when the loop's
+ *     the same kind of container the daemon uses, without the daemon. Nothing
+ *     is written to the daemon's state file. Refuses to run when the loop's
  *     `<PREFIX>_EXECUTE` variable is set, so it can only ever run a loop in
  *     shadow mode.
  *
- *   bun scripts/verify-ops-loops-local.ts --isolated
- *     Starts, in THIS process and on a free loopback port, the same pieces the
- *     daemon runs: the loop host on the real interval sweeper, and the real
- *     `/api/ops/health` route. Waits for every locally enabled loop to finish a
- *     shadow tick, then runs the health checks above against that port, and
- *     reads the deployment status through the local deployment adapter pointed
- *     at it. This is how the route and the adapter are exercised before the
- *     daemon itself runs this code. Nothing is written to the daemon's state
- *     file. Refuses to run when any loop's `<PREFIX>_EXECUTE` variable is set.
- *
  * Exit: 0 = pass, 1 = a check failed, 2 = the check could not run.
  * `SKIP` (exit 0) when the health URL is unreachable and `--allow-unreachable`
- * is passed, for machines that do not run the cockpit daemon.
+ * is passed, for machines that do not run the ops daemon.
  */
 import "reflect-metadata";
-import express from "express";
 import { assertServiceIdentity } from "../packages/domain/src/deployment/health-identity";
-import { LocalDeploymentAdapter } from "../packages/domain/src/deployment/local/adapter";
 import {
-  buildCockpitOpsContainer,
   createOpsLoopHost,
   DUE_CHECK_INTERVAL_MS,
   LOCAL_DEFAULT_ENABLED_PREFIXES,
   OPS_SERVICE_NAME,
-  startOpsLoopHost,
   type OpsLoopHealth,
-  type PersistedState,
-} from "../src/cockpit/ops-loop-host";
-import { mountOpsRoutes } from "../src/cockpit/routes/ops";
-import { createIntervalSweeper } from "../src/cockpit/sweepers";
+} from "../src/commands/ops/loop-host";
 import { OPS_LOOP_DEFINITIONS } from "../src/commands/ops/start-command";
 import opsDeployment from "../services/minsky-ops/deploy.config";
 
 const FETCH_TIMEOUT_MS = 10_000;
-/** How long `--isolated` waits for the enabled loops' first ticks. */
-const ISOLATED_FIRST_TICK_TIMEOUT_MS = 180_000;
 
 interface Check {
   name: string;
@@ -101,9 +82,14 @@ async function tickOnce(loopName: string): Promise<never> {
   refuseIfExecuteSet([definition.envPrefix]);
   await initializeConfigurationLikeTheDaemon();
 
+  // The container `ops start` boots for the daemon.
+  const { createDomainContainer } = await import("@minsky/domain/composition/domain");
+  const container = await createDomainContainer();
+  await container.initialize();
+
   const host = createOpsLoopHost({
     definitions: [definition],
-    buildContainer: buildCockpitOpsContainer,
+    buildContainer: async () => container,
     // No timer: the one attempt below is the whole run.
     schedule: () => () => {},
     env: { [`${definition.envPrefix}_ENABLED`]: "true" },
@@ -113,6 +99,7 @@ async function tickOnce(loopName: string): Promise<never> {
   const startedMs = Date.now();
   const result = await host.attempt(loopName);
   const health = host.health()[0];
+  await container.close();
   report("tick-once", [
     {
       name: `${loopName} tick`,
@@ -218,82 +205,6 @@ async function probeHealth(allowUnreachable: boolean): Promise<never> {
   report("health", result.checks);
 }
 
-async function isolated(): Promise<never> {
-  if (opsDeployment.platform !== "local") {
-    console.error("services/minsky-ops/deploy.config.ts does not declare a local deployment.");
-    process.exit(2);
-  }
-  refuseIfExecuteSet(OPS_LOOP_DEFINITIONS.map((definition) => definition.envPrefix));
-  await initializeConfigurationLikeTheDaemon();
-
-  let saved: PersistedState = {};
-  const stop = startOpsLoopHost({
-    definitions: OPS_LOOP_DEFINITIONS,
-    buildContainer: buildCockpitOpsContainer,
-    schedule: createIntervalSweeper,
-    // Kept in memory: the daemon's record of its own ticks is untouched, and
-    // every enabled loop is due at once.
-    stateStore: {
-      load: () => structuredClone(saved),
-      save: (next) => {
-        saved = structuredClone(next);
-      },
-    },
-  });
-  const app = express();
-  mountOpsRoutes(app);
-  const server = app.listen(0, "127.0.0.1");
-  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-  const address = server.address();
-  if (address === null || typeof address === "string") {
-    console.error("Could not read the port the isolated server bound.");
-    process.exit(2);
-  }
-  const url = `http://127.0.0.1:${address.port}/api/ops/health`;
-  console.log(`isolated host listening at ${url}`);
-
-  const enabledNames = OPS_LOOP_DEFINITIONS.filter((definition) =>
-    LOCAL_DEFAULT_ENABLED_PREFIXES.includes(definition.envPrefix)
-  ).map((definition) => definition.name);
-  const deadlineMs = Date.now() + ISOLATED_FIRST_TICK_TIMEOUT_MS;
-  let firstTicksDone = false;
-  while (!firstTicksDone && Date.now() < deadlineMs) {
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    const body = (await (await fetch(url)).json()) as { loops: OpsLoopHealth[] };
-    firstTicksDone = enabledNames.every((name) => {
-      const loop = body.loops.find((candidate) => candidate.name === name);
-      return loop !== undefined && (loop.lastRunAt !== null || loop.lastErrorAt !== null);
-    });
-  }
-
-  const health = await healthChecks(url);
-  const checks: Check[] =
-    "unreachable" in health
-      ? [{ name: "health route", ok: false, detail: health.unreachable }]
-      : health.checks;
-
-  try {
-    const adapter = new LocalDeploymentAdapter({ ...opsDeployment, healthUrl: url });
-    const record = await adapter.getLatestDeploymentStatus();
-    console.log(`deployment status: ${JSON.stringify(record, null, 2)}`);
-    checks.push({
-      name: "deployment status through the local adapter",
-      ok: record.status === "SUCCESS",
-      detail: `status ${record.status}, commit ${record.commitHash ?? "none reported"}`,
-    });
-  } catch (err) {
-    checks.push({
-      name: "deployment status through the local adapter",
-      ok: false,
-      detail: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  stop();
-  server.close();
-  report("isolated", checks);
-}
-
 const args = process.argv.slice(2);
 const tickIndex = args.indexOf("--tick-once");
 if (tickIndex !== -1) {
@@ -303,8 +214,6 @@ if (tickIndex !== -1) {
     process.exit(2);
   }
   await tickOnce(loopName);
-} else if (args.includes("--isolated")) {
-  await isolated();
 } else {
   await probeHealth(args.includes("--allow-unreachable"));
 }

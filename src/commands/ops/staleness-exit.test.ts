@@ -63,7 +63,7 @@ describe("filesThatStaleTheOpsDaemon", () => {
   test("anything the CLI entry loads counts: src and every package's src", () => {
     const files = [
       LOOP_FILE,
-      "src/cockpit/ops-loop-host.ts",
+      "src/commands/ops/loop-host.ts",
       "src/adapters/shared/commands/tasks.ts",
       "packages/domain/src/tasks/task-service.ts",
       "packages/shared/src/logger.ts",

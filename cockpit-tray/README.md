@@ -279,10 +279,10 @@ own in the tray:
   runs off the supervisor loop. Quitting the tray does not wait. A loop that is
   cut short leaves a start with no finish in
   `~/.local/state/minsky/ops-loops.json`, which the next host disregards.
-- **Stopping it hands the loops back to the cockpit daemon.** The cockpit
-  daemon runs the same loops once no ops daemon has answered for two and a half
-  minutes, so Stop on this entry alone does not stop the loops. This is the
-  fallback for a tray installed before this entry existed.
+- **Stopping it stops the loops.** No other process on the machine runs them,
+  so they stay stopped until **Start** or **Restart**. Due times are kept in
+  the state file, so a loop that came due while the daemon was stopped runs on
+  its first check after the start.
 - **It gets no environment from the tray.** Which loops run is the daemon's own
   default, and no loop's execute flag is set.
 - **If another program holds its port, it is not started, and the row does
@@ -291,11 +291,11 @@ own in the tray:
   poll, five seconds later, and `Ops daemon: stopped` from then on. What lasts
   is one `not spawning Ops daemon: port 48767 is held by pid <N>` line in the
   tray log, and a notification about a minute later that the daemon's health
-  endpoint is unreachable, repeated every fifteen minutes. The cockpit daemon
-  goes on running the loops. The port is fixed in code on both sides
-  (`OPS_PORT` here, `OPS_LOCAL_DAEMON_PORT` in
-  `src/cockpit/ops-daemon-handover.ts`), so the remedy is to free the port or
-  change both constants.
+  endpoint is unreachable, repeated every fifteen minutes. No loop runs while
+  the port is held. The port is fixed in code (`OPS_PORT` here,
+  `OPS_LOCAL_DAEMON_PORT` in `src/commands/ops/local-daemon.ts`, and the port
+  in `services/minsky-ops/deploy.config.ts`), so the remedy is to free the
+  port or change all three.
 
 **Stop means stopped, for every entry.** After **Stop**, nothing automatic
 brings that daemon back — not a source-change restart, not a child exit, not
