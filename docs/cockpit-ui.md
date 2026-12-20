@@ -301,6 +301,22 @@ at a 45:2 ratio against one project's own activity — so they collapse into thi
 one row instead. Full mechanism: `src/cockpit/widgets/run-merge.ts`'s module
 header ("Collapsed rendering under a narrow filter").
 
+## Services (`/services`)
+
+The home page shows service health as one calm line when everything is fine,
+and expands a service's full status card only when something is off. **Services**
+is the page for reading a healthy service: it always renders the MCP server,
+reviewer bot and embeddings cards, each with its normal healthy or anomalous
+presentation. Reach it from the **Services** entry in the rail, from the command
+palette (Cmd-K, "Services"), or from the home page: each service name in the calm
+line links to that service's card (`/services#<widget-id>`), and `details →`
+opens the page itself.
+
+These services are single instances shared by every project, so the page shows
+instance-wide status whatever project filter is active, and says so while a
+specific project is selected. Credentials and the cockpit's own system info stay
+on `/settings`.
+
 ## Messages (`/messages`)
 
 Cross-session peer messages, both halves against each other: what this project's

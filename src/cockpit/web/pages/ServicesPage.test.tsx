@@ -2,7 +2,7 @@
  * ServicesPage (mt#5482): every service card renders from healthy payloads —
  * the page exists because the home page shows none of them while healthy.
  */
-import { describe, test, expect, afterEach } from "bun:test";
+import { describe, test, expect, afterEach, beforeEach } from "bun:test";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -12,6 +12,75 @@ import { stubProjectsRoute } from "../lib/test-support/projects";
 
 const originalFetch = globalThis.fetch;
 
+const NOW = "2026-07-17T00:00:00Z";
+
+const MCP_PAYLOAD = {
+  health: { ok: true, statusCode: 200, lastProbeAt: NOW, consecutiveFailureMs: 0 },
+  lastDowntimeAt: null,
+  uptime24hPct: 99.9,
+  deploy: {
+    commitHash: "abcdef1234567",
+    commitMessage: "feat: x",
+    lastDeployAt: NOW,
+    status: "SUCCESS",
+  },
+  recentErrors: [],
+  metrics: { restartCount24h: 0 },
+  anomalies: { m1HealthFailing: false, m2DeployFailed: false, m3RestartLoop: false },
+};
+
+const REVIEWER_PAYLOAD = {
+  health: {
+    ok: true,
+    statusCode: 200,
+    lastProbeAt: NOW,
+    inflightCount: 0,
+    provider: "openai",
+    model: "gpt-test",
+    tier2Enabled: true,
+  },
+  db: {
+    reviewCount24h: 132,
+    failureCount24h: 0,
+    lastError: null,
+    recentTaskIds: [],
+    avgLatencyMs: 57_000,
+    p95LatencyMs: 90_000,
+    staleInflightCount: 0,
+    rateLimitHitCount24h: 0,
+    lastWebhookReceivedAt: NOW,
+    medianTokens24h: 1000,
+    medianTokens7d: 1000,
+    medianCostUsd24h: null,
+    medianCostUsd7d: null,
+    cacheHitRatio24h: 0.5,
+    verdictCounts24h: { approve: 1, requestChanges: 1, comment: 0 },
+    verdictCounts7d: { approve: 1, requestChanges: 1, comment: 0 },
+    queryFailureCount: 0,
+    queryTotalCount: 6,
+  },
+  anomalies: {
+    a1ServiceUnreachable: false,
+    a2StaleInflight: false,
+    a3FailureRateSpike: false,
+    a4LatencyRegression: false,
+    a5CostTrend: false,
+    a6VerdictDrift: false,
+  },
+};
+
+const EMBEDDINGS_PAYLOAD = {
+  status: "healthy",
+  provider: "openai",
+  errorCount24h: 0,
+  degradedReason: null,
+  lastErrorAt: null,
+  coverage: {
+    tasks: { indexed: 10, total: 10 },
+    memories: { indexed: 4, total: 5 },
+  },
+};
+
 function stubHealthy() {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -20,32 +89,25 @@ function stubHealthy() {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
-    if (url.includes("/api/widget/mcp-server-status/data"))
-      return json({
-        anomalies: {
-          m1HealthFailing: false,
-          m2DeployFailed: false,
-          m3RestartLoop: false,
-          m4ResourceNearLimit: false,
-        },
-        health: { ok: true, latencyMs: 12, checkedAt: "2026-07-17T00:00:00Z" },
-        deploy: null,
-        recentErrors: [],
-        metrics: null,
-      });
-    if (url.includes("/api/widget/reviewer-bot-status/data"))
-      return json({ db: { queryFailureCount: 0, queryTotalCount: 6 } });
-    if (url.includes("/api/widget/embeddings-health/data"))
-      return json({
-        status: "healthy",
-        provider: "openai",
-        errorCount24h: 0,
-        degradedReason: null,
-        lastErrorAt: null,
-      });
+    if (url.includes("/api/widget/mcp-server-status/data")) return json(MCP_PAYLOAD);
+    if (url.includes("/api/widget/reviewer-bot-status/data")) return json(REVIEWER_PAYLOAD);
+    if (url.includes("/api/widget/embeddings-health/data")) return json(EMBEDDINGS_PAYLOAD);
     throw new Error(`Unexpected fetch in test: ${url}`);
   }) as unknown as typeof fetch;
   stubProjectsRoute();
+}
+
+function renderServices(path = "/services") {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[path]}>
+        <ProjectProvider>
+          <ServicesPage />
+        </ProjectProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
 }
 
 afterEach(() => {
@@ -54,29 +116,74 @@ afterEach(() => {
 });
 
 describe("ServicesPage", () => {
-  test("renders a section for every service from healthy payloads", async () => {
+  test("every card settles to healthy content, none crashed", async () => {
     stubHealthy();
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { container } = render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/services"]}>
-          <ProjectProvider>
-            <ServicesPage />
-          </ProjectProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
+    const { container } = renderServices();
     expect(screen.getByRole("heading", { name: "Services" })).toBeDefined();
     expect(SERVICES.map((s) => s.id)).toEqual([
       "mcp-server-status",
       "reviewer-bot-status",
       "embeddings-health",
     ]);
-    for (const { id } of SERVICES) {
-      expect(container.querySelector(`#${id}`)).not.toBeNull();
-    }
-    // Each card settled out of its loading state with its own healthy content.
-    await waitFor(() => expect(container.textContent).toContain("openai"));
-    await waitFor(() => expect(container.querySelectorAll("section").length).toBe(3));
+    const section = (id: string) => container.querySelector(`#${id}`) as HTMLElement;
+
+    // MCP: its own uptime figure, which only renders from a settled payload.
+    await waitFor(() => expect(section("mcp-server-status").textContent).toContain("99.9%"));
+    expect(section("mcp-server-status").textContent).toContain("Healthy");
+    // Reviewer: provider, model and the 24h review count from the db block.
+    await waitFor(() => expect(section("reviewer-bot-status").textContent).toContain("gpt-test"));
+    expect(section("reviewer-bot-status").textContent).toContain("Healthy");
+    expect(section("reviewer-bot-status").textContent).toContain("132");
+    // Embeddings: coverage rows.
+    await waitFor(() => expect(section("embeddings-health").textContent).toContain("10/10"));
+    expect(section("embeddings-health").textContent).toContain("Healthy");
+
+    // No card fell back to its crash boundary.
+    expect(container.textContent).not.toContain("crashed");
+  });
+});
+
+describe("ServicesPage fragment scroll", () => {
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  let resizeCallbacks: Array<() => void> = [];
+  let scrolledIds: string[] = [];
+
+  beforeEach(() => {
+    resizeCallbacks = [];
+    scrolledIds = [];
+    globalThis.ResizeObserver = class {
+      constructor(cb: () => void) {
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        resizeCallbacks = [];
+      }
+    } as unknown as typeof ResizeObserver;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledIds.push(this.id);
+    };
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = OriginalResizeObserver;
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  });
+
+  test("a cold fragment visit re-aligns when the layout grows, until the reader scrolls", async () => {
+    stubHealthy();
+    renderServices("/services#embeddings-health");
+    await waitFor(() => expect(scrolledIds).toEqual(["embeddings-health"]));
+
+    // Cards finish loading and the grid grows: the target is re-aligned.
+    resizeCallbacks.forEach((cb) => cb());
+    expect(scrolledIds).toEqual(["embeddings-health", "embeddings-health"]);
+
+    // The reader scrolls: later resizes (polling refreshes) must not snap back.
+    window.dispatchEvent(new Event("wheel"));
+    resizeCallbacks.forEach((cb) => cb());
+    expect(scrolledIds.length).toBe(2);
   });
 });

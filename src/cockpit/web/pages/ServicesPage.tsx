@@ -10,13 +10,16 @@
  * The cards read the same `["widget", "<id>"]` query keys the home page's
  * health probe uses, so there is one cache across both surfaces.
  */
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { EmbeddingsHealth } from "../widgets/EmbeddingsHealth";
 import { McpServerStatus } from "../widgets/McpServerStatus";
 import { ReviewerBotStatus } from "../widgets/ReviewerBotStatus";
+
+/** How long a fragment visit keeps re-aligning to its card while data loads. */
+const SETTLE_WINDOW_MS = 5_000;
 
 /** Service cards in display order; `id` is the widget id and the anchor id. */
 export const SERVICES: {
@@ -31,12 +34,35 @@ export const SERVICES: {
 
 export function ServicesPage() {
   const { hash } = useLocation();
+  const gridRef = useRef<HTMLDivElement>(null);
 
   // Router navigation does not scroll to a fragment on its own; the calm
-  // line on home links to `/services#<widget-id>`.
+  // line on home links to `/services#<widget-id>`. The cards load
+  // asynchronously and grow as their data arrives, so a single scroll on a
+  // cold visit lands before the layout is final. Re-scroll whenever the grid
+  // resizes, until the reader scrolls or interacts, or the settle window
+  // ends — so periodic polling never snaps the page back.
   useEffect(() => {
     if (!hash) return;
-    document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: "start" });
+    const target = () => document.getElementById(hash.slice(1));
+    const scrollToTarget = () => target()?.scrollIntoView?.({ block: "start" });
+    scrollToTarget();
+
+    const grid = gridRef.current;
+    if (!grid || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(scrollToTarget);
+    observer.observe(grid);
+    const stop = () => observer.disconnect();
+    const interactions = ["wheel", "touchstart", "keydown", "mousedown"] as const;
+    for (const type of interactions) window.addEventListener(type, stop, { once: true });
+    const timer = setTimeout(stop, SETTLE_WINDOW_MS);
+
+    return () => {
+      stop();
+      clearTimeout(timer);
+      for (const type of interactions) window.removeEventListener(type, stop);
+    };
   }, [hash]);
 
   return (
@@ -51,7 +77,7 @@ export function ServicesPage() {
         <InstanceScopeCue className="mt-1" />
       </header>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div ref={gridRef} className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {SERVICES.map(({ id, Card }) => (
           <section key={id} id={id} aria-label={id} className="scroll-mt-4">
             <ErrorBoundary id={id}>
