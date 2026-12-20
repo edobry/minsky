@@ -329,6 +329,16 @@ bun --no-env-file scripts/refresh-claude-usage.ts --disable
 to stop further checks. If a tick holds the lock, wait for it to finish
 and retry. Restart Ops to remove the idle job. Leave the ledger in place.
 
+Both client processes wait for the helper to durably record their PID before
+they can start. An interrupted helper leaves a private reservation. While
+that PID remains live or cannot be checked, new attempts, disable and rearm
+all refuse. A reused PID can delay recovery. Wait for the process to exit
+or restart the Mac, check the client, then rearm explicitly. Never signal
+a process based on a recorded PID alone or delete the ledger to clear it.
+The running helper limits authentication to five seconds and usage to
+fifteen, and rechecks the signed-in account and cache after authentication.
+A fresh intervening fetch suppresses the request.
+
 The helper verifies the pinned binary, checks Claude Code's local auth status
 and runs the built-in `/usage` command in print mode with zero model turns,
 a deliberately unavailable model, hooks disabled, no tools, no external MCP

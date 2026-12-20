@@ -19,15 +19,33 @@ assert(!process.env.ANTHROPIC_API_KEY && process.env.USER);
 assert(process.cwd().endsWith("/conductor/usage-client"));
 const argv=process.argv.slice(2);
 const mode=(await Bun.file(h+"/mode").text()).trim();
+async function hold(){
+ await Bun.write(h+"/child",String(process.pid));
+ for(let n=0;n<200;n++){
+   if(await Bun.file(h+"/release").exists())process.exit(0);
+   await Bun.sleep(50);
+ }
+ process.exit(2);
+}
 if(argv[0]==="auth"){
+ if(mode==="hold-auth")await hold();
+ if(mode==="signout"||mode==="manual"){
+   const config=h+"/.claude.json";
+   const data=await Bun.file(config).json();
+   if(mode==="signout")data.oauthAccount.accountUuid=data.cachedUsageUtilization.accountUuid="00000000-bbbb-4444-8000-000000000002";
+   else data.cachedUsageUtilization.fetchedAtMs=Date.now();
+   await Bun.write(config,JSON.stringify(data));
+ }
  assert.deepEqual(argv,["auth","status","--json"]);
  console.log(JSON.stringify({loggedIn:mode!=="logout",authMethod:"claude.ai",apiProvider:"firstParty",email:"fixture-private"}));
  process.exit(0);
 }
 assert.deepEqual(argv,["-p","--output-format","json","--no-session-persistence","--setting-sources","","--strict-mcp-config","--tools","","--max-turns","0","--model","ai-usage-no-model","--settings",'{"disableAllHooks":true}',"/usage"]);
 appendFileSync(h+"/calls","1\n");
+if(mode==="hold-usage")await hold();
 if(mode==="slow")await Bun.sleep(1400);
 if(mode==="hang")await Bun.sleep(30000);
+if(mode==="oversized"){ console.log("x".repeat(160*1024)); process.exit(0); }
 if(mode==="bad"){console.log("fixture-private");process.exit(0);}
 const config=h+"/.claude.json";
 const body=await Bun.file(config).json();
@@ -118,10 +136,46 @@ jq -e '.gate=="cap" and (.attempts|length)==150' "$ledger" >/dev/null
 expect_count 2
 echo "PASS interruption and explicit rearm preserve 150 reservations"
 
+# Kill only the disposable helper. The launched process stays alive while
+# all later ticks and operator actions attempt to acquire its durable lease.
+for mode in hold-auth hold-usage;do
+ reset_fixture "$mode"
+ env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 bun --no-env-file "$tool" --tick "$bin" "$pin" 2.1.353 >>"$root/out" 2>&1 &
+ helper=$!
+ for i in {1..80};do if test -s "$root/child";then break;fi;sleep .05;done
+ child=$(cat "$root/child")
+ kill -0 "$child"
+ kill -KILL "$helper"
+ wait "$helper" 2>/dev/null || true
+ if act --disable;then echo 'overlap: disable accepted';exit 1;fi
+ if act --rearm;then exit 1;fi
+ if act --enable;then exit 1;fi
+ tick || true
+ act --status
+ kill -0 "$child"
+ jq -e --argjson pid "$child" '.halted=="incomplete" and .clientPid==$pid and (.attempts|length)==1' "$ledger" >/dev/null
+ touch "$root/release"
+ for i in {1..60};do if ! kill -0 "$child" 2>/dev/null;then break;fi;sleep .05;done
+ rm "$root/child" "$root/release"
+ act --disable
+ act --rearm
+ jq -e '.halted==null and .clientPid==null and (.attempts|length)==1' "$ledger" >/dev/null
+done
+expect_count 3
+echo "PASS killed helper during auth and usage, locked out until client exit, preserved reservation"
+reset_fixture signout
+if tick;then exit 1;fi
+jq -e '.halted=="account-changed"' "$ledger" >/dev/null
+reset_fixture manual
+tick
+jq -e '.gate=="wait" and .halted==null' "$ledger" >/dev/null
+expect_count 3
+echo "PASS account switch and intervening cache refresh during authentication skipped usage"
+
 reset_fixture unchanged
 tick
 jq -e '.outcome=="unchanged" and .failures==1' "$ledger" >/dev/null
-for mode in logout model bad switch hang;do
+for mode in logout model bad switch oversized hang;do
   reset_fixture "$mode"
   if tick;then exit 1;fi
   act --disable
@@ -129,7 +183,7 @@ for mode in logout model bad switch hang;do
   jq -e '.halted!=null and (.attempts|length)==1' "$ledger" >/dev/null
   tick
 done
-expect_count 7
+expect_count 9
 reset_fixture normal
 jq '.pin[1]="1-2-3-4"' "$state/ops.json" > "$root/new"
 cp "$state/ops.json" "$root/old"
@@ -143,6 +197,6 @@ echo '# changed' >> "$bin"
 if tick;then exit 1;fi
 jq -e '.halted=="client-changed"' "$ledger" >/dev/null
 act --status
-expect_count 7
+expect_count 9
 if grep -Eq "fixture-private|$account|$root" "$root/out";then exit 1;fi
-echo "PASS unadvanced cache, lost auth, inference, malformed output, account switch, timeout, changed binary, redaction"
+echo "PASS unadvanced cache, lost auth, inference, malformed and oversized output, account switch, timeout, changed binary, redaction"

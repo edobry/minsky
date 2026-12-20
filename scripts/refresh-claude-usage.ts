@@ -43,6 +43,7 @@ const stateSchema = z.strictObject({
   account: z.string().regex(UUID_SHAPE),
   attempts: z.array(stamp).max(DAY_LIMIT),
   checkedAt: stamp,
+  clientPid: z.int().positive().optional(),
   observedAt: stamp,
   failures: z.int().min(0).max(10),
   halted: z
@@ -199,23 +200,58 @@ const usage = [
   '{"disableAllHooks":true}',
   "/usage",
 ];
-function command(path: string, args: string[], timeout: number): unknown {
-  const r = Bun.spawnSync([path, ...args], {
+// The gate cannot exec on EOF. Persist the actual client PID before the only
+// write that permits exec. Both execs replace the gate without changing PID.
+// Suppress the shell's additions to the client environment as well.
+const gateScript =
+  'read -r permit && [ "$permit" = go ] || exit 1; exec /usr/bin/env -i "HOME=$HOME" "PATH=$PATH" "USER=$USER" "$@" </dev/null';
+const MAX_OUTPUT = 128 * 1024;
+function requireExited(pid: number) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    throw error;
+  }
+  // A reused PID may delay recovery. Never guess or kill an unknown process.
+  throw new Error("client-busy");
+}
+async function command(
+  state: State,
+  path: string,
+  args: string[],
+  timeout: number
+): Promise<unknown> {
+  const child = Bun.spawn(["/bin/sh", "-c", gateScript, "claude-gate", path, ...args], {
     cwd,
     env: {
       HOME: home,
       USER: userInfo().username,
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
     },
-    stdin: "ignore",
+    stdin: "pipe",
     stdout: "pipe",
     stderr: "ignore",
     timeout,
     killSignal: "SIGKILL",
-    maxBuffer: 128 * 1024,
   });
-  if (!r.success) return null;
-  return JSON.parse(r.stdout.toString());
+  try {
+    persist({ ...state, halted: "incomplete", clientPid: child.pid });
+    child.stdin.write("go\n");
+    child.stdin.end();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of child.stdout) {
+      size += chunk.byteLength;
+      if (size > MAX_OUTPUT) throw new Error("output-limit");
+      chunks.push(chunk);
+    }
+    if ((await child.exited) !== 0) return null;
+    return JSON.parse(Buffer.concat(chunks).toString());
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await child.exited;
+  }
 }
 function stop(state: State, halted: NonNullable<State["halted"]>) {
   persist({ ...state, halted });
@@ -253,16 +289,29 @@ async function tick(state: State, args: string[]) {
   if (!checkWorkDir()) return stop(state, "unsafe-directory");
   // Persist an interrupted-attempt halt before starting either process.
   // A crash between launch and attestation must never permit automatic retries.
-  persist({ ...state, halted: "incomplete", attempts: [...attempts, now] });
-  if (!signedIn.safeParse(command(client, ["auth", "status", "--json"], 5000)).success)
-    return stop({ ...state, attempts: [...attempts, now] }, "auth");
+  const checking = { ...state, attempts: [...attempts, now] };
+  if (
+    !signedIn.safeParse(await command(checking, client, ["auth", "status", "--json"], 5000)).success
+  )
+    return stop(checking, "auth");
+  // Login may have changed, or another client may have refreshed while the
+  // preflight was running. Never launch against a stale eligibility decision.
+  const current = await identity().catch(() => null);
+  if (!current) return stop(checking, "invalid-cache");
+  if (current.account !== state.account) return stop(checking, "account-changed");
   const started = Date.now();
+  if (started < now || started - now > 10_000) return stop(checking, "clock");
+  if (current.fetched > before.fetched)
+    return persist({
+      ...checking,
+      gate: "wait",
+      observedAt: Math.max(observedAt, current.fetched),
+      checkedAt: started,
+    });
+  if (current.fetched < before.fetched) return stop(checking, "invalid-cache");
+  if (binary(state.pin) !== client) return stop(checking, "client-changed");
   const reserved = { ...state, attempts: [...attempts, started], checkedAt: started };
-  if (started < now || started - now > 10_000)
-    return stop({ ...state, attempts: [...attempts, now] }, "clock");
-  persist({ ...reserved, halted: "incomplete" });
-  if (binary(state.pin) !== client) return stop(reserved, "client-changed");
-  const result = command(client, usage, 15000);
+  const result = await command(reserved, client, usage, 15000);
   if (classifyCommand(result) !== "local") return stop(reserved, "unexpected-command");
   const after = await identity().catch(() => null);
   if (!after) return stop(reserved, "invalid-cache");
@@ -288,6 +337,10 @@ async function main() {
   }
   holdOpsLock("claude-refresh");
   const prior = readState();
+  if (prior?.clientPid !== undefined) {
+    requireExited(prior.clientPid);
+    delete prior.clientPid;
+  }
   if (mode === "--tick" && process.env.CAPACITY_OPS === "1") {
     if (prior) await tick(prior, args);
     return;
