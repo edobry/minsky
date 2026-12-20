@@ -20,6 +20,15 @@
  * A failed attempt counts as an attempt: the loop waits its full interval
  * before trying again, as it did under `ops start`.
  *
+ * A start is written before the tick runs, so a daemon restarted mid-tick
+ * leaves a start with no finish. That start is not counted once the process
+ * that wrote it is gone ({@link classifyRecordedStart}): the due time falls
+ * back to the last finished attempt, so the loop runs on the new daemon's
+ * first check if that attempt is an interval old or there is none, instead of
+ * waiting out an interval for a run that never happened. While the process
+ * that wrote the start is alive, another host leaves the loop alone until the
+ * tick finishes or reaches the release ceiling.
+ *
  * ## One host per machine
  *
  * Only the cockpit instance the tray supervises hosts the loops
@@ -59,6 +68,7 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
+import { isProcessAlive } from "./port-recovery";
 import {
   ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
   type IntervalSweeperOptions,
@@ -122,6 +132,8 @@ export interface OpsLoopHealth {
 
 export interface PersistedLoopState {
   lastStartedAt: string | null;
+  /** The process that recorded `lastStartedAt`. Absent in records from before it was kept. */
+  startedByPid?: number | null;
   lastRunAt: string | null;
   lastErrorAt: string | null;
 }
@@ -137,6 +149,8 @@ interface InFlightTick {
 interface LoopSlot {
   definition: HostedLoopDefinition;
   health: OpsLoopHealth;
+  /** The process that recorded `health.lastStartedAt`, when known. */
+  startedByPid: number | null;
   inFlight: InFlightTick | null;
   stop: (() => void) | null;
 }
@@ -155,6 +169,10 @@ export interface OpsLoopHostOptions {
   dueCheckIntervalMs?: number;
   /** Defaults to {@link OPS_TICK_TIMEOUT_MS}. */
   tickTimeoutMs?: number;
+  /** This process's id, written beside each start. Defaults to `process.pid`. */
+  pid?: number;
+  /** Whether a process on this machine is running. Defaults to `isProcessAlive` in `./port-recovery`. */
+  isProcessAlive?: (pid: number) => boolean;
 }
 
 export interface OpsLoopHost {
@@ -214,6 +232,60 @@ export function isLoopDue(
   return nowMs >= dueAtMs || nowMs + leadMs > dueAtMs;
 }
 
+/** What a recorded start says about the attempt it belongs to. */
+export type RecordedStart =
+  /** No start is recorded, or it is unreadable. */
+  | "none"
+  /** A finish is recorded at or after the start. */
+  | "finished"
+  /** No finish yet, and the process that started it is alive and inside the release ceiling. */
+  | "running"
+  /** No finish, and nothing is going to produce one. */
+  | "interrupted";
+
+export interface StartProbe {
+  nowMs: number;
+  /** The age at which a host gives up on its own stuck tick. */
+  releaseAfterMs: number;
+  isProcessAlive: (pid: number) => boolean;
+}
+
+/**
+ * Classify a loop's recorded start.
+ *
+ * A start is written before its tick runs, so a record can hold a start with
+ * no finish for two different reasons: the tick is still running in a live
+ * process, or the daemon was restarted mid-tick and the tick died with it. The
+ * first must hold the loop, however long the interval has been; the second
+ * must not count at all, or the loop would wait a whole interval for a run
+ * that never happened.
+ */
+export function classifyRecordedStart(state: PersistedLoopState, probe: StartProbe): RecordedStart {
+  const startedMs = state.lastStartedAt === null ? Number.NaN : Date.parse(state.lastStartedAt);
+  if (!Number.isFinite(startedMs)) return "none";
+  const finished = [state.lastRunAt, state.lastErrorAt].some(
+    (iso) => iso !== null && Date.parse(iso) >= startedMs
+  );
+  if (finished) return "finished";
+  const pid = state.startedByPid ?? null;
+  const running =
+    pid !== null && probe.isProcessAlive(pid) && probe.nowMs - startedMs <= probe.releaseAfterMs;
+  return running ? "running" : "interrupted";
+}
+
+/**
+ * The state to measure the due time from: an interrupted start is dropped, so
+ * the due time falls back to the last finished attempt.
+ */
+export function withoutInterruptedStart(
+  state: PersistedLoopState,
+  probe: StartProbe
+): PersistedLoopState {
+  return classifyRecordedStart(state, probe) === "interrupted"
+    ? { ...state, lastStartedAt: null, startedByPid: null }
+    : state;
+}
+
 /**
  * Whether this cockpit process is the one the tray supervises, which is the
  * only one that hosts the ops loops. The tray spawns the daemon on the
@@ -244,9 +316,13 @@ export function parsePersistedState(raw: string): PersistedState {
   const state: PersistedState = {};
   for (const [name, value] of Object.entries(parsed)) {
     if (typeof value !== "object" || value === null) continue;
-    const { lastStartedAt, lastRunAt, lastErrorAt } = value as Record<string, unknown>;
+    const { lastStartedAt, startedByPid, lastRunAt, lastErrorAt } = value as Record<
+      string,
+      unknown
+    >;
     state[name] = {
       lastStartedAt: typeof lastStartedAt === "string" ? lastStartedAt : null,
+      startedByPid: typeof startedByPid === "number" ? startedByPid : null,
       lastRunAt: typeof lastRunAt === "string" ? lastRunAt : null,
       lastErrorAt: typeof lastErrorAt === "string" ? lastErrorAt : null,
     };
@@ -307,14 +383,24 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const now = options.now ?? Date.now;
   const dueCheckIntervalMs = options.dueCheckIntervalMs ?? DUE_CHECK_INTERVAL_MS;
   const tickTimeoutMs = options.tickTimeoutMs ?? OPS_TICK_TIMEOUT_MS;
+  const ownPid = options.pid ?? process.pid;
+  const processAlive = options.isProcessAlive ?? isProcessAlive;
   const persistedAtStart = stateStore.load();
   const slots = new Map<string, LoopSlot>();
 
   /** Take over whatever another process recorded for this loop since we last looked. */
-  const adoptRecordedState = (health: OpsLoopHealth): void => {
+  const adoptRecordedState = (slot: LoopSlot): void => {
+    const { health } = slot;
     const recorded = stateStore.load()[health.name];
     if (!recorded) return;
-    for (const field of ["lastStartedAt", "lastRunAt", "lastErrorAt"] as const) {
+    if (
+      recorded.lastStartedAt !== null &&
+      (health.lastStartedAt === null || recorded.lastStartedAt > health.lastStartedAt)
+    ) {
+      health.lastStartedAt = recorded.lastStartedAt;
+      slot.startedByPid = recorded.startedByPid ?? null;
+    }
+    for (const field of ["lastRunAt", "lastErrorAt"] as const) {
       const theirs = recorded[field];
       const ours = health[field];
       if (theirs !== null && (ours === null || theirs > ours)) health[field] = theirs;
@@ -322,10 +408,12 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   };
 
   /** Write this loop's record, keeping other loops' records as the file has them. */
-  const recordState = (health: OpsLoopHealth): void => {
+  const recordState = (slot: LoopSlot): void => {
+    const { health } = slot;
     const current = stateStore.load();
     current[health.name] = {
       lastStartedAt: health.lastStartedAt,
+      startedByPid: slot.startedByPid,
       lastRunAt: health.lastRunAt,
       lastErrorAt: health.lastErrorAt,
     };
@@ -358,18 +446,34 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       health.isRunning = false;
     }
 
-    adoptRecordedState(health);
+    adoptRecordedState(slot);
     const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
-    if (!isLoopDue(health, health.intervalMs, now(), leadMs)) return { ok: true };
+    const recorded: PersistedLoopState = {
+      lastStartedAt: health.lastStartedAt,
+      startedByPid: slot.startedByPid,
+      lastRunAt: health.lastRunAt,
+      lastErrorAt: health.lastErrorAt,
+    };
+    const probe: StartProbe = {
+      nowMs: now(),
+      releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
+      isProcessAlive: processAlive,
+    };
+    // Another live process is mid-tick: wait for it, even past the interval.
+    if (classifyRecordedStart(recorded, probe) === "running") return { ok: true };
+    // A start left behind by a process that died mid-tick does not count.
+    const counted = withoutInterruptedStart(recorded, probe);
+    if (!isLoopDue(counted, health.intervalMs, now(), leadMs)) return { ok: true };
 
     const startedMs = now();
     const flight: InFlightTick = { startedMs, abandoned: false };
     slot.inFlight = flight;
     health.isRunning = true;
     health.lastStartedAt = new Date(startedMs).toISOString();
+    slot.startedByPid = ownPid;
     // Recorded before the work so another process, or this daemon after a
     // restart mid-tick, sees the attempt.
-    recordState(health);
+    recordState(slot);
     log.info("ops_loop.tick_starting", {
       event: "ops_loop.tick_starting",
       loop: name,
@@ -382,7 +486,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       flight.abandoned = true;
       health.lastErrorAt = new Date(now()).toISOString();
       health.errorCount++;
-      recordState(health);
+      recordState(slot);
       log.error("ops_loop.tick_abandoned", {
         event: "ops_loop.tick_abandoned",
         loop: name,
@@ -452,7 +556,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         durationMs: now() - startedMs,
       });
     }
-    recordState(health);
+    recordState(slot);
     return { ok: failure === null };
   };
 
@@ -472,6 +576,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         lastErrorAt: prior?.lastErrorAt ?? null,
         errorCount: 0,
       },
+      startedByPid: prior?.startedByPid ?? null,
       inFlight: null,
       stop: null,
     };
