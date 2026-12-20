@@ -33,11 +33,16 @@
  *
  * ## A tick that never finishes
  *
- * The sweeper framework aborts a tick after `tickTimeoutMs`. The host treats
- * the abort as a failed attempt and stops waiting, so the loop is attempted
- * again one interval after the abandoned attempt started. The abandoned work
- * is not cancelled (the loop ticks take no cancellation signal); if it settles
- * later, that is logged and otherwise ignored.
+ * The sweeper framework aborts a tick after `tickTimeoutMs`. The loop ticks
+ * take no cancellation signal, so the work goes on. The host records the abort
+ * as a failed attempt at once, but keeps the loop held, and keeps the promise
+ * it gave the framework pending, until the work settles. That leaves the
+ * framework's overlap guard in place, so no second tick runs beside abandoned
+ * work that may still hold a database connection. If the work never settles,
+ * the framework force-releases its guard after
+ * `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER`, and the host
+ * releases the loop at the same ceiling, so one stuck tick cannot stop the loop
+ * for good.
  *
  * ## Which loops are on
  *
@@ -54,7 +59,11 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
-import type { IntervalSweeperOptions, SweepTickResult } from "./sweepers";
+import {
+  ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
+  type IntervalSweeperOptions,
+  type SweepTickResult,
+} from "./sweepers";
 
 /** The identity the ops health body carries, whichever process serves it. */
 export const OPS_SERVICE_NAME = "minsky-ops";
@@ -98,6 +107,7 @@ export interface OpsLoopHealth {
   enabled: boolean;
   /** True while the scheduler holds a timer for this loop. */
   scheduled: boolean;
+  /** True while a tick's work is unsettled, including one that was abandoned. */
   isRunning: boolean;
   intervalMs: number;
   /** When the last attempt started, in any process. Survives daemon restarts. */
@@ -118,9 +128,16 @@ export interface PersistedLoopState {
 
 export type PersistedState = Record<string, PersistedLoopState>;
 
+interface InFlightTick {
+  startedMs: number;
+  /** True once the sweeper framework's per-tick timeout fired for it. */
+  abandoned: boolean;
+}
+
 interface LoopSlot {
   definition: HostedLoopDefinition;
   health: OpsLoopHealth;
+  inFlight: InFlightTick | null;
   stop: (() => void) | null;
 }
 
@@ -144,7 +161,7 @@ export interface OpsLoopHost {
   /**
    * Run one scheduler check for a loop: tick it if it is due. `signal` is the
    * sweeper framework's per-tick abort; when it fires the attempt is recorded
-   * as failed and this returns without waiting for the tick.
+   * as failed, and this still resolves only once the tick settles.
    */
   attempt(name: string, signal?: AbortSignal): Promise<SweepTickResult>;
   health(): OpsLoopHealth[];
@@ -319,14 +336,36 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     const slot = slots.get(name);
     if (!slot) throw new Error(`ops loop host: no loop named "${name}"`);
     const { health, definition } = slot;
-    // Not due is the common case and is not a failure: there was no work to attempt.
-    if (!health.enabled || health.isRunning) return { ok: true };
+    if (!health.enabled) return { ok: true };
+
+    const inFlight = slot.inFlight;
+    if (inFlight) {
+      const heldForMs = now() - inFlight.startedMs;
+      const releaseAfterMs = tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
+      // A check while a tick is in flight is not a failure. An abandoned tick
+      // keeps holding the loop until it settles or reaches the same ceiling at
+      // which the sweeper framework force-releases its own guard.
+      if (!inFlight.abandoned || heldForMs <= releaseAfterMs) return { ok: true };
+      log.error("ops_loop.abandoned_tick_released", {
+        event: "ops_loop.abandoned_tick_released",
+        loop: name,
+        host: "cockpit",
+        heldForMs,
+        releaseAfterMs,
+        message: "The abandoned tick never settled. The loop is free to be attempted again.",
+      });
+      slot.inFlight = null;
+      health.isRunning = false;
+    }
+
     adoptRecordedState(health);
     const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
     if (!isLoopDue(health, health.intervalMs, now(), leadMs)) return { ok: true };
 
-    health.isRunning = true;
     const startedMs = now();
+    const flight: InFlightTick = { startedMs, abandoned: false };
+    slot.inFlight = flight;
+    health.isRunning = true;
     health.lastStartedAt = new Date(startedMs).toISOString();
     // Recorded before the work so another process, or this daemon after a
     // restart mid-tick, sees the attempt.
@@ -337,72 +376,84 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       host: "cockpit",
     });
 
-    const work = (async () => {
+    const onAbort = (): void => {
+      // Released by the ceiling above and replaced: nothing left to record.
+      if (slot.inFlight !== flight || flight.abandoned) return;
+      flight.abandoned = true;
+      health.lastErrorAt = new Date(now()).toISOString();
+      health.errorCount++;
+      recordState(health);
+      log.error("ops_loop.tick_abandoned", {
+        event: "ops_loop.tick_abandoned",
+        loop: name,
+        host: "cockpit",
+        tickTimeoutMs,
+        message:
+          "The tick did not finish in time. It is counted as a failed attempt, and the " +
+          "loop stays held until the tick settles.",
+      });
+    };
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+
+    // The promise this returns settles only when the work does. That is what
+    // keeps the sweeper framework's overlap guard held over abandoned work, so
+    // a later attempt cannot run beside it.
+    let failure: { error: unknown } | null = null;
+    try {
       const container = await options.buildContainer();
       await definition.tick(container);
-    })();
-    type Outcome =
-      | { kind: "completed" }
-      | { kind: "failed"; error: unknown }
-      | { kind: "abandoned" };
-    const settled: Promise<Outcome> = work.then(
-      () => ({ kind: "completed" }),
-      (error: unknown) => ({ kind: "failed", error })
-    );
-    let onAbort: (() => void) | null = null;
-    const aborted = new Promise<Outcome>((resolve) => {
-      if (!signal) return;
-      if (signal.aborted) {
-        resolve({ kind: "abandoned" });
-        return;
-      }
-      onAbort = () => resolve({ kind: "abandoned" });
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    const outcome = await Promise.race([settled, aborted]);
-    if (onAbort && signal) signal.removeEventListener("abort", onAbort);
+    } catch (error) {
+      failure = { error };
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
 
-    const endedIso = new Date(now()).toISOString();
-    if (outcome.kind === "completed") {
-      health.lastRunAt = endedIso;
+    if (slot.inFlight !== flight) {
+      // The ceiling released this tick and the loop has moved on.
+      log.warn("ops_loop.released_tick_settled", {
+        event: "ops_loop.released_tick_settled",
+        loop: name,
+        host: "cockpit",
+        failed: failure !== null,
+        afterMs: now() - startedMs,
+      });
+      return { ok: false };
+    }
+    slot.inFlight = null;
+    health.isRunning = false;
+
+    if (flight.abandoned) {
+      // Already counted as a failed attempt when it was abandoned.
+      log.warn("ops_loop.abandoned_tick_settled", {
+        event: "ops_loop.abandoned_tick_settled",
+        loop: name,
+        host: "cockpit",
+        failed: failure !== null,
+        afterMs: now() - startedMs,
+      });
+      return { ok: false };
+    }
+    if (failure) {
+      health.lastErrorAt = new Date(now()).toISOString();
+      health.errorCount++;
+      log.error("ops_loop.tick_error", {
+        event: "ops_loop.tick_error",
+        loop: name,
+        host: "cockpit",
+        error: getLoggableErrorSummary(failure.error),
+      });
+    } else {
+      health.lastRunAt = new Date(now()).toISOString();
       log.info("ops_loop.tick_completed", {
         event: "ops_loop.tick_completed",
         loop: name,
         host: "cockpit",
         durationMs: now() - startedMs,
       });
-    } else {
-      health.lastErrorAt = endedIso;
-      health.errorCount++;
-      if (outcome.kind === "failed") {
-        log.error("ops_loop.tick_error", {
-          event: "ops_loop.tick_error",
-          loop: name,
-          host: "cockpit",
-          error: getLoggableErrorSummary(outcome.error),
-        });
-      } else {
-        log.error("ops_loop.tick_abandoned", {
-          event: "ops_loop.tick_abandoned",
-          loop: name,
-          host: "cockpit",
-          tickTimeoutMs,
-          message: "The tick did not finish in time. It is counted as a failed attempt.",
-        });
-        void settled.then((late) => {
-          log.warn("ops_loop.abandoned_tick_settled", {
-            event: "ops_loop.abandoned_tick_settled",
-            loop: name,
-            host: "cockpit",
-            outcome: late.kind,
-            afterMs: now() - startedMs,
-          });
-        });
-      }
     }
-    health.isRunning = false;
     recordState(health);
-    return { ok: outcome.kind === "completed" };
+    return { ok: failure === null };
   };
 
   for (const definition of options.definitions) {
@@ -421,6 +472,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         lastErrorAt: prior?.lastErrorAt ?? null,
         errorCount: 0,
       },
+      inFlight: null,
       stop: null,
     };
     slots.set(definition.name, slot);

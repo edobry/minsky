@@ -533,8 +533,11 @@ Two things differ from the hosted service:
   hand on a port other than the configured `cockpit.port` does not run them and
   answers `GET /api/ops/health` with 503.
 - **A tick that does not finish within 15 minutes is abandoned.** It is logged
-  as `ops_loop.tick_abandoned`, counted in `errorCount` and `lastErrorAt`, and
-  the loop is attempted again one interval after the abandoned attempt started.
+  as `ops_loop.tick_abandoned` and counted in `errorCount` and `lastErrorAt`
+  straight away. The loop stays held (`isRunning: true`) until the abandoned
+  work settles, so a second tick never runs beside it; if it has not settled
+  after 45 minutes the loop is released (`ops_loop.abandoned_tick_released`)
+  and attempted again.
 - **Which loops are on is declared in code.** The tray spawns the daemon with a
   fixed environment, so `LOCAL_DEFAULT_ENABLED_PREFIXES` in
   `src/cockpit/ops-loop-host.ts` names the loops that run without any variable

@@ -15,6 +15,7 @@ import {
   isLoopDue,
   isSupervisedCockpitInstance,
   LOCAL_DEFAULT_ENABLED_PREFIXES,
+  OPS_TICK_TIMEOUT_MS,
   parsePersistedState,
   resolveLoopSettings,
   startOpsLoopHost,
@@ -22,7 +23,11 @@ import {
   type OpsLoopHostOptions,
   type PersistedState,
 } from "./ops-loop-host";
-import { createIntervalSweeper, type IntervalSweeperOptions } from "./sweepers";
+import {
+  ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
+  createIntervalSweeper,
+  type IntervalSweeperOptions,
+} from "./sweepers";
 
 const FIFTEEN_MINUTES_MS = 900_000;
 const ONE_DAY_MS = 86_400_000;
@@ -325,34 +330,95 @@ describe("createOpsLoopHost", () => {
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(FIFTEEN_MINUTES_MS - DUE_CHECK_INTERVAL_MS);
   });
 
-  test("an aborted tick is a failed attempt and the loop runs again when next due", async () => {
-    const h = harness({ hanging: [LIFECYCLE] });
-    const host = createOpsLoopHost(h.options);
+  test("an aborted tick is counted at once and holds the loop until its work settles", async () => {
+    let release: () => void = () => {};
+    const h = harness();
+    const lifecycle = h.options.definitions[2];
+    if (!lifecycle) throw new Error("package-lifecycle is not defined");
+    const starts: number[] = [];
+    const definitions = [
+      {
+        ...lifecycle,
+        tick: async () => {
+          starts.push(h.clock.nowMs);
+          if (starts.length === 1) await new Promise<void>((resolve) => (release = resolve));
+        },
+      },
+    ];
+    const host = createOpsLoopHost({ ...h.options, definitions });
     const abort = new AbortController();
-
-    const pending = host.attempt(LIFECYCLE, abort.signal);
+    let settled = false;
+    const pending = host.attempt(LIFECYCLE, abort.signal).then((result) => {
+      settled = true;
+      return result;
+    });
     await Promise.resolve();
-    expect(host.health()[2]?.isRunning).toBe(true);
-    // A check while the tick is in flight does not start a second one.
-    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
-    expect(h.ticks).toEqual([LIFECYCLE]);
+    await Promise.resolve();
+    expect(starts).toEqual([START_MS]);
 
     h.clock.nowMs = START_MS + FIFTEEN_MINUTES_MS;
     abort.abort();
-    expect(await pending).toEqual({ ok: false });
-    const health = host.health()[2];
-    expect(health?.isRunning).toBe(false);
-    expect(health?.errorCount).toBe(1);
-    expect(health?.lastErrorAt).toBe(new Date(START_MS + FIFTEEN_MINUTES_MS).toISOString());
-
-    // One interval after the abandoned attempt STARTED, the loop is attempted again.
-    void host.attempt(LIFECYCLE, new AbortController().signal);
     await Promise.resolve();
-    expect(h.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
+    const abandoned = host.health()[0];
+    expect(abandoned?.errorCount).toBe(1);
+    expect(abandoned?.lastErrorAt).toBe(new Date(START_MS + FIFTEEN_MINUTES_MS).toISOString());
+    // The work is still live: the loop stays held and the framework's promise stays pending.
+    expect(abandoned?.isRunning).toBe(true);
+    expect(settled).toBe(false);
+
+    // The loop is due again by its start time, yet nothing runs beside the abandoned work.
+    h.clock.nowMs = START_MS + 2 * FIFTEEN_MINUTES_MS;
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(starts).toHaveLength(1);
+
+    release();
+    expect(await pending).toEqual({ ok: false });
+    const after = host.health()[0];
+    expect(after?.isRunning).toBe(false);
+    expect(after?.errorCount).toBe(1);
+    expect(after?.lastRunAt).toBeNull();
+
+    await host.attempt(LIFECYCLE);
+    expect(starts).toHaveLength(2);
   });
 
-  test("real interval sweeper: a tick that never settles is released and the loop ticks again", async () => {
-    let calls = 0;
+  test("an abandoned tick that never settles is released at the framework's ceiling", async () => {
+    const h = harness({ hanging: [LIFECYCLE] });
+    const host = createOpsLoopHost(h.options);
+    const abort = new AbortController();
+    void host.attempt(LIFECYCLE, abort.signal);
+    await Promise.resolve();
+    await Promise.resolve();
+    h.clock.nowMs = START_MS + OPS_TICK_TIMEOUT_MS;
+    abort.abort();
+
+    const ceilingMs = OPS_TICK_TIMEOUT_MS * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
+    h.clock.nowMs = START_MS + ceilingMs;
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([LIFECYCLE]);
+
+    h.clock.nowMs = START_MS + ceilingMs + 1;
+    void host.attempt(LIFECYCLE, new AbortController().signal);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
+    expect(host.health()[2]?.errorCount).toBe(1);
+  });
+
+  test("a tick still in flight and not abandoned is never released, however long it runs", async () => {
+    const h = harness({ hanging: [LIFECYCLE] });
+    const host = createOpsLoopHost(h.options);
+    void host.attempt(LIFECYCLE, new AbortController().signal);
+    await Promise.resolve();
+    await Promise.resolve();
+    h.clock.nowMs = START_MS + 10 * OPS_TICK_TIMEOUT_MS;
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([LIFECYCLE]);
+  });
+
+  test("real interval sweeper: a never-settling tick holds the loop to the ceiling, then it ticks again", async () => {
+    const tickTimeoutMs = 30;
+    const callTimesMs: number[] = [];
     const saved: { state: PersistedState } = { state: {} };
     const host = createOpsLoopHost({
       definitions: [
@@ -361,8 +427,8 @@ describe("createOpsLoopHost", () => {
           envPrefix: LIFECYCLE_PREFIX,
           defaultIntervalMs: 40,
           tick: async () => {
-            calls++;
-            if (calls === 1) await new Promise<void>(() => {});
+            callTimesMs.push(performance.now());
+            if (callTimesMs.length === 1) await new Promise<void>(() => {});
           },
         },
       ],
@@ -376,16 +442,22 @@ describe("createOpsLoopHost", () => {
         },
       },
       dueCheckIntervalMs: 10,
-      tickTimeoutMs: 30,
+      tickTimeoutMs,
     });
     try {
       // Up to five seconds of 10ms waits.
-      for (let waits = 0; calls < 2 && waits < 500; waits++) {
+      for (let waits = 0; callTimesMs.length < 2 && waits < 500; waits++) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       // Let the second tick's bookkeeping finish.
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(callTimesMs.length).toBeGreaterThanOrEqual(2);
+      // The loop was due again 40ms after the first start; it was held for the
+      // whole ceiling instead, because the first tick's work never settled.
+      const [firstMs = 0, secondMs = 0] = callTimesMs;
+      expect(secondMs - firstMs).toBeGreaterThanOrEqual(
+        tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER
+      );
       const health = host.health()[0];
       expect(health?.errorCount).toBe(1);
       expect(health?.lastRunAt).not.toBeNull();
