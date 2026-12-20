@@ -226,6 +226,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
   const { createTasksAvailableCommand, createTasksRouteCommand } = require("./routing-commands");
   const { createTasksDispatchCommand } = require("./dispatch-command");
   const { createTasksDispatchRecoverCommand } = require("./dispatch-recover-command");
+  const { createPrepareClaudeHandoffCommand } = require("./prepare-claude-handoff-command");
   const { createTasksOrchestrateCommand } = require("./orchestrate-command");
   const {
     createTasksSuperviseCommand,
@@ -310,6 +311,8 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       getTaskService,
       getTracker
     ),
+    // Prepare-only Claude worker handoff for a non-Claude supervisor (mt#5591).
+    createPrepareClaudeHandoffCommand(getSessionProvider, getTaskService),
     // Dispatch-recover (mt#2831): server-side detect/classify/prepare for a died/stalled dispatch.
     // getPersistenceProvider (mt#3086) — builds the presence-claim liveness signal.
     createTasksDispatchRecoverCommand(

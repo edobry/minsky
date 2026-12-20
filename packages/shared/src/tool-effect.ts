@@ -335,6 +335,8 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.deps.add": "mutates",
   "tasks.deps.rm": "mutates",
   "tasks.dispatch": "mutates",
+  // mt#5591: may start a session workspace for the task; starts no model, edits no status.
+  "tasks.prepare-claude-handoff": "mutates",
   "tasks.edit": "mutates",
   "tasks.embeddings-repair": "mutates",
   "tasks.index-embeddings": "mutates",

@@ -1,0 +1,342 @@
+/**
+ * Tests for the prepare-only Claude worker handoff (mt#5591).
+ *
+ * Every dependency — session store, session start, task lookup, clock, environment
+ * and diagnostics sink — is injected with synthetic data. Nothing here touches a real
+ * session, process, model or credential.
+ */
+import { describe, expect, test } from "bun:test";
+import { ValidationError } from "../errors";
+import { SessionStatus } from "../session/types";
+import {
+  CLAUDE_HANDOFF_MAX_PROMPT_CHARS,
+  prepareClaudeHandoff,
+  resolveHandoffCaller,
+  type ClaudeHandoffDeps,
+  type ClaudeHandoffInput,
+  type HandoffSession,
+} from "./claude-handoff";
+
+const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
+const TASK = "mt#9001";
+const SESSION_ID = "11111111-2222-4333-8444-555555555555";
+const SESSION_DIR = "/synthetic/sessions/11111111-2222-4333-8444-555555555555";
+const CODEX_ID = "com.openai.codex:conv:abc123";
+const CLAUDE_ID = "com.anthropic.claude-code:conv:abc123";
+const UNKNOWN_ID = "unknown:conv:abc123";
+
+const premise = {
+  claim: "the task spec is current and fully specifies the work",
+  falsifier: "the spec cites a task whose status changed after it was written",
+  evidence: "tasks_spec_get shows no changed refs and all criteria are checkable",
+};
+
+function input(overrides: Partial<ClaudeHandoffInput> = {}): ClaudeHandoffInput {
+  return {
+    taskId: TASK,
+    instructions: "Implement the feature described in the spec, test first.",
+    premise,
+    callerAgentId: CODEX_ID,
+    ...overrides,
+  };
+}
+
+interface Harness {
+  deps: ClaudeHandoffDeps;
+  calls: { start: string[]; find: string[]; diagnostics: string[] };
+  sessions: Map<string, HandoffSession>;
+}
+
+function harness(
+  opts: {
+    sessions?: HandoffSession[];
+    taskStatus?: string | null;
+    startImpl?: (taskId: string, h: Harness) => Promise<{ sessionId: string }>;
+    env?: NodeJS.ProcessEnv;
+  } = {}
+): Harness {
+  const sessions = new Map<string, HandoffSession>();
+  for (const s of opts.sessions ?? []) sessions.set(s.taskId, s);
+  const calls = { start: [] as string[], find: [] as string[], diagnostics: [] as string[] };
+  const h: Harness = { calls, sessions, deps: undefined as unknown as ClaudeHandoffDeps };
+  h.deps = {
+    env: opts.env ?? {},
+    now: () => NOW,
+    taskStatus: async () => (opts.taskStatus === undefined ? "READY" : opts.taskStatus),
+    findSessionByTask: async (taskId) => {
+      calls.find.push(taskId);
+      return sessions.get(taskId) ?? null;
+    },
+    startSession: async (taskId) => {
+      calls.start.push(taskId);
+      if (opts.startImpl) return opts.startImpl(taskId, h);
+      const created: HandoffSession = {
+        sessionId: SESSION_ID,
+        taskId,
+        status: SessionStatus.CREATED,
+      };
+      sessions.set(taskId, created);
+      return { sessionId: SESSION_ID };
+    },
+    resolveSessionDir: async () => SESSION_DIR,
+    diagnostics: (line) => calls.diagnostics.push(line),
+  };
+  return h;
+}
+
+describe("resolveHandoffCaller", () => {
+  test("recognizes Codex, Claude and unknown agent ids", () => {
+    expect(resolveHandoffCaller({ callerAgentId: CODEX_ID, env: {} })).toBe("codex");
+    expect(resolveHandoffCaller({ callerAgentId: CLAUDE_ID, env: {} })).toBe("claude-code");
+    expect(resolveHandoffCaller({ callerAgentId: UNKNOWN_ID, env: {} })).toBe("unknown");
+    expect(resolveHandoffCaller({ callerAgentId: "garbage", env: {} })).toBe("unknown");
+  });
+
+  test("a supplied caller id wins over the process environment", () => {
+    const env = { CLAUDECODE: "1" };
+    expect(resolveHandoffCaller({ callerAgentId: CODEX_ID, env })).toBe("codex");
+    expect(resolveHandoffCaller({ callerAgentId: UNKNOWN_ID, env })).toBe("unknown");
+  });
+
+  test("with no caller id the environment decides, and nothing is guessed", () => {
+    expect(resolveHandoffCaller({ env: { CODEX_THREAD_ID: "t" } })).toBe("codex");
+    expect(resolveHandoffCaller({ env: { CODEX_SESSION_ID: "t" } })).toBe("codex");
+    expect(resolveHandoffCaller({ env: { CLAUDECODE: "1" } })).toBe("claude-code");
+    expect(resolveHandoffCaller({ env: {} })).toBe("unknown");
+    expect(resolveHandoffCaller({ callerAgentId: null, env: {} })).toBe("unknown");
+  });
+});
+
+describe("prepareClaudeHandoff — gates", () => {
+  test("rejects a missing or thin premise before any side effect", async () => {
+    const h = harness();
+    await expect(
+      prepareClaudeHandoff(
+        input({ premise: { claim: "ok", falsifier: "ok", evidence: "ok" } }),
+        h.deps
+      )
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      prepareClaudeHandoff(input({ premise: undefined as never }), h.deps)
+    ).rejects.toThrow(ValidationError);
+    expect(h.calls.start).toEqual([]);
+    expect(h.calls.find).toEqual([]);
+  });
+
+  test("an unknown caller is blocked with the next usable step and no side effect", async () => {
+    const h = harness();
+    for (const callerAgentId of [UNKNOWN_ID, null]) {
+      const result = await prepareClaudeHandoff(input({ callerAgentId }), h.deps);
+      expect(result.status).toBe("blocked");
+      if (result.status !== "blocked") throw new Error("unreachable");
+      expect(result.reason).toBe("unknown-caller");
+      expect(result.nextStep.length).toBeGreaterThan(20);
+      expect(result.nextStep).toContain("session_start");
+    }
+    expect(h.calls.start).toEqual([]);
+    expect(h.calls.find).toEqual([]);
+  });
+
+  test("a missing task is blocked and creates nothing", async () => {
+    const h = harness({ taskStatus: null });
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    expect(result).toMatchObject({ status: "blocked", reason: "task-not-found" });
+    expect(h.calls.start).toEqual([]);
+  });
+
+  test("a terminal task is blocked with a next step", async () => {
+    for (const taskStatus of ["DONE", "CLOSED"]) {
+      const h = harness({ taskStatus });
+      const result = await prepareClaudeHandoff(input(), h.deps);
+      expect(result).toMatchObject({ status: "blocked", reason: "task-terminal" });
+      expect(h.calls.start).toEqual([]);
+    }
+  });
+
+  test("an instructions body over the prompt bound is blocked, not truncated", async () => {
+    const h = harness();
+    const result = await prepareClaudeHandoff(
+      input({ instructions: "x".repeat(CLAUDE_HANDOFF_MAX_PROMPT_CHARS + 1) }),
+      h.deps
+    );
+    expect(result).toMatchObject({ status: "blocked", reason: "prompt-too-large" });
+    if (result.status !== "blocked") throw new Error("unreachable");
+    expect(result.nextStep).toContain("spec");
+  });
+});
+
+describe("prepareClaudeHandoff — prepared handoff", () => {
+  test("a Codex caller gets a validated session, bounded lean prompt and launch steps", async () => {
+    const h = harness();
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    expect(result.status).toBe("prepared");
+    if (result.status !== "prepared") throw new Error("unreachable");
+
+    expect(result.caller).toBe("codex");
+    expect(result.taskId).toBe(TASK);
+    expect(result.sessionId).toBe(SESSION_ID);
+    expect(result.sessionDir).toBe(SESSION_DIR);
+    expect(result.reused).toBe(false);
+    expect(result.preparedAt).toBe(new Date(NOW).toISOString());
+
+    // Bounded and lean: no embedded skill bodies, well under the bound.
+    expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt.length).toBe(result.promptChars);
+    expect(result.promptChars).toBeLessThanOrEqual(CLAUDE_HANDOFF_MAX_PROMPT_CHARS);
+    // Test and review rules survive: the operating envelope is present.
+    expect(result.prompt).toContain("## Operating Envelope");
+    expect(result.prompt).toContain(SESSION_ID);
+    expect(result.prompt).toContain("session_commit");
+
+    expect(result.launch.steps.join("\n")).toContain(SESSION_DIR);
+    expect(result.launch.steps.join("\n")).toContain("claude");
+  });
+
+  test("never pretends native subagent support, starts a model or marks a worker running", async () => {
+    const h = harness();
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.nativeSubagent).toBe(false);
+    expect(result.execution).toEqual({ started: false, workerState: "not-started" });
+    expect(result.trustElevated).toBe(false);
+    // Starting the session must not move the task to IN-PROGRESS.
+    expect(h.calls.start).toEqual([TASK]);
+    expect(result.statusUpdated).toBe(false);
+  });
+
+  test("a Claude caller is prepared too, with a pointer at native dispatch", async () => {
+    const h = harness();
+    const result = await prepareClaudeHandoff(input({ callerAgentId: CLAUDE_ID }), h.deps);
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.caller).toBe("claude-code");
+    expect(result.nativeSubagent).toBe(false);
+    expect(result.notes.join("\n")).toContain("tasks_dispatch");
+  });
+
+  test("the suggested model passes through and an unknown model is rejected", async () => {
+    const ok = await prepareClaudeHandoff(input({ model: "opus" }), harness().deps);
+    if (ok.status !== "prepared") throw new Error("unreachable");
+    expect(ok.suggestedModel).toBe("opus");
+    await expect(
+      prepareClaudeHandoff(input({ model: "not-a-model" }), harness().deps)
+    ).rejects.toThrow(ValidationError);
+  });
+
+  test("a scope that needs batching is blocked rather than half-handed-off", async () => {
+    const scope = Array.from({ length: 80 }, (_, i) => `src/file-${i}.ts`).join(",");
+    const result = await prepareClaudeHandoff(input({ scope }), harness().deps);
+    expect(result).toMatchObject({ status: "blocked", reason: "scope-too-large" });
+  });
+});
+
+describe("prepareClaudeHandoff — idempotent retry and session isolation", () => {
+  test("a retry reuses one session and starts nothing new", async () => {
+    const h = harness();
+    const first = await prepareClaudeHandoff(input(), h.deps);
+    const second = await prepareClaudeHandoff(input(), h.deps);
+    if (first.status !== "prepared" || second.status !== "prepared") throw new Error("unreachable");
+    expect(h.calls.start).toEqual([TASK]);
+    expect(second.sessionId).toBe(first.sessionId);
+    expect(second.sessionDir).toBe(first.sessionDir);
+    expect(second.reused).toBe(true);
+    expect(second.prompt).toBe(first.prompt);
+  });
+
+  test("a preexisting task session is reused without a start", async () => {
+    const h = harness({
+      sessions: [{ sessionId: SESSION_ID, taskId: TASK, status: SessionStatus.ACTIVE }],
+    });
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.reused).toBe(true);
+    expect(h.calls.start).toEqual([]);
+  });
+
+  test("a session past review (PR open, merged, closed) is blocked, never reused", async () => {
+    for (const status of [SessionStatus.PR_OPEN, SessionStatus.MERGED, SessionStatus.CLOSED]) {
+      const h = harness({ sessions: [{ sessionId: SESSION_ID, taskId: TASK, status }] });
+      const result = await prepareClaudeHandoff(input(), h.deps);
+      expect(result).toMatchObject({ status: "blocked", reason: "session-not-reusable" });
+      expect(h.calls.start).toEqual([]);
+    }
+  });
+
+  test("a session record bound to a different task is never used", async () => {
+    const h = harness({
+      sessions: [{ sessionId: SESSION_ID, taskId: "mt#1", status: SessionStatus.CREATED }],
+    });
+    // The lookup (wrongly) returns another task's session for this task.
+    h.deps.findSessionByTask = async () => ({
+      sessionId: SESSION_ID,
+      taskId: "mt#1",
+      status: SessionStatus.CREATED,
+    });
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    expect(result).toMatchObject({ status: "blocked", reason: "session-isolation" });
+    expect(h.calls.start).toEqual([]);
+  });
+
+  test("the returned session id must exist for the task before it is trusted", async () => {
+    const h = harness({
+      startImpl: async () => ({ sessionId: "99999999-0000-4000-8000-000000000000" }),
+    });
+    // start reports an id, but the record store has no session for this task.
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    expect(result).toMatchObject({ status: "blocked", reason: "session-unverified" });
+  });
+});
+
+describe("prepareClaudeHandoff — partial success and clean machine output", () => {
+  test("a start that created the session but failed afterwards is recovered by task lookup", async () => {
+    const h = harness({
+      startImpl: async (taskId, hh) => {
+        hh.sessions.set(taskId, {
+          sessionId: SESSION_ID,
+          taskId,
+          status: SessionStatus.CREATED,
+        });
+        throw new Error("install step failed after the session was created");
+      },
+    });
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.sessionId).toBe(SESSION_ID);
+    expect(result.recoveredFromPartialStart).toBe(true);
+    expect(result.diagnostics.join("\n")).toContain("install step failed");
+    expect(h.calls.start).toEqual([TASK]);
+  });
+
+  test("a start that failed before creating anything is blocked with a retry step", async () => {
+    const h = harness({
+      startImpl: async () => {
+        throw new Error("network down");
+      },
+    });
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    expect(result).toMatchObject({ status: "blocked", reason: "session-start-failed" });
+    if (result.status !== "blocked") throw new Error("unreachable");
+    expect(result.nextStep).toContain("retry");
+    expect(result.detail).toContain("network down");
+  });
+
+  test("install progress goes to diagnostics and never into the structured result", async () => {
+    const h = harness({
+      startImpl: async (taskId, hh) => {
+        // Progress text that is NOT JSON, as `session start --json` emitted on 2026-12-20.
+        hh.deps.diagnostics?.("Installing dependencies... 42 packages");
+        hh.sessions.set(taskId, {
+          sessionId: SESSION_ID,
+          taskId,
+          status: SessionStatus.CREATED,
+        });
+        return { sessionId: SESSION_ID };
+      },
+    });
+    const result = await prepareClaudeHandoff(input(), h.deps);
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(h.calls.diagnostics).toContain("Installing dependencies... 42 packages");
+    // The whole result round-trips through JSON: clean machine output.
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+    expect(result.prompt).not.toContain("Installing dependencies");
+  });
+});

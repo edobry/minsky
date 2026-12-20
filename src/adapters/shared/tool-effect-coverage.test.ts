@@ -253,6 +253,7 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "tasks.pointings.candidates",
   "tasks.pointings.declare",
   "tasks.pointings.list",
+  "tasks.prepare-claude-handoff",
   "tasks.release",
   "tasks.release-conversation",
   "tasks.reparent",
