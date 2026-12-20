@@ -145,7 +145,8 @@ project dotenv files are unavailable. Keep credentials out of the plist.
 
 From the repository root, run the following once. The preparation step uses
 `$HOME/.bun/bin/bun` and `/opt/homebrew/bin/claude`. Set `BUN_BIN` and
-`CLAUDE_BIN` to trusted absolute paths if needed. Set `INTERVAL_SECONDS`
+`CLAUDE_BIN` to trusted absolute paths if needed. Claude is optional. A missing, failed,
+timed-out or unsupported version probe produces a Codex-only job. Set `INTERVAL_SECONDS`
 to change the 60-second interval (minimum 30). A longer interval can miss
 readings. Disable any previous installation first.
 
@@ -163,7 +164,8 @@ label prevents overlapping scheduled ticks. Preparation checks Claude's
 Replacing the Claude executable disables Claude readings until you disable
 and reinstall with a supported version. Codex sampling continues.
 
-Check the run count twice a minute apart. Idle jobs normally show as stopped.
+Check the run count and state. Idle jobs normally show as stopped.
+During a large scan one run can span several sampling intervals.
 Exit 0 includes idle ticks, unknown sources and unsupported Claude versions.
 Exit 1 indicates a key, database or overall deadline failure. Failures are
 silent and the next tick retries from the current files.
@@ -180,12 +182,17 @@ SELECT provider, count(*), max(to_timestamp(received_at_ms / 1000.0)) AS latest_
 FROM capacity_quota_history WHERE received_at_ms IS NOT NULL GROUP BY provider;
 ```
 
-Each tick looks through at most 2,048 entries across today's and the six
-previous local dates. It samples up to eight most recently modified Codex
-rollouts updated in the last two minutes, reading at most 64 KiB of metadata
+Each tick examines at most 2,048 entries across today's and the six
+previous local dates. At that limit the job keeps one directory iterator
+in memory and sleeps for the configured interval with the database closed.
+It resumes from that position on the next tick and skips dates that aged out.
+After the scan ends, the job exits and the next launch starts from today.
+Restarts also begin from today. On each page it samples up to eight most
+recently modified Codex rollouts updated in the last two minutes, reading
+at most 64 KiB of metadata
 and 2 MiB of tail per file. It reads up to 16 MiB of Claude configuration.
 Each provider has a three-second budget and the process has a 20-second
-deadline. Older session directories, intermediate events and ticks missed
+deadline. Large directories, older sessions, intermediate events and ticks missed
 during sleep can leave gaps. The sampler only accepts measurements dated
 within the preceding two minutes. Future, stale, undated and unverifiable
 readings yield no new evidence. The original observation time remains intact,

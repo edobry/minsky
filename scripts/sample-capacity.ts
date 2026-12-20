@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/** One bounded, silent launchd tick. Only local files and loopback Postgres. */
+/** Bounded, silent launchd sampling. Only local files and loopback Postgres. */
 import { constants, promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -42,13 +42,36 @@ const sources = {
   codex: noopReader,
 };
 
-async function recentSessions(nowMs: number) {
+interface SessionCandidate {
+  path: string;
+  sessionId: string;
+  modified: number;
+}
+
+// A directory cursor stays in memory only when a scan needs another tick.
+// Reopening and skipping a growing prefix would make the work unbounded.
+async function* recentSessions(
+  now: () => number
+): AsyncGenerator<SessionCandidate[], SessionCandidate[]> {
   const root = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
-  const candidates: { path: string; sessionId: string; modified: number }[] = [];
+  const candidates: SessionCandidate[] = [];
+  const page = () =>
+    candidates
+      .splice(0)
+      .sort((a, b) => b.modified - a.modified)
+      .slice(0, MAX_SESSIONS);
   if (!(await fs.lstat(root)).isDirectory()) return [];
   let remaining = MAX_ENTRIES;
+  let nowMs = now();
   const date = new Date(nowMs);
-  for (let day = 0; day < DAYS && remaining > 0; day++, date.setDate(date.getDate() - 1)) {
+  date.setHours(0, 0, 0, 0);
+  const expired = () => {
+    const oldest = new Date(nowMs);
+    oldest.setHours(0, 0, 0, 0);
+    oldest.setDate(oldest.getDate() - DAYS + 1);
+    return date < oldest;
+  };
+  for (let day = 0; day < DAYS && !expired(); day++, date.setDate(date.getDate() - 1)) {
     let dir = root;
     try {
       for (const part of [date.getFullYear(), date.getMonth() + 1, date.getDate()]) {
@@ -56,19 +79,25 @@ async function recentSessions(nowMs: number) {
         if (!(await fs.lstat(dir)).isDirectory()) throw new Error("invalid-day");
       }
       for await (const entry of await fs.opendir(dir)) {
-        if (remaining-- <= 0) break;
         const sessionId = FILE.exec(entry.name)?.[1];
-        if (!sessionId || !entry.isFile()) continue;
-        const path = join(dir, entry.name);
-        const stat = await fs.lstat(path).catch(() => null);
-        if (stat?.isFile() && stat.mtimeMs >= nowMs - SAMPLE_WINDOW_MS)
-          candidates.push({ path, sessionId, modified: stat.mtimeMs });
+        if (sessionId && entry.isFile()) {
+          const path = join(dir, entry.name);
+          const stat = await fs.lstat(path).catch(() => null);
+          if (stat?.isFile() && stat.mtimeMs >= nowMs - SAMPLE_WINDOW_MS)
+            candidates.push({ path, sessionId, modified: stat.mtimeMs });
+        }
+        if (--remaining === 0) {
+          yield page();
+          remaining = MAX_ENTRIES;
+          nowMs = now();
+          if (expired()) return [];
+        }
       }
     } catch {
       // intentional-swallow: missing, inaccessible or rotated day.
     }
   }
-  return candidates.sort((a, b) => b.modified - a.modified).slice(0, MAX_SESSIONS);
+  return page();
 }
 
 async function sampleSession(path: string, sessionId: string, key: Uint8Array) {
@@ -129,9 +158,10 @@ async function boundedSource(work: Promise<QuotaObservation[]>): Promise<QuotaOb
   }
 }
 
-async function tick() {
+async function tick(scan: ReturnType<typeof recentSessions>, progress: { more: boolean }) {
   const key = await readCapacityKey();
-  const codex = recentSessions(sources.now()).then(async (sessions) => {
+  const codex = scan.next().then(async ({ done, value: sessions }) => {
+    progress.more = !done;
     const results = await Promise.allSettled(
       sessions.map(({ path, sessionId }) => sampleSession(path, sessionId, key))
     );
@@ -154,10 +184,23 @@ async function tick() {
   });
 }
 
-setTimeout(() => process.exit(1), TICK_TIMEOUT_MS);
-try {
-  process.exit(await tick());
-} catch {
-  // intentional-swallow: never log paths, provider data or database errors.
-  process.exit(1);
+// Normally exit after one page and let StartInterval schedule the next scan.
+// On overflow launchd suppresses overlapping starts while we hold the cursor.
+const intervalMs = Number(process.env.CAPACITY_INTERVAL_SECONDS) * 1000;
+const scan = recentSessions(sources.now);
+let status = 0;
+while (true) {
+  const watchdog = setTimeout(() => process.exit(1), TICK_TIMEOUT_MS);
+  const progress = { more: false };
+  try {
+    status = Math.max(status, await tick(scan, progress));
+  } catch {
+    // intentional-swallow: never log paths, provider data or database errors.
+    status = 1;
+  } finally {
+    clearTimeout(watchdog);
+  }
+  if (!progress.more || !Number.isSafeInteger(intervalMs) || intervalMs < 1000)
+    process.exit(status);
+  await Bun.sleep(intervalMs);
 }

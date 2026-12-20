@@ -7,6 +7,23 @@ trap 'pg_ctl -D "$root/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$r
 bun build scripts/sample-capacity.ts --target bun --outfile "$root/sample.js"
 bun build scripts/preview-capacity-history.ts --target bun --outfile "$root/import.js"
 cp packages/domain/src/storage/migrations/pg/0122_capacity_history.sql "$root/schema.sql"
+# Exercise the actual installer, without registering any job.
+plist="$root/.local/lib/minsky/conductor/local.minsky.capacity.plist"
+prepare() {
+  env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" CLAUDE_BIN="$root/claude" \
+    bash scripts/prepare-capacity-sampler.sh >/dev/null
+  plutil -lint "$plist" >/dev/null
+  test "$(plutil -extract ProgramArguments raw "$plist")" = "${1:-3}"
+}
+prepare
+for probe in "exit 1" "exec sleep 30" "echo 0.0.0"; do
+  printf '#!/bin/sh\n%s\n' "$probe" >"$root/claude"
+  chmod 700 "$root/claude"
+  prepare
+done
+printf '#!/bin/sh\necho 2.1.353\n' >"$root/claude"
+prepare 6
+echo 'PASS supported, missing, failed, timed out and unsupported Claude probes'
 cd "$root"
 port=$((49152 + RANDOM % 15000))
 initdb -D db -A trust -U sampler >/dev/null
@@ -14,7 +31,7 @@ pg_ctl -D db -l log -o "-h 127.0.0.1 -p $port -k $root" start
 query() { psql -X -v ON_ERROR_STOP=1 -At -h "$root" -p "$port" -U sampler postgres "$@"; }
 query -f schema.sql >/dev/null
 run() {
-  env -i PATH="$PATH" HOME="$root" MINSKY_PERSISTENCE_BACKEND=postgres \
+  env -i PATH="$PATH" HOME="$root" CAPACITY_INTERVAL_SECONDS="${CAPACITY_INTERVAL_SECONDS:-}" MINSKY_PERSISTENCE_BACKEND=postgres \
     MINSKY_POSTGRES_URL="postgres://sampler@127.0.0.1:$port/postgres" bun "$@"
 }
 touch binary
@@ -58,3 +75,17 @@ sample
 test "$(query -c "select count(*) from $table")" = 8
 test "$(query -c "select count(*) from $table where provider='anthropic'")" = 0
 echo 'PASS session cap, version guard, idle, silent failure, retry, backfill overlap, two providers, unchanged receipts and rows'
+
+# Put the only active session on the previous date, behind a full directory.
+query -c "truncate $table" >/dev/null
+previous=".codex/sessions/$(date -v-1d +%Y/%m/%d)"
+mkdir -p "$previous"
+mv "$file" "$previous/"
+rm "$dir"/rollout-test-*.jsonl
+for n in {1..2050}; do : >"$dir/$n"; done
+# With no continuation the first bounded page must not reach the older day.
+CAPACITY_INTERVAL_SECONDS= run sample.js
+test "$(query -c "select count(*) from $table")" = 0
+CAPACITY_INTERVAL_SECONDS=1 run sample.js
+test "$(query -c "select count(*) from $table where provider='openai'")" = 1
+echo 'PASS discovery across 2048 entries and midnight'
