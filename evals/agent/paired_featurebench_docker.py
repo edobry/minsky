@@ -83,15 +83,18 @@ def verify(path, expected):
 if public:
     # Discard the original checkout, git objects, caches and masked tests before
     # any candidate code runs. Retain native extensions needed by built projects.
-    root.rename("/original")
-    root.mkdir()
-    for ext in P("/original").rglob("*.so"):
-        rel = ext.relative_to("/original")
+    native = P("/tmp/extensions")
+    native.mkdir()
+    for ext in root.rglob("*.so"):
+        rel = ext.relative_to(root)
         if ext.is_file() and not ext.is_symlink() and not any(x.startswith(".") for x in rel.parts):
-            (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ext, root / rel)
-    shutil.rmtree("/original")
-    shutil.rmtree("/root/.cache", ignore_errors=False) if P("/root/.cache").exists() else None
+            (native / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ext, native / rel)
+    # These images keep a second copy under /root/my_repo, including history.
+    shutil.rmtree(root)
+    shutil.rmtree("/root")
+    P("/root").mkdir(mode=0o700)
+    shutil.move(native, root)
     for name in dirs:
         (root / name).mkdir(parents=True, exist_ok=True)
 else:
@@ -141,23 +144,27 @@ def transfer(base, patch, dirs=(), public=False):
     return files
 
 
-def public_check(artifact, tree, paths):
+def public_check(artifact, tree, paths, execute=run):
     files = transfer({}, tree, artifact.dirs, public=True)
+    command = ("python -m pytest -q --tb=short --color=no -- " + shlex.join(paths)
+               if paths else "python -m pytest --version")
     script = INSTALL + """
 rm -f /tmp/blob-* /tmp/tree.json /tmp/run.sh
+test ! -e /root/my_repo && test ! -e /testbed/.git || exit 1
 source /opt/miniconda3/bin/activate testbed
 set +e
-python -m pytest -q --tb=short --color=no -- """ + shlex.join(paths) + """
+""" + command + """ > /tmp/public.log 2>&1
 rc=$?
+tail -c 16000 /tmp/public.log
 echo
 echo PUBLIC_EXIT=$rc
 """
-    output = run(artifact, files, script, 270)
+    output = execute(artifact, files, script, 270)
     log, code = output.rstrip().rsplit("\nPUBLIC_EXIT=", 1)
     return int(code), log[-16000:]
 
 
-def grade(artifact, patch):
+def grade(artifact, patch, execute=run):
     files = transfer(artifact.base, patch)
     tests = shlex.join(artifact.run["tests"])
     # Same six pinned RUN instructions as calibration, omitting only the provider wrapper.
@@ -171,16 +178,19 @@ git apply --check /tmp/setup_patch.diff
 for f in {tests}; do test ! -e "$f"; done
 {INSTALL}
 bash /tmp/test.sh > /tmp/official.log 2>&1
+echo '=== OFFICIAL OUTPUT ==='
 if test -f /logs/verifier/reason.txt; then
     cat /logs/verifier/reason.txt
 else
     sha256sum --status -c /tmp/tests.sha256
+    test "$(wc -c < /tmp/official.log)" -le 16777216
     cat /tmp/official.log
 fi
 echo
 echo OFFICIAL_REWARD=$(cat /logs/verifier/reward.txt)
 """
-    output = run(artifact, {**artifact.inputs, **files}, script, 650)
+    output = execute(artifact, {**artifact.inputs, **files}, script, 650)
+    _, output = output.split("=== OFFICIAL OUTPUT ===\n")
     log, reward = output.rstrip().rsplit("\nOFFICIAL_REWARD=", 1)
     phases = artifact.run["results"]["exact"]["phases"]
     result = verdict(log, int(reward), bool(patch), [phases["f2p"], phases["p2p"]])

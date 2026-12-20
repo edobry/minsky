@@ -94,9 +94,10 @@ class Case:
         self.artifact = artifact
         self.prompt = (artifact.prompt + "\nEdit the source files. Leave tests and test configuration "
                        "unchanged. Run public checks offline with ./dev followed by one or more "
-                       "public pytest file paths (or ./dev for the suite).\n")
+                       "public pytest file paths (or ./dev to check the pytest environment).\n")
         self.stop = threading.Event()
         self.failure = None
+        self.dev_checks = 0
         self.thread = threading.Thread(target=self.serve)
 
     def request(self, fd, name):
@@ -109,7 +110,12 @@ class Case:
             response = (2, "Use ./dev [public pytest file paths]\n")
         else:
             tree = snapshot(self.workspace, public=True)
-            response = runtime.public_check(self.artifact, tree, paths)
+            try:
+                response = runtime.public_check(self.artifact, tree, paths)
+                self.dev_checks += 1
+            except FAILURES as exc:
+                self.failure = type(exc).__name__
+                response = (1, "Offline development environment unavailable.\n")
         # Exclusive creation in the original queue, never follow a client link.
         pending = name + ".tmp"
         with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
@@ -143,7 +149,9 @@ class Case:
             return invalid("public check failed: " + self.failure)
         try:
             patch = delta(self.artifact.base, snapshot(self.workspace), self.artifact.run["tests"])
-            return runtime.grade(self.artifact, patch)
+            result = runtime.grade(self.artifact, patch)
+            result["evidence"]["dev_checks"] = self.dev_checks
+            return result
         except FAILURES as exc:
             return invalid("workspace or grader failure: " + type(exc).__name__)
 

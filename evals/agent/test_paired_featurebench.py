@@ -1,9 +1,9 @@
 """Hermetic controls for the opt-in adapter. Real controls use paired_featurebench_probe."""
 import json
 import unittest
-from pathlib import Path
+from types import SimpleNamespace
 
-from evals.agent import paired_featurebench as fb
+from . import paired_featurebench as fb
 
 
 BASE = {"lib/a.py": (False, b"old"), "tests/test_ok.py": (False, b"pass")}
@@ -36,6 +36,34 @@ class Transfer(unittest.TestCase):
                      ["/testbed/tests/test_ok.py"], ["tests/test_ok.py;id"], [1], "pytest"):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 fb.targets(args, BASE)
+
+    def test_public_smoke_has_no_private_grading_inputs(self):
+        calls = []
+
+        def observe(artifact, files, script, timeout):
+            calls.append((files, script))
+            return "pytest available\nPUBLIC_EXIT=0\n"
+
+        artifact = SimpleNamespace(dirs=[], inputs={"test.sh": b"private"})
+        rc, log = fb.runtime.public_check(artifact, BASE, [], execute=observe)
+        self.assertEqual((rc, log), (0, "pytest available"))
+        files, script = calls[0]
+        self.assertEqual(set(files), {"tree.json", "blob-0", "blob-1"})
+        self.assertNotIn("private", script)
+        self.assertNotIn(HIDDEN, files["tree.json"].decode())
+
+    def test_public_test_and_mode_transfer_index(self):
+        patch = {"lib/a.py": None, "lib/new.py": (True, b"new")}
+        files = fb.runtime.transfer(BASE, patch)
+        base, edits, dirs, public = json.loads(files["tree.json"])
+        self.assertEqual(set(base), set(BASE))
+        self.assertFalse(public)
+        self.assertEqual(dirs, [])
+        self.assertIsNone(edits["lib/a.py"])
+        index, (executable, digest) = edits["lib/new.py"]
+        self.assertTrue(executable)
+        self.assertEqual(files[f"blob-{index}"], b"new")
+        self.assertEqual(digest, "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437")
 
     def test_rejects_wrong_image_and_extra_volume(self):
         image = {"Id": "digest", "Architecture": "amd64", "Os": "linux",
@@ -78,6 +106,18 @@ class Grading(unittest.TestCase):
                             (F2P + FAIL + "INTERNALERROR\n", 0)]:
             with self.subTest(log=log):
                 self.assertEqual(self.grade(log, reward)["outcome"], "invalid")
+
+    def test_setup_output_cannot_substitute_for_grader(self):
+        def execute(_artifact, _files, _script, _timeout):
+            return F2P + PASS + P2P + PASS + "\nOFFICIAL_REWARD=1\n"
+
+        artifact = SimpleNamespace(
+            base=BASE, inputs={}, steps=[], task={"commit": "commit"},
+            run={"tests": [HIDDEN], "load": {"image": "digest"},
+                 "results": {"exact": {"phases": dict(zip(("f2p", "p2p"), EXPECTED))}}},
+        )
+        with self.assertRaises(ValueError):
+            fb.runtime.grade(artifact, {"lib/a.py": None}, execute=execute)
 
     def test_malformed_manifest_never_starts_docker(self):
         with self.assertRaises(ValueError):
