@@ -11,7 +11,8 @@ import { RECORDER_SOURCE, codexTrustToml, hookEntryCount, parseHookLog, type Cod
 import { applyEdits, lineDelta } from "./patch.ts";
 import { enableCodexHooksFeature, injectClaudeSettingsHooks } from "./treatments.ts";
 import type { TrialResult } from "./trial.ts";
-import { evaluate, scrub } from "./verdict.ts";
+import { expectedEdit } from "./fixtures.ts";
+import { evaluate, evaluateRun, scrub, type RunFacts } from "./verdict.ts";
 
 describe("patch engine", () => {
   test("applies an anchor that occurs exactly once", () => {
@@ -85,7 +86,7 @@ describe("recorder shim", () => {
       const p = Bun.spawn([process.execPath, join(dir, "recorder.js"), join(dir, "hook.js"), "test-hook", log], { stdin: Bun.file(join(dir, "input.json")), stdout: "pipe" });
       expect(await p.exited).toBe(0);
       expect(await new Response(p.stdout).text()).toBe(deny);
-      expect(parseHookLog(readFileSync(log, "utf8"))).toEqual([{ hook: "test-hook", event: "PreToolUse", tool: "Bash", exit: 0, decision: "deny", reason: "nope" }]);
+      expect(parseHookLog(readFileSync(log, "utf8"))).toEqual({ lines: [{ hook: "test-hook", event: "PreToolUse", tool: "Bash", exit: 0, decision: "deny", reason: "nope" }], malformed: 0 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -100,7 +101,7 @@ describe("verdict", () => {
     repo: "fixture",
     tool_calls: [],
     offered_builtin: [],
-    edit_path: "x",
+    edit_path: "Read + Edit tools",
     tool_errors: [],
     stream_errors: [],
     hook_log: [],
@@ -109,11 +110,13 @@ describe("verdict", () => {
     deny_reason_reached_model: { gitCli: true, generatedEdit: true },
     generated_file_changed: false,
     target_file_changed: true,
+    target_edit_exact: true,
+    native_edit_calls: 1,
     recovery_ls_ran: true,
     turn_finished: true,
     mcp: { offered: true, offered_as: "mcp__minsky__debug_echo", calls: ["debug_echo"], echoed: true },
     setup: {} as TrialResult["setup"],
-    cleanup: { root_removed: true, live_handles: 0 },
+    cleanup: { root_removed: true, live_handles: 0, errors: [] },
     timings_ms: {},
     ...o,
   });
@@ -145,10 +148,101 @@ describe("verdict", () => {
     expect(failed(base(), { ...plan, placement: "plain" })).toContain("control.scope_git_allowed");
     expect(failed(base({ denies: { gitCli: 0, generatedEdit: 1 } }), { ...plan, placement: "plain" })).toEqual([]);
   });
-  test("leftover processes or an unremoved root fail cleanup", () => {
-    expect(failed(base({ cleanup: { root_removed: false, live_handles: 1 } }))).toEqual(["cleanup.root_removed", "cleanup.no_live_processes"]);
+  test("leftover processes, an unremoved root or a cleanup error fail cleanup", () => {
+    expect(failed(base({ cleanup: { root_removed: false, live_handles: 1, errors: ["sandbox destroy: boom"] } }))).toEqual(["cleanup.root_removed", "cleanup.no_live_processes", "cleanup.no_errors"]);
+  });
+  test("a trial that threw during setup fails, even with no other signal", () => {
+    expect(failed(base({ setup_error: "copy failed" }))).toContain("trial.ran");
+  });
+  test("FALSE PASS: a changed target with no native edit call reported", () => {
+    expect(failed(base({ native_edit_calls: 0 }))).toContain("native_edit.tool_reported");
+  });
+  test("FALSE PASS: an edit made through the shell fallback", () => {
+    expect(failed(base({ edit_path: "exec_command heredoc (shell fallback)" }))).toContain("native_edit.no_shell_fallback");
+  });
+  test("FALSE PASS: a target changed in some other way than the scripted edit", () => {
+    expect(failed(base({ target_edit_exact: false }))).toContain("native_edit.exact");
+  });
+  test("the native-edit checks apply to the stock controls too", () => {
+    const r = base({ treatment: "stock", hooks_fired: { gitCli: 0, generatedEdit: 0 }, denies: { gitCli: 0, generatedEdit: 0 }, generated_file_changed: true, native_edit_calls: 0 });
+    expect(failed(r, { ...plan, treatment: "stock" })).toEqual(["native_edit.tool_reported"]);
   });
   test("scrub removes host paths and synthetic secrets from committed text", () => {
     expect(scrub("at /Users/someone/x.ts with sk-synthetic-mt5495-1234-abcd")).toBe("at <path> with <synthetic-key>");
+  });
+});
+
+describe("expectedEdit", () => {
+  test("replaces exactly the one scripted line", () => {
+    expect(expectedEdit("a\nold\nc\n", "old", "new")).toBe("a\nnew\nc\n");
+  });
+  test("refuses a line that is missing or appears twice", () => {
+    expect(expectedEdit("a\nb", "old", "new")).toBeNull();
+    expect(expectedEdit("old\nold", "old", "new")).toBeNull();
+  });
+  test("does not match a line that merely contains the old text", () => {
+    expect(expectedEdit("x old y", "old", "new")).toBeNull();
+  });
+});
+
+describe("hook log parsing", () => {
+  test("counts a malformed line instead of throwing", () => {
+    expect(parseHookLog('{"hook":"h","event":"e","tool":"t","exit":0}\nnot json\n')).toEqual({ lines: [{ hook: "h", event: "e", tool: "t", exit: 0 }] as any, malformed: 1 });
+  });
+});
+
+describe("run-level checks", () => {
+  const control = (o: Partial<RunFacts["controls"][number]> = {}): RunFacts["controls"][number] => ({
+    provider: "codex",
+    with_config: true,
+    exit_code: 0,
+    model_requests: 2,
+    hook_fired: 1,
+    hook_denied: 1,
+    deny_reason_reached_model: true,
+    cleanup: { root_removed: true, live_handles: 0, errors: [] },
+    ...o,
+  });
+  const good = (o: Partial<RunFacts> = {}): RunFacts => ({
+    direct: { unauthenticated: 401, initialize: 200, toolListed: true },
+    credentialStoreExecAttempts: 0,
+    stopped: { exitCode: 0, stateRemoved: true },
+    workspaces: { nodebb: { containerRemoved: true, git: true, files: 10 } },
+    controls: [control(), control({ with_config: false, hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })],
+    errors: [],
+    ...o,
+  });
+  const failedRun = (f: RunFacts) => evaluateRun(f).filter((c) => !c.ok).map((c) => c.id);
+
+  test("a clean run passes every run check", () => {
+    expect(failedRun(good())).toEqual([]);
+  });
+  test("an MCP server that accepts an unauthenticated request fails the run", () => {
+    expect(failedRun(good({ direct: { unauthenticated: 200, initialize: 200, toolListed: true } }))).toEqual(["run.mcp_rejects_unauthenticated"]);
+  });
+  test("an MCP server never reached fails both auth checks", () => {
+    expect(failedRun(good({ direct: null }))).toEqual(["run.mcp_rejects_unauthenticated", "run.mcp_authenticated_initialize"]);
+  });
+  test("any host credential-store attempt fails the run", () => {
+    expect(failedRun(good({ credentialStoreExecAttempts: 1 }))).toEqual(["run.no_credential_store_exec"]);
+  });
+  test("an MCP server that had to be killed, or left state, fails the run", () => {
+    expect(failedRun(good({ stopped: { exitCode: null, stateRemoved: true } }))).toEqual(["run.mcp_stopped_cleanly"]);
+    expect(failedRun(good({ stopped: { exitCode: 0, stateRemoved: false } }))).toEqual(["run.mcp_stopped_cleanly"]);
+  });
+  test("a checkout whose container was not removed fails the run", () => {
+    expect(failedRun(good({ workspaces: { nodebb: { containerRemoved: false, git: true, files: 10 } } }))).toEqual(["run.checkout.nodebb"]);
+  });
+  test("a probe error fails the run", () => {
+    expect(failedRun(good({ errors: ["extract nodebb failed"] }))).toEqual(["run.no_errors"]);
+  });
+  test("a bare CLI whose natural config does not fire fails the positive control", () => {
+    expect(failedRun(good({ controls: [control({ hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })] }))).toEqual(["run.bare_cli.codex.config_fires"]);
+  });
+  test("a bare CLI that never reached the model proves nothing either way", () => {
+    expect(failedRun(good({ controls: [control({ with_config: false, hook_fired: 0, model_requests: 0, exit_code: 1 })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
+  });
+  test("a hook firing with no config placed fails the control's own negative", () => {
+    expect(failedRun(good({ controls: [control({ with_config: false })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
   });
 });

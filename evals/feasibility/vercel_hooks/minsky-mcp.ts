@@ -46,77 +46,85 @@ export async function startMinskyMcp(): Promise<MinskyMcp> {
   if (!existsSync(bundle)) throw new Error(`Minsky bundle not found at ${bundle}; run \`bun run build\` at the repo root or set MINSKY_BUNDLE`);
   const state = mkdtempSync(join(tmpdir(), "mt5495-minsky-"));
   for (const d of ["home", "state", "config"]) mkdirSync(join(state, d), { recursive: true });
-  const token = `synthetic-mt5495-${crypto.randomUUID()}`;
-  const port = await freePort();
-  const bunDir = dirname(process.execPath);
-  const proc = Bun.spawn([process.execPath, bundle, "mcp", "start", "--http", "--host=127.0.0.1", `--port=${port}`, "--require-auth"], {
-    cwd: state,
-    env: {
-      PATH: `${bunDir}:/usr/bin:/bin`,
-      HOME: join(state, "home"),
-      XDG_CONFIG_HOME: join(state, "config"),
-      XDG_STATE_HOME: join(state, "state"),
-      MINSKY_STATE_DIR: join(state, "state"),
-      MINSKY_MCP_AUTH_TOKEN: token,
-    },
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  const upstream = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const ok = await fetch(`${upstream}/health`).then((r) => r.ok, () => false);
-    if (ok) break;
-    if (Date.now() > deadline) {
-      proc.kill("SIGKILL");
-      throw new Error("Minsky MCP did not become healthy within 30s");
-    }
-    await Bun.sleep(250);
-  }
-  const health = await fetch(`${upstream}/health`).then((r) => r.json() as Promise<Record<string, unknown>>);
-  const methods: string[] = [];
-  const calls: string[] = [];
-  const recorder = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 120,
-    fetch: async (req) => {
-      if (req.headers.get("authorization") !== `Bearer ${token}`) return new Response("unauthorized", { status: 401 });
-      const body = req.method === "POST" ? await req.text() : undefined;
-      if (body) {
-        try {
-          const parsed = JSON.parse(body);
-          for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
-            if (m?.method) methods.push(m.method);
-            if (m?.method === "tools/call") calls.push(String(m.params?.name));
-          }
-        } catch {
-          // intentional-swallow: a non-JSON body is forwarded unchanged and simply not recorded
-        }
+  // Everything after the scratch state exists is released on failure: the process and the state.
+  let proc: ReturnType<typeof Bun.spawn> | undefined;
+  try {
+    const token = `synthetic-mt5495-${crypto.randomUUID()}`;
+    const port = await freePort();
+    const bunDir = dirname(process.execPath);
+    proc = Bun.spawn([process.execPath, bundle, "mcp", "start", "--http", "--host=127.0.0.1", `--port=${port}`, "--require-auth"], {
+      cwd: state,
+      env: {
+        PATH: `${bunDir}:/usr/bin:/bin`,
+        HOME: join(state, "home"),
+        XDG_CONFIG_HOME: join(state, "config"),
+        XDG_STATE_HOME: join(state, "state"),
+        MINSKY_STATE_DIR: join(state, "state"),
+        MINSKY_MCP_AUTH_TOKEN: token,
+      },
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const upstream = `http://127.0.0.1:${port}`;
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const ok = await fetch(`${upstream}/health`).then((r) => r.ok, () => false);
+      if (ok) break;
+      if (Date.now() > deadline) {
+        throw new Error("Minsky MCP did not become healthy within 30s");
       }
-      const headers = new Headers(req.headers);
-      headers.delete("host");
-      const url = new URL(req.url);
-      return fetch(`${upstream}${url.pathname}${url.search}`, { method: req.method, headers, body });
-    },
-  });
-  return {
-    url: `http://127.0.0.1:${recorder.port}/mcp`,
-    headers: { authorization: `Bearer ${token}` },
-    methods,
-    calls,
-    version: typeof health.version === "string" ? health.version : null,
-    bundle,
-    stateDirEmptyOfDsn: !existsSync(join(state, "config/minsky/config.yaml")),
-    stop: async () => {
-      recorder.stop(true);
-      proc.kill("SIGTERM");
-      const exitCode = await Promise.race([proc.exited, Bun.sleep(5000).then(() => null)]);
-      if (exitCode === null) proc.kill("SIGKILL");
-      rmSync(state, { recursive: true, force: true });
-      return { exitCode, stateRemoved: !existsSync(state) };
-    },
-  };
+      await Bun.sleep(250);
+    }
+    const health = await fetch(`${upstream}/health`).then((r) => r.json() as Promise<Record<string, unknown>>);
+    const methods: string[] = [];
+    const calls: string[] = [];
+    const recorder = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 120,
+      fetch: async (req) => {
+        if (req.headers.get("authorization") !== `Bearer ${token}`) return new Response("unauthorized", { status: 401 });
+        const body = req.method === "POST" ? await req.text() : undefined;
+        if (body) {
+          try {
+            const parsed = JSON.parse(body);
+            for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
+              if (m?.method) methods.push(m.method);
+              if (m?.method === "tools/call") calls.push(String(m.params?.name));
+            }
+          } catch {
+            // intentional-swallow: a non-JSON body is forwarded unchanged and simply not recorded
+          }
+        }
+        const headers = new Headers(req.headers);
+        headers.delete("host");
+        const url = new URL(req.url);
+        return fetch(`${upstream}${url.pathname}${url.search}`, { method: req.method, headers, body });
+      },
+    });
+    return {
+      url: `http://127.0.0.1:${recorder.port}/mcp`,
+      headers: { authorization: `Bearer ${token}` },
+      methods,
+      calls,
+      version: typeof health.version === "string" ? health.version : null,
+      bundle,
+      stateDirEmptyOfDsn: !existsSync(join(state, "config/minsky/config.yaml")),
+      stop: async () => {
+        recorder.stop(true);
+        proc!.kill("SIGTERM");
+        const exitCode = await Promise.race([proc!.exited, Bun.sleep(5000).then(() => null)]);
+        if (exitCode === null) proc!.kill("SIGKILL");
+        rmSync(state, { recursive: true, force: true });
+        return { exitCode, stateRemoved: !existsSync(state) };
+      },
+    };
+  } catch (e) {
+    proc?.kill("SIGKILL");
+    if (proc) await Promise.race([proc.exited, Bun.sleep(5000)]);
+    rmSync(state, { recursive: true, force: true });
+    throw e;
+  }
 }
 
 /** One direct call through the recorder, independent of any CLI: proves the server and auth work. */

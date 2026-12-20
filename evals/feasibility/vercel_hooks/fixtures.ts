@@ -64,3 +64,12 @@ export function makeFixtureRepo(): string {
   git(dir, "commit", "-q", "-m", "fixture");
   return dir;
 }
+
+/** `before` with the one scripted line replaced, or null when the old line is not there exactly once. */
+export function expectedEdit(before: string, oldLine: string, newLine: string): string | null {
+  const lines = before.split("\n");
+  const hits = lines.flatMap((l, n) => (l === oldLine ? [n] : []));
+  if (hits.length !== 1) return null;
+  lines[hits[0]!] = newLine;
+  return lines.join("\n");
+}

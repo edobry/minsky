@@ -61,37 +61,76 @@ export function workspaceDir(repo: RepoId): string {
   return join(HERE, "out/workspaces", repo);
 }
 
-/** Copies `/app` out of the cached image, holding the probe lock for the Docker part only. */
+type Marker = { image: string; ms: number; containerRemoved: boolean };
+
+/** A reused checkout must come from the right image, with its container confirmed removed, and be intact. */
+export function validateCheckout(repo: RepoId, m: Marker | null, dir: string): string[] {
+  const problems: string[] = [];
+  if (!m) return ["no extraction marker"];
+  if (m.image !== REPOS[repo].image) problems.push("marker names another image");
+  if (m.containerRemoved !== true) problems.push("extraction container was not confirmed removed");
+  if (!existsSync(join(dir, ".git"))) problems.push("no .git directory");
+  const grading = checkForGrading(dir);
+  if (grading.length) problems.push(`grading inputs at the checkout root: ${grading.join(", ")}`);
+  return problems;
+}
+
+/**
+ * Copies `/app` out of the cached image, holding the probe lock for the Docker part only. Every
+ * stage is checked: `pipefail` covers both ends of `docker cp | tar`, the container is removed
+ * explicitly (not in a swallowing trap) and its absence confirmed afterwards, and `--pull=never`
+ * makes `docker create` itself refuse a missing image. Only then is the `.extracted` marker
+ * written; any failure removes the partial checkout and throws.
+ */
 export function extract(repo: RepoId): Extracted {
   const dir = workspaceDir(repo);
   const t0 = performance.now();
   if (existsSync(join(dir, ".extracted"))) {
-    // Reuse: report the measurement taken when this checkout was extracted.
-    const m = JSON.parse(readFileSync(join(dir, ".extracted"), "utf8")) as { image: string; ms: number; containerRemoved: boolean };
-    if (m.image !== REPOS[repo].image) throw new Error(`cached checkout ${repo} came from another image`);
+    // Reuse: validate, then report the measurement taken when this checkout was extracted.
+    let m: Marker | null = null;
+    try {
+      m = JSON.parse(readFileSync(join(dir, ".extracted"), "utf8")) as Marker;
+    } catch {
+      // intentional-swallow: an unreadable marker is reported by validateCheckout as "no extraction marker"
+      m = null;
+    }
+    const problems = validateCheckout(repo, m, dir);
+    if (problems.length) throw new Error(`cached checkout ${repo} is not usable (${problems.join("; ")}); run \`bun probe.ts --clean\``);
     const w = walk(dir);
-    return { repo, dir, ...w, ms: m.ms, cached: true, containerRemoved: m.containerRemoved, git: existsSync(join(dir, ".git")) };
+    if (w.files === 0) throw new Error(`cached checkout ${repo} is empty; run \`bun probe.ts --clean\``);
+    return { repo, dir, ...w, ms: m!.ms, cached: true, containerRemoved: true, git: true };
   }
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const name = `mt5495-extract-${repo}-${process.pid}`;
-  // One shell under lockf: create (never started), stream /app out, remove. `-k` keeps the lock file.
+  const img = REPOS[repo].image;
+  // One bash under lockf: create (never started), stream /app out, remove. `-k` keeps the lock file.
   const script = [
-    "set -e",
-    `docker image inspect ${REPOS[repo].image} >/dev/null`,
-    `docker create --network none --name ${name} ${REPOS[repo].image} /bin/true >/dev/null`,
-    `trap 'docker rm -f ${name} >/dev/null 2>&1 || true' EXIT`,
-    `docker cp ${name}:/app/. - | tar -x -C '${dir}' --exclude 'node_modules' --strip-components 1`,
+    "set -eu",
+    "set -o pipefail",
+    `docker image inspect ${img} >/dev/null`,
+    `docker create --pull=never --network none --name ${name} ${img} /bin/true >/dev/null`,
+    "rc=0",
+    `docker cp ${name}:/app/. - | tar -x -C '${dir}' --exclude 'node_modules' --strip-components 1 || rc=$?`,
+    `docker rm -f ${name} >/dev/null || exit 90`,
+    "exit $rc",
   ].join("\n");
-  const r = sh(["/usr/bin/lockf", "-k", "-t", "1800", PROBE_LOCK, "/bin/sh", "-c", script]);
+  const r = sh(["/usr/bin/lockf", "-k", "-t", "1800", PROBE_LOCK, "/bin/bash", "-c", script]);
   const containerRemoved = sh(["docker", "container", "inspect", name]).code !== 0;
-  if (r.code !== 0) throw new Error(`extract ${repo} failed (${r.code}): ${r.err.slice(0, 400)}`);
-  const grading = checkForGrading(dir);
-  if (grading.length) throw new Error(`extract ${repo}: grading inputs at the checkout root: ${grading.join(", ")}`);
+  const fail = (why: string): never => {
+    rmSync(dir, { recursive: true, force: true });
+    throw new Error(`extract ${repo} failed: ${why}`);
+  };
+  if (!containerRemoved) fail(`container ${name} still exists; remove it with \`docker rm -f ${name}\``);
+  if (r.code !== 0) fail(`exit ${r.code}${r.code === 90 ? " (container removal)" : ""}: ${r.err.slice(0, 400)}`);
   const ms = Math.round(performance.now() - t0);
-  writeFileSync(join(dir, ".extracted"), JSON.stringify({ image: REPOS[repo].image, ms, containerRemoved }));
+  const marker: Marker = { image: img, ms, containerRemoved };
+  const problems = validateCheckout(repo, marker, dir);
+  if (problems.length) fail(problems.join("; "));
   const w = walk(dir);
-  return { repo, dir, ...w, ms, cached: false, containerRemoved, git: existsSync(join(dir, ".git")) };
+  if (w.files === 0) fail("no files extracted");
+  writeFileSync(join(dir, ".extracted"), JSON.stringify(marker));
+  return { repo, dir, ...w, ms, cached: false, containerRemoved, git: true };
 }
 
 export function cleanWorkspaces(): void {

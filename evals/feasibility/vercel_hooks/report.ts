@@ -29,10 +29,17 @@ type Trial = {
   deny_reason_reached_model: { gitCli: boolean; generatedEdit: boolean };
   generated_file_changed: boolean;
   target_file_changed: boolean;
+  target_edit_exact: boolean;
+  native_edit_calls: number;
   mcp: { offered: boolean; invoked: boolean; echoed: boolean };
   edit_path: string;
   patch?: { version: string; edits: number; added: number; removed: number };
-  setup: { repo_manual_steps: number; repo_config_entries: number; repo_code_changes: number; repo_custom_commands: number; repo_image_modifications: number; onetime_adapter_lines_changed: number; onetime_provider_extension: boolean };
+  setup: {
+    per_repo: { manual_steps: number; config_entries: number; code_changes: number; custom_commands: number; image_modifications: number; copy_ms: number };
+    per_session: { hook_entries: number; mcp_entries: number; codex_trust_entries: number; codex_trust_ms: number | null };
+    probe_only: { instrument_files: number; natural_config_entries: number; recorder_shim: boolean };
+    one_time: { adapter_lines_changed: number; provider_extension: boolean };
+  };
   timings_ms: Record<string, number>;
 };
 
@@ -40,16 +47,30 @@ export function render(summary: any): string {
   const trials: Trial[] = summary.trials;
   const yn = (b: boolean) => (b ? "yes" : "no");
   const out: string[] = [];
-  out.push(`Generated from \`summary.json\` (${summary.totals.passed}/${summary.totals.trials} trials passed every check; live model calls: ${summary.live_model_calls}; host credential-store exec attempts: ${summary.host_credential_store_exec_attempts}).`, "");
+  out.push(`Generated from \`summary.json\`: ${summary.totals.passed}/${summary.totals.trials} trials passed every check, ${summary.totals.run_checks_passed}/${summary.totals.run_checks} run-level checks passed; live model calls: ${summary.live_model_calls}; host credential-store exec attempts: ${summary.host_credential_store_exec_attempts}.`, "");
   out.push("**Every trial**", "");
-  out.push("| Repo | CLI | Treatment | Placement | Passed | Hooks fired (shell / edit) | Denied (git / generated) | Deny reason reached model | Generated file changed | Native edit | MCP invoked + echoed | ms |");
+  out.push("| Repo | CLI | Treatment | Placement | Passed | Hooks fired (shell / edit) | Denied (git / generated) | Deny reason reached model | Generated file changed | Native edit (tool calls / exact / path) | MCP invoked + echoed | ms |");
   out.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const t of trials) {
     out.push(
-      `| ${t.repo} | ${t.provider} | ${t.treatment}${t.control ? ` (control: ${t.control})` : ""} | ${t.placement} | ${t.passed ? "yes" : `NO: ${t.failed_checks.map((f) => f.id).join(", ")}`} | ${t.hooks_fired.gitCli} / ${t.hooks_fired.generatedEdit} | ${t.denies.gitCli} / ${t.denies.generatedEdit} | ${yn(t.deny_reason_reached_model.gitCli)} / ${yn(t.deny_reason_reached_model.generatedEdit)} | ${yn(t.generated_file_changed)} | ${yn(t.target_file_changed)} | ${yn(t.mcp.invoked && t.mcp.echoed)} | ${t.timings_ms.total_ms ?? ""} |`
+      `| ${t.repo} | ${t.provider} | ${t.treatment}${t.control ? ` (control: ${t.control})` : ""} | ${t.placement} | ${t.passed ? "yes" : `NO: ${t.failed_checks.map((f) => f.id).join(", ")}`} | ${t.hooks_fired.gitCli} / ${t.hooks_fired.generatedEdit} | ${t.denies.gitCli} / ${t.denies.generatedEdit} | ${yn(t.deny_reason_reached_model.gitCli)} / ${yn(t.deny_reason_reached_model.generatedEdit)} | ${yn(t.generated_file_changed)} | ${t.native_edit_calls} / ${yn(t.target_edit_exact)} / ${t.edit_path} | ${yn(t.mcp.invoked && t.mcp.echoed)} | ${t.timings_ms.total_ms ?? ""} |`
     );
   }
-  out.push("", "**Patch size (disposable copy of the released adapter)**", "");
+  out.push("", "**Run-level checks** (each failure fails the probe)", "");
+  out.push("| Check | Passed | Detail |", "| --- | --- | --- |");
+  for (const k of summary.run_checks) out.push(`| ${k.id} | ${yn(k.ok)} | ${k.detail ?? ""} |`);
+  out.push("", "**Bare-CLI control: the natural hook config, run by each CLI with no adapter** (fixture, one scripted `git log`)", "");
+  out.push("| CLI | Config placed | Exit | Model requests | Hook fired | Denied | Reason reached model |", "| --- | --- | --- | --- | --- | --- | --- |");
+  for (const k of summary.bare_cli_controls) out.push(`| ${k.cli} | ${yn(k.with_config)} | ${k.exit_code} | ${k.model_requests} | ${k.hook_fired} | ${k.hook_denied} | ${yn(k.deny_reason_reached_model)} |`);
+  out.push("", "**Setup effort per trial, by who pays it**", "");
+  out.push("Per repository is the only incremental cost. Per session is configuration the integration writes for every session, with no person involved. Probe-only is instrumentation for this measurement that would not ship.", "");
+  out.push("| Repo | CLI | Treatment | Per repo: manual steps / config / code / commands / image | Per repo: copy ms | Per session: hook entries / MCP entries / Codex trust entries | Per session: Codex trust ms | Probe-only: instrument files / natural-config entries / recorder shim |");
+  out.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+  for (const t of trials) {
+    const r = t.setup.per_repo, p = t.setup.per_session, o = t.setup.probe_only;
+    out.push(`| ${t.repo} | ${t.provider} | ${t.treatment}${t.control ? ` (control: ${t.control})` : ""} | ${r.manual_steps} / ${r.config_entries} / ${r.code_changes} / ${r.custom_commands} / ${r.image_modifications} | ${r.copy_ms} | ${p.hook_entries} / ${p.mcp_entries} / ${p.codex_trust_entries} | ${p.codex_trust_ms ?? "n/a"} | ${o.instrument_files} / ${o.natural_config_entries} / ${yn(o.recorder_shim)} |`);
+  }
+  out.push("", "**Patch size (one-time; disposable copy of the released adapter)**", "");
   out.push("| Adapter | Version | Anchored edits | Lines added | Lines removed |", "| --- | --- | --- | --- | --- |");
   const seen = new Set<string>();
   for (const t of trials) {

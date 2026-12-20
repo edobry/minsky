@@ -19,11 +19,12 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_TARGETS, makeFixtureRepo, realTargets } from "./fixtures.ts";
 import { codexTrustModes, type TrustMode } from "./hooks.ts";
-import { directProbe, startMinskyMcp } from "./minsky-mcp.ts";
+import { bareCliControl, type ControlResult } from "./control.ts";
+import { directProbe, startMinskyMcp, type MinskyMcp } from "./minsky-mcp.ts";
 import { profile } from "../vercel/sandbox.ts";
 import { HERE, recipes, staged } from "./stage.ts";
 import { TREATMENTS, codexBinary, trial, type Placement, type ProviderId, type Targets, type Treatment, type TrialResult } from "./trial.ts";
-import { evaluate, summarize, type Check } from "./verdict.ts";
+import { evaluate, evaluateRun, scrub, summarize, type Check } from "./verdict.ts";
 import { REPOS, cleanWorkspaces, extract, type Extracted, type RepoId } from "./workspaces.ts";
 
 const argv = process.argv.slice(2);
@@ -63,23 +64,38 @@ if (!Array.isArray(credentialAttempts)) {
   process.exit(2);
 }
 const t0 = performance.now();
+const runErrors: string[] = [];
+const errText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 300);
 let trustModes: TrustMode[] | null = null;
-if (providers.includes("codex")) {
-  trustModes = await codexTrustModes(codexBinary(), (root) => profile({ root, port: null, readable: [root, staged()["@openai/codex"]!.dir], privatePaths: [] }));
-  for (const m of trustModes) console.log(`codex trust: ${m.mode}: ${m.trust.join(",")}`);
-}
-const mcp = await startMinskyMcp();
-const direct = await directProbe(mcp);
-console.log(`minsky mcp: unauthenticated=${direct.unauthenticated} initialize=${direct.initialize} debug_echo listed=${direct.toolListed}`);
-mcp.methods.length = 0;
-
+let mcp: MinskyMcp | undefined;
+let direct: Awaited<ReturnType<typeof directProbe>> | null = null;
+let stopped: { exitCode: number | null; stateRemoved: boolean } | null = null;
 const checkouts = new Map<string, { dir: string; targets: Targets; extracted?: Extracted; disposable: boolean }>();
 const results: { plan: Plan; result: TrialResult; checks: Check[] }[] = [];
+const controls: ControlResult[] = [];
 try {
+  if (providers.includes("codex")) {
+    trustModes = await codexTrustModes(codexBinary(), (root) => profile({ root, port: null, readable: [root, staged()["@openai/codex"]!.dir], privatePaths: [] }));
+    for (const m of trustModes) console.log(`codex trust: ${m.mode}: ${m.trust.join(",")}`);
+  }
+  mcp = await startMinskyMcp();
+  direct = await directProbe(mcp);
+  console.log(`minsky mcp: unauthenticated=${direct.unauthenticated} initialize=${direct.initialize} debug_echo listed=${direct.toolListed}`);
+  mcp.methods.length = 0;
+
   for (const plan of plans) {
     if (!checkouts.has(plan.repo)) {
-      if (plan.repo === "fixture") checkouts.set("fixture", { dir: makeFixtureRepo(), targets: FIXTURE_TARGETS, disposable: true });
-      else {
+      if (plan.repo === "fixture") {
+        const dir = makeFixtureRepo();
+        checkouts.set("fixture", { dir, targets: FIXTURE_TARGETS, disposable: true });
+        // Positive control for the stock rows, and its own negative: the bare CLIs, no adapter.
+        for (const provider of providers)
+          for (const withConfig of [true, false]) {
+            const k = await bareCliControl(provider, dir, withConfig);
+            controls.push(k);
+            console.log(`bare ${k.cli}, ${withConfig ? "natural config" : "no config"}: exit=${k.exit_code} hook fired=${k.hook_fired} denied=${k.hook_denied}`);
+          }
+      } else {
         const x = extract(plan.repo);
         checkouts.set(plan.repo, { dir: x.dir, targets: realTargets(x.dir), extracted: x, disposable: false });
       }
@@ -94,23 +110,45 @@ try {
     const failed = checks.filter((k) => !k.ok);
     console.log(failed.length ? `FAIL ${failed.map((k) => k.id).join(", ")}` : `ok (${checks.length} checks, ${result.timings_ms.total_ms} ms)`);
   }
+} catch (e) {
+  runErrors.push(errText(e));
+  console.error(`probe error: ${errText(e)}`);
 } finally {
-  const stopped = await mcp.stop();
+  if (mcp) {
+    try {
+      stopped = await mcp.stop();
+      console.log(`minsky mcp stopped: exit=${stopped.exitCode} state removed=${stopped.stateRemoved}`);
+    } catch (e) {
+      runErrors.push(`mcp stop: ${errText(e)}`);
+    }
+  }
   for (const [, c] of checkouts) if (c.disposable) rmSync(c.dir, { recursive: true, force: true });
-  console.log(`minsky mcp stopped: exit=${stopped.exitCode} state removed=${stopped.stateRemoved}`);
+  const workspaces = Object.fromEntries([...checkouts].filter(([, c]) => c.extracted).map(([k, c]) => [k, c.extracted!]));
+  const runChecks = evaluateRun({
+    direct,
+    credentialStoreExecAttempts: credentialAttempts.length,
+    stopped,
+    workspaces: Object.fromEntries(Object.entries(workspaces).map(([k, x]) => [k, { containerRemoved: x.containerRemoved, git: x.git, files: x.files }])),
+    controls,
+    errors: runErrors,
+  });
   const summary = summarize({
     results,
+    runChecks,
+    controls: controls.map((k) => ({ ...k, ...(k.error ? { error: scrub(k.error) } : {}) })),
     direct,
     trustModes,
     credentialStoreExecAttempts: credentialAttempts.length,
-    mcpVersion: mcp.version,
+    mcpVersion: mcp?.version ?? null,
     stopped,
     versions: { recipes: recipes(), staged: Object.fromEntries(Object.entries(staged()).map(([k, v]) => [k, v.version])), bun: Bun.version },
-    workspaces: Object.fromEntries([...checkouts].filter(([, c]) => c.extracted).map(([k, c]) => [k, { image: REPOS[k as RepoId].short, role: REPOS[k as RepoId].role, files: c.extracted!.files, mb: Math.round(c.extracted!.bytes / 1e6), extract_ms: c.extracted!.ms, cached: c.extracted!.cached, container_removed: c.extracted!.containerRemoved, git: c.extracted!.git }])),
+    workspaces: Object.fromEntries(Object.entries(workspaces).map(([k, x]) => [k, { image: REPOS[k as RepoId].short, role: REPOS[k as RepoId].role, files: x.files, mb: Math.round(x.bytes / 1e6), extract_ms: x.ms, cached: x.cached, container_removed: x.containerRemoved, git: x.git }])),
     wallMs: Math.round(performance.now() - t0),
   });
   writeFileSync(join(HERE, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
   const failed = results.flatMap((r) => r.checks.filter((k) => !k.ok));
-  console.log(`${results.length} trials, ${failed.length} failed checks. summary.json written.`);
-  process.exitCode = failed.length ? 1 : 0;
+  const runFailed = runChecks.filter((k) => !k.ok);
+  for (const k of runFailed) console.log(`RUN FAIL ${k.id}: ${k.detail ?? ""}`);
+  console.log(`${results.length} trials, ${failed.length} failed checks; ${runChecks.length} run checks, ${runFailed.length} failed. summary.json written.`);
+  process.exitCode = failed.length || runFailed.length ? 1 : 0;
 }

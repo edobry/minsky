@@ -98,11 +98,20 @@ export function hookEntryCount(h: { PreToolUse?: { hooks: unknown[] }[] } | { ho
   return (pre ?? []).reduce((n, m) => n + m.hooks.length, 0);
 }
 
-export function parseHookLog(text: string): HookLogLine[] {
-  return text
-    .split("\n")
-    .filter((l) => l.trim())
-    .map((l) => JSON.parse(l) as HookLogLine);
+/** Parses the recorder log. A malformed line is counted, not thrown: the trial reports it as a failure. */
+export function parseHookLog(text: string): { lines: HookLogLine[]; malformed: number } {
+  const lines: HookLogLine[] = [];
+  let malformed = 0;
+  for (const l of text.split("\n")) {
+    if (!l.trim()) continue;
+    try {
+      lines.push(JSON.parse(l) as HookLogLine);
+    } catch {
+      // intentional-swallow: counted below and surfaced as a trial failure
+      malformed++;
+    }
+  }
+  return { lines, malformed };
 }
 
 // --------------------------------------------------------------------------------------------

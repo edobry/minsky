@@ -24,7 +24,10 @@ Accepting this means agreeing that the matched trial uses the extension path, an
 - **Hooks:** the hooks are the real `.claude/hooks/block-git-gh-cli.ts` and `check-generated-file-edit.ts`. They are bundled with `bun build` and run unchanged. A recorder shim logs each invocation and passes the hook's output through untouched. Its log line is a **marker**: by itself it is never counted as a hook "firing". Each positive claim needs a second, independent signal:
   - "denied" also needs the protected file unchanged on disk, and the hook's reason in the next model request;
   - "MCP invoked" needs a `tools/call` at the server and the nonce back at the model;
-  - "native edit" needs the file changed.
+  - "native edit" needs the CLI's own edit tool (Claude `Edit`, Codex `apply_patch`) reported in the harness stream, the target holding exactly the scripted one-line change, and no shell fallback. Codex reports a heredoc patch sent through the shell as `apply_patch` too, so the edit path is checked separately: a run with an off-catalog model (`MT5495_CODEX_MODEL=gpt-5.2-codex`), which forces the fallback, fails `native_edit.no_shell_fallback` and the edit-hook checks.
+
+  Run-level controls are checks too, and any failure sets exit 1: the MCP server must answer an unauthenticated request with 401, the credential-store stub must record zero attempts, the MCP server must exit cleanly with its state removed, each checkout's container must be confirmed removed, and the bare-CLI control below must hold.
+- **Bare-CLI control:** a stock adapter's silence only counts if the configuration it ignored would have worked. So the stock rows place a complete natural config: Claude `settings.json`, and Codex `hooks.json` plus `config.toml` with the trust entries. Each bare CLI (`claude -p`, `codex exec`) then runs that same config with no adapter, against the same scripted model in the same sandbox: the real git hook fires and denies. With no config placed, the same run fires nothing. Silence under the stock adapter is therefore the adapter's doing, not an untrusted or malformed config.
   `verdict.ts` fails any trial where one signal appears without the other.
 - **MCP:** the real Minsky MCP server is the repository's built bundle, run as `minsky mcp start --http --require-auth`. It uses an empty environment, a temporary HOME/XDG/`MINSKY_STATE_DIR` (so no personal config or database), and a synthetic bearer token. An unauthenticated request gets 401. A recorder in front of it refuses requests without the token.
 - **Checkouts:** the real-task checkouts are `/app` copied out of the cached SWE-bench Pro images, from a container that is created but never started (`--network none`) and removed straight after, all under `architecture-probes.lock`. Nothing was pulled or built, so `hard51-tools.lock` was never needed. Dependency trees are left out, and the probe refuses a checkout carrying grading scripts at its root. NodeBB was the development repository. Element and Ansible were run only after the code was frozen; they test onboarding, not model performance.
@@ -35,7 +38,7 @@ Cell values: **M** measured (by this probe, offline); **S** simulated (stand-in,
 
 | Question | Claude Code | Codex | Evidence |
 | --- | --- | --- | --- |
-| Stock adapter runs repo/user hooks | M: no | M: no | The `stock` rows. Hook config placed in the work dir and in HOME, in both CLIs' formats, never fired, and the generated file was edited. |
+| Stock adapter runs repo/user hooks | M: no | M: no | The `stock` rows: a complete hook config in the work dir and in HOME, in both CLIs' formats (Codex with trust entries), never fired, and the generated file was edited. The bare-CLI control shows that same config fires without the adapter. The stock Codex adapter also points `CODEX_HOME` at its own directory and wipes it, so a user `~/.codex` is never read. |
 | Public settings restore hooks | B | B | `public-config` rows. Claude: `settingSources: []` ignores `CLAUDE_CONFIG_DIR` settings. Codex: `codexConfig` accepts `features.hooks` and inline hooks, but Codex will not run an inline hook: see the trust table. |
 | Provider-side extension restores hooks | M: yes | M: yes | `provider-extension` rows. |
 | Minimal adapter patch restores hooks | M: yes | M: yes | `patched` rows. |
@@ -51,42 +54,103 @@ Cell values: **M** measured (by this probe, offline); **S** simulated (stand-in,
 | A third CLI | U | U | Not attempted. See below. |
 
 <!-- generated:begin (bun report.ts) -->
-Generated from `summary.json` (28/28 trials passed every check; live model calls: 0; host credential-store exec attempts: 0).
+Generated from `summary.json`: 28/28 trials passed every check, 12/12 run-level checks passed; live model calls: 0; host credential-store exec attempts: 0.
 
 **Every trial**
 
-| Repo | CLI | Treatment | Placement | Passed | Hooks fired (shell / edit) | Denied (git / generated) | Deny reason reached model | Generated file changed | Native edit | MCP invoked + echoed | ms |
+| Repo | CLI | Treatment | Placement | Passed | Hooks fired (shell / edit) | Denied (git / generated) | Deny reason reached model | Generated file changed | Native edit (tool calls / exact / path) | MCP invoked + echoed | ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| fixture | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 1163 |
-| fixture | claude-code | public-config | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 862 |
-| fixture | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 981 |
-| fixture | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 1059 |
-| fixture | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 1168 |
-| fixture | codex | public-config | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 1233 |
-| fixture | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 1575 |
-| fixture | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 1187 |
-| fixture | claude-code | patched (control: scope) | plain | yes | 2 / 2 | 0 / 1 | no / yes | no | yes | yes | 1036 |
-| fixture | codex | patched (control: scope) | plain | yes | 2 / 2 | 0 / 1 | no / yes | no | yes | yes | 1207 |
-| nodebb | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 4663 |
-| nodebb | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 4217 |
-| nodebb | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 4151 |
-| nodebb | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 3747 |
-| nodebb | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 3993 |
-| nodebb | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 4035 |
-| element | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 2459 |
-| element | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 2314 |
-| element | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 2325 |
-| element | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 1984 |
-| element | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 2232 |
-| element | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 2126 |
-| ansible | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 3496 |
-| ansible | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 3716 |
-| ansible | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 3553 |
-| ansible | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | yes | yes | 3719 |
-| ansible | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 3081 |
-| ansible | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | yes | yes | 3042 |
+| fixture | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 829 |
+| fixture | claude-code | public-config | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 791 |
+| fixture | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 966 |
+| fixture | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 989 |
+| fixture | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 1055 |
+| fixture | codex | public-config | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 1036 |
+| fixture | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 1238 |
+| fixture | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 1172 |
+| fixture | claude-code | patched (control: scope) | plain | yes | 2 / 2 | 0 / 1 | no / yes | no | 2 / yes / Read + Edit tools | yes | 1010 |
+| fixture | codex | patched (control: scope) | plain | yes | 2 / 2 | 0 / 1 | no / yes | no | 1 / yes / apply_patch tool | yes | 1118 |
+| nodebb | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 4546 |
+| nodebb | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 4139 |
+| nodebb | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 4914 |
+| nodebb | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 4128 |
+| nodebb | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3896 |
+| nodebb | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3685 |
+| element | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 2601 |
+| element | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 2270 |
+| element | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 2301 |
+| element | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 1920 |
+| element | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 2107 |
+| element | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 2059 |
+| ansible | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 3484 |
+| ansible | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 3338 |
+| ansible | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 3201 |
+| ansible | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 2861 |
+| ansible | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3222 |
+| ansible | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3116 |
 
-**Patch size (disposable copy of the released adapter)**
+**Run-level checks** (each failure fails the probe)
+
+| Check | Passed | Detail |
+| --- | --- | --- |
+| run.no_errors | yes |  |
+| run.mcp_rejects_unauthenticated | yes | status 401 |
+| run.mcp_authenticated_initialize | yes | status 200, debug_echo listed true |
+| run.no_credential_store_exec | yes | 0 attempt(s) |
+| run.mcp_stopped_cleanly | yes | exit 0, state removed true |
+| run.checkout.nodebb | yes | container removed true, git true, files 10107 |
+| run.checkout.element | yes | container removed true, git true, files 3453 |
+| run.checkout.ansible | yes | container removed true, git true, files 5478 |
+| run.bare_cli.claude-code.config_fires | yes | exit 0, requests 2, fired 1, denied 1 |
+| run.bare_cli.claude-code.no_config_silent | yes | exit 0, requests 2, fired 0, denied 0 |
+| run.bare_cli.codex.config_fires | yes | exit 0, requests 2, fired 1, denied 1 |
+| run.bare_cli.codex.no_config_silent | yes | exit 0, requests 2, fired 0, denied 0 |
+
+**Bare-CLI control: the natural hook config, run by each CLI with no adapter** (fixture, one scripted `git log`)
+
+| CLI | Config placed | Exit | Model requests | Hook fired | Denied | Reason reached model |
+| --- | --- | --- | --- | --- | --- | --- |
+| claude -p | yes | 0 | 2 | 1 | 1 | yes |
+| claude -p | no | 0 | 2 | 0 | 0 | no |
+| codex exec | yes | 0 | 2 | 1 | 1 | yes |
+| codex exec | no | 0 | 2 | 0 | 0 | no |
+
+**Setup effort per trial, by who pays it**
+
+Per repository is the only incremental cost. Per session is configuration the integration writes for every session, with no person involved. Probe-only is instrumentation for this measurement that would not ship.
+
+| Repo | CLI | Treatment | Per repo: manual steps / config / code / commands / image | Per repo: copy ms | Per session: hook entries / MCP entries / Codex trust entries | Per session: Codex trust ms | Probe-only: instrument files / natural-config entries / recorder shim |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fixture | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 1 | 0 / 1 / 0 | n/a | 1 / 10 / yes |
+| fixture | claude-code | public-config | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| fixture | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| fixture | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 1 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| fixture | codex | stock | 1 / 0 / 0 / 0 / 0 | 2 | 0 / 1 / 0 | n/a | 1 / 14 / yes |
+| fixture | codex | public-config | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| fixture | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 2 | 78 | 1 / 10 / yes |
+| fixture | codex | patched | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| fixture | claude-code | patched (control: scope) | 1 / 0 / 0 / 0 / 0 | 1 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| fixture | codex | patched (control: scope) | 1 / 0 / 0 / 0 / 0 | 1 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| nodebb | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 2668 | 0 / 1 / 0 | n/a | 1 / 10 / yes |
+| nodebb | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 2164 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| nodebb | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 2871 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| nodebb | codex | stock | 1 / 0 / 0 / 0 / 0 | 2044 | 0 / 1 / 0 | n/a | 1 / 14 / yes |
+| nodebb | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 2000 | 2 / 1 / 2 | 77 | 1 / 10 / yes |
+| nodebb | codex | patched | 1 / 0 / 0 / 0 / 0 | 1850 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| element | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 1228 | 0 / 1 / 0 | n/a | 1 / 10 / yes |
+| element | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 743 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| element | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 758 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| element | codex | stock | 1 / 0 / 0 / 0 / 0 | 659 | 0 / 1 / 0 | n/a | 1 / 14 / yes |
+| element | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 711 | 2 / 1 / 2 | 74 | 1 / 10 / yes |
+| element | codex | patched | 1 / 0 / 0 / 0 / 0 | 674 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| ansible | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 1681 | 0 / 1 / 0 | n/a | 1 / 10 / yes |
+| ansible | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 1420 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| ansible | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 1246 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+| ansible | codex | stock | 1 / 0 / 0 / 0 / 0 | 1240 | 0 / 1 / 0 | n/a | 1 / 14 / yes |
+| ansible | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 1375 | 2 / 1 / 2 | 75 | 1 / 10 / yes |
+| ansible | codex | patched | 1 / 0 / 0 / 0 / 0 | 1422 | 2 / 1 / 0 | n/a | 1 / 10 / yes |
+
+**Patch size (one-time; disposable copy of the released adapter)**
 
 | Adapter | Version | Anchored edits | Lines added | Lines removed |
 | --- | --- | --- | --- | --- |
@@ -111,7 +175,7 @@ Generated from `summary.json` (28/28 trials passed every check; live model calls
 | element | element-web 1077729a | held-out | 3453 | 447 | 418275 | yes | yes | yes |
 | ansible | ansible d33bedc4 | held-out | 5478 | 249 | 298694 | yes | yes | yes |
 
-Versions: {"recipes":[{"harnessId":"claude-code","pkg":"@anthropic-ai/claude-code","version":"2.1.319"},{"harnessId":"codex","pkg":"@openai/codex","version":"0.172.0"}],"staged":{"@anthropic-ai/claude-code":"2.1.319","@openai/codex":"0.172.0"},"bun":"1.4.2"}. Minsky MCP: unauthenticated 401, initialize 200, stopped with exit 0, state removed yes. Wall time 72 s.
+Versions: {"recipes":[{"harnessId":"claude-code","pkg":"@anthropic-ai/claude-code","version":"2.1.319"},{"harnessId":"codex","pkg":"@openai/codex","version":"0.172.0"}],"staged":{"@anthropic-ai/claude-code":"2.1.319","@openai/codex":"0.172.0"},"bun":"1.4.2"}. Minsky MCP: unauthenticated 401, initialize 200, stopped with exit 0, state removed yes. Wall time 71 s.
 <!-- generated:end -->
 
 ## The four paths
@@ -127,16 +191,23 @@ Compared with the upstream default (the `stock` rows), the minimal patch is the 
 
 ## Setup effort, per repository versus once
 
-Per repository (incremental, measured on all three real checkouts):
+The generated table "Setup effort per trial" splits every trial's setup by who pays it. Only the first category is incremental per repository.
 
-- **Manual steps: 1.** Copy the checkout into the sandbox working directory under a path shaped like a Minsky session workspace (`…/minsky/sessions/<id>`). That path is a deliberately chosen setup step. `block-git-gh-cli` denies git only inside a Minsky project or session workspace, which the scope control demonstrates.
-- **Repository config entries: 0.** The hooks are configured at the harness, not in the repository. Each trial carries 2 hook entries and 1 MCP server entry; on Codex, 2 trust entries are computed per session.
-- **Code changes, custom commands, image modifications: 0.** Nothing in any checkout or image was changed.
-- **Wall time:** see `ms` in the table. Extracting a checkout from its cached image is a one-time cost per image, and its figure includes waiting for the shared probe lock. NodeBB was extracted with the lock free; Element and Ansible were queued behind other probes holding it.
-
-One-time (adapter work, not repeated per repository): the extension wrapper; the recorder shim (only needed for evidence, not in production); `bun build` of each hook; and for Codex, the hash read.
-
-The probe also adds one instrument file, a file with a generation banner under `mt5495-instrument/`, so the deny path has something to protect. It is part of the test, not setup.
+- **Per repository (measured on all three real checkouts):**
+  - 1 manual step: copy the checkout into the sandbox working directory under a path shaped like a Minsky session workspace (`…/minsky/sessions/<id>`). That path is a deliberately chosen setup step: `block-git-gh-cli` denies git only inside a Minsky project or session workspace, which the scope control demonstrates.
+  - 0 repository config entries, code changes, custom commands and image modifications.
+  - The copy time is in the table.
+- **Per session (written by the integration for every session, with no person involved):**
+  - 2 hook entries and 1 MCP server entry.
+  - On Codex with the extension, 2 trust entries. These are read from the CLI's `hooks/list` on every session, because the hook commands carry that session's paths and the trust hash covers content. The time for that read is in the table.
+- **Probe-only (instrumentation that would not ship):**
+  - One file with a generation banner under `mt5495-instrument/`, so the deny path has something to protect.
+  - The natural-config files placed for the stock controls.
+  - The recorder shim.
+- **One-time:**
+  - The extension wrapper, or the patch (the patch table gives its size).
+  - `bun build` of each hook and staging the pinned CLIs (`bun stage.ts`). The probe does not time these.
+  - Extracting each checkout from its cached image. This figure is in the checkouts table and includes waiting for the shared probe lock: NodeBB was extracted with the lock free, while Element and Ansible were queued behind other probes holding it.
 
 ## Failures and findings recorded on the way
 
@@ -184,7 +255,8 @@ bun probe.ts --clean         # remove out/ (checkouts, raw results, patched copi
 
 | File | Role |
 | --- | --- |
-| `probe.ts` | Runs the matrix and writes `summary.json`. |
+| `probe.ts` | Runs the matrix and the run-level checks, and writes `summary.json`. |
+| `control.ts` | The bare-CLI positive control for the stock rows, and its no-config negative. |
 | `trial.ts` | One trial: sandbox, scripted model, treatment, real MCP, and the measurements. |
 | `treatments.ts` | The provider-side extension: command-line and file rewrites only. |
 | `patch.ts` | The anchored adapter patch, applied to a disposable copy. |

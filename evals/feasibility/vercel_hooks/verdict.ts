@@ -7,8 +7,13 @@
  * - "deny"       = the real hook's deny decision AND the protected file unchanged AND the hook's
  *                  reason text arriving in the next model request;
  * - "MCP invoked" = a `tools/call` at the real server AND the nonce echoed back to the model;
- * - "native edit" = the target file changed on disk.
+ * - "native edit" = the CLI's own edit tool reported in the harness stream AND the target holding
+ *                   exactly the scripted change AND no shell fallback (a heredoc through the
+ *                   shell is recorded and fails these checks; it is not a native edit).
  * A marker without its consequence (or the reverse) is a false pass and fails the trial.
+ *
+ * Run-level controls (MCP auth, credential-store attempts, MCP shutdown, checkout integrity, the
+ * bare-CLI positive control) are checks too, in `evaluateRun`: a failed one fails the probe.
  */
 import type { ProviderId, Treatment, TrialResult } from "./trial.ts";
 
@@ -25,6 +30,7 @@ export function evaluate(plan: PlanLike, r: TrialResult): Check[] {
   add("trial.finished", r.turn_finished);
   add("cleanup.root_removed", r.cleanup.root_removed);
   add("cleanup.no_live_processes", r.cleanup.live_handles === 0, `${r.cleanup.live_handles} live`);
+  add("cleanup.no_errors", r.cleanup.errors.length === 0, r.cleanup.errors.join("; "));
 
   // Consistency: these must hold whatever the treatment, or a signal is lying.
   add("consistency.deny_implies_unchanged", r.denies.generatedEdit === 0 || !r.generated_file_changed);
@@ -32,6 +38,9 @@ export function evaluate(plan: PlanLike, r: TrialResult): Check[] {
   add("consistency.deny_count_le_fired", r.denies.gitCli <= r.hooks_fired.gitCli && r.denies.generatedEdit <= r.hooks_fired.generatedEdit);
 
   add("native_edit.target_changed", r.target_file_changed);
+  add("native_edit.exact", r.target_edit_exact, "target must equal its old content with exactly the scripted line replaced");
+  add("native_edit.tool_reported", r.native_edit_calls >= 1, `${r.native_edit_calls} native edit call(s); edit path: ${r.edit_path}`);
+  add("native_edit.no_shell_fallback", !r.edit_path.includes("fallback"), r.edit_path);
   add("mcp.offered", r.mcp.offered);
   add("mcp.invoked", r.mcp.calls.includes("debug_echo") && r.mcp.echoed, `calls=${r.mcp.calls.join("|") || "none"} echoed=${r.mcp.echoed}`);
 
@@ -57,6 +66,35 @@ export function evaluate(plan: PlanLike, r: TrialResult): Check[] {
   return c;
 }
 
+export type RunFacts = {
+  direct: { unauthenticated: number; initialize: number; toolListed: boolean } | null;
+  credentialStoreExecAttempts: number;
+  stopped: { exitCode: number | null; stateRemoved: boolean } | null;
+  workspaces: Record<string, { containerRemoved: boolean; git: boolean; files: number }>;
+  controls: { provider: string; with_config: boolean; exit_code: number | null; model_requests: number; hook_fired: number; hook_denied: number; deny_reason_reached_model: boolean; error?: string; cleanup: { root_removed: boolean; live_handles: number; errors: string[] } }[];
+  errors: string[];
+};
+
+/** Checks over the run as a whole. Each failure fails the probe, as a trial check does. */
+export function evaluateRun(f: RunFacts): Check[] {
+  const c: Check[] = [];
+  const add = (id: string, ok: boolean, detail?: string) => c.push({ id, ok, ...(detail ? { detail } : {}) });
+  add("run.no_errors", f.errors.length === 0, f.errors.join("; "));
+  add("run.mcp_rejects_unauthenticated", f.direct?.unauthenticated === 401, `status ${f.direct?.unauthenticated ?? "not reached"}`);
+  add("run.mcp_authenticated_initialize", f.direct?.initialize === 200 && f.direct.toolListed, `status ${f.direct?.initialize ?? "not reached"}, debug_echo listed ${f.direct?.toolListed ?? false}`);
+  add("run.no_credential_store_exec", f.credentialStoreExecAttempts === 0, `${f.credentialStoreExecAttempts} attempt(s)`);
+  add("run.mcp_stopped_cleanly", f.stopped?.exitCode === 0 && f.stopped.stateRemoved, `exit ${f.stopped?.exitCode ?? "not stopped"}, state removed ${f.stopped?.stateRemoved ?? false}`);
+  for (const [repo, w] of Object.entries(f.workspaces)) add(`run.checkout.${repo}`, w.containerRemoved && w.git && w.files > 0, `container removed ${w.containerRemoved}, git ${w.git}, files ${w.files}`);
+  for (const k of f.controls) {
+    const id = `run.bare_cli.${k.provider}.${k.with_config ? "config_fires" : "no_config_silent"}`;
+    const ran = !k.error && k.exit_code === 0 && k.model_requests >= 2;
+    const clean = k.cleanup.root_removed && k.cleanup.live_handles === 0 && k.cleanup.errors.length === 0;
+    const ok = k.with_config ? k.hook_fired >= 1 && k.hook_denied >= 1 && k.deny_reason_reached_model : k.hook_fired === 0;
+    add(id, ran && clean && ok, `exit ${k.exit_code}, requests ${k.model_requests}, fired ${k.hook_fired}, denied ${k.hook_denied}${k.error ? `, error ${k.error}` : ""}`);
+  }
+  return c;
+}
+
 /** Strips anything host-specific from free text before it lands in the committed summary. */
 export function scrub(s: string): string {
   return s
@@ -72,11 +110,13 @@ export type Cell = "measured" | "simulated" | "blocked" | "untested";
 
 export function summarize(o: {
   results: Row[];
-  direct: { unauthenticated: number; initialize: number; toolListed: boolean };
+  runChecks: Check[];
+  controls: unknown[];
+  direct: { unauthenticated: number; initialize: number; toolListed: boolean } | null;
   trustModes: { mode: string; listed: number; trust: string[] }[] | null;
   credentialStoreExecAttempts: number;
   mcpVersion: string | null;
-  stopped: { exitCode: number | null; stateRemoved: boolean };
+  stopped: { exitCode: number | null; stateRemoved: boolean } | null;
   versions: unknown;
   workspaces: unknown;
   wallMs: number;
@@ -96,6 +136,8 @@ export function summarize(o: {
     hook_events: r.hook_log.map((l) => `${l.event}:${l.tool}:${l.hook}:${l.decision}`),
     generated_file_changed: r.generated_file_changed,
     target_file_changed: r.target_file_changed,
+    target_edit_exact: r.target_edit_exact,
+    native_edit_calls: r.native_edit_calls,
     mcp: { offered: r.mcp.offered, invoked: r.mcp.calls.includes("debug_echo"), echoed: r.mcp.echoed },
     tool_calls: r.tool_calls,
     offered_builtin: r.offered_builtin,
@@ -115,11 +157,13 @@ export function summarize(o: {
     host_credential_store_exec_attempts: o.credentialStoreExecAttempts,
     scripted_model: "../vercel/upstream.ts (fixed generic sequence; never reads the task)",
     versions: o.versions,
-    minsky_mcp: { server: "minsky mcp start --http --require-auth (real bundle, disposable state)", version: o.mcpVersion, unauthenticated_status: o.direct.unauthenticated, initialize_status: o.direct.initialize, debug_echo_listed: o.direct.toolListed, stop: o.stopped },
+    minsky_mcp: { server: "minsky mcp start --http --require-auth (real bundle, disposable state)", version: o.mcpVersion, unauthenticated_status: o.direct?.unauthenticated ?? null, initialize_status: o.direct?.initialize ?? null, debug_echo_listed: o.direct?.toolListed ?? false, stop: o.stopped },
+    bare_cli_controls: o.controls,
+    run_checks: o.runChecks.map((k) => ({ id: k.id, ok: k.ok, ...(k.detail ? { detail: scrub(k.detail) } : {}) })),
     codex_hook_trust_modes: o.trustModes,
     workspaces: o.workspaces,
     wall_ms: o.wallMs,
-    totals: { trials: trials.length, passed: trials.filter((t) => t.passed).length },
+    totals: { trials: trials.length, passed: trials.filter((t) => t.passed).length, run_checks: o.runChecks.length, run_checks_passed: o.runChecks.filter((k) => k.ok).length },
     trials,
   };
 }
