@@ -28,6 +28,7 @@ const START_MS = Date.parse("2026-12-20T03:00:00.000Z");
 const MINUTE_MS = 60_000;
 const FIFTEEN_MINUTES_MS = 15 * MINUTE_MS;
 const LIFECYCLE = "package-lifecycle";
+const LIFECYCLE_PREFIX = "PACKAGE_LIFECYCLE";
 const HEAD = "1111111111111111111111111111111111111111";
 
 interface World {
@@ -63,7 +64,7 @@ function start(
   const definitions: HostedLoopDefinition[] = [
     {
       name: LIFECYCLE,
-      envPrefix: "PACKAGE_LIFECYCLE",
+      envPrefix: LIFECYCLE_PREFIX,
       defaultIntervalMs: FIFTEEN_MINUTES_MS,
       tick: async () => {
         w.ticks.push(LIFECYCLE);
@@ -342,7 +343,7 @@ describe("the daemon's port", () => {
         definitions: [
           {
             name: LIFECYCLE,
-            envPrefix: "PACKAGE_LIFECYCLE",
+            envPrefix: LIFECYCLE_PREFIX,
             defaultIntervalMs: FIFTEEN_MINUTES_MS,
             tick: async () => void ticks.push(LIFECYCLE),
           },
@@ -426,4 +427,89 @@ describe("the daemon's port", () => {
     expect(opsDeployment.local.port).toBe(OPS_LOCAL_DAEMON_PORT);
     expect(opsDeployment.healthUrl).toBe(`http://127.0.0.1:${OPS_LOCAL_DAEMON_PORT}/health`);
   });
+});
+
+test("a rejected handoff never exposes a listener or schedules work", () => {
+  const calls: string[] = [];
+  expect(() =>
+    startOpsLocalDaemon({
+      port: 0,
+      definitions: [
+        {
+          name: LIFECYCLE,
+          envPrefix: LIFECYCLE_PREFIX,
+          defaultIntervalMs: FIFTEEN_MINUTES_MS,
+          tick: async () => {},
+        },
+      ],
+      container: {} as AppContainerInterface,
+      env: { OPS_EXCLUSIVE_STATE: "true", OPS_REQUIRED_STATE_SHA256: "0".repeat(64) },
+      readHead: () => null,
+      stateStore: {
+        acquireExclusiveOwner: () => true,
+        load() {
+          throw new Error("lost");
+        },
+        save() {
+          calls.push("save");
+        },
+      },
+      serve() {
+        calls.push("serve");
+        return { port: 0, stop() {} };
+      },
+      schedule() {
+        calls.push("schedule");
+        return () => {};
+      },
+    })
+  ).toThrow();
+  expect(calls).toEqual([]);
+});
+
+test("loss of the required snapshot takes a running daemon out of readiness", async () => {
+  let lost = false;
+  const snapshot = {
+    [LIFECYCLE]: {
+      lastStartedAt: new Date(START_MS).toISOString(),
+      lastRunAt: new Date(START_MS).toISOString(),
+      lastErrorAt: null,
+    },
+  };
+  const daemon = startOpsLocalDaemon({
+    port: 0,
+    definitions: [
+      {
+        name: LIFECYCLE,
+        envPrefix: LIFECYCLE_PREFIX,
+        defaultIntervalMs: FIFTEEN_MINUTES_MS,
+        tick: async () => {},
+      },
+    ],
+    container: { close: async () => {} } as unknown as AppContainerInterface,
+    env: {
+      OPS_EXCLUSIVE_STATE: "true",
+      OPS_REQUIRED_STATE_SHA256: "0".repeat(64),
+      OPS_DISABLE_STALENESS_EXIT: "1",
+    },
+    readHead: () => null,
+    stateStore: {
+      acquireExclusiveOwner: () => true,
+      loadRequired: () => snapshot,
+      load() {
+        if (lost) throw new Error("gone");
+        return snapshot;
+      },
+      save() {},
+    },
+    schedule: () => () => {},
+    exit: () => {},
+  });
+  try {
+    expect((await readHealth(daemon.port)).status).toBe(200);
+    lost = true;
+    expect((await readHealth(daemon.port)).status).toBe(503);
+  } finally {
+    await daemon.shutdown("test");
+  }
 });

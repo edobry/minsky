@@ -55,6 +55,7 @@ import {
   resolveOpsDrainTimeoutMs,
   type OpsShutdownClock,
 } from "./shutdown";
+import { requiredOpsDigest } from "./required-state";
 import { cancelOpsLoops, createFileOpsLoopStateStore } from "./loop-host";
 import {
   enableOpsDaemonLogs,
@@ -1128,6 +1129,7 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         }
       }
 
+      requiredOpsDigest(process.env, Boolean(daemonSettings?.statePath?.trim()));
       // Boot the domain container.
       let container = externalContainer;
       if (!container) {

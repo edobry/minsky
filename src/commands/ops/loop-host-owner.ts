@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path";
 // Retain the connection through drain and exit. The OS releases its lock even on SIGKILL.
 const held = new Map<string, Database>();
 
-function checkStateFile(path: string): void {
+export function checkStateFile(path: string): void {
   try {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1 || stat.mode & 0o002) {

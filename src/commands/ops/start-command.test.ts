@@ -1226,3 +1226,33 @@ describe("classifyDryRunProposedFiling (pure core)", () => {
     });
   });
 });
+
+describe("required Ops handoff startup", () => {
+  for (const args of [[], ["--state-file", "/state/ops/loops.json"], ["--local-daemon"]]) {
+    test(`rejects missing daemon or explicit file with ${JSON.stringify(args)} before initialization`, async () => {
+      const key = "OPS_REQUIRED_STATE_SHA256";
+      const saved = process.env[key];
+      const priorExclusive = process.env.OPS_EXCLUSIVE_STATE;
+      let calls = 0;
+      const container = {
+        initialize: async () => {
+          calls++;
+          throw new Error("unexpected initialization");
+        },
+      } as unknown as AppContainerInterface;
+      try {
+        process.env.OPS_EXCLUSIVE_STATE = "true";
+        process.env[key] = "a".repeat(64);
+        await expect(
+          createOpsStartCommand(container).parseAsync(args, { from: "user" })
+        ).rejects.toThrow(key);
+        expect(calls).toBe(0);
+      } finally {
+        if (priorExclusive === undefined) delete process.env.OPS_EXCLUSIVE_STATE;
+        else process.env.OPS_EXCLUSIVE_STATE = priorExclusive;
+        if (saved === undefined) delete process.env[key];
+        else process.env[key] = saved;
+      }
+    });
+  }
+});
