@@ -63,6 +63,7 @@
  * are declared here. Each loop's `<PREFIX>_EXECUTE` flag is read by the loop
  * itself from the environment and has no default here: unset means shadow.
  */
+import { acquireLoopOwner } from "./loop-host-owner";
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
@@ -365,6 +366,8 @@ export function defaultOpsLoopStatePath(): string {
 
 /** Where the loops' last finished attempts are kept between daemon restarts. */
 export interface OpsLoopStateStore {
+  /** Synchronous, retained until process exit. */
+  acquireExclusiveOwner?(): boolean;
   load(): PersistedState;
   save(state: PersistedState): void;
   /**
@@ -384,16 +387,35 @@ export interface OpsLoopStateStore {
 }
 
 /** Read a state file's text. Anything that is not the expected shape is dropped. */
-export function parsePersistedState(raw: string): PersistedState {
+export function parsePersistedState(raw: string, strict = false): PersistedState {
   const parsed: unknown = JSON.parse(raw);
+  if (strict && (!parsed || typeof parsed !== "object" || Array.isArray(parsed))) {
+    throw new Error("Invalid ops state");
+  }
   if (typeof parsed !== "object" || parsed === null) return {};
   const state: PersistedState = {};
   for (const [name, value] of Object.entries(parsed)) {
+    if (strict && (!value || typeof value !== "object" || Array.isArray(value))) {
+      throw new Error("Invalid ops loop record");
+    }
     if (typeof value !== "object" || value === null) continue;
     const { lastStartedAt, startedByPid, lastRunAt, lastErrorAt } = value as Record<
       string,
       unknown
     >;
+    if (strict) {
+      const timestamps = [lastStartedAt, lastRunAt, lastErrorAt];
+      if (
+        timestamps.every((timestamp) => timestamp === undefined) ||
+        timestamps.some(
+          (timestamp) =>
+            timestamp != null &&
+            (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp)))
+        )
+      ) {
+        throw new Error("Invalid ops loop timestamps");
+      }
+    }
     state[name] = {
       lastStartedAt: typeof lastStartedAt === "string" ? lastStartedAt : null,
       startedByPid: typeof startedByPid === "number" ? startedByPid : null,
@@ -406,6 +428,7 @@ export function parsePersistedState(raw: string): PersistedState {
 
 /** The file operations the file store needs, so a test can stand in for the disk. */
 export interface StateFileIo {
+  acquireOwner?(statePath: string): boolean;
   makeDirectory(path: string): void;
   read(path: string): string;
   write(path: string, text: string): void;
@@ -418,6 +441,7 @@ export interface StateFileIo {
 }
 
 const diskIo: StateFileIo = {
+  acquireOwner: acquireLoopOwner,
   makeDirectory: (path) => void mkdirSync(path, { recursive: true }),
   read: (path) => String(readFileSync(path, "utf-8")),
   write: (path, text) => writeFileSync(path, text),
@@ -439,7 +463,14 @@ export function createFileOpsLoopStateStore(
 ): OpsLoopStateStore {
   const lockPath = `${statePath}.lock`;
   let holdsLock = false;
+  let exclusive = false;
   return {
+    acquireExclusiveOwner() {
+      if (exclusive || !io.acquireOwner) return false;
+      io.makeDirectory(dirname(statePath));
+      exclusive = io.acquireOwner(statePath) === true;
+      return exclusive;
+    },
     tryLockState() {
       try {
         io.makeDirectory(dirname(statePath));
@@ -448,6 +479,7 @@ export function createFileOpsLoopStateStore(
         return true;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+          if (exclusive) throw err;
           // The lock file cannot be created at all (the directory is not
           // writable, the disk is full). Then no process can replace the
           // state file either, since that also creates a file here, so there
@@ -497,13 +529,15 @@ export function createFileOpsLoopStateStore(
       let raw: string;
       try {
         raw = io.read(statePath);
-      } catch {
+      } catch (err) {
+        if (exclusive && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
         // intentional-swallow: no state file yet means no loop has run on this machine.
         return {};
       }
       try {
-        return parsePersistedState(raw);
+        return parsePersistedState(raw, exclusive);
       } catch (err) {
+        if (exclusive) throw err;
         log.warn("ops_loop.state_unreadable", {
           event: "ops_loop.state_unreadable",
           statePath,
@@ -520,6 +554,7 @@ export function createFileOpsLoopStateStore(
         io.write(tmpPath, `${JSON.stringify(state, null, 2)}\n`);
         io.rename(tmpPath, statePath);
       } catch (err) {
+        if (exclusive) throw err;
         // The loop ran; only the record of it was lost. After a restart the loop
         // may run sooner than its interval, which is safe for an idempotent sweep.
         log.warn("ops_loop.state_write_failed", {
@@ -548,6 +583,14 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const hostLabel = options.hostLabel ?? "ops-daemon";
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const setting = env.OPS_EXCLUSIVE_STATE;
+  if (setting !== undefined && setting !== "true" && setting !== "false") {
+    throw new Error("OPS_EXCLUSIVE_STATE must be true or false");
+  }
+  const exclusive = setting === "true";
+  if (exclusive && stateStore.acquireExclusiveOwner?.() !== true) {
+    throw new Error("Cannot acquire exclusive ops state ownership");
+  }
   const persistedAtStart = stateStore.load();
   /** A loop never attempted is due at once, which for this host means from here. */
   const hostStartedMs = now();
@@ -576,15 +619,29 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
    * Write this loop's record, keeping other loops' records as the file has
    * them. The caller holds the state lock.
    */
-  const writeRecord = (slot: LoopSlot): void => {
+  const writeRecord = (slot: LoopSlot, record: PersistedLoopState, outcome = false): void => {
     const { health } = slot;
     const current = stateStore.load();
-    current[health.name] = {
-      lastStartedAt: health.lastStartedAt,
-      startedByPid: slot.startedByPid,
-      lastRunAt: health.lastRunAt,
-      lastErrorAt: health.lastErrorAt,
-    };
+    const latest = current[health.name];
+    if (
+      outcome &&
+      (latest?.lastStartedAt !== record.lastStartedAt ||
+        latest?.startedByPid !== record.startedByPid)
+    ) {
+      // Discard our stale finish in memory too, unless the slot already moved on.
+      if (
+        latest &&
+        health.lastStartedAt === record.lastStartedAt &&
+        slot.startedByPid === record.startedByPid
+      ) {
+        health.lastStartedAt = latest.lastStartedAt;
+        health.lastRunAt = latest.lastRunAt;
+        health.lastErrorAt = latest.lastErrorAt;
+        slot.startedByPid = latest.startedByPid ?? null;
+      }
+      return;
+    }
+    current[health.name] = record;
     stateStore.save(current);
   };
 
@@ -600,14 +657,16 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
    * is alive, and as "interrupted" once it is gone.
    */
   const recordOutcome = async (slot: LoopSlot): Promise<void> => {
+    // An abort write can outlive its flight while waiting for the lock.
+    const outcome = recordOf(slot);
     if (!stateStore.tryLockState) {
-      writeRecord(slot);
+      writeRecord(slot, outcome, true);
       return;
     }
     for (let tries = 0; tries < STATE_LOCK_WRITE_ATTEMPTS; tries++) {
       if (stateStore.tryLockState()) {
         try {
-          writeRecord(slot);
+          writeRecord(slot, outcome, true);
         } finally {
           stateStore.unlockState?.();
         }
@@ -635,7 +694,9 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const startProbe = (): StartProbe => ({
     nowMs: now(),
     releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
-    isProcessAlive: processAlive,
+    // With lifetime ownership, prior unfinished records cannot be live.
+    // This host's own work is guarded by slot.inFlight, including abandonment.
+    isProcessAlive: exclusive ? () => false : processAlive,
   });
 
   /**
@@ -667,9 +728,11 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     try {
       adoptRecordedState(slot);
       // Allow only timer jitter for fixed schedules, not a full minute on restart.
-      const leadMs = slot.definition.fixedSchedule
-        ? 1000
-        : Math.min(health.intervalMs, dueCheckIntervalMs);
+      const leadMs = exclusive
+        ? 0
+        : slot.definition.fixedSchedule
+          ? 1000
+          : Math.min(health.intervalMs, dueCheckIntervalMs);
       const recorded = recordOf(slot);
       const probe = startProbe();
       // Another live process is mid-tick: wait for it, even past the interval.
@@ -680,24 +743,25 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
 
       const startedMs = now();
       const flight: InFlightTick = { startedMs, abandoned: false };
-      slot.inFlight = flight;
-      health.isRunning = true;
       health.lastStartedAt = new Date(startedMs).toISOString();
       slot.startedByPid = ownPid;
       // Recorded before the work so another process, or this daemon after a
       // restart mid-tick, sees the attempt.
-      writeRecord(slot);
+      writeRecord(slot, recordOf(slot));
+      slot.inFlight = flight;
+      health.isRunning = true;
       return flight;
     } finally {
       stateStore.unlockState?.();
     }
   };
 
+  let stopped = false;
   const attempt = async (name: string, signal?: AbortSignal): Promise<SweepTickResult> => {
     const slot = slots.get(name);
     if (!slot) throw new Error(`ops loop host: no loop named "${name}"`);
     const { health, definition } = slot;
-    if (!health.enabled) return { ok: true };
+    if (stopped || !health.enabled) return { ok: true };
 
     const inFlight = slot.inFlight;
     if (inFlight) {
@@ -734,7 +798,12 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       flight.abandoned = true;
       health.lastErrorAt = new Date(now()).toISOString();
       health.errorCount++;
-      void recordOutcome(slot);
+      void recordOutcome(slot).catch((error) => {
+        log.error("ops_loop.outcome_not_recorded", {
+          loop: name,
+          error: getLoggableErrorSummary(error),
+        });
+      });
       log.error("ops_loop.tick_abandoned", {
         event: "ops_loop.tick_abandoned",
         loop: name,
@@ -805,10 +874,13 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     }
     // The loop stays held until its outcome is on disk, so nothing that waits
     // for an idle moment (a shutdown, a restart onto new code) cuts the write.
-    await recordOutcome(slot);
-    if (slot.inFlight === flight) {
-      slot.inFlight = null;
-      health.isRunning = false;
+    try {
+      await recordOutcome(slot);
+    } finally {
+      if (slot.inFlight === flight) {
+        slot.inFlight = null;
+        health.isRunning = false;
+      }
     }
     return { ok: failure === null };
   };
@@ -871,11 +943,27 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     attempt,
     health: () => [...slots.values()].map((slot) => ({ ...slot.health, dueAt: dueAtOf(slot) })),
     stop: () => {
-      for (const slot of slots.values()) {
-        slot.stop?.();
+      stopped = true;
+      const cancellations = [...slots.values()].map((slot) => {
+        const cancel = slot.stop;
         slot.stop = null;
         slot.health.scheduled = false;
-      }
+        return cancel;
+      });
+      cancelOpsLoops(cancellations);
     },
   };
+}
+
+/** Close admission before calling this. One broken timer must not strand the rest. */
+export function cancelOpsLoops(cancellations: Array<(() => void) | null>): void {
+  let failed = false;
+  for (const cancel of cancellations) {
+    try {
+      cancel?.();
+    } catch {
+      failed = true;
+    }
+  }
+  if (failed) throw new Error("Failed to cancel an Ops loop");
 }

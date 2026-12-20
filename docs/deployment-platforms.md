@@ -559,12 +559,30 @@ unless `--state-file` names a record of its own.
 checkout's HEAD with the commit it started on. When the commits in between
 touch code it loads (anything under `src/` or a workspace package's `src/`,
 other than tests and the cockpit's web frontend, plus `package.json` and
-`bun.lock`), it waits until no loop is mid-run and exits 0; the tray respawns
-it at once. A restart therefore never interrupts a loop, and because due times
-are kept in the state file it neither reruns nor postpones one. A loop still
-running 45 minutes after the checkout moved does not hold the restart any
-longer. `OPS_DISABLE_STALENESS_EXIT=1` keeps a hand-run daemon on old code.
+`bun.lock`), it normally waits for an idle moment before shutting down. After
+45 minutes of waiting it begins shutdown even if a tick is still active. The
+tray respawns the daemon after a clean stale exit. Set
+`OPS_DISABLE_STALENESS_EXIT=1` to keep a hand-run daemon on old code.
 Restarting the cockpit daemon does not restart the ops daemon.
+
+**Local and hosted Ops share one shutdown deadline.** Set
+`OPS_DRAIN_TIMEOUT_MS` to a whole number of milliseconds from 1 through
+2147483647, using ASCII digits only. Omit it for 5000 ms. Empty or invalid
+values prevent startup. The first SIGTERM, SIGINT or stale restart stops new
+ticks. Accepted ticks, HTTP shutdown and container cleanup share the budget.
+Repeated signals do not extend it.
+
+Set the supervisor's grace period longer than the budget plus any pre-stop
+delay. Leave time for signal delivery and process exit. The timer needs a
+responsive event loop. A forced kill can interrupt work sooner, including
+when stopping a child directly from the native tray.
+
+Ops exits 0 after clean shutdown, including an idle stale restart. A timeout
+or cleanup failure exits 1. Check the shutdown event's `phase`, `outcome`
+and `loops`. The local daemon keeps completed loops' due times. If a tick was
+interrupted, its recorded start can become eligible for retry once the
+scheduler determines the old owner is gone. A retry can repeat an effect
+that completed before the interruption.
 
 These differ from the hosted service:
 
@@ -604,6 +622,47 @@ on a second machine; there is no setting for a loop's `<PREFIX>_ENABLED` or
 `<PREFIX>_EXECUTE` variable short of the environment the tray itself was
 started in; and the ops daemon's stdout and stderr capture files are not
 rotated (it writes a few lines per loop run).
+
+#### Exclusive ownership for a local container
+
+In a replacement container, PID 1 can refer to a different daemon. Set
+`OPS_EXCLUSIVE_STATE=true` only for a cooperating set of local writers.
+Each daemon must use the same stable `--state-file /state/ops/loops.json`
+on the same dedicated, trusted local volume. Mount the directory read-write.
+Require working SQLite locks and atomic rename. Keep a consistent non-root
+UID. On Minikube the volume root can be 0777. Let the daemon create the
+`ops` child or pre-create it with mode 0700 for that UID. Protect the whole
+volume from unrelated writers. Never unlink, replace or rotate the adjacent
+`loops.json.owner.sqlite` file. One replica, Recreate and ReadWriteOnce
+alone cannot prevent a second writer.
+
+1. Before enabling the mode, stop and drain every previous owner of the
+   selected loop. Disable automatic respawn across tray restarts. If that
+   cannot be guaranteed, use synthetic data only. Keep host-dependent loops
+   native. Record the old image, flags, state path and deadline. Back up the
+   closed record. With both owners stopped, copy only the finished
+   `package-lifecycle` entry to the new JSON file. Never copy the SQLite
+   sidecar or accept a pending start on PID evidence. Starting with an
+   empty record runs a tick immediately.
+2. Run `bun scripts/verify-ops-loop-owner.ts` as a local lock check. On the
+   target volume, first use a disposable record and synthetic inputs. Verify
+   a second opted-in daemon fails before scheduling while the first owns the
+   file, and a replacement can start after the first exits. Check
+   `127.0.0.1:48767/health` for `minsky-ops`, the expected enabled loop,
+   `lastStartedAt`, `lastRunAt` and `dueAt`. A clean restart waits for the
+   full interval. An interrupted start can retry from the previous completed
+   attempt. Effects may repeat. Require idempotency or reconciliation before
+   enabling real writes.
+3. On contention, unsafe permissions or unreadable state, keep the new
+   daemon stopped. Check the active process, mount, path and record before
+   retrying. Never force takeover by clearing state or trusting a PID.
+4. To roll back, drain and disable the replacement and verify it has exited.
+   Reconcile any interrupted effects. With both owners stopped, merge only
+   the latest completed `package-lifecycle` entry into the current native
+   record. A whole-file restore would discard independent host activity. Restore the
+   previous path, mode, image and flags, then enable one owner and verify its
+   next deadline. An unset flag or `false` restores native PID checks and the
+   normal scheduler lead time.
 
 ## Adding a new platform (Vercel example)
 

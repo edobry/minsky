@@ -49,7 +49,13 @@ import {
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
 import { envFlag, parsePositiveIntEnv } from "./env";
-import { createFileOpsLoopStateStore } from "./loop-host";
+import {
+  createOpsShutdown,
+  OpsWork,
+  resolveOpsDrainTimeoutMs,
+  type OpsShutdownClock,
+} from "./shutdown";
+import { cancelOpsLoops, createFileOpsLoopStateStore } from "./loop-host";
 import {
   enableOpsDaemonLogs,
   OPS_LOCAL_DAEMON_PORT,
@@ -93,11 +99,16 @@ export interface OpsLoop {
   errorCount: number;
 }
 
-/** Internal slot that includes the tick function and the interval handle. */
+type ScheduleLoop = (callback: () => Promise<void>, intervalMs: number) => () => void;
+
+function scheduleInterval(callback: () => Promise<void>, intervalMs: number): () => void {
+  const handle = setInterval(callback, intervalMs);
+  return () => clearInterval(handle);
+}
+
 interface OpsLoopSlot {
   meta: OpsLoop;
-  tick: (container: AppContainerInterface) => Promise<void>;
-  handle: ReturnType<typeof setInterval> | null;
+  cancel: (() => void) | null;
   isRunning: boolean;
 }
 
@@ -110,22 +121,13 @@ interface OpsLoopSlot {
  *
  * The enabled flag is read from `<NAME_UPPER>_ENABLED` (default: false).
  * The interval is read from `<NAME_UPPER>_INTERVAL_MS` (default: `defaultIntervalMs`).
- *
- * @param loops - Mutable array of registered loop slots.
- * @param container - The initialized domain container.
- * @param name - Loop name (used in env var names in UPPER_SNAKE_CASE form).
- * @param envPrefix - Env var prefix (e.g. "ADOPTION_SWEEPER" → vars like ADOPTION_SWEEPER_ENABLED).
- * @param defaultIntervalMs - Default interval when env var is absent.
- * @param tick - The function to call each tick. Receives the container.
  */
 function registerLoop(
-  loops: OpsLoopSlot[],
   container: AppContainerInterface,
-  name: string,
-  envPrefix: string,
-  defaultIntervalMs: number,
-  tick: (container: AppContainerInterface) => Promise<void>
-): void {
+  { name, envPrefix, defaultIntervalMs, tick }: OpsLoopDefinition,
+  schedule: ScheduleLoop,
+  work: OpsWork
+): OpsLoopSlot {
   const enabledStr = process.env[`${envPrefix}_ENABLED`] ?? "false";
   const enabled = enabledStr === "true" || enabledStr === "1";
   const intervalMs = parsePositiveIntEnv(`${envPrefix}_INTERVAL_MS`, defaultIntervalMs);
@@ -139,8 +141,7 @@ function registerLoop(
       lastErrorAt: null,
       errorCount: 0,
     },
-    tick,
-    handle: null,
+    cancel: null,
     isRunning: false,
   };
 
@@ -151,8 +152,7 @@ function registerLoop(
       envPrefix,
       message: `Loop "${name}" is disabled. Set ${envPrefix}_ENABLED=true to activate.`,
     });
-    loops.push(slot);
-    return;
+    return slot;
   }
 
   log.info(`ops_loop.starting`, {
@@ -161,7 +161,9 @@ function registerLoop(
     intervalMs,
   });
 
-  slot.handle = setInterval(() => {
+  const run = async () => {
+    // An interval callback may already be queued when shutdown cancels it.
+    if (slot.cancel === null) return;
     if (slot.isRunning) {
       log.warn(`ops_loop.skip_reentrant`, {
         event: "ops_loop.skip_reentrant",
@@ -172,26 +174,25 @@ function registerLoop(
     }
     slot.isRunning = true;
 
-    tick(container)
-      .then(() => {
-        slot.meta.lastRunAt = new Date().toISOString();
-      })
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        slot.meta.lastErrorAt = new Date().toISOString();
-        slot.meta.errorCount++;
-        log.error(`ops_loop.tick_error`, {
-          event: "ops_loop.tick_error",
-          loop: name,
-          error: message,
-        });
-      })
-      .finally(() => {
-        slot.isRunning = false;
+    try {
+      await tick(container);
+      slot.meta.lastRunAt = new Date().toISOString();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      slot.meta.lastErrorAt = new Date().toISOString();
+      slot.meta.errorCount++;
+      log.error("ops_loop.tick_error", {
+        event: "ops_loop.tick_error",
+        loop: name,
+        error: message,
       });
-  }, intervalMs);
+    } finally {
+      slot.isRunning = false;
+    }
+  };
+  slot.cancel = schedule(() => work.track(name, run), intervalMs);
 
-  loops.push(slot);
+  return slot;
 }
 
 // ---------------------------------------------------------------------------
@@ -992,7 +993,7 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
  *
  * Returns an object with a `stop()` method for clean shutdown.
  */
-function startHealthServer(port: number, host: string, loops: OpsLoopSlot[]): { stop: () => void } {
+function startHealthServer(port: number, host: string, loops: OpsLoopSlot[]) {
   const server = Bun.serve({
     port,
     hostname: host,
@@ -1010,7 +1011,7 @@ function startHealthServer(port: number, host: string, loops: OpsLoopSlot[]): { 
             // When enabled=true but scheduled=false, the interval was stopped
             // (e.g., during shutdown drain). Exposes actual scheduling state
             // rather than just the configured enabled flag.
-            scheduled: s.handle !== null,
+            scheduled: s.cancel !== null,
             isRunning: s.isRunning,
             intervalMs: s.meta.intervalMs,
             lastRunAt: s.meta.lastRunAt,
@@ -1033,11 +1034,38 @@ function startHealthServer(port: number, host: string, loops: OpsLoopSlot[]): { 
     host,
   });
 
-  return {
-    stop: () => {
-      server.stop();
+  return { stop: () => server.stop() };
+}
+
+/** Start hosted loops and return the single shutdown handler shared by both signals. */
+export function startHostedOps(options: {
+  container: AppContainerInterface;
+  definitions: readonly OpsLoopDefinition[];
+  schedule: ScheduleLoop;
+  serve: (loops: OpsLoopSlot[]) => { stop: () => void | Promise<void> };
+  timeoutMs: number;
+  exit: (code: number) => void;
+  clock?: OpsShutdownClock;
+}): (reason: string) => Promise<void> {
+  const work = new OpsWork();
+  const loops = options.definitions.map((definition) =>
+    registerLoop(options.container, definition, options.schedule, work)
+  );
+  const server = options.serve(loops);
+  return createOpsShutdown({
+    scope: "ops_service",
+    timeoutMs: options.timeoutMs,
+    clock: options.clock,
+    stopScheduling() {
+      const cancellations = loops.map((slot) => slot.cancel);
+      for (const slot of loops) slot.cancel = null;
+      cancelOpsLoops(cancellations);
     },
-  };
+    work,
+    stopServer: () => server.stop(),
+    close: () => options.container.close(),
+    exit: options.exit,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1075,6 +1103,7 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         "with the supervised one"
     )
     .action(async (options) => {
+      const timeoutMs = resolveOpsDrainTimeoutMs();
       if (options.localDaemon) enableOpsDaemonLogs();
 
       // Parse and validate port.
@@ -1152,91 +1181,24 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         await new Promise(() => {});
       }
 
-      // Register background loops.
-      const loops: OpsLoopSlot[] = [];
-      for (const definition of OPS_LOOP_DEFINITIONS) {
-        registerLoop(
-          loops,
-          initializedContainer,
-          definition.name,
-          definition.envPrefix,
-          definition.defaultIntervalMs,
-          definition.tick
-        );
-      }
-
-      // Start the HTTP health server.
-      const httpServer = startHealthServer(port, options.host, loops);
-
-      log.info("ops_service.started", {
-        event: "ops_service.started",
-        port: port === 0 ? "(random)" : port,
-        host: options.host,
-        loopCount: loops.length,
-        enabledLoops: loops.filter((l) => l.meta.enabled).map((l) => l.meta.name),
-      });
-
-      // Graceful shutdown handler.
-      //
-      // Sequence:
-      // 1. Stop all setInterval handles so no NEW ticks fire.
-      // 2. Wait up to DRAIN_TIMEOUT_MS for any IN-FLIGHT ticks to complete.
-      //    (Each tick sets slot.isRunning = true and clears it in .finally().)
-      // 3. Stop HTTP server.
-      // 4. Close domain container (DB connections etc.).
-      // 5. Exit 0.
-      //
-      // The drain prevents process.exit() from tearing down the event loop
-      // while a tick is mid-flight and holding DB connections / pending awaits.
-      const DRAIN_TIMEOUT_MS = 5_000;
-
-      const shutdown = async (signal: string) => {
-        log.info("ops_service.shutdown", {
-          event: "ops_service.shutdown",
-          signal,
-        });
-
-        // Step 1: Stop all loop intervals so no new ticks fire.
-        for (const slot of loops) {
-          if (slot.handle) {
-            clearInterval(slot.handle);
-            slot.handle = null;
-          }
-        }
-
-        // Step 2: Drain in-flight ticks. Poll until all isRunning flags clear,
-        // or DRAIN_TIMEOUT_MS elapses.
-        const drainStart = Date.now();
-        while (loops.some((s) => s.isRunning)) {
-          if (Date.now() - drainStart > DRAIN_TIMEOUT_MS) {
-            const stillRunning = loops.filter((s) => s.isRunning).map((s) => s.meta.name);
-            log.warn("ops_service.drain_timeout", {
-              event: "ops_service.drain_timeout",
-              loops: stillRunning,
-              message: `Drain timeout (${DRAIN_TIMEOUT_MS}ms) exceeded. Proceeding with shutdown.`,
-            });
-            break;
-          }
-          await new Promise<void>((r) => setTimeout(r, 50));
-        }
-
-        // Step 3: Stop HTTP server.
-        httpServer.stop();
-
-        // Step 4: Close domain container (DB connections etc.).
-        try {
-          await initializedContainer.close();
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          log.error("ops_service.close_error", {
-            event: "ops_service.close_error",
-            error: message,
+      const shutdown = startHostedOps({
+        container: initializedContainer,
+        definitions: OPS_LOOP_DEFINITIONS,
+        schedule: scheduleInterval,
+        timeoutMs,
+        exit: (code) => process.exit(code),
+        serve(loops) {
+          const server = startHealthServer(port, options.host, loops);
+          log.info("ops_service.started", {
+            event: "ops_service.started",
+            port: port === 0 ? "(random)" : port,
+            host: options.host,
+            loopCount: loops.length,
+            enabledLoops: loops.filter((l) => l.meta.enabled).map((l) => l.meta.name),
           });
-        }
-
-        // Step 5: Exit cleanly.
-        process.exit(0);
-      };
+          return server;
+        },
+      });
 
       process.on("SIGTERM", () => void shutdown("SIGTERM"));
       process.on("SIGINT", () => void shutdown("SIGINT"));
