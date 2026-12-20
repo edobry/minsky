@@ -30,6 +30,8 @@ import {
   type RiskBand,
 } from "./advice";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
+import { explainFreshness, type FreshnessReport } from "./freshness-report";
+import { nextCheckOf, type NextCheck, type RefreshPolicyState } from "./refresh-eligibility";
 import { toCapacityState } from "./snapshot-cache";
 import type {
   AllowanceKey,
@@ -69,6 +71,13 @@ export interface AssessmentDeps {
   /** Locally reported Claude Code version, or null when it cannot be read. */
   readonly claudeVersion: () => Promise<string | null>;
   readonly collect: (request: CapacityCollectRequest) => Promise<CapacitySnapshot>;
+  /**
+   * The opt-in Claude refresh ledger, read-only: `null` when none exists and
+   * `"unreadable"` when it could not be read safely. Consulted once, and only
+   * for Claude, to explain when a check could next be eligible. Omitted means
+   * no ledger is known.
+   */
+  readonly refreshPolicy?: () => Promise<RefreshPolicyState | "unreadable" | null>;
   readonly now: () => number;
 }
 
@@ -82,6 +91,8 @@ export interface ObservationSummary {
   readonly allowance: AllowanceRef;
   readonly epoch: number;
   readonly applicability: Applicability;
+  /** The fixed name of the source behind the current reading. */
+  readonly source: string | null;
   readonly observedAt: number | null;
   readonly receivedAt: number | null;
   readonly expiresAt: number | null;
@@ -117,6 +128,8 @@ export type ProviderAssessment =
         | { readonly status: "collected" }
         | { readonly status: "cached"; readonly failure: CollectFailure };
       readonly observations: readonly ObservationSummary[];
+      /** Per allowance: source, age, last known balance, whether it is safe to use, and when waiting helps. */
+      readonly freshness: FreshnessReport;
       readonly scenario: {
         readonly fit: Fit;
         readonly limiting: {
@@ -250,6 +263,34 @@ const allowanceOf = (key: AllowanceKey): AllowanceRef => ({
   durationMinutes: key.durationMinutes,
 });
 
+/**
+ * Codex is read passively, so it has no check to schedule. For Claude the opt-in
+ * refresh ledger is read once, and a failed read is `state-unreadable` rather
+ * than a guess. Nothing here starts a check.
+ */
+async function nextCheckFor(
+  provider: Provider,
+  accountRef: string,
+  observations: readonly ObservationSummary[],
+  assessedAt: number,
+  deps: AssessmentDeps
+): Promise<NextCheck> {
+  if (provider === "openai") return { kind: "passive" };
+  let state: RefreshPolicyState | "unreadable" | null;
+  try {
+    state = deps.refreshPolicy === undefined ? null : await deps.refreshPolicy();
+  } catch {
+    state = "unreadable";
+  }
+  const observed = observations.flatMap((o) => (o.observedAt === null ? [] : [o.observedAt]));
+  return nextCheckOf({
+    state,
+    accountRef,
+    observedAt: observed.length === 0 ? null : Math.max(...observed),
+    now: assessedAt,
+  });
+}
+
 export async function assessProviderCapacity(
   input: AssessmentInput,
   deps: AssessmentDeps
@@ -302,35 +343,46 @@ export async function assessProviderCapacity(
   if (advice.kind === "refused") return unknown("unknown-account");
 
   const { limiting } = advice.scenario;
+  const collection: Extract<ProviderAssessment, { kind: "assessment" }>["collection"] =
+    snapshot.kind === "cached"
+      ? { status: "cached", failure: snapshot.failure }
+      : { status: "collected" };
+  const observations: ObservationSummary[] = advice.observed.constraints.map((c) => ({
+    allowance: allowanceOf(c.key),
+    epoch: c.epoch,
+    applicability: c.applicability,
+    source: c.source,
+    observedAt: c.observedAt,
+    receivedAt: c.receivedAt,
+    expiresAt: c.expiresAt,
+    freshness: c.freshness,
+    availability: c.availability,
+    exhaustion: c.exhaustion,
+    reported: c.reported,
+    usedPercent: c.usedPercent,
+    headroomPercent: c.headroomPercent,
+    share: c.share,
+    resetAt: c.resetAt,
+    timeToResetMs: c.timeToResetMs,
+    sustainablePace: c.sustainablePace,
+    demandPercentPoints: c.demandPercentPoints,
+    gaps: c.gaps,
+  }));
+  const nextCheck = await nextCheckFor(
+    provider,
+    snapshot.accountRef,
+    observations,
+    assessedAt,
+    deps
+  );
   return {
     kind: "assessment",
     provider,
     assessedAt,
     horizon: { ms: ASSESSMENT_HORIZON_MS, provisional: true },
-    collection:
-      snapshot.kind === "cached"
-        ? { status: "cached", failure: snapshot.failure }
-        : { status: "collected" },
-    observations: advice.observed.constraints.map((c) => ({
-      allowance: allowanceOf(c.key),
-      epoch: c.epoch,
-      applicability: c.applicability,
-      observedAt: c.observedAt,
-      receivedAt: c.receivedAt,
-      expiresAt: c.expiresAt,
-      freshness: c.freshness,
-      availability: c.availability,
-      exhaustion: c.exhaustion,
-      reported: c.reported,
-      usedPercent: c.usedPercent,
-      headroomPercent: c.headroomPercent,
-      share: c.share,
-      resetAt: c.resetAt,
-      timeToResetMs: c.timeToResetMs,
-      sustainablePace: c.sustainablePace,
-      demandPercentPoints: c.demandPercentPoints,
-      gaps: c.gaps,
-    })),
+    collection,
+    observations,
+    freshness: explainFreshness({ observations, collection, nextCheck, assessedAt }),
     scenario: {
       fit: advice.scenario.fit,
       limiting:

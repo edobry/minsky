@@ -97,6 +97,8 @@ export interface Constraint {
   readonly key: AllowanceKey;
   readonly epoch: number;
   readonly applicability: Applicability;
+  /** The source of the current reading; null when the allowance has none. */
+  readonly source: string | null;
   readonly observedAt: number | null;
   readonly receivedAt: number | null;
   readonly assessedAt: number;
@@ -266,6 +268,7 @@ function toConstraint(
     key: view.key,
     epoch: view.epoch,
     applicability,
+    source: view.source,
     observedAt: view.observedAt,
     receivedAt: current?.receivedAt ?? null,
     assessedAt: request.assessedAt,
