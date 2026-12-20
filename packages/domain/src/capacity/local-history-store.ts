@@ -31,7 +31,7 @@ export function localHistoryOptions(connectionString: string) {
   throw new Error("invalid-local-target");
 }
 
-async function configuredUrl() {
+export async function configuredUrl() {
   await import("reflect-metadata");
   const { loadConfiguration } = await import("../configuration/loader");
   const { config, effectiveValues } = await loadConfiguration();
