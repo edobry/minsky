@@ -14,8 +14,10 @@
  *     without the log writes no file at all. An absent file is reported as
  *     unknown, never as zero restarts.
  *   - A daemon ended from outside the tray (`kill`, a CLI restart command) is
- *     recorded as a crash: the tray sees a child that died and cannot tell who
- *     sent the signal.
+ *     recorded as `unprompted`, like a daemon restarting itself onto new code:
+ *     the tray cannot tell who sent the signal. Its class follows its exit
+ *     code. The daemons exit 0 on SIGTERM, so it is `clean-stop` and counts as
+ *     a restart; one ended without running its handler (SIGKILL) is `crash`.
  *   - The two files hold a bounded amount of history, so a window can reach
  *     back further than the log does. `since` on the result is the later of
  *     the window's start and the log's first line.

@@ -121,6 +121,31 @@ describe("summarizeTrayRestarts", () => {
     expect(result.crashCount).toBe(0);
   });
 
+  test("four restarts from outside the tray in an hour are restarts and not crashes", () => {
+    // What `kill` or a CLI restart command leaves in the log: the daemon
+    // handles SIGTERM and exits 0, so the tray classes it `clean-stop`.
+    const text = [
+      trayStart(120),
+      ...[50, 40, 30, 20].map((minutesAgo) =>
+        restart(minutesAgo, { exitClass: "clean-stop", cause: "unprompted" })
+      ),
+    ].join("\n");
+    const result = summarizeTrayRestarts(text, "mcp", 1, NOW_MS);
+
+    expect(result.count).toBe(4);
+    expect(result.crashCount).toBe(0);
+  });
+
+  test("a daemon killed from outside without running its handler is a crash", () => {
+    const text = [trayStart(120), restart(10, { exitClass: "crash", cause: "unprompted" })].join(
+      "\n"
+    );
+    const result = summarizeTrayRestarts(text, "mcp", 1, NOW_MS);
+
+    expect(result.count).toBe(1);
+    expect(result.crashCount).toBe(1);
+  });
+
   test("a stale daemon replaced under a menu Start carries the operator flag on a non-operator cause", () => {
     const text = [
       trayStart(120),

@@ -472,9 +472,11 @@ Limits of the record:
   (an `info` line notes the signal). Daemons the tray spawned are recorded with `cause: "shutdown"`.
 - A `takeover` spawn has no matching `daemon.exit`: the daemon that went away was adopted, so the
   tray never held its process.
-- A daemon killed from outside the tray (for example `minsky cockpit restart`) is recorded as
-  `exitClass: "crash"`, `cause: "unprompted"`. The tray sees only a child that died with no exit
-  code and cannot tell who sent the signal.
+- A daemon ended from outside the tray (`kill`, `minsky cockpit restart`, `minsky mcp restart`) is
+  recorded with `cause: "unprompted"`, the same as a daemon that restarts itself onto new code: the
+  tray cannot tell who sent the signal. Its class follows its exit code. The daemons handle SIGTERM
+  and exit 0, so such an exit is `clean-stop`, counted as a restart and not as a crash. A daemon
+  that ends without running its handler (SIGKILL, exit code 137) is `crash`.
 - Nothing is recorded while the tray is not running. A `tray.start` record marks where each run
   begins.
 

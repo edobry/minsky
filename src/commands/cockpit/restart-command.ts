@@ -29,11 +29,11 @@ Restarts by signalling the serving process, then confirming a supervisor
 replaced it — the tray and launchd both respawn a daemon that exits, so this
 works under either without asking which one is present.
 
-Note the tray records a signalled restart as a CRASH-class exit: a SIGTERMed
-process reports no exit code, which is indistinguishable at the syscall level
-from a real crash. It respawns normally, but four restarts inside ten minutes
-trips the tray's restart-storm alert, and two inside five seconds hit its
-respawn throttle. Both are the supervisor working as intended.
+The daemon exits 0 on the signal, so the tray records a clean stop with no
+named cause and counts a restart, not a crash; restarting this way does not
+trip its restart-storm alert. Two restarts inside five seconds hit the tray's
+respawn throttle, which is the supervisor working as intended. A daemon that
+does not exit on the signal and is killed is recorded as a crash.
 
 Confirmation can take up to ${Math.round(RESTART_CONFIRM_BUDGET_MS / 1000)}s under launchd, whose plist sets
 ThrottleInterval 60. Under the tray it is typically a few seconds.`
