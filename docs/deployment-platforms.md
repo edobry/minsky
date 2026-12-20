@@ -524,7 +524,7 @@ declares no `healthUrl`. Moving it back is a change of `platform` (and its
 `services/minsky-ops` is declared `local`. Its background loops run in the **ops
 daemon**: `minsky ops start --local-daemon`, which the cockpit tray app starts
 and supervises like the cockpit, MCP and reviewer daemons. It serves
-`GET /health` on `127.0.0.1:48766` with `service: "minsky-ops"`,
+`GET /health` on `127.0.0.1:48767` with `service: "minsky-ops"`,
 `host: "minsky-ops-daemon"`, the daemon's own `commit`, `pid` and
 `processStartedAtMs`, and one entry per loop: `enabled`, `scheduled`,
 `intervalMs`, `lastStartedAt`, `lastRunAt`, `lastErrorAt`, `errorCount`.

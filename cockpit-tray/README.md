@@ -265,7 +265,7 @@ loaded (see logs)`. The tray then does nothing to the reviewer — no stop,
 The **Ops daemon** entry runs the background loops of the `minsky-ops` service
 (adoption sweeper, toil miner, remainder expiry, package-lifecycle sweep) as
 `bun run src/cli.ts ops start --local-daemon` from the repo root, and probes
-`/health` on port 48766 for `service: "minsky-ops"`. It has no behavior of its
+`/health` on port 48767 for `service: "minsky-ops"`. It has no behavior of its
 own in the tray:
 
 - **Nothing here restarts it on a source change.** The daemon watches the
@@ -285,6 +285,17 @@ own in the tray:
   fallback for a tray installed before this entry existed.
 - **It gets no environment from the tray.** Which loops run is the daemon's own
   default, and no loop's execute flag is set.
+- **If another program holds its port, it is not started, and the row does
+  not keep saying why.** When the tray refuses to start it, the row reads
+  `Ops daemon: :48767 held by pid <N> (not started by tray)` until the next
+  poll, five seconds later, and `Ops daemon: stopped` from then on. What lasts
+  is one `not spawning Ops daemon: port 48767 is held by pid <N>` line in the
+  tray log, and a notification about a minute later that the daemon's health
+  endpoint is unreachable, repeated every fifteen minutes. The cockpit daemon
+  goes on running the loops. The port is fixed in code on both sides
+  (`OPS_PORT` here, `OPS_LOCAL_DAEMON_PORT` in
+  `src/cockpit/ops-daemon-handover.ts`), so the remedy is to free the port or
+  change both constants.
 
 **Stop means stopped, for every entry.** After **Stop**, nothing automatic
 brings that daemon back — not a source-change restart, not a child exit, not

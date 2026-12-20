@@ -56,7 +56,14 @@ describe("probeOpsDaemon", () => {
   test("asks the loopback health route on the daemon's port and returns its body", async () => {
     const { fetch, urls } = answering(200, DAEMON_BODY);
     expect(await probeOpsDaemon(OPS_LOCAL_DAEMON_PORT, fetch)).toEqual(DAEMON_BODY);
-    expect(urls).toEqual(["http://127.0.0.1:48766/health"]);
+    expect(urls).toEqual([`http://127.0.0.1:${OPS_LOCAL_DAEMON_PORT}/health`]);
+  });
+
+  // The tray probes the same number: `OPS_PORT` in
+  // `cockpit-tray/src-tauri/src/supervisor/registry.rs`, pinned by a test
+  // there. Change both together.
+  test("the port is the one the tray probes", () => {
+    expect(OPS_LOCAL_DAEMON_PORT).toBe(48767);
   });
 
   test("another program answering on the port is not an ops daemon", async () => {
