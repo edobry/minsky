@@ -89,19 +89,26 @@ Measured on December 19, 2026 with the parallel screening run's frozen split exc
 
 | | before | after |
 | --- | ---: | ---: |
-| `supported` (fresh, offline controls pass) | 0 | 4 |
-| `preflight-rejected` | 0 | 2 |
+| `supported` (fresh, offline controls pass) | 0 | 8 |
+| `preflight-rejected` | 0 | 3 |
 | `control` | 1 | 1 |
 | `prior-exposure` | 3 | 3 |
-| `edit-restriction` | 1 | 0 |
-| `no-public-test` | 0 | 3 |
-| `no-toolchain` | 46 | 38 |
+| `edit-restriction` | 1 | 2 |
+| `no-public-test` | 0 | 5 |
+| `single-file` | 0 | 3 |
+| `no-toolchain` | 46 | 26 |
 
 The four supported tasks are ansible d33bedc4, d62496fe, de5858f4 and e9e60012, made possible by the
 new ansible profile. In each one, the unchanged checkout scored 0 and the reference 1 under the task's own
 verifier. Both trials executed the same tests, the reference passed every test it ran, and the
 deliberate syntax error surfaced in the development check. e9e60012 is flagged `obsolete-test`
 (see `pilot/preflight.md`).
+
+Four more come from the Open Library and qutebrowser profiles: openlibrary 53d376b1, 6e889f4a and
+b67138b3, and qutebrowser c09e1439, under the same controls. The Harbor `nop` trial scored 0 and
+`oracle` 1 on each, executing the same tests (8, 17, 64 and 105). b67138b3 is flagged `obsolete-test`:
+two MARC parser test files fail against the reference until the grading patch updates them. Every
+development command ran inside the 3,072 MiB container limit; no peak was recorded.
 
 Blocked:
 
@@ -121,15 +128,31 @@ Blocked:
   five extra tests are graded and come from a hidden test module that cannot be collected before the
   fix. The same-test-set control rejects that. Next step: accepting it would need an explicit,
   separately reviewed exception to that control.
+- **openlibrary 322d7a46** (`preflight-rejected`): every development check passes, and the reference
+  passes all 11 graded tests in `openlibrary/tests/solr/test_update_work.py`. That module cannot be
+  collected before the fix, so the unchanged checkout's verifier reports no test results at all. The
+  control rejects a trial with an empty verdict before it compares the two trials' test sets, so this is
+  a different gate from ansible b748edea's. Next step: none under the current rules. An empty verdict
+  cannot be told apart from a broken verifier, and accepting one would need a separately reviewed change
+  to that gate.
+- **openlibrary 7cbfb812** (`edit-restriction`, also `no-public-test`): the reference edits `conf/`,
+  outside every editable and asset root, and its three grading tests are all new, so the agent would
+  have no test to run. An asset root for `conf/` would clear only the first gate; the second has no
+  next step within this harness's rules, as for the `no-public-test` rows below.
+- **qutebrowser e70f5b03** (`edit-restriction`): the reference edits `doc/changelog.asciidoc`, at the top
+  of `doc/` and so outside the `doc/help` asset root. It has one public test. Next step: an asset root
+  for the changelog, checked against its image.
+- **openlibrary 0dc5b20f and 630221ab** (`no-public-test`): their grading tests are all new. Same as the
+  ansible rows below.
 - **ansible 40ade1f8, c1f2df47, d72025be** (`no-public-test`): every unit test their grading patch
   touches is new and therefore hidden, so the agent would have no test to run. Next step: none within
   this harness's rules. Exposing a hidden test is not an option.
 
-The remaining 38 are in repositories with no profile: openlibrary 8, flipt 7, teleport 6,
-webclients 5, qutebrowser 4, vuls 4, navidrome 3, tutanota 1. Supporting another repository means a
-profile for its toolchain, checked against its image as the ansible one was. The next candidates are
-the two Go repositories with the most multi-file tasks that have public tests (flipt and vuls) and
-openlibrary, which uses pytest like ansible.
+openlibrary a48fd6ba and qutebrowser 3e21c821 and deeb15d6 are `single-file`.
+
+The remaining 26 are in repositories with no profile: flipt 7, teleport 6, webclients 5, vuls 4,
+navidrome 3, tutanota 1. Supporting another repository means a profile for its toolchain, checked
+against its image as the Python ones were.
 
 ## Limits
 
@@ -137,5 +160,7 @@ openlibrary, which uses pytest like ansible.
   historical artifact, and it reads no preflight records.
 - A `supported` row means the offline controls passed on this host (arm64 Mac, amd64 images under
   emulation). It says nothing about how hard the task is for a model.
-- The ansible check is a syntax compile of `lib`, not a linter: the images carry no pyflakes, pylint
+- `before.json` keeps only the toolchain fields the first change had (element-web and NodeBB), so a
+  repository or profile field added later cannot change it.
+- The Python checks (ansible, Open Library, qutebrowser) are a syntax compile of the editable tree, not a linter: the images carry no pyflakes, pylint
   or mypy, and the development container has no network to install one.
