@@ -2,7 +2,8 @@
  * Read-only Claude capacity adapters (mt#5507, work package 5 of mt#5500).
  *
  * Both adapters take values the caller has already read and return a `ProviderFrame`
- * or a refusal. Neither reads a file, a credential or a clock.
+ * or a refusal. The offline event diagnostic below cannot produce a frame.
+ * None reads a file, a credential or a clock.
  *
  * - **Usage cache** (`cachedUsageUtilization`): version-gated to the Claude Code
  *   builds whose shape was verified. The cached `accountUuid` must equal the
@@ -287,6 +288,87 @@ export function inspectClaudeCache(
     return frameOf(bindingOf(identity?.accountRef ?? null), input.receivedAt, readings);
   } catch (error) {
     if (error instanceof Malformed) return { kind: "refused", reason: error.reason };
+    throw error;
+  }
+}
+
+// The CLI extension is absent from SDKRateLimitInfo. Verifying a new cache
+// format does not establish that the same build still emits this event shape.
+const EVENT_VERSION = "2.1.353";
+const OVERAGE_INCLUDED = "seven_day_overage_included";
+
+type EventReceipt = {
+  readonly kind: "receipt";
+  readonly receivedAt: number;
+  readonly observedAt: null;
+  readonly identity: "unbound";
+  readonly weeklyUsedPercent: number;
+  readonly weeklyResetAt: number;
+  readonly overageIncludedPresent: boolean;
+};
+
+function eventWindow(value: unknown) {
+  const { status, utilization, resetsAt } = recordOf(value);
+  if (
+    (status !== "allowed" && status !== "allowed_warning" && status !== "rejected") ||
+    typeof utilization !== "number" ||
+    typeof resetsAt !== "number" ||
+    !Number.isInteger(resetsAt)
+  ) {
+    throw new Malformed();
+  }
+  return {
+    status,
+    utilization,
+    resetsAt,
+    usedPercent: percentOf(utilization * MAX_PERCENT),
+    resetAt: instantOf(resetsAt * MS_PER_SECOND),
+  };
+}
+
+/** Offline diagnostic only. The highlighted window can differ from seven_day.
+ * Never infer a model or account from the session, usageScopes or window name. */
+export function inspectClaudeRateLimitEvent(input: {
+  readonly version: string;
+  readonly event: unknown;
+  readonly receivedAt: number;
+}): EventReceipt | { kind: "refused"; reason: ClaudeRefusal } {
+  if (input.version !== EVENT_VERSION) return { kind: "refused", reason: "unsupported-version" };
+  if (!isPlausibleInstant(input.receivedAt))
+    return { kind: "refused", reason: "malformed-receipt" };
+  try {
+    const event = recordOf(input.event);
+    if (event.type !== "rate_limit_event") throw new Malformed();
+    const info = recordOf(event.rate_limit_info);
+    const windows = recordOf(info.unifiedWindows);
+    const weekly = eventWindow(windows.seven_day);
+    const overage =
+      windows[OVERAGE_INCLUDED] === undefined ? null : eventWindow(windows[OVERAGE_INCLUDED]);
+    const selected =
+      info.rateLimitType === "seven_day"
+        ? weekly
+        : info.rateLimitType === OVERAGE_INCLUDED
+          ? overage
+          : null;
+    if (
+      !selected ||
+      info.status !== selected.status ||
+      info.utilization !== selected.utilization ||
+      info.resetsAt !== selected.resetsAt
+    ) {
+      throw new Malformed();
+    }
+    return {
+      kind: "receipt",
+      receivedAt: input.receivedAt,
+      observedAt: null,
+      identity: "unbound",
+      weeklyUsedPercent: weekly.usedPercent,
+      weeklyResetAt: weekly.resetAt,
+      overageIncludedPresent: overage !== null,
+    };
+  } catch (error) {
+    if (error instanceof Malformed) return { kind: "refused", reason: "malformed" };
     throw error;
   }
 }

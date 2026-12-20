@@ -61,5 +61,41 @@ Account identifiers never appear in the output.
 - Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
   client. Only versions whose usage cache format is known are read; others answer
   `unsupported-version`.
-- Readings are cached privately under `~/.local/state/minsky/conductor`. Nothing is collected in
-  the background; each call is one bounded read.
+- Each on-demand assessment performs one bounded read and caches readings privately under
+  `~/.local/state/minsky/conductor`. It starts no background jobs. On macOS, the optional
+  [background sampler](conductor-history.md#automatic-local-sampling-on-macos) and
+  [hourly calibration replay](conductor-calibration.md#run-privately-on-macos) run separately
+  when installed.
+
+## Passive Claude evidence (offline experiment)
+
+**Keep passive readings out of history and advice.** Neither input below establishes
+the signed-in account or when the provider measured usage. A future collector would
+need independent evidence of both for that session, including across account changes.
+A receipt time or scheduled reset cannot establish freshness.
+
+| Source                                                                | Evidence                                                                                                                                                   | Limits                                                                                                                                                            |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code 2.1.353, stream-json                                      | One reported session emitted a `rate_limit_event` with two weekly entries in `rate_limit_info.unifiedWindows`. No five-hour entry was seen in that sample. | The selected entry was `seven_day_overage_included`. Its model scope is unknown, even in a Fable session. One sample says nothing about cadence or other clients. |
+| [Claude Code status line](https://code.claude.com/docs/en/statusline) | The documented `rate_limits` fields include independent `five_hour` and `seven_day` percentages and Unix reset seconds.                                    | Documentation and synthetic replay only. No live status line was sampled. Both windows may be absent and a redraw can repeat old values.                          |
+
+The installed Agent SDK 0.3.257 declaration for `SDKRateLimitInfo` lists the
+top-level selector but omits `unifiedWindows`. The diagnostic therefore accepts
+only the sampled CLI version. It requires a valid `seven_day` entry, a recognized
+selector and agreement with the selected entry. It interprets utilization as a
+fraction and reset time as Unix seconds. It returns only an unbound weekly
+summary and a flag for the second entry. It never assigns a model.
+
+For sessions Cockpit already drives, [the Claude transport](../src/cockpit/claude-transport.ts)
+passes parsed events to [the host](../src/cockpit/driven-session-host.ts).
+That boundary could supply events without changing user hooks. Its in-memory
+log holds at most 2,000 events and subscriber callbacks run synchronously.
+Any future capture would have to discard private fields immediately and keep
+I/O off that path. This stream does not cover standalone terminals or other
+clients. The experiment attaches no listener and makes no provider calls.
+
+Run the synthetic replay with
+`bun test ./packages/domain/src/capacity/claude-source.test.ts -t "passive Claude diagnostics"`.
+The same numeric input, `0.25`, yields 25% from the event and 0.25% from the
+status line. Repeated receipts leave observation time unknown. The fixtures
+also exercise account changes, contradictory windows and malformed units.
