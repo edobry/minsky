@@ -15,10 +15,16 @@ import type { DockerTaskSandbox } from "./docker-sandbox.ts";
 
 export const REFUSAL = "Harbor BaseEnvironment.exec has no stdin and returns only on completion";
 
-export function harborExecOnly(inner: DockerTaskSandbox): HarnessV2NetworkSandboxSession & { refusals: string[] } {
+export function harborExecOnly(inner: DockerTaskSandbox): HarnessV2NetworkSandboxSession & { refusals: string[]; executed: string[] } {
   const refusals: string[] = [];
+  /** Commands that ran to completion through exec (the adapter's bootstrap goes here, not through spawn). */
+  const executed: string[] = [];
   /** exec(): run to completion, then return everything at once. */
-  const exec = async (command: string, cwd?: string, env?: Record<string, string>) => inner.run({ command, workingDirectory: cwd, env });
+  const exec = async (command: string, cwd?: string, env?: Record<string, string>) => {
+    const r = await inner.run({ command, workingDirectory: cwd, env });
+    executed.push(`${r.exitCode} ${command.slice(0, 160)}`);
+    return r;
+  };
   const once = (text: string) => new Response(text).body as ReadableStream<Uint8Array>;
   const spawn = (async (o: { command: string; workingDirectory?: string; env?: Record<string, string>; stdin?: boolean }) => {
     if (o.stdin) {
@@ -53,6 +59,7 @@ export function harborExecOnly(inner: DockerTaskSandbox): HarnessV2NetworkSandbo
     destroy: inner.destroy,
     restricted: inner.restricted,
     refusals,
+    executed,
   } as any;
 }
 

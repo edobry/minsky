@@ -27,7 +27,18 @@ export function matrix(s: Summary): string[] {
   rows.push(["Adapter bootstrap from its own recipe, unmodified build", (p) => (portableOn(p).length ? cell("M", portableOn(p)) : cell("B", [], "(see failures)"))]);
   rows.push(["Native command + native edit in the task repo", (p) => cell("M", completedOn(p, (x) => x.patch_is_scripted_edit && x.tool_calls.length >= 2))]);
   rows.push(["Patch extraction (git diff of the task worktree)", (p) => cell("M", completedOn(p, (x) => x.patch_files?.length > 0 && x.bootstrap_outside_workdir))]);
-  rows.push(["Grading by the task's verifier in a fresh container", (p) => cell("M", completedOn(p, (x) => x.grade?.reward === 0 && x.grade?.applied))]);
+  // Grading counts only where the task's own gold patch grades 1 here; a task whose runner crashes under
+  // emulation is reported blocked without setup, and measured only through its separate onboarding workaround.
+  const evaluable = (t: string) => (s.grading_controls ?? []).some((g: any) => g.task === t && g.evaluable_here);
+  rows.push(["Grading by the task's verifier in a fresh container", (p) => {
+    const ok = completedOn(p, (x) => x.grade?.reward === 0 && x.grade?.applied && evaluable(x.task));
+    const blocked = tasks.filter((t) => !evaluable(t)).map((t) => {
+      const w = (s.onboarding_workarounds ?? []).find((o: any) => o.task === t);
+      const fixed = w?.gold?.reward === 1 && w?.empty?.reward === 0 && (w?.trials ?? []).some((x: any) => x.provider === p && x.grade?.reward === 0);
+      return `${short(t)} B without setup${fixed ? ", M with onboarding workaround" : ""}`;
+    });
+    return [cell("M", ok), ...blocked].join("; ");
+  }]);
   rows.push(["Cleanup: container removed, placeholder revoked", (p) => cell("M", completedOn(p, (x) => x.cleanup?.container_removed && x.credential?.placeholder_after_destroy_status === 401))]);
   rows.push(["No egress but the scripted model (no network, CONNECT refused)", (p) => cell("M", completedOn(p, (x) => /unreachable/i.test(x.containment?.external_direct_ip?.err ?? "") && /403/.test(x.containment?.external_via_proxy?.err ?? "")))]);
   const auth = (p: string, c: string) => (s.auth ?? []).find((a: any) => a.provider === p && a.case === c);
@@ -37,7 +48,11 @@ export function matrix(s: Summary): string[] {
   }]);
   rows.push(["Subscription (login) token via proxy rules", (p) => {
     const a = auth(p, "login-env-base-url-override");
-    return a ? (a.requests_reaching_upstream?.some((r: string) => r.includes("+swapped")) ? "S (synthetic token; rules measured)" : `B (${a.outcome})`) : "U";
+    if (!a) return "U";
+    const rp = a.offline_rule_replay ?? [];
+    const sound = rp.length > 0 && rp.every((x: any) => x.with_placeholder.swapped && !x.without_placeholder.swapped && !x.other_host.swapped);
+    const pinned = (a.requests_reaching_upstream ?? []).length === 0;
+    return sound ? `S (rules replayed offline${pinned ? "; CLI ignores base URL, pins vendor host" : ""})` : `B (${a.outcome})`;
   }]);
   rows.push(["Subscription token to the real vendor host", (p) => {
     const a = auth(p, "login-env-vendor-host");
@@ -61,7 +76,7 @@ export function matrix(s: Summary): string[] {
 
 /** Per-task, per-provider setup that went beyond the generic code: which variant had to be chosen and why. */
 export function setup(s: Summary): string[] {
-  const out = [`| Task | Provider | Variant used | Extra setup beyond generic code | Turn incl. bootstrap ms | Total trial ms | Grade ms |`, `| --- | --- | --- | --- | --- | --- | --- |`];
+  const out = [`| Task | Provider | Variant used | Extra setup beyond generic code | Grading setup | Turn incl. bootstrap ms | Total trial ms | Grade ms |`, `| --- | --- | --- | --- | --- | --- | --- | --- |`];
   for (const t of s.tasks ?? []) {
     for (const p of PROVIDERS) {
       const tries = (s.trials ?? []).filter((x: any) => x.provider === p && x.task === t.name);
@@ -73,7 +88,14 @@ export function setup(s: Summary): string[] {
           : ok.variant === "claude-code-arm64"
             ? "host-only: arm64 build + musl loader (not needed on amd64 hosts)"
             : "none";
-      out.push(`| ${short(t.name)} | ${p} | ${ok?.variant ?? "-"} | ${extra} | ${ok?.timings_ms?.turn_incl_bootstrap_ms ?? "-"} | ${ok?.timings_ms?.total_ms ?? "-"} | ${ok?.timings_ms?.grade_ms ?? "-"} |`);
+      const g = (s.grading_controls ?? []).find((x: any) => x.task === t.name);
+      const w = (s.onboarding_workarounds ?? []).find((x: any) => x.task === t.name);
+      const gradingSetup = g?.evaluable_here
+        ? "none"
+        : w
+          ? `${w.cost.read_only_mounts.length} read-only mount + ${w.cost.env_entries.length} env entry (${g?.blocker ?? "blocked"})`
+          : `blocked (${g?.blocker ?? "unknown"})`;
+      out.push(`| ${short(t.name)} | ${p} | ${ok?.variant ?? "-"} | ${extra} | ${gradingSetup} | ${ok?.timings_ms?.turn_incl_bootstrap_ms ?? "-"} | ${ok?.timings_ms?.total_ms ?? "-"} | ${ok?.timings_ms?.grade_ms ?? "-"} |`);
     }
   }
   return out;

@@ -259,7 +259,7 @@ if (sections.has("harbor-exec")) {
       try {
         const agent = new HarnessAgent({ harness: p.harness(), getSandboxSession: async () => sb, model: p.model, sandboxConfig: { workDir: "." }, auth: { mode: "direct", env: p.directEnv(up.url, SECRET) } } as any);
         const session = await agent.createSession({ sandboxId: sb.id });
-        bootstrapped = inner.spawns.some((x) => /--version/.test(x.command));
+        bootstrapped = sb.executed.some((x) => /^0 .*--version/.test(x));
         const r = await agent.stream({ session, prompt: "Probe.", abortSignal: AbortSignal.timeout(120_000) });
         for await (const part of r.fullStream as AsyncIterable<any>) if (part.type === "error") errors.push(String(part.error).slice(0, 240));
       } catch (e) {
@@ -267,9 +267,10 @@ if (sections.has("harbor-exec")) {
       }
       await inner.destroy();
       up.stop();
-      return { provider: pid, variant: v, bootstrap_completed_over_exec: bootstrapped, refused_spawns: sb.refusals.length, first_refused_command: sb.refusals[0]?.replace(/\/tmp\/mt5496-home/g, "$HOME"), error: errors[0]?.split(SECRET).join("<synthetic>"), model_requests: up.seen.length, container_removed: !inner.exists() };
+      return { provider: pid, variant: v, bootstrap_completed_over_exec: bootstrapped, refused_spawns: sb.refusals.length, commands_completed_over_exec: sb.executed.length, first_refused_command: sb.refusals[0]?.replace(/\/tmp\/mt5496-home/g, "$HOME"), error: errors[0]?.split(SECRET).join("<synthetic>"), model_requests: up.seen.length, container_removed: !inner.exists() };
     });
     summary.harbor_exec_only.push(rec);
+    expect(`harbor-exec ${pid}: bootstrap (install + --version) completed over exec before the refusal`, rec.bootstrap_completed_over_exec === true, rec);
     expect(`harbor-exec ${pid}: refused at the stdin spawn, never reached the model`, rec.refused_spawns > 0 && rec.model_requests === 0 && (rec.error ?? "").includes(REFUSAL), rec);
   }
 }

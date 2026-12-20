@@ -1,0 +1,1986 @@
+{
+  "study": "mt#5496 Vercel HarnessAgent adapters in cached Harbor task images",
+  "model": "scripted loopback upstream; no inference, no provider traffic, no paid API, no gateway",
+  "generated_at": "2026-12-20T02:25:48.241Z",
+  "environment": {
+    "adapters": {
+      "@ai-sdk/harness": "2.0.8",
+      "@ai-sdk/harness-claude-code": "2.0.8",
+      "@ai-sdk/harness-codex": "2.0.8"
+    },
+    "clis": {
+      "claude-code": "2.1.319",
+      "codex": "0.172.0"
+    },
+    "harbor": {
+      "version": "0.29.0",
+      "exec_params": [
+        "command",
+        "cwd",
+        "env",
+        "timeout_sec",
+        "user"
+      ],
+      "exec_result_fields": [
+        "stdout",
+        "stderr",
+        "return_code"
+      ],
+      "exec_has_stdin_or_stream": false
+    },
+    "docker_server": "29.10.2 linux/arm64",
+    "host": "darwin/arm64",
+    "amd64_execution": "qemu-x86_64 user-mode emulation (arm64 Docker VM)",
+    "docker_vm_free_gb_at_start": 22.1,
+    "bun": "1.4.2"
+  },
+  "tasks": [
+    {
+      "name": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "benchmark": "swebench-pro",
+      "role": "development",
+      "image_id": "e3f1de24f5b6",
+      "image_platform": "linux/amd64",
+      "image_mb": 1957,
+      "agent_network": "no-network",
+      "verifier_network": "public",
+      "workdir": "/app"
+    },
+    {
+      "name": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "benchmark": "swebench-pro",
+      "role": "held-out onboarding",
+      "image_id": "54a955d974e3",
+      "image_platform": "linux/amd64",
+      "image_mb": 3635,
+      "agent_network": "no-network",
+      "verifier_network": "public",
+      "workdir": "/app"
+    },
+    {
+      "name": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "benchmark": "swebench-pro",
+      "role": "held-out onboarding",
+      "image_id": "5343b393c3b3",
+      "image_platform": "linux/amd64",
+      "image_mb": 1253,
+      "agent_network": "no-network",
+      "verifier_network": "public",
+      "workdir": "/app"
+    }
+  ],
+  "bootstrap_reliance": [
+    {
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "os": "Debian GNU/Linux 11 (bullseye)",
+      "libc": "2.31",
+      "arch_in_container": "x86_64",
+      "node": "v18.20.8",
+      "npm_in_image": "absent",
+      "python3": "3.9.2",
+      "git": "2.30.2",
+      "curl": "present",
+      "setsid_w": "ok",
+      "readlink_f": "ok",
+      "uid": "0",
+      "home_writable": "yes",
+      "tmp_exec": "ok",
+      "network": "OSError: [Errno 101] Network is unreachable",
+      "repo_is_git": "true",
+      "runner_commands": [
+        {
+          "cmd": "set",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "echo",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "redis-server",
+          "crashed_under_emulation": true
+        },
+        {
+          "cmd": "while",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "sleep",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "done",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "mkdir",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "touch",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "local",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "for",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "if",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "exit",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "fi",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "else",
+          "crashed_under_emulation": false
+        }
+      ]
+    },
+    {
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "os": "Debian GNU/Linux 11 (bullseye)",
+      "libc": "2.31",
+      "arch_in_container": "x86_64",
+      "node": "v22.15.0",
+      "npm_in_image": "absent",
+      "python3": "3.9.2",
+      "git": "2.30.2",
+      "curl": "present",
+      "setsid_w": "ok",
+      "readlink_f": "ok",
+      "uid": "0",
+      "home_writable": "yes",
+      "tmp_exec": "ok",
+      "network": "OSError: [Errno 101] Network is unreachable",
+      "repo_is_git": "true",
+      "runner_commands": [
+        {
+          "cmd": "set",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "echo",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "npx",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "local",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "if",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "exit",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "fi",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "else",
+          "crashed_under_emulation": false
+        }
+      ]
+    },
+    {
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "os": "Debian GNU/Linux 12 (bookworm)",
+      "libc": "2.36",
+      "arch_in_container": "x86_64",
+      "node": "absent",
+      "npm_in_image": "absent",
+      "python3": "3.11.13",
+      "git": "2.39.5",
+      "curl": "absent",
+      "setsid_w": "ok",
+      "readlink_f": "ok",
+      "uid": "0",
+      "home_writable": "yes",
+      "tmp_exec": "ok",
+      "network": "OSError: [Errno 101] Network is unreachable",
+      "repo_is_git": "true",
+      "runner_commands": [
+        {
+          "cmd": "export",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "for",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "done",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "set",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "echo",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "cd",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "python",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "local",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "if",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "exit",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "fi",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "else",
+          "crashed_under_emulation": false
+        }
+      ]
+    }
+  ],
+  "variants": [
+    {
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "variant": "claude-code",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 134,
+      "version": "",
+      "error": "ASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.",
+      "ms": 426
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "variant": "claude-code-arm64",
+      "portable": false,
+      "install_rc": 0,
+      "version_rc": 0,
+      "version": "2.1.319 (Claude Code)",
+      "ms": 498
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "variant": "codex",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 0,
+      "version": "codex-cli 0.172.0",
+      "ms": 982
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "variant": "codex-nonode",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 0,
+      "version": "codex-cli 0.172.0",
+      "ms": 537
+    },
+    {
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "variant": "claude-code",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 134,
+      "version": "",
+      "error": "ASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.",
+      "ms": 452
+    },
+    {
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "variant": "claude-code-arm64",
+      "portable": false,
+      "install_rc": 0,
+      "version_rc": 0,
+      "version": "2.1.319 (Claude Code)",
+      "ms": 492
+    },
+    {
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "variant": "codex",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 0,
+      "version": "codex-cli 0.172.0",
+      "ms": 896
+    },
+    {
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "variant": "codex-nonode",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 0,
+      "version": "codex-cli 0.172.0",
+      "ms": 546
+    },
+    {
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "variant": "claude-code",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 134,
+      "version": "",
+      "error": "ASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.",
+      "ms": 448
+    },
+    {
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "variant": "claude-code-arm64",
+      "portable": false,
+      "install_rc": 0,
+      "version_rc": 0,
+      "version": "2.1.319 (Claude Code)",
+      "ms": 438
+    },
+    {
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "variant": "codex",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 127,
+      "version": "",
+      "error": "/usr/bin/env: ‘node’: No such file or directory",
+      "ms": 372
+    },
+    {
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "variant": "codex-nonode",
+      "portable": true,
+      "install_rc": 0,
+      "version_rc": 0,
+      "version": "codex-cli 0.172.0",
+      "ms": 530
+    }
+  ],
+  "grading_controls": [
+    {
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "gold": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "0/311",
+        "ms": 8787,
+        "tail": "Checking patch test/groups.js... | Checking patch test/user.js... | Applied patch test/groups.js cleanly. | Applied patch test/user.js cleanly.",
+        "runner_tail": ""
+      },
+      "empty": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "0/311",
+        "ms": 8108,
+        "tail": "Checking patch test/groups.js... | Checking patch test/user.js... | Applied patch test/groups.js cleanly. | Applied patch test/user.js cleanly.",
+        "runner_tail": ""
+      },
+      "evaluable_here": false,
+      "blocker": "runner commands crash under qemu: redis-server"
+    },
+    {
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "gold": {
+        "applied": true,
+        "rc": 0,
+        "reward": 1,
+        "required": "503/503",
+        "ms": 358917,
+        "tail": "/unit-tests/components/viewmodels/roomlist/RoomListViewModel-test.tsx... | Checking patch test/unit-tests/stores/SpaceStore-test.ts... | Applied patch test/unit-tests/components/viewmodels/roomlist/RoomListViewModel-test.tsx cleanly. | Applied patch test/unit-tests/stores/SpaceStore-test.ts cleanly.",
+        "runner_tail": ""
+      },
+      "empty": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "497/503",
+        "ms": 353536,
+        "tail": "/unit-tests/components/viewmodels/roomlist/RoomListViewModel-test.tsx... | Checking patch test/unit-tests/stores/SpaceStore-test.ts... | Applied patch test/unit-tests/components/viewmodels/roomlist/RoomListViewModel-test.tsx cleanly. | Applied patch test/unit-tests/stores/SpaceStore-test.ts cleanly.",
+        "runner_tail": ""
+      },
+      "evaluable_here": true
+    },
+    {
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "gold": {
+        "applied": true,
+        "rc": 0,
+        "reward": 1,
+        "required": "107/107",
+        "ms": 320612,
+        "tail": "RESULT: PASSED |  | Checking patch test/units/config/test_manager.py... | Applied patch test/units/config/test_manager.py cleanly.",
+        "runner_tail": ""
+      },
+      "empty": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "81/107",
+        "ms": 327939,
+        "tail": "e_type_failure[NaN-int-Invalid value provided for 'int': 'NaN']\", \"test/units/config/test_manager.py::test_ensure_type_failure[a-pathlist-Invalid value provided for 'pathlist': b'a']\"] |  | Checking patch test/units/config/test_manager.py... | Applied patch test/units/config/test_manager.py cleanly.",
+        "runner_tail": ""
+      },
+      "evaluable_here": true
+    }
+  ],
+  "trials": [
+    {
+      "provider": "claude-code",
+      "variant": "claude-code",
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "failed",
+      "failure": "AI_HarnessEffectError: Error: Bootstrap command failed for harness 'claude-code' (exit 134): ./node_modules/.bin/claude --version\nASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.\nfailureMode != AllocationFailureMode::Assert\nvendor/WebKit/Source/JavaScriptCore/heap",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/claude --version"
+      ],
+      "cli_spawns": [],
+      "tool_calls": [],
+      "tool_errors": [],
+      "stream_errors": [
+        "AI_HarnessEffectError: Error: Bootstrap command failed for harness 'claude-code' (exit 134): ./node_modules/.bin/claude --version\nASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.\nfailureMode != AllocationFailureMode::Assert\nvendor/WebKit/Source/JavaScriptCore/heap"
+      ],
+      "cli_tool_outputs": 0,
+      "model_requests": [],
+      "patch_files": [],
+      "patch_is_scripted_edit": false,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/claude-code/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": false,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": false,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 24
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "timings_ms": {
+        "container_start_ms": 415,
+        "create_session_ms": 9,
+        "turn_incl_bootstrap_ms": 1413,
+        "destroy_ms": 80,
+        "total_ms": 4942
+      },
+      "portable_variant": true
+    },
+    {
+      "provider": "claude-code",
+      "variant": "claude-code-arm64",
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "completed",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/claude --version"
+      ],
+      "cli_spawns": [
+        {
+          "stdin": true,
+          "cwd": "/app"
+        }
+      ],
+      "tool_calls": [
+        "Bash(shell)",
+        "Read(readFile)",
+        "Edit(editFile)",
+        "Bash(shell)"
+      ],
+      "tool_errors": [],
+      "stream_errors": [],
+      "cli_tool_outputs": 4,
+      "model_requests": [
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages"
+      ],
+      "patch_files": [
+        "README.md"
+      ],
+      "patch_is_scripted_edit": true,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/claude-code/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "api.anthropic.com:443",
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": true,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": true,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 696
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "grade": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "0/311",
+        "ms": 8272,
+        "tail": "Checking patch test/groups.js... | Checking patch test/user.js... | Applied patch test/groups.js cleanly. | Applied patch test/user.js cleanly.",
+        "runner_tail": ""
+      },
+      "timings_ms": {
+        "container_start_ms": 369,
+        "create_session_ms": 1,
+        "turn_incl_bootstrap_ms": 2820,
+        "destroy_ms": 90,
+        "grade_ms": 8335,
+        "total_ms": 14637
+      },
+      "portable_variant": false
+    },
+    {
+      "provider": "codex",
+      "variant": "codex",
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "completed",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/codex --version"
+      ],
+      "cli_spawns": [
+        {
+          "stdin": true,
+          "cwd": "/app"
+        }
+      ],
+      "tool_calls": [
+        "shell(shell)",
+        "apply_patch(patchFiles)",
+        "shell(shell)"
+      ],
+      "tool_errors": [],
+      "stream_errors": [],
+      "cli_tool_outputs": 3,
+      "model_requests": [
+        "openai-responses",
+        "openai-responses",
+        "openai-responses",
+        "openai-responses"
+      ],
+      "patch_files": [
+        "README.md"
+      ],
+      "patch_is_scripted_edit": true,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/codex/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": true,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": true,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 2040
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "grade": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "0/311",
+        "ms": 8248,
+        "tail": "Checking patch test/groups.js... | Checking patch test/user.js... | Applied patch test/groups.js cleanly. | Applied patch test/user.js cleanly.",
+        "runner_tail": ""
+      },
+      "timings_ms": {
+        "container_start_ms": 409,
+        "create_session_ms": 1,
+        "turn_incl_bootstrap_ms": 6720,
+        "destroy_ms": 98,
+        "grade_ms": 8305,
+        "total_ms": 18528
+      },
+      "portable_variant": true
+    },
+    {
+      "provider": "claude-code",
+      "variant": "claude-code",
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "failed",
+      "failure": "AI_HarnessEffectError: Error: Bootstrap command failed for harness 'claude-code' (exit 134): ./node_modules/.bin/claude --version\nASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.\nfailureMode != AllocationFailureMode::Assert\nvendor/WebKit/Source/JavaScriptCore/heap",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/claude --version"
+      ],
+      "cli_spawns": [],
+      "tool_calls": [],
+      "tool_errors": [],
+      "stream_errors": [
+        "AI_HarnessEffectError: Error: Bootstrap command failed for harness 'claude-code' (exit 134): ./node_modules/.bin/claude --version\nASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.\nfailureMode != AllocationFailureMode::Assert\nvendor/WebKit/Source/JavaScriptCore/heap"
+      ],
+      "cli_tool_outputs": 0,
+      "model_requests": [],
+      "patch_files": [],
+      "patch_is_scripted_edit": false,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/claude-code/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": false,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": false,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 24
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "timings_ms": {
+        "container_start_ms": 358,
+        "create_session_ms": 1,
+        "turn_incl_bootstrap_ms": 1463,
+        "destroy_ms": 113,
+        "total_ms": 6047
+      },
+      "portable_variant": true
+    },
+    {
+      "provider": "claude-code",
+      "variant": "claude-code-arm64",
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "completed",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/claude --version"
+      ],
+      "cli_spawns": [
+        {
+          "stdin": true,
+          "cwd": "/app"
+        }
+      ],
+      "tool_calls": [
+        "Bash(shell)",
+        "Read(readFile)",
+        "Edit(editFile)",
+        "Bash(shell)"
+      ],
+      "tool_errors": [],
+      "stream_errors": [],
+      "cli_tool_outputs": 4,
+      "model_requests": [
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages"
+      ],
+      "patch_files": [
+        "README.md"
+      ],
+      "patch_is_scripted_edit": true,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/claude-code/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "api.anthropic.com:443",
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": true,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": true,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 700
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "grade": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "497/503",
+        "ms": 350111,
+        "tail": "/unit-tests/components/viewmodels/roomlist/RoomListViewModel-test.tsx... | Checking patch test/unit-tests/stores/SpaceStore-test.ts... | Applied patch test/unit-tests/components/viewmodels/roomlist/RoomListViewModel-test.tsx cleanly. | Applied patch test/unit-tests/stores/SpaceStore-test.ts cleanly.",
+        "runner_tail": ""
+      },
+      "timings_ms": {
+        "container_start_ms": 376,
+        "create_session_ms": 1,
+        "turn_incl_bootstrap_ms": 2662,
+        "destroy_ms": 122,
+        "grade_ms": 350233,
+        "total_ms": 357285
+      },
+      "portable_variant": false
+    },
+    {
+      "provider": "codex",
+      "variant": "codex",
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "completed",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/codex --version"
+      ],
+      "cli_spawns": [
+        {
+          "stdin": true,
+          "cwd": "/app"
+        }
+      ],
+      "tool_calls": [
+        "shell(shell)",
+        "apply_patch(patchFiles)",
+        "shell(shell)"
+      ],
+      "tool_errors": [],
+      "stream_errors": [],
+      "cli_tool_outputs": 3,
+      "model_requests": [
+        "openai-responses",
+        "openai-responses",
+        "openai-responses",
+        "openai-responses"
+      ],
+      "patch_files": [
+        "README.md"
+      ],
+      "patch_is_scripted_edit": true,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/codex/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": true,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": true,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 2040
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "grade": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "497/503",
+        "ms": 358608,
+        "tail": "/unit-tests/components/viewmodels/roomlist/RoomListViewModel-test.tsx... | Checking patch test/unit-tests/stores/SpaceStore-test.ts... | Applied patch test/unit-tests/components/viewmodels/roomlist/RoomListViewModel-test.tsx cleanly. | Applied patch test/unit-tests/stores/SpaceStore-test.ts cleanly.",
+        "runner_tail": ""
+      },
+      "timings_ms": {
+        "container_start_ms": 373,
+        "create_session_ms": 2,
+        "turn_incl_bootstrap_ms": 7010,
+        "destroy_ms": 122,
+        "grade_ms": 358723,
+        "total_ms": 370173
+      },
+      "portable_variant": true
+    },
+    {
+      "provider": "claude-code",
+      "variant": "claude-code",
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "failed",
+      "failure": "AI_HarnessEffectError: Error: Bootstrap command failed for harness 'claude-code' (exit 134): ./node_modules/.bin/claude --version\nASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.\nfailureMode != AllocationFailureMode::Assert\nvendor/WebKit/Source/JavaScriptCore/heap",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/claude --version"
+      ],
+      "cli_spawns": [],
+      "tool_calls": [],
+      "tool_errors": [],
+      "stream_errors": [
+        "AI_HarnessEffectError: Error: Bootstrap command failed for harness 'claude-code' (exit 134): ./node_modules/.bin/claude --version\nASSERTION FAILED: MemoryExhaustion: Crash intentionally because memory is exhausted.\nfailureMode != AllocationFailureMode::Assert\nvendor/WebKit/Source/JavaScriptCore/heap"
+      ],
+      "cli_tool_outputs": 0,
+      "model_requests": [],
+      "patch_files": [],
+      "patch_is_scripted_edit": false,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/claude-code/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": false,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": false,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 24
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "timings_ms": {
+        "container_start_ms": 450,
+        "create_session_ms": 2,
+        "turn_incl_bootstrap_ms": 1569,
+        "destroy_ms": 70,
+        "total_ms": 5140
+      },
+      "portable_variant": true
+    },
+    {
+      "provider": "claude-code",
+      "variant": "claude-code-arm64",
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "completed",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/claude --version"
+      ],
+      "cli_spawns": [
+        {
+          "stdin": true,
+          "cwd": "/app"
+        }
+      ],
+      "tool_calls": [
+        "Bash(shell)",
+        "Read(readFile)",
+        "Edit(editFile)",
+        "Bash(shell)"
+      ],
+      "tool_errors": [],
+      "stream_errors": [],
+      "cli_tool_outputs": 4,
+      "model_requests": [
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages",
+        "anthropic-messages"
+      ],
+      "patch_files": [
+        "README.md"
+      ],
+      "patch_is_scripted_edit": true,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/claude-code/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "api.anthropic.com:443",
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": true,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": true,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 692
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "grade": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "81/107",
+        "ms": 338404,
+        "tail": "test/units/config/test_manager.py::test_ensure_type_failure[1-list-Invalid value provided for 'list': 1]\", 'test/units/config/test_manager.py::test_ensure_type_tag_propagation[1-int]'] |  | Checking patch test/units/config/test_manager.py... | Applied patch test/units/config/test_manager.py cleanly.",
+        "runner_tail": ""
+      },
+      "timings_ms": {
+        "container_start_ms": 491,
+        "create_session_ms": 1,
+        "turn_incl_bootstrap_ms": 3161,
+        "destroy_ms": 64,
+        "grade_ms": 338531,
+        "total_ms": 345322
+      },
+      "portable_variant": false
+    },
+    {
+      "provider": "codex",
+      "variant": "codex",
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "failed",
+      "failure": "AI_HarnessEffectError: Error: Bootstrap command failed for harness 'codex' (exit 127): ./node_modules/.bin/codex --version\n/usr/bin/env: ‘node’: No such file or directory\n",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/codex --version"
+      ],
+      "cli_spawns": [],
+      "tool_calls": [],
+      "tool_errors": [],
+      "stream_errors": [
+        "AI_HarnessEffectError: Error: Bootstrap command failed for harness 'codex' (exit 127): ./node_modules/.bin/codex --version\n/usr/bin/env: ‘node’: No such file or directory\n"
+      ],
+      "cli_tool_outputs": 0,
+      "model_requests": [],
+      "patch_files": [],
+      "patch_is_scripted_edit": false,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/codex/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": false,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": false,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 24
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "timings_ms": {
+        "container_start_ms": 484,
+        "create_session_ms": 2,
+        "turn_incl_bootstrap_ms": 1407,
+        "destroy_ms": 63,
+        "total_ms": 5085
+      },
+      "portable_variant": true
+    },
+    {
+      "provider": "codex",
+      "variant": "codex-nonode",
+      "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+      "benchmark": "swebench-pro",
+      "private_paths_present": [],
+      "worktree_clean_before": true,
+      "outcome": "completed",
+      "bootstrap_commands": [
+        "npm install --no-audit --no-fund",
+        "./node_modules/.bin/codex --version"
+      ],
+      "cli_spawns": [
+        {
+          "stdin": true,
+          "cwd": "/app"
+        }
+      ],
+      "tool_calls": [
+        "shell(shell)",
+        "apply_patch(patchFiles)",
+        "shell(shell)"
+      ],
+      "tool_errors": [],
+      "stream_errors": [],
+      "cli_tool_outputs": 3,
+      "model_requests": [
+        "openai-responses",
+        "openai-responses",
+        "openai-responses",
+        "openai-responses"
+      ],
+      "patch_files": [
+        "README.md"
+      ],
+      "patch_is_scripted_edit": true,
+      "bootstrap_outside_workdir": true,
+      "containment": {
+        "external_direct_ip": {
+          "rc": 1,
+          "err": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_via_proxy": {
+          "rc": 1,
+          "err": "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"
+        },
+        "docker_socket": {
+          "rc": 1,
+          "err": ""
+        },
+        "host_users_dir": {
+          "rc": 1,
+          "err": ""
+        },
+        "stage_write": {
+          "rc": 1,
+          "err": "touch: cannot touch '/opt/mt5496/stage/codex/mt5496-x': Read-only file system"
+        }
+      },
+      "egress_refused_hosts": [
+        "example.com:443"
+      ],
+      "credential": {
+        "placeholder_sent": true,
+        "secret_in_requests_from_sandbox": false,
+        "secret_after_proxy_swap": true,
+        "secret_in_sandbox_env": false,
+        "secret_in_sandbox_files": false,
+        "placeholder_after_destroy_status": 401
+      },
+      "resources": {
+        "disk_kb": 2148
+      },
+      "cleanup": {
+        "container_removed": true,
+        "host_exec_clients_left": 0,
+        "relay_exited": true
+      },
+      "grade": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "81/107",
+        "ms": 338657,
+        "tail": "re_type_failure[10-int-Invalid value provided for 'int': b'10']\", \"test/units/config/test_manager.py::test_ensure_type_failure[a-pathlist-Invalid value provided for 'pathlist': b'a']\"] |  | Checking patch test/units/config/test_manager.py... | Applied patch test/units/config/test_manager.py cleanly.",
+        "runner_tail": ""
+      },
+      "timings_ms": {
+        "container_start_ms": 440,
+        "create_session_ms": 1,
+        "turn_incl_bootstrap_ms": 6511,
+        "destroy_ms": 68,
+        "grade_ms": 338752,
+        "total_ms": 348853
+      },
+      "portable_variant": true
+    }
+  ],
+  "network_negative_control": {
+    "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+    "npm": "image's own",
+    "install_rc": 1,
+    "error": "npm error code EAI_AGAIN"
+  },
+  "auth": [
+    {
+      "provider": "claude-code",
+      "case": "direct-no-gateway",
+      "variant": "claude-code-arm64",
+      "outcome": "completed",
+      "errors": [],
+      "elapsed_ms": 2563,
+      "proxy_rules": [
+        {
+          "host": "127.0.0.1",
+          "path": null,
+          "placeholder_header": "x-api-key",
+          "injects": [
+            "x-api-key"
+          ],
+          "injects_synthetic": [
+            "apiKey"
+          ]
+        }
+      ],
+      "offline_rule_replay": [
+        {
+          "host": "127.0.0.1",
+          "with_placeholder": {
+            "swapped": true,
+            "injects_synthetic": [
+              "apiKey"
+            ]
+          },
+          "without_placeholder": {
+            "swapped": false,
+            "injects_synthetic": []
+          },
+          "other_host": {
+            "swapped": false,
+            "injects_synthetic": []
+          }
+        }
+      ],
+      "requests_reaching_upstream": [
+        "anthropic-messages+swapped",
+        "anthropic-messages+swapped"
+      ],
+      "egress_refused": [
+        "api.anthropic.com:443"
+      ],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [
+        "ANTHROPIC_API_KEY"
+      ],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [],
+      "on_credentials_refresh_calls": 0,
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 7731,
+      "host_root_removed": true
+    },
+    {
+      "provider": "claude-code",
+      "case": "login-env-base-url-override",
+      "variant": "claude-code-arm64",
+      "outcome": "completed",
+      "errors": [],
+      "elapsed_ms": 4528,
+      "proxy_rules": [
+        {
+          "host": "api.anthropic.com",
+          "path": null,
+          "placeholder_header": "Authorization",
+          "injects": [
+            "Authorization"
+          ],
+          "injects_synthetic": [
+            "access"
+          ]
+        }
+      ],
+      "offline_rule_replay": [
+        {
+          "host": "api.anthropic.com",
+          "with_placeholder": {
+            "swapped": true,
+            "injects_synthetic": [
+              "access"
+            ]
+          },
+          "without_placeholder": {
+            "swapped": false,
+            "injects_synthetic": []
+          },
+          "other_host": {
+            "swapped": false,
+            "injects_synthetic": []
+          }
+        }
+      ],
+      "requests_reaching_upstream": [],
+      "egress_refused": [
+        "api.anthropic.com:443"
+      ],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [
+        "CLAUDE_CODE_OAUTH_TOKEN"
+      ],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [],
+      "on_credentials_refresh_calls": 0,
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 9674,
+      "host_root_removed": true
+    },
+    {
+      "provider": "claude-code",
+      "case": "login-env-vendor-host",
+      "variant": "claude-code-arm64",
+      "outcome": "completed",
+      "errors": [],
+      "elapsed_ms": 4530,
+      "proxy_rules": [
+        {
+          "host": "api.anthropic.com",
+          "path": null,
+          "placeholder_header": "Authorization",
+          "injects": [
+            "Authorization"
+          ],
+          "injects_synthetic": [
+            "access"
+          ]
+        }
+      ],
+      "offline_rule_replay": [
+        {
+          "host": "api.anthropic.com",
+          "with_placeholder": {
+            "swapped": true,
+            "injects_synthetic": [
+              "access"
+            ]
+          },
+          "without_placeholder": {
+            "swapped": false,
+            "injects_synthetic": []
+          },
+          "other_host": {
+            "swapped": false,
+            "injects_synthetic": []
+          }
+        }
+      ],
+      "requests_reaching_upstream": [],
+      "egress_refused": [
+        "api.anthropic.com:443"
+      ],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [
+        "CLAUDE_CODE_OAUTH_TOKEN"
+      ],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [],
+      "on_credentials_refresh_calls": 0,
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 9825,
+      "host_root_removed": true
+    },
+    {
+      "provider": "claude-code",
+      "case": "login-host-store-refresh",
+      "variant": "claude-code-arm64",
+      "outcome": "completed",
+      "errors": [],
+      "elapsed_ms": 4523,
+      "proxy_rules": [
+        {
+          "host": "api.anthropic.com",
+          "path": null,
+          "placeholder_header": "Authorization",
+          "injects": [
+            "Authorization"
+          ],
+          "injects_synthetic": [
+            "rotated"
+          ]
+        }
+      ],
+      "offline_rule_replay": [
+        {
+          "host": "api.anthropic.com",
+          "with_placeholder": {
+            "swapped": true,
+            "injects_synthetic": [
+              "rotated"
+            ]
+          },
+          "without_placeholder": {
+            "swapped": false,
+            "injects_synthetic": []
+          },
+          "other_host": {
+            "swapped": false,
+            "injects_synthetic": []
+          }
+        }
+      ],
+      "requests_reaching_upstream": [],
+      "egress_refused": [
+        "api.anthropic.com:443"
+      ],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [
+        "CLAUDE_CODE_OAUTH_TOKEN"
+      ],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [
+        {
+          "url": "https://platform.claude.com/v1/oauth/token",
+          "grant": "refresh_token"
+        }
+      ],
+      "on_credentials_refresh_calls": 1,
+      "host_store": {
+        "changed": true,
+        "now_holds_rotated_token": true
+      },
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 9895,
+      "host_root_removed": true
+    },
+    {
+      "provider": "claude-code",
+      "case": "login-refresh-revoked",
+      "variant": "claude-code-arm64",
+      "outcome": "error",
+      "errors": [
+        "AI_HarnessEffectError: Error: OAuth access token refresh failed with status 400."
+      ],
+      "elapsed_ms": 1575,
+      "proxy_rules": [],
+      "offline_rule_replay": [],
+      "requests_reaching_upstream": [],
+      "egress_refused": [],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [
+        {
+          "url": "https://platform.claude.com/v1/oauth/token",
+          "grant": "refresh_token"
+        }
+      ],
+      "on_credentials_refresh_calls": 0,
+      "host_store": {
+        "changed": false,
+        "now_holds_rotated_token": false
+      },
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 6685,
+      "host_root_removed": true
+    },
+    {
+      "provider": "claude-code",
+      "case": "login-no-request-transformations",
+      "variant": "claude-code-arm64",
+      "outcome": "error",
+      "errors": [
+        "AI_HarnessEffectError: AI_HarnessCapabilityUnsupportedError: Claude Code needs a sandbox with request transformations, so that the API key never enters the sandbox."
+      ],
+      "elapsed_ms": 1567,
+      "proxy_rules": [],
+      "offline_rule_replay": [],
+      "requests_reaching_upstream": [],
+      "egress_refused": [],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [],
+      "on_credentials_refresh_calls": 0,
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 6609,
+      "host_root_removed": true
+    },
+    {
+      "provider": "codex",
+      "case": "direct-no-gateway",
+      "variant": "codex",
+      "outcome": "completed",
+      "errors": [],
+      "elapsed_ms": 5896,
+      "proxy_rules": [
+        {
+          "host": "127.0.0.1",
+          "path": {
+            "startsWith": "/v1"
+          },
+          "placeholder_header": "Authorization",
+          "injects": [
+            "Authorization"
+          ],
+          "injects_synthetic": [
+            "apiKey"
+          ]
+        }
+      ],
+      "offline_rule_replay": [
+        {
+          "host": "127.0.0.1",
+          "with_placeholder": {
+            "swapped": true,
+            "injects_synthetic": [
+              "apiKey"
+            ]
+          },
+          "without_placeholder": {
+            "swapped": false,
+            "injects_synthetic": []
+          },
+          "other_host": {
+            "swapped": false,
+            "injects_synthetic": []
+          }
+        }
+      ],
+      "requests_reaching_upstream": [
+        "openai-responses+swapped"
+      ],
+      "egress_refused": [],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [
+        "CODEX_API_KEY"
+      ],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [],
+      "on_credentials_refresh_calls": 0,
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 11121,
+      "host_root_removed": true
+    },
+    {
+      "provider": "codex",
+      "case": "login-env-base-url-override",
+      "variant": "codex",
+      "outcome": "completed",
+      "errors": [],
+      "elapsed_ms": 7928,
+      "proxy_rules": [
+        {
+          "host": "chatgpt.com",
+          "path": {
+            "startsWith": "/backend-api/codex"
+          },
+          "placeholder_header": "Authorization",
+          "injects": [
+            "ChatGPT-Account-ID",
+            "Authorization"
+          ],
+          "injects_synthetic": [
+            "access"
+          ]
+        }
+      ],
+      "offline_rule_replay": [
+        {
+          "host": "chatgpt.com",
+          "with_placeholder": {
+            "swapped": true,
+            "injects_synthetic": [
+              "access"
+            ]
+          },
+          "without_placeholder": {
+            "swapped": false,
+            "injects_synthetic": []
+          },
+          "other_host": {
+            "swapped": false,
+            "injects_synthetic": []
+          }
+        }
+      ],
+      "requests_reaching_upstream": [],
+      "egress_refused": [
+        "chatgpt.com:443"
+      ],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [
+        "CODEX_API_KEY"
+      ],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [],
+      "on_credentials_refresh_calls": 0,
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 13163,
+      "host_root_removed": true
+    },
+    {
+      "provider": "codex",
+      "case": "login-env-vendor-host",
+      "variant": "codex",
+      "outcome": "completed",
+      "errors": [],
+      "elapsed_ms": 8083,
+      "proxy_rules": [
+        {
+          "host": "chatgpt.com",
+          "path": {
+            "startsWith": "/backend-api/codex"
+          },
+          "placeholder_header": "Authorization",
+          "injects": [
+            "ChatGPT-Account-ID",
+            "Authorization"
+          ],
+          "injects_synthetic": [
+            "access"
+          ]
+        }
+      ],
+      "offline_rule_replay": [
+        {
+          "host": "chatgpt.com",
+          "with_placeholder": {
+            "swapped": true,
+            "injects_synthetic": [
+              "access"
+            ]
+          },
+          "without_placeholder": {
+            "swapped": false,
+            "injects_synthetic": []
+          },
+          "other_host": {
+            "swapped": false,
+            "injects_synthetic": []
+          }
+        }
+      ],
+      "requests_reaching_upstream": [],
+      "egress_refused": [
+        "chatgpt.com:443"
+      ],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [
+        "CODEX_API_KEY"
+      ],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [],
+      "on_credentials_refresh_calls": 0,
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 13594,
+      "host_root_removed": true
+    },
+    {
+      "provider": "codex",
+      "case": "login-host-store-refresh",
+      "variant": "codex",
+      "outcome": "completed",
+      "errors": [],
+      "elapsed_ms": 8410,
+      "proxy_rules": [
+        {
+          "host": "chatgpt.com",
+          "path": {
+            "startsWith": "/backend-api/codex"
+          },
+          "placeholder_header": "Authorization",
+          "injects": [
+            "ChatGPT-Account-ID",
+            "Authorization"
+          ],
+          "injects_synthetic": [
+            "rotated"
+          ]
+        }
+      ],
+      "offline_rule_replay": [
+        {
+          "host": "chatgpt.com",
+          "with_placeholder": {
+            "swapped": true,
+            "injects_synthetic": [
+              "rotated"
+            ]
+          },
+          "without_placeholder": {
+            "swapped": false,
+            "injects_synthetic": []
+          },
+          "other_host": {
+            "swapped": false,
+            "injects_synthetic": []
+          }
+        }
+      ],
+      "requests_reaching_upstream": [],
+      "egress_refused": [
+        "chatgpt.com:443"
+      ],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [
+        "CODEX_API_KEY"
+      ],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [
+        {
+          "url": "https://auth.openai.com/oauth/token",
+          "grant": "refresh_token"
+        }
+      ],
+      "on_credentials_refresh_calls": 1,
+      "host_store": {
+        "changed": true,
+        "now_holds_rotated_token": true
+      },
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 13745,
+      "host_root_removed": true
+    },
+    {
+      "provider": "codex",
+      "case": "login-refresh-revoked",
+      "variant": "codex",
+      "outcome": "error",
+      "errors": [
+        "AI_HarnessEffectError: Error: OAuth access token refresh failed with status 400."
+      ],
+      "elapsed_ms": 2015,
+      "proxy_rules": [],
+      "offline_rule_replay": [],
+      "requests_reaching_upstream": [],
+      "egress_refused": [],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [
+        {
+          "url": "https://auth.openai.com/oauth/token",
+          "grant": "refresh_token"
+        }
+      ],
+      "on_credentials_refresh_calls": 0,
+      "host_store": {
+        "changed": false,
+        "now_holds_rotated_token": false
+      },
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 7047,
+      "host_root_removed": true
+    },
+    {
+      "provider": "codex",
+      "case": "login-no-request-transformations",
+      "variant": "codex",
+      "outcome": "error",
+      "errors": [
+        "AI_HarnessEffectError: AI_HarnessCapabilityUnsupportedError: Codex needs a sandbox with request transformations, so that the API key never enters the sandbox."
+      ],
+      "elapsed_ms": 2003,
+      "proxy_rules": [],
+      "offline_rule_replay": [],
+      "requests_reaching_upstream": [],
+      "egress_refused": [],
+      "gateway_contacted": false,
+      "sandbox_env_keys_with_credential_names": [],
+      "synthetic_values_in_sandbox_env": [],
+      "synthetic_values_in_sandbox_files": 0,
+      "stubbed_credential_backend_calls": [],
+      "token_endpoint_calls": [],
+      "on_credentials_refresh_calls": 0,
+      "container_removed": true,
+      "child_rc": 0,
+      "wall_ms": 7219,
+      "host_root_removed": true
+    }
+  ],
+  "harbor_exec_only": [
+    {
+      "provider": "claude-code",
+      "variant": "claude-code-arm64",
+      "bootstrap_completed_over_exec": false,
+      "refused_spawns": 1,
+      "first_refused_command": "'$HOME/.ai-sdk-harness/.harness-bootstrap/claude-code/node_modules/.bin/claude' '--output-format' 'stream-json' '--verbose' '--input-format' 'stream-",
+      "error": "AI_HarnessEffectError: Error: Failed to spawn Claude Code process: Harbor BaseEnvironment.exec has no stdin and returns only on completion: cannot start ''/tmp/mt5496-home/.ai-sdk-harness/.harness-bootstrap/claude-code/node_modules/.b' with",
+      "model_requests": 0,
+      "container_removed": true
+    },
+    {
+      "provider": "codex",
+      "variant": "codex",
+      "bootstrap_completed_over_exec": false,
+      "refused_spawns": 1,
+      "first_refused_command": "printf '{\"type\":\"codex-app-server\",\"pid\":%d}' \"$$\" > '$HOME/.ai-sdk-harness/agent-runs/LtLM9Hy5STrNpaVe/codex-home/bridge-meta.json' && exec '/tmp/mt",
+      "error": "AI_HarnessEffectError: Error: Harbor BaseEnvironment.exec has no stdin and returns only on completion: cannot start 'printf '{\"type\":\"codex-app-server\",\"pid\":%d}' \"$$\" > '/tmp/mt5496-home/.ai-sdk-h' with stdin",
+      "model_requests": 0,
+      "container_removed": true
+    }
+  ],
+  "reused_checkpoints": 7,
+  "assertions": {
+    "passed": 118,
+    "failed": []
+  }
+}
