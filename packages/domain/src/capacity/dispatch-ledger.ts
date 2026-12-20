@@ -1,0 +1,396 @@
+/**
+ * Opt-in local ledger of worker-dispatch decisions and outcomes (mt#5584).
+ *
+ * Records what was requested, what the alternatives looked like, what was
+ * chosen and why it departed from a recommendation, then what happened. It
+ * observes only: it never schedules, spends, switches models or reads
+ * credentials, and it never polls.
+ *
+ * The ledger is an append-only event log folded into per-decision records, so
+ * replays are idempotent by construction. Only closed vocabularies and
+ * bounded identifiers are accepted; free text (a prompt, a reason sentence, a
+ * token) cannot be stored because no field can hold it.
+ *
+ * Usage deltas are ACCOUNT-level signals (see history-store.ts: quota
+ * observations and Claude consumption). Linking one to an individual worker is
+ * UNVERIFIED, so the best attribution this module will ever report is
+ * "isolated-window-unverified": no other Minsky-recorded launch on the same
+ * provider overlapped, which says nothing about use outside the ledger.
+ */
+import { z } from "zod";
+
+export const MAX_ALTERNATIVES = 8;
+export const MAX_OVERRIDE_REASONS = 4;
+
+export const OVERRIDE_REASONS = [
+  "operator-directive",
+  "capability-needed",
+  "quota-concern",
+  "cost-concern",
+  "latency",
+  "context-continuity",
+  "recommendation-stale",
+  "other-coded",
+] as const;
+
+const ID = /^[A-Za-z0-9_.:#-]{1,64}$/;
+/** Credential-shaped prefixes and JWT/bearer shapes; belt and braces behind the closed charset. */
+const SECRET_SHAPE = /(sk-|ghp_|gho_|github_pat|xox[a-z]-|eyJ|AKIA|bearer)/i;
+const id = z
+  .string()
+  .regex(ID)
+  .refine((s) => !SECRET_SHAPE.test(s), "secret-shaped");
+const instant = z.int().min(0).max(8_640_000_000_000_000);
+const provider = z.enum(["openai", "anthropic"]);
+const target = z.strictObject({ provider, model: id });
+const alternative = z.strictObject({
+  provider,
+  model: id,
+  fit: z.enum(["fits", "does-not-fit", "unknown"]),
+});
+
+const usageSchema = z.strictObject({
+  tokens: z.int().nonnegative(),
+  costUsd: z.number().nonnegative().finite(),
+  tokensComplete: z.boolean(),
+  costComplete: z.boolean(),
+});
+export type UsageDelta = Readonly<z.infer<typeof usageSchema>>;
+
+const decisionSchema = z.strictObject({
+  decisionId: id,
+  mode: z.enum(["manual", "recommended"]),
+  request: z.strictObject({
+    taskRef: id,
+    kind: z.enum(["implementation", "review", "audit", "refactor", "cleanup"]),
+    estimate: z.strictObject({ tokens: z.int().positive() }).optional(),
+  }),
+  alternatives: z.array(alternative).max(MAX_ALTERNATIVES),
+  recommended: target.nullable(),
+  chosen: target,
+  overrideReasons: z.array(z.enum(OVERRIDE_REASONS)).max(MAX_OVERRIDE_REASONS),
+  /** When the capacity evidence behind this decision was observed; null when none was consulted. */
+  evidenceAt: instant.nullable(),
+});
+export type DecisionInput = z.input<typeof decisionSchema>;
+
+const completionSchema = z.strictObject({
+  completionId: id,
+  outcome: z.enum(["success", "failed", "failed-start", "abandoned"]),
+  waitedMs: z.int().nonnegative(),
+  interventions: z.int().nonnegative().max(1000),
+  /** null means nothing was observed; an observed zero is a real value. */
+  usage: usageSchema.nullable(),
+});
+export type CompletionInput = z.input<typeof completionSchema>;
+export type Outcome = CompletionInput["outcome"];
+
+export type Attribution = "no-observation" | "isolated-window-unverified" | "ambiguous-overlap";
+
+type Decision = z.output<typeof decisionSchema>;
+type Completion = z.output<typeof completionSchema>;
+
+export type LedgerEvent =
+  | { type: "decided"; at: number; decision: Decision }
+  | { type: "acknowledged"; at: number; decisionId: string; ackId: string; applied: boolean }
+  | { type: "launched"; at: number; decisionId: string; launchId: string }
+  | { type: "completed"; at: number; decisionId: string; completion: Completion };
+
+/** Synchronous, bounded, append-only. `append` returns false for an already-stored key. */
+export interface LedgerStore {
+  append(key: string, event: LedgerEvent): boolean;
+  all(): readonly LedgerEvent[];
+}
+
+export class MemoryLedgerStore implements LedgerStore {
+  private readonly keys = new Set<string>();
+  private readonly events: LedgerEvent[] = [];
+  constructor(private readonly maxEvents = 50_000) {}
+  append(key: string, event: LedgerEvent): boolean {
+    if (this.keys.has(key)) return false;
+    if (this.events.length >= this.maxEvents) throw new Error("ledger-full");
+    this.keys.add(key);
+    this.events.push(event);
+    return true;
+  }
+  all(): readonly LedgerEvent[] {
+    return this.events;
+  }
+}
+
+export interface DecisionRecord {
+  readonly decisionId: string;
+  readonly mode: "manual" | "recommended";
+  readonly request: Decision["request"];
+  readonly alternatives: Decision["alternatives"];
+  readonly recommended: Decision["recommended"];
+  readonly chosen: Decision["chosen"];
+  readonly overrideReasons: readonly string[];
+  readonly evidenceAt: number | null;
+  readonly decidedAt: number;
+  /** Distinct acknowledgments. Seeing a recommendation is not a start. */
+  readonly acknowledgments: number;
+  /** Some acknowledgment reported the recommendation was acted on. Still not a start. */
+  readonly applied: boolean;
+  /** Only a launch event starts a worker. */
+  readonly started: boolean;
+  readonly startedAt: number | null;
+  /** Launch events beyond the first; never counted as starts. */
+  readonly extraLaunchAttempts: number;
+  readonly completedAt: number | null;
+  readonly outcome: Outcome | null;
+  readonly waitedMs: number | null;
+  readonly interventions: number | null;
+  readonly usage: UsageDelta | null;
+  readonly attribution: Attribution;
+}
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+function fold(events: readonly LedgerEvent[]): Map<string, Mutable<DecisionRecord>> {
+  const records = new Map<string, Mutable<DecisionRecord>>();
+  const ackSeen = new Set<string>();
+  for (const e of events) {
+    if (e.type === "decided") {
+      const d = e.decision;
+      records.set(d.decisionId, {
+        decisionId: d.decisionId,
+        mode: d.mode,
+        request: d.request,
+        alternatives: d.alternatives,
+        recommended: d.recommended,
+        chosen: d.chosen,
+        overrideReasons: d.overrideReasons,
+        evidenceAt: d.evidenceAt,
+        decidedAt: e.at,
+        acknowledgments: 0,
+        applied: false,
+        started: false,
+        startedAt: null,
+        extraLaunchAttempts: 0,
+        completedAt: null,
+        outcome: null,
+        waitedMs: null,
+        interventions: null,
+        usage: null,
+        attribution: "no-observation",
+      });
+      continue;
+    }
+    const rec = records.get(e.decisionId);
+    if (!rec) continue;
+    if (e.type === "acknowledged") {
+      const k = `${e.decisionId}\0${e.ackId}`;
+      if (!ackSeen.has(k)) {
+        ackSeen.add(k);
+        rec.acknowledgments += 1;
+      }
+      rec.applied ||= e.applied;
+    } else if (e.type === "launched") {
+      if (rec.started) rec.extraLaunchAttempts += 1;
+      else {
+        rec.started = true;
+        rec.startedAt = e.at;
+      }
+    } else {
+      rec.completedAt = e.at;
+      rec.outcome = e.completion.outcome;
+      rec.waitedMs = e.completion.waitedMs;
+      rec.interventions = e.completion.interventions;
+      rec.usage = e.completion.usage;
+    }
+  }
+  return records;
+}
+
+function withAttribution(
+  records: Map<string, Mutable<DecisionRecord>>,
+  asOf: number
+): DecisionRecord[] {
+  const list = [...records.values()];
+  const windowEnd = (r: DecisionRecord) => r.completedAt ?? asOf;
+  for (const r of list) {
+    if (r.usage === null) {
+      r.attribution = "no-observation";
+      continue;
+    }
+    const overlaps = list.some(
+      (o) =>
+        o !== r &&
+        o.started &&
+        r.started &&
+        o.chosen.provider === r.chosen.provider &&
+        (o.startedAt as number) < windowEnd(r) &&
+        (r.startedAt as number) < windowEnd(o)
+    );
+    r.attribution = overlaps ? "ambiguous-overlap" : "isolated-window-unverified";
+  }
+  return list;
+}
+
+function sameTarget(a: Decision["chosen"], b: Decision["chosen"]): boolean {
+  return a.provider === b.provider && a.model === b.model;
+}
+
+export class DispatchLedger {
+  constructor(
+    private readonly store: LedgerStore,
+    private readonly now: () => number
+  ) {}
+
+  /** Event time never runs backwards within a decision, even if the wall clock does. */
+  private stamp(decisionId: string): number {
+    const last = this.store
+      .all()
+      .filter((e) => (e.type === "decided" ? e.decision.decisionId : e.decisionId) === decisionId)
+      .reduce((m, e) => Math.max(m, e.at), 0);
+    return Math.max(this.now(), last);
+  }
+
+  private require(decisionId: string): void {
+    const known = this.store
+      .all()
+      .some((e) => e.type === "decided" && e.decision.decisionId === decisionId);
+    if (!known) throw new Error("unknown-decision");
+  }
+
+  /** Returns false when this decision id was already recorded (idempotent replay). */
+  recordDecision(input: DecisionInput): boolean {
+    const decision = decisionSchema.parse(input);
+    const at = this.now();
+    if (decision.evidenceAt !== null && decision.evidenceAt > at)
+      throw new Error("evidence-after-decision");
+    const departs =
+      decision.recommended !== null && !sameTarget(decision.recommended, decision.chosen);
+    if (departs && decision.overrideReasons.length === 0)
+      throw new Error("override-reason-required");
+    return this.store.append(`decided\0${decision.decisionId}`, { type: "decided", at, decision });
+  }
+
+  acknowledge(decisionId: string, ackId: string, applied: boolean): boolean {
+    const d = id.parse(decisionId);
+    const a = id.parse(ackId);
+    this.require(d);
+    return this.store.append(`ack\0${d}\0${a}`, {
+      type: "acknowledged",
+      at: this.stamp(d),
+      decisionId: d,
+      ackId: a,
+      applied,
+    });
+  }
+
+  /** True only for the first new launch event; later launches are stored but never counted as starts. */
+  recordLaunch(decisionId: string, launchId: string): boolean {
+    const d = id.parse(decisionId);
+    const l = id.parse(launchId);
+    this.require(d);
+    const alreadyStarted = fold(this.store.all()).get(d)?.started === true;
+    const stored = this.store.append(`launch\0${d}\0${l}`, {
+      type: "launched",
+      at: this.stamp(d),
+      decisionId: d,
+      launchId: l,
+    });
+    return stored && !alreadyStarted;
+  }
+
+  recordCompletion(decisionId: string, input: CompletionInput): boolean {
+    const d = id.parse(decisionId);
+    const completion = completionSchema.parse(input);
+    this.require(d);
+    const rec = fold(this.store.all()).get(d);
+    if (rec?.completedAt != null) {
+      const same = this.store
+        .all()
+        .some(
+          (e) =>
+            e.type === "completed" &&
+            e.decisionId === d &&
+            e.completion.completionId === completion.completionId
+        );
+      if (same) return false;
+      throw new Error("already-completed");
+    }
+    if (!rec?.started && (completion.outcome === "success" || completion.outcome === "failed"))
+      throw new Error("completion-without-launch");
+    return this.store.append(`complete\0${d}\0${completion.completionId}`, {
+      type: "completed",
+      at: this.stamp(d),
+      decisionId: d,
+      completion,
+    });
+  }
+
+  records(): DecisionRecord[] {
+    return withAttribution(fold(this.store.all()), this.now());
+  }
+}
+
+export interface LedgerOptions {
+  readonly enabled: boolean;
+  readonly store?: LedgerStore;
+  readonly now?: () => number;
+}
+
+/** Opt-in: returns null unless explicitly enabled, so callers write nothing by default. */
+export function createDispatchLedger(options: LedgerOptions): DispatchLedger | null {
+  if (!options.enabled) return null;
+  return new DispatchLedger(options.store ?? new MemoryLedgerStore(), options.now ?? Date.now);
+}
+
+export interface BaselineMetrics {
+  readonly decisions: number;
+  readonly acknowledged: number;
+  readonly applied: number;
+  /** Launch events only. Acknowledgments and applied recommendations are not starts. */
+  readonly starts: number;
+  /** Decisions that waited on capacity while a non-chosen alternative was recorded as fitting. */
+  readonly avoidableWaits: number;
+  readonly interventions: number;
+  readonly failedStarts: number;
+  /**
+   * Mean |observed - estimated| / estimated tokens over completed decisions with an estimate, a complete
+   * non-ambiguous usage observation. null (not 0) when there are no such samples.
+   */
+  readonly estimateError: { samples: number; meanAbsoluteRelativeError: number | null };
+}
+
+export function baselineMetrics(records: readonly DecisionRecord[]): BaselineMetrics {
+  let avoidableWaits = 0;
+  let interventions = 0;
+  let failedStarts = 0;
+  const errors: number[] = [];
+  for (const r of records) {
+    if (
+      (r.waitedMs ?? 0) > 0 &&
+      r.alternatives.some((a) => a.fit === "fits" && !sameTarget(a, r.chosen))
+    )
+      avoidableWaits += 1;
+    interventions += r.interventions ?? 0;
+    if (r.outcome === "failed-start") failedStarts += 1;
+    const estimate = r.request.estimate?.tokens;
+    if (
+      estimate !== undefined &&
+      r.usage !== null &&
+      r.usage.tokensComplete &&
+      r.attribution === "isolated-window-unverified"
+    )
+      errors.push(Math.abs(r.usage.tokens - estimate) / estimate);
+  }
+  return {
+    decisions: records.length,
+    acknowledged: records.filter((r) => r.acknowledgments > 0).length,
+    applied: records.filter((r) => r.applied).length,
+    starts: records.filter((r) => r.started).length,
+    avoidableWaits,
+    interventions,
+    failedStarts,
+    estimateError: {
+      samples: errors.length,
+      meanAbsoluteRelativeError: errors.length
+        ? errors.reduce((a, b) => a + b, 0) / errors.length
+        : null,
+    },
+  };
+}
