@@ -102,6 +102,43 @@ describe("McpServerStatus", () => {
     const { container } = renderCard(payload({ metrics: { restartCount24h: 2 } }));
     await waitFor(() => expect(container.textContent).toContain("Restarts (24h)"));
   });
+
+  test("without the tray log the Restarts row reads unknown, never 0, with the reason", async () => {
+    const reason = "the tray app has written no log on this machine";
+    const { container } = renderCard(
+      payload({
+        metrics: { restartCount24h: null },
+        restarts: { count24h: null, unknownReason: reason, loopBasis: "crashes", lastCrash: null },
+      })
+    );
+    await waitFor(() => expect(screen.getByText("Restarts (24h)")).toBeTruthy());
+
+    expect(screen.getByText("unknown").getAttribute("title")).toBe(reason);
+    expect(container.textContent).not.toContain("M3");
+  });
+
+  test("with the log the card shows the count, the last crash and the M3 banner naming crashes", async () => {
+    const at = new Date(Date.now() - 2 * 60_000).toISOString();
+    const { container } = renderCard(
+      payload({
+        metrics: { restartCount24h: 5 },
+        restarts: {
+          count24h: 5,
+          unknownReason: null,
+          loopBasis: "crashes",
+          lastCrash: { exitClass: "crash", cause: "unprompted", at },
+        },
+        anomalies: { m1HealthFailing: false, m2DeployFailed: false, m3RestartLoop: true },
+      })
+    );
+    await waitFor(() => expect(screen.getByText("Restarts (24h)")).toBeTruthy());
+
+    expect(container.textContent).toContain("Restarts (24h)5");
+    expect(screen.getByText("Last exit")).toBeTruthy();
+    expect(container.textContent).toContain("M3 — Restart loop: more than 3 crashes");
+    expect(container.textContent).not.toContain("CPU");
+    expect(container.textContent).not.toContain("Memory");
+  });
 });
 
 describe("McpServerStatus runtime rows (mt#5483)", () => {

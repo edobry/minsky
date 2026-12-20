@@ -11,6 +11,11 @@ import {
   describeUnreachable,
   type ServiceRuntimePayload,
 } from "../components/ServiceRuntimeRows";
+import {
+  RestartLoopBanner,
+  ServiceRestartRows,
+  type ServiceRestartPayload,
+} from "../components/ServiceRestartRows";
 
 // Mirrors ReviewerBotStatusPayload in src/cockpit/widgets/reviewer-bot-status.ts.
 // No server imports on the frontend (cockpit web is a separate module graph).
@@ -65,6 +70,8 @@ interface ReviewerBotStatusPayload {
   db: ReviewerDbStats | null;
   /** Runtime facts shared with the MCP card; absent from older servers. */
   runtime?: ServiceRuntimePayload | null;
+  /** Restart rows shared with the MCP card; absent from older servers. */
+  restarts?: ServiceRestartPayload | null;
   anomalies: {
     a1ServiceUnreachable: boolean;
     a2StaleInflight: boolean;
@@ -75,6 +82,7 @@ interface ReviewerBotStatusPayload {
     a7RestartOverdue?: boolean;
     a8SchemaNotCurrent?: boolean;
     a9WebhooksNotArriving?: boolean;
+    a10RestartLoop?: boolean;
   };
 }
 
@@ -152,7 +160,16 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
   const processProbe = payload.runtime?.reachability.process ?? health;
   // Answering, but behind its checkout or its schema: not "Healthy".
   const outOfDate = Boolean(anomalies.a7RestartOverdue || anomalies.a8SchemaNotCurrent);
-  const badgeLabel = !health.ok ? "Unreachable" : outOfDate ? "Out of date" : "Healthy";
+  // Answering between crashes is not "Healthy" either, and it is the more urgent of the two.
+  const restartLoop = Boolean(anomalies.a10RestartLoop);
+  const failing = !health.ok || restartLoop;
+  const badgeLabel = !health.ok
+    ? "Unreachable"
+    : restartLoop
+      ? "Restart loop"
+      : outOfDate
+        ? "Out of date"
+        : "Healthy";
 
   return (
     <>
@@ -161,14 +178,14 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         <span
           className={cn(
             "inline-block h-2 w-2 rounded-full",
-            !health.ok ? "bg-destructive" : outOfDate ? "bg-amber-500" : "bg-emerald-500"
+            failing ? "bg-destructive" : outOfDate ? "bg-amber-500" : "bg-emerald-500"
           )}
           aria-label={`Status: ${badgeLabel}`}
         />
         <span
           className={cn(
             "text-xs px-1.5 py-0.5 rounded",
-            !health.ok
+            failing
               ? "bg-destructive/10 text-destructive"
               : outOfDate
                 ? "bg-amber-500/10 text-amber-500"
@@ -228,6 +245,7 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         runtime={payload.runtime}
         codes={{ restartOverdue: "A7", schemaNotCurrent: "A8" }}
       />
+      <RestartLoopBanner active={anomalies.a10RestartLoop} code="A10" restarts={payload.restarts} />
       {anomalies.a9WebhooksNotArriving && db && (
         <AnomalyBanner
           message={`A9 — GitHub's webhooks may not be arriving: the reviewer answers and a review started ${formatTimestampAgo(db.lastReviewStartedAt ?? null)}, but ${
@@ -284,6 +302,7 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         </Row>
 
         <ServiceRuntimeRows runtime={payload.runtime} />
+        <ServiceRestartRows restarts={payload.restarts} />
 
         {/* Field 2: In-flight count (from /health) */}
         <Row label="In-flight reviews">

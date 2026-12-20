@@ -10,8 +10,10 @@
  *   - First-party `@minsky/domain/deployment` (the code behind the
  *     `mcp__minsky__deployment_status` / `deployment_logs` tools) → current
  *     commit, last-deploy time/outcome (M2), and recent error log lines.
- *   - The adapter's `getRestartCount()` (mt#2296), where the platform reports
- *     one → the Restarts row and anomaly M3 (restart loop).
+ *   - The shared restart reader (`service-restarts.ts`), over the adapter's
+ *     `getRestartCount()` → the Restarts row, the last-crash row and anomaly
+ *     M3 (restart loop). Railway reports deployment records; the local adapter
+ *     reads the tray supervisor's log. The reviewer card reads the same module.
  *
  *   - The shared runtime reader (`service-runtime.ts`, mt#5483) → the running
  *     commit, start time, behind-the-checkout state, schema state and public
@@ -41,6 +43,13 @@ import {
   type ServiceRuntimePayload,
 } from "./service-runtime";
 import {
+  createRestartDataReader,
+  isRestartLoop,
+  toRestartPayload,
+  type ServiceRestartData,
+  type ServiceRestartPayload,
+} from "./service-restarts";
+import {
   PROBE_HISTORY_WINDOW_MS,
   appendSample,
   consecutiveFailureMs,
@@ -67,16 +76,6 @@ const POLL_INTERVAL_MS = 30_000;
 
 /** How many recent error log lines to surface. */
 const RECENT_ERRORS_LIMIT = 5;
-
-/**
- * M3 (restart loop): restart count in the last 1 hour exceeding this fires the
- * anomaly. Source: mt#2075 design doc ("Restart count >3 in last hour").
- */
-const M3_RESTART_1H_THRESHOLD = 3;
-const M3_RESTART_WINDOW_HOURS = 1;
-
-/** Window (hours) for the displayed restart-count field. */
-const RESTART_DISPLAY_WINDOW_HOURS = 24;
 
 // ---------------------------------------------------------------------------
 // Payload shape (consumed by McpServerStatus.tsx)
@@ -109,6 +108,12 @@ export interface McpServerStatusPayload {
     restartCount24h: number | null;
   } | null;
   /**
+   * The restart row as every status card carries it: the count, "unknown"
+   * with its reason when the source could not answer, and the last exit when
+   * it was a crash. Null when the platform has no restart source.
+   */
+  restarts: ServiceRestartPayload | null;
+  /**
    * The declared deployment target the probe followed (mt#5480). `remedy` is
    * the sentence an anomaly shows for recovering the service on that platform.
    */
@@ -127,7 +132,10 @@ export interface McpServerStatusPayload {
     m1HealthFailing: boolean;
     /** M2 — latest deploy outcome is not SUCCESS. */
     m2DeployFailed: boolean;
-    /** M3 — restart count in the last 1h exceeds the threshold (crash loop). */
+    /**
+     * M3 — restart loop: more than 3 in the last hour. Counts crashes where
+     * the source tells them from intended restarts, every restart otherwise.
+     */
     m3RestartLoop: boolean;
     /** M5 — behind the checkout for longer than the declared restart bound. */
     m5RestartOverdue: boolean;
@@ -150,13 +158,10 @@ export interface DeploymentData {
 }
 
 /**
- * Raw metric bits the widget needs: restart counts for the display window (24h)
- * and the M3 anomaly window (1h). Produced by the metrics dep seam.
+ * What the metrics seam produces: restart counts for the display window (24h)
+ * and the M3 window (1h), plus what the source knows about crashes.
  */
-export interface MetricsData {
-  restartCount24h: number | null;
-  restartCount1h: number | null;
-}
+export type MetricsData = ServiceRestartData;
 
 /** Injectable IO seams — real implementations wired in the export below. */
 export interface McpServerStatusDeps {
@@ -236,11 +241,7 @@ export function createMcpServerStatusWidget(deps: McpServerStatusDeps): WidgetMo
           metrics = null;
         }
 
-        // M3 — crash loop: restart count in the last 1h exceeds the threshold.
-        const m3RestartLoop =
-          metrics !== null &&
-          metrics.restartCount1h !== null &&
-          metrics.restartCount1h > M3_RESTART_1H_THRESHOLD;
+        const m3RestartLoop = isRestartLoop(metrics);
 
         const payload: McpServerStatusPayload = {
           health: {
@@ -261,6 +262,7 @@ export function createMcpServerStatusWidget(deps: McpServerStatusDeps): WidgetMo
             : null,
           recentErrors: deployment?.recentErrors ?? [],
           metrics: metrics ? { restartCount24h: metrics.restartCount24h } : null,
+          restarts: toRestartPayload(metrics),
           target: { platform: target.platform, healthUrl: probeUrl, remedy: target.remedy },
           runtime,
           anomalies: {
@@ -291,8 +293,8 @@ export function createMcpServerStatusWidget(deps: McpServerStatusDeps): WidgetMo
 /**
  * Load the `minsky-mcp` deploy config from the same root the probe target was
  * resolved from (`findServiceProjectRoot`, which searches upward from cwd and
- * then the installation tree), so liveness, deploy state and restart counts all
- * describe one declaration (mt#5480).
+ * then the installation tree), so liveness and deploy state describe one
+ * declaration (mt#5480). The restart reader resolves the same root.
  */
 async function loadMcpConfig() {
   // Lazy: the cockpit should not pay the deployment-domain import cost at module load.
@@ -337,33 +339,11 @@ async function fetchMcpDeploymentData(): Promise<DeploymentData | null> {
   };
 }
 
-/**
- * Resolve the MCP service's restart counts via the first-party deployment
- * domain (mt#2296). Returns null when the deployment can't be resolved, or when
- * the resolved adapter doesn't report restarts (the method is optional on
- * `DeploymentPlatformAdapter` because availability is platform-dependent).
- */
-async function fetchMcpRestartData(): Promise<MetricsData | null> {
-  const { deployment, config } = await loadMcpConfig();
-  const adapter = deployment.resolveAdapter(config);
-
-  if (!adapter.getRestartCount) {
-    return null;
-  }
-
-  const [restarts24h, restarts1h] = await Promise.all([
-    adapter.getRestartCount(RESTART_DISPLAY_WINDOW_HOURS),
-    adapter.getRestartCount(M3_RESTART_WINDOW_HOURS),
-  ]);
-
-  return { restartCount24h: restarts24h.count, restartCount1h: restarts1h.count };
-}
-
 export const mcpServerStatusWidget: WidgetModule = createMcpServerStatusWidget({
   resolveTarget: () => resolveDeclaredTarget(MCP_SERVICE),
   probeHealth: probeHealthEndpoint,
   getDeploymentData: fetchMcpDeploymentData,
-  getMetricsData: fetchMcpRestartData,
+  getMetricsData: createRestartDataReader(MCP_SERVICE),
   checkStaleness: createCheckoutStalenessCheck(MCP_SERVICE),
   readHistory: readProbeHistory,
   writeHistory: writeProbeHistory,

@@ -54,6 +54,7 @@ export default defineDeployment({
     workingDirectory: ".",
     port: LOCAL_DAEMON_PORT,
     publicUrl: LOCAL_ORIGIN,
+    trayDaemon: "cockpit",
   },
   railway: {
     projectId: "62db6727-ed10-415e-afc5-7188c9983c81",

@@ -53,10 +53,20 @@ import type {
   DeploymentRecord,
   LogLine,
   LogType,
+  RestartCountResult,
   WaitForLatestOptions,
 } from "../types";
+import {
+  createTrayLogReader,
+  summarizeTrayRestarts,
+  unknownRestartCount,
+  type TrayLogRead,
+  type TrayLogReader,
+} from "./tray-restart-log";
 
 const HEALTH_TIMEOUT_MS = 10_000;
+/** The window a restart count covers when the caller names none. */
+const DEFAULT_RESTART_WINDOW_HOURS = 24;
 const DEFAULT_POLL_INTERVAL_SECONDS = 10;
 /**
  * What the last health read of a wait is given. A healthy local health endpoint
@@ -282,8 +292,46 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     private readonly fetchHealth: HealthFetcher = defaultFetchHealth,
     private readonly now: () => Date = () => new Date(),
     private readonly contains: CommitContainmentCheck = gitCommitContains,
-    private readonly host: LocalAdapterHost = defaultHost
+    private readonly host: LocalAdapterHost = defaultHost,
+    private readonly readTrayLog: TrayLogReader = createTrayLogReader()
   ) {}
+
+  /**
+   * Restarts of this service inside the trailing window, from the tray app's
+   * log. The count is null with a reason, never zero, when it cannot be
+   * established: the config names no tray daemon, the tray on this machine
+   * has written no log (a build without one), or the log cannot be read.
+   */
+  async getRestartCount(
+    windowHours: number = DEFAULT_RESTART_WINDOW_HOURS
+  ): Promise<RestartCountResult> {
+    const nowMs = this.now().getTime();
+    const daemon = this.config.local.trayDaemon;
+    if (daemon === undefined) {
+      return unknownRestartCount(
+        windowHours,
+        nowMs,
+        "the deploy config names no tray daemon (local.trayDaemon) for this service"
+      );
+    }
+    let read: TrayLogRead;
+    try {
+      read = await this.readTrayLog();
+    } catch (err) {
+      read = { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
+    }
+    if (read.state === "absent") {
+      return unknownRestartCount(
+        windowHours,
+        nowMs,
+        "the tray app has written no log on this machine: it is not installed, has not run, or is a build without one"
+      );
+    }
+    if (read.state === "unreadable") {
+      return unknownRestartCount(windowHours, nowMs, read.reason);
+    }
+    return summarizeTrayRestarts(read.text, daemon, windowHours, nowMs);
+  }
 
   async getLatestDeploymentStatus(): Promise<DeploymentRecord> {
     return (await this.observe()).record;

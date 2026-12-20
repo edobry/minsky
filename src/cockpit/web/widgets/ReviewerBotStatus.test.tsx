@@ -205,3 +205,60 @@ describe("ReviewerBotStatus reachability (mt#5483)", () => {
     expect(screen.queryByText("Public URL")).toBeNull();
   });
 });
+
+describe("ReviewerBotStatus restart rows", () => {
+  const NO_LOG = "the tray app has written no log on this machine";
+
+  test("without the tray log the row reads unknown, with the reason, and the card stays healthy", async () => {
+    const { container } = renderCard(
+      payload({
+        restarts: { count24h: null, unknownReason: NO_LOG, loopBasis: "crashes", lastCrash: null },
+      })
+    );
+    await waitFor(() => expect(screen.getByText("Restarts (24h)")).toBeTruthy());
+
+    expect(screen.getByText("unknown").getAttribute("title")).toBe(NO_LOG);
+    expect(screen.getByText("Healthy")).toBeTruthy();
+    expect(container.textContent).not.toContain("A10");
+  });
+
+  test("with the log the row shows the count and the last crash", async () => {
+    const at = new Date(Date.now() - 5 * 60_000).toISOString();
+    const { container } = renderCard(
+      payload({
+        restarts: {
+          count24h: 2,
+          unknownReason: null,
+          loopBasis: "crashes",
+          lastCrash: { exitClass: "crash", cause: "unprompted", at },
+        },
+      })
+    );
+    await waitFor(() => expect(screen.getByText("Restarts (24h)")).toBeTruthy());
+
+    expect(container.textContent).toContain("Restarts (24h)2");
+    expect(screen.getByText("Last exit")).toBeTruthy();
+    expect(screen.getByText(/^crash · /)).toBeTruthy();
+  });
+
+  test("a restart loop shows the A10 banner and the card is not Healthy", async () => {
+    renderCard(
+      payload({
+        restarts: { count24h: 5, unknownReason: null, loopBasis: "crashes", lastCrash: null },
+        anomalies: { ...QUIET_ANOMALIES, a10RestartLoop: true },
+      })
+    );
+    await waitFor(() => expect(screen.getByText(/A10/)).toBeTruthy());
+
+    expect(screen.getByText(/A10/).textContent).toContain("more than 3 crashes in the last hour");
+    expect(screen.getByText("Restart loop")).toBeTruthy();
+    expect(screen.queryByText("Healthy")).toBeNull();
+  });
+
+  test("a payload with no restart block (an older server) renders no restart row", async () => {
+    const { container } = renderCard(payload());
+    await waitFor(() => expect(screen.getByText("Health check")).toBeTruthy());
+
+    expect(container.textContent).not.toContain("Restarts");
+  });
+});

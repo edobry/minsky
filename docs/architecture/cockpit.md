@@ -291,7 +291,7 @@ Widget ID: `mcp-server-status`. Backend: `src/cockpit/widgets/mcp-server-status.
 
 The probe target comes from `services/minsky-mcp/deploy.config.ts` (`healthUrl`; the local daemon on `127.0.0.1:48765` since 2026-12-15), resolved through `src/cockpit/widgets/declared-target.ts`; if the config cannot be read it falls back to that loopback URL. The deploy and restart-count readers use the same config root. Switching the config's `PLATFORM` to `railway` switches the probe URL and remedy text with no cockpit code change (restart the cockpit process to pick it up).
 
-Rows: health check, then the shared runtime rows (see "Service runtime rows" below), uptime (24h), last downtime, recent errors, and Restarts (24h). Version and last deploy render only when they say something the runtime rows do not: version when the deploy record names a different commit from the one the process reports (or the process reports none), last deploy when the deploy record is not simply the running process's own start. Restarts renders only when the platform's adapter reports a count; there are no CPU or memory rows and no resource-limit anomaly. Anomalies: M1 health failing >60 s, M2 latest deploy not SUCCESS, M3 more than 3 restarts in the last hour, M5 restart overdue, M6 schema not current, M7 process up but public URL unreachable. M1's recovery text is the declared platform's remedy (local: the config's `local.startCommand`; Railway: "Check Railway logs.").
+Rows: health check, then the shared runtime rows (see "Service runtime rows" below), uptime (24h), last downtime, recent errors, and the shared restart rows (see "Service restart rows" below). Version and last deploy render only when they say something the runtime rows do not: version when the deploy record names a different commit from the one the process reports (or the process reports none), last deploy when the deploy record is not simply the running process's own start. There are no CPU or memory rows and no resource-limit anomaly. Anomalies: M1 health failing >60 s, M2 latest deploy not SUCCESS, M3 restart loop, M5 restart overdue, M6 schema not current, M7 process up but public URL unreachable. M1's recovery text is the declared platform's remedy (local: the config's `local.startCommand`; Railway: "Check Railway logs.").
 
 **Probe history** (`mcp-probe-history.json` in the cockpit state directory) records the URL its samples came from. A different probe URL, or a file written before the URL was recorded, starts an empty history, so a previous target's failures never count against the current target's uptime.
 
@@ -315,6 +315,26 @@ Anomalies from these rows, under each card's own code:
 - **Public URL unreachable** (M7, and A1's second wording): the process answers and the public URL does not. The banner says a restart will not help.
 
 The reviewer card adds A9, webhooks possibly not arriving. It is a heuristic: the most recently started review of the last 24 hours began more than ten minutes after the newest webhook on record, or a review is on record and no webhook is. A webhook starts its review at once, so such a review was probably started by the sweeper while deliveries were not landing; a review held in the queue for that long after its own webhook reads the same. The card says "may not be arriving" and sends the operator to the GitHub App's recent deliveries to confirm. The start time is the `review_timing` row's write time less its wall-clock duration, so a long review is not counted against the webhook that started it. A9 is raised only while the service is reachable and the queries behind it succeeded.
+
+### Service restart rows
+
+Both service cards also carry one restart row set, built by `src/cockpit/widgets/service-restarts.ts` and drawn by `src/cockpit/web/components/ServiceRestartRows.tsx`. The payload carries it as `restarts`. The count comes from the deployment adapter's optional `getRestartCount`, so the card does not know what supervises the service: Railway reports deployment records, and a local target reads the tray app's log (`~/.local/state/minsky/logs/tray.log`, described in `cockpit-tray/README.md` under "Tray log") for the daemon named by the config's `local.trayDaemon`.
+
+| Row            | Shows                                                                           | Notes                                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Restarts (24h) | The count, zero included; or "unknown" with the reason on hover                 | "unknown" when the source exists and could not answer. No row at all when the platform's adapter has no restart source                              |
+| Last exit      | The class and time of the most recent recorded exit, when that exit was a crash | Shown for any exit of class `crash`, whatever caused it (the cause is on hover). Absent after any other class of exit, or when no exit is on record |
+
+For a local target, a restart is an exit the tray recorded and then followed with a recorded spawn of the same daemon (a crash, a tray-menu Restart, a restart onto new code, a watchdog restart), or a daemon the tray did not spawn coming back as a new process. An exit with no spawn after it is not a restart: the tray quitting, a tray-menu Stop, a spawn that found the service already running, and a daemon the tray failed to bring back. A crash is counted as a crash whether or not a spawn followed.
+
+**Restart loop** (M3 / A10): more than 3 in the last hour. Where the source tells a crash from an intended restart (the tray log does), only crashes with no tray-menu action behind them count, so restarting a daemon from the tray menu, or a daemon exiting cleanly onto new code, never raises it. Where the source cannot tell them apart (Railway), every restart counts. An unknown count never raises it. The reviewer card's badge reads "Restart loop" while A10 is active.
+
+What the count cannot show:
+
+- The row reads "unknown", never 0, until the installed tray app is a build that writes the log. The tray binary is not rebuilt automatically; see `cockpit-tray/README.md`.
+- Nothing is recorded while the tray is not running, and the log keeps a bounded amount of history (two files of 5 MiB), so on a long-running, chatty tray the 24-hour count can cover less than 24 hours.
+- A daemon ended from outside the tray (`kill`, `minsky cockpit restart`) is recorded as a crash, because the tray sees only a child that died. Four of those in an hour raise the restart-loop anomaly.
+- A daemon the tray fails to respawn shows as unreachable through the health probe, not through this count.
 
 ### Reviewer Bot Status widget
 
