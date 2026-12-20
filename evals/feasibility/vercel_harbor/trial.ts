@@ -11,7 +11,7 @@
  * The scripted edit never reads the task; it is graded expecting reward 0 and is never labelled a solve.
  */
 import { HarnessAgent } from "@ai-sdk/harness/agent";
-import { DockerTaskSandbox, IN_HOME } from "./docker-sandbox.ts";
+import { DockerTaskSandbox, IN_HOME, type Compat } from "./docker-sandbox.ts";
 import { grade, type HarborTask } from "./harbor-task.ts";
 import { EDIT_MARKER, taskScript, type Provider } from "./providers.ts";
 import { VARIANT_HARNESS, variantDir, type Variant } from "./stage.ts";
@@ -37,7 +37,7 @@ async function editTarget(sb: DockerTaskSandbox, workdir: string) {
   return { relPath: rel, absPath: `${workdir}/${rel}`, oldLine, newLine: `${oldLine} ${EDIT_MARKER}` };
 }
 
-export async function taskTrial(p: Provider, variant: Variant, task: HarborTask, lease: Lease, secret: string) {
+export async function taskTrial(p: Provider, variant: Variant, task: HarborTask, lease: Lease, secret: string, gradeCompat?: Compat) {
   if (VARIANT_HARNESS[variant] !== p.id) throw new Error(`variant ${variant} is not a ${p.id} build`);
   const t: Record<string, number> = {};
   const t0 = performance.now();
@@ -137,7 +137,7 @@ export async function taskTrial(p: Provider, variant: Variant, task: HarborTask,
 
     if (patch) {
       s = performance.now();
-      out.grade = await grade(task, patch, { inContainerDir: INCONTAINER, ...lease });
+      out.grade = await grade(task, patch, { inContainerDir: INCONTAINER, ...lease, compat: gradeCompat });
       lap("grade_ms", s);
     }
   } finally {

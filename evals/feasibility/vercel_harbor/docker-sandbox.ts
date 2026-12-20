@@ -83,7 +83,10 @@ export type DockerSandboxOptions = {
   /** False: do not put the offline npm shim on PATH (the image's own npm, if any, then runs). */
   offlineNpm?: boolean;
   name?: string;
+  /** Per-task onboarding workaround (counted as setup by the caller): extra read-only mounts and env. */
+  compat?: Compat;
 };
+export type Compat = { mounts: { host: string; container: string }[]; env: Record<string, string> };
 
 export class DockerTaskSandbox implements HarnessV2NetworkSandboxSession {
   readonly id: string;
@@ -117,9 +120,11 @@ export class DockerTaskSandbox implements HarnessV2NetworkSandboxSession {
       "--memory", `${o.memoryMb}m`, "--pids-limit", "1024", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
       ...Object.entries(o.stage).flatMap(([h, dir]) => ["--mount", `type=bind,source=${dir},target=${IN_STAGE}/${h},readonly`]),
       "--mount", `type=bind,source=${o.inContainerDir},target=${IN_BIN},readonly`,
+      ...(o.compat?.mounts ?? []).flatMap((m) => ["--mount", `type=bind,source=${m.host},target=${m.container},readonly`]),
       ...labels, "--workdir", o.workdir, "--entrypoint", "sleep", o.image, "infinity",
     ], { timeoutMs: 180_000 });
     const sb = new DockerTaskSandbox(o, name);
+    if (o.compat) sb.extraEnv = { ...o.compat.env };
     try {
       const mk = docker(["exec", name, "mkdir", "-p", IN_HOME, IN_PIDS, `${IN_HOME}/tmp`], { check: false });
       if (mk.rc !== 0) throw new Error(`mkdir in container: ${mk.stderr}`);

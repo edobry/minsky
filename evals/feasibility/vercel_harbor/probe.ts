@@ -274,6 +274,59 @@ if (sections.has("harbor-exec")) {
   }
 }
 
+// 8. Opt-in per-task onboarding workaround (never applied to the frozen sections above). Enabled only by
+//    --compat-task <name substring> --compat-mount <host>:<container> [--compat-env K=V ...]. Everything it
+//    needs is counted as onboarding cost for that task, separately from the generic adapter work.
+const compatTask = flag("--compat-task")[0];
+if (compatTask) {
+  const t = tasks.find((x) => x.name.includes(compatTask));
+  if (!t) throw new Error(`--compat-task ${compatTask} matches no --task`);
+  const mounts = flag("--compat-mount").map((m) => {
+    const [host, container] = m.split(":");
+    if (!host || !container || !existsSync(host)) throw new Error(`bad --compat-mount ${m}`);
+    return { host: resolve(host), container };
+  });
+  const env = Object.fromEntries(flag("--compat-env").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
+  const compat = { mounts, env };
+  const sha = (f: string) => new Bun.CryptoHasher("sha256").update(readFileSync(f)).digest("hex").slice(0, 16);
+  const rec: Record<string, any> = {
+    task: t.name,
+    cost: {
+      read_only_mounts: mounts.map((m) => ({ file: m.host.split("/evals/")[1] ?? m.host.split("/").pop(), container: m.container, sha256_16: sha(m.host) })),
+      env_entries: Object.keys(env),
+      image_modifications: 0,
+      task_or_benchmark_code_changes: 0,
+    },
+  };
+  log(`onboarding compat for ${t.name}`);
+  rec.runner_commands = await once(`compat-survey:${t.name}`, () => withSandbox(t, {}, async (sb) => {
+    const f = join(t.dir, "tests", "run_script.sh");
+    const words = existsSync(f) ? [...new Set(readFileSync(f, "utf8").split("\n").map((l) => l.trim().split(/\s+/)[0] ?? "").filter((w) => /^[a-z][a-z0-9_-]{1,30}$/.test(w)))] : [];
+    const res: { cmd: string; crashed_under_emulation: boolean }[] = [];
+    for (const c of words) {
+      const r = await sb.run({ command: `command -v ${c} >/dev/null 2>&1 || exit 77; timeout 30 ${c} --version 2>&1 | tail -3` });
+      if (r.exitCode !== 77) res.push({ cmd: c, crashed_under_emulation: /qemu: uncaught target signal|Segmentation fault/.test(r.stdout + r.stderr) });
+    }
+    return res;
+  }, { compat }));
+  const s0 = performance.now();
+  rec.gold = await once(`compat-gold:${t.name}`, () => grade(t, goldPatch(t), { inContainerDir: INCONTAINER, ...lease, compat }));
+  rec.empty = await once(`compat-empty:${t.name}`, () => grade(t, "", { inContainerDir: INCONTAINER, ...lease, compat }));
+  rec.trials = [];
+  for (const pid of ["claude-code", "codex"] as ProviderId[]) {
+    const v = (summary.trials ?? []).find((x: any) => x.provider === pid && x.task === t.name && x.outcome === "completed")?.variant;
+    if (!v) continue;
+    const r: any = await once(`compat-trial:${t.name}:${pid}:${v}`, () => taskTrial(PROVIDERS[pid], v, t, lease, SECRET, compat));
+    rec.trials.push({ provider: pid, variant: v, outcome: r.outcome, patch_is_scripted_edit: r.patch_is_scripted_edit, grade: r.grade });
+    expect(`compat ${t.name} ${pid}: scripted edit is not a solve (reward 0)`, r.grade?.reward === 0, r.grade);
+  }
+  rec.cost.wall_ms_controls_and_regrades = Math.round(performance.now() - s0);
+  summary.onboarding_workarounds = [rec];
+  expect(`compat ${t.name}: runner commands no longer crash`, rec.runner_commands.every((c: any) => !c.crashed_under_emulation), rec.runner_commands);
+  expect(`compat ${t.name}: gold grades 1`, rec.gold.reward === 1, rec.gold);
+  expect(`compat ${t.name}: empty grades 0 (no false pass)`, rec.empty.reward === 0, rec.empty);
+}
+
 expect("no probe containers left", leftovers().length === 0, leftovers());
 summary.reused_checkpoints = reused.length;
 summary.assertions = { passed: assertions.filter((a) => a.ok).length, failed: assertions.filter((a) => !a.ok) };

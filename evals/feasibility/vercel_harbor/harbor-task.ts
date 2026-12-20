@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DockerTaskSandbox, docker } from "./docker-sandbox.ts";
+import { DockerTaskSandbox, docker, type Compat } from "./docker-sandbox.ts";
 
 export type HarborTask = {
   dir: string;
@@ -64,11 +64,11 @@ export type GradeResult = { applied: boolean; rc: number; reward: number | null;
  * The grader container has no network: the measured verifiers here start their own local services
  * (NodeBB: redis) and need none, which is recorded rather than assumed (a failure would show in `note`).
  */
-export async function grade(task: HarborTask, patch: string, o: { inContainerDir: string; reservation?: string; reservationLabel?: string; memoryMb: number }): Promise<GradeResult> {
+export async function grade(task: HarborTask, patch: string, o: { inContainerDir: string; reservation?: string; reservationLabel?: string; memoryMb: number; compat?: Compat }): Promise<GradeResult> {
   const t0 = performance.now();
   const sb = await DockerTaskSandbox.create({
     image: task.image, workdir: task.workdir, upstreamPort: 9, stage: {}, inContainerDir: o.inContainerDir,
-    memoryMb: o.memoryMb, reservation: o.reservation, reservationLabel: o.reservationLabel, relay: false, proxyEnv: false,
+    memoryMb: o.memoryMb, reservation: o.reservation, reservationLabel: o.reservationLabel, relay: false, proxyEnv: false, compat: o.compat,
   });
   try {
     let applied = true;
