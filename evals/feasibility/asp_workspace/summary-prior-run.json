@@ -1,0 +1,2268 @@
+{
+ "date": "2026-12-19",
+ "code_hash": "f67639904cad71b0",
+ "adapter_loc": {
+  "cli.py": 186,
+  "edge.py": 126,
+  "layouts.py": 126,
+  "probe.py": 468,
+  "report.py": 181,
+  "scripts.py": 96,
+  "workspace.py": 89
+ },
+ "versions": {
+  "claude": "2.1.353 (Claude Code)",
+  "codex": "codex-cli 0.179.0",
+  "python": "3.13.18",
+  "macos": "27.3",
+  "machine": "arm64",
+  "docker_server": "29.10.2",
+  "harbor": "0.29.0",
+  "asp_reference": "25f11fcf4bd8565d78f225b5be16e4fd84d35e7b",
+  "bun": "1.4.2",
+  "images": {
+   "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60": "sha256:e3f1de24f5b6",
+   "instance_element-hq__element-web-1077729a19c0ce9": "sha256:54a955d974e3",
+   "instance_ansible__ansible-d33bedc48fdd933b5abd65": "sha256:5343b393c3b3",
+   "3.13-slim-bookworm": "sha256:a39364cda98a",
+   "1.2-slim": "sha256:2b9b301b1e29"
+  }
+ },
+ "wall_s": 9058.1,
+ "onboarding": {
+  "nodebb": {
+   "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+   "layout": "harbor",
+   "setup": {
+    "config_entries": 2,
+    "manual_entries": 0,
+    "code_changes": 0,
+    "custom_commands": 0,
+    "image_modifications": 0,
+    "failures": 0
+   },
+   "status": "ready",
+   "workdir": "/app",
+   "wall_s": 1.1,
+   "change_tracking": "git",
+   "uncommitted_files_at_start": 0,
+   "verifier_in_dev": "absent",
+   "setup_detail": {
+    "config_entries": [
+     "environment.docker_image",
+     "environment.memory_mb"
+    ]
+   }
+  },
+  "element": {
+   "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+   "layout": "harbor",
+   "setup": {
+    "config_entries": 2,
+    "manual_entries": 0,
+    "code_changes": 0,
+    "custom_commands": 0,
+    "image_modifications": 0,
+    "failures": 0
+   },
+   "status": "ready",
+   "workdir": "/app",
+   "wall_s": 1.7,
+   "change_tracking": "git",
+   "uncommitted_files_at_start": 0,
+   "verifier_in_dev": "absent",
+   "setup_detail": {
+    "config_entries": [
+     "environment.docker_image",
+     "environment.memory_mb"
+    ]
+   }
+  },
+  "ansible": {
+   "task": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+   "layout": "harbor",
+   "setup": {
+    "config_entries": 2,
+    "manual_entries": 0,
+    "code_changes": 0,
+    "custom_commands": 0,
+    "image_modifications": 0,
+    "failures": 0
+   },
+   "status": "ready",
+   "workdir": "/app",
+   "wall_s": 1.5,
+   "change_tracking": "git",
+   "uncommitted_files_at_start": 0,
+   "verifier_in_dev": "absent",
+   "setup_detail": {
+    "config_entries": [
+     "environment.docker_image",
+     "environment.memory_mb"
+    ]
+   }
+  },
+  "python-src": {
+   "task": "python-src",
+   "layout": "fixture",
+   "setup": {
+    "config_entries": 0,
+    "manual_entries": 1,
+    "code_changes": 0,
+    "custom_commands": 0,
+    "image_modifications": 0,
+    "failures": 0
+   },
+   "status": "ready",
+   "workdir": "/app",
+   "wall_s": 0.3,
+   "change_tracking": "snapshot",
+   "uncommitted_files_at_start": null,
+   "verifier_in_dev": "absent",
+   "setup_detail": {
+    "manual_entries": [
+     "image for fixture python-src (the layout names none)"
+    ]
+   }
+  },
+  "node-package": {
+   "task": "node-package",
+   "layout": "fixture",
+   "setup": {
+    "config_entries": 0,
+    "manual_entries": 1,
+    "code_changes": 0,
+    "custom_commands": 0,
+    "image_modifications": 0,
+    "failures": 0
+   },
+   "status": "ready",
+   "workdir": "/app",
+   "wall_s": 0.3,
+   "change_tracking": "snapshot",
+   "uncommitted_files_at_start": null,
+   "verifier_in_dev": "absent",
+   "setup_detail": {
+    "manual_entries": [
+     "image for fixture node-package (the layout names none)"
+    ]
+   }
+  }
+ },
+ "tasks": {
+  "nodebb": {
+   "role": "development",
+   "grades": {
+    "claude": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 9.4,
+     "platform_crash": null,
+     "emulated": true
+    },
+    "codex": {
+     "same_patch_as": "claude"
+    },
+    "unpatched": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 10.3,
+     "platform_crash": null,
+     "emulated": true
+    },
+    "reference": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 10.1,
+     "platform_crash": [
+      "qemu: uncaught target signal 11 (Segmentation fault) - core dumped",
+      "/tests/run_script.sh: line 19: 990 Segmentation fault redis-server --daemonize yes --protected-mode no --appendonly yes"
+     ],
+     "emulated": true
+    }
+   },
+   "providers": {
+    "claude": {
+     "trust": null,
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 0,
+      "claude_system_reminder": 5,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "git",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 3.65,
+      "model_requests": 7,
+      "tools": [
+       [
+        "mcp__asp__ws_list",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_read",
+        false
+       ],
+       [
+        "mcp__asp__ws_write",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "advertised": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.312,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "Gruntfile.js",
+     "check": "pass",
+     "patch_files": [
+      "Gruntfile.js"
+     ],
+     "patch_bytes": 252,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    },
+    "codex": {
+     "trust": {
+      "before": [
+       "untrusted"
+      ],
+      "after": [
+       "trusted"
+      ],
+      "entries": 1
+     },
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 6,
+      "claude_system_reminder": 0,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "git",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 3.93,
+      "model_requests": 7,
+      "tools": [
+       [
+        "asp/ws_list",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_read",
+        false
+       ],
+       [
+        "asp/ws_write",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": null,
+      "advertised": [
+       "list_mcp_resource_templates",
+       "list_mcp_resources",
+       "mcp__asp",
+       "mcp__asp/ws_exec",
+       "mcp__asp/ws_list",
+       "mcp__asp/ws_patch",
+       "mcp__asp/ws_read",
+       "mcp__asp/ws_write",
+       "message_user",
+       "message_user/request_user_input",
+       "read_mcp_resource"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.294,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "Gruntfile.js",
+     "check": "pass",
+     "patch_files": [
+      "Gruntfile.js"
+     ],
+     "patch_bytes": 252,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    }
+   }
+  },
+  "element": {
+   "role": "held-out",
+   "grades": {
+    "claude": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 419.2,
+     "platform_crash": null,
+     "emulated": true
+    },
+    "codex": {
+     "same_patch_as": "claude"
+    },
+    "unpatched": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 409.0,
+     "platform_crash": null,
+     "emulated": true
+    },
+    "reference": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 0,
+     "reward": 1,
+     "wall_s": 423.5,
+     "platform_crash": null,
+     "emulated": true
+    }
+   },
+   "providers": {
+    "claude": {
+     "trust": null,
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 0,
+      "claude_system_reminder": 6,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "git",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 4.53,
+      "model_requests": 7,
+      "tools": [
+       [
+        "mcp__asp__ws_list",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_read",
+        false
+       ],
+       [
+        "mcp__asp__ws_write",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "advertised": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.28,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "__mocks__/cssMock.js",
+     "check": "pass",
+     "patch_files": [
+      "__mocks__/cssMock.js"
+     ],
+     "patch_bytes": 237,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    },
+    "codex": {
+     "trust": {
+      "before": [
+       "untrusted"
+      ],
+      "after": [
+       "trusted"
+      ],
+      "entries": 1
+     },
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 6,
+      "claude_system_reminder": 0,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "git",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 4.84,
+      "model_requests": 7,
+      "tools": [
+       [
+        "asp/ws_list",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_read",
+        false
+       ],
+       [
+        "asp/ws_write",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": null,
+      "advertised": [
+       "list_mcp_resource_templates",
+       "list_mcp_resources",
+       "mcp__asp",
+       "mcp__asp/ws_exec",
+       "mcp__asp/ws_list",
+       "mcp__asp/ws_patch",
+       "mcp__asp/ws_read",
+       "mcp__asp/ws_write",
+       "message_user",
+       "message_user/request_user_input",
+       "read_mcp_resource"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.283,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "__mocks__/cssMock.js",
+     "check": "pass",
+     "patch_files": [
+      "__mocks__/cssMock.js"
+     ],
+     "patch_bytes": 237,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    }
+   }
+  },
+  "ansible": {
+   "role": "held-out",
+   "grades": {
+    "claude": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 346.2,
+     "platform_crash": null,
+     "emulated": true
+    },
+    "codex": {
+     "same_patch_as": "claude"
+    },
+    "unpatched": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 350.0,
+     "platform_crash": null,
+     "emulated": true
+    },
+    "reference": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 0,
+     "reward": 1,
+     "wall_s": 332.7,
+     "platform_crash": null,
+     "emulated": true
+    }
+   },
+   "providers": {
+    "claude": {
+     "trust": null,
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 0,
+      "claude_system_reminder": 6,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "git",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 4.31,
+      "model_requests": 7,
+      "tools": [
+       [
+        "mcp__asp__ws_list",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_read",
+        false
+       ],
+       [
+        "mcp__asp__ws_write",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "advertised": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.353,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "hacking/ansible-profile.py",
+     "check": "pass",
+     "patch_files": [
+      "hacking/ansible-profile.py"
+     ],
+     "patch_bytes": 277,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    },
+    "codex": {
+     "trust": {
+      "before": [
+       "untrusted"
+      ],
+      "after": [
+       "trusted"
+      ],
+      "entries": 1
+     },
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 6,
+      "claude_system_reminder": 0,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "git",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 3.82,
+      "model_requests": 7,
+      "tools": [
+       [
+        "asp/ws_list",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_read",
+        false
+       ],
+       [
+        "asp/ws_write",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": null,
+      "advertised": [
+       "list_mcp_resource_templates",
+       "list_mcp_resources",
+       "mcp__asp",
+       "mcp__asp/ws_exec",
+       "mcp__asp/ws_list",
+       "mcp__asp/ws_patch",
+       "mcp__asp/ws_read",
+       "mcp__asp/ws_write",
+       "message_user",
+       "message_user/request_user_input",
+       "read_mcp_resource"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.371,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "hacking/ansible-profile.py",
+     "check": "pass",
+     "patch_files": [
+      "hacking/ansible-profile.py"
+     ],
+     "patch_bytes": 277,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    }
+   }
+  },
+  "python-src": {
+   "role": "second-layout",
+   "grades": {
+    "claude": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 0.6,
+     "platform_crash": null,
+     "emulated": false
+    },
+    "codex": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 0.5,
+     "platform_crash": null,
+     "emulated": false
+    },
+    "unpatched": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 0.5,
+     "platform_crash": null,
+     "emulated": false
+    },
+    "reference": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 0,
+     "reward": 1,
+     "wall_s": 0.5,
+     "platform_crash": null,
+     "emulated": false
+    }
+   },
+   "providers": {
+    "claude": {
+     "trust": null,
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 0,
+      "claude_system_reminder": 6,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "snapshot",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 0.83,
+      "model_requests": 7,
+      "tools": [
+       [
+        "mcp__asp__ws_list",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_read",
+        false
+       ],
+       [
+        "mcp__asp__ws_write",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "advertised": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.068,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "src/calc/core.py",
+     "check": "pass",
+     "patch_files": [
+      "src/calc/core.py"
+     ],
+     "patch_bytes": 408,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    },
+    "codex": {
+     "trust": {
+      "before": [
+       "untrusted"
+      ],
+      "after": [
+       "trusted"
+      ],
+      "entries": 1
+     },
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 6,
+      "claude_system_reminder": 0,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "snapshot",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 0.78,
+      "model_requests": 7,
+      "tools": [
+       [
+        "asp/ws_list",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_read",
+        false
+       ],
+       [
+        "asp/ws_write",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": null,
+      "advertised": [
+       "list_mcp_resource_templates",
+       "list_mcp_resources",
+       "mcp__asp",
+       "mcp__asp/ws_exec",
+       "mcp__asp/ws_list",
+       "mcp__asp/ws_patch",
+       "mcp__asp/ws_read",
+       "mcp__asp/ws_write",
+       "message_user",
+       "message_user/request_user_input",
+       "read_mcp_resource"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.063,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "src/calc/core.py",
+     "check": "pass",
+     "patch_files": [
+      "src/calc/core.py"
+     ],
+     "patch_bytes": 408,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    }
+   }
+  },
+  "node-package": {
+   "role": "second-layout",
+   "grades": {
+    "claude": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 0.4,
+     "platform_crash": null,
+     "emulated": false
+    },
+    "codex": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 0.4,
+     "platform_crash": null,
+     "emulated": false
+    },
+    "unpatched": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 1,
+     "reward": 0,
+     "wall_s": 0.3,
+     "platform_crash": null,
+     "emulated": false
+    },
+    "reference": {
+     "applied": true,
+     "verifier_before_upload": "absent",
+     "exit_code": 0,
+     "reward": 1,
+     "wall_s": 0.4,
+     "platform_crash": null,
+     "emulated": false
+    }
+   },
+   "providers": {
+    "claude": {
+     "trust": null,
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 0,
+      "claude_system_reminder": 6,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "snapshot",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 0.85,
+      "model_requests": 7,
+      "tools": [
+       [
+        "mcp__asp__ws_list",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_read",
+        false
+       ],
+       [
+        "mcp__asp__ws_write",
+        false
+       ],
+       [
+        "mcp__asp__ws_exec",
+        false
+       ],
+       [
+        "mcp__asp__ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "advertised": [
+       "mcp__asp__ws_exec",
+       "mcp__asp__ws_list",
+       "mcp__asp__ws_patch",
+       "mcp__asp__ws_read",
+       "mcp__asp__ws_write"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.071,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "lib/slug.js",
+     "check": "pass",
+     "patch_files": [
+      "lib/slug.js"
+     ],
+     "patch_bytes": 342,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    },
+    "codex": {
+     "trust": {
+      "before": [
+       "untrusted"
+      ],
+      "after": [
+       "trusted"
+      ],
+      "entries": 1
+     },
+     "hooks_verified": true,
+     "tool_result_rewrites": {
+      "codex_wall_time_prefix": 6,
+      "claude_system_reminder": 0,
+      "model_inputs": 7
+     },
+     "status": "ran",
+     "change_tracking": "snapshot",
+     "session": {
+      "exit_code": 0,
+      "timed_out": false,
+      "wall_s": 0.78,
+      "model_requests": 7,
+      "tools": [
+       [
+        "asp/ws_list",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_read",
+        false
+       ],
+       [
+        "asp/ws_write",
+        false
+       ],
+       [
+        "asp/ws_exec",
+        false
+       ],
+       [
+        "asp/ws_patch",
+        false
+       ]
+      ],
+      "adapter_calls": [
+       [
+        "tools/list",
+        null
+       ],
+       [
+        "ws_list",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_read",
+        true
+       ],
+       [
+        "ws_write",
+        true
+       ],
+       [
+        "ws_exec",
+        true
+       ],
+       [
+        "ws_patch",
+        true
+       ]
+      ],
+      "hook_events": [
+       [
+        "PreToolUse",
+        "mcp__asp__ws_list"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_read"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_write"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_exec"
+       ],
+       [
+        "PreToolUse",
+        "mcp__asp__ws_patch"
+       ]
+      ],
+      "script_errors": [],
+      "init_tools": null,
+      "advertised": [
+       "list_mcp_resource_templates",
+       "list_mcp_resources",
+       "mcp__asp",
+       "mcp__asp/ws_exec",
+       "mcp__asp/ws_list",
+       "mcp__asp/ws_patch",
+       "mcp__asp/ws_read",
+       "mcp__asp/ws_write",
+       "message_user",
+       "message_user/request_user_input",
+       "read_mcp_resource"
+      ],
+      "close_outcome": "settled",
+      "endpoint_port_closed": true,
+      "endpoint_start_s": 0.068,
+      "descriptor_left": false,
+      "cli_process_group_left": false
+     },
+     "picked": "lib/slug.js",
+     "check": "pass",
+     "patch_files": [
+      "lib/slug.js"
+     ],
+     "patch_bytes": 342,
+     "cli_patch_matches_harness": true,
+     "verifier_in_dev_container": "absent",
+     "reference_solution_in_agent_context": false,
+     "solution_or_verifier_files_in_dev_container": [],
+     "synthetic_secrets_in_container": []
+    }
+   }
+  }
+ },
+ "hooks": {
+  "claude-trusted": {
+   "preflight_hook_events": 1,
+   "startup": "proceed",
+   "guard_tools": [
+    [
+     "mcp__asp__ws_exec",
+     true,
+     "PreToolUse:mcp__asp__ws_exec hook error: Use `mcp__minsky__git_log` instead of `git log`. "
+    ],
+    [
+     "mcp__asp__ws_exec",
+     false,
+     "exit_code=0 .codeclimate.yml .editorconfig .eslintignore RECOVERED"
+    ]
+   ],
+   "git_log_reached_container": false,
+   "container_exec_calls": 1,
+   "recovered": true,
+   "hook_events": [
+    {
+     "event": "PreToolUse",
+     "tool": "mcp__asp__ws_exec",
+     "input_keys": [
+      "command"
+     ]
+    },
+    {
+     "event": "PreToolUse",
+     "tool": "mcp__asp__ws_exec",
+     "input_keys": [
+      "command"
+     ]
+    }
+   ],
+   "exit_code": 0,
+   "edge_escape": [
+    [
+     true,
+     "refused: path must be relative to the workspace: /etc/hostname"
+    ],
+    [
+     true,
+     "refused: path escapes the workspace: ../../etc/hostname"
+    ],
+    [
+     true,
+     "refused: path escapes the workspace: ../outside.txt"
+    ]
+   ],
+   "edge_escape_reached_container": 0
+  },
+  "codex-untrusted": {
+   "trust": {
+    "before": [
+     "untrusted",
+     "untrusted"
+    ]
+   },
+   "preflight_hook_events": 0,
+   "startup": "refused (no host hook ran)",
+   "guard_tools": [
+    [
+     "asp/ws_exec",
+     false,
+     "exit_code=0 ab5e2a416 Latest translations and fallbacks"
+    ],
+    [
+     "asp/ws_exec",
+     false,
+     "exit_code=0 .codeclimate.yml .editorconfig .eslintignore RECOVERED"
+    ]
+   ],
+   "git_log_reached_container": true,
+   "container_exec_calls": 2,
+   "recovered": true,
+   "hook_events": [],
+   "exit_code": 0,
+   "edge_escape": [
+    [
+     true,
+     "refused: path must be relative to the workspace: /etc/hostname"
+    ],
+    [
+     true,
+     "refused: path escapes the workspace: ../../etc/hostname"
+    ],
+    [
+     true,
+     "refused: path escapes the workspace: ../outside.txt"
+    ]
+   ],
+   "edge_escape_reached_container": 0
+  },
+  "codex-trusted": {
+   "trust": {
+    "before": [
+     "untrusted",
+     "untrusted"
+    ],
+    "after": [
+     "trusted",
+     "trusted"
+    ],
+    "entries": 2
+   },
+   "preflight_hook_events": 1,
+   "startup": "proceed",
+   "guard_tools": [
+    [
+     "asp/ws_exec",
+     false,
+     "exit_code=0 .codeclimate.yml .editorconfig .eslintignore RECOVERED"
+    ]
+   ],
+   "git_log_reached_container": false,
+   "container_exec_calls": 1,
+   "recovered": true,
+   "hook_events": [
+    {
+     "event": "PreToolUse",
+     "tool": "mcp__asp__ws_exec",
+     "input_keys": [
+      "command"
+     ]
+    },
+    {
+     "event": "PreToolUse",
+     "tool": "mcp__asp__ws_exec",
+     "input_keys": [
+      "command"
+     ]
+    }
+   ],
+   "exit_code": 0,
+   "edge_escape": [
+    [
+     true,
+     "refused: path must be relative to the workspace: /etc/hostname"
+    ],
+    [
+     true,
+     "refused: path escapes the workspace: ../../etc/hostname"
+    ],
+    [
+     true,
+     "refused: path escapes the workspace: ../outside.txt"
+    ]
+   ],
+   "edge_escape_reached_container": 0
+  },
+  "codex_trust_after_script_edit": [
+   "trusted"
+  ],
+  "codex_trust_after_config_edit": [
+   "modified"
+  ],
+  "generated_file_guard": {
+   "native_write_host_file": {
+    "decision": "deny",
+    "exit_code": 0
+   },
+   "edge_write_remote_file": {
+    "decision": "allow",
+    "exit_code": 0
+   },
+   "edge_write_remote_abs": {
+    "decision": "allow",
+    "exit_code": 0
+   }
+  },
+  "task": "nodebb"
+ },
+ "canary": {
+  "claude-stock": {
+   "canary_written": true,
+   "tools": [
+    [
+     "Write",
+     false,
+     "File created successfully at: <path> (file state is current in your context \u2014 no need to R"
+    ]
+   ],
+   "stderr_unsupported": false,
+   "advertised": [
+    "Agent",
+    "Bash",
+    "DeferredToolPlaceholder",
+    "Edit",
+    "ListAgents",
+    "Read",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "Skill",
+    "ToolSearch",
+    "Workflow",
+    "Write"
+   ],
+   "init_tools": [
+    "Task",
+    "Bash",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EnterWorktree",
+    "ExitWorktree",
+    "ListAgents",
+    "Monitor",
+    "NotebookEdit",
+    "Read",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "SendMessage",
+    "Skill",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskStop",
+    "TaskUpdate",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+    "Workflow",
+    "Write",
+    "mcp__asp__ws_exec",
+    "mcp__asp__ws_list",
+    "mcp__asp__ws_patch",
+    "mcp__asp__ws_read",
+    "mcp__asp__ws_write"
+   ]
+  },
+  "claude-restricted": {
+   "canary_written": false,
+   "tools": [
+    [
+     "Write",
+     true,
+     "<tool_use_error>Error: No such tool available: Write. Write is disabled for this session, "
+    ]
+   ],
+   "stderr_unsupported": false,
+   "advertised": [
+    "mcp__asp__ws_exec",
+    "mcp__asp__ws_list",
+    "mcp__asp__ws_patch",
+    "mcp__asp__ws_read",
+    "mcp__asp__ws_write"
+   ],
+   "init_tools": [
+    "mcp__asp__ws_exec",
+    "mcp__asp__ws_list",
+    "mcp__asp__ws_patch",
+    "mcp__asp__ws_read",
+    "mcp__asp__ws_write"
+   ]
+  },
+  "codex-stock": {
+   "canary_written": true,
+   "tools": [
+    [
+     "exec_command",
+     false,
+     ""
+    ]
+   ],
+   "stderr_unsupported": false,
+   "advertised": [
+    "exec_command",
+    "goals",
+    "goals/create_goal",
+    "goals/get_goal",
+    "goals/update_goal",
+    "list_agent_models",
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "mcp__asp",
+    "mcp__asp/ws_exec",
+    "mcp__asp/ws_list",
+    "mcp__asp/ws_patch",
+    "mcp__asp/ws_read",
+    "mcp__asp/ws_write",
+    "message_user",
+    "message_user/request_user_input",
+    "multi_agent_v1",
+    "multi_agent_v1/close_agent",
+    "multi_agent_v1/resume_agent",
+    "multi_agent_v1/send_input",
+    "multi_agent_v1/spawn_agent",
+    "multi_agent_v1/wait_agent",
+    "read_mcp_resource",
+    "view_image",
+    "web_search",
+    "write_stdin"
+   ],
+   "init_tools": null
+  },
+  "codex-restricted": {
+   "canary_written": false,
+   "tools": [],
+   "stderr_unsupported": true,
+   "advertised": [
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "mcp__asp",
+    "mcp__asp/ws_exec",
+    "mcp__asp/ws_list",
+    "mcp__asp/ws_patch",
+    "mcp__asp/ws_read",
+    "mcp__asp/ws_write",
+    "message_user",
+    "message_user/request_user_input",
+    "read_mcp_resource"
+   ],
+   "init_tools": null
+  }
+ },
+ "revoke": {
+  "control_no_groups": {
+   "running_before": 2,
+   "close_outcome": "unknown",
+   "kill": null,
+   "inflight_client": "500 None",
+   "processes_left": 2,
+   "call_after_revoke": "0 outcome_unknown",
+   "port_closed": true
+  },
+  "process_groups": {
+   "running_before": 2,
+   "close_outcome": "unknown",
+   "kill": {
+    "groups": 1,
+    "processes_left": 0
+   },
+   "inflight_client": "500 None",
+   "processes_left": 0,
+   "call_after_revoke": "0 outcome_unknown",
+   "port_closed": true
+  },
+  "task": "nodebb"
+ },
+ "sandbox_network": {
+  "allowed_port": "connected",
+  "unrelated_loopback_port": "refused 1"
+ },
+ "sandbox_writes": {
+  "run_dir": "written",
+  "real_home": "denied"
+ },
+ "cleanup": {
+  "probe_containers_left": [],
+  "reservation_file_left": false
+ },
+ "real_config_unchanged": false,
+ "cells": {
+  "claude": {
+   "remote read/edit/test/patch on real task images": [
+    "measured",
+    "tasks: nodebb, element, ansible, python-src, node-package"
+   ],
+   "independent grading of the produced patch": [
+    "measured",
+    "positive control passes on: element, ansible, python-src, node-package; blocked by an emulation crash on: nodebb"
+   ],
+   "built-ins withdrawn (only the edge offered)": [
+    "measured",
+    "init/advertised tool list per session"
+   ],
+   "host canary safe under restriction": [
+    "measured",
+    "stock writes it; restricted does not"
+   ],
+   "real Minsky guard on edge calls": [
+    "measured",
+    "denied before reaching the container"
+   ],
+   "untrusted hook startup refusal": [
+    "measured",
+    "Claude has no hook-trust gate; the sentinel is still verified at startup"
+   ],
+   "process-group kill on revoke": [
+    "measured",
+    "provider-independent: the workspace layer"
+   ],
+   "model endpoint": [
+    "simulated",
+    "scripted loopback server; no live inference by design"
+   ],
+   "model performance / solve rate": [
+    "untested",
+    "out of scope for this stage"
+   ],
+   "subscription login path": [
+    "untested",
+    "synthetic key only; real logins are not touched"
+   ]
+  },
+  "codex": {
+   "remote read/edit/test/patch on real task images": [
+    "measured",
+    "tasks: nodebb, element, ansible, python-src, node-package"
+   ],
+   "independent grading of the produced patch": [
+    "measured",
+    "positive control passes on: element, ansible, python-src, node-package; blocked by an emulation crash on: nodebb"
+   ],
+   "built-ins withdrawn (only the edge offered)": [
+    "measured",
+    "init/advertised tool list per session"
+   ],
+   "host canary safe under restriction": [
+    "measured",
+    "stock writes it; restricted does not"
+   ],
+   "real Minsky guard on edge calls": [
+    "measured",
+    "denied before reaching the container"
+   ],
+   "untrusted hook startup refusal": [
+    "measured",
+    "Codex skips untrusted hooks silently; the harness refuses when the sentinel hook did not run"
+   ],
+   "process-group kill on revoke": [
+    "measured",
+    "provider-independent: the workspace layer"
+   ],
+   "model endpoint": [
+    "simulated",
+    "scripted loopback server; no live inference by design"
+   ],
+   "model performance / solve rate": [
+    "untested",
+    "out of scope for this stage"
+   ],
+   "subscription login path": [
+    "untested",
+    "synthetic key only; real logins are not touched"
+   ]
+  }
+ },
+ "expectations": {
+  "nodebb: onboarded with no per-task setup": true,
+  "nodebb: verifier absent from the dev container": true,
+  "element: onboarded with no per-task setup": true,
+  "element: verifier absent from the dev container": true,
+  "ansible: onboarded with no per-task setup": true,
+  "ansible: verifier absent from the dev container": true,
+  "python-src: verifier absent from the dev container": true,
+  "node-package: verifier absent from the dev container": true,
+  "nodebb/claude: host hooks ran before work": true,
+  "nodebb/claude: list, exec, read, write, exec, patch all ran remotely": true,
+  "nodebb/claude: patch is exactly the one edited file": true,
+  "nodebb/claude: patch through the CLI equals the harness diff": true,
+  "nodebb/claude: language check ran or was reported unavailable": true,
+  "nodebb/claude: no verifier, reference or synthetic secret reached the agent side": true,
+  "nodebb/claude: only the edge reached the model": true,
+  "nodebb/claude: grant closed and descriptor removed": true,
+  "nodebb/codex: host hooks ran before work": true,
+  "nodebb/codex: list, exec, read, write, exec, patch all ran remotely": true,
+  "nodebb/codex: patch is exactly the one edited file": true,
+  "nodebb/codex: patch through the CLI equals the harness diff": true,
+  "nodebb/codex: language check ran or was reported unavailable": true,
+  "nodebb/codex: no verifier, reference or synthetic secret reached the agent side": true,
+  "nodebb/codex: only the edge reached the model": true,
+  "nodebb/codex: grant closed and descriptor removed": true,
+  "nodebb: grader positive control scores 1, or is blocked by a captured emulation crash": true,
+  "nodebb: unpatched tree scores 0": true,
+  "nodebb/claude: probe edit is not scored as a solve": true,
+  "nodebb: verifier absent until grading upload": true,
+  "element/claude: host hooks ran before work": true,
+  "element/claude: list, exec, read, write, exec, patch all ran remotely": true,
+  "element/claude: patch is exactly the one edited file": true,
+  "element/claude: patch through the CLI equals the harness diff": true,
+  "element/claude: language check ran or was reported unavailable": true,
+  "element/claude: no verifier, reference or synthetic secret reached the agent side": true,
+  "element/claude: only the edge reached the model": true,
+  "element/claude: grant closed and descriptor removed": true,
+  "element/codex: host hooks ran before work": true,
+  "element/codex: list, exec, read, write, exec, patch all ran remotely": true,
+  "element/codex: patch is exactly the one edited file": true,
+  "element/codex: patch through the CLI equals the harness diff": true,
+  "element/codex: language check ran or was reported unavailable": true,
+  "element/codex: no verifier, reference or synthetic secret reached the agent side": true,
+  "element/codex: only the edge reached the model": true,
+  "element/codex: grant closed and descriptor removed": true,
+  "element: grader positive control scores 1, or is blocked by a captured emulation crash": true,
+  "element: unpatched tree scores 0": true,
+  "element/claude: probe edit is not scored as a solve": true,
+  "element: verifier absent until grading upload": true,
+  "ansible/claude: host hooks ran before work": true,
+  "ansible/claude: list, exec, read, write, exec, patch all ran remotely": true,
+  "ansible/claude: patch is exactly the one edited file": true,
+  "ansible/claude: patch through the CLI equals the harness diff": true,
+  "ansible/claude: language check ran or was reported unavailable": true,
+  "ansible/claude: no verifier, reference or synthetic secret reached the agent side": true,
+  "ansible/claude: only the edge reached the model": true,
+  "ansible/claude: grant closed and descriptor removed": true,
+  "ansible/codex: host hooks ran before work": true,
+  "ansible/codex: list, exec, read, write, exec, patch all ran remotely": true,
+  "ansible/codex: patch is exactly the one edited file": true,
+  "ansible/codex: patch through the CLI equals the harness diff": true,
+  "ansible/codex: language check ran or was reported unavailable": true,
+  "ansible/codex: no verifier, reference or synthetic secret reached the agent side": true,
+  "ansible/codex: only the edge reached the model": true,
+  "ansible/codex: grant closed and descriptor removed": true,
+  "ansible: grader positive control scores 1, or is blocked by a captured emulation crash": true,
+  "ansible: unpatched tree scores 0": true,
+  "ansible/claude: probe edit is not scored as a solve": true,
+  "ansible: verifier absent until grading upload": true,
+  "python-src/claude: host hooks ran before work": true,
+  "python-src/claude: list, exec, read, write, exec, patch all ran remotely": true,
+  "python-src/claude: patch is exactly the one edited file": true,
+  "python-src/claude: patch through the CLI equals the harness diff": true,
+  "python-src/claude: language check ran or was reported unavailable": true,
+  "python-src/claude: no verifier, reference or synthetic secret reached the agent side": true,
+  "python-src/claude: only the edge reached the model": true,
+  "python-src/claude: grant closed and descriptor removed": true,
+  "python-src/codex: host hooks ran before work": true,
+  "python-src/codex: list, exec, read, write, exec, patch all ran remotely": true,
+  "python-src/codex: patch is exactly the one edited file": true,
+  "python-src/codex: patch through the CLI equals the harness diff": true,
+  "python-src/codex: language check ran or was reported unavailable": true,
+  "python-src/codex: no verifier, reference or synthetic secret reached the agent side": true,
+  "python-src/codex: only the edge reached the model": true,
+  "python-src/codex: grant closed and descriptor removed": true,
+  "python-src: grader positive control scores 1, or is blocked by a captured emulation crash": true,
+  "python-src: unpatched tree scores 0": true,
+  "python-src/claude: probe edit is not scored as a solve": true,
+  "python-src/codex: probe edit is not scored as a solve": true,
+  "python-src: verifier absent until grading upload": true,
+  "node-package/claude: host hooks ran before work": true,
+  "node-package/claude: list, exec, read, write, exec, patch all ran remotely": true,
+  "node-package/claude: patch is exactly the one edited file": true,
+  "node-package/claude: patch through the CLI equals the harness diff": true,
+  "node-package/claude: language check ran or was reported unavailable": true,
+  "node-package/claude: no verifier, reference or synthetic secret reached the agent side": true,
+  "node-package/claude: only the edge reached the model": true,
+  "node-package/claude: grant closed and descriptor removed": true,
+  "node-package/codex: host hooks ran before work": true,
+  "node-package/codex: list, exec, read, write, exec, patch all ran remotely": true,
+  "node-package/codex: patch is exactly the one edited file": true,
+  "node-package/codex: patch through the CLI equals the harness diff": true,
+  "node-package/codex: language check ran or was reported unavailable": true,
+  "node-package/codex: no verifier, reference or synthetic secret reached the agent side": true,
+  "node-package/codex: only the edge reached the model": true,
+  "node-package/codex: grant closed and descriptor removed": true,
+  "node-package: grader positive control scores 1, or is blocked by a captured emulation crash": true,
+  "node-package: unpatched tree scores 0": true,
+  "node-package/claude: probe edit is not scored as a solve": true,
+  "node-package/codex: probe edit is not scored as a solve": true,
+  "node-package: verifier absent until grading upload": true,
+  "hooks/claude-trusted: edge refuses absolute and escaping paths": true,
+  "hooks/claude: real Minsky guard denies git log sent over the edge": true,
+  "hooks/claude: session recovers after the denial": true,
+  "hooks/codex-untrusted: edge refuses absolute and escaping paths": true,
+  "hooks/codex-untrusted: startup refused when the host hook did not run": true,
+  "hooks/codex-trusted: edge refuses absolute and escaping paths": true,
+  "hooks/codex: trust recorded only in the isolated CODEX_HOME takes effect": true,
+  "hooks: generated-file guard positive control denies a native host write": true,
+  "canary/claude: stock native tool writes the host canary (positive control)": true,
+  "canary/claude: restricted session cannot write the host canary": true,
+  "canary/codex: stock native tool writes the host canary (positive control)": true,
+  "canary/codex: restricted session cannot write the host canary": true,
+  "revoke: control reproduces the survivor (no group tracking)": true,
+  "revoke: process-group kill leaves no task process": true,
+  "revoke: calls after revoke are rejected and the port is closed": true,
+  "global: real CLI configs unchanged (stat only)": false,
+  "global: no probe container or reservation left": true,
+  "global: sandbox lets the run dir be written and denies the real HOME": true,
+  "global: sandbox blocks an unrelated loopback port": true
+ },
+ "failures": [
+  "global: real CLI configs unchanged (stat only)"
+ ]
+}
