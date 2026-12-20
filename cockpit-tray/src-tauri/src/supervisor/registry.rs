@@ -23,6 +23,109 @@ use std::path::{Path, PathBuf};
 
 use super::daemon_core::{daemon_labels, DaemonLabels};
 
+/// Immutable for the entire tray lifetime, including every child respawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Native,
+    External,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    Selected { reviewer: Owner, package: Owner },
+    Invalid,
+}
+
+impl Ownership {
+    pub(crate) const NATIVE: Self = Self::Selected {
+        reviewer: Owner::Native,
+        package: Owner::Native,
+    };
+
+    pub(crate) fn load() -> Self {
+        let dir = state_dir();
+        if !dir.is_absolute() {
+            return Self::Invalid;
+        }
+        Self::read(&dir)
+    }
+
+    pub(super) fn read(dir: &Path) -> Self {
+        // A broken link or a non-regular file is not an absent selection.
+        let file = dir.join("local-service-ownership.json");
+        match file.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::NATIVE,
+            Ok(meta) if meta.is_file() => std::fs::read(file)
+                .map(|bytes| Self::parse(&bytes))
+                .unwrap_or(Self::Invalid),
+            _ => Self::Invalid,
+        }
+    }
+
+    pub(super) fn parse(bytes: &[u8]) -> Self {
+        // Serde also accepts positional arrays for structs and objects for
+        // unit enum variants. Neither is a valid ownership record.
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Self::Invalid;
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Record {
+            version: u8,
+            reviewer: String,
+            package_lifecycle: String,
+        }
+        fn owner(value: &str) -> Option<Owner> {
+            match value {
+                "native" => Some(Owner::Native),
+                "external" => Some(Owner::External),
+                _ => None,
+            }
+        }
+        let Ok(record) = serde_json::from_slice::<Record>(bytes) else {
+            return Self::Invalid;
+        };
+        match (
+            record.version,
+            owner(&record.reviewer),
+            owner(&record.package_lifecycle),
+        ) {
+            (1, Some(reviewer), Some(package)) => Self::Selected { reviewer, package },
+            _ => Self::Invalid,
+        }
+    }
+
+    pub(crate) fn daemons(self) -> impl Iterator<Item = DaemonId> {
+        DaemonId::ALL.into_iter().filter(move |id| {
+            *id != DaemonId::Reviewer
+                || matches!(
+                    self,
+                    Self::Selected {
+                        reviewer: Owner::Native,
+                        ..
+                    }
+                )
+        })
+    }
+
+    pub(super) fn package(self) -> Owner {
+        match self {
+            Self::Selected { package, .. } => package,
+            Self::Invalid => Owner::External,
+        }
+    }
+
+    pub(crate) fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Invalid => Some("Fix local-service-ownership.json and restart - Reviewer off, package disabled on spawn"),
+            Self::NATIVE => None,
+            Self::Selected { reviewer: Owner::Native, .. } => Some("Package external requested - check Ops health"),
+            Self::Selected { package: Owner::Native, .. } => Some("Reviewer external - tray controls off"),
+            _ => Some("Reviewer external - package external requested, check Ops health"),
+        }
+    }
+}
+
 /// Which supervised daemon an entry, a menu item, or a command refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DaemonId {
@@ -227,8 +330,7 @@ pub(crate) const OPS_STDERR_LOG: &str = "ops-daemon-stderr.log";
 /// command is the hosted service's entry, which listens on every interface on
 /// another port and restarts every loop's timer at boot.
 ///
-/// No spawn environment: which loops run, and whether one writes, is decided
-/// by the daemon's own defaults. No execute flag is set here.
+/// Spawn policy may disable package lifecycle. No execute flag is set here.
 pub(crate) fn ops_spawn_args() -> Vec<String> {
     vec![
         "run".to_string(),
@@ -263,9 +365,9 @@ pub(crate) struct DiscoveryRecord {
 /// `resolveStateDir` performs on the TS side, including the override, so the
 /// tray reads the file the daemon actually wrote.
 fn state_dir() -> PathBuf {
-    match std::env::var("MINSKY_STATE_DIR") {
-        Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => Path::new(&std::env::var("HOME").unwrap_or_default()).join(".local/state/minsky"),
+    match std::env::var_os("MINSKY_STATE_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".local/state/minsky"),
     }
 }
 

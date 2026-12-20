@@ -234,9 +234,64 @@ keeps the daemon current:
   Only the menu click notifies: a source-change auto-restart would toast on every
   save, and the not-ready watchdog already raises its own alert.
 
+### Transfer Reviewer or package lifecycle offline
+
+The tray reads `local-service-ownership.json` once at startup from its absolute
+`MINSKY_STATE_DIR` or, by default, `~/.local/state/minsky`. Use the directory
+seen by the **login app**. A shell override may point somewhere else. A missing
+file selects both native defaults. Each field independently accepts `native`
+or `external`. For example, this delegates Reviewer alone.
+
+```json
+{ "version": 1, "reviewer": "external", "packageLifecycle": "native" }
+```
+
+An unreadable, linked, malformed or unsupported record, or a relative state
+path, shows a repair notice, omits Reviewer and disables package lifecycle on
+new Ops children. Keep external work off until the record is fixed and the tray
+has restarted. A missing file after a restore can silently restore native defaults.
+
+1. Keep external work and ingress disabled. Drain affected native work, stop the
+   affected services and confirm they exited. Quit the tray and verify no old
+   tray, adopted process, login item or legacy `local.minsky.reviewer` job can
+   restart them. Quit alone cannot establish this. Do not rely on a menu Stop
+   surviving a restart.
+2. Back up the prior selection. Write the complete JSON to a private regular
+   file beside the destination and rename it into place atomically. Set
+   `packageLifecycle` to `external` to delegate that loop. Start only a
+   compatible tray with the same state directory.
+3. Verify each requested exclusion before enabling any external work.
+   For Reviewer, expect the external notice and no Reviewer controls. Confirm
+   independently that the native listener and launchd job are absent. The tray
+   leaves even an existing Reviewer alone, including on Quit.
+   For package lifecycle, expect native Ops running and **package: disabled**
+   after a fresh poll. Check the expected local Ops PID and its
+   `127.0.0.1:48767/health` response. Require one `package-lifecycle` row with
+   `enabled`, `scheduled` and `isRunning` all false and verify the other host
+   loops retain their settings. An adopted Ops process keeps its original
+   environment. If active, unknown or missing, keep external work off, identify
+   and drain the incumbent, restart native Ops and check again.
+4. Repeat the checks after a controlled restart. Health JSON and a port holder
+   cannot authenticate ownership or prove another worker is absent. Require
+   independent confirmation from the service owner before activation.
+
+**Updates and rollback.** The local installer quits the app and replaces the
+bundle or just its executable. Neither path writes this state file. Treat each
+update as an offline handoff and recheck the running version and exclusions.
+Older binaries ignore the file. Never launch one, including through login or
+a deep link, while any external owner is active. There is no downgrade lock.
+
+To roll back, disable external ingress and scheduling, drain the external work
+and confirm the owner is stopped and cannot restart. Keep the exclusions until
+then. Drain and stop affected native Ops, quit the tray, restore the prior file
+or set the returning role to `native`. Remove the file only to restore **both**
+defaults. Restart and verify the native Reviewer listener and/or fresh Ops
+loop settings before resuming work. Native restores the daemon defaults and
+inherited configuration, including any independent loop overrides.
+
 ### The reviewer entry
 
-The **Reviewer daemon** entry runs the PR reviewer (`minsky-reviewer[bot]`) on
+When native, the **Reviewer daemon** entry runs the PR reviewer (`minsky-reviewer[bot]`) on
 port 3000: `bun scripts/local-start.ts` from `services/reviewer`, so the
 service's `.env.local` loads. It differs from the other two entries in three
 ways:
@@ -265,8 +320,7 @@ loaded (see logs)`. The tray then does nothing to the reviewer — no stop,
 The **Ops daemon** entry runs the background loops of the `minsky-ops` service
 (adoption sweeper, toil miner, remainder expiry, package-lifecycle sweep) as
 `bun run src/cli.ts ops start --local-daemon` from the repo root, and probes
-`/health` on port 48767 for `service: "minsky-ops"`. It has no behavior of its
-own in the tray:
+`/health` on port 48767 for `service: "minsky-ops"`. The tray supervises it as follows.
 
 - **Nothing here restarts it on a source change.** The daemon watches the
   checkout itself and exits 0 once new commits touch code it loads and no loop
@@ -279,12 +333,12 @@ own in the tray:
   runs off the supervisor loop. Quitting the tray does not wait. A loop that is
   cut short leaves a start with no finish in
   `~/.local/state/minsky/ops-loops.json`, which the next host disregards.
-- **Stopping it stops the loops.** No other process on the machine runs them,
+- **Stopping it stops native loops.** The tray has no native fallback,
   so they stay stopped until **Start** or **Restart**. Due times are kept in
   the state file, so a loop that came due while the daemon was stopped runs on
   its first check after the start.
-- **It gets no environment from the tray.** Which loops run is the daemon's own
-  default, and no loop's execute flag is set.
+- **External package lifecycle** adds only `PACKAGE_LIFECYCLE_ENABLED=false`
+  on each spawn. The tray leaves all execute flags and other loop settings alone.
 - **If another program holds its port, it is not started, and the row does
   not keep saying why.** When the tray refuses to start it, the row reads
   `Ops daemon: :48767 held by pid <N> (not started by tray)` until the next

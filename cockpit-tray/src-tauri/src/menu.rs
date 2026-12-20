@@ -171,9 +171,9 @@ enum MenuSlot {
 /// with every status line in one block and every submenu in another, acting
 /// on a daemon meant reading its state in one place and finding its controls
 /// in another.
-fn menu_layout() -> Vec<MenuSlot> {
+fn menu_layout(ownership: registry::Ownership) -> Vec<MenuSlot> {
     let mut slots = vec![MenuSlot::OpenWindow, MenuSlot::OpenBrowser];
-    for id in DaemonId::ALL {
+    for id in ownership.daemons() {
         slots.push(MenuSlot::Separator);
         slots.push(MenuSlot::Status(id));
         if id == DaemonId::Cockpit {
@@ -197,13 +197,17 @@ fn menu_layout() -> Vec<MenuSlot> {
 /// can advertise the shortcut only when it will actually fire (PR #2051
 /// review R1: a label advertising a hotkey that silently failed to register
 /// would mislead users).
-pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Result<()> {
+pub(crate) fn build(
+    app: &tauri::App<Wry>,
+    hotkey_registered: bool,
+    ownership: registry::Ownership,
+) -> tauri::Result<()> {
     // One status + uptime line PER REGISTERED DAEMON (mt#3815), built from
-    // `DaemonId::ALL` so the dropdown cannot silently omit an entry the
+    // the same snapshot so the dropdown cannot silently omit an entry the
     // supervisor is actually watching.
     let mut status_items = Vec::new();
     let mut uptime_items = Vec::new();
-    for id in DaemonId::ALL {
+    for id in ownership.daemons() {
         let name = display_name_for(id);
         let status_item =
             MenuItemBuilder::with_id(status_menu_id(id), format!("{name}: checking..."))
@@ -240,7 +244,7 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
     // one acts on, and the ids the handler parses carry the daemon
     // (`start:cockpit`) rather than relying on menu position.
     let mut lifecycle_submenus = Vec::new();
-    for id in DaemonId::ALL {
+    for id in ownership.daemons() {
         let name = display_name_for(id);
         let start_item =
             MenuItemBuilder::with_id(lifecycle_menu_id("start", id), "Start").build(app)?;
@@ -267,7 +271,13 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
             .1
     }
     let mut menu_builder = MenuBuilder::new(app);
-    for slot in menu_layout() {
+    if let Some(text) = ownership.notice() {
+        let notice = MenuItemBuilder::with_id("ownership", text)
+            .enabled(false)
+            .build(app)?;
+        menu_builder = menu_builder.item(&notice);
+    }
+    for slot in menu_layout(ownership) {
         menu_builder = match slot {
             MenuSlot::OpenWindow => menu_builder.item(&open_window_item),
             MenuSlot::OpenBrowser => menu_builder.item(&open_item),
@@ -289,7 +299,7 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
         .icon_as_template(true)
         .menu(&menu)
         .on_menu_event(move |app, event| {
-            handle_menu_event(app, event.id().as_ref());
+            handle_menu_event(app, event.id().as_ref(), ownership);
         })
         .build(app)?;
 
@@ -418,7 +428,7 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
     app.on_menu_event(move |app, event| match event.id().as_ref() {
         "reload" | "quit" | "zoom_in" | "zoom_out" | "zoom_reset" | "history_back"
         | "history_forward" | "close_tab" | "close_window" => {
-            handle_menu_event(app, event.id().as_ref())
+            handle_menu_event(app, event.id().as_ref(), ownership)
         }
         _ => {}
     });
@@ -493,7 +503,7 @@ pub(crate) fn eval_close_active_tab(app: &AppHandle) {
     }
 }
 
-fn handle_menu_event(app: &AppHandle, id: &str) {
+fn handle_menu_event(app: &AppHandle, id: &str, ownership: registry::Ownership) {
     match id {
         "open_window" => open_cockpit_window(app),
         "reload" => {
@@ -555,6 +565,9 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         // reordered dropdown cannot send Stop to the wrong daemon.
         other => {
             if let Some((action, daemon)) = parse_lifecycle_menu_id(other) {
+                if !ownership.daemons().any(|id| id == daemon) {
+                    return;
+                }
                 match action {
                     "start" => send_cmd(app, SupervisorCmd::Start(daemon)),
                     "stop" => send_cmd(app, SupervisorCmd::Stop(daemon)),
@@ -832,7 +845,7 @@ mod tests {
         }
         expected.push(MenuSlot::Separator);
         expected.push(MenuSlot::Quit);
-        assert_eq!(menu_layout(), expected);
+        assert_eq!(menu_layout(registry::Ownership::NATIVE), expected);
         // The registry order itself, so the expectation above cannot drift with
         // a reorder of `DaemonId::ALL` that nobody meant.
         assert_eq!(
@@ -955,5 +968,24 @@ mod tests {
             is_cockpit_origin(&parsed, crate::port::cockpit_port()),
             "the origin the window loads ({rendered}) must pass its own same-origin check"
         );
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    #[test]
+    fn external_reviewer_removes_only_its_group() {
+        let selection = registry::Ownership::Selected {
+            reviewer: registry::Owner::External,
+            package: registry::Owner::External,
+        };
+        let slots = menu_layout(selection);
+        assert!(!slots.contains(&MenuSlot::Lifecycle(DaemonId::Reviewer)));
+        assert!(!slots.contains(&MenuSlot::Status(DaemonId::Reviewer)));
+        for id in [DaemonId::Cockpit, DaemonId::Mcp, DaemonId::Ops] {
+            assert!(slots.contains(&MenuSlot::Lifecycle(id)));
+        }
+        assert!(slots.contains(&MenuSlot::Quit));
     }
 }
