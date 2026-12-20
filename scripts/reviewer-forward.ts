@@ -68,7 +68,7 @@ export interface PortForwardChild {
 }
 
 export interface BridgeDeps {
-  runKubectl(args: string[], timeoutMs: number): Promise<KubectlResult>;
+  runKubectl(args: string[], timeoutMs: number, signal: AbortSignal): Promise<KubectlResult>;
   spawnPortForward(args: string[]): PortForwardChild;
   fetch(url: string, init?: RequestInit): Promise<Response>;
   sleep(ms: number): Promise<void>;
@@ -152,6 +152,7 @@ export class ForwardBridge {
   private child: PortForwardChild | null = null;
   private route: Route | null = null;
   private stopped = false;
+  private readonly lifetime = new AbortController();
   private inFlight = 0;
   private readonly baseArgs: string[];
 
@@ -211,7 +212,7 @@ export class ForwardBridge {
           headers,
           body,
           redirect: "manual",
-          signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
+          signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(FORWARD_TIMEOUT_MS)]),
         });
       } catch {
         // intentional-swallow: error text may echo request data; only the transition is logged
@@ -271,7 +272,8 @@ export class ForwardBridge {
   private async listReadyPods(): Promise<PodRef[] | null> {
     const result = await this.deps.runKubectl(
       [...this.baseArgs, "get", "pods", "-l", POD_SELECTOR, "-o", "json"],
-      KUBECTL_TIMEOUT_MS
+      KUBECTL_TIMEOUT_MS,
+      this.lifetime.signal
     );
     return result.code === 0 ? parseReadyPods(result.stdout) : null;
   }
@@ -303,6 +305,11 @@ export class ForwardBridge {
       await this.release("reviewer identity check failed");
       return;
     }
+    await this.admit(pod, child, port);
+  }
+
+  private async admit(pod: PodRef, child: PortForwardChild, port: number): Promise<void> {
+    if (this.stopped || this.child !== child) return;
     const current = await this.listReadyPods();
     if (
       this.stopped ||
@@ -322,10 +329,11 @@ export class ForwardBridge {
   private async reverify(): Promise<void> {
     const port = this.route?.port ?? this.lastPort;
     if (port === null) return;
+    const child = this.child;
+    const pin = this.pin;
     const ok = await this.verifyIdentity(port);
-    if (ok && !this.route && this.child && !this.child.hasExited() && !this.stopped) {
-      this.route = { port };
-      this.deps.log(`routed pod=${this.pin?.name}`);
+    if (ok && !this.route && child && pin) {
+      await this.admit(pin, child, port);
     } else if (!ok && this.route) {
       this.unroute(this.route, "reviewer identity check failed");
     }
@@ -339,7 +347,7 @@ export class ForwardBridge {
       try {
         const res = await this.deps.fetch(`http://${BIND_HOST}:${port}${path}`, {
           redirect: "manual",
-          signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+          signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]),
         });
         if (res.status !== 200) return false;
         if (!res.body) return false;
@@ -375,6 +383,7 @@ export class ForwardBridge {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.lifetime.abort();
     await this.release("stopping");
   }
 }
@@ -395,15 +404,32 @@ export async function runForward(
   deps: RunDeps
 ): Promise<void> {
   const server = deps.serve(config.port, (req) => bridge.handle(req));
+  let shutdown: Promise<void> | undefined;
+  const stop = () => {
+    if (shutdown) return;
+    server.stop();
+    shutdown = bridge.stop();
+  };
+  deps.signal.addEventListener("abort", stop, { once: true });
   try {
     while (!deps.signal.aborted) {
-      await bridge.tick();
+      // Detach from a stalled collaborator on shutdown, without accumulating
+      // promises on a single never-settling abort race over the process lifetime.
+      const cancelled = Promise.withResolvers<void>();
+      const cancel = () => cancelled.resolve();
+      deps.signal.addEventListener("abort", cancel, { once: true });
+      try {
+        await Promise.race([bridge.tick(), cancelled.promise]);
+      } finally {
+        deps.signal.removeEventListener("abort", cancel);
+      }
       if (deps.signal.aborted) break;
       await deps.sleep(POLL_INTERVAL_MS);
     }
   } finally {
-    server.stop();
-    await bridge.stop();
+    deps.signal.removeEventListener("abort", stop);
+    stop();
+    await shutdown;
   }
 }
 
@@ -434,12 +460,14 @@ function kubectlEnv(config: ForwardConfig): Record<string, string> {
 function realDeps(config: ForwardConfig): BridgeDeps {
   const env = kubectlEnv(config);
   return {
-    async runKubectl(args, timeoutMs) {
+    async runKubectl(args, timeoutMs, signal) {
+      signal.throwIfAborted();
       const proc = Bun.spawn(["kubectl", ...args], {
         env,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "ignore",
+        signal,
         timeout: timeoutMs,
         killSignal: "SIGKILL",
       });

@@ -74,7 +74,10 @@ interface FetchCall {
   init?: RequestInit;
 }
 
-function harness(initial: PodSpec[] = [{ name: "reviewer-a", uid: "uid-a" }]) {
+function harness(
+  initial: PodSpec[] = [{ name: "reviewer-a", uid: "uid-a" }],
+  list?: BridgeDeps["runKubectl"]
+) {
   const state = {
     pods: initial,
     kubectlFails: false,
@@ -91,7 +94,8 @@ function harness(initial: PodSpec[] = [{ name: "reviewer-a", uid: "uid-a" }]) {
   const fetchCalls: FetchCall[] = [];
   const logs: string[] = [];
   const deps: BridgeDeps = {
-    async runKubectl(args): Promise<KubectlResult> {
+    async runKubectl(args, timeout, signal): Promise<KubectlResult> {
+      if (list) return list(args, timeout, signal);
       kubectlCalls.push(args);
       if (state.kubectlFails) return { code: 1, stdout: "" };
       return { code: 0, stdout: podList(state.pods) };
@@ -532,4 +536,55 @@ test("rejects an oversized upstream response and does not replay", async () => {
   await h.bridge.tick();
   expect((await h.bridge.handle(webhookRequest())).status).toBe(502);
   expect(h.fetchCalls.filter((c) => c.url.endsWith("/webhook"))).toHaveLength(1);
+});
+
+test("a changed UID during recovery does not restore a withdrawn route", async () => {
+  const h = harness();
+  await h.bridge.tick();
+  h.state.healthStatus = 503;
+  await h.bridge.tick();
+  h.state.healthStatus = 200;
+  const recovering = h.bridge.tick();
+  h.state.pods = [{ name: "reviewer-a", uid: "replacement" }];
+  await recovering;
+  expect((await h.bridge.handle(webhookRequest())).status).toBe(503);
+  expect(h.children[0]?.hasExited()).toBe(true);
+});
+
+test("abort closes the listener and child while pod discovery stalls", async () => {
+  const controller = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<KubectlResult>();
+  let blocked = false;
+  let cancelled = false;
+  const h = harness(undefined, async (_args, _timeout, signal) => {
+    if (!blocked) return { code: 0, stdout: podList([{ name: "reviewer-a", uid: "a" }]) };
+    signal?.addEventListener("abort", () => {
+      cancelled = true;
+    });
+    entered.resolve();
+    return hold.promise;
+  });
+  let stopped = false;
+  const done = runForward(CONFIG, h.bridge, {
+    serve: () => ({
+      stop: () => {
+        stopped = true;
+      },
+    }),
+    signal: controller.signal,
+    sleep: async () => {
+      blocked = true;
+    },
+  });
+  await entered.promise;
+  controller.abort();
+  try {
+    expect(stopped).toBe(true);
+    expect(cancelled).toBe(true);
+    expect(h.children[0]?.hasExited()).toBe(true);
+    await done;
+  } finally {
+    hold.resolve({ code: 1, stdout: "" });
+  }
 });
