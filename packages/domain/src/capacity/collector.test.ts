@@ -8,6 +8,8 @@
  */
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { sampleQuota, SAMPLE_WINDOW_MS } from "./sampler";
+import { deriveSessionRef } from "./history-store";
 import { assessAccount } from "./assess";
 import {
   CapacitySourceError,
@@ -23,6 +25,7 @@ import {
 import { HORIZONS, MINUTE, SECOND, itemAt } from "./fixtures";
 import {
   ACCOUNT_REF_KEY_BYTES,
+  deriveAccountRef,
   EMPTY_ACCOUNT_STATE,
   toCapacityState,
   type CapacitySnapshotStore,
@@ -618,5 +621,79 @@ describe("collectCapacitySnapshot — review round 1", () => {
     if (!lookup.found) throw new Error("missing account");
     expect(lookup.allowances.map((v) => v.reported)).toEqual([true, true]);
     expect(itemAt(second.readings, 0).receivedAt).toBe(NOW);
+  });
+});
+
+describe("one-shot history sampling", () => {
+  const codex = { provider: "openai", sessionId: SESSION_ID } as const;
+  const claude = { provider: "anthropic", claudeVersion: CLAUDE_VERSION } as const;
+  test("only attributes the selected session's dated event even when a newer answer exists", async () => {
+    const { deps, db } = harness();
+    try {
+      await collectCapacitySnapshot(codex, {
+        ...deps,
+        codex: { ...deps.codex, readLatestRateLimitLine: async () => eventLine(NOW, 72) },
+      });
+      const rows = await sampleQuota(codex, deps, KEY);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        accountRef: deriveAccountRef("openai", CODEX_ACCOUNT, KEY),
+        sessionRef: deriveSessionRef(SESSION_ID, KEY),
+        observedAt: EVENT_MS,
+        receivedAt: NOW,
+        usedPercent: 8,
+        epoch: null,
+      });
+      expect(JSON.stringify(rows)).not.toContain(SESSION_ID);
+      expect(JSON.stringify(rows)).not.toContain(CODEX_ACCOUNT);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("does not grant a live receipt to historical or future observations", async () => {
+    const { deps, db, setNow } = harness();
+    try {
+      setNow(EVENT_MS + SAMPLE_WINDOW_MS + 1);
+      expect(await sampleQuota(codex, deps, KEY)).toEqual([]);
+      setNow(EVENT_MS - 1);
+      expect(await sampleQuota(claude, deps, KEY)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("rejects an account switch and a malformed session independently", async () => {
+    const { deps, db } = harness({
+      claude: { read: async () => claudeConfig({ accountUuid: "other" }) },
+      codex: { readMetaLine: async () => metaLine(), readLatestRateLimitLine: async () => "{" },
+    });
+    try {
+      expect(await sampleQuota(claude, deps, KEY)).toEqual([]);
+      expect(await sampleQuota(codex, deps, KEY)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("times out one source while Claude still reports a dated account observation", async () => {
+    const { deps, db, fire } = harness({
+      codex: { readMetaLine: never, readLatestRateLimitLine: never },
+    });
+    try {
+      const waiting = sampleQuota(codex, deps, KEY);
+      fire();
+      expect(await waiting).toEqual([]);
+      const rows = await sampleQuota(claude, deps, KEY);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({
+        observedAt: EVENT_MS,
+        receivedAt: NOW,
+        sessionRef: null,
+        epoch: null,
+      });
+    } finally {
+      db.close();
+    }
   });
 });
