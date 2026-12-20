@@ -605,6 +605,47 @@ on a second machine; there is no setting for a loop's `<PREFIX>_ENABLED` or
 started in; and the ops daemon's stdout and stderr capture files are not
 rotated (it writes a few lines per loop run).
 
+#### Exclusive ownership for a local container
+
+In a replacement container, PID 1 can refer to a different daemon. Set
+`OPS_EXCLUSIVE_STATE=true` only for a cooperating set of local writers.
+Each daemon must use the same stable `--state-file /state/ops/loops.json`
+on the same dedicated, trusted local volume. Mount the directory read-write.
+Require working SQLite locks and atomic rename. Keep a consistent non-root
+UID. On Minikube the volume root can be 0777. Let the daemon create the
+`ops` child or pre-create it with mode 0700 for that UID. Protect the whole
+volume from unrelated writers. Never unlink, replace or rotate the adjacent
+`loops.json.owner.sqlite` file. One replica, Recreate and ReadWriteOnce
+alone cannot prevent a second writer.
+
+1. Before enabling the mode, stop and drain every previous owner of the
+   selected loop. Disable automatic respawn across tray restarts. If that
+   cannot be guaranteed, use synthetic data only. Keep host-dependent loops
+   native. Record the old image, flags, state path and deadline. Back up the
+   closed record. With both owners stopped, copy only the finished
+   `package-lifecycle` entry to the new JSON file. Never copy the SQLite
+   sidecar or accept a pending start on PID evidence. Starting with an
+   empty record runs a tick immediately.
+2. Run `bun scripts/verify-ops-loop-owner.ts` as a local lock check. On the
+   target volume, first use a disposable record and synthetic inputs. Verify
+   a second opted-in daemon fails before scheduling while the first owns the
+   file, and a replacement can start after the first exits. Check
+   `127.0.0.1:48767/health` for `minsky-ops`, the expected enabled loop,
+   `lastStartedAt`, `lastRunAt` and `dueAt`. A clean restart waits for the
+   full interval. An interrupted start can retry from the previous completed
+   attempt. Effects may repeat. Require idempotency or reconciliation before
+   enabling real writes.
+3. On contention, unsafe permissions or unreadable state, keep the new
+   daemon stopped. Check the active process, mount, path and record before
+   retrying. Never force takeover by clearing state or trusting a PID.
+4. To roll back, drain and disable the replacement and verify it has exited.
+   Reconcile any interrupted effects. With both owners stopped, merge only
+   the latest completed `package-lifecycle` entry into the current native
+   record. A whole-file restore would discard independent host activity. Restore the
+   previous path, mode, image and flags, then enable one owner and verify its
+   next deadline. An unset flag or `false` restores native PID checks and the
+   normal scheduler lead time.
+
 ## Adding a new platform (Vercel example)
 
 To add Vercel support:

@@ -1093,6 +1093,22 @@ test("fixed minute checks recover from a late callback before losing the sampler
 });
 
 describe("exclusive state ownership", () => {
+  test("SQLite excludes another process until SIGKILL releases the owner", () => {
+    const result = Bun.spawnSync(
+      ["bun", `${import.meta.dir}/../../../scripts/verify-ops-loop-owner.ts`],
+      { timeout: 20_000, killSignal: "SIGKILL", stderr: "pipe" }
+    );
+
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      acquired: true,
+      duplicate: false,
+      contender: "SQLITE_BUSY",
+      signal: "SIGKILL",
+      reacquired: true,
+    });
+  }, 25_000);
+
   const env = { OPS_EXCLUSIVE_STATE: "true" };
   const pid = 1;
   const start = new Date(START_MS).toISOString();
