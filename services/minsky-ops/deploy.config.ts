@@ -11,7 +11,7 @@
  * The Railway app answers 404. The loops run in the ops daemon,
  * `minsky ops start --local-daemon` (`src/commands/ops/local-daemon.ts`), which
  * the cockpit tray app supervises and which serves its own `/health` on
- * 127.0.0.1:48766. A tray installed before that entry existed starts no ops
+ * 127.0.0.1:48767. A tray installed before that entry existed starts no ops
  * daemon; the cockpit daemon then hosts the same loop table itself
  * (`OPS_LOOP_DEFINITIONS`, `src/commands/ops/start-command.ts`).
  *

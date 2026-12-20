@@ -216,7 +216,7 @@ pub(crate) const OPS_SERVICE: &str = "minsky-ops";
 /// Not configurable here, for the reason [`MCP_PORT`] is not: `--local-daemon`
 /// supplies this port itself, and the cockpit daemon probes the same number to
 /// decide whether to leave the loops to this daemon.
-pub(crate) const OPS_PORT: u16 = 48766;
+pub(crate) const OPS_PORT: u16 = 48767;
 
 pub(crate) const OPS_STDOUT_LOG: &str = "ops-daemon-stdout.log";
 pub(crate) const OPS_STDERR_LOG: &str = "ops-daemon-stderr.log";
@@ -348,6 +348,14 @@ mod tests {
     /// The ops entry shares a service identity with nothing else the tray
     /// probes and a port with nothing at all: the cockpit serves the same
     /// identity on its own port, so the port is what tells them apart.
+    /// The cockpit daemon probes the same number: `OPS_LOCAL_DAEMON_PORT` in
+    /// `src/cockpit/ops-daemon-handover.ts`, pinned by a test there. Change
+    /// both together.
+    #[test]
+    fn the_ops_port_is_the_one_the_cockpit_probes() {
+        assert_eq!(OPS_PORT, 48767);
+    }
+
     #[test]
     fn the_ops_entry_is_distinct_where_it_matters() {
         for (port, service, log) in [

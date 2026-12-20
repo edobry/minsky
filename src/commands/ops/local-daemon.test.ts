@@ -9,7 +9,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import { isOpsDaemonHealthBody } from "../../cockpit/ops-daemon-handover";
+import { isOpsDaemonHealthBody, OPS_LOCAL_DAEMON_PORT } from "../../cockpit/ops-daemon-handover";
 import type { HostedLoopDefinition, PersistedState } from "../../cockpit/ops-loop-host";
 import type { IntervalSweeperOptions } from "../../cockpit/sweepers";
 import {
@@ -251,7 +251,7 @@ describe("resolveOpsDaemonSettings", () => {
   test("with no port typed, the daemon's own port and the machine's state file", () => {
     expect(
       resolveOpsDaemonSettings({ portFromCli: null, defaultStatePath: MACHINE_STATE })
-    ).toEqual({ port: 48766, statePath: null });
+    ).toEqual({ port: OPS_LOCAL_DAEMON_PORT, statePath: null });
   });
 
   test("another port without a state file of its own is refused", () => {
@@ -283,10 +283,10 @@ describe("resolveOpsDaemonSettings", () => {
   test("the daemon's own port may name a state file", () => {
     expect(
       resolveOpsDaemonSettings({
-        portFromCli: 48766,
+        portFromCli: OPS_LOCAL_DAEMON_PORT,
         stateFile: OWN_STATE,
         defaultStatePath: MACHINE_STATE,
       })
-    ).toEqual({ port: 48766, statePath: OWN_STATE });
+    ).toEqual({ port: OPS_LOCAL_DAEMON_PORT, statePath: OWN_STATE });
   });
 });
