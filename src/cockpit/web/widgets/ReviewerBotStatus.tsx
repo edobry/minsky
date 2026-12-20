@@ -404,14 +404,14 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         <Row label="Last webhook">
           {db !== null && db.lastWebhookReceivedAt ? (
             <span
-              className={anomalies.a9WebhooksNotArriving ? "text-destructive" : undefined}
+              className={anomalies.a9WebhooksNotArriving ? "text-amber-500" : undefined}
               title={db.lastWebhookReceivedAt}
             >
               {formatTimestampAgo(db.lastWebhookReceivedAt)}
-              {anomalies.a9WebhooksNotArriving ? " · not arriving" : ""}
+              {anomalies.a9WebhooksNotArriving ? " · possibly not arriving" : ""}
             </span>
           ) : anomalies.a9WebhooksNotArriving ? (
-            <span className="text-destructive">none on record · not arriving</span>
+            <span className="text-amber-500">none on record · possibly not arriving</span>
           ) : (
             <span className="text-muted-foreground">—</span>
           )}

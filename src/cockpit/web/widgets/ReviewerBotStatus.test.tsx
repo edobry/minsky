@@ -126,7 +126,7 @@ describe("ReviewerBotStatus webhooks (mt#5483)", () => {
     expect(banner).toContain("may not be arriving");
     expect(banner).toContain("the last webhook arrived");
     expect(banner).toContain("recent deliveries");
-    expect(screen.getByText(/· not arriving/)).toBeTruthy();
+    expect(screen.getByText(/· possibly not arriving/)).toBeTruthy();
   });
 
   test("A9 with no webhook ever recorded: the row warns instead of showing a dash", async () => {
@@ -140,7 +140,7 @@ describe("ReviewerBotStatus webhooks (mt#5483)", () => {
     const banner = screen.getByText(/A9/).textContent ?? "";
     expect(banner).toContain("no webhook is on record");
     expect(banner).not.toContain("the last webhook arrived");
-    expect(screen.getByText("none on record · not arriving")).toBeTruthy();
+    expect(screen.getByText("none on record · possibly not arriving")).toBeTruthy();
   });
 });
 

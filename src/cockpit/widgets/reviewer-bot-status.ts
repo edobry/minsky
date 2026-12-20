@@ -363,9 +363,10 @@ export interface ReviewerBotStatusPayload {
     /** A8 — the service reports its schema `behind` (or `unknown` past one poll). */
     a8SchemaNotCurrent: boolean;
     /**
-     * A9 — the reviewer answers end to end, yet a review was recorded more
-     * than the stale-in-flight TTL after the last webhook arrived: that review
-     * was not started by a delivery, so GitHub's webhooks are not arriving.
+     * A9 — the reviewer answers end to end, yet a review started more than
+     * the stale-in-flight TTL after the last webhook arrived: that review was
+     * probably not started by a delivery, so GitHub's webhooks may not be
+     * arriving. A suspicion; see {@link reviewStartedWithoutWebhook}.
      */
     a9WebhooksNotArriving: boolean;
   };
