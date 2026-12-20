@@ -2,6 +2,8 @@
 import { log } from "./logger";
 import {
   createAuthorization,
+  authorizationFailure,
+  type EnrollmentFailure,
   exchangeAuthorization,
   revokeAuthorization,
 } from "./subscription-authorization";
@@ -16,6 +18,7 @@ const HOST = "127.0.0.1";
 const PORT = 1455;
 const ORIGIN = `http://${HOST}:${PORT}`;
 const WINDOW_MS = 8 * 60_000;
+const RESPONSE_FLUSH_MS = 2_000;
 const HEADERS = {
   "Cache-Control": "no-store",
   "Content-Security-Policy": "default-src 'none'",
@@ -30,7 +33,7 @@ interface Enrollment {
   exchange(callback: URL): Promise<SubscriptionTokenState>;
   save(grant: SubscriptionTokenState): void;
   revoke(grant: SubscriptionTokenState): Promise<void>;
-  finish(status: Result): void;
+  finish(status: Result, failure?: EnrollmentFailure): void;
 }
 
 export function enrollmentHandler(flow: Enrollment) {
@@ -38,7 +41,7 @@ export function enrollmentHandler(flow: Enrollment) {
   const cancel = () => {
     if (claimed) return;
     claimed = true;
-    flow.finish("failed");
+    flow.finish("failed", { stage: "cancelled", cleanup: "not_attempted" });
   };
   if (flow.signal?.aborted) cancel();
   else flow.signal?.addEventListener("abort", cancel, { once: true });
@@ -57,17 +60,22 @@ export function enrollmentHandler(flow: Enrollment) {
     try {
       grant = await flow.exchange(url);
       flow.save(requireGrant(grant));
-    } catch {
-      let status: Result = "failed";
-      if (grant) {
+    } catch (error) {
+      if (!grant) {
+        flow.finish("failed", authorizationFailure(error));
+      } else {
+        let confirmed = false;
         try {
           await flow.revoke(grant);
-          status = "revoked";
+          confirmed = true;
         } catch {
-          status = "revocation-unconfirmed";
+          // An interrupted revoke leaves remote cleanup unconfirmed.
         }
+        flow.finish(confirmed ? "revoked" : "revocation-unconfirmed", {
+          stage: "storage_publish",
+          cleanup: confirmed ? "confirmed" : "unconfirmed",
+        });
       }
-      flow.finish(status);
       return invalid();
     }
     flow.finish("enrolled");
@@ -79,7 +87,7 @@ async function enroll(save: Enrollment["save"], beforeExchange: () => void): Pro
   const expectedSubject = process.env.REVIEWER_EXPECTED_SUBJECT;
   if (!expectedSubject?.trim()) throw Error("Expected subject required");
   const attempt = createAuthorization();
-  const done = Promise.withResolvers<Result>();
+  const done = Promise.withResolvers<{ status: Result; failure?: EnrollmentFailure }>();
   const window = new AbortController();
   const close = () => window.abort();
   process.once("SIGTERM", close);
@@ -92,7 +100,7 @@ async function enroll(save: Enrollment["save"], beforeExchange: () => void): Pro
       return exchangeAuthorization(attempt, callback, { expectedSubject, beforeExchange });
     },
     revoke: revokeAuthorization,
-    finish: done.resolve,
+    finish: (status, failure) => done.resolve({ status, failure }),
   });
   // The timeout closes admission. Let an accepted exchange finish or revoke
   // before the pod exits, even if it arrived at the end of the window.
@@ -105,12 +113,37 @@ async function enroll(save: Enrollment["save"], beforeExchange: () => void): Pro
   });
   const timer = setTimeout(close, WINDOW_MS);
   log.info("Reviewer enrollment ready on loopback");
-  const status = await done.promise;
+  const { status, failure } = await done.promise;
+  if (failure)
+    log.error("Reviewer enrollment failed", { stage: failure.stage, cleanup: failure.cleanup });
   clearTimeout(timer);
   process.off("SIGTERM", close);
   process.off("SIGINT", close);
-  await server.stop(status !== "enrolled");
+  await stopEnrollmentServer(server);
   return status;
+}
+
+interface StoppableServer {
+  stop(force?: boolean): Promise<void>;
+}
+function scheduleDeadline(fn: () => void, ms: number) {
+  const timer = setTimeout(fn, ms);
+  return () => clearTimeout(timer);
+}
+
+// Admission has closed and the exchange has settled. Give Bun time to write
+// the browser response, but do not let a stalled connection keep us alive.
+export async function stopEnrollmentServer(
+  server: StoppableServer,
+  schedule = scheduleDeadline
+): Promise<void> {
+  const graceful = server.stop(false);
+  const deadline = Promise.withResolvers<true>();
+  const cancel = schedule(() => deadline.resolve(true), RESPONSE_FLUSH_MS);
+  const stalled = await Promise.race([graceful.then(() => false), deadline.promise]).finally(
+    cancel
+  );
+  if (stalled) await server.stop(true);
 }
 
 export async function revokeStoredGrant(

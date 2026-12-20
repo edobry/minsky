@@ -211,6 +211,18 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    API-key fallback. For native rollback confirm the pod is stopped and restore
    native ownership with its independent sign-in. Do not transfer the grant.
 
+For an accepted callback the browser gets only a generic result. The listener
+closes admission as soon as it accepts one callback. It lets that exchange
+and cleanup settle, then allows up to two seconds to send the response.
+On failure, check the command log for `stage` and `cleanup`. For example,
+`token_http` means the token endpoint rejected the request, `signing_keys`
+means key resolution failed and `subject` means the verified identity did
+not match the expected subject. No raw response or identity is logged.
+Cleanup is `confirmed` only after a successful revoke response. Treat
+`unconfirmed` and `not_attempted` as unresolved. A lost response can leave a
+remote grant even when there was no local token to revoke. Follow the
+marker procedure below regardless of cleanup status.
+
 Each enrollment publication and exclusive renewal creates and syncs `reviewer-siwc.json.renewing`
 before exchanging an authorization code or sending a refresh request. It clears this marker only after syncing
 the new grant or a revocation-only record. If the code exchange has an

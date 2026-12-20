@@ -29,25 +29,57 @@ const EXPIRY_SKEW_MS = 60_000;
 const ENTROPY_BYTES = 32;
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
 
-export type AuthorizationErrorCode =
-  | "callback"
-  | "state"
-  | "provider_error"
-  | "token_transport"
-  | "token_http"
-  | "token_response"
-  | "scope"
-  | "id_token"
-  | "revoke_input"
-  | "revoke_transport"
-  | "revoke_http";
+const AUTHORIZATION_CODES = [
+  "callback",
+  "state",
+  "provider_error",
+  "token_transport",
+  "token_http",
+  "token_response",
+  "scope",
+  "id_token",
+  "revoke_input",
+  "revoke_transport",
+  "revoke_http",
+  "storage_prepare",
+] as const;
+export type AuthorizationErrorCode = (typeof AUTHORIZATION_CODES)[number];
 
-/** Carries a fixed code and message; never upstream text or secret values. */
+const FAILURE_STAGES = [
+  ...AUTHORIZATION_CODES,
+  "token_expiry",
+  "signing_keys",
+  "subject",
+  "nonce",
+  "unknown",
+] as const;
+const CLEANUP_RESULTS = ["not_attempted", "confirmed", "unconfirmed"] as const;
+type Stage = (typeof FAILURE_STAGES)[number];
+type Cleanup = (typeof CLEANUP_RESULTS)[number];
+export interface EnrollmentFailure {
+  stage: Stage | "storage_publish" | "cancelled";
+  cleanup: Cleanup;
+}
+
+/** Only locally selected codes cross the boundary to the operator. */
 export class SubscriptionAuthorizationError extends Error {
-  constructor(readonly code: AuthorizationErrorCode) {
+  constructor(
+    readonly code: AuthorizationErrorCode,
+    readonly stage: Stage = code,
+    readonly cleanup: Cleanup = "not_attempted"
+  ) {
     super(`OpenAI subscription authorization failed (${code})`);
     this.name = "SubscriptionAuthorizationError";
   }
+}
+
+export function authorizationFailure(error: unknown): EnrollmentFailure {
+  if (error instanceof SubscriptionAuthorizationError) {
+    const { stage, cleanup } = error;
+    if (FAILURE_STAGES.includes(stage) && CLEANUP_RESULTS.includes(cleanup))
+      return { stage, cleanup };
+  }
+  return { stage: "unknown", cleanup: "not_attempted" };
 }
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -191,43 +223,47 @@ async function verifyIdToken(
 ): Promise<void> {
   const keys =
     deps.keys ?? createRemoteJWKSet(new URL(JWKS_URL), { timeoutDuration: HTTP_TIMEOUT_MS });
-  try {
-    const { payload } = await jwtVerify(idToken, keys, {
-      issuer: ISSUER,
-      audience: clientId,
-      algorithms: ["RS256"],
-      currentDate: new Date(nowMs),
-      requiredClaims: ["exp", "sub", "nonce"],
-    });
-    if (
-      !isNonEmptyString(payload.sub) ||
-      payload.sub !== deps.expectedSubject ||
-      payload.nonce !== attempt.nonce
-    ) {
-      throw new SubscriptionAuthorizationError("id_token");
-    }
-  } catch {
-    // intentional-swallow: verifier errors may quote claims; only the code is kept.
-    throw new SubscriptionAuthorizationError("id_token");
+  let stage: Stage = "id_token";
+  const resolveKey: JWTVerifyGetKey = async (header, token) => {
+    stage = "signing_keys";
+    const key = await keys(header, token);
+    stage = "id_token";
+    return key;
+  };
+  const { payload } = await jwtVerify(idToken, resolveKey, {
+    issuer: ISSUER,
+    audience: clientId,
+    algorithms: ["RS256"],
+    currentDate: new Date(nowMs),
+    requiredClaims: ["exp", "sub", "nonce"],
+  }).catch(() => {
+    // Verifier errors can contain claims and key identifiers.
+    throw new SubscriptionAuthorizationError("id_token", stage);
+  });
+  if (!isNonEmptyString(payload.sub) || payload.sub !== deps.expectedSubject) {
+    throw new SubscriptionAuthorizationError("id_token", "subject");
   }
+  if (payload.nonce !== attempt.nonce)
+    throw new SubscriptionAuthorizationError("id_token", "nonce");
 }
 
 function validateTokens(raw: RawTokens, nowMs: number): number {
   if (
     !isNonEmptyString(raw.access_token) ||
     !isNonEmptyString(raw.refresh_token) ||
-    !isNonEmptyString(raw.id_token) ||
-    typeof raw.expires_in !== "number" ||
-    !Number.isFinite(raw.expires_in)
+    !isNonEmptyString(raw.id_token)
   ) {
     throw new SubscriptionAuthorizationError("token_response");
   }
   if (!isNonEmptyString(raw.scope) || !raw.scope.split(" ").includes(PLAN_USAGE_SCOPE)) {
     throw new SubscriptionAuthorizationError("scope");
   }
+  if (typeof raw.expires_in !== "number" || !Number.isFinite(raw.expires_in)) {
+    throw new SubscriptionAuthorizationError("token_response", "token_expiry");
+  }
   const expiresAtMs = nowMs + raw.expires_in * 1000;
-  if (expiresAtMs - EXPIRY_SKEW_MS <= nowMs) {
-    throw new SubscriptionAuthorizationError("token_response");
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs - EXPIRY_SKEW_MS <= nowMs) {
+    throw new SubscriptionAuthorizationError("token_response", "token_expiry");
   }
   return expiresAtMs;
 }
@@ -238,7 +274,11 @@ export async function exchangeAuthorization(
   deps: AuthorizationDeps = {}
 ): Promise<SubscriptionTokenState> {
   const { code, clientId } = validateCallback(attempt, callback);
-  deps.beforeExchange?.();
+  try {
+    deps.beforeExchange?.();
+  } catch {
+    throw new SubscriptionAuthorizationError("storage_prepare");
+  }
   const now = deps.now ?? Date.now;
   const response = await postForm(
     OPENAI_SUBSCRIPTION_TOKEN_URL,
@@ -269,19 +309,22 @@ export async function exchangeAuthorization(
       expiresAtMs,
     };
   } catch (error) {
+    let cleanup: Cleanup = "not_attempted";
     if (isNonEmptyString(raw.refresh_token)) {
       try {
         await revokeAuthorization(
           { hostId: attempt.hostId, clientId, refreshToken: raw.refresh_token },
           deps
         );
+        cleanup = "confirmed";
       } catch {
-        // intentional-swallow: the validation failure is the error to report, not the cleanup's.
+        cleanup = "unconfirmed";
       }
     }
-    throw error instanceof SubscriptionAuthorizationError
-      ? error
-      : new SubscriptionAuthorizationError("token_response");
+    if (error instanceof SubscriptionAuthorizationError) {
+      throw new SubscriptionAuthorizationError(error.code, error.stage, cleanup);
+    }
+    throw new SubscriptionAuthorizationError("token_response", "unknown", cleanup);
   }
 }
 

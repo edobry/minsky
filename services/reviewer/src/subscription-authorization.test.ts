@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { SignJWT, generateKeyPair, type CryptoKey } from "jose";
 import {
   SubscriptionAuthorizationError,
+  authorizationFailure,
   createAuthorization,
   exchangeAuthorization,
   revokeAuthorization,
@@ -411,4 +412,73 @@ test("a merely accepted revocation cannot authorize local cleanup", async () => 
     ),
     "revoke_http"
   );
+});
+
+describe("redacted enrollment diagnostics", () => {
+  test("does not trust thrown objects, messages or malformed category values", () => {
+    const forged = Object.assign(new SubscriptionAuthorizationError("scope"), {
+      stage: REFRESH,
+      cleanup: ACCESS,
+    });
+    for (const error of [
+      forged,
+      new Error(ACCESS),
+      { code: ACCESS, stage: "scope", cleanup: "confirmed" },
+    ]) {
+      expect(authorizationFailure(error)).toEqual({ stage: "unknown", cleanup: "not_attempted" });
+    }
+  });
+
+  for (const [name, stage, cleanup] of [
+    ["lost", "token_transport", "not_attempted"],
+    ["denied", "token_http", "not_attempted"],
+    ["bad-json", "token_response", "not_attempted"],
+    ["expiry", "token_expiry", "confirmed"],
+    ["scope", "scope", "confirmed"],
+    ["keys", "signing_keys", "confirmed"],
+    ["claims", "id_token", "confirmed"],
+    ["user", "subject", "confirmed"],
+    ["nonce", "nonce", "confirmed"],
+    ["failed-cleanup", "subject", "unconfirmed"],
+    ["prepare", "storage_prepare", "not_attempted"],
+  ] as const) {
+    test(`reports ${name} without exposing inputs or losing the cleanup result`, async () => {
+      const attempt = createAuthorization();
+      const claims: ClaimOptions = {};
+      if (name === "user" || name === "failed-cleanup") claims.sub = ACCESS;
+      if (name === "nonce") claims.nonce = REFRESH;
+      if (name === "claims") claims.audience = REFRESH;
+      const body = await tokenBody(attempt.nonce, {
+        id_token: await signIdToken(attempt.nonce, claims),
+        ...(name === "expiry" && { expires_in: "3600" }),
+        ...(name === "scope" && { scope: ACCESS }),
+      });
+      const responses: Record<string, Response | Error> = {
+        lost: new Error(ACCESS),
+        denied: json({ error: REFRESH }, 400),
+        "bad-json": new Response(ACCESS),
+      };
+      const http = fakeHttp([
+        responses[name] ?? json(body),
+        name === "failed-cleanup"
+          ? new Response(REFRESH, { status: 202 })
+          : new Response(null, { status: 200 }),
+      ]);
+      const failure = await expectRejected(
+        exchangeAuthorization(attempt, callbackFor(attempt.state), {
+          ...clock,
+          fetch: http.fetchImpl,
+          beforeExchange: () => {
+            if (name === "prepare") throw Error(REFRESH);
+          },
+          keys: async () => {
+            if (name === "keys") throw Error(ACCESS);
+            return publicKey;
+          },
+        })
+      );
+      expect(authorizationFailure(failure)).toEqual({ stage, cleanup });
+      expect(http.calls).toHaveLength(name === "prepare" ? 0 : cleanup === "not_attempted" ? 1 : 2);
+    });
+  }
 });
