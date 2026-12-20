@@ -19,6 +19,7 @@ import { toilMinerTick, DEFAULT_BUDGET_CAP } from "./toil-miner-tick";
 import { MinskyTaskBackend, type MinskyBackendDb } from "../tasks/minskyTaskBackend";
 import { tasksTable, taskSpecsTable } from "../storage/schemas/task-embeddings";
 import { engprodProposalLedgerTable } from "../storage/schemas/engprod-proposal-ledger-schema";
+import { fileProposal } from "./proposal-filing-service";
 import { ProposalLedgerService } from "./ledger-service";
 import { ENGPROD_PROPOSAL_TAG, type MinedCluster, type ClusterAnalysisOutcome } from "./types";
 
@@ -764,7 +765,12 @@ describe("native proposal retry (mt#5543)", () => {
               expect(table).toBe(engprodProposalLedgerTable);
               expect(specRows).toHaveLength(1);
               // A guarded upsert returns no rows when another filer won.
-              if (boundary === "conflict" && setWhere) return { returning: async () => [] };
+              if (
+                boundary === "conflict" &&
+                row.clusterSignature === candidate.signature &&
+                setWhere
+              )
+                return { returning: async () => [] };
               interrupt("ledger");
               ledgerRows.push(row);
             }
@@ -804,45 +810,79 @@ describe("native proposal retry (mt#5543)", () => {
     };
     const backend = new MinskyTaskBackend({ db, name: "minsky", workspacePath: "/synthetic" });
     const ledger = new ProposalLedgerService(db as never);
-    const tick = () =>
-      toilMinerTick({
-        db: makeRunsDb() as never,
-        taskService: {
-          getTask: async (id: string) =>
-            tasks.find((t) => t.id === id) && { tags: [ENGPROD_PROPOSAL_TAG] },
-          createTaskFromTitleAndSpec: backend.createTaskFromTitleAndSpec.bind(backend),
-        } as never,
-        ledgerService: {
-          ...fakeLedgerService(),
-          shouldPropose: ledger.shouldPropose.bind(ledger),
-          recordProposed: ledger.recordProposed.bind(ledger),
+    const runs = makeRunsDb();
+    const filing = {
+      taskService: {
+        getTask: async (id: string) =>
+          tasks.find((t) => t.id === id) && { tags: [ENGPROD_PROPOSAL_TAG] },
+        createTaskFromTitleAndSpec: backend.createTaskFromTitleAndSpec.bind(backend),
+      } as never,
+      ledgerService: {
+        ...fakeLedgerService(),
+        shouldPropose: ledger.shouldPropose.bind(ledger),
+        recordProposed: ledger.recordProposed.bind(ledger),
+      },
+      taskSimilarityService: { searchByText: async () => ({ results: tasks }) } as never,
+    };
+    const tick = (clusters = [candidate]) =>
+      toilMinerTick(
+        {
+          ...filing,
+          db: runs as never,
+          cognitionProvider: NOOP_COGNITION_PROVIDER as never,
+          mineClustersFn: async () => ({ clusters, turnsScanned: 1 }),
+          analyzeClustersFn: async (_, candidates) => {
+            analyzed.push(...candidates.map((c) => c.signature));
+            return new Map(
+              candidates.map((c) => [
+                c.signature,
+                {
+                  proposedPrimitive: "batch",
+                  existingToolCoverage: "none",
+                  alreadyCovered: false,
+                },
+              ])
+            );
+          },
         },
-        cognitionProvider: NOOP_COGNITION_PROVIDER as never,
-        taskSimilarityService: { searchByText: async () => ({ results: tasks }) } as never,
-        mineClustersFn: async () => ({ clusters: [candidate], turnsScanned: 1 }),
-        analyzeClustersFn: async (_, candidates) => {
-          analyzed.push(...candidates.map((c) => c.signature));
-          return new Map(
-            candidates.map((c) => [
-              c.signature,
-              {
-                proposedPrimitive: "batch",
-                existingToolCoverage: "none",
-                alreadyCovered: false,
-              },
-            ])
-          );
-        },
-      });
-    return { tick, tasks, specs, verdicts, analyzed };
+        { budgetCap: 1 }
+      );
+    return { tick, tasks, specs, verdicts, analyzed, filing, runs };
   }
 
   test("rolls back a stale filing when the signature is no longer eligible", async () => {
-    const { tick, tasks, specs, verdicts } = fixture("conflict");
-    await expect(tick()).rejects.toThrow("Proposal signature is no longer eligible");
+    const { filing, tasks, specs, verdicts } = fixture("conflict");
+    // The filing must reject to roll back. Only the outer tick can skip the conflict.
+    await expect(
+      fileProposal(filing, candidate, {
+        proposedPrimitive: "batch",
+        existingToolCoverage: "none",
+        alreadyCovered: false,
+      })
+    ).rejects.toThrow("Proposal signature is no longer eligible");
     expect(tasks).toHaveLength(0);
     expect(specs).toHaveLength(0);
     expect(verdicts).toHaveLength(0);
+  });
+
+  test("a contested signature leaves budget for the next proposal and records the run", async () => {
+    const { tick, tasks, specs, verdicts, runs } = fixture("conflict");
+    const later = cluster("later", 4);
+
+    const counters = await tick([candidate, later]);
+
+    expect(counters.suppressedByDedupe).toBe(1);
+    expect(counters.proposalsGenerated).toBe(1);
+    expect(tasks).toHaveLength(1);
+    expect(specs).toHaveLength(1);
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0]).toMatchObject({
+      clusterSignature: later.signature,
+      filedTaskId: tasks[0]?.id,
+    });
+    expect(runs.rows).toMatchObject([
+      { errored: false, suppressedByDedupe: 1, proposalsGenerated: 1 },
+    ]);
   });
 
   for (const boundary of ["task", "ledger", "commit"] as const) {

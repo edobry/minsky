@@ -196,6 +196,14 @@ export function describeRowFailure(
   };
 }
 
+/** A concurrent filing or disposition won the race after analysis. */
+export class ProposalConflictError extends Error {
+  constructor() {
+    super("Proposal signature is no longer eligible");
+    this.name = "ProposalConflictError";
+  }
+}
+
 @injectable()
 export class ProposalLedgerService {
   constructor(
@@ -332,7 +340,7 @@ export class ProposalLedgerService {
     const rows = await write.returning({ signature: engprodProposalLedgerTable.clusterSignature });
     if (rows.length === 0) {
       // Abort the enclosing transaction, including the losing task and spec.
-      throw new Error("Proposal signature is no longer eligible");
+      throw new ProposalConflictError();
     }
   }
 
