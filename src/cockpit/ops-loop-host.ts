@@ -541,6 +541,9 @@ export async function buildCockpitOpsContainer(): Promise<AppContainerInterface>
 // The daemon's one host
 // ---------------------------------------------------------------------------
 
+// epoch-exempt: the host holds timers, loop definitions and timestamps, no
+// provider-derived handle. Each tick resolves the persistence provider afresh
+// through `buildCockpitOpsContainer`.
 let activeHost: OpsLoopHost | null = null;
 
 /**
