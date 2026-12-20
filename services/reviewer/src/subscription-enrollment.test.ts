@@ -1,12 +1,21 @@
+import { EventEmitter } from "node:events";
 import { requireGrant, recoverPending, publishEnrollment } from "./subscription-owner";
 import {
   createFileTokenStore,
   createSubscriptionTokenSource,
   type SubscriptionTokenState,
 } from "./openai-subscription-auth";
-import { revokeStoredGrant } from "./subscription-enrollment";
+import {
+  type EnrollmentFailure,
+  SubscriptionAuthorizationError,
+} from "./subscription-authorization";
 import { expect, test } from "bun:test";
-import { enrollmentHandler } from "./subscription-enrollment";
+import {
+  revokeStoredGrant,
+  enrollmentHandler,
+  stopEnrollmentServer,
+  withEnrollmentSignals,
+} from "./subscription-enrollment";
 
 const origin = "http://127.0.0.1:1455";
 const callback = "/auth/callback?state=pending&code=one";
@@ -18,14 +27,17 @@ const grant = {
   scope: "chatgpt.tokens.use.direct",
   expiresAtMs: 100,
 };
-function fixture(fail?: "exchange" | "write" | "revoke", signal?: AbortSignal) {
+function fixture(fail?: "subject" | "exchange" | "write" | "revoke", signal?: AbortSignal) {
   const events: string[] = [];
+  const reports: EnrollmentFailure[] = [];
   const handler = enrollmentHandler({
     signal,
     state: "pending",
     url: "https://auth.openai.com/example",
     exchange: async () => {
       events.push("exchange");
+      if (fail === "subject")
+        throw new SubscriptionAuthorizationError("id_token", "subject", "unconfirmed");
       if (fail === "exchange") throw Error("sensitive");
       return grant;
     },
@@ -37,10 +49,13 @@ function fixture(fail?: "exchange" | "write" | "revoke", signal?: AbortSignal) {
       events.push("revoke");
       if (fail === "revoke") throw Error("sensitive");
     },
-    finish: (status) => events.push(status),
+    finish: (status, failure) => {
+      events.push(status);
+      if (failure) reports.push(failure);
+    },
   });
   const send = (path: string) => handler(new Request(new URL(path, origin).href));
-  return { events, send };
+  return { events, send, reports };
 }
 test("invalid hosts and callback state leave the login attempt available", async () => {
   const { events, send } = fixture();
@@ -78,6 +93,22 @@ for (const fail of ["exchange", "write", "revoke"] as const) {
   });
 }
 
+for (const [failure, stage, cleanup] of [
+  ["exchange", "unknown", "not_attempted"],
+  ["subject", "subject", "unconfirmed"],
+  ["write", "storage_publish", "confirmed"],
+  ["revoke", "storage_publish", "unconfirmed"],
+] as const) {
+  test(`reports ${failure} only to the operator, once`, async () => {
+    const { reports, send } = fixture(failure);
+    const result = await send(callback);
+    expect(result.status).toBe(400);
+    expect(await result.text()).toBe("Invalid or expired sign-in");
+    await send(callback);
+    expect(reports).toEqual([{ stage, cleanup }]);
+  });
+}
+
 test("closing enrollment denies new callbacks and lets an accepted exchange settle", async () => {
   const stop = new AbortController();
   const idle = fixture(undefined, stop.signal);
@@ -87,6 +118,7 @@ test("closing enrollment denies new callbacks and lets an accepted exchange sett
   expect((await idle.send(callback)).status).toBe(400);
   expect((await idle.send("/login")).status).toBe(400);
   expect(idle.events).toEqual(["failed"]);
+  expect(idle.reports).toEqual([{ stage: "cancelled", cleanup: "not_attempted" }]);
   expect((await pending).status).toBe(200);
   expect(active.events).toEqual(["exchange", "save", "enrolled"]);
 });
@@ -402,3 +434,97 @@ test("failed enrollment cannot promote complete temp data after remote cleanup",
   ).toThrow();
   expect(files.has(path)).toBe(false);
 });
+
+function shutdownFixture(graceful: Promise<void>) {
+  const calls: string[] = [];
+  const timers = new Map<number, () => void>();
+  let next = 0;
+  return {
+    calls,
+    timers,
+    server: {
+      stop: (force?: boolean) => {
+        calls.push(`stop:${String(force)}`);
+        return force ? Promise.resolve() : graceful;
+      },
+    },
+    clock: (fn: () => void, ms: number) => {
+      calls.push(`set:${ms}`);
+      timers.set(++next, fn);
+      const id = next;
+      return () => {
+        calls.push("clear");
+        timers.delete(id);
+      };
+    },
+  };
+}
+
+test("shutdown lets the response flush gracefully and clears its deadline", async () => {
+  const f = shutdownFixture(Promise.resolve());
+  await stopEnrollmentServer(f.server, f.clock);
+  expect(f.calls).toEqual(["stop:false", "set:2000", "clear"]);
+  expect(f.timers.size).toBe(0);
+});
+
+test("shutdown forces close only after a stalled graceful stop passes the deadline", async () => {
+  const f = shutdownFixture(new Promise<void>(() => {}));
+  const stopping = stopEnrollmentServer(f.server, f.clock);
+  await Promise.resolve();
+  expect(f.calls).toEqual(["stop:false", "set:2000"]);
+  f.timers.get(1)?.();
+  await stopping;
+  expect(f.calls).toEqual(["stop:false", "set:2000", "clear", "stop:true"]);
+});
+
+test("an accepted exchange overlapping cancellation is not shut down until it settles", async () => {
+  const stop = new AbortController();
+  const release = Promise.withResolvers<SubscriptionTokenState>();
+  const f = shutdownFixture(Promise.resolve());
+  const events: string[] = [];
+  const handler = enrollmentHandler({
+    signal: stop.signal,
+    state: "pending",
+    url: origin,
+    exchange: () => release.promise,
+    save: () => {},
+    revoke: async () => {},
+    finish: (status) => {
+      events.push(status);
+      void stopEnrollmentServer(f.server, f.clock);
+    },
+  });
+  const pending = handler(new Request(origin + callback));
+  stop.abort();
+  await Promise.resolve();
+  expect(events).toEqual([]);
+  expect(f.calls).toEqual([]);
+  release.resolve(grant);
+  expect((await pending).status).toBe(200);
+  expect(events).toEqual(["enrolled"]);
+  expect(f.calls[0]).toBe("stop:false");
+});
+
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  test(`keeps the first ${signal} handler until a failure response has drained`, async () => {
+    const signals = new EventEmitter();
+    const drain = Promise.withResolvers<void>();
+    const f = shutdownFixture(drain.promise);
+    const flushing = Promise.withResolvers<void>();
+    const result = withEnrollmentSignals(signals, async (window) => {
+      const failed = fixture("exchange", window.signal);
+      expect((await failed.send(callback)).status).toBe(400);
+      const stopping = stopEnrollmentServer(f.server, f.clock);
+      flushing.resolve();
+      await stopping;
+      return failed.events;
+    });
+    await flushing.promise;
+    expect(signals.emit(signal)).toBe(true);
+    expect(f.calls).toEqual(["stop:false", "set:2000"]);
+    drain.resolve();
+    expect(await result).toEqual(["exchange", "failed"]);
+    expect(signals.listenerCount("SIGTERM")).toBe(0);
+    expect(signals.listenerCount("SIGINT")).toBe(0);
+  });
+}
