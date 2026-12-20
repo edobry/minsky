@@ -6,6 +6,7 @@ import {
   SUPPORTED_CLAUDE_VERSIONS,
   fromClaudeCache,
   fromClaudeStatusLine,
+  inspectClaudeRateLimitEvent,
   summarizeClaudeFrame,
   type ClaudeCacheResult,
   type ClaudeIdentity,
@@ -17,6 +18,7 @@ import type { ProviderFrame } from "./types";
 const VERSION = "2.1.353";
 const FETCHED_AT = Date.UTC(2026, 11, 20, 2, 0, 0);
 const RECEIVED_AT = FETCHED_AT + 5_000;
+const INVALID_RECEIPT = { kind: "refused", reason: "malformed-receipt" } as const;
 const SESSION_RESET = Date.UTC(2026, 11, 20, 5, 50, 0);
 const WEEKLY_RESET = Date.UTC(2026, 11, 22, 7, 0, 0);
 const IDENTITY: ClaudeIdentity = { accountUuid: "fixture-account", accountRef: "ref-A" };
@@ -321,7 +323,7 @@ describe("fromClaudeCache", () => {
     for (const receivedAt of [Number.NaN, Number.POSITIVE_INFINITY, 1e300, 1.5]) {
       expect(
         fromClaudeCache({ version: VERSION, cache: nativeSample(), identity: IDENTITY, receivedAt })
-      ).toEqual({ kind: "refused", reason: "malformed-receipt" });
+      ).toEqual(INVALID_RECEIPT);
     }
   });
 
@@ -354,6 +356,120 @@ const STATUS_WEEK_RESET_S = 1_797_937_200;
 function statusLine(rateLimits: Record<string, unknown> | undefined, extra: Limit = {}) {
   return { session_id: "raw-session", model: { id: "x" }, rate_limits: rateLimits, ...extra };
 }
+
+describe("passive Claude diagnostics", () => {
+  // Synthetic subset of Claude Code 2.1.353 stream-json. The highlighted
+  // allowance is intentionally different from the general weekly window.
+  const weekly = { status: "allowed", utilization: 0.25, resetsAt: STATUS_WEEK_RESET_S } as const;
+  const extra = { ...weekly, status: "allowed_warning", utilization: 0.85 } as const;
+  const overage = "seven_day_overage_included";
+  const windows = { seven_day: weekly, [overage]: extra };
+  const info = {
+    ...extra,
+    rateLimitType: overage,
+    unifiedWindows: windows,
+    usageScopes: {},
+  } as const;
+  const event = { type: "rate_limit_event", rate_limit_info: info } as const;
+  const inspect = (payload: unknown, version = VERSION, receivedAt = RECEIVED_AT) =>
+    inspectClaudeRateLimitEvent({ event: payload, version, receivedAt });
+
+  test("reports only the weekly fraction and presence of the unconfirmed allowance", () => {
+    for (const accountUuid of ["account-a", "account-b"]) {
+      const result = inspect({
+        ...event,
+        accountUuid,
+        session_id: "private-session",
+        model: "fable",
+        rate_limit_info: { ...info, usageScopes: { fable: "private-text" } },
+      });
+      expect(result).toEqual({
+        kind: "receipt",
+        receivedAt: RECEIVED_AT,
+        observedAt: null,
+        identity: "unbound",
+        weeklyUsedPercent: 25,
+        weeklyResetAt: STATUS_WEEK_RESET_S * 1000,
+        overageIncludedPresent: true,
+      });
+    }
+  });
+
+  test("a weekly-only event has no inferred secondary limit", () => {
+    const rate_limit_info = {
+      ...weekly,
+      rateLimitType: "seven_day",
+      unifiedWindows: { seven_day: weekly },
+    };
+    expect(inspect({ ...event, rate_limit_info })).toMatchObject({
+      kind: "receipt",
+      weeklyUsedPercent: 25,
+      overageIncludedPresent: false,
+    });
+  });
+
+  test("rejects an unverified build or invalid receipt time", () => {
+    expect(inspect(event, "other")).toEqual({ kind: "refused", reason: "unsupported-version" });
+    expect(inspect(event, VERSION, 0)).toEqual(INVALID_RECEIPT);
+  });
+
+  test("refuses other events, absent weekly data and conflicting selections", () => {
+    for (const payload of [
+      null,
+      { ...event, type: "assistant" },
+      { ...event, rate_limit_info: null },
+      ...[
+        { unifiedWindows: undefined },
+        { unifiedWindows: { [overage]: extra } },
+        { unifiedWindows: { private: weekly } },
+        { unifiedWindows: { seven_day: weekly } },
+        { rateLimitType: "private" },
+        { rateLimitType: "seven_day" },
+        { utilization: weekly.utilization },
+        { status: weekly.status },
+        { resetsAt: STATUS_FIVE_RESET_S },
+      ].map((override) => ({ ...event, rate_limit_info: { ...info, ...override } })),
+    ]) {
+      expect(inspect(payload)).toEqual({ kind: "refused", reason: "malformed" });
+    }
+  });
+
+  test("rejects malformed fractions, status and reset units without echoing input", () => {
+    for (const change of [
+      { utilization: 25 },
+      { utilization: -1 },
+      { utilization: NaN },
+      { utilization: "private" },
+      { utilization: undefined },
+      { status: "private" },
+      { resetsAt: STATUS_WEEK_RESET_S * 1000 },
+      { resetsAt: null },
+    ]) {
+      const unifiedWindows = { ...windows, seven_day: { ...weekly, ...change } };
+      expect(inspect({ ...event, rate_limit_info: { ...info, unifiedWindows } })).toEqual({
+        kind: "refused",
+        reason: "malformed",
+      });
+    }
+  });
+
+  test("status-line redraws retain percentage units without advancing observation time", () => {
+    const value = statusLine(
+      {
+        seven_day: { used_percentage: 0.25, resets_at: STATUS_WEEK_RESET_S },
+      },
+      { version: VERSION }
+    );
+    for (const receivedAt of [RECEIVED_AT, RECEIVED_AT + 60_000]) {
+      const frame = frameOf(
+        fromClaudeStatusLine({ statusLine: value, accountRef: null, receivedAt })
+      );
+      expect(frame.receivedAt).toBe(receivedAt);
+      expect(frame.account).toEqual({ kind: "unbound" });
+      expect(frame.readings).toMatchObject([{ usedPercent: 0.25, observedAt: null }]);
+    }
+  });
+});
 
 describe("fromClaudeStatusLine", () => {
   test("maps five_hour and seven_day with seconds resets_at and no observation time", () => {
@@ -506,10 +622,9 @@ describe("fromClaudeStatusLine", () => {
   test("refuses a nonfinite or implausible receipt time", () => {
     const value = statusLine({ five_hour: { used_percentage: 1, resets_at: STATUS_FIVE_RESET_S } });
     for (const receivedAt of [Number.NaN, Number.NEGATIVE_INFINITY, 1e300]) {
-      expect(fromClaudeStatusLine({ statusLine: value, accountRef: "ref-A", receivedAt })).toEqual({
-        kind: "refused",
-        reason: "malformed-receipt",
-      });
+      expect(fromClaudeStatusLine({ statusLine: value, accountRef: "ref-A", receivedAt })).toEqual(
+        INVALID_RECEIPT
+      );
     }
   });
 });
