@@ -16,6 +16,8 @@
 import "reflect-metadata";
 import { Webhooks } from "@octokit/webhooks";
 import type { ReviewerConfig } from "./config";
+import { sharedSubscriptionTokenSource } from "./openai-subscription-auth";
+import { exclusiveSubscription, ownSubscription, requireStoredGrant } from "./subscription-owner";
 import { loadConfig, parsePositiveIntEnv } from "./config";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
@@ -1508,6 +1510,11 @@ export function createApp(
 // ---------------------------------------------------------------------------
 
 if (import.meta.main) {
+  if (exclusiveSubscription(process.env)) {
+    const { path, store } = ownSubscription(process.env);
+    requireStoredGrant(store.read);
+    sharedSubscriptionTokenSource(path, store);
+  }
   const config = loadConfig();
 
   // Apply reviewer migrations before starting the server.
