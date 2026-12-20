@@ -15,6 +15,8 @@ import { spawn } from "child_process";
 import path from "path";
 import { gzipSync } from "node:zlib";
 import {
+  createOpsStartCommand,
+  startHostedOps,
   parsePositiveIntEnv,
   adoptionSweeperTick,
   adoptionSweeperPositiveControlCanary,
@@ -101,6 +103,179 @@ describe("parsePositiveIntEnv", () => {
       expect(() => parsePositiveIntEnv(TEST_INT_VAR, 42)).toThrow();
     });
   });
+});
+
+describe("hosted Ops shutdown", () => {
+  const signal = "SIGTERM";
+  const budget = 2000;
+  function fixture(
+    options: {
+      tick?: () => Promise<void>;
+      stop?: () => Promise<void>;
+      close?: () => Promise<void>;
+    } = {}
+  ) {
+    const events: string[] = [];
+    let now = 0;
+    const timers = new Map<() => void, number>();
+    const stopping = Promise.withResolvers<void>();
+    let run!: () => Promise<void>;
+    const container = {
+      async close() {
+        events.push("close");
+        await options.close?.();
+      },
+    } as unknown as AppContainerInterface;
+    let shutdown!: (reason: string) => Promise<void>;
+    withEnv("__TEST_HOSTED_ENABLED", "true", () => {
+      shutdown = startHostedOps({
+        container,
+        timeoutMs: budget,
+        clock: {
+          now: () => now,
+          schedule(callback, ms) {
+            timers.set(callback, now + ms);
+            return () => timers.delete(callback);
+          },
+        },
+        definitions: [
+          {
+            name: "fixture",
+            envPrefix: "__TEST_HOSTED",
+            defaultIntervalMs: 1000,
+            executeFlag: null,
+            tick() {
+              events.push("tick");
+              return options.tick?.() ?? Promise.resolve();
+            },
+          },
+        ],
+        schedule(callback) {
+          run = callback;
+          return () => events.push("cancel");
+        },
+        serve: () => ({
+          async stop() {
+            events.push("stop");
+            stopping.resolve();
+            await options.stop?.();
+          },
+        }),
+        exit: (code) => events.push(`exit ${code}`),
+      });
+    });
+    function advance(ms: number) {
+      now += ms;
+      for (const [callback, due] of [...timers]) {
+        if (due <= now && timers.delete(callback)) callback();
+      }
+    }
+    return { events, run, shutdown, advance, stopping: stopping.promise };
+  }
+
+  test("signals join one drain, reject queued callbacks and await server stop before close", async () => {
+    const tick = Promise.withResolvers<void>();
+    const stop = Promise.withResolvers<void>();
+
+    const { events, run, shutdown, advance, stopping } = fixture({
+      tick: () => tick.promise,
+      stop: () => stop.promise,
+    });
+    const active = run();
+    const first = shutdown(signal);
+    const second = shutdown("SIGINT");
+    expect(second).toBe(first);
+    expect(events).toEqual(["tick", "cancel"]);
+    tick.resolve();
+    await active;
+    await stopping;
+    await run();
+    expect(events).toEqual(["tick", "cancel", "stop"]);
+    advance(budget - 1);
+    stop.resolve();
+    await Promise.all([first, second]);
+    expect(events).toEqual(["tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  test("a tick finishing just before the deadline can close immediately", async () => {
+    const tick = Promise.withResolvers<void>();
+    const { run, shutdown, events, advance } = fixture({ tick: () => tick.promise });
+    const active = run();
+    const done = shutdown(signal);
+    await Bun.sleep(0);
+    advance(budget - 2);
+    await Bun.sleep(0);
+    tick.resolve();
+    await active;
+    await Bun.sleep(0);
+    advance(2);
+    await done;
+    expect(events).toEqual(["tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  test("a synchronous tick error releases the slot for another tick and shutdown", async () => {
+    const { events, run, shutdown } = fixture({
+      tick() {
+        throw new Error("tick failed");
+      },
+    });
+    await run();
+    await run();
+    await shutdown(signal);
+    expect(events).toEqual(["tick", "tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  for (const phase of ["tick", "stop", "close"] as const) {
+    test(`exits unsuccessfully when ${phase} stalls`, async () => {
+      const entered = Promise.withResolvers<void>();
+      const { events, run, shutdown, advance } = fixture({
+        [phase]: () => {
+          entered.resolve();
+          return new Promise<void>(() => {});
+        },
+      });
+      if (phase === "tick") void run();
+      const done = shutdown(signal);
+      await entered.promise;
+      advance(budget);
+      await done;
+      expect(events.filter((event) => event.startsWith("exit"))).toEqual(["exit 1"]);
+    });
+  }
+
+  test("reports a rejected container close as unsuccessful", async () => {
+    const { events, shutdown } = fixture({
+      close: async () => {
+        throw new Error("close failed");
+      },
+    });
+    await shutdown(signal);
+    expect(events).toEqual(["cancel", "stop", "close", "exit 1"]);
+  });
+
+  for (const mode of [[], ["--local-daemon"]]) {
+    test(`rejects invalid drain configuration before initialization in ${mode[0] ?? "hosted mode"}`, async () => {
+      const key = "OPS_DRAIN_TIMEOUT_MS";
+      const original = process.env[key];
+      let initialized = false;
+      const container = {
+        async initialize() {
+          initialized = true;
+          throw new Error("unexpected initialization");
+        },
+      } as unknown as AppContainerInterface;
+      try {
+        process.env[key] = "0";
+        await expect(
+          createOpsStartCommand(container).parseAsync(mode, { from: "user" })
+        ).rejects.toThrow(key);
+        expect(initialized).toBe(false);
+      } finally {
+        if (original === undefined) delete process.env[key];
+        else process.env[key] = original;
+      }
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------

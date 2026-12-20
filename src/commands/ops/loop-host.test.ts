@@ -805,6 +805,17 @@ describe("createOpsLoopHost", () => {
     expect(h.ticks).toEqual([]);
   });
 
+  test("stop blocks captured callbacks and direct attempts", async () => {
+    const h = harness();
+    const host = createOpsLoopHost(h.options);
+    const sweep = h.scheduled[1];
+    if (!sweep) throw new Error("missing scheduled loop");
+    host.stop();
+    await sweep.tick(new AbortController().signal);
+    await host.attempt(ADOPTION);
+    expect(h.ticks).toEqual([]);
+  });
+
   test("stop clears every timer and the health says so", () => {
     const h = harness();
     const host = createOpsLoopHost(h.options);

@@ -693,11 +693,12 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     }
   };
 
+  let stopped = false;
   const attempt = async (name: string, signal?: AbortSignal): Promise<SweepTickResult> => {
     const slot = slots.get(name);
     if (!slot) throw new Error(`ops loop host: no loop named "${name}"`);
     const { health, definition } = slot;
-    if (!health.enabled) return { ok: true };
+    if (stopped || !health.enabled) return { ok: true };
 
     const inFlight = slot.inFlight;
     if (inFlight) {
@@ -871,6 +872,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     attempt,
     health: () => [...slots.values()].map((slot) => ({ ...slot.health, dueAt: dueAtOf(slot) })),
     stop: () => {
+      stopped = true;
       for (const slot of slots.values()) {
         slot.stop?.();
         slot.stop = null;

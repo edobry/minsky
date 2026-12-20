@@ -19,7 +19,12 @@
  * stops them until it is started again.
  */
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import {
+  createOpsShutdown,
+  OpsWork,
+  resolveOpsDrainTimeoutMs,
+  type OpsShutdownClock,
+} from "./shutdown";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
 import {
@@ -32,7 +37,12 @@ import {
   type OpsLoopHostOptions,
 } from "./loop-host";
 import { createIntervalSweeper } from "../../cockpit/sweepers";
-import { OpsStalenessExit, readGitHead, type StaleExitRequest } from "./staleness-exit";
+import {
+  OpsStalenessExit,
+  readGitHead,
+  type OpsStalenessExitOptions,
+  type StaleExitRequest,
+} from "./staleness-exit";
 
 /**
  * The ops daemon's loopback port. Mirrored by `OPS_PORT` in
@@ -60,7 +70,7 @@ export function isOpsDaemonHealthBody(body: unknown): body is Record<string, unk
 export const OPS_LOCAL_DAEMON_HOST = "127.0.0.1";
 
 /** How long a shutdown waits for a running tick before it stops the process anyway. */
-export const SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000;
+export { DEFAULT_OPS_DRAIN_TIMEOUT_MS as SHUTDOWN_DRAIN_TIMEOUT_MS } from "./shutdown";
 
 /**
  * Turn on the structured log channel for this process.
@@ -161,6 +171,13 @@ export interface OpsLocalDaemonOptions {
   schedule?: OpsLoopHostOptions["schedule"];
   exit?: (code: number) => void;
   now?: () => number;
+  serve?: (settings: { port: number; hostname: string; fetch(req: Request): Response }) => {
+    port: number | undefined;
+    stop(force: boolean): void | Promise<void>;
+  };
+  shutdownClock?: OpsShutdownClock;
+  changedFiles?: OpsStalenessExitOptions["changedFiles"];
+  isProcessAlive?: OpsLoopHostOptions["isProcessAlive"];
   /** Passed to the host; default is the process environment. */
   env?: OpsLoopHostOptions["env"];
   /** Passed to the host; default is the state file. */
@@ -174,7 +191,7 @@ export interface OpsLocalDaemon {
   /** The port actually bound (differs from the requested one when that was 0). */
   port: number;
   staleness: OpsStalenessExit;
-  /** Stop the loops, wait for a running tick, stop listening, close the container, exit. */
+  /** Stop scheduling and listening, drain running ticks, close the container, exit. */
   shutdown(reason: string): Promise<void>;
 }
 
@@ -185,6 +202,7 @@ export interface OpsLocalDaemon {
  * scheduled.
  */
 export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDaemon {
+  const timeoutMs = resolveOpsDrainTimeoutMs(options.env);
   const now = options.now ?? Date.now;
   const exit = options.exit ?? ((code: number) => process.exit(code));
   const repoRoot = options.repoRoot ?? process.cwd();
@@ -201,7 +219,9 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   let host: OpsLoopHost | null = null;
   let staleness: OpsStalenessExit | null = null;
   const loops = (): OpsLoopHealth[] => host?.health() ?? [];
-  const server = Bun.serve({
+  const serve: NonNullable<OpsLocalDaemonOptions["serve"]> =
+    options.serve ?? ((settings) => Bun.serve(settings));
+  const server = serve({
     port: options.port,
     hostname: OPS_LOCAL_DAEMON_HOST,
     fetch(req) {
@@ -215,44 +235,20 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     },
   });
 
-  let shuttingDown = false;
-  const shutdown = async (reason: string): Promise<void> => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    log.info("ops_daemon.shutdown", { event: "ops_daemon.shutdown", reason });
-    staleness?.stop();
-    host?.stop();
-
-    const drainStart = now();
-    while (countRunningTicks(loops()) > 0) {
-      if (now() - drainStart > SHUTDOWN_DRAIN_TIMEOUT_MS) {
-        log.warn("ops_daemon.drain_timeout", {
-          event: "ops_daemon.drain_timeout",
-          loops: loops()
-            .filter((loop) => loop.isRunning)
-            .map((loop) => loop.name),
-          message:
-            "A tick was still running when the drain ran out. Its start stays recorded, and " +
-            "the next host drops it once this process is gone.",
-        });
-        break;
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
-    }
-
-    server.stop();
-    let code = 0;
-    try {
-      await options.container.close();
-    } catch (err) {
-      code = 1;
-      log.error("ops_daemon.close_error", {
-        event: "ops_daemon.close_error",
-        error: getLoggableErrorSummary(err),
-      });
-    }
-    exit(code);
-  };
+  const work = new OpsWork();
+  const shutdown = createOpsShutdown({
+    scope: "ops_daemon",
+    timeoutMs,
+    clock: options.shutdownClock,
+    stopScheduling: () => {
+      staleness?.stop();
+      host?.stop();
+    },
+    work,
+    stopServer: () => server.stop(true),
+    close: () => options.container.close(),
+    exit,
+  });
 
   const watcher = new OpsStalenessExit({
     startCommit,
@@ -275,20 +271,32 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     now,
     env: options.env,
     readHead,
+    changedFiles: options.changedFiles,
   });
 
   staleness = watcher;
 
+  // Await scheduler checks through outcome recording, including any check
+  // already accepted when its interval was cancelled.
+  const schedule = options.schedule ?? createIntervalSweeper;
   const loopHost = createOpsLoopHost({
     definitions: options.definitions,
     buildContainer: async () => options.container,
-    schedule: options.schedule ?? createIntervalSweeper,
+    schedule: (sweep) =>
+      schedule({
+        ...sweep,
+        tick: (signal) => work.track(sweep.name, () => sweep.tick(signal)),
+      }),
     hostLabel: "ops-daemon",
     now,
     env: options.env,
     stateStore: options.stateStore,
+    isProcessAlive: options.isProcessAlive,
   });
-  host = loopHost;
+  host = {
+    ...loopHost,
+    attempt: (name, signal) => work.track(name, () => loopHost.attempt(name, signal)),
+  };
   watcher.start();
 
   const port = server.port ?? options.port;
@@ -302,5 +310,5 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
       .map((loop) => loop.name),
   });
 
-  return { host: loopHost, port, staleness: watcher, shutdown };
+  return { host, port, staleness: watcher, shutdown };
 }
