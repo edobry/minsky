@@ -205,8 +205,22 @@ async function probeHealth(allowUnreachable: boolean): Promise<never> {
   report("health", result.checks);
 }
 
+const KNOWN_FLAGS = ["--tick-once", "--allow-unreachable"];
+
 const args = process.argv.slice(2);
 const tickIndex = args.indexOf("--tick-once");
+const unknown = args.filter(
+  (arg, index) => !KNOWN_FLAGS.includes(arg) && !(tickIndex !== -1 && index === tickIndex + 1)
+);
+if (unknown.length > 0) {
+  // A mode that no longer exists must not fall through to the health check
+  // and report a pass for something it did not run.
+  console.error(
+    `Unknown argument(s): ${unknown.join(", ")}. Modes: no argument (health check), ` +
+      "--tick-once <loop>. Option: --allow-unreachable."
+  );
+  process.exit(2);
+}
 if (tickIndex !== -1) {
   const loopName = args[tickIndex + 1];
   if (!loopName) {

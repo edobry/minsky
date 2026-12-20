@@ -85,10 +85,10 @@ export interface OpsDaemonSettings {
 /**
  * Settle the daemon's port and state file from the command line.
  *
- * The cockpit daemon and the tray look for the ops daemon on one port only. A
- * daemon on any other port is invisible to both, so it must not share the
- * machine's loop record with them: it is refused unless it names a state file
- * of its own.
+ * The tray and the deployment check look for the ops daemon on one port only.
+ * A daemon on any other port is invisible to both, so it must not share the
+ * machine's loop record with the one they see: it is refused unless it names a
+ * state file of its own.
  */
 export function resolveOpsDaemonSettings(input: {
   /** The `--port` value when one was typed, else null. */
@@ -102,7 +102,7 @@ export function resolveOpsDaemonSettings(input: {
   if (port !== OPS_LOCAL_DAEMON_PORT && (statePath === null || statePath === defaultStatePath)) {
     throw new Error(
       `ops start --local-daemon: port ${port} is not the ops daemon's port ` +
-        `(${OPS_LOCAL_DAEMON_PORT}), so the tray and the cockpit daemon cannot see this ` +
+        `(${OPS_LOCAL_DAEMON_PORT}), so the tray and the deployment check cannot see this ` +
         "process. Pass --state-file with a path of its own so it keeps a separate record of " +
         `the loops (the machine's record is ${defaultStatePath}).`
     );
@@ -157,7 +157,7 @@ export interface OpsLocalDaemonOptions {
   port: number;
   /** The checkout the daemon runs from. Defaults to the working directory. */
   repoRoot?: string;
-  /** Registers a periodic sweep. Defaults to the cockpit's sweeper framework. */
+  /** Registers a periodic sweep. Defaults to `createIntervalSweeper` in `src/cockpit/sweepers.ts`. */
   schedule?: OpsLoopHostOptions["schedule"];
   exit?: (code: number) => void;
   now?: () => number;

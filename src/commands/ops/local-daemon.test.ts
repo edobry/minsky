@@ -5,7 +5,7 @@
  * Each test starts the real daemon on a free loopback port with an injected
  * clock, scheduler, state store and exit; the scheduler is captured, so a
  * "check" is the test calling the tick the daemon registered. The health body
- * is read over HTTP because that is what the tray and the cockpit read.
+ * is read over HTTP because that is what the tray and the deployment check read.
  */
 import { describe, expect, test } from "bun:test";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
@@ -122,7 +122,7 @@ describe("buildOpsDaemonHealthBody", () => {
       restartPending: false,
       loops: [],
     });
-    // The cockpit decides whether to leave the loops alone from this body.
+    // The tray and the deployment check identify the daemon from this body.
     expect(isOpsDaemonHealthBody(body)).toBe(true);
   });
 });

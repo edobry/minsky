@@ -324,8 +324,8 @@ export interface OpsLoopStateStore {
    * Take the machine-wide lock on the record. Every read-modify-write of it
    * runs under this lock: "read the record, decide the loop is due, write the
    * start", and each later write of a finish or a failure. Two processes can
-   * host the loops at the same moment (the cockpit daemon and the ops daemon
-   * during a hand-over). Without the lock both can read "due" before either
+   * host the loops at the same moment (an ops daemon started by hand on
+   * another port and pointed at the same record). Without the lock both can read "due" before either
    * writes its start, and a finish written from an older read can erase a
    * start another process has just recorded.
    *
