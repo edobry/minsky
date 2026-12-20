@@ -22,9 +22,12 @@
  *
  * A start is written before the tick runs, so a daemon restarted mid-tick
  * leaves a start with no finish. That start is not counted once the process
- * that wrote it is gone ({@link withoutInterruptedStart}); the loop runs on
- * the new daemon's first check instead of waiting out an interval for a run
- * that never happened.
+ * that wrote it is gone ({@link classifyRecordedStart}): the due time falls
+ * back to the last finished attempt, so the loop runs on the new daemon's
+ * first check if that attempt is an interval old or there is none, instead of
+ * waiting out an interval for a run that never happened. While the process
+ * that wrote the start is alive, another host leaves the loop alone until the
+ * tick finishes or reaches the release ceiling.
  *
  * ## One host per machine
  *
@@ -229,32 +232,58 @@ export function isLoopDue(
   return nowMs >= dueAtMs || nowMs + leadMs > dueAtMs;
 }
 
+/** What a recorded start says about the attempt it belongs to. */
+export type RecordedStart =
+  /** No start is recorded, or it is unreadable. */
+  | "none"
+  /** A finish is recorded at or after the start. */
+  | "finished"
+  /** No finish yet, and the process that started it is alive and inside the release ceiling. */
+  | "running"
+  /** No finish, and nothing is going to produce one. */
+  | "interrupted";
+
+export interface StartProbe {
+  nowMs: number;
+  /** The age at which a host gives up on its own stuck tick. */
+  releaseAfterMs: number;
+  isProcessAlive: (pid: number) => boolean;
+}
+
 /**
- * Drop a recorded start that nothing is going to finish.
+ * Classify a loop's recorded start.
  *
- * A start is written before its tick runs, so a daemon restarted mid-tick
- * leaves a start with no finish behind. Counting that start toward the due
- * time would make the loop wait a whole interval for a run that never
- * happened. A start with no later finish is therefore kept only while the
- * process that recorded it is alive and the start is younger than
- * `releaseAfterMs`, the age at which a host gives up on its own stuck tick.
- * Otherwise the returned state has no start, and the due time falls back to
- * the last finished attempt.
+ * A start is written before its tick runs, so a record can hold a start with
+ * no finish for two different reasons: the tick is still running in a live
+ * process, or the daemon was restarted mid-tick and the tick died with it. The
+ * first must hold the loop, however long the interval has been; the second
+ * must not count at all, or the loop would wait a whole interval for a run
+ * that never happened.
  */
-export function withoutInterruptedStart(
-  state: PersistedLoopState,
-  probe: { nowMs: number; releaseAfterMs: number; isProcessAlive: (pid: number) => boolean }
-): PersistedLoopState {
+export function classifyRecordedStart(state: PersistedLoopState, probe: StartProbe): RecordedStart {
   const startedMs = state.lastStartedAt === null ? Number.NaN : Date.parse(state.lastStartedAt);
-  if (!Number.isFinite(startedMs)) return state;
+  if (!Number.isFinite(startedMs)) return "none";
   const finished = [state.lastRunAt, state.lastErrorAt].some(
     (iso) => iso !== null && Date.parse(iso) >= startedMs
   );
-  if (finished) return state;
+  if (finished) return "finished";
   const pid = state.startedByPid ?? null;
-  const stillRunning =
+  const running =
     pid !== null && probe.isProcessAlive(pid) && probe.nowMs - startedMs <= probe.releaseAfterMs;
-  return stillRunning ? state : { ...state, lastStartedAt: null, startedByPid: null };
+  return running ? "running" : "interrupted";
+}
+
+/**
+ * The state to measure the due time from: an interrupted start is dropped, so
+ * the due time falls back to the last finished attempt.
+ */
+export function withoutInterruptedStart(
+  state: PersistedLoopState,
+  probe: StartProbe
+): PersistedLoopState {
+  return classifyRecordedStart(state, probe) === "interrupted"
+    ? { ...state, lastStartedAt: null, startedByPid: null }
+    : state;
 }
 
 /**
@@ -419,20 +448,21 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
 
     adoptRecordedState(slot);
     const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
+    const recorded: PersistedLoopState = {
+      lastStartedAt: health.lastStartedAt,
+      startedByPid: slot.startedByPid,
+      lastRunAt: health.lastRunAt,
+      lastErrorAt: health.lastErrorAt,
+    };
+    const probe: StartProbe = {
+      nowMs: now(),
+      releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
+      isProcessAlive: processAlive,
+    };
+    // Another live process is mid-tick: wait for it, even past the interval.
+    if (classifyRecordedStart(recorded, probe) === "running") return { ok: true };
     // A start left behind by a process that died mid-tick does not count.
-    const counted = withoutInterruptedStart(
-      {
-        lastStartedAt: health.lastStartedAt,
-        startedByPid: slot.startedByPid,
-        lastRunAt: health.lastRunAt,
-        lastErrorAt: health.lastErrorAt,
-      },
-      {
-        nowMs: now(),
-        releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
-        isProcessAlive: processAlive,
-      }
-    );
+    const counted = withoutInterruptedStart(recorded, probe);
     if (!isLoopDue(counted, health.intervalMs, now(), leadMs)) return { ok: true };
 
     const startedMs = now();

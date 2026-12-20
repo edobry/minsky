@@ -529,9 +529,11 @@ Two things differ from the hosted service:
   last check that still falls inside the interval, so a 15-minute loop starts
   between 14 and 15 minutes after its previous start. A loop that has never run
   on the machine runs as soon as the daemon starts. The record also names the
-  process that started each attempt: when the daemon is restarted in the middle
-  of a tick, the start it left behind is not counted, and the new daemon runs
-  the loop on its first check.
+  process that started each attempt. When the daemon is restarted in the middle
+  of a tick, the start it left behind is not counted: the loop's due time is
+  measured from its last finished attempt instead, so the new daemon runs it on
+  its first check if that attempt is at least an interval old or there is none,
+  and otherwise when that interval has passed.
 - **Only the supervised daemon hosts the loops.** A cockpit instance started by
   hand on a port other than the configured `cockpit.port` does not run them and
   answers `GET /api/ops/health` with 503.
