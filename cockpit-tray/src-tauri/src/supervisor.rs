@@ -758,6 +758,15 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
 /// fresh health probe so a conflict (someone else on the supervised port) is
 /// left untouched.
 fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) -> StopTarget {
+    stop_with_resolver(sup, spawned, adopted_ok, |port| pid_on_port(port, path))
+}
+
+fn stop_with_resolver(
+    sup: &mut Sup,
+    spawned: &SpawnedPgids,
+    adopted_ok: bool,
+    resolve_pid: impl FnOnce(u16) -> Option<u32>,
+) -> StopTarget {
     let port = sup.daemon.port;
     if let Some(mut child) = sup.daemon.child.take() {
         // Only THIS entry's process group — the other registered daemon's is
@@ -790,7 +799,7 @@ fn do_stop(sup: &mut Sup, spawned: &SpawnedPgids, path: &str, adopted_ok: bool) 
             },
         };
     } else if adopted_ok {
-        if let Some(pid) = pid_on_port(port, path) {
+        if let Some(pid) = resolve_pid(port) {
             kill_pid(pid);
             // No `daemon.exit` here: a signal sent is not an exit observed.
             // `stop_and_release_port` records it once the port is released.
@@ -2028,248 +2037,301 @@ fn run_supervisor(
             .build()
             .expect("reqwest client");
 
-        // Initial adoption-or-spawn, per entry. Sequential rather than
-        // concurrent: each one may shell out to `lsof` and run a pre-flight
-        // bundle build, and two entries racing those would interleave their
-        // output for no gain at N=2.
-        for sup in entries.iter_mut() {
-            sup.cause = Cause::Boot;
-            bring_up(&app, sup, &spawned, &path, &client).await;
-            sup.cause = Cause::default();
-        }
+        let perform = async |effect: Effect, sup: &mut Sup| {
+            match effect {
+                Effect::BringUp => bring_up(&app, sup, &spawned, &path, &client).await,
+                Effect::OperatorRestart => {
+                    operator_restart_entry(&app, sup, &spawned, &path, &client).await
+                }
+                Effect::Restart => restart_entry(&app, sup, &spawned, &path, &client).await,
+                Effect::Stop => stop_entry(&app, sup, &spawned, &path, &client).await,
+                Effect::Poll => {
+                    poll_entry(&app, sup, &spawned, &path, &client).await;
+                    // Settle any operator-clicked restart against the label
+                    // that poll just produced (mt#4233, PR #3398 R1). Hung
+                    // HERE rather than inside `poll_entry` because that
+                    // function returns early on several paths, and a
+                    // pending restart must be resolved on every one of them.
+                    resolve_pending_operator_restart(&app, sup);
+                }
+                Effect::Shutdown => {
+                    let h = entry_is_ours(&client, sup).await;
+                    let target = do_stop(sup, &spawned, &path, h);
+                    if let StopTarget::PortHolder { pid } = target {
+                        // Quit does not wait for the port, so this
+                        // daemon's exit is not observed and gets no
+                        // `daemon.exit` record.
+                        tray_info!(
+                            "shutdown: sent SIGTERM to adopted {} (pid {pid}); its exit is not observed",
+                            sup.daemon.labels.display_name
+                        );
+                    }
+                }
+                Effect::AutoRestart => {
+                    let id = sup.id;
+                    // mt#3048 (R2 fix, PR #2193 review): do NOT await the
+                    // turn-active gate INLINE in this match arm — this
+                    // `tokio::select!` loop is single-threaded, so an inline
+                    // await here would block EVERY other arm (Start/Stop/
+                    // Restart/Shutdown/Rebuild, and the health-poll watchdog
+                    // below) for up to TURN_ACTIVE_GRACE (60s) any time a
+                    // turn is active — unintentionally gating even an
+                    // operator-explicit Restart/Stop click behind our
+                    // auto-restart deferral, and blinding the self-health
+                    // watchdog for the same window. Instead, spawn the wait
+                    // as a background task on this SAME (current-thread)
+                    // tokio runtime: it cooperatively yields at each
+                    // `.await` inside `wait_for_turn_idle_or_grace_expiry`,
+                    // so this loop keeps servicing every other command and
+                    // the watchdog poll arm while it waits. Once idle (or
+                    // the grace period elapses), the task re-sends
+                    // `SupervisorCmd::Restart` through the SAME channel, so
+                    // the actual stop/spawn always happens back HERE via
+                    // the (unmodified) `Restart` arm above — the entries'
+                    // mutation stays confined to this one loop, never
+                    // shared across tasks. In the common (no active turn)
+                    // case the background task's first check returns
+                    // near-instantly and re-sends `Restart` immediately, so
+                    // end-to-end latency for the common case is unchanged
+                    // (one extra channel round-trip, not a blocking wait).
+                    //
+                    // Known minor edge case, intentionally NOT addressed: a
+                    // SECOND burst of backend-source edits arriving DURING a
+                    // deferred wait debounces independently and spawns its
+                    // OWN background task/eventual `Restart` send, which
+                    // lands shortly after the first — a harmless extra
+                    // restart of an already-just-restarted daemon.
+                    if let Some(handle) = app.try_state::<SupervisorHandle>() {
+                        let tx_clone = handle.0.clone();
+                        let client_clone = client.clone();
+                        tokio::spawn(async move {
+                            crate::watcher_backend::wait_for_turn_idle_or_grace_expiry(
+                                &client_clone,
+                            )
+                            .await;
+                            let _ = tx_clone.send(SupervisorCmd::Restart(id));
+                        });
+                    }
+                }
+                Effect::Rebuild => {
+                    // Runtime source change. Rebuild WITHOUT touching the
+                    // daemon — Express serves dist from disk per request, so
+                    // the fresh bundle is live for any NEW client
+                    // immediately; a failed rebuild leaves the prior bundle.
+                    //
+                    // An ALREADY-OPEN cockpit window is the exception: it
+                    // keeps running the JS/CSS it loaded at document-load
+                    // time, so it needs an explicit refresh or it silently
+                    // sits on stale code indefinitely (mt#3320 — this used
+                    // to say the bundle was "picked up on the next browser
+                    // refresh", which quietly made that the operator's job).
+                    //
+                    // Cockpit-only: it is the only entry with a bundle.
+                    if let (Some(root), Some(bun)) =
+                        (cockpit_source_root(&path), resolve_program("bun", &path))
+                    {
+                        set_build_status(&app, sup, "Rebuilding bundle...".to_string());
+                        let result = run_cockpit_build(&bun, &root, &path);
+                        report_build_result(&app, sup, &result, true);
+                        // Coalescing is upstream, not here: the
+                        // watcher's BUILD_DEBOUNCE (500ms) collapses a
+                        // burst of saves into ONE Rebuild command, so a
+                        // burst yields one rebuild and therefore one
+                        // reload. No guard is needed at this layer —
+                        // adding a second debounce would only delay the
+                        // refresh.
+                        if should_reload_after_build(&result) {
+                            reload_cockpit_window(&app);
+                        }
+                    }
+                }
+            }
+        };
+        drive_supervisor(
+            &mut entries,
+            async || tokio::select! {
+                cmd = rx.recv() => SupervisorEvent::Command(cmd.unwrap_or(SupervisorCmd::Shutdown)),
+                _ = tokio::time::sleep(POLL_INTERVAL) => SupervisorEvent::Poll,
+            },
+            |sup, op| defer_behind_idle_gate(&app, sup, op, &client),
+            perform,
+        )
+        .await;
+    });
+}
 
-        loop {
-            tokio::select! {
-                cmd = rx.recv() => match cmd {
-                    Some(SupervisorCmd::Start(id)) => {
-                        if let Some(sup) = entry_mut(&mut entries, id) {
-                            // A Start after a gated Stop answers it: the gate's
-                            // eventual clear then finds nothing to do.
-                            sup.idle_gate.cancel();
-                            sup.held_stopped = false;
-                            sup.stop_failed = false;
-                            sup.cause = Cause::OperatorStart;
-                            bring_up(&app, sup, &spawned, &path, &client).await;
-                            sup.cause = Cause::default();
-                        }
+enum SupervisorEvent {
+    Command(SupervisorCmd),
+    Poll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    BringUp,
+    Poll,
+    Stop,
+    Restart,
+    OperatorRestart,
+    AutoRestart,
+    Rebuild,
+    Shutdown,
+}
+
+// Keep registry selection, lifecycle policy and dispatch together. Only the
+// event source, background gate and per-entry I/O need the tray environment.
+async fn drive_supervisor(
+    entries: &mut [Sup],
+    mut next: impl AsyncFnMut() -> SupervisorEvent,
+    mut defer: impl FnMut(&mut Sup, GatedOp) -> bool,
+    mut perform: impl AsyncFnMut(Effect, &mut Sup),
+) {
+    // Initial adoption-or-spawn, per entry. Sequential rather than
+    // concurrent: each one may shell out to `lsof` and run a pre-flight
+    // bundle build, and two entries racing those would interleave their
+    // output for no gain at N=2.
+    for sup in entries.iter_mut() {
+        sup.cause = Cause::Boot;
+        perform(Effect::BringUp, sup).await;
+        sup.cause = Cause::default();
+    }
+
+    loop {
+        match next().await {
+            SupervisorEvent::Command(cmd) => match cmd {
+                SupervisorCmd::Start(id) => {
+                    if let Some(sup) = entry_mut(entries, id) {
+                        // A Start after a gated Stop answers it: the gate's
+                        // eventual clear then finds nothing to do.
+                        sup.idle_gate.cancel();
+                        sup.held_stopped = false;
+                        sup.stop_failed = false;
+                        sup.cause = Cause::OperatorStart;
+                        perform(Effect::BringUp, sup).await;
+                        sup.cause = Cause::default();
                     }
-                    Some(SupervisorCmd::Stop(id)) => {
-                        if let Some(sup) = entry_mut(&mut entries, id) {
-                            // An operator who restarts and then immediately
-                            // stops has answered the question themselves;
-                            // without this they would get "Could not restart"
-                            // for a daemon they deliberately stopped.
-                            sup.pending_operator_restart = None;
-                            if lifecycle_verdict(Lifecycle::Stop, sup) == Verdict::Proceed {
-                                sup.held_stopped = true;
-                                if !defer_behind_idle_gate(&app, sup, GatedOp::Stop, &client) {
-                                    sup.cause = Cause::OperatorStop;
-                                    stop_entry(&app, sup, &spawned, &path, &client).await;
-                                    sup.cause = Cause::default();
-                                }
-                            }
-                        }
-                    }
-                    Some(SupervisorCmd::Restart(id)) => {
-                        if let Some(sup) = entry_mut(&mut entries, id) {
-                            if lifecycle_verdict(Lifecycle::Restart, sup) == Verdict::Proceed
-                                && !defer_behind_idle_gate(&app, sup, GatedOp::Restart, &client)
-                            {
-                                // The only sender of `Restart` is the
-                                // backend-source watcher's `AutoRestart`.
-                                sup.cause = Cause::SourceChange;
-                                restart_entry(&app, sup, &spawned, &path, &client).await;
+                }
+                SupervisorCmd::Stop(id) => {
+                    if let Some(sup) = entry_mut(entries, id) {
+                        // An operator who restarts and then immediately
+                        // stops has answered the question themselves;
+                        // without this they would get "Could not restart"
+                        // for a daemon they deliberately stopped.
+                        sup.pending_operator_restart = None;
+                        if lifecycle_verdict(Lifecycle::Stop, sup) == Verdict::Proceed {
+                            sup.held_stopped = true;
+                            if !defer(sup, GatedOp::Stop) {
+                                sup.cause = Cause::OperatorStop;
+                                perform(Effect::Stop, sup).await;
                                 sup.cause = Cause::default();
                             }
                         }
                     }
-                    // The operator clicked Restart on this daemon's submenu.
-                    // Identical mechanism to the arm above — deliberately the
-                    // same `restart_entry` — plus the confirmation toast, which
-                    // hangs HERE and not there because `AutoRestart` re-sends
-                    // `Restart` and would otherwise toast on every source save
-                    // (mt#4233).
-                    Some(SupervisorCmd::OperatorRestart(id)) => {
-                        if let Some(sup) = entry_mut(&mut entries, id) {
-                            match lifecycle_verdict(Lifecycle::OperatorRestart, sup) {
-                                Verdict::RetryCutover => {
-                                    sup.held_stopped = false;
-                                    sup.stop_failed = false;
-                                    sup.cause = Cause::OperatorRestart;
-                                    bring_up(&app, sup, &spawned, &path, &client).await;
-                                    sup.cause = Cause::default();
-                                }
-                                Verdict::Ignore => {}
-                                Verdict::Proceed => {
-                                    sup.held_stopped = false;
-                                    sup.stop_failed = false;
-                                    if !defer_behind_idle_gate(
-                                        &app,
-                                        sup,
-                                        GatedOp::OperatorRestart,
-                                        &client,
-                                    ) {
-                                        sup.cause = Cause::OperatorRestart;
-                                        operator_restart_entry(
-                                            &app, sup, &spawned, &path, &client,
-                                        )
-                                        .await;
-                                        sup.cause = Cause::default();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Some(SupervisorCmd::IdleGateCleared(id, generation)) => {
-                        if let Some(sup) = entry_mut(&mut entries, id) {
-                            let released = sup.idle_gate.release(generation);
-                            if sup.cutover_blocked {
-                                continue;
-                            }
-                            match released {
-                                Some(GatedOp::Stop) => {
-                                    sup.cause = Cause::OperatorStop;
-                                    stop_entry(&app, sup, &spawned, &path, &client).await;
-                                }
-                                Some(GatedOp::Restart) => {
-                                    sup.cause = Cause::SourceChange;
-                                    restart_entry(&app, sup, &spawned, &path, &client).await;
-                                }
-                                Some(GatedOp::OperatorRestart) => {
-                                    sup.cause = Cause::OperatorRestart;
-                                    operator_restart_entry(&app, sup, &spawned, &path, &client)
-                                        .await;
-                                }
-                                // Orphaned by a Start in the meantime.
-                                None => {}
-                            }
+                }
+                SupervisorCmd::Restart(id) => {
+                    if let Some(sup) = entry_mut(entries, id) {
+                        if lifecycle_verdict(Lifecycle::Restart, sup) == Verdict::Proceed
+                            && !defer(sup, GatedOp::Restart)
+                        {
+                            // The only sender of `Restart` is the
+                            // backend-source watcher's `AutoRestart`.
+                            sup.cause = Cause::SourceChange;
+                            perform(Effect::Restart, sup).await;
                             sup.cause = Cause::default();
                         }
                     }
-                    Some(SupervisorCmd::AutoRestart(id)) => {
-                        // mt#3048 (R2 fix, PR #2193 review): do NOT await the
-                        // turn-active gate INLINE in this match arm — this
-                        // `tokio::select!` loop is single-threaded, so an inline
-                        // await here would block EVERY other arm (Start/Stop/
-                        // Restart/Shutdown/Rebuild, and the health-poll watchdog
-                        // below) for up to TURN_ACTIVE_GRACE (60s) any time a
-                        // turn is active — unintentionally gating even an
-                        // operator-explicit Restart/Stop click behind our
-                        // auto-restart deferral, and blinding the self-health
-                        // watchdog for the same window. Instead, spawn the wait
-                        // as a background task on this SAME (current-thread)
-                        // tokio runtime: it cooperatively yields at each
-                        // `.await` inside `wait_for_turn_idle_or_grace_expiry`,
-                        // so this loop keeps servicing every other command and
-                        // the watchdog poll arm while it waits. Once idle (or
-                        // the grace period elapses), the task re-sends
-                        // `SupervisorCmd::Restart` through the SAME channel, so
-                        // the actual stop/spawn always happens back HERE via
-                        // the (unmodified) `Restart` arm above — the entries'
-                        // mutation stays confined to this one loop, never
-                        // shared across tasks. In the common (no active turn)
-                        // case the background task's first check returns
-                        // near-instantly and re-sends `Restart` immediately, so
-                        // end-to-end latency for the common case is unchanged
-                        // (one extra channel round-trip, not a blocking wait).
-                        //
-                        // Known minor edge case, intentionally NOT addressed: a
-                        // SECOND burst of backend-source edits arriving DURING a
-                        // deferred wait debounces independently and spawns its
-                        // OWN background task/eventual `Restart` send, which
-                        // lands shortly after the first — a harmless extra
-                        // restart of an already-just-restarted daemon.
-                        if let Some(handle) = app.try_state::<SupervisorHandle>() {
-                            let tx_clone = handle.0.clone();
-                            let client_clone = client.clone();
-                            tokio::spawn(async move {
-                                crate::watcher_backend::wait_for_turn_idle_or_grace_expiry(
-                                    &client_clone,
-                                )
-                                .await;
-                                let _ = tx_clone.send(SupervisorCmd::Restart(id));
-                            });
-                        }
-                    }
-                    Some(SupervisorCmd::Rebuild) => {
-                        // Runtime source change. Rebuild WITHOUT touching the
-                        // daemon — Express serves dist from disk per request, so
-                        // the fresh bundle is live for any NEW client
-                        // immediately; a failed rebuild leaves the prior bundle.
-                        //
-                        // An ALREADY-OPEN cockpit window is the exception: it
-                        // keeps running the JS/CSS it loaded at document-load
-                        // time, so it needs an explicit refresh or it silently
-                        // sits on stale code indefinitely (mt#3320 — this used
-                        // to say the bundle was "picked up on the next browser
-                        // refresh", which quietly made that the operator's job).
-                        //
-                        // Cockpit-only: it is the only entry with a bundle.
-                        if let Some(sup) = entry_mut(&mut entries, DaemonId::Cockpit) {
-                            if let (Some(root), Some(bun)) =
-                                (cockpit_source_root(&path), resolve_program("bun", &path))
-                            {
-                                set_build_status(&app, sup, "Rebuilding bundle...".to_string());
-                                let result = run_cockpit_build(&bun, &root, &path);
-                                report_build_result(&app, sup, &result, true);
-                                // Coalescing is upstream, not here: the
-                                // watcher's BUILD_DEBOUNCE (500ms) collapses a
-                                // burst of saves into ONE Rebuild command, so a
-                                // burst yields one rebuild and therefore one
-                                // reload. No guard is needed at this layer —
-                                // adding a second debounce would only delay the
-                                // refresh.
-                                if should_reload_after_build(&result) {
-                                    reload_cockpit_window(&app);
+                }
+                // The operator clicked Restart on this daemon's submenu.
+                // Identical mechanism to the arm above — deliberately the
+                // same `restart_entry` — plus the confirmation toast, which
+                // hangs HERE and not there because `AutoRestart` re-sends
+                // `Restart` and would otherwise toast on every source save
+                // (mt#4233).
+                SupervisorCmd::OperatorRestart(id) => {
+                    if let Some(sup) = entry_mut(entries, id) {
+                        match lifecycle_verdict(Lifecycle::OperatorRestart, sup) {
+                            Verdict::RetryCutover => {
+                                sup.held_stopped = false;
+                                sup.stop_failed = false;
+                                sup.cause = Cause::OperatorRestart;
+                                perform(Effect::BringUp, sup).await;
+                                sup.cause = Cause::default();
+                            }
+                            Verdict::Ignore => {}
+                            Verdict::Proceed => {
+                                sup.held_stopped = false;
+                                sup.stop_failed = false;
+                                if !defer(sup, GatedOp::OperatorRestart) {
+                                    sup.cause = Cause::OperatorRestart;
+                                    perform(Effect::OperatorRestart, sup).await;
+                                    sup.cause = Cause::default();
                                 }
                             }
                         }
                     }
-                    Some(SupervisorCmd::Shutdown) | None => {
-                        // Every entry, not just the cockpit (AT5). Pass a fresh
-                        // health probe as adopted_ok (matching the Stop arm) so
-                        // quitting the app never kills a FOREIGN listener on a
-                        // supervised port — only our spawned child (via the
-                        // process group inside do_stop) or our health-confirmed
-                        // adopted daemon. (mt#2305; PR #1558 reviewer R3.)
-                        for sup in entries.iter_mut() {
-                            if lifecycle_verdict(Lifecycle::Shutdown, sup) != Verdict::Proceed {
-                                continue;
-                            }
-                            let h = entry_is_ours(&client, sup).await;
-                            sup.cause = Cause::Shutdown;
-                            let target = do_stop(sup, &spawned, &path, h);
-                            if let StopTarget::PortHolder { pid } = target {
-                                // Quit does not wait for the port, so this
-                                // daemon's exit is not observed and gets no
-                                // `daemon.exit` record.
-                                tray_info!(
-                                    "shutdown: sent SIGTERM to adopted {} (pid {pid}); its exit is not observed",
-                                    sup.daemon.labels.display_name
-                                );
-                            }
+                }
+                SupervisorCmd::IdleGateCleared(id, generation) => {
+                    if let Some(sup) = entry_mut(entries, id) {
+                        let released = sup.idle_gate.release(generation);
+                        if sup.cutover_blocked {
+                            continue;
                         }
-                        break;
+                        match released {
+                            Some(GatedOp::Stop) => {
+                                sup.cause = Cause::OperatorStop;
+                                perform(Effect::Stop, sup).await;
+                            }
+                            Some(GatedOp::Restart) => {
+                                sup.cause = Cause::SourceChange;
+                                perform(Effect::Restart, sup).await;
+                            }
+                            Some(GatedOp::OperatorRestart) => {
+                                sup.cause = Cause::OperatorRestart;
+                                perform(Effect::OperatorRestart, sup).await;
+                            }
+                            // Orphaned by a Start in the meantime.
+                            None => {}
+                        }
+                        sup.cause = Cause::default();
                     }
-                },
-                _ = tokio::time::sleep(POLL_INTERVAL) => {
-                    // One tick drives EVERY entry. Sequential for the same
-                    // reason the boot path is: each probe has a 2s ceiling and
-                    // the arms shell out, so at N=2 the ordering is simpler than
-                    // the concurrency would be worth.
+                }
+                SupervisorCmd::AutoRestart(id) => {
+                    if let Some(sup) = entry_mut(entries, id) {
+                        perform(Effect::AutoRestart, sup).await;
+                    }
+                }
+                SupervisorCmd::Rebuild => {
+                    if let Some(sup) = entry_mut(entries, DaemonId::Cockpit) {
+                        perform(Effect::Rebuild, sup).await;
+                    }
+                }
+                SupervisorCmd::Shutdown => {
+                    // Every entry, not just the cockpit (AT5). Pass a fresh
+                    // health probe as adopted_ok (matching the Stop arm) so
+                    // quitting the app never kills a FOREIGN listener on a
+                    // supervised port — only our spawned child (via the
+                    // process group inside do_stop) or our health-confirmed
+                    // adopted daemon. (mt#2305; PR #1558 reviewer R3.)
                     for sup in entries.iter_mut() {
-                        poll_entry(&app, sup, &spawned, &path, &client).await;
-                        // Settle any operator-clicked restart against the label
-                        // that poll just produced (mt#4233, PR #3398 R1). Hung
-                        // HERE rather than inside `poll_entry` because that
-                        // function returns early on several paths, and a
-                        // pending restart must be resolved on every one of them.
-                        resolve_pending_operator_restart(&app, sup);
+                        if lifecycle_verdict(Lifecycle::Shutdown, sup) != Verdict::Proceed {
+                            continue;
+                        }
+                        sup.cause = Cause::Shutdown;
+                        perform(Effect::Shutdown, sup).await;
                     }
+                    break;
+                }
+            },
+            SupervisorEvent::Poll => {
+                // One tick drives EVERY entry. Sequential for the same
+                // reason the boot path is: each probe has a 2s ceiling and
+                // the arms shell out, so at N=2 the ordering is simpler than
+                // the concurrency would be worth.
+                for sup in entries.iter_mut() {
+                    perform(Effect::Poll, sup).await;
                 }
             }
         }
-    });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3425,6 +3487,168 @@ mod health_contract {
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_reviewer_survives_supervisor_restart_controls_and_quit() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Stdio};
+        use SupervisorCmd::*;
+
+        // Keep the child unreaped until teardown so its PID cannot be reused.
+        struct Listener(Child);
+        impl Drop for Listener {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        // Acknowledge each TERM synchronously and keep listening, so the same
+        // process witnesses both supervisor runs and the native control.
+        let mut listener = Listener(
+            Command::new("/usr/bin/python3")
+                .env_clear()
+                .args([
+                    "-I",
+                    "-B",
+                    "-u",
+                    "-c",
+                    r#"
+import os, signal
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
+terms = 0
+def record(*_):
+    global terms
+    terms += 1
+    print("term", terms)
+class Reviewer(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path == "/health"
+        print("probe", os.getpid(), terms)
+        self.send_response_only(200)
+        self.end_headers()
+        self.wfile.write(b'{"service":"minsky-reviewer"}')
+with TCPServer(("127.0.0.1", 0), Reviewer) as server:
+    signal.signal(signal.SIGTERM, record)
+    print(server.server_address[1])
+    server.serve_forever()
+"#,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = listener.0.id();
+        let stdout = listener.0.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if tx.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let receive = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let port: u16 = receive().parse().unwrap();
+        assert_ne!(port, 0);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("localhost", ([127, 0, 0, 1], port).into())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let external = Ownership::Selected {
+            reviewer: Owner::External,
+            package: Owner::Native,
+        };
+        let id = DaemonId::Reviewer;
+        let mut terms = 0;
+        for ownership in [external, external, Ownership::NATIVE] {
+            let mut entries = build_registry(ownership);
+            if let Some(sup) = entry_mut(&mut entries, id) {
+                sup.daemon.port = port;
+            }
+            let mut events = [
+                SupervisorEvent::Poll,
+                SupervisorEvent::Command(Stop(id)),
+                SupervisorEvent::Command(Start(id)),
+                SupervisorEvent::Command(OperatorRestart(id)),
+                SupervisorEvent::Command(AutoRestart(id)),
+                SupervisorEvent::Command(Restart(id)),
+                SupervisorEvent::Command(Shutdown),
+            ]
+            .into_iter();
+            // Complete the real idle gate on the next turn without a UI task.
+            let cleared = std::cell::Cell::new(None);
+            let mut seen = Vec::new();
+            drive_supervisor(
+                &mut entries,
+                async || cleared.take().unwrap_or_else(|| events.next().unwrap()),
+                |sup, op| {
+                    assert_eq!(sup.id, id);
+                    let generation = sup.idle_gate.request(op).unwrap();
+                    cleared.set(Some(SupervisorEvent::Command(IdleGateCleared(
+                        id, generation,
+                    ))));
+                    true
+                },
+                async |effect, sup| {
+                    if sup.id != id {
+                        return;
+                    }
+                    seen.push(effect);
+                    assert_eq!(sup.daemon.port, port);
+                    let ours = entry_is_ours(&client, sup).await;
+                    assert!(ours);
+                    assert_eq!(receive(), format!("probe {pid} {terms}"));
+                    if matches!(
+                        effect,
+                        Effect::Stop | Effect::Restart | Effect::OperatorRestart | Effect::Shutdown
+                    ) {
+                        let target = stop_with_resolver(sup, &SpawnedPgids::default(), ours, |p| {
+                            assert_eq!(p, port);
+                            Some(pid)
+                        });
+                        assert!(
+                            matches!(target, StopTarget::PortHolder {pid: actual} if actual == pid)
+                        );
+                        terms += 1;
+                        assert_eq!(receive(), format!("term {terms}"));
+                    }
+                },
+            )
+            .await;
+            assert!(events.next().is_none());
+            if ownership == external {
+                assert!(seen.is_empty());
+                assert_eq!(terms, 0);
+            } else {
+                assert_eq!(
+                    seen,
+                    [
+                        Effect::BringUp,
+                        Effect::Poll,
+                        Effect::Stop,
+                        Effect::BringUp,
+                        Effect::OperatorRestart,
+                        Effect::AutoRestart,
+                        Effect::Restart,
+                        Effect::Shutdown
+                    ]
+                );
+                assert_eq!(terms, 4);
+            }
+            // A response from the same PID is a barrier, not a timing guess.
+            assert!(probe_health(&client, port, registry::REVIEWER_HEALTH_PATH)
+                .await
+                .is_ours(registry::REVIEWER_SERVICE));
+            assert_eq!(receive(), format!("probe {pid} {terms}"));
+        }
+    }
 
     #[test]
     fn external_reviewer_has_no_lifecycle_target_across_replacement_and_rollback() {
