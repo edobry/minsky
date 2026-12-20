@@ -122,6 +122,8 @@ interface Reading {
 interface Point extends Reading {
   readonly at: number;
   readonly fresh: boolean;
+  /** No newer than a reading already admitted in the epoch known when it was processed. */
+  readonly late: boolean;
 }
 
 interface Series<T extends Reading> {
@@ -233,26 +235,40 @@ function isFresh(
   return at < Math.min(observedAt + horizon, resetAt ?? Infinity);
 }
 
-/** Readings a step made current for their source, oldest first. */
+/**
+ * Readings a step made current for their source, oldest first. Lateness uses
+ * only what the replay knows at this step (mt#5499): a reading is late if one
+ * already admitted for the allowance, from any source, is at least as new and
+ * sits at or after the latest reset boundary accepted so far. Reset evidence
+ * that arrives later cannot retroactively make it timely. `seen` holds every
+ * admitted observation time per allowance and is extended here.
+ */
 function admittedPoints(
   prior: CapacityState,
   next: CapacityState,
   stepAt: number,
-  horizons: CapacityHorizons
+  horizons: CapacityHorizons,
+  seen: Map<string, number[]>
 ): Point[] {
   const points: Point[] = [];
   for (const [accountId, account] of Object.entries(next.accounts)) {
     const before = ownValue(prior.accounts, accountId)?.allowances ?? {};
     for (const [allowanceId, record] of Object.entries(account.allowances)) {
       const previous = ownValue(before, allowanceId)?.latestBySource ?? {};
-      for (const [source, obs] of Object.entries(record.latestBySource)) {
-        const { usedPercent, observedAt, resetAt } = obs;
+      const epochStart = record.boundaries.at(-1) ?? -Infinity;
+      const times = seen.get(allowanceIdOf(record.key)) ?? [];
+      seen.set(allowanceIdOf(record.key), times);
+      const added = Object.entries(record.latestBySource)
+        .filter(([source, obs]) => ownValue(previous, source)?.observedAt !== obs.observedAt)
+        .sort(([, a], [, b]) => (a.observedAt ?? 0) - (b.observedAt ?? 0));
+      for (const [source, { usedPercent, observedAt, resetAt }] of added) {
         if (usedPercent === null || observedAt === null) continue;
-        if (ownValue(previous, source)?.observedAt === observedAt) continue;
+        const late = times.some((t) => t >= epochStart && t >= observedAt);
+        times.push(observedAt);
         // A receipt stamped before its observation cannot be known earlier than the observation.
         const at = Math.max(stepAt, observedAt);
         const fresh = isFresh(source, observedAt, resetAt, at, horizons);
-        points.push({ key: record.key, usedPercent, observedAt, at, fresh });
+        points.push({ key: record.key, usedPercent, observedAt, at, fresh, late });
       }
     }
   }
@@ -262,9 +278,10 @@ function admittedPoints(
 function replay(frames: readonly ProviderFrame[], basis: TimingBasis, horizons: CapacityHorizons) {
   let state = emptyCapacityState();
   const points: Point[] = [];
+  const seen = new Map<string, number[]>();
   for (const { frame, at } of stepsOf(frames, basis).sort(compareSteps)) {
     const next = applyFrame(state, frame).state;
-    points.push(...admittedPoints(state, next, at, horizons));
+    points.push(...admittedPoints(state, next, at, horizons, seen));
     state = next;
   }
   return points;
@@ -293,14 +310,15 @@ function firstObservedAt(readings: readonly Reading[], minPercent: number): numb
 }
 
 /**
- * Points that may trigger or anchor a rise: fresh at processing time and newer
- * than every reading already processed for the series, from any source
- * (mt#5499). A corroborating copy is therefore never a second observation.
+ * Points that may trigger or anchor a rise: fresh at processing time, not late
+ * at receipt, and newer than every reading already processed for the canonical
+ * series, from any source (mt#5499). A corroborating copy is therefore never a
+ * second observation.
  */
 function eligiblePoints(points: readonly Point[]): Point[] {
   let newest = -Infinity;
   return points.filter((point) => {
-    const late = point.observedAt <= newest;
+    const late = point.late || point.observedAt <= newest;
     newest = Math.max(newest, point.observedAt);
     return point.fresh && !late;
   });

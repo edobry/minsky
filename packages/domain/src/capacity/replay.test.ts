@@ -545,6 +545,23 @@ describe("replayCapacity — lateness across sources", () => {
     expect(receipt.threshold80At).toBe(at(30));
     expect(receipt.rules["static-80"].detection).toBeNull();
   });
+
+  test("lateness is judged at receipt, before a delayed reset splits the epochs", () => {
+    const frames = [
+      frame({ usedPercent: 50, observedAt: at(110), resetAt: RESET, receivedAt: at(111) }),
+      fromOther({ usedPercent: 82, observedAt: at(90), resetAt: RESET, receivedAt: at(112) }),
+      { ...resetFrame(at(100)), receivedAt: at(120) },
+    ];
+
+    const report = replayCapacity(frames, both(RECEIPT));
+    const before = seriesFor(report, "acct-A", 0);
+    const after = seriesFor(report, "acct-A", 1);
+
+    expect(before.threshold80At).toBe(at(90));
+    expect(before.exhaustion).toEqual({ kind: "censored", by: "reset", at: at(100) });
+    expect(before.rules["static-80"].detection).toBeNull();
+    expect(after.rules["static-80"].detection).toBeNull();
+  });
 });
 
 describe("replayCapacity — canonical event time and epochs", () => {
