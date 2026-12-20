@@ -209,7 +209,17 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    API-key fallback. For native rollback confirm the pod is stopped and restore
    native ownership with its independent sign-in. Do not transfer the grant.
 
-Under the lock, each command first recovers one complete pending write from
+Every exclusive renewal creates and syncs `reviewer-siwc.json.renewing`
+before contacting the provider. It clears this marker only after syncing
+the new grant or a revocation-only record. Transport, provider or disk
+failures can leave the outcome unknown. The running client then refuses
+further model requests, and an existing marker blocks the next owner,
+including the revoke command. Pause routing, stop the owner, disconnect
+the registration in ChatGPT settings and verify disconnection. Retire
+the dedicated state volume securely and enroll on fresh storage. Never
+remove just the marker or rely on the old grant after a failed renewal.
+
+With no marker, under the lock each command recovers one complete pending write from
 any prior PID. If a canonical grant exists the registration must match. A
 partial file, unsafe mode, multiple candidates or a conflicting registration
 blocks startup and revocation. Revoke through account settings and reconcile

@@ -176,3 +176,86 @@ test("a scope downgrade without a replacement disables even a fresh cached grant
   );
   expect(retired).toEqual(["renew", "removed"]);
 });
+
+test("quarantine I/O failure latches the live source and leaves an offline recovery marker", async () => {
+  let pending = false;
+  let requests = 0;
+  const store = {
+    read: () => ({ ...grant, expiresAtMs: 900000 }),
+    write: () => {
+      throw Error("unexpected valid grant");
+    },
+    exclusivePlan: true,
+    beginRenewal: () => {
+      pending = true;
+    },
+    finishRenewal: () => {
+      pending = false;
+    },
+    quarantine: () => {
+      throw Error("disk full");
+    },
+  };
+  const source = createSubscriptionTokenSource(
+    store,
+    async () => {
+      requests++;
+      return Response.json({ access_token: "downgraded", scope: "openid", expires_in: 3600 });
+    },
+    () => 1
+  );
+  await expect(source.forceRefresh()).rejects.toThrow();
+  await expect(source.getAccessToken()).rejects.toThrow(/offline recovery/);
+  await expect(source.forceRefresh()).rejects.toThrow(/offline recovery/);
+  expect(requests).toBe(1);
+  expect(pending).toBe(true);
+});
+
+test("failure to arm recovery prevents spending a refresh token", async () => {
+  let spent = false;
+  const source = createSubscriptionTokenSource(
+    {
+      read: () => grant,
+      write: () => {
+        throw Error("unexpected write");
+      },
+      exclusivePlan: true,
+      beginRenewal: () => {
+        throw Error("disk full");
+      },
+    },
+    async () => {
+      spent = true;
+      return Response.json({});
+    },
+    () => 1000
+  );
+  await expect(source.getAccessToken()).rejects.toThrow();
+  expect(spent).toBe(false);
+});
+
+test("an accepted renewal disarms the recovery marker only after publication", async () => {
+  const actions: string[] = [];
+  const source = createSubscriptionTokenSource(
+    {
+      read: () => grant,
+      write: () => {
+        actions.push("publish");
+      },
+      exclusivePlan: true,
+      beginRenewal: () => {
+        actions.push("arm");
+      },
+      finishRenewal: () => {
+        actions.push("disarm");
+      },
+    },
+    async () => {
+      actions.push("request");
+      return Response.json({ access_token: "valid", expires_in: 3600 });
+    },
+    () => 1000
+  );
+  expect(await source.getAccessToken()).toBe("valid");
+  expect(actions).toEqual(["arm", "request", "publish", "disarm"]);
+});

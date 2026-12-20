@@ -4,6 +4,8 @@ import {
   closeSync,
   constants,
   fstatSync,
+  fsyncSync,
+  unlinkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -114,9 +116,11 @@ export function ownSubscription(env: Environment) {
   } finally {
     closeSync(fd);
   }
+  const marker = `${path}.renewing`;
   const db = new Database(lock, { readwrite: true, create: false });
   try {
     db.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+    if (lstatSync(marker, { throwIfNoEntry: false })) throw Error("Incomplete renewal");
     const pending = readdirSync(directory)
       .filter((name) => /^reviewer-siwc\.json\.[0-9]+\.tmp$/.test(name))
       .map((name) => `${directory}/${name}`);
@@ -136,7 +140,30 @@ export function ownSubscription(env: Environment) {
   }
   owner = db;
   const store = createFileTokenStore(path);
-  return { path, store: { ...store, exclusivePlan: true, quarantine: store.write } };
+  function syncAndClose(fd: number) {
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  function syncParent() {
+    syncAndClose(openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY));
+  }
+  function beginRenewal() {
+    syncAndClose(openSync(marker, "wx", PRIVATE_FILE));
+    syncParent();
+  }
+  function finishRenewal() {
+    syncAndClose(openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW));
+    syncParent();
+    unlinkSync(marker);
+    syncParent();
+  }
+  return {
+    path,
+    store: { ...store, exclusivePlan: true, quarantine: store.write, beginRenewal, finishRenewal },
+  };
 }
 
 /** JSON parsers may include part of the credential in the parse error. */

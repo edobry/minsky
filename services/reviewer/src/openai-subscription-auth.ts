@@ -37,6 +37,8 @@ export interface SubscriptionTokenState {
 
 export interface SubscriptionTokenStore {
   exclusivePlan?: boolean;
+  beginRenewal?(): void;
+  finishRenewal?(): void;
   quarantine?(state: SubscriptionTokenState): void;
   read(): SubscriptionTokenState | null;
   write(state: SubscriptionTokenState): void;
@@ -109,6 +111,12 @@ export function createSubscriptionTokenSource(
   now: () => number = Date.now
 ): SubscriptionTokenSource {
   let inFlight: Promise<string> | null = null;
+  let recoveryRequired = false;
+  const recoveryError = () => new Error("Subscription requires offline recovery");
+  function finishRenewal() {
+    store.finishRenewal?.();
+    recoveryRequired = false;
+  }
 
   async function refresh(staleAccessToken: string | undefined): Promise<string> {
     // Re-read: another caller may have refreshed while this one waited its turn.
@@ -121,6 +129,12 @@ export function createSubscriptionTokenSource(
       (state.expiresAtMs ?? 0) - EXPIRY_SKEW_MS > now()
     ) {
       return state.accessToken;
+    }
+    // The exclusive store creates a durable intent before spending the handle.
+    // A throw at any later boundary leaves this source and its successors fenced.
+    if (store.exclusivePlan) {
+      recoveryRequired = true;
+      store.beginRenewal?.();
     }
     const response = await fetchImpl(OPENAI_SUBSCRIPTION_TOKEN_URL, {
       method: "POST",
@@ -154,6 +168,7 @@ export function createSubscriptionTokenSource(
         refreshToken: rotated ? replacement : state.refreshToken,
         previousRefreshToken: state.refreshToken,
       });
+      finishRenewal();
     };
     let tokens: TokenEndpointResponse;
     try {
@@ -175,6 +190,7 @@ export function createSubscriptionTokenSource(
       scope: tokens.scope ?? state.scope,
       expiresAtMs: now() + tokens.expires_in * 1000,
     });
+    finishRenewal();
     return tokens.access_token;
   }
 
@@ -189,12 +205,16 @@ export function createSubscriptionTokenSource(
 
   return {
     async getAccessToken() {
+      if (inFlight) return inFlight;
+      if (recoveryRequired) throw recoveryError();
       const state = store.read();
       if (!state?.accessToken || state.revocationOnly) throw new Error(NOT_SIGNED_IN);
       if ((state.expiresAtMs ?? 0) - EXPIRY_SKEW_MS > now()) return state.accessToken;
       return serialized(state.accessToken);
     },
     forceRefresh() {
+      if (inFlight) return inFlight;
+      if (recoveryRequired) return Promise.reject(recoveryError());
       return serialized(store.read()?.accessToken);
     },
   };
