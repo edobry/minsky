@@ -20,6 +20,19 @@ Before using quota on a task, run `uv run --locked python -m agent.task_prefligh
 
 ## Harness preflight
 
+To check Codex project instructions without spending model quota, run
+`uv run --locked python -m agent.harness_preflight instructions` from `evals/`.
+Use `--revision d4590f760` for the original oversized baseline. The probe reads committed
+instruction files only, then runs `codex debug prompt-input` in a disposable home and project.
+It compares the 32 KiB default with the expanded benchmark cap at the root and each nested
+instruction directory. Existing benchmark arms and their gate remain independent.
+
+The JSON report contains byte counts, digests and source IDs. A rule is identifiable when its
+entire trimmed body occurs in the expected files. Only complete, byte-identical project blocks
+pass. A synthetic nested control must truncate at the smaller cap and fit at the larger one.
+The original baseline therefore exits 1 because the committed root is incomplete at 32 KiB.
+The command checks assembly only. It cannot tell whether an agent follows the guidance.
+
 The task preflight checks the benchmark task. The harness preflight checks the agents: whether each provider's Minsky arm actually loads its instructions, skills, current hooks and MCP server, whether TypeScript feedback and stop blocking work on that provider's real edit events, whether the main-workspace guard decides correctly, and whether the stock arm stays free of Minsky.
 
 ```sh

@@ -28,6 +28,64 @@ class Instructions(unittest.TestCase):
         self.assertEqual(hp.instructions_check(b'# A\n', 0)['status'], 'failed')
 
 
+class ProjectInstructions(unittest.TestCase):
+    def test_candidate_requires_both_real_arms_and_a_working_truncation_control(self):
+        from agent import codex_instructions as ci
+        ok = dict(status='verified', matches_capped_input=True)
+        cut = dict(status='failed', matches_capped_input=True)
+        self.assertEqual(ci.verdict([ok, ok], cut, ok), 'verified')
+        self.assertEqual(ci.verdict([cut, ok], cut, ok), 'failed')
+        self.assertEqual(ci.verdict([ok, ok], dict(status='failed'), ok), 'failed')
+        for status in ('unavailable', 'skipped', 'simulated'):
+            self.assertEqual(ci.verdict([ok, dict(status=status)], cut, ok), 'failed')
+
+    def test_explicit_override_wins_and_empty_files_do_not_hide_parent(self):
+        from agent import codex_instructions as ci
+        docs = {Path('AGENTS.override.md'): b'  ', Path('AGENTS.md'): b'root',
+                Path('sub/AGENTS.md'): b'other', Path('sub/AGENTS.override.md'): b'override'}
+        self.assertEqual(ci.chain(docs, Path('sub')), [b'root', b'override'])
+
+    def prompt(self, body):
+        return [{'type': 'message', 'role': 'user', 'content': [
+            {'type': 'input_text', 'text': '# AGENTS.md instructions for /repo\n\n'
+             '<INSTRUCTIONS>\n' + body + '\n</INSTRUCTIONS>'}]}]
+
+    def test_only_the_project_block_counts_and_evidence_excludes_personal_text(self):
+        from agent import codex_instructions as ci
+        doc = b'Bun\n# Safety\nTAIL\n'
+        prompt = self.prompt('PRIVATE\n\n--- project-doc ---\n\nBun\n# Sa')
+        prompt.append({'type': 'message', 'role': 'user', 'content': [
+            {'type': 'input_text', 'text': doc.decode()}]})
+        row = ci.assess([doc], prompt, 8, {'bun': b'Bun', 'safety': b'# Safety\nTAIL'})
+        self.assertEqual(row['status'], 'failed')
+        self.assertEqual(row['last_complete_rule'], 'bun')
+        self.assertEqual(row['missing_rules'], ['safety'])
+        self.assertEqual(row['assembled_bytes'], 8)
+        self.assertNotIn('PRIVATE', json.dumps(row))
+        self.assertNotIn('TAIL', json.dumps(row))
+
+    def test_nested_budget_counts_file_bytes_and_compares_the_joined_result(self):
+        from agent import codex_instructions as ci
+        docs = [b'a' * 23994, b'b' * 13977]
+        prefix = docs[0].decode() + '\n\n' + 'b' * 8774
+        row = ci.assess(docs, self.prompt(prefix), 32768, {})
+        self.assertEqual(row['status'], 'failed')
+        self.assertEqual(row['assembled_bytes'], 32770)
+        self.assertTrue(row['matches_capped_input'])
+        full = ci.assess(docs, self.prompt(b'\n\n'.join(docs).decode()), 262144, {})
+        self.assertEqual(full['status'], 'verified')
+        self.assertEqual(full['expected_sha256'], full['assembled_sha256'])
+
+    def test_byte_cut_and_spoofed_or_duplicate_blocks_never_pass(self):
+        from agent import codex_instructions as ci
+        doc = 'aü'.encode()
+        row = ci.assess([doc], self.prompt('a�'), 2, {})
+        self.assertTrue(row['matches_capped_input'])
+        self.assertEqual(row['status'], 'failed')
+        for prompt in [[], self.prompt('xxxx'), self.prompt('aü') * 2]:
+            self.assertEqual(ci.assess([doc], prompt, 3, {})['status'], 'failed')
+
+
 class Freshness(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
