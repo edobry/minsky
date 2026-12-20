@@ -110,6 +110,16 @@ class Service:
     def forward(self, req):
         method = req["method"]
         params = req.get("params", {})
+        self.evidence.setdefault("methods", []).append(method if re.fullmatch(
+            r"[A-Za-z/_.-]{1,60}", method) else "unknown")
+        # Both native CLIs negotiate this optional extension before initialize.
+        # Decline it at the protocol level. Forwarding it could expose the full registry.
+        if method == "server/discover":
+            return dict(jsonrpc="2.0", id=req["id"],
+                        error=dict(code=-32601, message="Method not found"))
+        if method in {"prompts/list", "resources/list", "resources/templates/list"}:
+            key = "resourceTemplates" if method == "resources/templates/list" else method.split("/")[0]
+            return dict(jsonrpc="2.0", id=req["id"], result={key: []})
         require(method in {"initialize", "notifications/initialized", "tools/list", "tools/call",
                            "ping", "notifications/cancelled"}, "unexpected method")
         if method == "tools/call":
@@ -124,6 +134,8 @@ class Service:
         if reply is None:
             return None
         reply["id"] = req["id"]
+        if method == "initialize":
+            reply["result"]["capabilities"] = {"tools": {}}
         if method == "tools/list":
             tools = [t for t in reply["result"]["tools"] if t["name"] in TOOLS]
             require({t["name"] for t in tools} == set(TOOLS), "missing MCP tools")
@@ -168,12 +180,12 @@ def service(root, w, evidence):
             bun = [BUN, "--no-env-file"]
             run([*bun, CLI, "init", *repo, "--mcp", "false", "--backend", "minsky"])
             # Never put the disposable password in OS argv or the candidate environment.
-            loader = ('const [cli,...args]=JSON.parse(await Bun.stdin.text());'
-                      'process.argv=[process.execPath,cli,...args];await import(cli)')
+            loader = home / "connection.ts"
+            loader.write_text("process.argv.push(...JSON.parse(await Bun.stdin.text()))")
             authority = f"postgres:{quote(secret, safe='')}@127.0.0.1:{port}"
             url = urlunsplit(("postgresql", authority, "/postgres", "", ""))
-            run([*bun, "-e", loader], json.dumps([str(CLI), "setup", *repo,
-                                                  "--connection-string", url, "--yes"]))
+            run([*bun, "--preload", loader, CLI, "setup", *repo, "--yes"],
+                json.dumps(["--connection-string", url]))
             config = home / ".config/minsky/config.yaml"
             require(secret in config.read_text(), "missing service credential")
             for filename in ("config.yaml", "config.local.yaml"):

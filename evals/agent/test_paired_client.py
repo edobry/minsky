@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 from paired_client import run_client
-from paired_client_protocol import verify_settings, verify_trace, verify_dialogue
-from paired_client_service import permit, TOOLS
+from paired_client_protocol import verify_settings, verify_trace, verify_dialogue, dev_success, verify_marker
+from paired_client_service import permit, TOOLS, Service
 from paired_client_boundary import changed, Invalid
 
 
@@ -82,3 +82,33 @@ class ClientTests(unittest.TestCase):
                 verify_trace(False, False, events, records, "m", "high")
         with self.assertRaises(Invalid):
             verify_trace(False, False, [], [record], "m", "high")
+
+    def test_dev_checks_the_tool_result_even_when_client_exits_cleanly(self):
+        for code in (0, 13):
+            output = f"Process exited with code {code}\nOutput:\npublic smoke"
+            self.assertEqual(dev_success({"input": [dict(type="function_call_output",
+                                                         output=output)]}), code == 0)
+            result = dict(type="tool_result", is_error=code != 0, content="public smoke")
+            self.assertEqual(dev_success({"messages": [{"content": [result]}]}), code == 0)
+        self.assertFalse(dev_success({"input": []}))
+        self.assertFalse(dev_success({"input": [dict(type="function_call_output",
+                                                    output="Process running with session ID 9")]}))
+
+    def test_optional_discovery_does_not_advertise_unfiltered_service(self):
+        svc = Service(None, Path("."), "local", "synthetic", {})
+        def ask(method):
+            return svc.forward(dict(id=7, method=method))
+        self.assertEqual(ask("server/discover")["error"]["code"], -32601)
+        self.assertEqual(ask("prompts/list")["result"], {"prompts": []})
+        self.assertEqual(ask("resources/list")["result"], {"resources": []})
+        with self.assertRaises(Invalid):
+            ask("resources/read")
+
+    def test_mcp_readback_must_be_from_the_latest_result_on_the_right_checkout(self):
+        def reply(sid, text):
+            return json.dumps(dict(session=sid, content=text + "\n", success=True))
+        verify_marker(reply("test", "native"), "test", "native")
+        for value in [reply("wrong", "native"), reply("test", "before"),
+                      json.dumps(dict(success=False, error="native", session="test"))]:
+            with self.assertRaises(Invalid):
+                verify_marker(value, "test", "native")

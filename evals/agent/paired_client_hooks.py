@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import secrets
 import subprocess as sp
 import threading
 import uuid
@@ -15,7 +16,7 @@ from paired_client_protocol import MARKER
 
 RELAY = """
 async function send(body) {
-  const r = await fetch(process.argv[2], {method:'POST',body});
+  const r = await fetch(endpoint + process.argv[2], {method:'POST',body});
   if (!r.ok) process.exit(1);
   return r.json();
 }
@@ -42,6 +43,7 @@ class Relay:
         self.env = environment(self.home, w)
         self.env.update(CLAUDE_PROJECT_DIR=str(w))
         self.ledger = None
+        self.route = "/" + secrets.token_urlsafe(24) + "/"
 
     def rpc(self, req):
         with self.lock:
@@ -94,12 +96,14 @@ class Relay:
 
             def do_POST(self):
                 try:
+                    require(self.path.startswith(relay.route), "unknown relay")
+                    route = self.path[len(relay.route):]
                     self.connection.settimeout(30)
                     size = int(self.headers["content-length"])
                     require(0 < size <= 8 * 1024**2, "invalid request size")
                     body = self.rfile.read(size).decode()
-                    result = (relay.rpc(json.loads(body)) if self.path == "/rpc"
-                              else relay.hook(int(self.path[1:]), body))
+                    result = (relay.rpc(json.loads(body)) if route == "rpc"
+                              else relay.hook(int(route), body))
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(json.dumps(result).encode())
@@ -110,8 +114,8 @@ class Relay:
 
     def install(self, claude, app, port):
         script = app / "relay.ts"
-        script.write_text(RELAY)
-        base = f"http://127.0.0.1:{port}"
+        base = f"http://127.0.0.1:{port}" + self.route
+        script.write_text(f"const endpoint = {json.dumps(base)};\n" + RELAY)
         target = self.w / (".claude/settings.json" if claude else ".codex/hooks.json")
         cfg = json.loads(target.read_text()) if claude else client.codex_hooks()
         for event, groups in cfg["hooks"].items():
@@ -121,11 +125,11 @@ class Relay:
                     expected = ROOT / (".claude" if claude else ".codex") / "hooks"
                     require(path.resolve().parent == expected and path.is_file(), "unknown hook")
                     hook["command"] = shlex.join([str(BUN), "--no-env-file", str(script),
-                                                  f"{base}/{len(self.hooks)}", "hook"])
+                                                  str(len(self.hooks)), "hook"])
                     self.hooks.append((event, path))
         self.ev["configured"] = len(self.hooks)
         target.write_text(json.dumps(cfg))
-        return dict(command=str(BUN), args=["--no-env-file", str(script), base + "/rpc", "mcp"])
+        return dict(command=str(BUN), args=["--no-env-file", str(script), "rpc", "mcp"])
 
 
 @contextmanager
@@ -144,7 +148,10 @@ def bridge(root, w, service, evidence, claude, app):
             thread.join()
             server.server_close()
             if relay.ledger:
-                evidence["ledger_clear"] = not relay.ledger.exists()
+                # For non-TS edits the exclusively reserved file stays empty.
+                consumed = not relay.ledger.exists() or relay.ledger.stat().st_size == 0
                 relay.ledger.unlink(missing_ok=True)
+                evidence["ledger_clear"] = consumed and not relay.ledger.exists()
+                require(evidence["ledger_clear"], "unconsumed typecheck ledger")
             evidence["relay_errors"] = relay.errors
             require(not relay.errors, "relay failure")

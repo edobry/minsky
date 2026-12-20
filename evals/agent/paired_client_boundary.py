@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sys
 import subprocess as sp
 from contextlib import contextmanager
 
@@ -45,7 +46,9 @@ def sandbox(read, write, ports=(), literals=()):
     for port in ports:
         profile.append(f'(allow network-outbound (remote ip "localhost:{int(port)}"))')
     system = [Path(p) for p in ("/System", "/usr/lib", "/usr/bin", "/usr/share", "/bin",
-                                "/sbin", "/usr/sbin", "/dev", "/private/etc",
+                                "/sbin", "/usr/sbin", "/dev/fd", "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom",
+                                "/dev/tty", "/private/etc/hosts", "/private/etc/passwd",
+                                "/private/etc/group", "/private/etc/paths", "/private/etc/localtime",
                                 "/private/var/db/timezone", "/Library/Apple",
                                 "/private/var/select", "/Library/Developer/CommandLineTools")]
     for path in [*system, BUN, *read, *write, *literals]:
@@ -55,6 +58,7 @@ def sandbox(read, write, ports=(), literals=()):
         profile.append(f"(allow {ops} ({match} {q}))")
         for parent in path.parents:
             profile.append(f"(allow file-read-metadata (literal {json.dumps(str(parent))}))")
+    profile.append('(deny file-read* (subpath "/System/Volumes/Data"))')
     return [SANDBOX, "-p", "".join(dict.fromkeys(profile))]
 
 
@@ -118,4 +122,5 @@ def overlays(w, root, paths, evidence):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     p.rename(dest)
             evidence["overlay_changes"] = conflict
-        require(not conflict, "overlay changed, retained for inspection")
+        if sys.exception() is None:
+            require(not conflict, "overlay changed, retained for inspection")
