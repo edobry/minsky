@@ -200,7 +200,8 @@ Send a deliberately invalid ping then a signed ping from inside the Reviewer con
 No key leaves the pod. Require 401 then 200. A ping exercises webhook verification only.
 
 ```bash
-lab exec deployment/reviewer -- bun -e '
+check_reviewer() {
+  lab exec deployment/reviewer -- bun -e '
 const base="http://127.0.0.1:3000";
 for(const path of ["/health","/ready"]){
   const r=await fetch(base+path);
@@ -215,6 +216,8 @@ for(const [key,status] of [["0".repeat(64),401],[sig,200]]){
   if(r.status!==status) throw Error("Unexpected ping response "+r.status);
   console.log("ping",r.status);
 }'
+}
+check_reviewer
 ```
 
 - Reviewer uses OpenAI subscription auth only, author routing off and XDG_CONFIG_HOME=/state.
@@ -311,6 +314,8 @@ a fresh rehearsal. Do not recreate it over uncertain state. Confirm the claims, 
 synthetic Secrets and DB are still the verified ones. If any changed, stop and start a
 fresh rehearsal. Restore the complete saved spec with the retained image and replicas
 at zero. Verify the admitted result and guard scale-up against concurrent changes.
+Keep `check_reviewer` defined from the identity step. A failed identity, readiness or
+signature check stops both apps before Ops can restart.
 
 ```bash
 restore_app() {
@@ -340,7 +345,7 @@ restore_app() {
   lab rollout status "deployment/$app" --timeout=360s
 }
 restore_app reviewer || { stop_apps; exit 1; }
-# Recheck identity and the signed ping before restoring the other app.
+check_reviewer || { stop_apps; exit 1; }
 restore_app ops || { stop_apps; exit 1; }
 ```
 
