@@ -109,6 +109,7 @@ for (const app of apps)
       pod.containers.length,
     ]).toEqual([0, "Recreate", false, 10001, 1]);
     expect(pod.securityContext.fsGroup).toBeUndefined();
+    expect(pod.dnsConfig).toEqual({ options: [{ name: "ndots", value: "1" }] });
     expect(pod.serviceAccountName).toBe("handoff");
     expect(pod.terminationGracePeriodSeconds).toBe(reviewer ? 300 : 120);
     expect(pod.volumes).toEqual([

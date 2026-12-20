@@ -70,7 +70,10 @@ The offline renderer cannot attest to enforcement.
   the chosen DB name and TCP port. Reviewer alone has HTTPS to auth.openai.com,
   api.openai.com and api.github.com with matching server names. No wildcard, generic
   private range or internet-wide allow. Confirm these are sufficient for the integrated
-  versions. Unlisted redirects and destinations must fail.
+  versions. Unlisted redirects and destinations must fail. Keep `ndots: 1` for both apps
+  and enrollment. In the isolated rehearsal Bun tried search suffixes first at the
+  default value of 5, yielding DNS_EREFUSED for an allowed name. The exact queries
+  succeeded with 1. Do not expand the DNS allowlist to cover search suffixes.
 - DNS-based policy uses resolved IPs. Shared addresses, rebinding, node-local routes
   and an unsupported proxy can defeat the intended boundary. SNI does not identify a
   URL path or prove server identity. Refuse unexpected addresses, unreviewed routes,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { handoff } from "./handoff";
-import { admit } from "./preflight";
+import { admit, guardedCommand } from "./preflight";
 
 const db = "db.example.test";
 const dsn = "postgres://synthetic:fake@db.example.test:6543/example?sslmode=verify-full";
@@ -93,8 +93,11 @@ for (const role of ["reviewer", "ops"] as const)
       uid:fault==="owner"?0:10001,nlink:1,mode:fault==="mode"?0o777:directory?0o700:0o600};
    };
   `;
-    const program = command[3].replace('import {lstatSync,readFileSync} from "node:fs";', fixture);
-    if (program === command[3]) throw new Error("Missing synthetic file adapter");
+    const database = { host: db, port: 6543 };
+    const launch = command.slice(4);
+    expect(guardedCommand(role, database, launch)).toEqual(command);
+    const [, , , program] = guardedCommand(role, database, launch, fixture);
+    expect(program).not.toBe(command[3]);
     const payload =
       'if ((process.env.OPS_REQUIRED_STATE_SHA256??"absent")!==process.env.EXPECTED||Bun.argv.at(-1)!=="last argument")process.exit(9);process.exit(42)';
     for (const fault of [

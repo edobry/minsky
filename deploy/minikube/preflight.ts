@@ -63,14 +63,21 @@ export function admit(
   );
 }
 
-export function guardedCommand(role: Role, db: Database, command: string[]) {
+// The adapter is a build-time dependency, never a CLI argument or runtime
+// variable. Synthetic checks supply in-memory reads without editing the program.
+export function guardedCommand(
+  role: Role,
+  db: Database,
+  command: string[],
+  fileAdapter = 'import {lstatSync,readFileSync} from "node:fs";'
+) {
   const reviewer = role === "reviewer";
   const directory = reviewer ? "/state/minsky" : "/state/ops";
   const file = reviewer ? "reviewer-siwc.json" : "loops.json";
   // Pass the program as sh's $0, never interpolate a Secret into a shell
   // command. Recheck each container start and exec Bun as PID 1.
   const program = `
- import {lstatSync,readFileSync} from "node:fs";
+ ${fileAdapter}
  const admit=${admit.toString()};
  const fail=()=>{console.error("Handoff state or DB configuration rejected");process.exit(1)};
  try {

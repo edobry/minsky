@@ -33,6 +33,7 @@ for (const operation of ["enroll", "verify", "revoke"]) {
         toPorts: [{ ports: [{ port: "443", protocol: "TCP" }], serverNames: [host] }],
       }))
     );
+    expect(spec.dnsConfig).toEqual({ options: [{ name: "ndots", value: "1" }] });
     expect(spec.restartPolicy).toBe("Never");
     expect(spec.securityContext.runAsUser).toBe(10001);
     expect(spec.automountServiceAccountToken).toBe(false);
