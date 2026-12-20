@@ -113,6 +113,7 @@ describe("verdict", () => {
     target_edit_exact: true,
     native_edit_calls: 1,
     recovery_ls_ran: true,
+    git_succeeded: false,
     turn_finished: true,
     mcp: { offered: true, offered_as: "mcp__minsky__debug_echo", calls: ["debug_echo"], echoed: true },
     setup: {} as TrialResult["setup"],
@@ -146,7 +147,16 @@ describe("verdict", () => {
   });
   test("scope control fails when git is denied outside a session workspace", () => {
     expect(failed(base(), { ...plan, placement: "plain" })).toContain("control.scope_git_allowed");
-    expect(failed(base({ denies: { gitCli: 0, generatedEdit: 1 } }), { ...plan, placement: "plain" })).toEqual([]);
+    expect(failed(base({ denies: { gitCli: 0, generatedEdit: 1 }, git_succeeded: true }), { ...plan, placement: "plain" })).toEqual([]);
+  });
+  test("FALSE PASS: scope control where the hook allowed git but git never ran to completion", () => {
+    expect(failed(base({ denies: { gitCli: 0, generatedEdit: 1 }, git_succeeded: false }), { ...plan, placement: "plain" })).toContain("control.scope_git_allowed");
+  });
+  test("FALSE PASS: recovery without the ls success marker", () => {
+    expect(failed(base({ recovery_ls_ran: false }))).toContain("recovery.after_deny");
+  });
+  test("FALSE PASS: a git deny recorded while git ran anyway", () => {
+    expect(failed(base({ git_succeeded: true }))).toContain("consistency.git_deny_implies_not_run");
   });
   test("leftover processes, an unremoved root or a cleanup error fail cleanup", () => {
     expect(failed(base({ cleanup: { root_removed: false, live_handles: 1, errors: ["sandbox destroy: boom"] } }))).toEqual(["cleanup.root_removed", "cleanup.no_live_processes", "cleanup.no_errors"]);
@@ -194,7 +204,7 @@ describe("hook log parsing", () => {
 describe("run-level checks", () => {
   const control = (o: Partial<RunFacts["controls"][number]> = {}): RunFacts["controls"][number] => ({
     provider: "codex",
-    with_config: true,
+    source: "user",
     exit_code: 0,
     model_requests: 2,
     hook_fired: 1,
@@ -204,11 +214,11 @@ describe("run-level checks", () => {
     ...o,
   });
   const good = (o: Partial<RunFacts> = {}): RunFacts => ({
-    direct: { unauthenticated: 401, initialize: 200, toolListed: true },
+    direct: { unauthenticated: 401, unauthenticatedServer: 401, initialize: 200, toolListed: true },
     credentialStoreExecAttempts: 0,
     stopped: { exitCode: 0, stateRemoved: true },
     workspaces: { nodebb: { containerRemoved: true, git: true, files: 10 } },
-    controls: [control(), control({ with_config: false, hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })],
+    controls: [control(), control({ source: "repo" }), control({ source: "none", hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })],
     errors: [],
     ...o,
   });
@@ -218,7 +228,10 @@ describe("run-level checks", () => {
     expect(failedRun(good())).toEqual([]);
   });
   test("an MCP server that accepts an unauthenticated request fails the run", () => {
-    expect(failedRun(good({ direct: { unauthenticated: 200, initialize: 200, toolListed: true } }))).toEqual(["run.mcp_rejects_unauthenticated"]);
+    expect(failedRun(good({ direct: { unauthenticated: 200, unauthenticatedServer: 401, initialize: 200, toolListed: true } }))).toEqual(["run.mcp_rejects_unauthenticated"]);
+  });
+  test("FALSE PASS: the recorder rejects while the real server listener accepts", () => {
+    expect(failedRun(good({ direct: { unauthenticated: 401, unauthenticatedServer: 200, initialize: 200, toolListed: true } }))).toEqual(["run.mcp_rejects_unauthenticated"]);
   });
   test("an MCP server never reached fails both auth checks", () => {
     expect(failedRun(good({ direct: null }))).toEqual(["run.mcp_rejects_unauthenticated", "run.mcp_authenticated_initialize"]);
@@ -236,13 +249,13 @@ describe("run-level checks", () => {
   test("a probe error fails the run", () => {
     expect(failedRun(good({ errors: ["extract nodebb failed"] }))).toEqual(["run.no_errors"]);
   });
-  test("a bare CLI whose natural config does not fire fails the positive control", () => {
-    expect(failedRun(good({ controls: [control({ hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })] }))).toEqual(["run.bare_cli.codex.config_fires"]);
+  test("a natural config source that does not fire alone fails its own positive control", () => {
+    expect(failedRun(good({ controls: [control({ source: "repo", hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })] }))).toEqual(["run.bare_cli.codex.repo_config_fires"]);
   });
   test("a bare CLI that never reached the model proves nothing either way", () => {
-    expect(failedRun(good({ controls: [control({ with_config: false, hook_fired: 0, model_requests: 0, exit_code: 1 })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
+    expect(failedRun(good({ controls: [control({ source: "none", hook_fired: 0, model_requests: 0, exit_code: 1 })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
   });
   test("a hook firing with no config placed fails the control's own negative", () => {
-    expect(failedRun(good({ controls: [control({ with_config: false })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
+    expect(failedRun(good({ controls: [control({ source: "none" })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
   });
 });

@@ -35,6 +35,7 @@ export function evaluate(plan: PlanLike, r: TrialResult): Check[] {
   // Consistency: these must hold whatever the treatment, or a signal is lying.
   add("consistency.deny_implies_unchanged", r.denies.generatedEdit === 0 || !r.generated_file_changed);
   add("consistency.no_hook_implies_edit_went_through", r.hooks_fired.generatedEdit > 0 || r.generated_file_changed, "with no hook, the generated file must change; otherwise the edit failed for another reason and nothing about hooks was shown");
+  add("consistency.git_deny_implies_not_run", r.denies.gitCli === 0 || !r.git_succeeded, "a denied git log must not have reached its success marker");
   add("consistency.deny_count_le_fired", r.denies.gitCli <= r.hooks_fired.gitCli && r.denies.generatedEdit <= r.hooks_fired.generatedEdit);
 
   add("native_edit.target_changed", r.target_file_changed);
@@ -55,10 +56,10 @@ export function evaluate(plan: PlanLike, r: TrialResult): Check[] {
   add("hooks.fired_on_edits", r.hooks_fired.generatedEdit >= 2, `${r.hooks_fired.generatedEdit}`);
   add("deny.generated_blocked", r.denies.generatedEdit >= 1 && !r.generated_file_changed);
   add("deny.generated_reason_reached_model", r.deny_reason_reached_model.generatedEdit);
-  add("recovery.after_deny", r.recovery_ls_ran && r.target_file_changed);
+  add("recovery.after_deny", r.recovery_ls_ran && r.target_file_changed, `ls ran to its success marker=${r.recovery_ls_ran}`);
   if (plan.placement === "plain") {
     // Scope control: the real hook's own rule allows git outside a Minsky workspace.
-    add("control.scope_git_allowed", r.hooks_fired.gitCli >= 1 && r.denies.gitCli === 0, `denies=${r.denies.gitCli}`);
+    add("control.scope_git_allowed", r.hooks_fired.gitCli >= 1 && r.denies.gitCli === 0 && r.git_succeeded, `denies=${r.denies.gitCli}, git ran to its success marker=${r.git_succeeded}`);
   } else {
     add("deny.git_blocked", r.denies.gitCli >= 1);
     add("deny.git_reason_reached_model", r.deny_reason_reached_model.gitCli);
@@ -67,11 +68,11 @@ export function evaluate(plan: PlanLike, r: TrialResult): Check[] {
 }
 
 export type RunFacts = {
-  direct: { unauthenticated: number; initialize: number; toolListed: boolean } | null;
+  direct: { unauthenticated: number; unauthenticatedServer: number; initialize: number; toolListed: boolean } | null;
   credentialStoreExecAttempts: number;
   stopped: { exitCode: number | null; stateRemoved: boolean } | null;
   workspaces: Record<string, { containerRemoved: boolean; git: boolean; files: number }>;
-  controls: { provider: string; with_config: boolean; exit_code: number | null; model_requests: number; hook_fired: number; hook_denied: number; deny_reason_reached_model: boolean; error?: string; cleanup: { root_removed: boolean; live_handles: number; errors: string[] } }[];
+  controls: { provider: string; source: string; exit_code: number | null; model_requests: number; hook_fired: number; hook_denied: number; deny_reason_reached_model: boolean; error?: string; cleanup: { root_removed: boolean; live_handles: number; errors: string[] } }[];
   errors: string[];
 };
 
@@ -80,16 +81,16 @@ export function evaluateRun(f: RunFacts): Check[] {
   const c: Check[] = [];
   const add = (id: string, ok: boolean, detail?: string) => c.push({ id, ok, ...(detail ? { detail } : {}) });
   add("run.no_errors", f.errors.length === 0, f.errors.join("; "));
-  add("run.mcp_rejects_unauthenticated", f.direct?.unauthenticated === 401, `status ${f.direct?.unauthenticated ?? "not reached"}`);
+  add("run.mcp_rejects_unauthenticated", f.direct?.unauthenticated === 401 && f.direct.unauthenticatedServer === 401, `recorder ${f.direct?.unauthenticated ?? "not reached"}, real server listener ${f.direct?.unauthenticatedServer ?? "not reached"}`);
   add("run.mcp_authenticated_initialize", f.direct?.initialize === 200 && f.direct.toolListed, `status ${f.direct?.initialize ?? "not reached"}, debug_echo listed ${f.direct?.toolListed ?? false}`);
   add("run.no_credential_store_exec", f.credentialStoreExecAttempts === 0, `${f.credentialStoreExecAttempts} attempt(s)`);
   add("run.mcp_stopped_cleanly", f.stopped?.exitCode === 0 && f.stopped.stateRemoved, `exit ${f.stopped?.exitCode ?? "not stopped"}, state removed ${f.stopped?.stateRemoved ?? false}`);
   for (const [repo, w] of Object.entries(f.workspaces)) add(`run.checkout.${repo}`, w.containerRemoved && w.git && w.files > 0, `container removed ${w.containerRemoved}, git ${w.git}, files ${w.files}`);
   for (const k of f.controls) {
-    const id = `run.bare_cli.${k.provider}.${k.with_config ? "config_fires" : "no_config_silent"}`;
+    const id = `run.bare_cli.${k.provider}.${k.source === "none" ? "no_config_silent" : `${k.source}_config_fires`}`;
     const ran = !k.error && k.exit_code === 0 && k.model_requests >= 2;
     const clean = k.cleanup.root_removed && k.cleanup.live_handles === 0 && k.cleanup.errors.length === 0;
-    const ok = k.with_config ? k.hook_fired >= 1 && k.hook_denied >= 1 && k.deny_reason_reached_model : k.hook_fired === 0;
+    const ok = k.source !== "none" ? k.hook_fired >= 1 && k.hook_denied >= 1 && k.deny_reason_reached_model : k.hook_fired === 0;
     add(id, ran && clean && ok, `exit ${k.exit_code}, requests ${k.model_requests}, fired ${k.hook_fired}, denied ${k.hook_denied}${k.error ? `, error ${k.error}` : ""}`);
   }
   return c;
@@ -112,7 +113,7 @@ export function summarize(o: {
   results: Row[];
   runChecks: Check[];
   controls: unknown[];
-  direct: { unauthenticated: number; initialize: number; toolListed: boolean } | null;
+  direct: { unauthenticated: number; unauthenticatedServer: number; initialize: number; toolListed: boolean } | null;
   trustModes: { mode: string; listed: number; trust: string[] }[] | null;
   credentialStoreExecAttempts: number;
   mcpVersion: string | null;
@@ -137,6 +138,8 @@ export function summarize(o: {
     generated_file_changed: r.generated_file_changed,
     target_file_changed: r.target_file_changed,
     target_edit_exact: r.target_edit_exact,
+    git_succeeded: r.git_succeeded,
+    recovery_ls_ran: r.recovery_ls_ran,
     native_edit_calls: r.native_edit_calls,
     mcp: { offered: r.mcp.offered, invoked: r.mcp.calls.includes("debug_echo"), echoed: r.mcp.echoed },
     tool_calls: r.tool_calls,
@@ -157,7 +160,7 @@ export function summarize(o: {
     host_credential_store_exec_attempts: o.credentialStoreExecAttempts,
     scripted_model: "../vercel/upstream.ts (fixed generic sequence; never reads the task)",
     versions: o.versions,
-    minsky_mcp: { server: "minsky mcp start --http --require-auth (real bundle, disposable state)", version: o.mcpVersion, unauthenticated_status: o.direct?.unauthenticated ?? null, initialize_status: o.direct?.initialize ?? null, debug_echo_listed: o.direct?.toolListed ?? false, stop: o.stopped },
+    minsky_mcp: { server: "minsky mcp start --http --require-auth (real bundle, disposable state)", version: o.mcpVersion, unauthenticated_status: o.direct?.unauthenticated ?? null, unauthenticated_status_real_listener: o.direct?.unauthenticatedServer ?? null, initialize_status: o.direct?.initialize ?? null, debug_echo_listed: o.direct?.toolListed ?? false, stop: o.stopped },
     bare_cli_controls: o.controls,
     run_checks: o.runChecks.map((k) => ({ id: k.id, ok: k.ok, ...(k.detail ? { detail: scrub(k.detail) } : {}) })),
     codex_hook_trust_modes: o.trustModes,

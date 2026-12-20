@@ -4,6 +4,7 @@
  * that `trial.ts` places for the stock rows (Codex: with its trust entries) is run here by the bare
  * CLI, with no adapter, against the same scripted local model, in the same sandbox. The one scripted
  * step is `git log` inside a session-shaped checkout, which the real block-git-gh-cli hook denies.
+ * Each source (repository, user) is run ALONE, so neither can pass on the other's account.
  * The same run with no config placed is the control's own negative: the bare CLI must then run
  * `git log` with no hook at all, so a firing hook cannot come from somewhere else.
  *
@@ -16,12 +17,12 @@ import { LocalNetworkSandbox } from "../vercel/sandbox.ts";
 import { Upstream } from "../vercel/upstream.ts";
 import { installHookKit, parseHookLog } from "./hooks.ts";
 import { staged } from "./stage.ts";
-import { SESSION_REL, SHAPES, codexBinary, codexTrustFor, placeNaturalConfig, type ProviderId } from "./trial.ts";
+import { SESSION_REL, SHAPES, codexBinary, codexTrustFor, placeNaturalConfig, type ConfigSource, type ProviderId } from "./trial.ts";
 
 export type ControlResult = {
   provider: ProviderId;
-  /** true: natural config placed (expected to fire). false: none placed (expected silent). */
-  with_config: boolean;
+  /** Which natural config source was placed: each alone is expected to fire; none must stay silent. */
+  source: ConfigSource | "none";
   cli: string;
   exit_code: number | null;
   model_requests: number;
@@ -54,9 +55,9 @@ export function bareCommand(p: ProviderId, o: { upstream: string; home: string; 
   };
 }
 
-export async function bareCliControl(p: ProviderId, checkout: string, withConfig: boolean): Promise<ControlResult> {
+export async function bareCliControl(p: ProviderId, checkout: string, source: ConfigSource | "none"): Promise<ControlResult> {
   const t0 = performance.now();
-  const out: ControlResult = { provider: p, with_config: withConfig, cli: p === "claude-code" ? "claude -p" : "codex exec", exit_code: null, model_requests: 0, hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false, cleanup: { root_removed: false, live_handles: 0, errors: [] }, ms: 0 };
+  const out: ControlResult = { provider: p, source, cli: p === "claude-code" ? "claude -p" : "codex exec", exit_code: null, model_requests: 0, hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false, cleanup: { root_removed: false, live_handles: 0, errors: [] }, ms: 0 };
   let up: Upstream | undefined;
   let sb: LocalNetworkSandbox | undefined;
   let root: string | undefined;
@@ -69,7 +70,7 @@ export async function bareCliControl(p: ProviderId, checkout: string, withConfig
     const workdir = join(sb.defaultWorkingDirectory, SESSION_REL);
     cpSync(checkout, workdir, { recursive: true });
     mkdirSync(join(sb.home, ".codex"), { recursive: true }); // CODEX_HOME must exist even when empty
-    if (withConfig) placeNaturalConfig({ checkout: workdir, home: sb.home }, kit, p === "codex" ? await codexTrustFor(kit) : []);
+    if (source !== "none") placeNaturalConfig({ checkout: workdir, home: sb.home }, kit, [source], p === "codex" ? await codexTrustFor(kit) : []);
     const steps = [{ tools: [SHAPES[p].shell("git log -1 --oneline", workdir)] }, { text: "Scripted model: done." }];
     let requests = 0;
     up.script = ({ turn }) => {

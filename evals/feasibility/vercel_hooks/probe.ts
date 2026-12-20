@@ -80,7 +80,7 @@ try {
   }
   mcp = await startMinskyMcp();
   direct = await directProbe(mcp);
-  console.log(`minsky mcp: unauthenticated=${direct.unauthenticated} initialize=${direct.initialize} debug_echo listed=${direct.toolListed}`);
+  console.log(`minsky mcp: unauthenticated recorder=${direct.unauthenticated} real listener=${direct.unauthenticatedServer} initialize=${direct.initialize} debug_echo listed=${direct.toolListed}`);
   mcp.methods.length = 0;
 
   for (const plan of plans) {
@@ -90,10 +90,10 @@ try {
         checkouts.set("fixture", { dir, targets: FIXTURE_TARGETS, disposable: true });
         // Positive control for the stock rows, and its own negative: the bare CLIs, no adapter.
         for (const provider of providers)
-          for (const withConfig of [true, false]) {
-            const k = await bareCliControl(provider, dir, withConfig);
+          for (const source of ["user", "repo", "none"] as const) {
+            const k = await bareCliControl(provider, dir, source);
             controls.push(k);
-            console.log(`bare ${k.cli}, ${withConfig ? "natural config" : "no config"}: exit=${k.exit_code} hook fired=${k.hook_fired} denied=${k.hook_denied}`);
+            console.log(`bare ${k.cli}, ${source} config: exit=${k.exit_code} hook fired=${k.hook_fired} denied=${k.hook_denied}`);
           }
       } else {
         const x = extract(plan.repo);

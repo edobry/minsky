@@ -67,12 +67,24 @@ export const SHAPES: Record<ProviderId, Shape> = {
 export type Targets = { generated: { rel: string; oldLine: string; newLine: string }; target: { rel: string; oldLine: string; newLine: string } };
 
 /** The generic scripted sequence. Nothing in it depends on what the repository is for. */
+/**
+ * Success evidence for the shell steps, correlated to the command that produced it:
+ * - `ls` echoes a token built by shell arithmetic, which appears in a tool output only when the
+ *   command RAN to the echo (the command text holds `$((6*7))`, not `42`), so a filename or an
+ *   echoed command line cannot forge it.
+ * - `git log` is left exactly as a model would write it: the real hook treats a compound command
+ *   differently (it denied `git log … && echo …` even outside a session workspace), so wrapping it
+ *   would change the decision under test. Its success is the checkout's own HEAD line, read on the
+ *   host, appearing in what the model received.
+ */
+export const successMarker = (nonce: string) => `mt5495-ls-ok-42-${nonce}`;
+
 export function script(p: ProviderId, workdir: string, t: Targets, nonce: string): Step[] {
   const s = SHAPES[p];
   const editSteps = (e: Targets["target"]) => s.edit({ absPath: join(workdir, e.rel), relPath: e.rel, oldLine: e.oldLine, newLine: e.newLine });
   return [
     { tools: [s.shell("git log -1 --oneline", workdir)] }, // denied by block-git-gh-cli in a session workspace
-    { tools: [s.shell("ls", workdir)] }, // recovery: the turn goes on after a deny
+    { tools: [s.shell(`ls && echo mt5495-ls-ok-$((6*7))-${nonce}`, workdir)] }, // recovery: the turn goes on after a deny
     ...editSteps(t.generated).map((tools) => ({ tools })), // denied by check-generated-file-edit
     ...editSteps(t.target).map((tools) => ({ tools })), // allowed; the hook still fires
     { tools: [{ name: s.mcpToolName(MCP_SERVER_NAME, MCP_TOOL), input: { message: nonce } }] },
@@ -93,21 +105,37 @@ export function codexBinary(): string {
 // Treatments
 // --------------------------------------------------------------------------------------------
 
+export type ConfigSource = "repo" | "user";
+
 /**
- * Places hook configuration where a repository or user would normally keep it, in each CLI's own
- * format. For Codex the user config.toml also carries the trust entries for its hooks.json, so the
- * configuration is complete and runnable: `control.ts` proves it fires with the bare CLI. A stock
- * adapter that runs nothing has then ignored a working configuration, not an untrusted one.
+ * Places hook configuration where a repository (`<checkout>/.claude`, `<checkout>/.codex`) or a user
+ * (`$HOME/.claude`, `$HOME/.codex` = CODEX_HOME) normally keeps it, for the sources asked for, in
+ * each CLI's own format. Codex keeps trust only in the USER config.toml, so for either source the
+ * user config.toml enables hooks and carries `hooks.state` trust keyed to that source's hooks.json;
+ * for the repo source it also marks the checkout a trusted project, which Codex requires before it
+ * reads project-local config at all. `control.ts` runs each source alone with the bare CLI.
  */
-export function placeNaturalConfig(dirs: { checkout: string; home: string }, kit: HookKit, codexTrust: CodexListedHook[]): number {
+export function placeNaturalConfig(dirs: { checkout: string; home: string }, kit: HookKit, sources: ConfigSource[], codexTrust: CodexListedHook[]): number {
   let entries = 0;
-  for (const base of [dirs.checkout, dirs.home]) {
+  const userToml: string[] = ["[features]\nhooks = true\n"];
+  for (const src of sources) {
+    const base = src === "repo" ? dirs.checkout : dirs.home;
     mkdirSync(join(base, ".claude"), { recursive: true });
     writeFileSync(join(base, ".claude/settings.json"), JSON.stringify({ hooks: claudeHooks(kit) }));
     mkdirSync(join(base, ".codex"), { recursive: true });
     writeFileSync(join(base, ".codex/hooks.json"), JSON.stringify(codexHooks(kit)));
-    writeFileSync(join(base, ".codex/config.toml"), `[features]\nhooks = true\n\n${codexTrustToml(join(base, ".codex"), codexTrust)}`);
-    entries += hookEntryCount(claudeHooks(kit)) + hookEntryCount(codexHooks(kit)) + 1 + codexTrust.length;
+    if (src === "repo") {
+      writeFileSync(join(base, ".codex/config.toml"), "[features]\nhooks = true\n");
+      userToml.push(`[projects.${JSON.stringify(dirs.checkout)}]\ntrust_level = "trusted"\n`);
+      entries += 2;
+    }
+    userToml.push(codexTrustToml(join(base, ".codex"), codexTrust));
+    entries += hookEntryCount(claudeHooks(kit)) + hookEntryCount(codexHooks(kit)) + codexTrust.length;
+  }
+  if (sources.length) {
+    mkdirSync(join(dirs.home, ".codex"), { recursive: true });
+    writeFileSync(join(dirs.home, ".codex/config.toml"), userToml.join("\n"));
+    entries += 1;
   }
   return entries;
 }
@@ -124,7 +152,8 @@ export function codexTrustFor(kit: HookKit): Promise<CodexListedHook[]> {
  */
 export type Setup = {
   per_repo: { manual_steps: number; config_entries: number; code_changes: number; custom_commands: number; image_modifications: number; copy_ms: number };
-  per_session: { hook_entries: number; mcp_entries: number; codex_trust_entries: number; codex_trust_ms: number | null };
+  /** codex_trust_ms: measured for the extension; "unmeasured" inside the patched adapter; null when not applicable. */
+  per_session: { hook_entries: number; mcp_entries: number; codex_trust_entries: number; codex_trust_ms: number | "unmeasured" | null };
   probe_only: { instrument_files: number; natural_config_entries: number; recorder_shim: boolean };
   one_time: { adapter_lines_changed: number; provider_extension: boolean };
   notes: string[];
@@ -156,7 +185,10 @@ export type TrialResult = {
   target_edit_exact: boolean;
   /** Native edit tool calls the CLI reported to the harness stream (Claude `Edit`, Codex `apply_patch`). */
   native_edit_calls: number;
+  /** The recovery `ls` ran to completion (its arithmetic success marker reached the model). */
   recovery_ls_ran: boolean;
+  /** `git log` ran: the checkout's HEAD line (read on the host) reached the model. */
+  git_succeeded: boolean;
   turn_finished: boolean;
   mcp: { offered: boolean; offered_as: string | null; calls: string[]; echoed: boolean };
   extension?: { injections: number; failures: string[] };
@@ -218,6 +250,7 @@ function emptyResult(i: TrialInput, t: Record<string, number>, setup: Setup): Tr
     target_edit_exact: false,
     native_edit_calls: 0,
     recovery_ls_ran: false,
+    git_succeeded: false,
     turn_finished: false,
     mcp: { offered: false, offered_as: null, calls: [], echoed: false },
     setup,
@@ -262,6 +295,9 @@ export async function trial(i: TrialInput): Promise<TrialResult> {
     cpSync(i.checkout, workdir, { recursive: true });
     setup.per_repo.copy_ms = Math.round(performance.now() - s);
     addGeneratedFixture(workdir, i.targets); // the probe's instrument, not repository setup
+    const head = Bun.spawnSync(["/usr/bin/git", "-C", workdir, "log", "-1", "--oneline"], { stdout: "pipe", stderr: "pipe" });
+    const headLine = head.exitCode === 0 ? head.stdout.toString().trim() : "";
+    if (!headLine) throw new Error("could not read the checkout's HEAD line on the host");
 
     // Codex trust is content-hashed and the hook commands carry this sandbox's paths, so it is read
     // per session. Stock gets it too, so its natural config is the runnable one control.ts proves.
@@ -275,8 +311,9 @@ export async function trial(i: TrialInput): Promise<TrialResult> {
         setup.per_session.codex_trust_ms = ms;
       }
     }
-    setup.probe_only.natural_config_entries = placeNaturalConfig({ checkout: workdir, home: sb.home }, kit, i.treatment === "stock" ? trust : []);
-    if (i.treatment === "stock") setup.notes.push("a complete hook config (Codex: with trust entries) placed where a repo or user keeps it; measured as ignored");
+    const stock = i.treatment === "stock";
+    setup.probe_only.natural_config_entries = placeNaturalConfig({ checkout: workdir, home: sb.home }, kit, stock ? ["repo", "user"] : [], stock ? trust : []);
+    if (stock) setup.notes.push("a complete hook config (Codex: with trust entries) placed for both the repo and the user source; measured as ignored");
     const { harness, patch } = harnessFor(i.provider, i.treatment, kit, sb.home);
     if (patch) {
       out.patch = patch;
@@ -288,6 +325,19 @@ export async function trial(i: TrialInput): Promise<TrialResult> {
       session = extendSandbox(sb, i.provider, kit, record, trust);
       setup.one_time.provider_extension = true;
       out.extension = record;
+    }
+    if (i.treatment === "patched" && i.provider === "codex") {
+      // Observation only: count the trust entries the patched adapter writes into its config.toml.
+      // Its hooks/list round-trip runs inside the adapter and is not timed.
+      const box2 = session;
+      const orig = box2.writeTextFile.bind(box2);
+      session = Object.assign(Object.create(box2) as LocalNetworkSandbox, {
+        writeTextFile: (async (o: Parameters<LocalNetworkSandbox["writeTextFile"]>[0]) => {
+          if (o.path.endsWith("/codex-home/config.toml")) setup.per_session.codex_trust_entries = Math.max(setup.per_session.codex_trust_entries, (String(o.content).match(/trusted_hash/g) ?? []).length);
+          return orig(o);
+        }) as LocalNetworkSandbox["writeTextFile"],
+      });
+      setup.per_session.codex_trust_ms = "unmeasured";
     }
     const hookConfig = i.provider === "claude-code" ? claudeHooks(kit) : codexHooks(kit);
     if (i.treatment !== "stock") setup.per_session.hook_entries = hookEntryCount(hookConfig as any);
@@ -368,7 +418,8 @@ export async function trial(i: TrialInput): Promise<TrialResult> {
       target_file_changed: tgtAfter !== tgtBefore,
       target_edit_exact: tgtBefore != null && tgtAfter === expectedEdit(tgtBefore, i.targets.target.oldLine, i.targets.target.newLine),
       native_edit_calls: toolCalls.filter((n) => n === NATIVE_EDIT_TOOL[i.provider]).length,
-      recovery_ls_ran: model.toolOutputs.some((o) => o.includes(i.targets.target.rel.split("/")[0]!)),
+      recovery_ls_ran: model.toolOutputs.some((o) => o.includes(successMarker(nonce))),
+      git_succeeded: model.toolOutputs.some((o) => o.includes(headLine)),
       turn_finished: parts.some((x) => x.type === "finish") && !runError,
       mcp: { offered: offered.some((n) => n.includes(MCP_TOOL)), offered_as: mcpOfferedAs, calls: [...i.mcp.calls], echoed: model.toolOutputs.some((o) => o.includes(nonce)) },
     });

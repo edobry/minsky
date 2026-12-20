@@ -25,6 +25,7 @@ export function minskyBundle(): string {
 
 export type MinskyMcp = {
   url: string;
+  directUrl: string;
   headers: Record<string, string>;
   methods: string[];
   calls: string[];
@@ -104,6 +105,8 @@ export async function startMinskyMcp(): Promise<MinskyMcp> {
     });
     return {
       url: `http://127.0.0.1:${recorder.port}/mcp`,
+      /** The real server's own listener, bypassing the recorder: auth is checked here too. */
+      directUrl: `${upstream}/mcp`,
       headers: { authorization: `Bearer ${token}` },
       methods,
       calls,
@@ -127,11 +130,20 @@ export async function startMinskyMcp(): Promise<MinskyMcp> {
   }
 }
 
-/** One direct call through the recorder, independent of any CLI: proves the server and auth work. */
-export async function directProbe(m: MinskyMcp): Promise<{ unauthenticated: number; initialize: number; toolListed: boolean }> {
+export type DirectProbe = { unauthenticated: number; unauthenticatedServer: number; initialize: number; toolListed: boolean };
+
+/**
+ * One direct call path independent of any CLI: proves the server and auth work. The unauthenticated
+ * request goes both to the recorder and straight to the real server's listener, so a recorder that
+ * rejects on its own cannot hide a server that would accept.
+ */
+export async function directProbe(m: MinskyMcp): Promise<DirectProbe> {
   const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "mt5495-probe", version: "1" } } };
   const h = { "content-type": "application/json", accept: "application/json, text/event-stream" };
   const unauth = await fetch(m.url, { method: "POST", headers: h, body: JSON.stringify(init) });
+  const unauthServer = await fetch(m.directUrl, { method: "POST", headers: h, body: JSON.stringify(init) });
+  await unauth.text();
+  await unauthServer.text();
   const ok = await fetch(m.url, { method: "POST", headers: { ...h, ...m.headers }, body: JSON.stringify(init) });
   const sid = ok.headers.get("mcp-session-id");
   await ok.text();
@@ -141,5 +153,5 @@ export async function directProbe(m: MinskyMcp): Promise<{ unauthenticated: numb
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
   });
   const text = await list.text();
-  return { unauthenticated: unauth.status, initialize: ok.status, toolListed: text.includes(`"${MCP_TOOL}"`) };
+  return { unauthenticated: unauth.status, unauthenticatedServer: unauthServer.status, initialize: ok.status, toolListed: text.includes(`"${MCP_TOOL}"`) };
 }

@@ -36,7 +36,7 @@ type Trial = {
   patch?: { version: string; edits: number; added: number; removed: number };
   setup: {
     per_repo: { manual_steps: number; config_entries: number; code_changes: number; custom_commands: number; image_modifications: number; copy_ms: number };
-    per_session: { hook_entries: number; mcp_entries: number; codex_trust_entries: number; codex_trust_ms: number | null };
+    per_session: { hook_entries: number; mcp_entries: number; codex_trust_entries: number; codex_trust_ms: number | "unmeasured" | null };
     probe_only: { instrument_files: number; natural_config_entries: number; recorder_shim: boolean };
     one_time: { adapter_lines_changed: number; provider_extension: boolean };
   };
@@ -59,9 +59,9 @@ export function render(summary: any): string {
   out.push("", "**Run-level checks** (each failure fails the probe)", "");
   out.push("| Check | Passed | Detail |", "| --- | --- | --- |");
   for (const k of summary.run_checks) out.push(`| ${k.id} | ${yn(k.ok)} | ${k.detail ?? ""} |`);
-  out.push("", "**Bare-CLI control: the natural hook config, run by each CLI with no adapter** (fixture, one scripted `git log`)", "");
-  out.push("| CLI | Config placed | Exit | Model requests | Hook fired | Denied | Reason reached model |", "| --- | --- | --- | --- | --- | --- | --- |");
-  for (const k of summary.bare_cli_controls) out.push(`| ${k.cli} | ${yn(k.with_config)} | ${k.exit_code} | ${k.model_requests} | ${k.hook_fired} | ${k.hook_denied} | ${yn(k.deny_reason_reached_model)} |`);
+  out.push("", "**Bare-CLI control: each natural hook config source alone, run by each CLI with no adapter** (fixture, one scripted `git log`)", "");
+  out.push("| CLI | Config source placed (alone) | Exit | Model requests | Hook fired | Denied | Reason reached model |", "| --- | --- | --- | --- | --- | --- | --- |");
+  for (const k of summary.bare_cli_controls) out.push(`| ${k.cli} | ${k.source} | ${k.exit_code} | ${k.model_requests} | ${k.hook_fired} | ${k.hook_denied} | ${yn(k.deny_reason_reached_model)} |`);
   out.push("", "**Setup effort per trial, by who pays it**", "");
   out.push("Per repository is the only incremental cost. Per session is configuration the integration writes for every session, with no person involved. Probe-only is instrumentation for this measurement that would not ship.", "");
   out.push("| Repo | CLI | Treatment | Per repo: manual steps / config / code / commands / image | Per repo: copy ms | Per session: hook entries / MCP entries / Codex trust entries | Per session: Codex trust ms | Probe-only: instrument files / natural-config entries / recorder shim |");
@@ -88,7 +88,7 @@ export function render(summary: any): string {
     out.push("| Repo | Image | Role | Files | MB | Extract ms (incl. lock wait) | Reused this run | Container removed | Git |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const [k, w] of Object.entries<any>(summary.workspaces)) out.push(`| ${k} | ${w.image} | ${w.role} | ${w.files} | ${w.mb} | ${w.extract_ms} | ${yn(w.cached)} | ${yn(w.container_removed)} | ${yn(w.git)} |`);
   }
-  out.push("", `Versions: ${JSON.stringify(summary.versions)}. Minsky MCP: unauthenticated ${summary.minsky_mcp.unauthenticated_status}, initialize ${summary.minsky_mcp.initialize_status}, stopped with exit ${summary.minsky_mcp.stop.exitCode}, state removed ${yn(summary.minsky_mcp.stop.stateRemoved)}. Wall time ${Math.round(summary.wall_ms / 1000)} s.`);
+  out.push("", `Versions: ${JSON.stringify(summary.versions)}. Minsky MCP: unauthenticated ${summary.minsky_mcp.unauthenticated_status} at the recorder and ${summary.minsky_mcp.unauthenticated_status_real_listener} at the real listener, initialize ${summary.minsky_mcp.initialize_status}, stopped with exit ${summary.minsky_mcp.stop.exitCode}, state removed ${yn(summary.minsky_mcp.stop.stateRemoved)}. Wall time ${Math.round(summary.wall_ms / 1000)} s.`);
   return out.join("\n");
 }
 
