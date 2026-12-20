@@ -35,6 +35,7 @@ use crate::watcher_web::{
 /// layer that drives it. ADR-038 §Question 3's registry (mt#3815) consumes the
 /// core directly rather than going through this file.
 pub(crate) mod daemon_core;
+mod native_drain;
 
 /// The registry itself (mt#3815): which daemons exist, their identity strings,
 /// and how each is spawned. `daemon_core` is the mechanism, this file is the
@@ -42,8 +43,7 @@ pub(crate) mod daemon_core;
 pub(crate) mod registry;
 use registry::{Owner, Ownership};
 
-/// The reviewer's stop gate (mt#5352): a reviewer stop waits for its in-flight
-/// reviews before the generic stop path runs.
+/// Cancellable Reviewer and Ops preflight (mt#5352, mt#5508).
 pub(crate) mod reviewer_gate;
 
 pub(crate) use registry::DaemonId;
@@ -60,7 +60,7 @@ pub(crate) use registry::DaemonId;
 // `resolve_program`, `open_log`, `teardown` and `SpawnedPgid` all keep working
 // at their old paths.
 use daemon_core::daemon_labels;
-use reviewer_gate::{wait_for_ops_idle, wait_for_reviewer_idle, GateOutcome, GatedOp, IdleGate};
+use reviewer_gate::{wait_for_idle, GateOutcome, GatedOp, IdleGate};
 
 use crate::tray_log::{self, Cause};
 
@@ -219,7 +219,7 @@ pub(crate) enum SupervisorCmd {
     /// The tray menu's "Restart" leaf, and ONLY that (mt#4233).
     ///
     /// Mechanically identical to `Restart` — it delegates to the same
-    /// `restart_entry` — but a DISTINCT variant, because the handler otherwise
+    /// `stop_entry` — but a DISTINCT variant, because the handler otherwise
     /// cannot tell an operator click from a watcher fire: `AutoRestart` re-sends
     /// `Restart` through this same channel, so hanging the notification off the
     /// `Restart` arm would toast on every watcher restart as well.
@@ -402,9 +402,9 @@ pub(crate) struct Sup {
     /// it is a tray-UI concern: the daemon-agnostic core has no notion of an
     /// operator, and mt#3990's split is what keeps it from acquiring one.
     pub(crate) pending_operator_restart: Option<u32>,
-    /// A stop or restart waiting on the reviewer's idle gate (mt#5352). Only
-    /// the reviewer entry ever requests one.
+    /// Reviewer and Ops Stop/Restart can be cancelled until TERM is sent.
     pub(crate) idle_gate: IdleGate,
+    drain: Option<native_drain::Drain>,
     /// The operator stopped this daemon and has not started it since. While
     /// set, the no-child poll arm leaves the port alone instead of taking it
     /// over: a Stop that the watchdog undoes five seconds later is not a Stop.
@@ -486,6 +486,7 @@ impl Sup {
             cause: Cause::default(),
             replacing_stale: false,
             idle_gate: IdleGate::default(),
+            drain: None,
             held_stopped: false,
             cutover_blocked: false,
             cutover_done: false,
@@ -1023,7 +1024,7 @@ async fn adopt_running(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, p
                 do_spawn(app, sup, spawned, path);
             }
             if !released {
-                // Same shape as restart_entry's blocked branch: a spawn into
+                // Same shape as stop_entry's blocked branch: a spawn into
                 // the held port would refuse and re-adopt the stale daemon.
                 tray_warn!(
                     "{} stale-adoption restart blocked: port {} was not released",
@@ -1122,75 +1123,98 @@ async fn bring_up(
     }
 }
 
-/// Stop one entry's daemon, leaving a foreign listener on its port untouched.
+/// Common Stop/Restart completion, including an explicit Start after TERM.
+/// Only the drainable entries can suspend this operation across events.
 async fn stop_entry(
     app: &AppHandle,
     sup: &mut Sup,
     spawned: &SpawnedPgids,
     path: &str,
     client: &reqwest::Client,
+    mut next: Effect,
 ) {
     let port = sup.daemon.port;
-    let had_child = sup.daemon.child.is_some();
-    let h = entry_is_ours(client, sup).await;
-    if had_child || h {
-        // Ours: stop it and confirm the port actually freed, escalating to
-        // SIGKILL if the polite stop did not take (mt#4800). Without the
-        // confirmation a reviewer server still draining after its wrapper was
-        // killed would keep answering /health, and the next poll would report
-        // it running again (mt#5352, PR #3971 R3).
-        if !stop_and_release_port(sup, spawned, path, h).await {
-            tray_error!(
-                "{} stop: port {port} still held after escalation",
-                sup.daemon.labels.display_name
-            );
-            // Not stopped, whatever was signalled: say so rather than report
-            // a Stop that did not happen.
-            sup.stop_failed = true;
-            let label = failure_label(sup, &format!("stop failed: port {port} still held"));
+    let released = if let Some(mut drain) = sup.drain.take() {
+        let forced = drain.forced;
+        next = drain.next;
+        let confirmed = match drain.poll(sup, spawned, path) {
+            native_drain::Progress::Waiting => {
+                if !forced && drain.forced {
+                    tray_warn!(
+                        "{} exceeded the drain deadline, requested forced termination",
+                        sup.id.slug()
+                    );
+                }
+                sup.drain = Some(drain);
+                return;
+            }
+            native_drain::Progress::Exited(code) => {
+                tray_log::event(tray_log::daemon_exit(
+                    sup.id.slug(),
+                    tray_log::EXIT_CLASS_STOPPED,
+                    code,
+                    drain.cause,
+                    sup.replacing_stale,
+                ));
+                wait_port_free(port, PORT_RELEASE_GRACE_MS).await
+            }
+            native_drain::Progress::Refused => {
+                tray_error!("{}: stop identity lost or exit unconfirmed", sup.id.slug());
+                false
+            }
+        };
+        sup.cause = next.cause();
+        confirmed
+    } else if matches!(sup.id, DaemonId::Reviewer | DaemonId::Ops) {
+        sup.stop_failed = false;
+        sup.drain = native_drain::begin(sup, next, path, client).await;
+        if sup.drain.is_some() {
+            let label = failure_label(sup, "stopping");
             set_status(app, sup, &label);
-            clear_uptime(app, sup);
             return;
         }
+        !port_in_use(port)
     } else {
-        do_stop(sup, spawned, path, h);
-    }
-    if !had_child && !h && port_in_use(port) {
-        // A foreign process owns the port — we didn't (and won't) kill it.
-        report_conflict(app, sup, path);
-    } else {
+        let ours = entry_is_ours(client, sup).await;
+        if next == Effect::Shutdown {
+            if let StopTarget::PortHolder { pid } = do_stop(sup, spawned, path, ours) {
+                tray_info!(
+                    "shutdown: sent SIGTERM to adopted {} (pid {pid}); its exit is not observed",
+                    sup.daemon.labels.display_name
+                );
+            }
+            return;
+        }
+        if sup.daemon.child.is_none() && !ours {
+            !port_in_use(port)
+        } else {
+            stop_and_release_port(sup, spawned, path, ours).await
+        }
+    };
+
+    if !released {
+        clear_uptime(app, sup);
+        if port_in_use(port) {
+            report_conflict(app, sup, path);
+        } else {
+            let label = failure_label(sup, "stop failed (see logs)");
+            set_status(app, sup, &label);
+        }
+        sup.stop_failed = next == Effect::Stop;
+        if next == Effect::OperatorRestart {
+            notify_operator_restart(app, sup, false);
+        }
+    } else if matches!(next, Effect::Stop | Effect::Shutdown) {
         let stopped = sup.daemon.labels.stopped;
         set_status(app, sup, stopped);
-    }
-    clear_uptime(app, sup);
-}
-
-/// Restart one entry's daemon, refusing to restart over a foreign listener.
-async fn restart_entry(
-    app: &AppHandle,
-    sup: &mut Sup,
-    spawned: &SpawnedPgids,
-    path: &str,
-    client: &reqwest::Client,
-) {
-    let port = sup.daemon.port;
-    let h = entry_is_ours(client, sup).await;
-    if sup.daemon.child.is_none() && !h && port_in_use(port) {
-        // Foreign listener owns the port — refuse to restart over it.
-        report_conflict(app, sup, path);
-    } else if stop_and_release_port(sup, spawned, path, h).await {
-        do_spawn(app, sup, spawned, path);
-    } else {
-        // The port never freed. Spawning anyway would exit against the
-        // incumbent and re-adopt it (see stop_and_release_port) — surface the
-        // held port instead of restarting into a silent no-op (mt#4800).
-        tray_warn!(
-            "{} restart blocked: port {port} was not released — not spawning into a bind that will refuse",
-            sup.daemon.labels.display_name
-        );
-        report_conflict(app, sup, path);
         clear_uptime(app, sup);
+    } else {
+        do_spawn(app, sup, spawned, path);
+        if next == Effect::OperatorRestart {
+            confirm_restart(app, sup);
+        }
     }
+    sup.cause = Cause::default();
 }
 
 /// A lifecycle action, as far as the operator-intent and cutover holds care.
@@ -1268,16 +1292,7 @@ fn report_cutover_blocked(app: &AppHandle, sup: &mut Sup) {
     clear_uptime(app, sup);
 }
 
-/// The tray menu's Restart: [`restart_entry`] plus the outcome notification
-/// (mt#4233).
-async fn operator_restart_entry(
-    app: &AppHandle,
-    sup: &mut Sup,
-    spawned: &SpawnedPgids,
-    path: &str,
-    client: &reqwest::Client,
-) {
-    restart_entry(app, sup, spawned, path, client).await;
+fn confirm_restart(app: &AppHandle, sup: &mut Sup) {
     if sup.daemon.child.is_some() {
         // Spawned — which is NOT the same as serving (PR #3398 R1). Hand the
         // verdict to the poll loop, which already asks the only question that
@@ -1330,11 +1345,7 @@ fn defer_behind_idle_gate(
     let port = sup.daemon.port;
     let name = sup.daemon.labels.display_name;
     tokio::spawn(async move {
-        let outcome = if waits_for_ops {
-            wait_for_ops_idle(&client, port).await
-        } else {
-            wait_for_reviewer_idle(&client, port).await
-        };
+        let outcome = wait_for_idle(&client, port, waits_for_ops).await;
         if outcome == GateOutcome::CeilingReached {
             tray_warn!("{name}: {busy_with} after the idle ceiling — stopping anyway");
         }
@@ -1840,7 +1851,7 @@ async fn poll_entry(
 
         // mt#4472: the watchdog DECIDES in `handle_healthy_poll` and the restart
         // happens here, where `spawned`/`path`/`client` are in scope and we can
-        // await. `restart_entry` already refuses to restart over a foreign
+        // await. `stop_entry` already refuses to restart over a foreign
         // listener, so the not-ready path inherits that safety rather than
         // re-implementing it.
         //
@@ -1860,7 +1871,7 @@ async fn poll_entry(
                 &format!("Restarting: {reason}"),
             );
             sup.cause = Cause::WatchdogNotReady;
-            restart_entry(app, sup, spawned, path, client).await;
+            stop_entry(app, sup, spawned, path, client, Effect::Restart).await;
             sup.cause = Cause::default();
         }
         return;
@@ -2040,11 +2051,11 @@ fn run_supervisor(
         let perform = async |effect: Effect, sup: &mut Sup| {
             match effect {
                 Effect::BringUp => bring_up(&app, sup, &spawned, &path, &client).await,
-                Effect::OperatorRestart => {
-                    operator_restart_entry(&app, sup, &spawned, &path, &client).await
-                }
-                Effect::Restart => restart_entry(&app, sup, &spawned, &path, &client).await,
-                Effect::Stop => stop_entry(&app, sup, &spawned, &path, &client).await,
+                Effect::Stop
+                | Effect::Restart
+                | Effect::OperatorRestart
+                | Effect::Shutdown
+                | Effect::Drain => stop_entry(&app, sup, &spawned, &path, &client, effect).await,
                 Effect::Poll => {
                     poll_entry(&app, sup, &spawned, &path, &client).await;
                     // Settle any operator-clicked restart against the label
@@ -2053,19 +2064,6 @@ fn run_supervisor(
                     // function returns early on several paths, and a
                     // pending restart must be resolved on every one of them.
                     resolve_pending_operator_restart(&app, sup);
-                }
-                Effect::Shutdown => {
-                    let h = entry_is_ours(&client, sup).await;
-                    let target = do_stop(sup, &spawned, &path, h);
-                    if let StopTarget::PortHolder { pid } = target {
-                        // Quit does not wait for the port, so this
-                        // daemon's exit is not observed and gets no
-                        // `daemon.exit` record.
-                        tray_info!(
-                            "shutdown: sent SIGTERM to adopted {} (pid {pid}); its exit is not observed",
-                            sup.daemon.labels.display_name
-                        );
-                    }
                 }
                 Effect::AutoRestart => {
                     let id = sup.id;
@@ -2149,24 +2147,24 @@ fn run_supervisor(
         };
         drive_supervisor(
             &mut entries,
-            async || tokio::select! {
-                cmd = rx.recv() => SupervisorEvent::Command(cmd.unwrap_or(SupervisorCmd::Shutdown)),
-                _ = tokio::time::sleep(POLL_INTERVAL) => SupervisorEvent::Poll,
-            },
+            async || SupervisorEvent::Command(rx.recv().await.unwrap_or(SupervisorCmd::Shutdown)),
             |sup, op| defer_behind_idle_gate(&app, sup, op, &client),
             perform,
         )
         .await;
+        app.exit(0);
     });
 }
 
 enum SupervisorEvent {
     Command(SupervisorCmd),
     Poll,
+    Drain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Effect {
+    Drain,
     BringUp,
     Poll,
     Stop,
@@ -2195,141 +2193,159 @@ async fn drive_supervisor(
         sup.cause = Cause::default();
     }
 
+    let mut quit = false;
+    let mut polls =
+        tokio::time::interval_at(tokio::time::Instant::now() + POLL_INTERVAL, POLL_INTERVAL);
+    let mut tick = tokio::time::interval(Duration::from_millis(PORT_RELEASE_POLL_MS));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        match next().await {
-            SupervisorEvent::Command(cmd) => match cmd {
-                SupervisorCmd::Start(id) => {
-                    if let Some(sup) = entry_mut(entries, id) {
-                        // A Start after a gated Stop answers it: the gate's
-                        // eventual clear then finds nothing to do.
-                        sup.idle_gate.cancel();
-                        sup.held_stopped = false;
-                        sup.stop_failed = false;
-                        sup.cause = Cause::OperatorStart;
-                        perform(Effect::BringUp, sup).await;
-                        sup.cause = Cause::default();
-                    }
+        let draining = entries.iter().any(|sup| sup.drain.is_some());
+        if quit && !draining {
+            break;
+        }
+        let event = tokio::select! {
+            // Honor an already queued Stop or Quit before completing a restart.
+            biased;
+            event = next(), if !quit => event,
+            _ = tick.tick(), if draining => SupervisorEvent::Drain,
+            _ = polls.tick(), if !quit => SupervisorEvent::Poll,
+        };
+        let cmd = match event {
+            SupervisorEvent::Drain => {
+                for sup in entries.iter_mut().filter(|sup| sup.drain.is_some()) {
+                    perform(Effect::Drain, sup).await;
                 }
-                SupervisorCmd::Stop(id) => {
-                    if let Some(sup) = entry_mut(entries, id) {
-                        // An operator who restarts and then immediately
-                        // stops has answered the question themselves;
-                        // without this they would get "Could not restart"
-                        // for a daemon they deliberately stopped.
-                        sup.pending_operator_restart = None;
-                        if lifecycle_verdict(Lifecycle::Stop, sup) == Verdict::Proceed {
-                            sup.held_stopped = true;
-                            if !defer(sup, GatedOp::Stop) {
-                                sup.cause = Cause::OperatorStop;
-                                perform(Effect::Stop, sup).await;
-                                sup.cause = Cause::default();
-                            }
-                        }
-                    }
-                }
-                SupervisorCmd::Restart(id) => {
-                    if let Some(sup) = entry_mut(entries, id) {
-                        if lifecycle_verdict(Lifecycle::Restart, sup) == Verdict::Proceed
-                            && !defer(sup, GatedOp::Restart)
-                        {
-                            // The only sender of `Restart` is the
-                            // backend-source watcher's `AutoRestart`.
-                            sup.cause = Cause::SourceChange;
-                            perform(Effect::Restart, sup).await;
-                            sup.cause = Cause::default();
-                        }
-                    }
-                }
-                // The operator clicked Restart on this daemon's submenu.
-                // Identical mechanism to the arm above — deliberately the
-                // same `restart_entry` — plus the confirmation toast, which
-                // hangs HERE and not there because `AutoRestart` re-sends
-                // `Restart` and would otherwise toast on every source save
-                // (mt#4233).
-                SupervisorCmd::OperatorRestart(id) => {
-                    if let Some(sup) = entry_mut(entries, id) {
-                        match lifecycle_verdict(Lifecycle::OperatorRestart, sup) {
-                            Verdict::RetryCutover => {
-                                sup.held_stopped = false;
-                                sup.stop_failed = false;
-                                sup.cause = Cause::OperatorRestart;
-                                perform(Effect::BringUp, sup).await;
-                                sup.cause = Cause::default();
-                            }
-                            Verdict::Ignore => {}
-                            Verdict::Proceed => {
-                                sup.held_stopped = false;
-                                sup.stop_failed = false;
-                                if !defer(sup, GatedOp::OperatorRestart) {
-                                    sup.cause = Cause::OperatorRestart;
-                                    perform(Effect::OperatorRestart, sup).await;
-                                    sup.cause = Cause::default();
-                                }
-                            }
-                        }
-                    }
-                }
-                SupervisorCmd::IdleGateCleared(id, generation) => {
-                    if let Some(sup) = entry_mut(entries, id) {
-                        let released = sup.idle_gate.release(generation);
-                        if sup.cutover_blocked {
-                            continue;
-                        }
-                        match released {
-                            Some(GatedOp::Stop) => {
-                                sup.cause = Cause::OperatorStop;
-                                perform(Effect::Stop, sup).await;
-                            }
-                            Some(GatedOp::Restart) => {
-                                sup.cause = Cause::SourceChange;
-                                perform(Effect::Restart, sup).await;
-                            }
-                            Some(GatedOp::OperatorRestart) => {
-                                sup.cause = Cause::OperatorRestart;
-                                perform(Effect::OperatorRestart, sup).await;
-                            }
-                            // Orphaned by a Start in the meantime.
-                            None => {}
-                        }
-                        sup.cause = Cause::default();
-                    }
-                }
-                SupervisorCmd::AutoRestart(id) => {
-                    if let Some(sup) = entry_mut(entries, id) {
-                        perform(Effect::AutoRestart, sup).await;
-                    }
-                }
-                SupervisorCmd::Rebuild => {
-                    if let Some(sup) = entry_mut(entries, DaemonId::Cockpit) {
-                        perform(Effect::Rebuild, sup).await;
-                    }
-                }
-                SupervisorCmd::Shutdown => {
-                    // Every entry, not just the cockpit (AT5). Pass a fresh
-                    // health probe as adopted_ok (matching the Stop arm) so
-                    // quitting the app never kills a FOREIGN listener on a
-                    // supervised port — only our spawned child (via the
-                    // process group inside do_stop) or our health-confirmed
-                    // adopted daemon. (mt#2305; PR #1558 reviewer R3.)
-                    for sup in entries.iter_mut() {
-                        if lifecycle_verdict(Lifecycle::Shutdown, sup) != Verdict::Proceed {
-                            continue;
-                        }
-                        sup.cause = Cause::Shutdown;
-                        perform(Effect::Shutdown, sup).await;
-                    }
-                    break;
-                }
-            },
+                continue;
+            }
             SupervisorEvent::Poll => {
-                // One tick drives EVERY entry. Sequential for the same
-                // reason the boot path is: each probe has a 2s ceiling and
-                // the arms shell out, so at N=2 the ordering is simpler than
-                // the concurrency would be worth.
-                for sup in entries.iter_mut() {
+                // During a drain the exit belongs to the stop, never to the
+                // crash watchdog or port takeover path.
+                for sup in entries.iter_mut().filter(|sup| sup.drain.is_none()) {
                     perform(Effect::Poll, sup).await;
                 }
+                // A slow health sweep must not queue another sweep ahead of a drain.
+                polls.reset();
+                continue;
             }
+            SupervisorEvent::Command(SupervisorCmd::Shutdown) => {
+                quit = true;
+                for sup in entries.iter_mut() {
+                    if lifecycle_verdict(Lifecycle::Shutdown, sup) == Verdict::Proceed {
+                        sup.idle_gate.cancel();
+                        if let Some(drain) = &mut sup.drain {
+                            drain.next = Effect::Shutdown;
+                        } else {
+                            sup.cause = Cause::Shutdown;
+                            perform(Effect::Shutdown, sup).await;
+                        }
+                    }
+                }
+                continue;
+            }
+            SupervisorEvent::Command(cmd) => cmd,
+        };
+        let id = match cmd {
+            SupervisorCmd::Start(id)
+            | SupervisorCmd::Stop(id)
+            | SupervisorCmd::Restart(id)
+            | SupervisorCmd::OperatorRestart(id)
+            | SupervisorCmd::AutoRestart(id)
+            | SupervisorCmd::IdleGateCleared(id, _) => id,
+            SupervisorCmd::Rebuild => DaemonId::Cockpit,
+            SupervisorCmd::Shutdown => unreachable!(),
+        };
+        let Some(sup) = entry_mut(entries, id) else {
+            continue;
+        };
+        let effect = match cmd {
+            SupervisorCmd::Start(_) => {
+                sup.held_stopped = false;
+                sup.stop_failed = false;
+                if sup.idle_gate.cancel() {
+                    continue;
+                }
+                Effect::BringUp
+            }
+            SupervisorCmd::IdleGateCleared(_, generation) => {
+                let Some(op) = sup.idle_gate.release(generation) else {
+                    continue;
+                };
+                if sup.cutover_blocked || sup.drain.is_some() {
+                    continue;
+                }
+                op.effect()
+            }
+            SupervisorCmd::Stop(_)
+            | SupervisorCmd::Restart(_)
+            | SupervisorCmd::OperatorRestart(_) => {
+                let (action, op) = match cmd {
+                    SupervisorCmd::Stop(_) => (Lifecycle::Stop, GatedOp::Stop),
+                    SupervisorCmd::Restart(_) => (Lifecycle::Restart, GatedOp::Restart),
+                    _ => (Lifecycle::OperatorRestart, GatedOp::OperatorRestart),
+                };
+                let verdict = lifecycle_verdict(action, sup);
+                if verdict == Verdict::Ignore {
+                    continue;
+                }
+                match op {
+                    GatedOp::Stop => {
+                        sup.pending_operator_restart = None;
+                        sup.held_stopped = true;
+                    }
+                    GatedOp::OperatorRestart => {
+                        sup.held_stopped = false;
+                        sup.stop_failed = false;
+                    }
+                    GatedOp::Restart => {}
+                }
+                if verdict == Verdict::RetryCutover {
+                    sup.cause = Cause::OperatorRestart;
+                    perform(Effect::BringUp, sup).await;
+                    sup.cause = Cause::default();
+                    continue;
+                }
+                if sup.drain.is_none() && defer(sup, op) {
+                    continue;
+                }
+                op.effect()
+            }
+            SupervisorCmd::AutoRestart(_) => Effect::AutoRestart,
+            SupervisorCmd::Rebuild => Effect::Rebuild,
+            SupervisorCmd::Shutdown => unreachable!(),
+        };
+        if let Some(drain) = &mut sup.drain {
+            // TERM has closed admission. Start now means one replacement,
+            // not adoption of the exiting listener. Last operator intent wins.
+            if !matches!(effect, Effect::AutoRestart | Effect::Rebuild) {
+                drain.next = effect;
+            }
+        } else {
+            sup.cause = effect.cause();
+            perform(effect, sup).await;
+            sup.cause = Cause::default();
+        }
+    }
+}
+
+impl GatedOp {
+    fn effect(self) -> Effect {
+        match self {
+            Self::Stop => Effect::Stop,
+            Self::Restart => Effect::Restart,
+            Self::OperatorRestart => Effect::OperatorRestart,
+        }
+    }
+}
+
+impl Effect {
+    fn cause(self) -> Cause {
+        match self {
+            Self::BringUp => Cause::OperatorStart,
+            Self::Stop => Cause::OperatorStop,
+            Self::Restart => Cause::SourceChange,
+            Self::OperatorRestart => Cause::OperatorRestart,
+            Self::Shutdown => Cause::Shutdown,
+            _ => Cause::default(),
         }
     }
 }
@@ -2480,7 +2496,7 @@ fn resolve_pending_operator_restart(app: &AppHandle, sup: &mut Sup) {
 /// Only `OperatorRestart` reaches here, and that matters in both directions: the
 /// source-change watcher re-sends plain `Restart` and must stay silent (it fires
 /// on every save now that mt#4230 widened the watcher root), while the not-ready
-/// watchdog calls `restart_entry` directly and already raises its own
+/// watchdog calls `stop_entry` directly and already raises its own
 /// `"Restarting: {reason}"` alert — so neither double-notifies.
 fn notify_operator_restart(app: &AppHandle, sup: &Sup, ok: bool) {
     let name = sup.daemon.labels.display_name;
@@ -2776,8 +2792,13 @@ fn daemon_error_tail(sup: &Sup) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn send_cmd(app: &AppHandle, cmd: SupervisorCmd) {
-    if let Some(handle) = app.try_state::<SupervisorHandle>() {
-        let _ = handle.0.send(cmd);
+    let sent = app
+        .try_state::<SupervisorHandle>()
+        .is_some_and(|h| h.0.send(cmd).is_ok());
+    if !sent && cmd == SupervisorCmd::Shutdown {
+        // No supervisor remains to acknowledge Quit. RunEvent::Exit owns
+        // emergency teardown of any groups still registered.
+        app.exit(0);
     }
 }
 
