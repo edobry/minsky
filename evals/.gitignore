@@ -45,3 +45,6 @@ pilot/probe*/result.jsonl
 pilot/probe*/result.stderr
 # Harness preflight reports (agent/harness_preflight.py): machine-specific, regenerated per run.
 pilot/harness/
+pilot/dev/tutanota-native/
+pilot/dev/esbuild-arm64
+pilot/dev/node-headers/

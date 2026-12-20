@@ -10,12 +10,12 @@ and runs Harbor's own nop and oracle agents through the independent verifier.
 The result is written to pilot/preflight/<task>.json. A task is usable by
 ./dev-pilot only if that record says "supported". No model is called.
 """
-import argparse, ast, datetime, hashlib, json, os, re, subprocess as sp, sys
+import argparse, ast, datetime, hashlib, json, os, re, subprocess as sp, sys, time
 from dataclasses import asdict
 from pathlib import Path
 from agent.profile import Profile, Unsupported, resolve, record_path, host, ROOT, SUITE, RECORDS, DEV
-from agent.development import instance, delta, executed_tests, pytest_counts
-from agent import capacity
+from agent.development import instance, delta, executed_tests, pytest_counts, COMMAND_SECONDS
+from agent import capacity, js_profiles
 
 SUITE_COMMIT = '66f92766bba642462d4bbe5479e83f91f9211862'
 
@@ -69,6 +69,8 @@ def failing_files(profile:Profile, out):
     if profile.runner == 'pytest':
         if not pytest_counts(out): return None
         return sorted(set(re.findall(r'^(?:FAILED|ERROR) ([^\s:]+)', out, re.M)))
+    if profile.runner in js_profiles.RUNNERS:
+        return js_profiles.failing_files(profile.runner, out)
     raise ValueError(profile.runner)
 
 def run(cid, cmd, timeout=900, stdin=None):
@@ -76,8 +78,15 @@ def run(cid, cmd, timeout=900, stdin=None):
                input=stdin, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=timeout)
     return p.returncode, p.stdout.decode(errors='replace')
 
-def run_tests(cid, profile, files, label):
+def run_tests(cid, profile, files, label, clock=None):
+    clock = clock or time.monotonic
+    start = clock()
     rc, out = run(cid, [*profile.test, *files])
+    seconds = clock() - start
+    # The agent runs the same command through the development bridge, which stops it at COMMAND_SECONDS. A run that
+    # needs longer here (the first one is cold) would time out for the agent, so the task is not offered.
+    if seconds > COMMAND_SECONDS:
+        raise Failed(f'Public test run took {seconds:.0f} s ({label}), over the {COMMAND_SECONDS} s development command limit')
     n = executed_tests(profile, out)
     if not n: raise Failed(f'Empty or unreadable test run ({label}): exit {rc}, {out[-300:]!r}')
     fails = failing_files(profile, out)
