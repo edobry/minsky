@@ -1,0 +1,309 @@
+/**
+ * `ops start --local-daemon` (mt#5508): the daemon's health body, its loops'
+ * due times across a restart, and its shutdown.
+ *
+ * Each test starts the real daemon on a free loopback port with an injected
+ * clock, scheduler, state store and exit; the scheduler is captured, so a
+ * "check" is the test calling the tick the daemon registered. The health body
+ * is read over HTTP because that is what the tray and the deployment check read.
+ */
+import { describe, expect, test } from "bun:test";
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import type { HostedLoopDefinition, PersistedState } from "./loop-host";
+import type { IntervalSweeperOptions } from "../../cockpit/sweepers";
+import opsDeployment from "../../../services/minsky-ops/deploy.config";
+import {
+  buildOpsDaemonHealthBody,
+  countRunningTicks,
+  isOpsDaemonHealthBody,
+  OPS_LOCAL_DAEMON_PORT,
+  resolveOpsDaemonSettings,
+  startOpsLocalDaemon,
+  type OpsDaemonHealthBody,
+  type OpsLocalDaemon,
+} from "./local-daemon";
+
+const START_MS = Date.parse("2026-12-20T03:00:00.000Z");
+const MINUTE_MS = 60_000;
+const FIFTEEN_MINUTES_MS = 15 * MINUTE_MS;
+const LIFECYCLE = "package-lifecycle";
+const HEAD = "1111111111111111111111111111111111111111";
+
+interface World {
+  nowMs: number;
+  saved: { state: PersistedState };
+  ticks: string[];
+  /** Resolves the tick in flight, when the loop was defined as held. */
+  release: (() => void) | null;
+}
+
+function world(): World {
+  return { nowMs: START_MS, saved: { state: {} }, ticks: [], release: null };
+}
+
+function start(
+  w: World,
+  options: { held?: boolean; closeFails?: boolean } = {}
+): {
+  daemon: OpsLocalDaemon;
+  check: (loop: string) => Promise<unknown>;
+  exits: number[];
+  closed: { count: number };
+} {
+  const scheduled: IntervalSweeperOptions[] = [];
+  const exits: number[] = [];
+  const closed = { count: 0 };
+  const definitions: HostedLoopDefinition[] = [
+    {
+      name: LIFECYCLE,
+      envPrefix: "PACKAGE_LIFECYCLE",
+      defaultIntervalMs: FIFTEEN_MINUTES_MS,
+      tick: async () => {
+        w.ticks.push(LIFECYCLE);
+        if (options.held) await new Promise<void>((resolve) => (w.release = resolve));
+      },
+    },
+  ];
+  const container = {
+    close: async () => {
+      closed.count++;
+      if (options.closeFails) throw new Error("pool already closed");
+    },
+  } as unknown as AppContainerInterface;
+  const daemon = startOpsLocalDaemon({
+    definitions,
+    container,
+    port: 0,
+    repoRoot: "/repo",
+    schedule: (sweep) => {
+      scheduled.push(sweep);
+      return () => {};
+    },
+    exit: (code) => exits.push(code),
+    now: () => w.nowMs,
+    env: { OPS_DISABLE_STALENESS_EXIT: "1" },
+    stateStore: {
+      load: () => structuredClone(w.saved.state),
+      save: (state) => {
+        w.saved.state = structuredClone(state);
+      },
+    },
+    readHead: () => HEAD,
+  });
+  const check = (loop: string) => {
+    const sweep = scheduled.find((s) => s.name === `ops ${loop}`);
+    if (!sweep) throw new Error(`no sweep registered for ${loop}`);
+    return sweep.tick(new AbortController().signal);
+  };
+  return { daemon, check, exits, closed };
+}
+
+async function readHealth(port: number): Promise<{ status: number; body: OpsDaemonHealthBody }> {
+  const response = await fetch(`http://127.0.0.1:${port}/health`);
+  return { status: response.status, body: (await response.json()) as OpsDaemonHealthBody };
+}
+
+describe("buildOpsDaemonHealthBody", () => {
+  test("carries the ops identity, this process's identity and the loops", () => {
+    const body = buildOpsDaemonHealthBody(
+      [],
+      { commit: HEAD, pid: 4242, processStartedAtMs: START_MS },
+      false,
+      START_MS + 5
+    );
+    expect(body).toEqual({
+      service: "minsky-ops",
+      status: "ok",
+      host: "minsky-ops-daemon",
+      timestamp: "2026-12-20T03:00:00.005Z",
+      commit: HEAD,
+      pid: 4242,
+      processStartedAtMs: START_MS,
+      restartPending: false,
+      loops: [],
+    });
+    // The tray and the deployment check identify the daemon from this body.
+    expect(isOpsDaemonHealthBody(body)).toBe(true);
+  });
+});
+
+describe("the ops daemon", () => {
+  test("serves its identity and loops on the loopback health route, and 404 elsewhere", async () => {
+    const w = world();
+    const { daemon } = start(w);
+    try {
+      const { status, body } = await readHealth(daemon.port);
+      expect(status).toBe(200);
+      expect(body.service).toBe("minsky-ops");
+      expect(body.host).toBe("minsky-ops-daemon");
+      expect(body.commit).toBe(HEAD);
+      expect(body.pid).toBe(process.pid);
+      expect(body.processStartedAtMs).toBe(START_MS);
+      expect(body.loops.map((loop) => [loop.name, loop.enabled, loop.scheduled])).toEqual([
+        [LIFECYCLE, true, true],
+      ]);
+      const other = await fetch(`http://127.0.0.1:${daemon.port}/api/ops/health`);
+      expect(other.status).toBe(404);
+    } finally {
+      await daemon.shutdown("test");
+    }
+  });
+
+  test("a restart keeps a loop's due time: not rerun early, not postponed", async () => {
+    const w = world();
+    const first = start(w);
+    await first.check(LIFECYCLE);
+    expect(w.ticks).toEqual([LIFECYCLE]);
+    await first.daemon.shutdown("test");
+
+    // Ten minutes after that start, a new daemon comes up on the same state.
+    w.nowMs = START_MS + 10 * MINUTE_MS;
+    const second = start(w);
+    try {
+      await second.check(LIFECYCLE);
+      expect(w.ticks).toEqual([LIFECYCLE]);
+      const { body } = await readHealth(second.daemon.port);
+      expect(body.loops[0]?.lastStartedAt).toBe("2026-12-20T03:00:00.000Z");
+
+      // The last check that still falls inside the interval runs it.
+      w.nowMs = START_MS + 14 * MINUTE_MS + 30_000;
+      await second.check(LIFECYCLE);
+      expect(w.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
+    } finally {
+      await second.daemon.shutdown("test");
+    }
+  });
+
+  test("shutdown stops the loops, closes the container once and exits 0", async () => {
+    const w = world();
+    const { daemon, exits, closed } = start(w);
+    await daemon.shutdown("SIGTERM");
+    await daemon.shutdown("SIGTERM");
+    expect(exits).toEqual([0]);
+    expect(closed.count).toBe(1);
+    expect(daemon.host.health().some((loop) => loop.scheduled)).toBe(false);
+    await expect(fetch(`http://127.0.0.1:${daemon.port}/health`)).rejects.toThrow();
+  });
+
+  test("shutdown waits for a running tick before it exits", async () => {
+    const w = world();
+    const { daemon, check, exits } = start(w, { held: true });
+    const running = check(LIFECYCLE);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(countRunningTicks(daemon.host.health())).toBe(1);
+
+    const stopping = daemon.shutdown("SIGTERM");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(exits).toEqual([]);
+
+    w.release?.();
+    await running;
+    await stopping;
+    expect(exits).toEqual([0]);
+    expect(w.saved.state[LIFECYCLE]?.lastRunAt).not.toBeNull();
+  });
+
+  test("a container that fails to close exits 1, so the supervisor counts it", async () => {
+    const w = world();
+    const { daemon, exits } = start(w, { closeFails: true });
+    await daemon.shutdown("SIGTERM");
+    expect(exits).toEqual([1]);
+  });
+});
+
+describe("the daemon's port", () => {
+  test("a second daemon on a taken port fails before any loop is scheduled", async () => {
+    const first = start(world());
+    const scheduled: IntervalSweeperOptions[] = [];
+    const ticks: string[] = [];
+    const container = { close: async () => {} } as unknown as AppContainerInterface;
+    expect(() =>
+      startOpsLocalDaemon({
+        definitions: [
+          {
+            name: LIFECYCLE,
+            envPrefix: "PACKAGE_LIFECYCLE",
+            defaultIntervalMs: FIFTEEN_MINUTES_MS,
+            tick: async () => void ticks.push(LIFECYCLE),
+          },
+        ],
+        container,
+        port: first.daemon.port,
+        repoRoot: "/repo",
+        schedule: (sweep) => {
+          scheduled.push(sweep);
+          return () => {};
+        },
+        exit: () => {},
+        env: { OPS_DISABLE_STALENESS_EXIT: "1" },
+        stateStore: { load: () => ({}), save: () => {} },
+        readHead: () => HEAD,
+      })
+    ).toThrow();
+    expect(scheduled).toEqual([]);
+    expect(ticks).toEqual([]);
+    await first.daemon.shutdown("test");
+  });
+});
+
+describe("resolveOpsDaemonSettings", () => {
+  const MACHINE_STATE = "/home/me/.local/state/minsky/ops-loops.json";
+  const OWN_STATE = "/scratch/ops-loops.json";
+
+  test("with no port typed, the daemon's own port and the machine's state file", () => {
+    expect(
+      resolveOpsDaemonSettings({ portFromCli: null, defaultStatePath: MACHINE_STATE })
+    ).toEqual({ port: OPS_LOCAL_DAEMON_PORT, statePath: null });
+  });
+
+  test("another port without a state file of its own is refused", () => {
+    expect(() =>
+      resolveOpsDaemonSettings({ portFromCli: 48790, defaultStatePath: MACHINE_STATE })
+    ).toThrow("--state-file");
+  });
+
+  test("another port naming the machine's state file is refused too", () => {
+    expect(() =>
+      resolveOpsDaemonSettings({
+        portFromCli: 48790,
+        stateFile: MACHINE_STATE,
+        defaultStatePath: MACHINE_STATE,
+      })
+    ).toThrow("--state-file");
+  });
+
+  test("another port with its own state file is allowed", () => {
+    expect(
+      resolveOpsDaemonSettings({
+        portFromCli: 48790,
+        stateFile: OWN_STATE,
+        defaultStatePath: MACHINE_STATE,
+      })
+    ).toEqual({ port: 48790, statePath: OWN_STATE });
+  });
+
+  test("the daemon's own port may name a state file", () => {
+    expect(
+      resolveOpsDaemonSettings({
+        portFromCli: OPS_LOCAL_DAEMON_PORT,
+        stateFile: OWN_STATE,
+        defaultStatePath: MACHINE_STATE,
+      })
+    ).toEqual({ port: OPS_LOCAL_DAEMON_PORT, statePath: OWN_STATE });
+  });
+});
+
+describe("the daemon's port", () => {
+  // The tray probes the same number: `OPS_PORT` in
+  // `cockpit-tray/src-tauri/src/supervisor/registry.rs`, pinned by a test
+  // there. Change all three together.
+  test("is the one the tray probes", () => {
+    expect(OPS_LOCAL_DAEMON_PORT).toBe(48767);
+  });
+
+  test("is the one the deploy target declares", () => {
+    if (opsDeployment.platform !== "local") throw new Error("expected a local target");
+    expect(opsDeployment.local.port).toBe(OPS_LOCAL_DAEMON_PORT);
+    expect(opsDeployment.healthUrl).toBe(`http://127.0.0.1:${OPS_LOCAL_DAEMON_PORT}/health`);
+  });
+});

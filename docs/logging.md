@@ -33,7 +33,12 @@ terminal, pipe, container, CI alike. Set it to `STRUCTURED` to get JSON on stdou
 
 This matters because `STRUCTURED` is what puts domain logs on stdout: a deployed service that
 does not set it does not send its `log.info` output to stdout. `infra/index.ts` therefore
-hand-sets `MINSKY_LOG_MODE: "STRUCTURED"` on `minsky-ops` alone.
+hand-sets `MINSKY_LOG_MODE: "STRUCTURED"` on `minsky-ops` alone. That applies to the Railway
+service. On the operator's machine the `minsky-ops` loops run in the ops daemon
+(`ops start --local-daemon`), which turns on `ENABLE_AGENT_LOGS` for itself, so their log lines
+(`ops_loop.*`, `ops_daemon.*`, `ops_staleness_exit.*` and each loop's own events) go to the
+tray's capture file `~/.local/state/minsky/logs/ops-daemon-stdout.log`. Each `ops_loop.*` line
+carries `host: "ops-daemon"`.
 
 Auto-detection is not done because `STRUCTURED` writes to **stdout**, which two consumers already
 own: a piped CLI payload, and the MCP stdio transport's JSON-RPC stream. Flipping the mode by TTY

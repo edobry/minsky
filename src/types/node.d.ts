@@ -56,6 +56,8 @@ declare const process: {
   nextTick(callback: (...args: any[]) => void, ...args: any[]): void;
   on(event: string, listener: (...args: any[]) => void): any;
   pid: number;
+  /** POSIX only; absent on Windows. */
+  getuid?(): number;
   platform: string;
   version: string;
   /**
@@ -86,6 +88,7 @@ declare const process: {
 // Declare Buffer global
 declare const Buffer: {
   from(_data: string | any[], encoding?: string): any;
+  alloc(size: number): any;
 };
 
 // Declare additional Bun test matchers

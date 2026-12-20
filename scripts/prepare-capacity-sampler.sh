@@ -1,0 +1,52 @@
+#!/bin/bash
+# Prepare a private bundle and plist. Does not register or start a job.
+set -euo pipefail
+umask 077
+bun_bin="${BUN_BIN:-$HOME/.bun/bin/bun}"
+claude_bin="${CLAUDE_BIN:-/opt/homebrew/bin/claude}"
+interval="${INTERVAL_SECONDS:-60}"
+[[ "$interval" =~ ^[1-9][0-9]{1,4}$ && "$interval" -ge 30 ]]
+[[ "$bun_bin" = /* && -x "$bun_bin" ]]
+set --
+if [[ "$claude_bin" = /* && -x "$claude_bin" ]] &&
+  fingerprint=$(stat -Lf '%d-%i-%z-%m' "$claude_bin" 2>/dev/null) &&
+  version=$("$bun_bin" -e '
+    const result = Bun.spawnSync([process.argv[1], "--version"], {
+      timeout: 5000, killSignal: "SIGKILL", stderr: "ignore", stdin: "ignore"
+    });
+    const version = result.stdout.toString().match(/^(\d+\.\d+\.\d+)\b/)?.[1];
+    if (!result.success || !version) process.exit(1);
+    console.log(version);
+  ' "$claude_bin" 2>/dev/null) &&
+  [[ "$version" = 2.1.353 && "$fingerprint" = "$(stat -Lf '%d-%i-%z-%m' "$claude_bin" 2>/dev/null)" ]]; then
+  set -- "$claude_bin" "$fingerprint" "$version"
+else
+  echo 'Claude unavailable or unsupported. Only Codex will be sampled.' >&2
+fi
+dir="$HOME/.local/lib/minsky/conductor"
+[[ ! -L "$dir" ]]
+mkdir -p "$dir"
+chmod 700 "$dir"
+stage=$(mktemp -d "$dir/build.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+"$bun_bin" build scripts/sample-capacity.ts --target bun --outfile "$stage/sample.js"
+label=local.minsky.capacity
+plist="$stage/$label.plist"
+plutil -create xml1 "$plist"
+plutil -insert Label -string "$label" "$plist"
+plutil -insert ProgramArguments -array "$plist"
+index=0
+for arg in "$bun_bin" --no-env-file "$dir/sample.js" "$@"; do
+  plutil -insert "ProgramArguments.$index" -string "$arg" "$plist"
+  index=$((index + 1))
+done
+plutil -insert EnvironmentVariables -dictionary "$plist"
+plutil -insert EnvironmentVariables.PATH -string "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" "$plist"
+plutil -insert EnvironmentVariables.CAPACITY_INTERVAL_SECONDS -string "$interval" "$plist"
+plutil -insert WorkingDirectory -string "$dir" "$plist"
+plutil -insert StartInterval -integer "$interval" "$plist"
+plutil -insert RunAtLoad -bool YES "$plist"
+plutil -insert ProcessType -string Background "$plist"
+plutil -lint "$plist" >/dev/null
+mv "$stage/sample.js" "$dir/"
+mv "$plist" "$dir/"

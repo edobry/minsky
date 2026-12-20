@@ -47,6 +47,7 @@ import { registerUnaskedDirectionCommands } from "./unasked-direction";
 import { registerEpicDecompositionCommands } from "./epic-decomposition";
 import { registerDeploymentCommands } from "./deployment";
 import { registerObservabilityCommands } from "./observability";
+import { registerCapacityCommands } from "./capacity";
 import { registerPrincipalCorpusCommands } from "./principal-corpus";
 import { registerForgeCommands } from "./forge";
 import { registerEventsCommands } from "./events";
@@ -186,6 +187,9 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
 
   // Register observability commands (Braintrust smoke-test etc. — mt#1795)
   registerObservabilityCommands();
+
+  // Register capacity commands (capacity.assess — mt#5511)
+  registerCapacityCommands();
 
   // Register principal-corpus commands (principal-scoped semantic search — mt#1930).
   // No container arg — commands read persistence from ctx at execute time.

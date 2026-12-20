@@ -68,6 +68,7 @@ export default defineDeployment({
     workingDirectory: "services/reviewer",
     port: 3000,
     publicUrl: LOCAL_PUBLIC_URL,
+    trayDaemon: "reviewer",
     selfRestart: {
       how:
         "it checks the checkout once a minute and, when the new commits touch its deploy " +

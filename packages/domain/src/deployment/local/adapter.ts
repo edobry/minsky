@@ -47,15 +47,26 @@ import {
   type LocalSelfRestart,
   type LocalTargetConfig,
 } from "../config";
+import { readReportedRuntime, type ReportedSchema } from "../reported-runtime";
 import type {
   DeploymentPlatformAdapter,
   DeploymentRecord,
   LogLine,
   LogType,
+  RestartCountResult,
   WaitForLatestOptions,
 } from "../types";
+import {
+  createTrayLogReader,
+  summarizeTrayRestarts,
+  unknownRestartCount,
+  type TrayLogRead,
+  type TrayLogReader,
+} from "./tray-restart-log";
 
 const HEALTH_TIMEOUT_MS = 10_000;
+/** The window a restart count covers when the caller names none. */
+const DEFAULT_RESTART_WINDOW_HOURS = 24;
 const DEFAULT_POLL_INTERVAL_SECONDS = 10;
 /**
  * What the last health read of a wait is given. A healthy local health endpoint
@@ -82,17 +93,6 @@ interface WaitBudget {
   deadlineMs: number;
 }
 
-/** The health-endpoint fields the local adapter reads. */
-interface HealthBody {
-  status?: unknown;
-  commit?: unknown;
-  startedAt?: unknown;
-  /** Epoch milliseconds; what the cockpit reports in place of `startedAt`. */
-  processStartedAtMs?: unknown;
-  schema?: unknown;
-  pid?: unknown;
-}
-
 /**
  * What the adapter needs to know about the process it runs in. Injectable so
  * tests can describe a self-check, a checkout and the passing of time without
@@ -117,48 +117,6 @@ const defaultHost: LocalAdapterHost = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   nowMs: () => performance.now(),
 };
-
-/**
- * What the instance says about its database schema, when it says anything.
- * Mirrors `SchemaStatus` (persistence/schema-status.ts) as read off the wire.
- */
-type ReportedSchema =
-  | { state: "current" }
-  | { state: "behind"; pendingTags: string[] }
-  | { state: "unknown"; reason: string };
-
-/**
- * When the instance started, as an ISO string, or null when it reports none.
- * `startedAt` (ISO) is the field the MCP daemon and reviewer report; the
- * cockpit reports `processStartedAtMs` (epoch ms) instead (mt#5485).
- */
-function readReportedStart(body: HealthBody): string | null {
-  if (typeof body.startedAt === "string" && !Number.isNaN(Date.parse(body.startedAt))) {
-    return body.startedAt;
-  }
-  const ms = body.processStartedAtMs;
-  if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
-    return new Date(ms).toISOString();
-  }
-  return null;
-}
-
-/** Null when the body carries no recognisable `schema` (an instance that does not report one). */
-function readReportedSchema(raw: unknown): ReportedSchema | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const { state, pendingTags, reason } = raw as Record<string, unknown>;
-  if (state === "current") return { state };
-  if (state === "behind") {
-    const tags = Array.isArray(pendingTags)
-      ? pendingTags.filter((tag): tag is string => typeof tag === "string")
-      : [];
-    return { state, pendingTags: tags };
-  }
-  if (state === "unknown") {
-    return { state, reason: typeof reason === "string" ? reason : "no reason given" };
-  }
-  return null;
-}
 
 export type HealthFetcher = (
   url: string,
@@ -334,8 +292,46 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
     private readonly fetchHealth: HealthFetcher = defaultFetchHealth,
     private readonly now: () => Date = () => new Date(),
     private readonly contains: CommitContainmentCheck = gitCommitContains,
-    private readonly host: LocalAdapterHost = defaultHost
+    private readonly host: LocalAdapterHost = defaultHost,
+    private readonly readTrayLog: TrayLogReader = createTrayLogReader()
   ) {}
+
+  /**
+   * Restarts of this service inside the trailing window, from the tray app's
+   * log. The count is null with a reason, never zero, when it cannot be
+   * established: the config names no tray daemon, the tray on this machine
+   * has written no log (a build without one), or the log cannot be read.
+   */
+  async getRestartCount(
+    windowHours: number = DEFAULT_RESTART_WINDOW_HOURS
+  ): Promise<RestartCountResult> {
+    const nowMs = this.now().getTime();
+    const daemon = this.config.local.trayDaemon;
+    if (daemon === undefined) {
+      return unknownRestartCount(
+        windowHours,
+        nowMs,
+        "the deploy config names no tray daemon (local.trayDaemon) for this service"
+      );
+    }
+    let read: TrayLogRead;
+    try {
+      read = await this.readTrayLog();
+    } catch (err) {
+      read = { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
+    }
+    if (read.state === "absent") {
+      return unknownRestartCount(
+        windowHours,
+        nowMs,
+        "the tray app has written no log on this machine: it is not installed, has not run, or is a build without one"
+      );
+    }
+    if (read.state === "unreadable") {
+      return unknownRestartCount(windowHours, nowMs, read.reason);
+    }
+    return summarizeTrayRestarts(read.text, daemon, windowHours, nowMs);
+  }
 
   async getLatestDeploymentStatus(): Promise<DeploymentRecord> {
     return (await this.observe()).record;
@@ -729,16 +725,14 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         pid: null,
       };
     }
-    const body = (response.body ?? {}) as HealthBody;
-    const commit = typeof body.commit === "string" && body.commit !== "" ? body.commit : null;
-    const startedAt = readReportedStart(body);
+    const { commit, startedAt, schema, pid } = readReportedRuntime(response.body);
     // With no reported start, createdAt is the observation time and the id is
     // `local:unknown`; the wait above refuses to treat that as a fresh start.
     return {
       record: this.record("SUCCESS", commit, startedAt ?? observedAt, startedAt !== null),
       startTimeKnown: startedAt !== null,
-      schema: readReportedSchema(body.schema),
-      pid: typeof body.pid === "number" && Number.isInteger(body.pid) ? body.pid : null,
+      schema,
+      pid,
     };
   }
 

@@ -1,0 +1,237 @@
+/**
+ * Production entry point for on-demand capacity collection (mt#5510).
+ *
+ * `collectCapacityLive(request)` wires the pure collector to real I/O: no-follow
+ * reads of the caller's own local client files, a private SQLite snapshot cache
+ * and a private account-reference key, both under an owner-only directory
+ * (default `~/.local/state/minsky/conductor`). One call is one bounded
+ * collection — the deadline covers preparing the directory, key and database as
+ * well as reading sources; nothing is scheduled, polled or installed.
+ *
+ * Trust boundary: the request carries a Codex session UUID or a Claude version
+ * and nothing else. Paths come from this process's own home and environment
+ * (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), so a caller must be local and trusted;
+ * remote tool arguments must never reach `options`.
+ */
+import { Database } from "bun:sqlite";
+import { randomBytes, randomUUID } from "node:crypto";
+import { constants, promises as fsp } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { resolveClaudeJsonPath } from "../mcp/claude-code-paths";
+import {
+  collectCapacityBounded,
+  CapacitySourceError,
+  type CapacityCollectRequest,
+  type CapacitySnapshot,
+  type StoreSession,
+} from "./collector";
+import {
+  createClaudeConfigReader,
+  createCodexSessionReader,
+  type DirEntry,
+  type LocalFs,
+} from "./local-sources";
+import { ACCOUNT_REF_KEY_BYTES } from "./snapshot-cache";
+import { SqliteSnapshotStore } from "./sqlite-snapshot-store";
+
+export const DEFAULT_DEADLINE_MS = 3_000;
+const MIN_DEADLINE_MS = 100;
+const MAX_DEADLINE_MS = 10_000;
+export const CACHE_FILE_NAME = "capacity-cache.sqlite";
+export const KEY_FILE_NAME = "account-ref.key";
+const PRIVATE_DIR_MODE = 0o700;
+const PRIVATE_FILE_MODE = 0o600;
+const GROUP_OTHER_BITS = 0o077;
+
+export function defaultCapacityStateDir(home: string = homedir()): string {
+  return join(home, ".local", "state", "minsky", "conductor");
+}
+
+export interface LiveCollectOptions {
+  /** Trusted local callers only (e.g. a disposable smoke directory). */
+  readonly stateDir?: string;
+  readonly deadlineMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly home?: string;
+}
+
+const currentUid = (): number | undefined => process.getuid?.();
+
+function assertOwned(stat: { uid: number }): void {
+  const uid = currentUid();
+  if (uid !== undefined && stat.uid !== uid) throw new Error("not owned by the current user");
+}
+
+/** Creates or tightens an owner-only directory; refuses a symlink or foreign owner. */
+async function ensurePrivateDir(dir: string): Promise<void> {
+  await fsp.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  const stat = await fsp.lstat(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("state dir is not a directory");
+  assertOwned(stat);
+  if ((stat.mode & GROUP_OTHER_BITS) !== 0) await fsp.chmod(dir, PRIVATE_DIR_MODE);
+}
+
+async function ensurePrivateFile(path: string): Promise<void> {
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW;
+  const handle = await fsp.open(path, flags, PRIVATE_FILE_MODE);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error("cache path is not a regular file");
+    assertOwned(stat);
+    await handle.chmod(PRIVATE_FILE_MODE);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readKey(path: string): Promise<Uint8Array> {
+  const handle = await fsp.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const stat = await handle.stat();
+    assertOwned(stat);
+    if (!stat.isFile() || (stat.mode & GROUP_OTHER_BITS) !== 0) throw new Error("key not private");
+    if (stat.size !== ACCOUNT_REF_KEY_BYTES) throw new Error("key has the wrong size");
+    const buffer = Buffer.alloc(ACCOUNT_REF_KEY_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, ACCOUNT_REF_KEY_BYTES, 0);
+    if (bytesRead !== ACCOUNT_REF_KEY_BYTES) throw new Error("incomplete key");
+    return new Uint8Array(buffer);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Read only an existing key. Backfill must never create or rotate one. */
+export async function readCapacityKey(stateDir = defaultCapacityStateDir()): Promise<Uint8Array> {
+  const stat = await fsp.lstat(stateDir);
+  assertOwned(stat);
+  if (!stat.isDirectory() || (stat.mode & GROUP_OTHER_BITS) !== 0)
+    throw new Error("state dir not private");
+  return readKey(join(stateDir, KEY_FILE_NAME));
+}
+
+const errorCode = (error: unknown): unknown =>
+  typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+
+/**
+ * Loads the private key, creating it on first use. A new key is written to a
+ * unique temporary file and hard-linked into place, so concurrent first calls
+ * agree on one complete key.
+ */
+async function loadOrCreateKey(path: string): Promise<Uint8Array> {
+  try {
+    return await readKey(path);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+  const temp = `${path}.${process.pid}.${randomUUID()}`;
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+  const handle = await fsp.open(temp, flags, PRIVATE_FILE_MODE);
+  try {
+    await handle.writeFile(randomBytes(ACCOUNT_REF_KEY_BYTES));
+  } finally {
+    await handle.close();
+  }
+  try {
+    await fsp.link(temp, path);
+  } catch (error) {
+    if (errorCode(error) !== "EEXIST") throw error;
+  } finally {
+    await fsp.unlink(temp);
+  }
+  return readKey(path);
+}
+
+const toEntry = (d: { name: string; isDirectory(): boolean; isFile(): boolean }): DirEntry => ({
+  name: d.name,
+  kind: d.isDirectory() ? "dir" : d.isFile() ? "file" : "other",
+});
+
+/** Real filesystem port: no-follow opens of regular files owned by this user. */
+export const nodeLocalFs: LocalFs = {
+  async readdir(path) {
+    try {
+      return (await fsp.readdir(path, { withFileTypes: true })).map(toEntry);
+    } catch {
+      throw new CapacitySourceError("unavailable");
+    }
+  },
+  async read(path, window) {
+    let handle: Awaited<ReturnType<typeof fsp.open>>;
+    try {
+      handle = await fsp.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch {
+      throw new CapacitySourceError("unavailable");
+    }
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) throw new CapacitySourceError("unavailable");
+      try {
+        assertOwned(stat);
+      } catch {
+        throw new CapacitySourceError("unavailable");
+      }
+      const length = Math.min(stat.size, window.maxBytes);
+      const position = window.from === "start" ? 0 : stat.size - length;
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, position);
+      const text = buffer.subarray(0, bytesRead).toString("utf8");
+      return { text, coversFile: stat.size <= window.maxBytes };
+    } finally {
+      await handle.close();
+    }
+  },
+};
+
+const clampDeadline = (ms: number | undefined): number =>
+  Math.min(MAX_DEADLINE_MS, Math.max(MIN_DEADLINE_MS, ms ?? DEFAULT_DEADLINE_MS));
+
+function stopIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw new Error("deadline passed during initialization");
+}
+
+/** Opens the private cache, stopping between steps once the deadline has passed. */
+async function openPrivateStore(stateDir: string, signal: AbortSignal): Promise<StoreSession> {
+  await ensurePrivateDir(stateDir);
+  stopIfAborted(signal);
+  const cachePath = join(stateDir, CACHE_FILE_NAME);
+  await ensurePrivateFile(cachePath);
+  stopIfAborted(signal);
+  const db = new Database(cachePath, { readwrite: true, create: false });
+  try {
+    const store = new SqliteSnapshotStore(db);
+    return { store, close: () => db.close(false) };
+  } catch (error) {
+    db.close(false);
+    throw error;
+  }
+}
+
+export function collectCapacityLive(
+  request: CapacityCollectRequest,
+  options: LiveCollectOptions = {}
+): Promise<CapacitySnapshot> {
+  const env = options.env ?? process.env;
+  const home = options.home ?? homedir();
+  const stateDir = options.stateDir ?? defaultCapacityStateDir(home);
+  const codexHome = env.CODEX_HOME?.trim() ? env.CODEX_HOME : join(home, ".codex");
+  return collectCapacityBounded(request, {
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    timers: {
+      set: (callback, ms) => setTimeout(callback, ms),
+      clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    },
+    deadlineMs: clampDeadline(options.deadlineMs),
+    openStore: (signal) => openPrivateStore(stateDir, signal),
+    accountRefKey: () => loadOrCreateKey(join(stateDir, KEY_FILE_NAME)),
+    codex: createCodexSessionReader({
+      sessionsRoot: join(codexHome, "sessions"),
+      fs: nodeLocalFs,
+    }),
+    claude: createClaudeConfigReader({
+      configPath: resolveClaudeJsonPath(env, home),
+      fs: nodeLocalFs,
+    }),
+  });
+}

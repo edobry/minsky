@@ -41,13 +41,22 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Command } from "commander";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import {
   fetchRepoSourceSnapshot,
   checkCallsitesInSnapshot,
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
-import { parsePositiveIntEnv } from "./env";
+import { envFlag, parsePositiveIntEnv } from "./env";
+import { createFileOpsLoopStateStore } from "./loop-host";
+import {
+  enableOpsDaemonLogs,
+  OPS_LOCAL_DAEMON_PORT,
+  resolveOpsDaemonSettings,
+  startOpsLocalDaemon,
+  type OpsDaemonSettings,
+} from "./local-daemon";
 import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
@@ -572,10 +581,7 @@ export async function adoptionSweeperTick(
   const dryRun =
     deps?.executeOverride !== undefined
       ? !deps.executeOverride
-      : !(
-          process.env["ADOPTION_SWEEPER_EXECUTE"] === "true" ||
-          process.env["ADOPTION_SWEEPER_EXECUTE"] === "1"
-        );
+      : !envFlag("ADOPTION_SWEEPER_EXECUTE");
 
   const startedAt = new Date().toISOString();
   log.info("adoption_sweeper.run_started", {
@@ -883,6 +889,80 @@ function buildAdoptionFollowUpSpec(
 }
 
 // ---------------------------------------------------------------------------
+// The loop table
+// ---------------------------------------------------------------------------
+
+/** One background loop: its name, its env-var prefix, its cadence and its work. */
+export interface OpsLoopDefinition {
+  /** Used in logs and the health body. */
+  name: string;
+  /** `<envPrefix>_ENABLED` and `<envPrefix>_INTERVAL_MS` configure the loop. */
+  envPrefix: string;
+  /** Cadence when `<envPrefix>_INTERVAL_MS` is unset. */
+  defaultIntervalMs: number;
+  /**
+   * The env var the loop's tick reads to move from logging its plan to
+   * writing, or null for a loop with no dry-run mode. The local daemon's
+   * health body reports each loop's mode from it.
+   */
+  executeFlag: string | null;
+  tick: (container: AppContainerInterface) => Promise<void>;
+}
+
+/**
+ * Every minsky-ops loop. Plain `ops start` below reads this table, and so does
+ * the host in `./loop-host.ts`, which is how the loops run on a developer
+ * machine: in `ops start --local-daemon` (`./local-daemon.ts`). A loop added
+ * here runs in both.
+ */
+export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
+  // Adoption sweeper: dry-run unless ADOPTION_SWEEPER_EXECUTE is set (mt#3328).
+  {
+    name: "adoption-sweeper",
+    envPrefix: "ADOPTION_SWEEPER",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "ADOPTION_SWEEPER_EXECUTE",
+    tick: adoptionSweeperTick,
+  },
+  // EngProd toil miner (mt#3330): mines recurring tool-call subsequences
+  // from the projection table and files evidence-backed BLOCKED proposal
+  // tasks via a deterministic-then-LLM curation gate. Enabling it is an
+  // explicit operator step.
+  {
+    name: "toil-miner",
+    envPrefix: "TOIL_MINER",
+    defaultIntervalMs: 432_000_000, // 5 days
+    // No dry-run mode: an enabled tick files its proposals.
+    executeFlag: null,
+    tick: toilMinerOpsTick,
+  },
+  // Remainder disposition (mt#5131, RFC 3ae937f0 Phase 1): parks open tasks
+  // untouched 90+ days that no live standing pointing matches, and reopens
+  // parked tasks a pointing now matches. SHADOW by default
+  // (REMAINDER_EXPIRY_EXECUTE unset logs the plan and writes nothing);
+  // enablement and the first execute are mt#5138's operator steps.
+  {
+    name: "remainder-expiry",
+    envPrefix: "REMAINDER_EXPIRY",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "REMAINDER_EXPIRY_EXECUTE",
+    tick: remainderExpiryOpsTick,
+  },
+  // Package-lifecycle sweep (mt#5132, mt#5122 SC1/SC2/SC4): closes a work
+  // package whose every member is terminal and releases a claim whose holder
+  // has shown no presence for 24h. SHADOW by default
+  // (PACKAGE_LIFECYCLE_EXECUTE unset logs the plan and writes nothing);
+  // flipping it to execute is mt#5139's operator step.
+  {
+    name: "package-lifecycle",
+    envPrefix: "PACKAGE_LIFECYCLE",
+    defaultIntervalMs: 900_000, // 15 minutes
+    executeFlag: "PACKAGE_LIFECYCLE_EXECUTE",
+    tick: packageLifecycleOpsTick,
+  },
+];
+
+// ---------------------------------------------------------------------------
 // HTTP health server
 // ---------------------------------------------------------------------------
 
@@ -961,12 +1041,41 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
       DEFAULT_OPS_PORT.toString()
     )
     .option("--host <host>", `HTTP host (default: ${DEFAULT_OPS_HOST})`, DEFAULT_OPS_HOST)
+    .option(
+      "--local-daemon",
+      "Run as the developer-machine ops daemon the tray supervises: loops run when due by the " +
+        `state file, health on 127.0.0.1:${OPS_LOCAL_DAEMON_PORT} unless --port is given, and a ` +
+        "restart onto new code while no tick is running"
+    )
+    .option(
+      "--state-file <path>",
+      "With --local-daemon: keep the loops' record in this file instead of the machine's own. " +
+        "Required with a --port other than the daemon's, so a hand-run daemon shares no record " +
+        "with the supervised one"
+    )
     .action(async (options) => {
+      if (options.localDaemon) enableOpsDaemonLogs();
+
       // Parse and validate port.
       const port = parseInt(options.port, 10);
       if (isNaN(port) || port < 0 || port > 65535) {
         log.cliError(`Invalid port: ${options.port}. Must be a number between 0 and 65535`);
         process.exit(1);
+      }
+
+      let daemonSettings: OpsDaemonSettings | null = null;
+      if (options.localDaemon) {
+        try {
+          // `--port` has a default, so only a port typed on the command line
+          // overrides the daemon's own.
+          daemonSettings = resolveOpsDaemonSettings({
+            portFromCli: startCommand.getOptionValueSource("port") === "cli" ? port : null,
+            stateFile: options.stateFile,
+          });
+        } catch (err) {
+          log.cliError(getLoggableErrorSummary(err));
+          process.exit(1);
+        }
       }
 
       // Boot the domain container.
@@ -992,63 +1101,47 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         message: "Domain container initialized.",
       });
 
+      if (daemonSettings) {
+        let daemon: ReturnType<typeof startOpsLocalDaemon>;
+        try {
+          daemon = startOpsLocalDaemon({
+            definitions: OPS_LOOP_DEFINITIONS,
+            container: initializedContainer,
+            port: daemonSettings.port,
+            stateStore:
+              daemonSettings.statePath === null
+                ? undefined
+                : createFileOpsLoopStateStore(daemonSettings.statePath),
+          });
+        } catch (err) {
+          // The port is taken, most likely by another ops daemon. No loop was
+          // scheduled: the port is bound before the host is created.
+          log.error("ops_daemon.start_failed", {
+            event: "ops_daemon.start_failed",
+            port: daemonSettings.port,
+            error: getLoggableErrorSummary(err),
+          });
+          await initializedContainer.close();
+          process.exit(1);
+        }
+        process.on("SIGTERM", () => void daemon.shutdown("SIGTERM"));
+        process.on("SIGINT", () => void daemon.shutdown("SIGINT"));
+        // Held open for the reason given at the end of this action.
+        await new Promise(() => {});
+      }
+
       // Register background loops.
       const loops: OpsLoopSlot[] = [];
-
-      // Adoption sweeper: 24h default, disabled by default (operator opt-in).
-      registerLoop(
-        loops,
-        initializedContainer,
-        "adoption-sweeper",
-        "ADOPTION_SWEEPER",
-        86_400_000, // 24 hours
-        adoptionSweeperTick
-      );
-
-      // EngProd toil miner (mt#3330): mines recurring tool-call subsequences
-      // from the projection table and files evidence-backed BLOCKED
-      // proposal tasks via a deterministic-then-LLM curation gate. 5-day
-      // default cadence, disabled by default — production enablement is an
-      // explicit operator step after deploy (see mt#3330 PR body's Deploy
-      // verification section).
-      registerLoop(
-        loops,
-        initializedContainer,
-        "toil-miner",
-        "TOIL_MINER",
-        432_000_000, // 5 days
-        toilMinerOpsTick
-      );
-
-      // Remainder disposition (mt#5131, RFC 3ae937f0 Phase 1): parks open
-      // tasks untouched 90+ days that no live standing pointing matches, and
-      // reopens parked tasks a pointing now matches. Daily; disabled by
-      // default and SHADOW by default (REMAINDER_EXPIRY_EXECUTE unset logs the
-      // plan and writes nothing) — enablement and the first execute are
-      // mt#5138's operator steps.
-      registerLoop(
-        loops,
-        initializedContainer,
-        "remainder-expiry",
-        "REMAINDER_EXPIRY",
-        86_400_000, // 24 hours
-        remainderExpiryOpsTick
-      );
-
-      // Package-lifecycle sweep (mt#5132, mt#5122 SC1/SC2/SC4): closes a work
-      // package whose every member is terminal and releases a claim whose
-      // holder has shown no presence for 24h. Every 15 minutes; SHADOW by
-      // default (PACKAGE_LIFECYCLE_EXECUTE unset logs the plan and writes
-      // nothing) — the first execute is the CLI's under mt#5132, and flipping
-      // the loop to execute is mt#5139's operator step.
-      registerLoop(
-        loops,
-        initializedContainer,
-        "package-lifecycle",
-        "PACKAGE_LIFECYCLE",
-        900_000, // 15 minutes
-        packageLifecycleOpsTick
-      );
+      for (const definition of OPS_LOOP_DEFINITIONS) {
+        registerLoop(
+          loops,
+          initializedContainer,
+          definition.name,
+          definition.envPrefix,
+          definition.defaultIntervalMs,
+          definition.tick
+        );
+      }
 
       // Start the HTTP health server.
       const httpServer = startHealthServer(port, options.host, loops);

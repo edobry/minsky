@@ -166,6 +166,30 @@ describe("isSubsystemAnomalous", () => {
     expect(isSubsystemAnomalous("embeddings-health", ok({ status: "exhausted" }))).toBe(true);
   });
 
+  test("ops and cockpit daemons: any anomaly flag, and not a single missed probe", () => {
+    const calm = {
+      daemonDown: false,
+      restartLoop: false,
+      restartOverdue: false,
+      schemaNotCurrent: false,
+      publicUnreachable: false,
+      loopErroring: false,
+      loopOverdue: false,
+    };
+    const daemon = (healthOk: boolean, anomalies: Record<string, boolean>) =>
+      ok({ health: { ok: healthOk }, anomalies });
+    for (const id of ["ops-daemon-status", "cockpit-daemon-status"] as const) {
+      expect(isSubsystemAnomalous(id, daemon(true, calm))).toBe(false);
+      // The daemon restarting itself onto new code: unanswered, not yet "down".
+      expect(isSubsystemAnomalous(id, daemon(false, calm))).toBe(false);
+      expect(isSubsystemAnomalous(id, daemon(false, { ...calm, daemonDown: true }))).toBe(true);
+      expect(isSubsystemAnomalous(id, daemon(true, { ...calm, restartLoop: true }))).toBe(true);
+    }
+    const ops = "ops-daemon-status";
+    expect(isSubsystemAnomalous(ops, daemon(true, { ...calm, loopErroring: true }))).toBe(true);
+    expect(isSubsystemAnomalous(ops, daemon(true, { ...calm, loopOverdue: true }))).toBe(true);
+  });
+
   test("loading (no data yet) is not an anomaly", () => {
     expect(isSubsystemAnomalous("mcp-server-status", undefined)).toBe(false);
   });
@@ -182,7 +206,41 @@ describe("isSubsystemAnomalous", () => {
 
 const originalFetch = globalThis.fetch;
 
+const CALM_DAEMON_ANOMALIES = {
+  daemonDown: false,
+  restartLoop: false,
+  restartOverdue: false,
+  schemaNotCurrent: false,
+  publicUnreachable: false,
+};
+
+/** A calm daemon card payload; `anomalies` overrides individual flags. */
+function daemonPayload(anomalies: Record<string, boolean> = {}) {
+  return {
+    health: { ok: true, statusCode: 200, lastProbeAt: "2026-07-17T00:00:00Z", downForMs: 0 },
+    restarts: null,
+    anomalies: { ...CALM_DAEMON_ANOMALIES, ...anomalies },
+  };
+}
+
+const ERRORING_LOOP = {
+  name: "package-lifecycle",
+  enabled: true,
+  mode: "dry-run",
+  isRunning: false,
+  intervalMs: 900_000,
+  lastStartedAt: "2026-07-17T00:00:00Z",
+  lastRunAt: null,
+  lastErrorAt: "2026-07-17T00:00:00Z",
+  errorCount: 2,
+  erroring: true,
+  overdue: false,
+  overdueByMs: null,
+};
+
 interface StubOptions {
+  /** Makes the ops daemon report a loop whose last run failed. */
+  opsLoopErroring?: boolean;
   embeddingsStatus?: "healthy" | "degraded";
   /** Scoped attention-widget totalPending — read whenever a `project=` param is present. */
   scopedPending?: number;
@@ -194,6 +252,7 @@ function stubHome({
   embeddingsStatus = "healthy",
   scopedPending = 0,
   unscopedPending = 0,
+  opsLoopErroring = false,
 }: StubOptions = {}) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -227,6 +286,14 @@ function stubHome({
       );
     if (url.includes("/api/widget/reviewer-bot-status/data"))
       return json(ok({ db: { queryFailureCount: 0, queryTotalCount: 6 } }));
+    if (url.includes("/api/widget/ops-daemon-status/data"))
+      return json(
+        ok({
+          ...daemonPayload({ loopErroring: opsLoopErroring, loopOverdue: false }),
+          loops: opsLoopErroring ? [ERRORING_LOOP] : [],
+        })
+      );
+    if (url.includes("/api/widget/cockpit-daemon-status/data")) return json(ok(daemonPayload()));
     if (url.includes("/api/widget/embeddings-health/data"))
       return json(
         ok({
@@ -288,6 +355,8 @@ describe("HomePage (triage radiator)", () => {
       expect(line.textContent).toContain("Substrate healthy");
       expect(line.textContent).toContain("MCP");
       expect(line.textContent).toContain("reviewer");
+      expect(line.textContent).toContain("ops");
+      expect(line.textContent).toContain("cockpit");
       expect(line.textContent).toContain("embeddings");
     });
     await waitFor(() => expect(screen.getByText("Nothing needs you")).toBeDefined());
@@ -295,6 +364,32 @@ describe("HomePage (triage radiator)", () => {
     expect(screen.queryByText(/Uptime/i)).toBeNull();
     expect(screen.queryByText(/Credentials/)).toBeNull();
     expect(screen.queryByText(/Widgets loaded/i)).toBeNull();
+  });
+
+  test("calm line names link to their card on /services; details links to /services (mt#5482)", async () => {
+    stubHome();
+    renderHome();
+    await waitFor(() => expect(screen.getByTestId("substrate-calm-line")).toBeDefined());
+    const href = (id: string) => screen.getByTestId(`calm-link-${id}`).getAttribute("href");
+    expect(href("mcp-server-status")).toBe("/services#mcp-server-status");
+    expect(href("reviewer-bot-status")).toBe("/services#reviewer-bot-status");
+    expect(href("embeddings-health")).toBe("/services#embeddings-health");
+    expect(href("ops-daemon-status")).toBe("/services#ops-daemon-status");
+    expect(href("cockpit-daemon-status")).toBe("/services#cockpit-daemon-status");
+    const details = screen.getByText("details →");
+    expect(details.getAttribute("href")).toBe("/services");
+  });
+
+  test("an ops loop whose last run failed expands the ops card and leaves the calm line", async () => {
+    stubHome({ opsLoopErroring: true });
+    renderHome();
+    await waitFor(() =>
+      expect(screen.getByText(/Last run failed: package-lifecycle/)).toBeDefined()
+    );
+    const line = screen.getByTestId("substrate-calm-line");
+    expect(line.textContent).toContain("Otherwise healthy");
+    expect(line.textContent).toContain("cockpit");
+    expect(screen.queryByTestId("calm-link-ops-daemon-status")).toBeNull();
   });
 
   test("a degraded subsystem expands to its full card; the rest stay calm", async () => {
