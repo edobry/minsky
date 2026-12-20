@@ -6,6 +6,10 @@ from instructions import codex as ci
 
 
 class ProjectInstructions(unittest.TestCase):
+    def test_only_the_expanded_arm_overrides_the_client_default(self):
+        self.assertEqual(ci.cap_args(32768), [])
+        self.assertEqual(ci.cap_args(262144), ['-c', 'project_doc_max_bytes=262144'])
+
     def test_probe_files_are_outside_the_benchmark_freshness_inputs(self):
         from agent import harness_preflight
         probe = Path(ci.__file__).resolve()

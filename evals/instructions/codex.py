@@ -114,9 +114,14 @@ def snapshot(root, revision):
     return sha, docs, rules
 
 
+def cap_args(cap):
+    # The stock client must prove its own limit through the nested control.
+    return [] if cap == DEFAULT_CAP else ['-c', f'project_doc_max_bytes={cap}']
+
+
 def measure(executable, cwd, env, docs, cap, rules, global_text=None):
     try:
-        output = sp.check_output([executable, 'debug', 'prompt-input', '-c', f'project_doc_max_bytes={cap}'],
+        output = sp.check_output([executable, 'debug', 'prompt-input', *cap_args(cap)],
                                  cwd=cwd, env=env, stderr=sp.DEVNULL, timeout=30)
         messages = json.loads(output)
         if docs is None:
@@ -197,6 +202,7 @@ def compare(root, revision, expanded_cap):
             controls.append(dict(directory='child', source='synthetic', **measure(
                 executable, fixture/'child', env, docs, cap, {}, global_text)))
     for row in rows + controls:
+        row['cap_source'] = 'override' if cap_args(row['cap']) else 'client default'
         row['evidence'] = 'measured' if 'reason' not in row else 'unavailable'
     return dict(revision=sha, client=version, checks=rows, controls=controls,
                 status=verdict(rows, *controls))
