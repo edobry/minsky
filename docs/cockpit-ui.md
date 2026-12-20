@@ -609,6 +609,23 @@ operator reviews and disposes of those proposals. The tag is what keeps a
 pending proposal out of `tasks_available`: it makes the task's computed
 autonomy class `principal-gated` (`docs/autonomy-class.md`).
 
+### Recovery after an interrupted filing
+
+The native Minsky backend commits the task, spec and proposal ledger entry
+together. The miner records the run summary later. If that summary is missing,
+a matching ledger entry still protects the proposal from repeat analysis on
+retry. If the transaction rolled back, the next attempt may repeat analysis.
+External task backends write the ledger separately and can leave an untracked
+task after an interruption.
+
+For older proposals, compare the cluster signature in the task spec with the
+ledger's `cluster_signature` and `filed_task_id`. If the task has no matching
+entry, check earlier rejections and later proposals for that signature before
+reconciling the task manually. A later proposal can be legitimate after the
+frequency doubles. The miner does not automatically repair or delete old tasks.
+
+### Reviewing proposals
+
 Proposals are grouped by the mining run that produced them, each with its
 evidence block (tool sequence, occurrence frequency, distinct sessions,
 chain length) and rank within the run (by mined score, descending). Every

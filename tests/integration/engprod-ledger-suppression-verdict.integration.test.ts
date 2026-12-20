@@ -104,6 +104,49 @@ if (process.env.RUN_INTEGRATION_TESTS && BRANCH_URL) {
     await client.end({ timeout: 5 });
   });
 
+  describe("native filing rechecks eligibility inside the transaction (mt#5543)", () => {
+    for (const [verdict, frequency, eligible] of [
+      ["proposed", 10, false],
+      ["accepted", 10, false],
+      ["superseded", 10, false],
+      ["suppressed", 5, true],
+      ["rejected", 9, false],
+      ["rejected", 10, true],
+    ] as const) {
+      test(`${verdict} at ${frequency} occurrences is ${eligible ? "eligible" : "protected"}`, async () => {
+        const sig = scratchSignature(`${verdict}-${frequency}`);
+        const previous = "mt#9004";
+        const next = "mt#9005";
+        if (verdict === "suppressed") {
+          await service.recordSuppressedByBudget({ ...cluster(sig), frequency: 5 });
+        } else {
+          await seedFiledRow(sig, verdict, previous);
+        }
+
+        const filing = db.transaction((tx) =>
+          service.recordProposed({ ...cluster(sig), frequency }, next, tx)
+        );
+
+        if (eligible) {
+          await filing;
+          expect(await readRow(sig)).toMatchObject({
+            verdict: "proposed",
+            filedTaskId: next,
+            evidenceFrequency: frequency,
+            everProposed: true,
+          });
+        } else {
+          await expect(filing).rejects.toThrow("Proposal signature is no longer eligible");
+          expect(await readRow(sig)).toMatchObject({
+            verdict,
+            filedTaskId: previous,
+            evidenceFrequency: 5,
+          });
+        }
+      });
+    }
+  });
+
   describe("mt#3510 — suppression preserves a filed row's verdict (real Postgres)", () => {
     test("AT1: a batched suppression leaves verdict='proposed' intact and records the event", async () => {
       const sig = scratchSignature("proposed");

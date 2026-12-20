@@ -11,6 +11,7 @@
  * settings sources and no MCP servers, and receives an allowlisted environment. No file
  * tools: the reviewer sees the prompt and nothing else.
  */
+import { providerDeadline } from "./review-drain";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,15 +183,62 @@ export interface ClaudeRunResult {
 
 export type ClaudeRunner = (request: ClaudeRunRequest) => Promise<ClaudeRunResult>;
 
-export const spawnClaude: ClaudeRunner = async (request) => {
-  const child = Bun.spawn([CLAUDE_BIN, ...request.argv], {
+// Scope the hard service deadline to the app that owns this review.
+export function guardProviderChild(child: {
+  exited: Promise<number>;
+  kill: (signal: "SIGKILL") => void;
+}): void {
+  const signal = providerDeadline();
+  if (!signal) return;
+  const kill = () => child.kill("SIGKILL");
+  const detach = () => signal.removeEventListener("abort", kill);
+  signal.addEventListener("abort", kill, { once: true });
+  child.exited.then(detach, detach);
+}
+
+export function spawnProviderChild(bin: string, request: ClaudeRunRequest) {
+  request.signal?.throwIfAborted();
+  providerDeadline()?.throwIfAborted();
+  // On POSIX a private group lets us stop the CLI's stdio MCP helper too.
+  // Bun's spawn options support detached at runtime before our pinned types do.
+  const ownGroup = process.platform !== "win32";
+  const options = {
+    detached: ownGroup,
     cwd: request.cwd,
     env: request.env,
-    signal: request.signal,
     stdin: new Blob([request.stdin]),
     stdout: "pipe",
     stderr: "pipe",
-  });
+  } as const;
+  const child = Bun.spawn([bin, ...request.argv], options);
+  const stopTree = () => {
+    if (ownGroup && child.pid > 1) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+        return;
+      } catch (err) {
+        // A CLI racing its own exit can already have released the group.
+        if ((err as { code?: string }).code !== "ESRCH") throw err;
+      }
+    }
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  };
+  // The model timeout can precede the service deadline. Signalling only
+  // the CLI there would strand its helper outside the supervisor group.
+  request.signal?.addEventListener("abort", stopTree, { once: true });
+  const cleanup = () => {
+    request.signal?.removeEventListener("abort", stopTree);
+    // The CLI can exit before its stdio server. Do not leave that server
+    // holding our output pipes while spawnClaude waits for EOF.
+    if (ownGroup) stopTree();
+  };
+  child.exited.then(cleanup, cleanup);
+  guardProviderChild({ exited: child.exited, kill: stopTree });
+  return child;
+}
+
+export const spawnClaude: ClaudeRunner = async (request) => {
+  const child = spawnProviderChild(CLAUDE_BIN, request);
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
