@@ -93,11 +93,21 @@ async function readKey(path: string): Promise<Uint8Array> {
     if (!stat.isFile() || (stat.mode & GROUP_OTHER_BITS) !== 0) throw new Error("key not private");
     if (stat.size !== ACCOUNT_REF_KEY_BYTES) throw new Error("key has the wrong size");
     const buffer = Buffer.alloc(ACCOUNT_REF_KEY_BYTES);
-    await handle.read(buffer, 0, ACCOUNT_REF_KEY_BYTES, 0);
+    const { bytesRead } = await handle.read(buffer, 0, ACCOUNT_REF_KEY_BYTES, 0);
+    if (bytesRead !== ACCOUNT_REF_KEY_BYTES) throw new Error("incomplete key");
     return new Uint8Array(buffer);
   } finally {
     await handle.close();
   }
+}
+
+/** Read only an existing key. Backfill must never create or rotate one. */
+export async function readCapacityKey(stateDir = defaultCapacityStateDir()): Promise<Uint8Array> {
+  const stat = await fsp.lstat(stateDir);
+  assertOwned(stat);
+  if (!stat.isDirectory() || (stat.mode & GROUP_OTHER_BITS) !== 0)
+    throw new Error("state dir not private");
+  return readKey(join(stateDir, KEY_FILE_NAME));
 }
 
 const errorCode = (error: unknown): unknown =>

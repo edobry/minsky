@@ -29,6 +29,8 @@
  * The report carries counts and window coverage only — no identity, session id,
  * path, transcript content or credential.
  */
+import { deriveSessionRef, type QuotaObservation, type ClaudeConsumption } from "./history-store";
+import { deriveAccountRef } from "./snapshot-cache";
 import { join } from "node:path";
 import { codexEventToFrame, type CodexRefusal } from "./codex-source";
 import { normalizeFrame } from "./normalize";
@@ -266,6 +268,7 @@ function fingerprint(observations: readonly Observation[]): string {
  * conflicting rather than being ranked — and possibly capped — apart.
  */
 interface EventUnit {
+  readonly session: string | null;
   readonly key: string;
   readonly at: number;
   /** Lowest account id seen, so the value does not depend on arrival order. */
@@ -396,6 +399,7 @@ export interface CodexHistoryReport {
 export interface CodexHistoryPreview {
   addFile(origin: CodexOrigin, lines: AsyncIterable<LineEvent>): Promise<void>;
   report(): CodexHistoryReport;
+  quotaRows(key: Uint8Array): Iterable<QuotaObservation>;
 }
 
 const bump = <K extends string>(counts: Partial<Record<K, number>>, key: K) => {
@@ -474,6 +478,8 @@ export function createCodexHistoryPreview(
   const events = new EarliestEvents(maxDistinctEvents);
   /** Accounts of verified files; at most one per file, held in memory only. */
   const accounts = new Set<string>();
+  // Only sessions seen under multiple accounts need a per-window ownership index.
+  const owners = new Map<string, string | null>();
   let unknownLimitIds = 0;
 
   async function addFile(origin: CodexOrigin, lines: AsyncIterable<LineEvent>) {
@@ -541,12 +547,23 @@ export function createCodexHistoryPreview(
         bump(rejected, normalized.reason);
         continue;
       }
+      // Postgres stores integral epoch milliseconds. Never round reset evidence.
+      if (
+        normalized.kind === "accepted" &&
+        normalized.frame.observations.some(
+          (o) => !isInstant(o.observedAt) || (o.resetAt !== null && !isInstant(o.resetAt))
+        )
+      ) {
+        bump(rejected, "malformed-reading");
+        continue;
+      }
       normalizedEvents += 1;
       if (normalized.kind === "quarantined" || accountId === null) continue;
       const observations = normalized.frame.observations;
       const session = identity?.sessionId ?? null;
       const print = fingerprint(observations);
       local.add({
+        session,
         key: JSON.stringify(
           session !== null ? ["session", session, print] : ["account", accountId, print]
         ),
@@ -565,15 +582,45 @@ export function createCodexHistoryPreview(
       quarantined[status] += normalizedEvents;
       return;
     }
-    if (identity?.accountId != null) accounts.add(identity.accountId);
+    if (identity?.accountId != null) {
+      const { accountId, sessionId } = identity;
+      accounts.add(accountId);
+      if (sessionId !== null) {
+        const prior = owners.get(sessionId);
+        owners.set(sessionId, prior === undefined || prior === accountId ? accountId : null);
+      }
+    }
     events.excluded += local.excluded;
     for (const unit of local.held.values()) events.add(unit);
   }
 
+  // A second copy can include an extra window, changing its whole-event
+  // fingerprint. Quarantine every event containing a disputed observation.
+  function acceptedUnits() {
+    const windowOwners = new Map<string, string | null>();
+    const keys = (unit: EventUnit) =>
+      unit.observations.map((o) => JSON.stringify([unit.session, fingerprint([o])]));
+    const mixed = (unit: EventUnit) => unit.session !== null && owners.get(unit.session) === null;
+    for (const unit of events.held.values()) {
+      if (!mixed(unit)) continue;
+      for (const id of keys(unit)) {
+        const prior = windowOwners.get(id);
+        windowOwners.set(
+          id,
+          unit.conflicting || (prior !== undefined && prior !== unit.account) ? null : unit.account
+        );
+      }
+    }
+    return [...events.held.values()].filter(
+      (unit) =>
+        !unit.conflicting &&
+        (!mixed(unit) || keys(unit).every((id) => windowOwners.get(id) === unit.account))
+    );
+  }
+
   function report(): CodexHistoryReport {
-    const units = [...events.held.values()];
     const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
-    const accepted = units.filter((u) => !u.conflicting);
+    const accepted = acceptedUnits();
     let duplicates = 0;
     let acrossOrigins = 0;
     for (const unit of accepted) {
@@ -588,7 +635,7 @@ export function createCodexHistoryPreview(
       rejected: { ...rejected },
       quarantined: { ...quarantined },
       duplicates: { total: duplicates, acrossActiveAndArchived: acrossOrigins },
-      conflictingAccountEvents: units.length - accepted.length,
+      conflictingAccountEvents: events.held.size - accepted.length,
       excludedOverLimit: events.excluded,
       unknownLimitIds,
       acceptedEvents: accepted.length,
@@ -598,7 +645,40 @@ export function createCodexHistoryPreview(
     };
   }
 
-  return { addFile, report };
+  function* quotaRows(key: Uint8Array): Generator<QuotaObservation> {
+    if (events.excluded || records.oversized) throw new Error("partial-preview");
+    for (const unit of acceptedUnits()) {
+      const accountRef = deriveAccountRef("openai", unit.account, key);
+      const sessionRef = unit.session === null ? null : deriveSessionRef(unit.session, key);
+      for (const {
+        key: { limitId, scope, durationMinutes },
+        source,
+        usedPercent,
+        observedAt,
+        resetAt,
+        share,
+      } of unit.observations) {
+        if (observedAt === null) throw new Error("undated");
+        yield {
+          provider: "openai",
+          accountRef,
+          sessionRef,
+          limitId,
+          scope,
+          durationMinutes,
+          source,
+          usedPercent,
+          observedAt,
+          resetAt,
+          share,
+          receivedAt: null,
+          epoch: null,
+        };
+      }
+    }
+  }
+
+  return { addFile, report, quotaRows };
 }
 
 const CLAUDE_FORMAT = 1;
@@ -704,7 +784,7 @@ function decodeHeader(header: unknown): unknown {
 }
 
 /** Summarizes a CodexBar Claude cost report as consumption only. Pure; the caller bounds input size. */
-export function previewClaudeCost(text: string): ClaudeCostResult {
+export function previewClaudeCost(text: string, accepted?: ClaudeConsumption[]): ClaudeCostResult {
   const outer = parse(text);
   if (!outer.ok) return { kind: "rejected", reason: "malformed-report" };
   if (field(outer.value, "format") !== CLAUDE_FORMAT) {
@@ -738,6 +818,10 @@ export function previewClaudeCost(text: string): ClaudeCostResult {
   }
   const slices = [...seen.values()].sort((a, b) => a.at - b.at);
 
+  if (accepted)
+    for (const { at, tokens, cost, costComplete, tokensComplete } of slices) {
+      accepted.push({ at, tokens, cost, costComplete, tokensComplete });
+    }
   let gapCount = 0;
   let largestGap = 0;
   for (let i = 1; i < slices.length; i += 1) {
