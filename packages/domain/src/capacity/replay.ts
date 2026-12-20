@@ -7,20 +7,23 @@
  *
  * Two clocks are kept apart on purpose:
  *
- * - **Outcomes** (first 80%, exhaustion) come from an event-time replay and are
- *   the same whichever timing basis is under evaluation.
- * - **Detections** come from a replay in the chosen basis: event time (an early
- *   observation, not something a user could have received), recorded receipt
- *   order, or event time plus a synthetic lag. A synthetic lag shifts when a
+ * - **Outcomes** (first 80%, exhaustion) come from every dated reading in frames
+ *   that validate whole, at its own `observedAt`, and are the same whichever
+ *   timing basis is under evaluation.
+ * - **Detections** come from a replay in the chosen basis: event time (each
+ *   reading at its own `observedAt` — an early observation, not something a user
+ *   could have received), recorded receipt order of whole frames, or event time
+ *   plus a synthetic lag. A synthetic lag shifts when a
  *   detection becomes known; it says nothing about delivery or precision.
  *
  * A reading can trigger only if `applyFrame` made it current for its source in
- * the current epoch (so late, duplicate, undated, quarantined, rejected and
- * pre-reset readings never do), it carries a utilization, and it is still fresh
- * at its processing time under the explicit per-source horizon. Series are keyed
- * by account, window and epoch, so no rise is measured across them. Epochs are
- * assigned from the reset boundaries known at the end of the trace, which can
- * only split a rise, never join one.
+ * the current epoch (so duplicate, undated, quarantined, rejected and pre-reset
+ * readings never do), it is newer than every reading already processed for its
+ * series from any source, it carries a utilization, and it is still fresh at its
+ * processing time under the explicit per-source horizon. Series are keyed by
+ * account, window and canonical epoch — the reset boundaries of every valid frame
+ * — so outcomes and detections in every basis share one epoch numbering and no
+ * rise is measured across accounts, windows or resets.
  */
 import {
   accountKeyOf,
@@ -29,6 +32,7 @@ import {
   emptyCapacityState,
   ownValue,
 } from "./derive-state";
+import { normalizeFrame } from "./normalize";
 import type { AllowanceKey, CapacityHorizons, CapacityState, ProviderFrame } from "./types";
 
 const SECOND_MS = 1_000;
@@ -109,35 +113,113 @@ export interface ReplayReport {
   readonly series: readonly SeriesReport[];
 }
 
-interface Point {
+interface Reading {
   readonly key: AllowanceKey;
   readonly usedPercent: number;
   readonly observedAt: number;
-  readonly at: number;
-  /** Fresh at `at` and newer than every reading already current for the allowance. */
-  readonly eligible: boolean;
 }
 
-interface Series {
+interface Point extends Reading {
+  readonly at: number;
+  readonly fresh: boolean;
+}
+
+interface Series<T extends Reading> {
   readonly key: AllowanceKey;
   readonly epoch: number;
-  readonly points: Point[];
+  readonly points: T[];
 }
 
-/** The latest moment a frame reports on; frames with no dated content fall back to receipt. */
-function eventTimeOf(frame: ProviderFrame): number {
-  const times = [
-    ...frame.readings.map((r) => r.observedAt),
-    ...(frame.resets ?? []).map((r) => r.confirmedAt),
-  ].filter((t): t is number => typeof t === "number" && Number.isFinite(t));
-  return times.length > 0 ? Math.max(...times) : frame.receivedAt;
+/** Reset boundaries per allowance, keyed without the epoch. */
+type Boundaries = ReadonlyMap<string, readonly number[]>;
+
+interface Step {
+  readonly frame: ProviderFrame;
+  readonly at: number;
+  /** Tie-breakers after `at`: resets (0) before readings (1), then input position. */
+  readonly kind: 0 | 1;
+  readonly index: number;
+  readonly item: number;
 }
 
-function processingTimeOf(frame: ProviderFrame, basis: TimingBasis): number {
-  if (basis.kind === "receipt") return frame.receivedAt;
+const allowanceIdOf = (key: AllowanceKey) =>
+  JSON.stringify([accountKeyOf(key), allowanceKeyOf(key)]);
+
+/**
+ * Every dated reading and reset in frames that validate whole. Outcomes and
+ * epochs come from here, independent of replay order and of where `applyFrame`
+ * files a reading, so every basis is measured against the same record.
+ */
+function canonicalOf(frames: readonly ProviderFrame[]) {
+  const readings: Reading[] = [];
+  const boundaries = new Map<string, number[]>();
+  for (const frame of frames) {
+    const result = normalizeFrame(frame);
+    if (result.kind !== "accepted") continue;
+    for (const { key, usedPercent, observedAt } of result.frame.observations) {
+      if (usedPercent !== null && observedAt !== null)
+        readings.push({ key, usedPercent, observedAt });
+    }
+    for (const { key, confirmedAt } of result.frame.resets) {
+      const id = allowanceIdOf(key);
+      boundaries.set(id, [...(boundaries.get(id) ?? []), confirmedAt]);
+    }
+  }
+  for (const [id, times] of boundaries)
+    boundaries.set(
+      id,
+      [...new Set(times)].sort((a, b) => a - b)
+    );
+  return { readings, boundaries };
+}
+
+/**
+ * Receipt replays whole frames at `receivedAt`. Event and synthetic replays
+ * split each valid frame into one step per reading or reset at its own time, so
+ * an unrelated reading in the same frame cannot move a detection. Only frames
+ * that validate whole are split, so splitting never admits a partial frame.
+ */
+function stepsOf(frames: readonly ProviderFrame[], basis: TimingBasis): Step[] {
+  const valid = frames.flatMap((frame, index) =>
+    normalizeFrame(frame).kind === "accepted" ? [{ frame, index }] : []
+  );
+  if (basis.kind === "receipt") {
+    return valid.map(
+      ({ frame, index }): Step => ({
+        frame,
+        at: frame.receivedAt,
+        kind: 0,
+        index,
+        item: 0,
+      })
+    );
+  }
   const lagMs = basis.kind === "synthetic-lag" ? basis.lagSeconds * SECOND_MS : 0;
-  return eventTimeOf(frame) + lagMs;
+  return valid.flatMap(({ frame, index }): Step[] => [
+    ...(frame.resets ?? []).map(
+      (reset, item): Step => ({
+        frame: { ...frame, readings: [], resets: [reset] },
+        // A valid frame's resets all carry a finite `confirmedAt`.
+        at: (reset.confirmedAt ?? frame.receivedAt) + lagMs,
+        kind: 0,
+        index,
+        item,
+      })
+    ),
+    ...frame.readings.map(
+      (reading, item): Step => ({
+        frame: { ...frame, readings: [reading], resets: [] },
+        at: (reading.observedAt ?? frame.receivedAt) + lagMs,
+        kind: 1,
+        index,
+        item,
+      })
+    ),
+  ]);
 }
+
+const compareSteps = (a: Step, b: Step): number =>
+  a.at - b.at || a.kind - b.kind || a.index - b.index || a.item - b.item;
 
 function isFresh(
   source: string,
@@ -151,16 +233,11 @@ function isFresh(
   return at < Math.min(observedAt + horizon, resetAt ?? Infinity);
 }
 
-/**
- * Readings this frame made current for their source; `latestBySource` holds only
- * the current epoch. Lateness is judged per allowance across sources (mt#5499):
- * a reading no newer than one already current — including a corroborating copy —
- * still counts toward outcomes but can neither trigger nor anchor a rise.
- */
+/** Readings a step made current for their source, oldest first. */
 function admittedPoints(
   prior: CapacityState,
   next: CapacityState,
-  receivedAt: number,
+  stepAt: number,
   horizons: CapacityHorizons
 ): Point[] {
   const points: Point[] = [];
@@ -168,72 +245,68 @@ function admittedPoints(
     const before = ownValue(prior.accounts, accountId)?.allowances ?? {};
     for (const [allowanceId, record] of Object.entries(account.allowances)) {
       const previous = ownValue(before, allowanceId)?.latestBySource ?? {};
-      const current = Object.entries(record.latestBySource).flatMap(([source, obs]) => {
-        const { observedAt } = obs;
-        const held = ownValue(previous, source)?.observedAt === observedAt;
-        return observedAt === null ? [] : [{ ...obs, observedAt, held }];
-      });
-      let newest = Math.max(...current.filter((c) => c.held).map((c) => c.observedAt));
-      const added = current.filter((c) => !c.held).sort((a, b) => a.observedAt - b.observedAt);
-      for (const { source, usedPercent, observedAt, resetAt } of added) {
-        if (usedPercent === null) continue;
+      for (const [source, obs] of Object.entries(record.latestBySource)) {
+        const { usedPercent, observedAt, resetAt } = obs;
+        if (usedPercent === null || observedAt === null) continue;
+        if (ownValue(previous, source)?.observedAt === observedAt) continue;
         // A receipt stamped before its observation cannot be known earlier than the observation.
-        const at = Math.max(receivedAt, observedAt);
-        const late = observedAt <= newest;
-        newest = Math.max(newest, observedAt);
-        const eligible = !late && isFresh(source, observedAt, resetAt, at, horizons);
-        points.push({ key: record.key, usedPercent, observedAt, at, eligible });
+        const at = Math.max(stepAt, observedAt);
+        const fresh = isFresh(source, observedAt, resetAt, at, horizons);
+        points.push({ key: record.key, usedPercent, observedAt, at, fresh });
       }
     }
+  }
+  return points.sort((a, b) => a.observedAt - b.observedAt);
+}
+
+function replay(frames: readonly ProviderFrame[], basis: TimingBasis, horizons: CapacityHorizons) {
+  let state = emptyCapacityState();
+  const points: Point[] = [];
+  for (const { frame, at } of stepsOf(frames, basis).sort(compareSteps)) {
+    const next = applyFrame(state, frame).state;
+    points.push(...admittedPoints(state, next, at, horizons));
+    state = next;
   }
   return points;
 }
 
-function replay(frames: readonly ProviderFrame[], basis: TimingBasis, horizons: CapacityHorizons) {
-  const ordered = frames
-    .map((frame, index) => {
-      const at = processingTimeOf(frame, basis);
-      return { frame, index, at: Number.isFinite(at) ? at : Number.MAX_VALUE };
-    })
-    .sort((a, b) => a.at - b.at || a.index - b.index);
-
-  let state = emptyCapacityState();
-  const points: Point[] = [];
-  for (const { frame, at } of ordered) {
-    const { state: next, outcome } = applyFrame(state, frame);
-    if (outcome.kind === "applied") points.push(...admittedPoints(state, next, at, horizons));
-    state = next;
-  }
-  return { points, state };
-}
-
-function boundariesOf(state: CapacityState, key: AllowanceKey): readonly number[] {
-  const account = ownValue(state.accounts, accountKeyOf(key));
-  return ownValue(account?.allowances ?? {}, allowanceKeyOf(key))?.boundaries ?? [];
-}
-
-function seriesIdOf(key: AllowanceKey, epoch: number): string {
-  return JSON.stringify([accountKeyOf(key), allowanceKeyOf(key), epoch]);
-}
-
-function groupSeries(points: readonly Point[], state: CapacityState): Map<string, Series> {
-  const series = new Map<string, Series>();
-  for (const point of points) {
-    const epoch = boundariesOf(state, point.key).filter((b) => b <= point.observedAt).length;
-    const id = seriesIdOf(point.key, epoch);
-    const entry = series.get(id) ?? { key: point.key, epoch, points: [] };
-    entry.points.push(point);
+/** Groups readings by account, window and canonical epoch, keeping their order. */
+function groupSeries<T extends Reading>(
+  readings: readonly T[],
+  boundaries: Boundaries
+): Map<string, Series<T>> {
+  const series = new Map<string, Series<T>>();
+  for (const reading of readings) {
+    const own = boundaries.get(allowanceIdOf(reading.key)) ?? [];
+    const epoch = own.filter((b) => b <= reading.observedAt).length;
+    const id = JSON.stringify([allowanceIdOf(reading.key), epoch]);
+    const entry = series.get(id) ?? { key: reading.key, epoch, points: [] };
+    entry.points.push(reading);
     series.set(id, entry);
   }
   return series;
 }
 
-function firstObservedAt(points: readonly Point[], minPercent: number): number | null {
-  const hits = points.filter((p) => p.usedPercent >= minPercent).map((p) => p.observedAt);
+function firstObservedAt(readings: readonly Reading[], minPercent: number): number | null {
+  const hits = readings.filter((p) => p.usedPercent >= minPercent).map((p) => p.observedAt);
   return hits.length > 0 ? Math.min(...hits) : null;
 }
 
-function exhaustionOf(series: Series, boundaries: readonly number[]): ExhaustionOutcome {
+/**
+ * Points that may trigger or anchor a rise: fresh at processing time and newer
+ * than every reading already processed for the series, from any source
+ * (mt#5499). A corroborating copy is therefore never a second observation.
+ */
+function eligiblePoints(points: readonly Point[]): Point[] {
+  let newest = -Infinity;
+  return points.filter((point) => {
+    const late = point.observedAt <= newest;
+    newest = Math.max(newest, point.observedAt);
+    return point.fresh && !late;
+  });
+}
+
+function exhaustionOf(series: Series<Reading>, boundaries: readonly number[]): ExhaustionOutcome {
   const exhaustedAt = firstObservedAt(series.points, EXHAUSTED_PERCENT);
   if (exhaustedAt !== null) return { kind: "observed", at: exhaustedAt };
   const endingReset = boundaries[series.epoch];
@@ -251,19 +324,20 @@ function toDetection(point: Point, baselinePercent: number | null): Detection {
   };
 }
 
-function detectStatic(points: readonly Point[]): Detection | null {
-  const hit = points.find((p) => p.eligible && p.usedPercent >= STATIC_THRESHOLD_PERCENT);
+function detectStatic(eligible: readonly Point[]): Detection | null {
+  const hit = eligible.find((p) => p.usedPercent >= STATIC_THRESHOLD_PERCENT);
   return hit === undefined ? null : toDetection(hit, null);
 }
 
+/** `first` is the epoch's first processed reading, which anchors only when the policy allows. */
 function detectRise(
-  points: readonly Point[],
+  eligible: readonly Point[],
+  first: Point | undefined,
   rule: { risePoints: number; windowMs: number },
   firstObservationBaseline: boolean
 ): Detection | null {
   const baselines: Point[] = [];
-  for (const [index, point] of points.entries()) {
-    if (!point.eligible) continue;
+  for (const point of eligible) {
     const baseline = baselines.find((b) => {
       const elapsed = point.observedAt - b.observedAt;
       return (
@@ -273,7 +347,7 @@ function detectRise(
       );
     });
     if (baseline !== undefined) return toDetection(point, baseline.usedPercent);
-    if (index > 0 || firstObservationBaseline) baselines.push(point);
+    if (point !== first || firstObservationBaseline) baselines.push(point);
   }
   return null;
 }
@@ -306,26 +380,26 @@ export function replayCapacity(
   options: ReplayOptions
 ): ReplayReport {
   const { basis, horizons, firstObservationBaseline } = options;
-  const eventRun = replay(frames, { kind: "event" }, horizons);
-  const basisRun = basis.kind === "event" ? eventRun : replay(frames, basis, horizons);
-  const outcomes = groupSeries(eventRun.points, eventRun.state);
-  const detections = groupSeries(basisRun.points, basisRun.state);
+  const canonical = canonicalOf(frames);
+  const outcomes = groupSeries(canonical.readings, canonical.boundaries);
+  const detections = groupSeries(replay(frames, basis, horizons), canonical.boundaries);
 
+  // Every detection point is a canonical reading, so outcome series cover them all.
   // Map keys are unique, so two entries never compare equal.
-  const identities = [...new Map([...detections, ...outcomes])].sort(([a], [b]) =>
-    a < b ? -1 : 1
-  );
-  const series = identities.map(([id, { key, epoch }]): SeriesReport => {
-    const eventSeries = outcomes.get(id) ?? { key, epoch, points: [] };
+  const ordered = [...outcomes].sort(([a], [b]) => (a < b ? -1 : 1));
+  const series = ordered.map(([id, outcome]): SeriesReport => {
+    const { key, epoch } = outcome;
     const points = detections.get(id)?.points ?? [];
-    const threshold80At = firstObservedAt(eventSeries.points, STATIC_THRESHOLD_PERCENT);
-    const exhaustion = exhaustionOf(eventSeries, boundariesOf(eventRun.state, key));
+    const eligible = eligiblePoints(points);
+    const threshold80At = firstObservedAt(outcome.points, STATIC_THRESHOLD_PERCENT);
+    const own = canonical.boundaries.get(allowanceIdOf(key)) ?? [];
+    const exhaustion = exhaustionOf(outcome, own);
     const report = (detection: Detection | null) =>
       ruleReport(detection, threshold80At, exhaustion);
     const rise = (rule: RiseRuleId) =>
-      report(detectRise(points, RISE_RULES[rule], firstObservationBaseline));
+      report(detectRise(eligible, points[0], RISE_RULES[rule], firstObservationBaseline));
     const rules = {
-      "static-80": report(detectStatic(points)),
+      "static-80": report(detectStatic(eligible)),
       "rise-5pp-60s": rise("rise-5pp-60s"),
       "rise-10pp-120s": rise("rise-10pp-120s"),
     };

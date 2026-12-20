@@ -525,4 +525,108 @@ describe("replayCapacity — lateness across sources", () => {
       baselinePercent: 24,
     });
   });
+
+  test("a frame replacing the newest source keeps the prior watermark", () => {
+    const newerA = reading({ usedPercent: 52, observedAt: at(90), resetAt: RESET });
+    const olderB = {
+      ...reading({ usedPercent: 82, observedAt: at(30), resetAt: RESET }),
+      source: OTHER,
+    };
+    const frames = [
+      frame({ usedPercent: 50, observedAt: at(60), resetAt: RESET }),
+      {
+        ...frame({ usedPercent: 0, observedAt: at(93), resetAt: RESET }),
+        readings: [newerA, olderB],
+      },
+    ];
+
+    const receipt = itemAt(replayCapacity(frames, both(RECEIPT)).series, 0);
+
+    expect(receipt.threshold80At).toBe(at(30));
+    expect(receipt.rules["static-80"].detection).toBeNull();
+  });
+});
+
+describe("replayCapacity — canonical event time and epochs", () => {
+  const START = et(18, 9, 0, 0);
+  const FAR_RESET = START + DAY;
+  const at = (seconds: number) => START + seconds * SECOND;
+  const weekly = (usedPercent: number, observedSeconds: number): ProviderFrame =>
+    frame({
+      usedPercent,
+      observedAt: at(observedSeconds),
+      resetAt: FAR_RESET,
+      durationMinutes: WEEK_MINUTES,
+    });
+
+  test("each dated reading keeps its own event time inside a mixed-time frame", () => {
+    const session = reading({ usedPercent: 81, observedAt: at(10), resetAt: FAR_RESET });
+    const week = reading({
+      usedPercent: 20,
+      observedAt: at(70),
+      resetAt: FAR_RESET,
+      durationMinutes: WEEK_MINUTES,
+    });
+    const frames = [{ ...weekly(0, 70), readings: [session, week] }];
+    const horizons = { [SOURCE]: 30 * SECOND };
+
+    for (const basis of [EVENT, { kind: "synthetic-lag", lagSeconds: 0 } as const]) {
+      const report = replayCapacity(frames, options(basis, { horizons }));
+      const rule = seriesFor(report, "acct-A", 0).rules["static-80"];
+
+      expect(rule.detection).toEqual({
+        observedAt: at(10),
+        at: at(10),
+        usedPercent: 81,
+        baselinePercent: null,
+      });
+    }
+  });
+
+  test("an invalid frame is not decomposed into valid readings", () => {
+    const good = reading({ usedPercent: 90, observedAt: at(10), resetAt: FAR_RESET });
+    const bad = {
+      ...reading({ usedPercent: 20, observedAt: at(20), resetAt: FAR_RESET }),
+      usedPercent: 140,
+    };
+    const frames = [{ ...weekly(0, 20), readings: [good, bad] }];
+
+    expect(replayCapacity(frames, options(EVENT)).series).toEqual([]);
+  });
+
+  test("receipt detections join event outcomes by canonical boundaries", () => {
+    const frames = [
+      weekly(60, 150),
+      { ...resetFrame(at(200), WEEK_MINUTES), receivedAt: at(201) },
+      { ...resetFrame(at(100), WEEK_MINUTES), receivedAt: at(202) },
+      weekly(85, 250),
+    ];
+
+    const report = replayCapacity(frames, options(RECEIPT));
+    const middle = seriesFor(report, "acct-A", 1, WEEK_MINUTES);
+    const last = seriesFor(report, "acct-A", 2, WEEK_MINUTES);
+
+    expect(middle.exhaustion).toEqual({ kind: "censored", by: "reset", at: at(200) });
+    expect(middle.rules["static-80"].detection).toBeNull();
+    expect(last.threshold80At).toBe(at(250));
+    expect(last.rules["static-80"].detection?.at).toBe(at(250) + RECEIPT_DELAY);
+    expect(last.rules["static-80"].leadToThreshold80).toEqual({
+      kind: "available",
+      ms: -RECEIPT_DELAY,
+    });
+  });
+
+  test("exhaustion recorded beside its own reset confirmation is observed", () => {
+    const exhausted = reading({ usedPercent: 100, observedAt: at(50), resetAt: FAR_RESET });
+    const frames = [
+      frame({ usedPercent: 70, observedAt: at(0), resetAt: FAR_RESET }),
+      { ...resetFrame(at(60)), readings: [exhausted] },
+    ];
+
+    for (const basis of [EVENT, RECEIPT]) {
+      const series = seriesFor(replayCapacity(frames, options(basis)), "acct-A", 0);
+
+      expect(series.exhaustion).toEqual({ kind: "observed", at: at(50) });
+    }
+  });
 });
