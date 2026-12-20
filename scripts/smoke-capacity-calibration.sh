@@ -1,0 +1,49 @@
+#!/bin/bash
+# Exercise the installed bundle without registering a job or using real history.
+set -euo pipefail
+umask 077
+root=$(mktemp -d /tmp/calibrate-capacity.XXXXXXXX)
+trap 'pg_ctl -D "$root/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" bash scripts/prepare-capacity-calibration.sh
+cp packages/domain/src/storage/migrations/pg/0122_capacity_history.sql "$root/schema.sql"
+cd "$root"
+dir=.local/lib/minsky/conductor/calibration
+plist="$dir/local.minsky.capacity-calibration.plist"
+test "$(plutil -extract StartInterval raw "$plist")" = 3600
+test "$(plutil -extract RunAtLoad raw "$plist")" = true
+port=$((49152 + RANDOM % 15000))
+initdb -D db -A trust -U calibration >/dev/null
+pg_ctl -D db -l log -o "-h 127.0.0.1 -p $port -k $root" start
+query() { psql -X -v ON_ERROR_STOP=1 -At -h "$root" -p "$port" -U calibration postgres "$@"; }
+query -f schema.sql >/dev/null
+query <<'SQL'
+drop table capacity_claude_consumption;
+insert into capacity_quota_history
+select i::text,'openai','oa_'||repeat('a',32),repeat('b',64),'codex-session-log','codex','none',
+300,40+i*10,i*600000,case when i<2 then i*600000 end,6000000,null,null
+from generate_series(0,2) i;
+SQL
+run() {
+  env -i PATH="$PATH" HOME="$root" MINSKY_PERSISTENCE_BACKEND=postgres \
+    MINSKY_POSTGRES_URL="postgres://calibration@${1:-127.0.0.1}:$port/postgres" \
+    bun --no-env-file "$dir/calibrate.js" 1200000 >output 2>&1
+}
+report=.local/state/minsky/conductor/calibration.json
+run
+test ! -s output
+test "$(stat -f %Lp "$report")" = 600
+cp "$report" first
+bun -e '
+const r=await Bun.file("first").json();
+if (r.rows!==3 || r.groups.length!==2 || r.groups.some(g=>g.pending!==(g.basis==="receipt"?1:2)||g.sufficientEvidence||g.mae!==null)
+ || new Set(r.groups.map(g=>g.basis)).size!==2 || /private|oa_|bbbbbb/.test(JSON.stringify(r)))process.exit(1)'
+run
+cmp first "$report"
+if run example.org; then exit 1; fi
+grep -qx invalid-local-target output
+cmp first "$report"
+query -c "update capacity_quota_history set scope='private'"
+if run; then exit 1; fi
+grep -qx invalid-observation output
+cmp first "$report"
+echo 'PASS private reproducible calibration, sparse receipts, nonlocal and malformed failures'

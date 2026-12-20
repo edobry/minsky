@@ -76,3 +76,89 @@ a standalone 80% rule might have during warmup or gaps.
   censored ones. Unobserved outcomes never establish negatives.
   Divide false alarms by distinct UTC issue days in the group. This estimates
   a policy with at most one false alarm charged per window, not message volume.
+
+## Run privately on macOS
+
+Use the sampler's existing Minsky configuration with an explicit Postgres
+backend and a loopback connection string (localhost or 127.0.0.1 without
+query options). The LaunchAgent needs that configuration in the user's home.
+It loads no repository environment file. Keep credentials out of the plist.
+The job reads only the public quota history table in a read-only session.
+
+From the repository, run once with `bun --no-env-file scripts/calibrate-capacity.ts`.
+An optional positional argument supplies an inclusive Unix millisecond cutoff.
+A successful manual run **replaces the latest report**, even for a past cutoff.
+Stop the job first if comparing snapshots. For a disposable test with Bun and
+Postgres tools on PATH, run `bash scripts/smoke-capacity-calibration.sh`.
+
+Prepare an independent private bundle and inspect its settings before opting in.
+
+```sh
+BUN_BIN="$(command -v bun)" bash scripts/prepare-capacity-calibration.sh
+dir="$HOME/.local/lib/minsky/conductor/calibration"
+label=local.minsky.capacity-calibration
+domain="gui/$(id -u)"
+plutil -p "$dir/$label.plist"
+```
+
+Register for this login session to run at load and hourly while awake.
+Check last exit status and report freshness after the first run.
+
+```sh
+launchctl bootstrap "$domain" "$dir/$label.plist"
+launchctl print "$domain/$label"
+report="$HOME/.local/state/minsky/conductor/calibration.json"
+ls -l "$report"
+bun -e 'const r=await Bun.file(process.argv[1]).json(); console.log(new Date(r.cutoffMs),r.rows,r.policyVersion,r.groups)' "$report"
+```
+
+Report version 1 wraps the silent policy report with provisional criteria,
+input count and inclusive observation bounds. It covers the preceding 365
+days, allowing 30 weekly windows with room for gaps. A window crossing
+the lower bound can lose its anchor. Empty groups mean no evidence.
+Receipt groups alone describe live performance. History enrichment can
+change the snapshot even at a fixed cutoff. No result enables advice.
+
+The job keeps one atomic, owner-only file and no output logs. A nonzero
+exit leaves the last good report in place. Run manually to see a short
+failure code. Check backend and loopback settings, schema availability
+and local permissions. Each run allows five seconds to connect, 30 seconds
+per database statement and two minutes overall. Invalid observations or
+more than 2,500,000 rows fail the run. Review storage growth and memory
+before revising the bound. Never treat a stale report as current.
+
+Disable with `launchctl bootout "$domain/$label"`. This leaves the sampler
+running. To repair or upgrade, disable, rebuild from a known good checkout
+and repeat bootstrap. To uninstall after disabling, remove only the
+calibration subdirectory and, if no longer needed, the report.
+
+### Optional persistence across logins
+
+For automatic startup at each login, use this block instead of the
+session-only bootstrap above. If already loaded, boot out the job first.
+A hard link publishes the staged plist only if the destination is absent.
+Inspect any existing installation before changing it.
+
+```sh
+(
+  set -eu
+  agents="$HOME/Library/LaunchAgents"
+  mkdir -p "$agents"
+  stage=$(mktemp -d "$agents/.calibration.XXXXXXXX")
+  trap 'rm "$stage/$label.plist" && rmdir "$stage"' EXIT
+  install -m 600 "$dir/$label.plist" "$stage/$label.plist"
+  ln -h "$stage/$label.plist" "$agents/$label.plist"
+  launchctl bootstrap "$domain" "$agents/$label.plist"
+  launchctl print "$domain/$label"
+)
+```
+
+To disable across logins, unload the job and remove the copy you installed.
+If bootstrap failed and the job is absent, only the removal is needed.
+
+```sh
+launchctl bootout "$domain/$label"
+rm "$HOME/Library/LaunchAgents/$label.plist"
+```
+
+For a full uninstall, also remove the calibration bundle as described above.

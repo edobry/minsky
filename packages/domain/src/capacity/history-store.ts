@@ -26,7 +26,7 @@ export function deriveSessionRef(sessionId: string, key: Uint8Array): string {
 
 export const ATTRIBUTION_CONFLICT = "Conflicting quota attribution";
 const instant = z.int().min(0).max(8_640_000_000_000_000);
-const quotaSchema = z
+export const quotaSchema = z
   .strictObject({
     provider: z.enum(["openai", "anthropic"]),
     accountRef: z.string().regex(/^(oa|an)_[0-9a-f]{32}$/),
