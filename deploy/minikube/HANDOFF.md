@@ -1,0 +1,142 @@
+# Inactive local handoff
+
+This target is for the runtime supervisor. It creates no running application, credentials,
+database, login Job, forward or public listener. Keep native ownership. Never render the
+[synthetic lab](README.md) into this profile, apply either List over active resources,
+or infer permission to activate from a successful render.
+
+## Offline rehearsal
+
+From this directory use Bun 1.4.2, jq and a private output directory. This example has
+no reachable DB or deployable images. The profile and namespace are both reserved.
+The CLI accepts no replica, secret, URL, fallback or owner arguments.
+
+```bash
+set -euo pipefail
+umask 077
+out=$(mktemp -d)
+bun install --frozen-lockfile --ignore-scripts
+bun run typecheck
+bun run test
+render_inactive() {
+  bun handoff.ts --mode inactive --profile minsky-handoff --namespace minsky-handoff \
+    --egress "$1" --db-host db.example.test --db-port 6543 --db-tls verify-full \
+    --ops-image ops:fixture --reviewer-image reviewer:fixture
+}
+render_inactive cilium >"$out/list.json"
+render_inactive cilium | cmp - "$out/list.json"
+shasum -a 256 "$out/list.json"
+jq -e '
+  (.items|length)==9 and
+  ([.items[] | select(.kind=="Deployment")] |
+    length==2 and all(.[]; .spec.replicas==0 and .spec.strategy.type=="Recreate")) and
+  ([.items[] | select(.kind=="CiliumNetworkPolicy")] | length==2)
+' "$out/list.json"
+if render_inactive calico >"$out/rejected.json" 2>/dev/null; then exit 1; fi
+test ! -s "$out/rejected.json"
+```
+
+The real operator supplies two distinct, locally loaded, immutable-by-procedure tags
+and a reviewed external DB hostname, TCP port 1024–65535 and explicit TLS policy.
+Only lowercase DNS names and verify-full are supported. No IP literals, host aliases,
+cluster-local DB, pool configuration options or plaintext fallback. Record image IDs,
+source revisions and the new digest. Confirm the images contain the drain, readiness,
+exclusive Ops and exclusive Reviewer contracts (mt#5562, mt#5563, mt#5574 and mt#5577).
+An older binary may ignore a switch. Build from a clean tracked export with umask 022
+inside a private directory as in the lab. Require readable source as UID 10001.
+
+## Before any application can start
+
+The runtime supervisor alone owns provisioning and cutover. With an isolated kubeconfig
+and Minikube home, verify the new profile, node, API server, namespace UID and image IDs.
+Never use a default context. Abort on a preexisting namespace or an uncertain writer.
+Create the namespace first, install the default deny and both Cilium rules next,
+and check enforcement before creating the tokenless account, claims and zero-replica
+Deployments. Use create-only operations. Verify both live templates against the reviewed
+List including every command, key, mount and selector. A rejected policy or partial
+installation leaves both applications off. Never bypass the preflight to fix startup.
+
+### Egress is a separate runtime gate
+
+[Standard Kubernetes policy](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+cannot enforce a hostname allowlist. The staging Calico result does not cover this target.
+Require an enforcing Cilium installation with its [DNS proxy](https://docs.cilium.io/en/stable/security/policy/layer7/)
+and [TLS SNI policy](https://docs.cilium.io/en/stable/security/policy/layer4/).
+Check the installed CRDs, DNS endpoint labels, proxy readiness, realized policies and
+absence of other additive allows. Selecting `--egress cilium` declares a prerequisite.
+The offline renderer cannot attest to enforcement.
+
+- Each app may query kube-system kube-dns on port 53 for its exact names and use
+  the chosen DB name and TCP port. Reviewer alone has HTTPS to auth.openai.com,
+  api.openai.com and api.github.com with matching server names. No wildcard, generic
+  private range or internet-wide allow. Confirm these are sufficient for the integrated
+  versions. Unlisted redirects and destinations must fail.
+- DNS-based policy uses resolved IPs. Shared addresses, rebinding, node-local routes
+  and an unsupported proxy can defeat the intended boundary. SNI does not identify a
+  URL path or prove server identity. Refuse unexpected addresses, unreviewed routes,
+  ambiguous hostname coverage or unverified certificate validation.
+- Before introducing secrets, use isolated synthetic probes with the same labels and
+  no volume access. Verify both allowed DB paths, denied other ports, denied arbitrary
+  DNS, absence of Ops HTTPS, Reviewer allowed HTTPS and rejected missing or wrong
+  SNI on the same IP. Observe policy verdicts. Check valid TLS, refused plaintext,
+  invalid CA and hostname rejection with both real clients on a synthetic DB.
+  A parsed URL or open socket is insufficient. If these controls cannot be demonstrated,
+  retain zero replicas. No real grant, database transaction or external review is a probe.
+
+### Private state and external configuration
+
+Only the operator creates the following namespace-local Secrets. Do not put values
+in a manifest, argument, log, trace or PR. Use the exact host and port supplied to
+the renderer, a database path, encoded user and password and only `?sslmode=verify-full`.
+An omitted port means 5432. The startup check validates the URL shape before launching.
+
+| Secret       | Required keys                                                                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ops-env      | MINSKY_PERSISTENCE_POSTGRES_URL                                                                                                                       |
+| reviewer-env | MINSKY_PERSISTENCE_POSTGRES_URL, MINSKY_REVIEWER_APP_ID, MINSKY_REVIEWER_INSTALLATION_ID, MINSKY_REVIEWER_PRIVATE_KEY, MINSKY_REVIEWER_WEBHOOK_SECRET |
+
+Both claims require local SQLite locking, a writable /state mount, UID/GID 10001 and
+no other writer. Verify claim UIDs and perform a separate contention check. Recreate,
+RWO and replica count alone do not fence writers. The handoff pods omit fsGroup to
+preserve private modes. Require non-root provisioning that supports this. Never chmod
+a shared root or use a privileged helper.
+
+- Reviewer uses reviewer-state and XDG_CONFIG_HOME=/state. The mt#5577 owner alone
+  may run `bun run services/reviewer/src/subscription-enrollment.ts enroll` (or
+  `verify`, `revoke`) from the verified image as a single quiesced writer. Supply
+  REVIEWER_EXCLUSIVE_SUBSCRIPTION=true, REVIEWER_PROVIDER=openai,
+  REVIEWER_OPENAI_AUTH=subscription and REVIEWER_ROUTE_BY_AUTHOR=false for that
+  process too. Give it only reviewed auth connectivity, no application Secret, model
+  key or DB access. Callback 127.0.0.1:1455, /login via a scoped temporary forward.
+  Close the forward and exit enrollment before application startup. Require directory
+  /state/minsky mode 0700, reviewer-siwc.json mode 0600 and the adjacent ownership
+  database on the same claim. Never copy a native grant or remove a live lock.
+- Ops uses ops-state. Quiesce the prior package-lifecycle owner and prove it cannot
+  wake or restart. Record an offline backup and transfer only its settled record into
+  /state/ops/loops.json under a 0700 directory. Preserve the original timestamps.
+  Require a successful finish at or after the last start with no later failure. Abort
+  on empty, missing, interrupted, stale or mixed records. Check the 900000 ms deadline
+  against the source. The guard cannot prove freshness by inspecting one file.
+  OPS_EXCLUSIVE_STATE=true uses the adjacent loops.json.owner.sqlite. No blank start,
+  PID-only ownership, host-bound job or execution mode is supported.
+
+## Operator checks and recovery
+
+Keep both at zero until all gates pass. Hand off one service at a time with the native
+opt-out verified across restart. Require at most one eligible writer. Reviewer uses
+loopback-only forwarding to Deployment port 3000 under mt#5578. Verify /health identity,
+/ready admission and invalid/valid synthetic ping 401/200 before accepting traffic.
+Ops uses loopback 48767 inside its pod. Require minsky-ops, minsky-ops-daemon, only
+package-lifecycle dry-run, unchanged due time before eligibility and no task mutations.
+Check replacements and contention independently. Drain budgets are 280000 ms within
+300 s for Reviewer and 90000 ms within 120 s for Ops.
+
+On any failure, close delivery and forwards, stop the affected Deployment, wait for
+zero replicas, pod deletion and released ownership. Keep the other service unchanged.
+Preserve the claims. Reconcile the latest settled package record into a fresh native
+snapshot without overwriting other loops or rewinding time. An uncertain in-flight
+effect requires operator reconciliation. Do not start either owner until resolved.
+Quiesce Reviewer before delegated revocation or re-enrollment. Verify native identity
+and controls before releasing its opt-out. Never restore a stale image over changed
+settings or delete state as a recovery step. Remove the isolated namespace and profile
+only after confirmed retirement, evidence retention and explicit disposal authorization.
