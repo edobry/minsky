@@ -1,4 +1,5 @@
 import { ApiObject, App, Chart } from "cdk8s";
+import { guardedCommand, type Database } from "./preflight";
 import { parseInputs, type Inputs } from "./inputs";
 
 type Workload = keyof Inputs["images"];
@@ -95,7 +96,7 @@ function health(app: "reviewer" | "ops", checkSchedule = false) {
   return { exec: { command: ["bun", "-e", code] }, timeoutSeconds: 3 };
 }
 
-function application(app: "reviewer" | "ops") {
+function application(app: "reviewer" | "ops", target?: Database) {
   const common = {
     HOME: tmp,
     NODE_ENV: "production",
@@ -115,6 +116,7 @@ function application(app: "reviewer" | "ops") {
         MERGE_STATE_SWEEPER_ENABLED: "false",
         PR_WATCH_ENABLED: "false",
         REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+        ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true" } : {}),
       }
     : {
         OPS_DRAIN_TIMEOUT_MS: "90000",
@@ -140,9 +142,10 @@ function application(app: "reviewer" | "ops") {
         "--state-file",
         `${state}/ops/loops.json`,
       ];
+  const command = ["bun", "run", ...args];
   return {
     workingDir: "/app",
-    command: ["bun", "run", ...args],
+    command: target ? guardedCommand(app, target, command) : command,
     ...(reviewer ? { ports: [{ containerPort: reviewerPort }] } : {}),
     env: [
       ...Object.entries({ ...common, ...settings }).map(([name, value]) => ({ name, value })),
@@ -161,7 +164,7 @@ function application(app: "reviewer" | "ops") {
   };
 }
 
-function workload(chart: Chart, app: Workload, image: string) {
+export function workload(chart: Chart, app: Workload, image: string, target?: Database) {
   const db = app === "db";
   const uid = db ? 999 : 10001;
   const claimName = `${app}-state`;
@@ -180,7 +183,8 @@ function workload(chart: Chart, app: Workload, image: string) {
   });
   const grace = { db: 30, reviewer: 300, ops: 120 };
   const pod = {
-    serviceAccountName: account,
+    serviceAccountName: target ? "handoff" : account,
+    ...(target ? { dnsConfig: { options: [{ name: "ndots", value: "1" }] } } : {}),
     automountServiceAccountToken: false,
     enableServiceLinks: false,
     terminationGracePeriodSeconds: grace[app],
@@ -188,7 +192,7 @@ function workload(chart: Chart, app: Workload, image: string) {
       runAsUser: uid,
       runAsGroup: uid,
       runAsNonRoot: true,
-      fsGroup: uid,
+      ...(target ? {} : { fsGroup: uid }),
       seccompProfile: { type: "RuntimeDefault" },
     },
     volumes: [
@@ -207,7 +211,7 @@ function workload(chart: Chart, app: Workload, image: string) {
           capabilities: { drop: ["ALL"] },
         },
         resources: { limits: { memory: app === "ops" ? "1Gi" : "512Mi" } },
-        ...(app === "db" ? database() : application(app)),
+        ...(app === "db" ? database() : application(app, target)),
       },
     ],
   };
@@ -216,7 +220,7 @@ function workload(chart: Chart, app: Workload, image: string) {
     kind: "Deployment",
     metadata: { name: app, labels },
     spec: {
-      replicas: 1,
+      replicas: target ? 0 : 1,
       strategy: { type: "Recreate" },
       selector: { matchLabels: labels },
       template: { metadata: { labels }, spec: pod },
