@@ -74,7 +74,8 @@ The probe exits 2 when it finds one. No run had one.
 
 **Containers left behind: none.** Harbor names each container after its trial, so the check matches the trial
 names of all 55 trials in the four runs. It ran at summary time, and `docker ps` exited 0. The check recorded at
-run time matched on a name pattern that cannot see trial containers, so it is not counted as evidence.
+run time matched on a name pattern that cannot see trial containers, so it is not counted as evidence. The
+summarizer trusts only a trial-name record and recomputes any other one; a failed listing stays a failure.
 
 Cell meanings:
 
@@ -82,8 +83,9 @@ Cell meanings:
   - the real CLI exited 0 against the scripted model, with no script error;
   - it made at least one model request (observed: Claude 6, Codex 5);
   - it wrote nothing in the host workdir;
-  - through the bridge it made exactly `exec`, `write`, `read`, `exec`, with no failed or extra call;
-  - every tool result was a success;
+  - through the bridge it made exactly `exec`, `write`, `read`, `exec`, with no failed or extra call, and both
+    commands exited 0;
+  - the CLI got one successful result for each of the four task operations, in order, and no tool error at all;
   - the edit was non-empty, reverted and re-applied cleanly, applied in a fresh environment, and was graded there
     (a reward, no exception).
 
@@ -230,10 +232,13 @@ confirmed failing against the pre-fix code where marked "control".
   network (loopback included), no reads of the real Claude or Codex homes, and an empty environment with no host
   git configuration. That includes the fixture's own `git init`, `add` and `commit`, and each setup step must
   succeed. Previously the setup and every command used the host shell with the inherited environment. The recorder
-  log now sits inside the CLI's writable root. The probe exits 1 unless every control holds, including the positive
-  control that a Minsky hook was dispatched on the remote write itself.
+  log now sits inside the CLI's writable root. Each arm must complete the full route: the bridge sequence with both
+  commands exiting 0, one successful result per task operation, and nothing in the host workdir. The probe exits 1
+  unless every control holds, including the positive control that a Minsky hook was dispatched on the remote write
+  itself.
 - **Portable tests.** The workspace and bridge tests use a test double with the same empty environment and no
-  sandbox, so they run on any host. The sandbox tests and both CLI tests need macOS `sandbox-exec` and are skipped
+  sandbox, so they run on any host. Test fixtures are built with git under an empty HOME and no system or global
+  config, sandboxed on macOS, so no host hook or filter runs. The sandbox tests and both CLI tests need macOS `sandbox-exec` and are skipped
   without it.
 
 None of these changes the measured outcomes, so no task was re-run. Docker use for this study had ended.

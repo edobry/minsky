@@ -3,7 +3,7 @@
 No tool output bodies, patches, task sources, tokens or host paths are kept.
 """
 from __future__ import annotations
-import json
+import json, re
 from pathlib import Path
 
 
@@ -47,6 +47,19 @@ def _trials(job_dir: Path) -> list[dict]:
 
 
 ROUTE = ['exec', 'write', 'read', 'exec']
+TASK_TOOLS = ['task_exec', 'task_write_file', 'task_read_file', 'task_exec']
+_TASK_TOOL = re.compile(r'task_(exec|write_file|read_file)$')
+
+
+def route_checks(calls: list[dict], tools: list[dict]) -> dict:
+    """The scripted route, from both sides. Bridge: exactly exec, write, read, exec, every call accepted, nothing
+    extra, and both commands exited 0. CLI: one successful result for each of the four task operations, in order
+    (whatever prefix the CLI gives MCP tools), and no tool error anywhere."""
+    route_ok = ([(c.get('op'), c.get('ok')) for c in calls] == [(o, True) for o in ROUTE]
+                and all(c.get('exit_code') == 0 for c in calls if c.get('op') == 'exec'))
+    task = [m.group(0) for t in tools if (m := _TASK_TOOL.search(t.get('tool') or ''))]
+    tools_ok = task == TASK_TOOLS and not any(t.get('is_error') for t in tools)
+    return dict(route_ok=route_ok, tools_ok=tools_ok)
 
 
 def _cli_cell(g: dict | None, graded: dict | None = None) -> dict:
@@ -63,8 +76,7 @@ def _cli_cell(g: dict | None, graded: dict | None = None) -> dict:
     checks = dict(exit_ok=c.get('exit_code') == 0, script_ok=not c.get('script_errors'),
                   model_ok=isinstance(c.get('model_requests'), int) and c['model_requests'] > 0,
                   host_clean=c.get('host_work_files') == [],
-                  route_ok=[(b['op'], b['ok']) for b in c.get('bridge_calls', [])] == [(o, True) for o in ROUTE],
-                  tools_ok=bool(c.get('tools')) and not any(t['is_error'] for t in c.get('tools', [])),
+                  **route_checks(c.get('bridge_calls', []), c.get('tools', [])),
                   edit_ok=bool(ex.get('files')),
                   reversible_ok=bool(rv.get('revert_ok') and rv.get('reapply_ok')),
                   replay_applied=bool(graded and graded.get('applied')),
@@ -111,17 +123,23 @@ def summarize_task(t: dict, run_dir: Path) -> dict:
     return out
 
 
-def _late_cleanup(run_dir: Path) -> dict:
-    """For a run recorded before the trial-name cleanup check existed: run that check now, labelled as such."""
+def _cleanup(report: dict, run_dir: Path) -> dict:
+    """Trust only a cleanup record made by the trial-name check. Anything else (a legacy `containers_left` list
+    from the name-pattern check, which could not see Harbor's containers, or no record) is recomputed now with the
+    trial-name check and labelled as such; a failed listing stays a failure."""
+    c = report.get('cleanup')
+    if isinstance(c, dict) and c.get('method') == 'trial-names':
+        return dict(c, checked_at='end of run')
     from feasibility.generic.probe import leftovers
-    return dict(leftovers(run_dir), checked_at='summary time, after the run')
+    return dict(leftovers(run_dir), checked_at='summary time, after the run',
+                replaced='legacy name-pattern record' if 'containers_left' in report else 'no record')
 
 
 def summarize(run_dir: Path) -> dict:
     report = json.loads((run_dir/'report.json').read_text())
     return dict(date=report['date'], versions=report['versions'], wall_s=report.get('wall_s'),
                 setup=report.get('setup') or dict(extra_compose=[], compose_root_overridden=False),
-                cleanup=report.get('cleanup') or _late_cleanup(run_dir),
+                cleanup=_cleanup(report, run_dir),
                 tasks=[summarize_task(t, run_dir) for t in report['tasks']])
 
 

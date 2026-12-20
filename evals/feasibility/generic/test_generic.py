@@ -34,8 +34,18 @@ from feasibility.generic.probe import corrupt
 from feasibility.generic.summary import verdicts, scrub, _cli_cell, false_passes
 
 
+GIT_HOME = Path(tempfile.mkdtemp(prefix='mt5494-test-git-home-'))
+
+
 def git(*a, cwd):
-    sp.run(['git', '-c', 'user.email=t@e', '-c', 'user.name=t', *a], cwd=cwd, check=True, capture_output=True)
+    """Fixture git with no host configuration: empty HOME, no system or global config, so no host hook, filter or
+    credential helper can run. On macOS it also runs under the fixture's no-network sandbox profile."""
+    env = dict(PATH='/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', HOME=str(GIT_HOME), LANG='C',
+               GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
+    argv = ['git', '-c', 'user.email=t@e', '-c', 'user.name=t', *a]
+    if HAS_SANDBOX:
+        argv = ['/usr/bin/sandbox-exec', '-p', clis.sandbox_profile(Path(cwd), []), *argv]
+    sp.run(argv, cwd=cwd, env=env, check=True, capture_output=True)
 
 
 def make_repo(root: Path) -> Path:
@@ -284,7 +294,7 @@ class ProbeContracts(unittest.TestCase):
         (self.tmp/'k'/'jobs'/'k-agent'/'Instance_X__AbC12').mkdir(parents=True)
         with unittest.mock.patch.dict(os.environ, self.fake_docker('echo instance_x__abc12__env-main-1; echo other')):
             got = P.leftovers(self.tmp)
-        self.assertEqual(got, dict(checked=True, trials=1, left=['instance_x__abc12__env-main-1']))
+        self.assertEqual(got, dict(method='trial-names', checked=True, trials=1, left=['instance_x__abc12__env-main-1']))
         with unittest.mock.patch.dict(os.environ, self.fake_docker('echo daemon down >&2; exit 1')):
             got = P.leftovers(self.tmp)
         self.assertFalse(got['checked'])
@@ -301,6 +311,37 @@ class ProbeContracts(unittest.TestCase):
         self.assertEqual(false_passes(fp), ['r/k:corrupt'])
         self.assertEqual(P.exit_status(fp), 2)
         self.assertEqual(P.exit_status(dict(runs=[dict(run='r', tasks=[dict(key='k', verdicts=None)])])), 0)
+
+    def test_hook_verdict_fails_an_incomplete_route(self):
+        from feasibility.generic.hooks_probe import verdict
+        def arm(p, a, **kw):
+            row = dict(provider=p, arm=a, exit_code=0, script_errors=[], remote_file_written=True, route_ok=True,
+                       tools_ok=True, host_work_files=[], dispatch_count=0 if a == 'stock' else 3,
+                       hook_events_dispatched=[] if a == 'stock' else ['SessionStart', 'PostToolUse'],
+                       scripts_dispatched_on_remote_write=[] if a == 'stock' else ['x.ts'],
+                       edit_hook_on_remote_write=False)
+            return dict(row, **kw)
+        rows = [arm(p, a) for p in ('claude', 'codex') for a in ('stock', 'minsky')]
+        self.assertEqual(controls_status(verdict(rows)), 0)
+        for broken in (dict(route_ok=False), dict(tools_ok=False), dict(host_work_files=['leak'])):
+            bad = [arm('claude', 'stock', **broken)] + rows[1:]
+            v = verdict(bad)
+            self.assertFalse(v['claude']['both_arms_completed_remote_edit'], broken)
+            self.assertEqual(controls_status(v), 1)
+
+    def test_summary_recomputes_a_legacy_cleanup_record(self):
+        from feasibility.generic.summary import _cleanup
+        (self.tmp/'k'/'jobs'/'k-agent'/'Trial_A').mkdir(parents=True)
+        legacy = dict(containers_left=[])
+        with unittest.mock.patch.dict(os.environ, self.fake_docker('echo trial_a__env-main-1')):
+            got = _cleanup(legacy, self.tmp)
+        self.assertEqual((got['method'], got['checked'], got['left'], got['replaced']),
+                         ('trial-names', True, ['trial_a__env-main-1'], 'legacy name-pattern record'))
+        with unittest.mock.patch.dict(os.environ, self.fake_docker('echo boom >&2; exit 1')):
+            got = _cleanup(legacy, self.tmp)
+        self.assertFalse(got['checked'])  # a failed listing is never an empty, passing list
+        fresh = dict(cleanup=dict(method='trial-names', checked=True, trials=1, left=[]))
+        self.assertEqual(_cleanup(fresh, self.tmp)['checked_at'], 'end of run')
 
     def test_hook_controls_status(self):
         good = dict(both_arms_completed_remote_edit=True, stock_dispatched_nothing=True, minsky_lifecycle_hooks_fired=True,
@@ -327,13 +368,18 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(verdicts(applied)['false_passes'], ['corrupt'])  # applying is a false pass even at 0
 
     def test_cli_cell_requires_the_whole_route(self):
-        ok_cli = dict(exit_code=0, script_errors=[], tools=[dict(tool='t', is_error=False)], model_requests=5,
-                      host_work_files=[], bridge_calls=[dict(op=o, ok=True) for o in ('exec', 'write', 'read', 'exec')])
+        tools = [dict(tool=f'task/{n}', is_error=False) for n in ('task_exec', 'task_write_file', 'task_read_file', 'task_exec')]
+        calls = [dict(op=o, ok=True, exit_code=0 if o == 'exec' else None) for o in ('exec', 'write', 'read', 'exec')]
+        ok_cli = dict(exit_code=0, script_errors=[], tools=tools, model_requests=5, host_work_files=[], bridge_calls=calls)
         g = dict(cli=ok_cli, extract=dict(files=['f']), reversible=dict(revert_ok=True, reapply_ok=True))
         graded = dict(applied=True, reward=0.0, exception=None)
         self.assertEqual(_cli_cell(g, graded)['state'], 'simulated')
         unmet = lambda cli=ok_cli, gg=g, gr=graded: _cli_cell(dict(gg, cli=cli), gr)['unmet']
-        self.assertEqual(unmet(cli=dict(ok_cli, tools=[dict(tool='t', is_error=True)])), ['tools_ok'])
+        self.assertEqual(unmet(cli=dict(ok_cli, tools=[dict(tools[0], is_error=True)] + tools[1:])), ['tools_ok'])
+        self.assertEqual(unmet(cli=dict(ok_cli, tools=tools[:3])), ['tools_ok'])  # a missing task result
+        claude_names = [dict(tool='ToolSearch', is_error=False)] + [dict(t, tool='mcp__task__' + t['tool'][5:]) for t in tools]
+        self.assertEqual(unmet(cli=dict(ok_cli, tools=claude_names)), [])  # Claude's prefix and ToolSearch are fine
+        self.assertEqual(unmet(cli=dict(ok_cli, bridge_calls=[dict(calls[0], exit_code=1)] + calls[1:])), ['route_ok'])
         self.assertEqual(unmet(gg=dict(g, reversible={})), ['reversible_ok'])
         self.assertEqual(unmet(gr=dict(graded, applied=False)), ['replay_applied'])
         self.assertEqual(unmet(gr=dict(graded, reward=None)), ['graded'])  # verifier aborted

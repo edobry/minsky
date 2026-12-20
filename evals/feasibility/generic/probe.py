@@ -217,11 +217,11 @@ def leftovers(out: Path) -> dict:
     try:
         r = sp.run(['docker', 'ps', '-a', '--format', '{{.Names}}'], capture_output=True, text=True, timeout=60)
     except (OSError, sp.TimeoutExpired) as e:
-        return dict(checked=False, error=f'{type(e).__name__}: {e}', trials=len(trials_))
+        return dict(method='trial-names', checked=False, error=f'{type(e).__name__}: {e}', trials=len(trials_))
     if r.returncode:
-        return dict(checked=False, error=(r.stderr or '')[-300:], trials=len(trials_))
+        return dict(method='trial-names', checked=False, error=(r.stderr or '')[-300:], trials=len(trials_))
     names = r.stdout.split()
-    return dict(checked=True, trials=len(trials_), left=[n for n in names if any(n.startswith(t) for t in trials_)])
+    return dict(method='trial-names', checked=True, trials=len(trials_), left=[n for n in names if any(n.startswith(t) for t in trials_)])
 
 
 def versions() -> dict:

@@ -16,10 +16,12 @@
     "compose_root_overridden": false
    },
    "cleanup": {
+    "method": "trial-names",
     "checked": true,
     "trials": 9,
     "left": [],
-    "checked_at": "summary time, after the run"
+    "checked_at": "summary time, after the run",
+    "replaced": "legacy name-pattern record"
    },
    "tasks": [
     {
@@ -196,10 +198,12 @@
     "compose_root_overridden": true
    },
    "cleanup": {
+    "method": "trial-names",
     "checked": true,
     "trials": 9,
     "left": [],
-    "checked_at": "summary time, after the run"
+    "checked_at": "summary time, after the run",
+    "replaced": "legacy name-pattern record"
    },
    "tasks": [
     {
@@ -374,10 +378,12 @@
     "compose_root_overridden": false
    },
    "cleanup": {
+    "method": "trial-names",
     "checked": true,
     "trials": 28,
     "left": [],
-    "checked_at": "summary time, after the run"
+    "checked_at": "summary time, after the run",
+    "replaced": "legacy name-pattern record"
    },
    "tasks": [
     {
@@ -829,10 +835,12 @@
     "compose_root_overridden": false
    },
    "cleanup": {
+    "method": "trial-names",
     "checked": true,
     "trials": 9,
     "left": [],
-    "checked_at": "summary time, after the run"
+    "checked_at": "summary time, after the run",
+    "replaced": "legacy name-pattern record"
    },
    "tasks": [
     {

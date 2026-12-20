@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from feasibility.generic import clis, models, workspace as W
 from feasibility.generic.agents import PROBE_FILE, PROMPT_SUFFIX, scripted_steps
 from feasibility.generic.bridge import Bridge
+from feasibility.generic.summary import route_checks
 
 HERE = Path(__file__).resolve().parent
 EVALS = HERE.parents[1]
@@ -124,9 +125,11 @@ async def run_arm(provider: str, arm: str, out: Path) -> dict:
     on_write = sorted({x['script'] for x in dispatched if x.get('tool') and 'task_write_file' in x['tool']})
     events = sorted({x['event'] for x in dispatched})
     written = (repo/PROBE_FILE).exists()
+    checks = route_checks(calls, tools)
     return dict(provider=provider, arm=arm, exit_code=r['exit_code'], timed_out=r['timed_out'], wall_s=r['wall_s'],
                 script_errors=script.errors, tools=[(t['tool'], t['is_error']) for t in tools],
-                bridge_ops=[c['op'] for c in calls if c.get('ok')], remote_file_written=written,
+                bridge_calls=[dict(op=c.get('op'), ok=c.get('ok'), exit_code=c.get('exit_code')) for c in calls],
+                route_ok=checks['route_ok'], tools_ok=checks['tools_ok'], remote_file_written=written,
                 host_work_files=r['host_work_files'], hook_events_dispatched=events,
                 dispatch_count=len(dispatched), tool_name_seen_by_hooks=hook_tool,
                 scripts_dispatched_on_remote_write=on_write,
@@ -142,7 +145,8 @@ def verdict(rows: list[dict]) -> dict:
     v = {}
     for p in ('claude', 'codex'):
         s, m = by.get((p, 'stock')), by.get((p, 'minsky'))
-        ok_runs = all(x and x['exit_code'] == 0 and x['remote_file_written'] and not x['script_errors'] for x in (s, m))
+        ok_runs = all(x and x['exit_code'] == 0 and not x['script_errors'] and x['remote_file_written']
+                      and x['route_ok'] and x['tools_ok'] and x['host_work_files'] == [] for x in (s, m))
         v[p] = dict(both_arms_completed_remote_edit=ok_runs,
                     stock_dispatched_nothing=bool(s) and s['dispatch_count'] == 0,
                     minsky_lifecycle_hooks_fired=bool(m) and bool({'SessionStart', 'Stop'} & set(m['hook_events_dispatched'])),
