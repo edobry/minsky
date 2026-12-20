@@ -248,12 +248,11 @@ the earliest actual receipt wins and the reset epoch remains null.
 
 ### Upgrade or roll back
 
-For an existing loaded job, save the installed pair and unload before updating.
-Use the same trusted executable paths and interval overrides as before. Run
-from the new checkout in one shell. The argument count check requires a verified
-Claude executable by default. Set `expected_args=3` in the block only for an
-intentional Codex-only installation. A failed check leaves the job unloaded.
-Keep the backup path, check the client and retry from preparation or roll back.
+For an existing loaded sampler, run the definitions below from the new checkout.
+Keep the same trusted executable paths and interval overrides. The upgrade
+expects a verified Claude executable. Set `expected_args=3` only for intentional
+Codex-only operation. These commands leave the separate calibration job, key
+and Postgres history alone.
 
 ```bash
 dir="$HOME/.local/lib/minsky/conductor"
@@ -261,26 +260,66 @@ label=local.minsky.capacity
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
 expected_args=6
-backup=$(mktemp -d "$dir/rollback.XXXXXXXX") &&
-  cp -p "$dir/sample.js" "$plist" "$backup/" &&
-  launchctl bootout "$domain/$label" &&
-  bash scripts/prepare-capacity-sampler.sh &&
-  test "$(plutil -extract ProgramArguments raw "$dir/$label.plist")" = "$expected_args" &&
-  install -m 600 "$dir/$label.plist" "$plist" &&
-  launchctl bootstrap "$domain" "$plist"
+
+publish_capacity_sampler() {
+  install -m 600 "$dir/$label.plist" "$backup/staged.plist" &&
+    mv "$backup/staged.plist" "$plist" &&
+    launchctl bootstrap "$domain" "$plist"
+}
+
+restore_capacity_sampler() {
+  test -s "$backup/sample.js" && test -s "$backup/$label.plist" || return 1
+  if launchctl print "$domain/$label" >/dev/null 2>&1; then
+    launchctl bootout "$domain/$label" || return 1
+  fi
+  if test -e "$plist"; then
+    mv "$plist" "$backup/displaced.plist" || return 1
+  fi
+  install -m 600 "$backup/sample.js" "$dir/sample.js" &&
+    install -m 600 "$backup/$label.plist" "$dir/$label.plist" &&
+    publish_capacity_sampler
+}
+
+upgrade_capacity_sampler() {
+  backup=$(mktemp -d "$dir/rollback.XXXXXXXX") || return 1
+  cp -p "$dir/sample.js" "$plist" "$backup/" || return 1
+  printf 'Saved sampler pair in %s\n' "$backup"
+  launchctl bootout "$domain/$label" || return 1
+  mv "$plist" "$backup/withdrawn.plist" || return 1
+  if bash scripts/prepare-capacity-sampler.sh &&
+    test "$(plutil -extract ProgramArguments raw "$dir/$label.plist")" = "$expected_args" &&
+    publish_capacity_sampler; then
+    return 0
+  fi
+  echo 'Upgrade failed. Restoring saved sampler pair.' >&2
+  restore_capacity_sampler || echo 'Recovery incomplete. Keep the backup.' >&2
+  return 1
+}
 ```
 
-Verify the run count and a recent tick above. To roll back in the same shell,
-first run `launchctl bootout "$domain/$label"` if the replacement is loaded.
-Once unloaded, restore the saved pair. Neither operation changes the key or
-Postgres history.
+Run the upgrade and save the printed backup path. The old plist leaves
+`LaunchAgents` before preparation can replace `sample.js`. A failed preparation,
+argument check, installation or bootstrap triggers restoration of the saved pair.
 
 ```bash
-install -m 600 "$backup/sample.js" "$dir/sample.js" &&
-  install -m 600 "$backup/$label.plist" "$dir/$label.plist" &&
-  install -m 600 "$backup/$label.plist" "$plist" &&
-  launchctl bootstrap "$domain" "$plist"
+upgrade_capacity_sampler
 ```
+
+Verify the run count and a recent tick above. For recovery or a later rollback,
+use the same shell or rerun just the definitions and set `backup` to the printed
+directory. Keep the saved files until verification succeeds.
+
+- If backup or unload failed, the original files are unchanged. Check the job
+  with `launchctl print "$domain/$label"` before retrying. If moving the old
+  plist failed after unload, the original bundle is still in place. Restart
+  the intact pair with `launchctl bootstrap "$domain" "$plist"` if unloaded.
+- After an interruption, incomplete recovery or unwanted upgrade, correct any
+  disk or permission problem and run `restore_capacity_sampler` with the saved
+  pair. It unloads a registered replacement, withdraws any installed plist and
+  restores both files before bootstrap. If only bootstrap fails, the restored
+  pair is ready for login. Check the job and retry bootstrap if unloaded.
+- If the upgrade failed but automatic restoration succeeded, verify the original
+  job before retrying. A nonzero upgrade exit still reports the failed upgrade.
 
 Disable without deleting the key or history using
 
